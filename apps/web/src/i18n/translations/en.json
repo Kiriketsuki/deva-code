@@ -18426,23 +18426,9 @@
   "a8fad08ceff4e04f": "Disabled tasks stay saved but do not run.",
   "defe064067aaf23a": "Stored secret, enter a new value to replace",
   "baae238d32303934": "Not set",
-  "7b421fa00833aeca": "Enter a name.",
-  "ee817488b5716bc0": "Enter the 1Password account.",
-  "75302d75e5939d6a": "A secret provider with this name exists.",
   "96f46fc6fb6f61f4": ["Edit ", ["label"]],
-  "a6163bffd6001d73": "Add a 1Password provider",
-  "bb3d45845cb2f870": "Personal",
   "bfea440b9c1f4c9d": "Save changes",
-  "8fce5b783b71ed3f": [
-    "Provider variables on ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " can read values from it by name. Values are read with the op CLI on that server when a provider starts."
-  ],
   "daf8daec701f0863": "Account",
-  "c3d6c8494c7d4b8f": "The account shorthand, sign-in address without https://, or ID that op account list shows.",
   "455cb08bf8dff9c6": "Value",
   "d80eb0fbe8db13df": [["label"], " source"],
   "d9f3b43b0caae8f3": "Could not reach the server",
@@ -18455,11 +18441,10 @@
   "efb19324bb4104ae": [["label"], " reference"],
   "7b4a7b001b62dc5e": ["Check ", ["label"]],
   "f4c41486b4a774b1": "No secret providers configured.",
-  "64f4418aeb64d5dc": "Add a 1Password account, then pick it as the source of a provider variable.",
-  "89f807b5e63060fe": "Toggle account visibility",
+  "7d98aea733ab0b91": "Secret request cards store values directly in local native storage.",
   "c65abbd37077ac5b": ["Unsupported provider (", ["kind"], ")"],
-  "4894cdf29cd39a41": [
-    "Update T3 Code on ",
+  "56699e8a8c9d2da0": [
+    "Update Deva Code on ",
     {
       "i": 1,
       "v": "v"
@@ -20610,9 +20595,7 @@
   "71d313d6073a3f20": "automatic machine environment resources cpu memory capacity preference weight shared projects",
   "27c0cd860622936f": "Pull request sharing",
   "f820aa6f07a35735": "Secret providers",
-  "59dec694d3e79544": "1password vault credentials api key",
-  "1530004d22f67c92": "Add secret provider",
-  "f1d6eafab620f7a8": "new 1password vault op cli account",
+  "4b5b4dea6a10a9e2": "vault credentials api key",
   "3ef2f40a87c9dfca": "Archived threads",
   "bdf0ae3b21ae39bf": "restore reopen deleted history projects",
   "848e3a957d60d93d": "Give the host a label.",
