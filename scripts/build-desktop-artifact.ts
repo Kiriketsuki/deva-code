@@ -3165,9 +3165,16 @@ function collectUnpackedAsarFiles(
   return output;
 }
 
-const countPayloadFiles = Effect.fn("desktopArtifact.countPayloadFiles")(function* (root: string) {
+const countPayloadFiles = Effect.fn("desktopArtifact.countPayloadFiles")(function* (
+  root: string,
+  excludedDirs?: ReadonlySet<string>,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const resolvedExcluded =
+    excludedDirs === undefined
+      ? undefined
+      : new Set([...excludedDirs].map((dir) => path.resolve(dir)));
   const pendingDirectories = [root];
   let count = 0;
 
@@ -3177,6 +3184,7 @@ const countPayloadFiles = Effect.fn("desktopArtifact.countPayloadFiles")(functio
     const entries = yield* fs.readDirectoryEntries(directory);
     for (const { name, type } of entries) {
       const entryPath = path.join(directory, name);
+      if (resolvedExcluded?.has(path.resolve(entryPath))) continue;
       const kind = yield* resolveEntryType(fs, entryPath, type);
       if (kind === "Directory") {
         pendingDirectories.push(entryPath);
@@ -3498,7 +3506,11 @@ export const validateWindowsPackagedPayload = Effect.fn(
     }
   }
 
-  const fileCount = yield* countPayloadFiles(packagedAppDir);
+  // Prepared V8 compile cache writes one bytecode file per server chunk.
+  const fileCount = yield* countPayloadFiles(
+    packagedAppDir,
+    new Set([path.join(packagedAppDir, "resources", "server-compile-cache")]),
+  );
   if (fileCount > fileLimit) {
     return yield* new WindowsPackagedPayloadValidationError({
       reason: "file-limit-exceeded",

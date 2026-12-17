@@ -590,6 +590,48 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 
+  it.effect("excludes resources/server-compile-cache from the Windows payload file limit", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fixture = yield* makeWindowsPayloadFixture({ copyUnpackedNatives: true });
+        const cacheDir = path.join(fixture.packagedAppDir, "resources", "server-compile-cache");
+        yield* fs.makeDirectory(cacheDir, { recursive: true });
+        yield* Effect.forEach(
+          Array.from({ length: 100 }, (_, index) => index),
+          (index) => fs.writeFileString(path.join(cacheDir, `chunk-${index}`), "cache"),
+          { concurrency: 16, discard: true },
+        );
+
+        const passed = yield* validateWindowsPackagedPayload({
+          stageDistDir: fixture.stageDistDir,
+          appExecutableName: fixture.appExecutableName,
+          targetArch: "x64",
+          appVersion: WINDOWS_PAYLOAD_FIXTURE_VERSION,
+        });
+        assert.isBelow(passed.fileCount, WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT);
+
+        const extraDir = path.join(fixture.packagedAppDir, "resources", "extra");
+        yield* fs.makeDirectory(extraDir, { recursive: true });
+        yield* Effect.forEach(
+          Array.from({ length: WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT }, (_, index) => index),
+          (index) => fs.writeFileString(path.join(extraDir, `file-${index}.txt`), "extra"),
+          { concurrency: 16, discard: true },
+        );
+
+        const error = yield* validateWindowsPackagedPayload({
+          stageDistDir: fixture.stageDistDir,
+          appExecutableName: fixture.appExecutableName,
+          targetArch: "x64",
+          appVersion: WINDOWS_PAYLOAD_FIXTURE_VERSION,
+        }).pipe(Effect.flip);
+        assert.instanceOf(error, WindowsPackagedPayloadValidationError);
+        assert.equal(error.reason, "file-limit-exceeded");
+      }),
+    ).pipe(Effect.provideService(HostProcess.Platform, "linux")),
+  );
+
   it.effect.each(["x64"] as const)(
     "accepts an embedded archive with the Linux %s node-pty prebuild",
     (targetArch) =>
