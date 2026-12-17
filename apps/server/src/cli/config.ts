@@ -7,7 +7,12 @@ import {
 } from "@t3tools/shared/observability";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { parsePersistedServerObservabilitySettings } from "@t3tools/shared/serverSettings";
-import { DesktopBackendBootstrap, PortSchema } from "@t3tools/contracts";
+import {
+  CloudflareTunnelModeSchema,
+  type CloudflareTunnelMode,
+  DesktopBackendBootstrap,
+  PortSchema,
+} from "@t3tools/contracts";
 import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -94,6 +99,25 @@ const lanFlag = Flag.Boolean("lan").pipe(
   ),
   Flag.optional,
 );
+const cloudflareTunnelFlag = Flag.Literals(
+  "cloudflare-tunnel",
+  CloudflareTunnelModeSchema.literals,
+).pipe(
+  Flag.withDescription(
+    "Expose this server with a standalone Cloudflare Tunnel (off, quick, or token).",
+  ),
+  Flag.optional,
+);
+const cloudflareTunnelTokenFlag = Flag.String("cloudflare-tunnel-token").pipe(
+  Flag.withDescription("Cloudflare Tunnel token when --cloudflare-tunnel token is selected."),
+  Flag.optional,
+);
+const cloudflareTunnelUrlFlag = Flag.String("cloudflare-tunnel-url").pipe(
+  Flag.withDescription(
+    "Public HTTPS URL for a named Cloudflare Tunnel when --cloudflare-tunnel token is selected.",
+  ),
+  Flag.optional,
+);
 
 export const traceFileConfig = Config.String("T3CODE_TRACE_FILE").pipe(
   Config.option,
@@ -175,6 +199,30 @@ const EnvServerConfig = Config.all({
     Config.map(Option.getOrUndefined),
   ),
   lan: Config.Boolean("T3CODE_LAN").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  devaCloudflareTunnelMode: Config.schema(
+    CloudflareTunnelModeSchema,
+    "DEVA_CLOUDFLARE_TUNNEL",
+  ).pipe(Config.option, Config.map(Option.getOrUndefined)),
+  t3CloudflareTunnelMode: Config.schema(
+    CloudflareTunnelModeSchema,
+    "T3CODE_CLOUDFLARE_TUNNEL",
+  ).pipe(Config.option, Config.map(Option.getOrUndefined)),
+  devaCloudflareTunnelToken: Config.Redacted("DEVA_CLOUDFLARE_TUNNEL_TOKEN").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  t3CloudflareTunnelToken: Config.Redacted("T3CODE_CLOUDFLARE_TUNNEL_TOKEN").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  devaCloudflareTunnelUrl: Config.String("DEVA_CLOUDFLARE_TUNNEL_URL").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  t3CloudflareTunnelUrl: Config.String("T3CODE_CLOUDFLARE_TUNNEL_URL").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
 });
 
 const DevAuthTokenConfig = Config.Redacted("T3CODE_DEV_AUTH_TOKEN").pipe(
@@ -211,7 +259,19 @@ export interface CliServerFlags {
   readonly tailscaleServeEnabled: Option.Option<boolean>;
   readonly tailscaleServePort: Option.Option<number>;
   readonly lan: Option.Option<boolean>;
+  readonly cloudflareTunnelMode: Option.Option<CloudflareTunnelMode>;
+  readonly cloudflareTunnelToken: Option.Option<string>;
+  readonly cloudflareTunnelUrl: Option.Option<string>;
 }
+
+export type CliServerFlagsInput = Omit<
+  CliServerFlags,
+  "cloudflareTunnelMode" | "cloudflareTunnelToken" | "cloudflareTunnelUrl"
+> & {
+  readonly cloudflareTunnelMode?: Option.Option<CloudflareTunnelMode>;
+  readonly cloudflareTunnelToken?: Option.Option<string>;
+  readonly cloudflareTunnelUrl?: Option.Option<string>;
+};
 
 export interface CliAuthLocationFlags {
   readonly baseDir: Option.Option<string>;
@@ -246,6 +306,9 @@ export const sharedServerCommandFlags = {
   tailscaleServeEnabled: tailscaleServeFlag,
   tailscaleServePort: tailscaleServePortFlag,
   lan: lanFlag,
+  cloudflareTunnelMode: cloudflareTunnelFlag,
+  cloudflareTunnelToken: cloudflareTunnelTokenFlag,
+  cloudflareTunnelUrl: cloudflareTunnelUrlFlag,
 } as const;
 
 const resolveOptionPrecedence = <Value>(
@@ -274,7 +337,7 @@ export const normalizeServerCwdArgument = Effect.fn("config.normalizeServerCwdAr
 });
 
 export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(function* (
-  flags: CliServerFlags,
+  flags: CliServerFlagsInput,
   cliLogLevel: Option.Option<LogLevel.LogLevel>,
   options?: {
     readonly startupPresentation?: ServerConfig.StartupPresentation;
@@ -306,6 +369,9 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     tailscaleServeEnabled: flags.tailscaleServeEnabled ?? Option.none(),
     tailscaleServePort: flags.tailscaleServePort ?? Option.none(),
     lan: flags.lan ?? Option.none(),
+    cloudflareTunnelMode: flags.cloudflareTunnelMode ?? Option.none(),
+    cloudflareTunnelToken: flags.cloudflareTunnelToken ?? Option.none(),
+    cloudflareTunnelUrl: flags.cloudflareTunnelUrl ?? Option.none(),
   } satisfies CliServerFlags;
   const bootstrapFd = Option.getOrUndefined(normalizedFlags.bootstrapFd) ?? env.bootstrapFd;
   const bootstrapEnvelope =
@@ -430,6 +496,38 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
       Option.fromUndefinedOr(bootstrap?.tailscaleServePort),
     ),
     () => 443,
+  );
+  const cloudflareTunnelMode = Option.getOrElse(
+    resolveOptionPrecedence(
+      normalizedFlags.cloudflareTunnelMode,
+      Option.fromUndefinedOr(env.devaCloudflareTunnelMode),
+      Option.fromUndefinedOr(env.t3CloudflareTunnelMode),
+      Option.fromUndefinedOr(bootstrap?.cloudflareTunnelMode),
+    ),
+    () => "off" as const,
+  );
+  const cloudflareTunnelToken = Option.getOrUndefined(
+    resolveOptionPrecedence(
+      normalizedFlags.cloudflareTunnelToken.pipe(
+        Option.map((value) => Redacted.make(value.trim())),
+      ),
+      Option.fromUndefinedOr(env.devaCloudflareTunnelToken),
+      Option.fromUndefinedOr(env.t3CloudflareTunnelToken),
+      Option.fromUndefinedOr(bootstrap?.cloudflareTunnelToken).pipe(
+        Option.map((value) => Redacted.make(value.trim())),
+      ),
+    ).pipe(Option.filter((token) => Redacted.value(token).trim().length > 0)),
+  );
+  const cloudflareTunnelUrl = Option.getOrUndefined(
+    resolveOptionPrecedence(
+      normalizedFlags.cloudflareTunnelUrl,
+      Option.fromUndefinedOr(env.devaCloudflareTunnelUrl),
+      Option.fromUndefinedOr(env.t3CloudflareTunnelUrl),
+      Option.fromUndefinedOr(bootstrap?.cloudflareTunnelUrl),
+    ).pipe(
+      Option.map((value) => value.trim()),
+      Option.filter((value) => value.length > 0),
+    ),
   );
   const staticDir = devUrl ? undefined : yield* ServerConfig.resolveStaticDir();
   const explicitHost = resolveOptionPrecedence(
@@ -561,6 +659,9 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     logWebSocketEvents,
     tailscaleServeEnabled,
     tailscaleServePort,
+    ...(cloudflareTunnelMode !== "off" ? { cloudflareTunnelMode } : {}),
+    ...(cloudflareTunnelToken === undefined ? {} : { cloudflareTunnelToken }),
+    ...(cloudflareTunnelUrl === undefined ? {} : { cloudflareTunnelUrl }),
   };
 
   return config;

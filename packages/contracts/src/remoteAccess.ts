@@ -2,6 +2,9 @@ import * as Schema from "effect/Schema";
 
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
+export const CloudflareTunnelModeSchema = Schema.Literals(["off", "quick", "token"]);
+export type CloudflareTunnelMode = typeof CloudflareTunnelModeSchema.Type;
+
 export const AdvertisedEndpointProviderKind = Schema.Literals([
   "core",
   "private-network",

@@ -1,6 +1,8 @@
 import {
   DesktopServerExposureModeSchema,
   DesktopUpdateChannelSchema,
+  CloudflareTunnelModeSchema,
+  type CloudflareTunnelMode,
   type DesktopServerExposureMode,
   type DesktopUpdateChannel,
 } from "@t3tools/contracts";
@@ -42,6 +44,8 @@ export interface DesktopSettings {
   readonly serverExposureMode: DesktopServerExposureMode;
   readonly tailscaleServeEnabled: boolean;
   readonly tailscaleServePort: number;
+  readonly cloudflareTunnelMode: CloudflareTunnelMode;
+  readonly cloudflareTunnelUrl: string | null;
   readonly updateChannel: DesktopUpdateChannel;
   readonly updateChannelConfiguredByUser: boolean;
   readonly wslBackendEnabled: boolean;
@@ -84,6 +88,8 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   serverExposureMode: "local-only",
   tailscaleServeEnabled: false,
   tailscaleServePort: DEFAULT_TAILSCALE_SERVE_PORT,
+  cloudflareTunnelMode: "off",
+  cloudflareTunnelUrl: null,
   updateChannel: "latest",
   updateChannelConfiguredByUser: false,
   wslBackendEnabled: false,
@@ -112,6 +118,8 @@ const DesktopSettingsDocument = Schema.Struct({
   serverExposureMode: optionalReadableKey(DesktopServerExposureModeSchema),
   tailscaleServeEnabled: optionalReadableKey(Schema.Boolean),
   tailscaleServePort: optionalReadableKey(Schema.Number),
+  cloudflareTunnelMode: optionalReadableKey(CloudflareTunnelModeSchema),
+  cloudflareTunnelUrl: optionalReadableKey(Schema.NullOr(Schema.String)),
   updateChannel: optionalReadableKey(DesktopUpdateChannelSchema),
   updateChannelConfiguredByUser: optionalReadableKey(Schema.Boolean),
   wslBackendEnabled: optionalReadableKey(Schema.Boolean),
@@ -179,6 +187,10 @@ export class DesktopAppSettings extends Context.Service<
       readonly enabled: boolean;
       readonly port: Option.Option<number>;
     }) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly setCloudflareTunnel: (input: {
+      readonly mode: CloudflareTunnelMode;
+      readonly url: string | null;
+    }) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setUpdateChannel: (
       channel: DesktopUpdateChannel,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
@@ -210,6 +222,25 @@ function normalizeTailscaleServePort(value: unknown): number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65_535
     ? value
     : DEFAULT_TAILSCALE_SERVE_PORT;
+}
+
+function normalizeCloudflareTunnelMode(value: unknown): CloudflareTunnelMode {
+  return value === "quick" || value === "token" ? value : "off";
+}
+
+function normalizeCloudflareTunnelUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
 }
 
 function normalizeWslDistro(value: unknown): string | null {
@@ -246,6 +277,8 @@ function normalizeDesktopSettingsDocument(
       parsed.serverExposureMode === "network-accessible" ? "network-accessible" : "local-only",
     tailscaleServeEnabled: parsed.tailscaleServeEnabled === true,
     tailscaleServePort: normalizeTailscaleServePort(parsed.tailscaleServePort),
+    cloudflareTunnelMode: normalizeCloudflareTunnelMode(parsed.cloudflareTunnelMode),
+    cloudflareTunnelUrl: normalizeCloudflareTunnelUrl(parsed.cloudflareTunnelUrl),
     updateChannel: updateChannelConfiguredByUser
       ? Option.getOrElse(parsedUpdateChannel, () => defaultSettings.updateChannel)
       : defaultSettings.updateChannel,
@@ -284,6 +317,12 @@ function toDesktopSettingsDocument(
   }
   if (settings.tailscaleServePort !== defaults.tailscaleServePort) {
     document.tailscaleServePort = settings.tailscaleServePort;
+  }
+  if (settings.cloudflareTunnelMode !== defaults.cloudflareTunnelMode) {
+    document.cloudflareTunnelMode = settings.cloudflareTunnelMode;
+  }
+  if (settings.cloudflareTunnelUrl !== defaults.cloudflareTunnelUrl) {
+    document.cloudflareTunnelUrl = settings.cloudflareTunnelUrl;
   }
   // A chosen channel is kept even when it matches this build's default: a build on
   // the other channel reads the same file and would otherwise fall back to its own.
@@ -348,6 +387,21 @@ function setTailscaleServe(
         ...settings,
         tailscaleServeEnabled: input.enabled,
         tailscaleServePort: port,
+      };
+}
+
+function setCloudflareTunnel(
+  settings: DesktopSettings,
+  input: { readonly mode: CloudflareTunnelMode; readonly url: string | null },
+): DesktopSettings {
+  const normalizedUrl = normalizeCloudflareTunnelUrl(input.url);
+  return settings.cloudflareTunnelMode === input.mode &&
+    settings.cloudflareTunnelUrl === normalizedUrl
+    ? settings
+    : {
+        ...settings,
+        cloudflareTunnelMode: input.mode,
+        cloudflareTunnelUrl: normalizedUrl,
       };
 }
 
@@ -588,6 +642,14 @@ export const make = Effect.gen(function* () {
 
       return yield* persist((settings) => setTailscaleServe(settings, input));
     }),
+    setCloudflareTunnel: Effect.fn("desktop.settings.setCloudflareTunnel")(function* (input) {
+      yield* Effect.annotateCurrentSpan({
+        mode: input.mode,
+        hasUrl: Boolean(input.url),
+      });
+
+      return yield* persist((settings) => setCloudflareTunnel(settings, input));
+    }),
     setUpdateChannel: Effect.fn("desktop.settings.setUpdateChannel")(function* (channel) {
       yield* Effect.annotateCurrentSpan({ channel });
 
@@ -661,6 +723,9 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
         ),
         setTailscaleServe: Effect.fn("DesktopAppSettings.setTailscaleServe")(function (input) {
           return update((settings) => setTailscaleServe(settings, input));
+        }),
+        setCloudflareTunnel: Effect.fn("DesktopAppSettings.setCloudflareTunnel")(function (input) {
+          return update((settings) => setCloudflareTunnel(settings, input));
         }),
         setUpdateChannel: Effect.fn("DesktopAppSettings.setUpdateChannel")(function (channel) {
           return update((settings) => setUpdateChannel(settings, channel));

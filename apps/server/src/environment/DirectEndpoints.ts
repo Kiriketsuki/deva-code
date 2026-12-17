@@ -25,6 +25,7 @@ import {
 } from "@t3tools/shared/hostClassification";
 
 import * as ServerConfig from "../config.ts";
+import * as CloudflareTunnelRuntime from "../tunnel/CloudflareTunnelRuntime.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
 import {
   isLoopbackHost,
@@ -179,6 +180,9 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const networkInterfaces = yield* HostProcess.NetworkInterfaces;
   const environmentId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
+  const cloudflareTunnel = yield* Effect.serviceOption(
+    CloudflareTunnelRuntime.CloudflareTunnelRuntime,
+  );
   // Only the service default listens on every interface without being asked,
   // so only it checks once whether it runs in a cloud. The check starts now so
   // the first client does not wait for its timeout.
@@ -217,9 +221,16 @@ export const make = Effect.gen(function* () {
       latestBoundCapture !== null && captureSeq < latestBoundCapture.seq
         ? latestBoundCapture.endpoints
         : (latestBoundCapture = { seq: captureSeq, endpoints: bound }).endpoints;
-    return Option.isSome(servedUrl)
-      ? [...endpoints, { kind: "tailnet" as const, httpBaseUrl: servedUrl.value }]
-      : endpoints;
+    const tunnelUrl = Option.isSome(cloudflareTunnel)
+      ? yield* cloudflareTunnel.value.currentPublicUrl
+      : null;
+    return [
+      ...endpoints,
+      ...(Option.isSome(servedUrl)
+        ? [{ kind: "tailnet" as const, httpBaseUrl: servedUrl.value }]
+        : []),
+      ...(tunnelUrl !== null ? [{ kind: "tunnel" as const, httpBaseUrl: tunnelUrl }] : []),
+    ];
   });
 
   const resolve = Effect.gen(function* () {

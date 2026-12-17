@@ -19,6 +19,8 @@ import * as Effect from "effect/Effect";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
+import * as Option from "effect/Option";
+import * as CloudflareTunnelRuntime from "./tunnel/CloudflareTunnelRuntime.ts";
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
@@ -324,12 +326,29 @@ const resolveTailscaleServeConnectionString = Effect.fn("resolveTailscaleServeCo
   },
 );
 
+const resolveCloudflareTunnelConnectionString = Effect.fn(
+  "resolveCloudflareTunnelConnectionString",
+)(function* () {
+  const config = yield* ServerConfig.ServerConfig;
+  const mode = config.cloudflareTunnelMode ?? "off";
+  if (mode === "off") {
+    return undefined;
+  }
+  const tunnelOption = yield* Effect.serviceOption(CloudflareTunnelRuntime.CloudflareTunnelRuntime);
+  if (Option.isNone(tunnelOption)) {
+    return config.cloudflareTunnelUrl ?? undefined;
+  }
+  const publicUrl = yield* tunnelOption.value.waitForReady(Duration.seconds(10));
+  return publicUrl ?? config.cloudflareTunnelUrl ?? undefined;
+});
+
 const issueHeadlessServeAccessInfo = Effect.fn("issueHeadlessServeAccessInfo")(function* (
   awaitTailscaleServePublished: Effect.Effect<boolean>,
 ) {
   const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
   const connectionString =
     (yield* resolveTailscaleServeConnectionString(awaitTailscaleServePublished)) ??
+    (yield* resolveCloudflareTunnelConnectionString()) ??
     (yield* resolveServeConnectionString);
   const issued = yield* serverAuth.issueStartupPairingCredential();
 

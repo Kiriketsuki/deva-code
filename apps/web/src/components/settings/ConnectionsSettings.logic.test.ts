@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  endpointDefaultPreferenceKey,
+  isCloudflareTunnelEndpoint,
   isServerNetworkAccessible,
+  resolveAdvertisedEndpointPairingUrl,
   resolveCurrentOriginPairingUrl,
   selectQrEndpointOption,
   togglePairingScopeSelection,
@@ -83,5 +86,32 @@ describe("isServerNetworkAccessible", () => {
     { authPolicy: "loopback-browser", directEndpoints: served, expected: true },
   ] as const)("$authPolicy with $directEndpoints.length endpoints", (row) => {
     expect(isServerNetworkAccessible(row)).toBe(row.expected);
+  });
+});
+
+describe("Cloudflare Tunnel advertised endpoints", () => {
+  it("prefers https direct pairing and a stable key for Cloudflare Tunnel endpoints", () => {
+    const endpoint = {
+      id: "cloudflare-tunnel:https://deva.example.com",
+      label: "Cloudflare Tunnel",
+      provider: {
+        id: "cloudflare-tunnel",
+        label: "Cloudflare Tunnel",
+        kind: "tunnel",
+        isAddon: true,
+      },
+      httpBaseUrl: "https://deva.example.com/",
+      wsBaseUrl: "wss://deva.example.com/",
+      reachability: "public",
+      compatibility: { hostedHttpsApp: "compatible", desktopApp: "compatible" },
+      source: "desktop-addon",
+      status: "available",
+    } as const;
+
+    expect(isCloudflareTunnelEndpoint(endpoint)).toBe(true);
+    expect(endpointDefaultPreferenceKey(endpoint)).toBe("cloudflare-tunnel:public:https");
+    expect(resolveAdvertisedEndpointPairingUrl(endpoint, "tok123")).toBe(
+      "https://deva.example.com/pair#token=tok123",
+    );
   });
 });

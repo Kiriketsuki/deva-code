@@ -532,6 +532,43 @@ describe("t3 pair", () => {
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  it.effect(
+    "pairs through persisted cloudflareTunnel.publicUrl with --cloudflare-tunnel and rejects conflicting flags",
+    () =>
+      withDescriptorServer((origin) =>
+        Effect.gen(function* () {
+          const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-pair-cf-test-"));
+          yield* persistServerRuntimeState({
+            path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
+            state: {
+              ...(yield* makePersistedServerRuntimeState({
+                config: { host: "127.0.0.1", devUrl: undefined },
+                port: Number(new URL(origin).port),
+              })),
+              cloudflareTunnel: {
+                mode: "quick",
+                status: "active",
+                publicUrl: "https://deva-quick.trycloudflare.com",
+                error: null,
+              },
+            },
+          });
+
+          const stdout = yield* captureStdout(
+            runCli(["pair", "--base-dir", baseDir, "--cloudflare-tunnel"]),
+          );
+          assert.include(stdout, "https://deva-quick.trycloudflare.com/pair#token=");
+
+          const conflictError = yield* provideCliTestLayers(
+            runCli(["pair", "--base-dir", baseDir, "--tailscale", "--cloudflare-tunnel"]).pipe(
+              Effect.flip,
+            ),
+          );
+          assert.include(String(conflictError), "Pass either --tailscale or --cloudflare-tunnel");
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });
 
 describe("auth session revoke", () => {

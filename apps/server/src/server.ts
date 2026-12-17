@@ -3,6 +3,7 @@ import * as DatabaseMigrationProgress from "./persistence/DatabaseMigrationProgr
 import type { RelayManagedEndpointRuntimeConfig } from "@t3tools/contracts/relay";
 import * as Random from "effect/Random";
 import * as EnvironmentKeys from "./cloud/environmentKeys.ts";
+import * as CloudflareTunnelRuntime from "./tunnel/CloudflareTunnelRuntime.ts";
 import * as AssetSigner from "./assets/AssetSigner.ts";
 import * as WorkspacePreviewRevisions from "./assets/WorkspacePreviewRevisions.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
@@ -635,6 +636,7 @@ const layerCloudManagedEndpointRuntime = Layer.mergeAll(
       ),
     ),
   ),
+  CloudflareTunnelRuntime.layer.pipe(Layer.provide(layerRelayClient)),
 );
 
 const layerScheduledTaskWebhookOrigin = Layer.effect(
@@ -1132,14 +1134,67 @@ const layerMakeServer = Layer.unwrap(
 
         // The CLI can read this machine's public address without creating a client session.
         const reachability = yield* ConnectReachability.ConnectReachability;
+        const cloudflareTunnelOption = yield* Effect.serviceOption(
+          CloudflareTunnelRuntime.CloudflareTunnelRuntime,
+        );
+        let latestConnectTunnel = state.connectTunnel;
+        let latestCloudflareTunnel = Option.isSome(cloudflareTunnelOption)
+          ? yield* cloudflareTunnelOption.value.getState
+          : undefined;
+        const publishWithTunnels = () => {
+          const nextState = {
+            ...state,
+            ...(latestConnectTunnel ? { connectTunnel: latestConnectTunnel } : {}),
+            ...(latestCloudflareTunnel && latestCloudflareTunnel.mode !== "off"
+              ? {
+                  cloudflareTunnel: {
+                    mode: latestCloudflareTunnel.mode,
+                    status: latestCloudflareTunnel.status,
+                    publicUrl: latestCloudflareTunnel.publicUrl,
+                    error: latestCloudflareTunnel.error,
+                  },
+                }
+              : {}),
+          };
+          return publish(nextState);
+        };
+        yield* publishWithTunnels();
         yield* reachability.tunnelChanges.pipe(
-          Stream.runForEach((connectTunnel) =>
-            publish(connectTunnel ? { ...state, connectTunnel } : state),
-          ),
+          Stream.runForEach((connectTunnel) => {
+            latestConnectTunnel = connectTunnel ?? undefined;
+            return publishWithTunnels();
+          }),
           Effect.forkScoped,
         );
+        if (Option.isSome(cloudflareTunnelOption)) {
+          yield* cloudflareTunnelOption.value.changes.pipe(
+            Stream.runForEach((cloudflareTunnel) => {
+              latestCloudflareTunnel = cloudflareTunnel;
+              return publishWithTunnels();
+            }),
+            Effect.forkScoped,
+          );
+        }
       }),
     );
+    const layerCloudflareTunnel =
+      (config.cloudflareTunnelMode ?? "off") !== "off"
+        ? Layer.effectDiscard(
+            Effect.gen(function* () {
+              yield* awaitActivation;
+              const server = yield* HttpServer.HttpServer;
+              const address = server.address;
+              if (typeof address === "string" || !("port" in address)) {
+                return;
+              }
+              const cloudflareTunnel = yield* CloudflareTunnelRuntime.CloudflareTunnelRuntime;
+              yield* cloudflareTunnel.start({
+                localHost: loopbackUrlHostForAddress(address),
+                localPort: address.port,
+              });
+            }),
+          )
+        : Layer.empty;
     const layerTailscaleServe = config.tailscaleServeEnabled
       ? Layer.effectDiscard(
           Effect.gen(function* () {
@@ -1414,6 +1469,7 @@ const layerMakeServer = Layer.unwrap(
       layerDesktopReadySignal,
       layerRuntimeState.pipe(Layer.provide(layerLauncher)),
       layerCloudDesiredLinkReconcile,
+      layerCloudflareTunnel,
       HeapSnapshot.layer,
     );
 

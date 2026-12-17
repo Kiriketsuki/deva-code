@@ -3,7 +3,15 @@ import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { SessionPermissions } from "./SessionPermissions";
 import { useSearch } from "@tanstack/react-router";
-import { ChevronRightIcon, EllipsisIcon, PencilIcon, PinIcon, PinOffIcon } from "lucide-react";
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  CopyIcon,
+  EllipsisIcon,
+  PencilIcon,
+  PinIcon,
+  PinOffIcon,
+} from "lucide-react";
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { T, useGT, useMessages, Var, plural, part } from "gt-react";
@@ -19,6 +27,7 @@ import {
   type AuthPairingLink,
   type AuthPairingCredentialResult,
   type AdvertisedEndpoint,
+  type CloudflareTunnelMode,
   type DesktopServerExposureState,
   type DesktopWslState,
   EnvironmentId,
@@ -90,6 +99,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Button } from "../ui/button";
+import { Badge } from "../ui/badge";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { type ServerClientSessionRecord } from "~/environments/primary";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
@@ -123,6 +133,7 @@ import {
 } from "~/state/environments";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { useSetEnvironmentPinned } from "~/hooks/useEnvironmentPin";
+import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useUpdateEnvironmentSettings } from "~/hooks/useSettings";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { environmentIdsKey } from "~/state/environmentAtomList";
@@ -410,6 +421,14 @@ function ConnectionsSettingsContent({
     useState<EnvironmentId | null>(null);
   const [isUpdatingDesktopServerExposure, setIsUpdatingDesktopServerExposure] = useState(false);
   const [isUpdatingTailscaleServe, setIsUpdatingTailscaleServe] = useState(false);
+  const [isUpdatingCloudflareTunnel, setIsUpdatingCloudflareTunnel] = useState(false);
+  const [cloudflareModeDraft, setCloudflareModeDraft] = useState<CloudflareTunnelMode | null>(null);
+  const [cloudflareTokenInput, setCloudflareTokenInput] = useState("");
+  const [cloudflareUrlDraft, setCloudflareUrlDraft] = useState<string | null>(null);
+  const { copyToClipboard: copyCloudflareUrl, isCopied: isCloudflareUrlCopied } =
+    useCopyToClipboard({
+      target: namedClipboardTarget("Cloudflare Tunnel URL"),
+    });
   const [isUpdatingWslBackend, setIsUpdatingWslBackend] = useState(false);
   const [desktopWslMutationError, setDesktopWslMutationError] = useState<string | null>(null);
   type PendingWslChange =
@@ -645,6 +664,61 @@ function ConnectionsSettingsContent({
 
   const handleStartTailscaleServeDisable = () => {
     setDisableTailscaleServeDialogOpen(true);
+  };
+
+  const savedCloudflareTunnel = desktopServerExposureState?.cloudflareTunnel;
+  const cloudflareTunnelMode = cloudflareModeDraft ?? savedCloudflareTunnel?.mode ?? "off";
+  const cloudflareTunnelUrlValue = cloudflareUrlDraft ?? savedCloudflareTunnel?.configuredUrl ?? "";
+  const hasCloudflareTunnelDraftChanges =
+    cloudflareTunnelMode !== (savedCloudflareTunnel?.mode ?? "off") ||
+    cloudflareTokenInput.trim().length > 0 ||
+    cloudflareUrlDraft !== null;
+
+  const handleSaveCloudflareTunnel = async (options?: { readonly clearToken?: boolean }) => {
+    if (
+      !desktopBridge?.setCloudflareTunnel ||
+      primaryEnvironmentId === null ||
+      !readEnvironmentScope(primaryEnvironmentId, AuthEnvironmentMaintainScope)
+    ) {
+      return;
+    }
+    const targetMode = options?.clearToken ? "off" : cloudflareTunnelMode;
+    setIsUpdatingCloudflareTunnel(true);
+    setDesktopServerExposureMutationError(null);
+    const settled = await settlePromise(async () => {
+      const trimmedToken = cloudflareTokenInput.trim();
+      await desktopBridge.setCloudflareTunnel!({
+        mode: targetMode,
+        ...(options?.clearToken
+          ? { clearToken: true }
+          : trimmedToken.length > 0
+            ? { token: trimmedToken }
+            : {}),
+        ...(targetMode === "token" || cloudflareUrlDraft !== null
+          ? { publicUrl: cloudflareTunnelUrlValue.trim() || null }
+          : {}),
+      });
+      setCloudflareModeDraft(null);
+      setCloudflareTokenInput("");
+      setCloudflareUrlDraft(null);
+      refreshDesktopNetworkAccessState();
+    });
+    if (settled._tag === "Failure") {
+      const error = Cause.squash(settled.cause);
+      const message =
+        error instanceof Error
+          ? (thrownErrorMessage(error, m) ?? error.message)
+          : gt`Failed to update Cloudflare Tunnel.`;
+      setDesktopServerExposureMutationError(message);
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not update Cloudflare Tunnel`,
+          description: message,
+        }),
+      );
+    }
+    setIsUpdatingCloudflareTunnel(false);
   };
 
   const handleRevokeDesktopPairingLink = async (id: string) => {
@@ -1183,6 +1257,182 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       managed={tailscaleEnabled ? undefined : remoteClientsDenial}
     />
   );
+  const cloudflareTunnelStatusBadge = (() => {
+    switch (savedCloudflareTunnel?.status) {
+      case "active":
+        return (
+          <Badge variant="success" size="sm">
+            <T>Active</T>
+          </Badge>
+        );
+      case "starting":
+        return (
+          <Badge variant="warning" size="sm">
+            <T>Starting</T>
+          </Badge>
+        );
+      case "error":
+        return (
+          <Badge variant="error" size="sm">
+            <T>Error</T>
+          </Badge>
+        );
+      default:
+        return (
+          <Badge variant="secondary" size="sm">
+            <T>Off</T>
+          </Badge>
+        );
+    }
+  })();
+  const renderCloudflareTunnelRow = () => (
+    <SettingsRow
+      id={searchableSetting("cloudflare-tunnel").id}
+      title={searchableSetting("cloudflare-tunnel").title}
+      description={
+        cloudflareTunnelMode === "quick"
+          ? gt`Starts an ephemeral trycloudflare.com HTTPS URL with zero account setup ($0). URL changes on restart.`
+          : cloudflareTunnelMode === "token"
+            ? gt`Connects using your Cloudflare Zero Trust tunnel token ($0). Keeps a stable custom HTTPS domain.`
+            : gt`Expose this backend directly over HTTPS using standalone cloudflared without a relay.`
+      }
+      status={cloudflareTunnelStatusBadge}
+      control={
+        <ToggleGroup
+          aria-label={gt`Cloudflare Tunnel mode`}
+          value={[cloudflareTunnelMode]}
+          disabled={isUpdatingCloudflareTunnel || !canManageLocalBackend}
+          onValueChange={(next) => {
+            const value = next[0];
+            if (value === "off" || value === "quick" || value === "token") {
+              setCloudflareModeDraft(value);
+            }
+          }}
+        >
+          <Toggle value="off" disabled={isUpdatingCloudflareTunnel}>
+            <T>Off</T>
+          </Toggle>
+          <Toggle
+            value="quick"
+            disabled={isUpdatingCloudflareTunnel || Boolean(remoteClientsDenial)}
+          >
+            <T>Quick</T>
+          </Toggle>
+          <Toggle
+            value="token"
+            disabled={isUpdatingCloudflareTunnel || Boolean(remoteClientsDenial)}
+          >
+            <T>Named</T>
+          </Toggle>
+        </ToggleGroup>
+      }
+      managed={cloudflareTunnelMode === "off" ? remoteClientsDenial : undefined}
+    >
+      <div className="space-y-3">
+        {savedCloudflareTunnel?.error ? (
+          <p className="text-xs text-destructive">{savedCloudflareTunnel.error}</p>
+        ) : null}
+        {savedCloudflareTunnel?.publicUrl ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/40 px-3 py-2">
+            <code className="min-w-0 truncate text-xs text-foreground">
+              {savedCloudflareTunnel.publicUrl}
+            </code>
+            <Button
+              variant="outline"
+              size="compact"
+              onClick={() => copyCloudflareUrl(savedCloudflareTunnel.publicUrl!)}
+            >
+              {isCloudflareUrlCopied ? <CheckIcon /> : <CopyIcon />}
+              {isCloudflareUrlCopied ? <T>Copied</T> : <T>Copy URL</T>}
+            </Button>
+          </div>
+        ) : null}
+        {cloudflareTunnelMode === "token" ? (
+          <div className="space-y-2.5">
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-foreground">
+                <T>Tunnel token</T>
+              </label>
+              <div className="flex items-center gap-2">
+                <Input
+                  type="password"
+                  value={cloudflareTokenInput}
+                  placeholder={
+                    savedCloudflareTunnel?.hasToken
+                      ? gt`Saved (enter a new token to replace)`
+                      : gt`Paste Cloudflare Tunnel token`
+                  }
+                  onChange={(event) => setCloudflareTokenInput(event.target.value)}
+                  disabled={isUpdatingCloudflareTunnel || !canManageLocalBackend}
+                />
+                {savedCloudflareTunnel?.hasToken ? (
+                  <Button
+                    variant="outline"
+                    size="compact"
+                    disabled={isUpdatingCloudflareTunnel || !canManageLocalBackend}
+                    onClick={() => void handleSaveCloudflareTunnel({ clearToken: true })}
+                  >
+                    <T>Clear token</T>
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-foreground">
+                <T>Public HTTPS URL</T>
+              </label>
+              <Input
+                type="url"
+                value={cloudflareTunnelUrlValue}
+                placeholder="https://deva.example.com"
+                onChange={(event) => setCloudflareUrlDraft(event.target.value)}
+                disabled={isUpdatingCloudflareTunnel || !canManageLocalBackend}
+              />
+            </div>
+          </div>
+        ) : null}
+        {hasCloudflareTunnelDraftChanges || cloudflareTunnelMode === "token" ? (
+          <div className="flex items-center justify-end gap-2">
+            {hasCloudflareTunnelDraftChanges ? (
+              <Button
+                variant="outline"
+                size="compact"
+                disabled={isUpdatingCloudflareTunnel}
+                onClick={() => {
+                  setCloudflareModeDraft(null);
+                  setCloudflareTokenInput("");
+                  setCloudflareUrlDraft(null);
+                }}
+              >
+                <T>Reset</T>
+              </Button>
+            ) : null}
+            <Button
+              size="compact"
+              disabled={
+                isUpdatingCloudflareTunnel ||
+                !canManageLocalBackend ||
+                !hasCloudflareTunnelDraftChanges ||
+                (cloudflareTunnelMode === "token" &&
+                  !savedCloudflareTunnel?.hasToken &&
+                  cloudflareTokenInput.trim().length === 0)
+              }
+              onClick={() => void handleSaveCloudflareTunnel()}
+            >
+              {isUpdatingCloudflareTunnel ? (
+                <>
+                  <Spinner size="sm" />
+                  <T>Restarting…</T>
+                </>
+              ) : (
+                <T>Apply &amp; restart</T>
+              )}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    </SettingsRow>
+  );
   const newestPairingLink = visibleDesktopPairingLinks.find(
     (pairingLink) => pairingLink.id === newestPairingLinkId,
   );
@@ -1432,6 +1682,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 {renderNetworkAccessRow()}
                 {renderEndpointRows()}
                 {renderTailscaleRow()}
+                {renderCloudflareTunnelRow()}
                 {renderWslRow()}
               </>
             ) : canManageLocalBackend ? (

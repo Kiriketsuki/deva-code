@@ -1460,6 +1460,15 @@ const SETTINGS_SEARCH_ITEMS = [
     localBackendManagementOnly: true,
   },
   {
+    id: "cloudflare-tunnel",
+    title: msg("Cloudflare Tunnel"),
+    to: "/settings/access",
+    targetId: "connections-environment",
+    searchTerms: [msg("cloudflared quick trycloudflare named token public https url")],
+    desktopOnly: true,
+    localBackendManagementOnly: true,
+  },
+  {
     id: "wsl-backend",
     title: msg("WSL backend"),
     to: "/settings/access",

@@ -415,6 +415,12 @@ export function isTailscaleHttpsEndpoint(endpoint: AdvertisedEndpoint): boolean 
   return endpoint.id.startsWith("tailscale-magicdns:");
 }
 
+export function isCloudflareTunnelEndpoint(endpoint: AdvertisedEndpoint): boolean {
+  return (
+    endpoint.id.startsWith("cloudflare-tunnel:") || endpoint.provider.id === "cloudflare-tunnel"
+  );
+}
+
 export function endpointDefaultPreferenceKey(endpoint: AdvertisedEndpoint): string {
   if (endpoint.id.startsWith("desktop-loopback:")) {
     return "desktop-core:loopback:http";
@@ -430,6 +436,9 @@ export function endpointDefaultPreferenceKey(endpoint: AdvertisedEndpoint): stri
   }
   if (isTailscaleHttpsEndpoint(endpoint)) {
     return "tailscale:magicdns:https";
+  }
+  if (isCloudflareTunnelEndpoint(endpoint)) {
+    return "cloudflare-tunnel:public:https";
   }
 
   let scheme = "unknown";

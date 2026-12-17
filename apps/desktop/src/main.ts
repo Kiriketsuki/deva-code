@@ -169,6 +169,7 @@ const layerDesktopSsh = layerDesktopSshEnvironment.pipe(
 const layerDesktopServerExposure = DesktopServerExposure.layer.pipe(
   Layer.provideMerge(DesktopNetworkInterfaces.layer),
   Layer.provideMerge(layerDesktopFoundation),
+  Layer.provide(ElectronSafeStorage.layer),
 );
 
 const layerDesktopPreview = PreviewManager.layer.pipe(

@@ -232,6 +232,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
           setMainWindowBounds: () => Effect.die("unexpected main window bounds update"),
           setServerExposureMode: () => Effect.die("unexpected server exposure update"),
           setTailscaleServe: () => Effect.die("unexpected Tailscale Serve update"),
+          setCloudflareTunnel: () => Effect.die("unexpected Cloudflare Tunnel update"),
           setUpdateChannel: (channel) =>
             setUpdateChannelError
               ? Effect.fail(setUpdateChannelError)

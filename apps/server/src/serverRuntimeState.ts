@@ -4,6 +4,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { CloudflareTunnelModeSchema } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { formatHostForUrl, isWildcardHost } from "@t3tools/shared/hostClassification";
 import packageJson from "../package.json" with { type: "json" };
@@ -15,6 +16,13 @@ export const RuntimeConnectTunnel = Schema.Struct({
   unreachable: Schema.Boolean,
 });
 
+export const RuntimeCloudflareTunnel = Schema.Struct({
+  mode: CloudflareTunnelModeSchema,
+  status: Schema.Literals(["disabled", "starting", "active", "error"]),
+  publicUrl: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+});
+
 export const PersistedServerRuntimeState = Schema.Struct({
   version: Schema.Literal(1),
   pid: Schema.Int,
@@ -24,6 +32,7 @@ export const PersistedServerRuntimeState = Schema.Struct({
   port: Schema.Int,
   origin: Schema.String,
   connectTunnel: Schema.optional(RuntimeConnectTunnel),
+  cloudflareTunnel: Schema.optional(RuntimeCloudflareTunnel),
   // Dev is single-origin: browsers must pair through this URL, not `origin`.
   devUrl: Schema.optional(Schema.String),
   startedAt: Schema.String,

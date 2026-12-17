@@ -667,4 +667,62 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       });
     }),
   );
+
+  it.effect(
+    "resolves cloudflare tunnel config across flags, DEVA env vars, and desktop bootstrap",
+    () =>
+      Effect.gen(function* () {
+        const { join } = yield* Path.Path;
+        const baseDir = join(NodeOS.tmpdir(), "t3-cli-config-cf-tunnel");
+        const fd = yield* openBootstrapFd(
+          makeDesktopBootstrap({
+            t3Home: baseDir,
+            port: 4888,
+            cloudflareTunnelMode: "token",
+            cloudflareTunnelToken: "boot-token",
+            cloudflareTunnelUrl: "https://boot.example.com",
+          }),
+        );
+
+        const fromBootstrap = yield* resolveServerConfig(
+          {
+            ...minimalWebFlags(baseDir),
+            mode: Option.some("desktop"),
+            port: Option.some(4888),
+            bootstrapFd: Option.some(fd),
+          },
+          Option.none(),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+              NetService.layer,
+            ),
+          ),
+        );
+        expect(fromBootstrap.cloudflareTunnelMode).toBe("token");
+        expect(fromBootstrap.cloudflareTunnelUrl).toBe("https://boot.example.com");
+
+        const fromEnv = yield* resolveServerConfig(
+          {
+            ...minimalWebFlags(baseDir),
+          },
+          Option.none(),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: {
+                    DEVA_CLOUDFLARE_TUNNEL: "quick",
+                  },
+                }),
+              ),
+              NetService.layer,
+            ),
+          ),
+        );
+        expect(fromEnv.cloudflareTunnelMode).toBe("quick");
+      }),
+  );
 });

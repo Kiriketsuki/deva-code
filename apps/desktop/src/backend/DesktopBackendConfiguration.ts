@@ -87,6 +87,12 @@ const DESKTOP_BACKEND_ENV_NAMES = [
   "T3CODE_DESKTOP_HTTPS_ENDPOINTS",
   "T3CODE_TAILSCALE_SERVE",
   "T3CODE_TAILSCALE_SERVE_PORT",
+  "DEVA_CLOUDFLARE_TUNNEL",
+  "DEVA_CLOUDFLARE_TUNNEL_TOKEN",
+  "DEVA_CLOUDFLARE_TUNNEL_URL",
+  "T3CODE_CLOUDFLARE_TUNNEL",
+  "T3CODE_CLOUDFLARE_TUNNEL_TOKEN",
+  "T3CODE_CLOUDFLARE_TUNNEL_URL",
 ] as const;
 
 // Windows forwards these variables into WSL only through WSLENV.
@@ -552,6 +558,15 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       shellEnvironmentPrepared: input.shellEnvironmentPrepared,
       tailscaleServeEnabled: backendExposure.tailscaleServeEnabled,
       tailscaleServePort: backendExposure.tailscaleServePort,
+      ...(backendExposure.cloudflareTunnelMode && backendExposure.cloudflareTunnelMode !== "off"
+        ? { cloudflareTunnelMode: backendExposure.cloudflareTunnelMode }
+        : {}),
+      ...(backendExposure.cloudflareTunnelToken
+        ? { cloudflareTunnelToken: backendExposure.cloudflareTunnelToken }
+        : {}),
+      ...(backendExposure.cloudflareTunnelUrl
+        ? { cloudflareTunnelUrl: backendExposure.cloudflareTunnelUrl }
+        : {}),
       desktopTelemetryFd: 4,
       desktopTelemetryControlFd: 5,
       desktopAppUpdate: input.desktopAppUpdate,

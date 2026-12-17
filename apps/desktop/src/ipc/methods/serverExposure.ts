@@ -2,6 +2,7 @@ import {
   AdvertisedEndpoint,
   DesktopServerExposureModeSchema,
   DesktopServerExposureStateSchema,
+  DesktopSetCloudflareTunnelInputSchema,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -53,6 +54,21 @@ export const setTailscaleServeEnabled = DesktopIpc.makeIpcMethod({
       yield* lifecycle.relaunch(
         change.state.tailscaleServeEnabled ? "tailscale-serve-enabled" : "tailscale-serve-disabled",
       );
+    }
+    return change.state;
+  }),
+});
+
+export const setCloudflareTunnel = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.SET_CLOUDFLARE_TUNNEL_CHANNEL,
+  payload: DesktopSetCloudflareTunnelInputSchema,
+  result: DesktopServerExposureStateSchema,
+  handler: Effect.fn("desktop.ipc.serverExposure.setCloudflareTunnel")(function* (input) {
+    const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+    const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+    const change = yield* serverExposure.setCloudflareTunnel(input);
+    if (change.requiresRelaunch) {
+      yield* lifecycle.relaunch(`cloudflareTunnelMode=${input.mode}`);
     }
     return change.state;
   }),

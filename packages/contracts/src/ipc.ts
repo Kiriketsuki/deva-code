@@ -11,7 +11,11 @@ import type {
   BrowserImportSourceId,
 } from "./browserImport.ts";
 import { AuthAccessTokenResult, AuthSessionState } from "./auth.ts";
-import { AdvertisedEndpoint } from "./remoteAccess.ts";
+import {
+  AdvertisedEndpoint,
+  CloudflareTunnelModeSchema,
+  type CloudflareTunnelMode,
+} from "./remoteAccess.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import { type ClientSettings, type QuitConfirmationMode, SnapShotShortcut } from "./settings.ts";
 import type { EditorId } from "./editor.ts";
@@ -524,12 +528,54 @@ export const DesktopServerExposureModeSchema = Schema.Literals([
   "network-accessible",
 ]);
 
+export const DesktopCloudflareTunnelStatusValueSchema = Schema.Literals([
+  "disabled",
+  "starting",
+  "active",
+  "error",
+]);
+export type DesktopCloudflareTunnelStatusValue =
+  typeof DesktopCloudflareTunnelStatusValueSchema.Type;
+
+export interface DesktopCloudflareTunnelStatus {
+  status: DesktopCloudflareTunnelStatusValue;
+  mode: CloudflareTunnelMode;
+  publicUrl: string | null;
+  error: string | null;
+  hasToken: boolean;
+  configuredUrl: string | null;
+}
+
+export const DesktopCloudflareTunnelStatusSchema = Schema.Struct({
+  status: DesktopCloudflareTunnelStatusValueSchema,
+  mode: CloudflareTunnelModeSchema,
+  publicUrl: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+  hasToken: Schema.Boolean,
+  configuredUrl: Schema.NullOr(Schema.String),
+});
+
+export interface DesktopSetCloudflareTunnelInput {
+  mode: CloudflareTunnelMode;
+  token?: string | null;
+  publicUrl?: string | null;
+  clearToken?: boolean;
+}
+
+export const DesktopSetCloudflareTunnelInputSchema = Schema.Struct({
+  mode: CloudflareTunnelModeSchema,
+  token: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  publicUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  clearToken: Schema.optionalKey(Schema.Boolean),
+});
+
 export interface DesktopServerExposureState {
   mode: DesktopServerExposureMode;
   endpointUrl: string | null;
   advertisedHost: string | null;
   tailscaleServeEnabled: boolean;
   tailscaleServePort: number;
+  cloudflareTunnel?: DesktopCloudflareTunnelStatus;
 }
 
 export const DesktopServerExposureStateSchema = Schema.Struct({
@@ -538,6 +584,7 @@ export const DesktopServerExposureStateSchema = Schema.Struct({
   advertisedHost: Schema.NullOr(Schema.String),
   tailscaleServeEnabled: Schema.Boolean,
   tailscaleServePort: Schema.Number,
+  cloudflareTunnel: Schema.optionalKey(DesktopCloudflareTunnelStatusSchema),
 });
 
 export interface PickFolderOptions {
@@ -1205,6 +1252,9 @@ export interface DesktopBridge {
     readonly enabled: boolean;
     readonly port?: number;
   }) => Promise<DesktopServerExposureState>;
+  setCloudflareTunnel?: (
+    input: DesktopSetCloudflareTunnelInput,
+  ) => Promise<DesktopServerExposureState>;
   getAdvertisedEndpoints: () => Promise<readonly AdvertisedEndpoint[]>;
   getWslState: () => Promise<DesktopWslState>;
   setWslBackendEnabled: (enabled: boolean) => Promise<DesktopWslState>;

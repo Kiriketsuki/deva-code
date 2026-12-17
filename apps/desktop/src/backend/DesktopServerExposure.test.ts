@@ -14,6 +14,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopManagedPolicy from "../app/DesktopManagedPolicy.ts";
+import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
 import * as DesktopNetworkInterfaces from "./DesktopNetworkInterfaces.ts";
 import * as DesktopServerExposure from "./DesktopServerExposure.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
@@ -68,11 +69,15 @@ function layerMockSpawner(statusJson: string | (() => string) = "{}", onSpawn?: 
   );
 }
 
-function layerEnvironmentFor(baseDir: string, env: Record<string, string | undefined> = {}) {
+function layerEnvironmentFor(
+  baseDir: string,
+  env: Record<string, string | undefined> = {},
+  platform: NodeJS.Platform = "darwin",
+) {
   return DesktopEnvironment.layer({
     dirname: "/repo/apps/desktop/src",
     homeDirectory: baseDir,
-    platform: "darwin",
+    platform,
     processArch: "x64",
     appVersion: "1.2.3",
     appPath: "/repo",
@@ -94,17 +99,19 @@ function layer(input: {
   readonly baseDir: string;
   readonly networkInterfaces?: DesktopNetworkInterfaces.NetworkInterfaces;
   readonly env?: Record<string, string | undefined>;
+  readonly platform?: NodeJS.Platform;
   readonly spawnerLayer?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
   readonly desktopSettingsLayer?: Layer.Layer<DesktopAppSettings.DesktopAppSettings>;
   readonly managedPolicyLayer?: Layer.Layer<DesktopManagedPolicy.DesktopManagedPolicy>;
+  readonly safeStorageLayer?: Layer.Layer<ElectronSafeStorage.ElectronSafeStorage>;
 }) {
   const env = { T3CODE_HOME: input.baseDir, ...input.env };
-  const layerEnvironment = layerEnvironmentFor(input.baseDir, env);
+  const layerEnvironment = layerEnvironmentFor(input.baseDir, env, input.platform);
   const layerNetwork = Layer.succeed(DesktopNetworkInterfaces.DesktopNetworkInterfaces, {
     read: Effect.succeed(input.networkInterfaces ?? emptyNetworkInterfaces),
   });
 
-  return DesktopServerExposure.layer.pipe(
+  const baseLayer = DesktopServerExposure.layer.pipe(
     Layer.provideMerge(input.desktopSettingsLayer ?? DesktopAppSettings.layer),
     Layer.provideMerge(input.managedPolicyLayer ?? DesktopManagedPolicy.layerTest()),
     Layer.provideMerge(NodeFileSystem.layer),
@@ -114,6 +121,7 @@ function layer(input: {
     Layer.provideMerge(DesktopConfig.layerTest(env)),
     Layer.provideMerge(layerEnvironment),
   );
+  return input.safeStorageLayer ? baseLayer.pipe(Layer.provide(input.safeStorageLayer)) : baseLayer;
 }
 
 const withHarness = <A, E, R>(
@@ -131,6 +139,10 @@ const withHarness = <A, E, R>(
   spawnerLayer?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>,
   desktopSettingsLayer?: Layer.Layer<DesktopAppSettings.DesktopAppSettings>,
   managedPolicyLayer?: Layer.Layer<DesktopManagedPolicy.DesktopManagedPolicy>,
+  extra?: {
+    readonly platform?: NodeJS.Platform;
+    readonly safeStorageLayer?: Layer.Layer<ElectronSafeStorage.ElectronSafeStorage>;
+  },
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -143,9 +155,11 @@ const withHarness = <A, E, R>(
           baseDir,
           networkInterfaces,
           env,
+          ...(extra?.platform ? { platform: extra.platform } : {}),
           ...(spawnerLayer ? { spawnerLayer } : {}),
           ...(desktopSettingsLayer ? { desktopSettingsLayer } : {}),
           ...(managedPolicyLayer ? { managedPolicyLayer } : {}),
+          ...(extra?.safeStorageLayer ? { safeStorageLayer: extra.safeStorageLayer } : {}),
         }),
       ),
     );
@@ -226,6 +240,14 @@ describe("DesktopServerExposure", () => {
           advertisedHost: "192.168.1.20",
           tailscaleServeEnabled: false,
           tailscaleServePort: 443,
+          cloudflareTunnel: {
+            mode: "off",
+            status: "disabled",
+            publicUrl: null,
+            configuredUrl: null,
+            hasToken: false,
+            error: null,
+          },
         });
 
         const backendConfig = yield* serverExposure.backendConfig;
@@ -451,6 +473,167 @@ describe("DesktopServerExposure", () => {
             statusReads += 1;
           },
         ),
+      );
+    },
+  );
+
+  it.effect("probes Tailscale in local-only mode on win32 while skipping on darwin", () =>
+    Effect.gen(function* () {
+      const tailscaleStatusJson = JSON.stringify({
+        Self: { DNSName: "win-desktop.tail.ts.net.", TailscaleIPs: ["100.90.1.2"] },
+      });
+
+      let darwinReads = 0;
+      yield* withHarness(
+        tailnetNetworkInterfaces,
+        Effect.gen(function* () {
+          const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+          yield* serverExposure.configureFromSettings({ port: 4173 });
+          const endpoints = yield* serverExposure.getAdvertisedEndpoints;
+          assert.equal(darwinReads, 0);
+          assert.deepEqual(
+            endpoints.map((endpoint) => endpoint.httpBaseUrl),
+            ["http://127.0.0.1:4173/"],
+          );
+        }),
+        {},
+        layerMockSpawner(
+          () => tailscaleStatusJson,
+          () => {
+            darwinReads += 1;
+          },
+        ),
+        undefined,
+        undefined,
+        { platform: "darwin" },
+      );
+
+      let winReads = 0;
+      yield* withHarness(
+        tailnetNetworkInterfaces,
+        Effect.gen(function* () {
+          const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+          yield* serverExposure.configureFromSettings({ port: 4173 });
+          const endpoints = yield* serverExposure.getAdvertisedEndpoints;
+          assert.equal(winReads, 1);
+          assert.deepEqual(
+            endpoints.map((endpoint) => endpoint.httpBaseUrl),
+            [
+              "http://127.0.0.1:4173/",
+              "http://100.90.1.2:4173/",
+              "https://win-desktop.tail.ts.net/",
+            ],
+          );
+        }),
+        {},
+        layerMockSpawner(
+          () => tailscaleStatusJson,
+          () => {
+            winReads += 1;
+          },
+        ),
+        undefined,
+        undefined,
+        { platform: "win32" },
+      );
+    }),
+  );
+
+  it.effect(
+    "persists Cloudflare Tunnel settings, encrypts the token via safeStorage, and advertises live endpoints",
+    () => {
+      const safeStorageLayer = Layer.succeed(ElectronSafeStorage.ElectronSafeStorage, {
+        isEncryptionAvailable: Effect.succeed(true),
+        encryptString: (value) =>
+          Effect.succeed(encoder.encode(`enc:${Buffer.from(value, "utf8").toString("base64")}`)),
+        decryptString: (bytes) => {
+          const text = new TextDecoder().decode(bytes);
+          return Effect.succeed(
+            text.startsWith("enc:") ? Buffer.from(text.slice(4), "base64").toString("utf8") : "",
+          );
+        },
+        selectedStorageBackend: Effect.succeedNone,
+      });
+
+      return withHarness(
+        emptyNetworkInterfaces,
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const environment = yield* DesktopEnvironment.DesktopEnvironment;
+          const settings = yield* DesktopAppSettings.DesktopAppSettings;
+          const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+
+          yield* settings.load;
+          yield* serverExposure.configureFromSettings({ port: 4173 });
+
+          const updated = yield* serverExposure.setCloudflareTunnel({
+            mode: "token",
+            token: "cf-secret-tunnel-token",
+            publicUrl: "https://deva.example.com/custom-path",
+          });
+          assert.isTrue(updated.requiresRelaunch);
+          assert.equal(updated.state.cloudflareTunnel?.mode, "token");
+          assert.equal(updated.state.cloudflareTunnel?.hasToken, true);
+          assert.equal(updated.state.cloudflareTunnel?.configuredUrl, "https://deva.example.com");
+
+          const tokenPath = environment.path.join(
+            environment.stateDir,
+            "cloudflare-tunnel-token.enc",
+          );
+          const rawTokenBytes = yield* fileSystem.readFileString(tokenPath);
+          assert.notInclude(rawTokenBytes, "cf-secret-tunnel-token");
+
+          const persistedSettings = yield* fileSystem.readFileString(
+            environment.desktopSettingsPath,
+          );
+          assert.notInclude(persistedSettings, "cf-secret-tunnel-token");
+
+          // Verify a restarted exposure service decrypts the saved token and surfaces active endpoint state.
+          yield* fileSystem.makeDirectory(environment.stateDir, { recursive: true });
+          yield* fileSystem.writeFileString(
+            environment.path.join(environment.stateDir, "server-runtime.json"),
+            JSON.stringify({
+              pid: process.pid,
+              cloudflareTunnel: {
+                mode: "token",
+                status: "active",
+                publicUrl: "https://deva.example.com",
+                error: null,
+              },
+            }),
+          );
+
+          const reloadedState = yield* serverExposure.configureFromSettings({ port: 4173 });
+          assert.equal(reloadedState.cloudflareTunnel?.hasToken, true);
+          assert.equal(reloadedState.cloudflareTunnel?.status, "active");
+          assert.equal(reloadedState.cloudflareTunnel?.publicUrl, "https://deva.example.com");
+          const backendCfg = yield* serverExposure.backendConfig;
+          assert.equal(backendCfg.cloudflareTunnelMode, "token");
+          assert.equal(backendCfg.cloudflareTunnelToken, "cf-secret-tunnel-token");
+          assert.equal(backendCfg.cloudflareTunnelUrl, "https://deva.example.com");
+
+          const endpoints = yield* serverExposure.getAdvertisedEndpoints;
+          assert.deepEqual(
+            endpoints.map((endpoint) => [endpoint.provider.id, endpoint.httpBaseUrl]),
+            [
+              ["desktop-core", "http://127.0.0.1:4173/"],
+              ["cloudflare-tunnel", "https://deva.example.com/"],
+            ],
+          );
+
+          const cleared = yield* serverExposure.setCloudflareTunnel({
+            mode: "off",
+            clearToken: true,
+          });
+          assert.isTrue(cleared.requiresRelaunch);
+          assert.equal(cleared.state.cloudflareTunnel?.hasToken, false);
+          assert.isFalse(yield* fileSystem.exists(tokenPath));
+        }),
+        {},
+        undefined,
+        undefined,
+        undefined,
+        { platform: "win32", safeStorageLayer },
       );
     },
   );

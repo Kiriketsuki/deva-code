@@ -8,7 +8,7 @@ import * as Path from "effect/Path";
 import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
-import type { OtlpEndpointSource } from "@t3tools/contracts";
+import type { CloudflareTunnelMode, OtlpEndpointSource } from "@t3tools/contracts";
 import { sweepStalePendingAttachments } from "./attachmentStore.ts";
 import { markNoCopyOnWrite } from "./noCopyOnWrite.ts";
 import {
@@ -112,6 +112,9 @@ export class ServerConfig extends Context.Service<
     readonly logWebSocketEvents: boolean;
     readonly tailscaleServeEnabled: boolean;
     readonly tailscaleServePort: number;
+    readonly cloudflareTunnelMode?: CloudflareTunnelMode | undefined;
+    readonly cloudflareTunnelToken?: Redacted.Redacted<string> | undefined;
+    readonly cloudflareTunnelUrl?: string | undefined;
   }
 >()("t3/config/ServerConfig") {
   static readonly layerTest = (

@@ -116,6 +116,28 @@ export class MagicDnsNameMissingError extends Schema.TaggedError<MagicDnsNameMis
   }
 }
 
+export class PairTransportConflictError extends Schema.TaggedError<PairTransportConflictError>()(
+  "PairTransportConflictError",
+  {},
+) {
+  override get message(): string {
+    return "Pass either --tailscale or --cloudflare-tunnel, not both.";
+  }
+}
+
+export class CloudflareTunnelNotActiveError extends Schema.TaggedError<CloudflareTunnelNotActiveError>()(
+  "CloudflareTunnelNotActiveError",
+  {
+    status: Schema.String,
+    detail: Schema.optional(Schema.String),
+  },
+) {
+  override get message(): string {
+    const suffix = this.detail ? ` (${this.detail})` : "";
+    return `Standalone Cloudflare Tunnel is not active (status: ${this.status})${suffix}. Start the server with \`--cloudflare-tunnel quick\` or \`--cloudflare-tunnel token\` (or enable Cloudflare Tunnel in Desktop Settings).`;
+  }
+}
+
 export class TailscaleServeNotEnabledError extends Schema.TaggedError<TailscaleServeNotEnabledError>()(
   "TailscaleServeNotEnabledError",
   {},
@@ -528,6 +550,11 @@ const tailscaleServePortFlag = Flag.Int("tailscale-serve-port").pipe(
   Flag.withDefault(DEFAULT_TAILSCALE_SERVE_PORT),
 );
 
+const cloudflareTunnelFlag = Flag.Boolean("cloudflare-tunnel").pipe(
+  Flag.withDescription("Pair through the active standalone Cloudflare Tunnel public HTTPS URL."),
+  Flag.withDefault(false),
+);
+
 export const pairCommand = Command.make("pair", {
   baseDir: baseDirFlag,
   scopes: authScopesFlag(AuthStandardClientScopes),
@@ -535,6 +562,7 @@ export const pairCommand = Command.make("pair", {
   label: labelFlag,
   tailscale: tailscaleFlag,
   tailscaleServePort: tailscaleServePortFlag,
+  cloudflareTunnel: cloudflareTunnelFlag,
 }).pipe(
   Command.withDescription(
     "Mint a pairing token for a running T3 Code server and print it as a QR code.",
@@ -565,6 +593,9 @@ export const pairCommand = Command.make("pair", {
 
       const notes: Array<string> = [];
       let pairingBaseUrl: string;
+      if (flags.tailscale && flags.cloudflareTunnel) {
+        return yield* new PairTransportConflictError({});
+      }
       if (flags.tailscale) {
         // Serve stays on after this command exits, so refuse before turning it on.
         const policy = yield* ManagedPolicy.ManagedPolicy.pipe(Effect.provide(ManagedPolicy.layer));
@@ -580,8 +611,32 @@ export const pairCommand = Command.make("pair", {
         });
         pairingBaseUrl = resolved.baseUrl;
         notes.push(...resolved.notes);
+      } else if (flags.cloudflareTunnel) {
+        const policy = yield* ManagedPolicy.ManagedPolicy.pipe(Effect.provide(ManagedPolicy.layer));
+        if (!ManagedLimits.allowsRemoteClients(policy)) {
+          return yield* ManagedLimits.refuseRemoteClients(
+            policy,
+            "so Cloudflare Tunnel pairing cannot be used",
+          );
+        }
+        const tunnelState = target.state.cloudflareTunnel;
+        if (!tunnelState || tunnelState.status !== "active" || !tunnelState.publicUrl) {
+          return yield* new CloudflareTunnelNotActiveError({
+            status: tunnelState?.status ?? "disabled",
+            ...(tunnelState?.error ? { detail: tunnelState.error } : {}),
+          });
+        }
+        pairingBaseUrl = tunnelState.publicUrl;
       } else {
         pairingBaseUrl = resolveDirectPairingBaseUrl(target.state, yield* HostProcess.Platform);
+        if (
+          target.state.cloudflareTunnel?.status === "active" &&
+          target.state.cloudflareTunnel.publicUrl
+        ) {
+          notes.push(
+            `Standalone Cloudflare Tunnel is active at ${target.state.cloudflareTunnel.publicUrl}; re-run with --cloudflare-tunnel to pair through it.`,
+          );
+        }
         if (isLoopbackHost(new URL(pairingBaseUrl).hostname)) {
           notes.push(
             "This URL is only reachable from this machine. To reach it from your other devices, run `t3 up`, or re-run with --tailscale.",
