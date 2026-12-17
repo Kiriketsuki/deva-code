@@ -1,36 +1,48 @@
-<!--
-Read CONTRIBUTING.md before opening a PR. Review capacity is limited, and meeting
-the requirements does not guarantee review or merging. Solve one underlying problem.
-The same requirements apply to drafts. Draft status does not defer triage or closure.
-Use a conventional commit title in plain language, such as "fix(web): new threads no longer spike CPU".
--->
+## PR Naming Convention
 
-## Problem
+Use a Conventional Commits title: `<type>[(scope)]: <Description>`. The `ci`
+check rejects any other form. It has no `epic` or `saga` type.
 
-<!-- Explain the problem in a sentence or two. Include expected behavior and
-reproduction steps or environment where relevant. -->
+| Issue type | PR Title Format          |
+| ---------- | ------------------------ |
+| Epic       | `feat: Name of Epic`     |
+| Feature    | `feat: Name of Feature`  |
+| Task       | `chore: Name of Task`    |
+| Bug        | `fix: Name of Bug`       |
+| Hotfix     | `hotfix: Name of Hotfix` |
 
-## Change
+> Every PR merges with a squash merge. Give each commit on your branch a clear message, because the squash puts them into one commit on main.
 
-<!-- Explain how this fixes the problem. If it spans components or clients,
-explain why those changes are needed for the same fix. Split independent fixes. -->
+---
 
-## Scope
+## Summary
 
-<!-- We accept bug fixes, not features. Link the issue that shows the bug. For a
-small fix of an obvious bug, say why it needs no issue. If a maintainer asked for
-this PR, link the request. -->
+<!-- Describe what this PR does and why. One paragraph is fine. -->
 
-## Verification
+Closes #<!-- issue number -->
 
-<!-- Describe the focused tests or manual checks you ran and the observed results
-for the changed behavior. Ephemeral repro output or before/after captures satisfy
-verification when a narrow fix does not warrant a permanent CI test ("Tests kept: none"
-is fine). State anything you could not check. "Tests pass" alone is insufficient;
-broad repo-wide checks are not required.
+---
 
-For UI changes, include clear before/after screenshots. Include a short recording
-when motion, timing, transitions, or interaction details are needed to demonstrate
-the change. Upload evidence to GitHub and embed or link it here. Never commit PR-only assets. -->
+## Changes
 
-<!-- If you used an agent, end with the model and harness that did the work. -->
+<!-- Brief bullet list of what changed. -->
+
+-
+
+---
+
+## Testing
+
+<!-- Describe how you tested this change. -->
+
+### Pre-PR checklist
+
+- [ ] Tests pass locally
+- [ ] No regressions introduced
+- [ ] Documentation updated if needed
+
+---
+
+## Notes for reviewers
+
+<!-- Anything a reviewer should pay special attention to, or known limitations. -->

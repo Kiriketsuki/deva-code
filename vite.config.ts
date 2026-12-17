@@ -348,6 +348,16 @@ export default defineConfig({
   fmt: {
     ignorePatterns: [
       ".repos/**",
+      // Owned by ktemplate (.ktemplate/lock.json hashes verify exact bytes).
+      ".ktemplate/**",
+      "ktemplate.json",
+      "hierarchy.json",
+      "cliff.toml",
+      ".github/workflows/ci.yml",
+      ".github/workflows/release.yml",
+      ".github/workflows/ste-lint.yml",
+      ".github/workflows/issue-branch-handler.yml",
+      ".github/actions/sanitize-branch-name/**",
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
       ".macroscope/ignore.md",
       ".alchemy",
