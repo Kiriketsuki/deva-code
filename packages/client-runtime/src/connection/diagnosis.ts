@@ -402,7 +402,7 @@ function helpSection(
   }
 }
 
-const T3_CONNECT_NAME = "T3 Connect";
+const T3_CONNECT_NAME = "Deva Connect";
 
 const HOP_ORDER = {
   relay: ["device", "relay", "tunnel", "server"],

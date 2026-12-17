@@ -9,11 +9,11 @@ import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
 
 declare const __T3CODE_BUILD_RELAY_URL__: string | undefined;
-declare const __T3CODE_BUILD_CHANNEL__: "nightly" | "latest" | undefined;
 declare const __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: string | undefined;
 declare const __T3CODE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__: string | undefined;
 declare const __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__: string | undefined;
@@ -102,31 +102,42 @@ export function resolveRelayClientTracingConfig(
 }
 
 function makeRelayUrlConfig(fallback = buildTimeRelayUrl) {
-  const runtimeConfig = Config.NonEmptyString("T3CODE_RELAY_URL");
-  return (fallback ? runtimeConfig.pipe(Config.withDefault(fallback)) : runtimeConfig).pipe(
-    Config.mapEffect(validateRelayUrl),
+  return Config.all({
+    deva: Config.option(Config.NonEmptyString("DEVA_RELAY_URL")),
+    t3: Config.option(Config.NonEmptyString("T3CODE_RELAY_URL")),
+  }).pipe(
+    Config.mapEffect(({ deva, t3 }) => {
+      const value =
+        Option.getOrUndefined(deva)?.trim() || Option.getOrUndefined(t3)?.trim() || fallback;
+      return validateRelayUrl(value);
+    }),
   );
 }
 
 export const relayUrlConfig = makeRelayUrlConfig();
+
+export const optionalHostedAppUrlConfig = Config.all({
+  deva: Config.option(Config.NonEmptyString("DEVA_HOSTED_APP_URL")),
+  t3: Config.option(Config.NonEmptyString("T3CODE_HOSTED_APP_URL")),
+}).pipe(
+  Config.mapEffect(({ deva, t3 }) => {
+    const value = Option.getOrUndefined(deva)?.trim() || Option.getOrUndefined(t3)?.trim();
+    if (!value) {
+      return Effect.succeed(Option.none<string>());
+    }
+    return validateHostedAppUrl(value).pipe(Effect.asSome);
+  }),
+);
 
 export const hostedAppUrlConfig = makePublicValueConfig(
   "T3CODE_HOSTED_APP_URL",
   DEFAULT_HOSTED_APP_URL,
 ).pipe(Config.mapEffect(validateHostedAppUrl));
 
-const NIGHTLY_HOSTED_APP_URL = "https://nightly.app.t3.codes";
-
 /**
- * Where agent sign-ins on the T3 Connect address are approved. A nightly build defaults to the
- * nightly hosted app, which ships the same approval page; app.t3.codes serves stable.
+ * Where agent sign-ins are approved when an external hosted web app is explicitly configured.
  */
-export const agentApprovalAppUrlConfig = makePublicValueConfig(
-  "T3CODE_HOSTED_APP_URL",
-  typeof __T3CODE_BUILD_CHANNEL__ !== "undefined" && __T3CODE_BUILD_CHANNEL__ === "nightly"
-    ? NIGHTLY_HOSTED_APP_URL
-    : DEFAULT_HOSTED_APP_URL,
-).pipe(Config.mapEffect(validateHostedAppUrl));
+export const agentApprovalAppUrlConfig = optionalHostedAppUrlConfig;
 
 function validateHostedAppUrl(value: string) {
   try {
@@ -219,7 +230,8 @@ export function makeCloudCliOAuthConfig({
 export const cloudCliOAuthConfig = makeCloudCliOAuthConfig();
 
 export const hasCloudPublicConfig = Boolean(
-  (normalizeSecureRelayUrl(process.env.T3CODE_RELAY_URL ?? "") ?? buildTimeRelayUrl) &&
+  (normalizeSecureRelayUrl(process.env.DEVA_RELAY_URL ?? process.env.T3CODE_RELAY_URL ?? "") ??
+    buildTimeRelayUrl) &&
   (process.env.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() || buildTimeClerkPublishableKey) &&
   (process.env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || buildTimeClerkCliOAuthClientId),
 );

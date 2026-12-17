@@ -1,4 +1,3 @@
-import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import appleAppSiteAssociation from "../web/public/.well-known/apple-app-site-association.json";
@@ -6,7 +5,15 @@ import assetLinks from "../web/public/.well-known/assetlinks.json";
 
 // Keep config parsing independent of local env files and build credentials.
 vi.mock("../../scripts/lib/public-config.ts", () => ({
-  loadRepoEnv: () => ({ APP_VARIANT: process.env.APP_VARIANT }),
+  loadRepoEnv: () =>
+    Object.fromEntries(
+      Object.entries({
+        APP_VARIANT: process.env.APP_VARIANT,
+        EXPO_PUBLIC_HOSTED_APP_URL: process.env.EXPO_PUBLIC_HOSTED_APP_URL,
+        EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY,
+        EXPO_PUBLIC_CLERK_RELYING_PARTY: process.env.EXPO_PUBLIC_CLERK_RELYING_PARTY,
+      }).filter(([, value]) => value !== undefined),
+    ),
 }));
 
 afterEach(() => {
@@ -26,20 +33,37 @@ it.each(["prod"])("rejects APP_VARIANT=%j before selecting production IDs", asyn
 });
 
 it.each([
-  [undefined, "com.t3tools.t3code"],
-  ["production", "com.t3tools.t3code"],
-])("keeps the iOS and Android identifiers for APP_VARIANT=%j", async (value, identifier) => {
-  const config = await loadConfig(value);
-  expect(config.ios?.bundleIdentifier).toBe(identifier);
-  expect(config.android?.package).toBe(identifier);
-  // Copied thread links open this app only while app.t3.codes lists it.
-  const host = new URL(DEFAULT_HOSTED_APP_URL).host;
-  expect(config.ios?.associatedDomains).toContain(`applinks:${host}`);
-  expect(appleAppSiteAssociation.applinks.details[0]?.appIDs).toContain(
-    `${config.ios?.appleTeamId}.${identifier}`,
-  );
-  expect(config.android?.intentFilters?.[0]?.data).toEqual([
-    { scheme: "https", host, pathPrefix: "/threads/" },
+  [undefined, "dev.kiriketsuki.devacode"],
+  ["production", "dev.kiriketsuki.devacode"],
+])(
+  "uses Deva Code identifiers for APP_VARIANT=%j without hardcoded upstream domains",
+  async (value, identifier) => {
+    const config = await loadConfig(value);
+    expect(config.ios?.bundleIdentifier).toBe(identifier);
+    expect(config.android?.package).toBe(identifier);
+    expect(config.ios?.associatedDomains).toBeUndefined();
+    expect(config.android?.intentFilters).toBeUndefined();
+    expect(
+      appleAppSiteAssociation.applinks.details[0]?.appIDs.some((id) =>
+        id.endsWith(`.${identifier}`),
+      ),
+    ).toBe(true);
+    expect(assetLinks.map((link) => link.target.package_name)).toContain(identifier);
+  },
+);
+
+it("includes hosted app and Clerk domains only when explicitly configured", async () => {
+  vi.stubEnv("EXPO_PUBLIC_HOSTED_APP_URL", "https://deva.example.com");
+  vi.stubEnv("EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY", "pk_test_example");
+  vi.stubEnv("EXPO_PUBLIC_CLERK_RELYING_PARTY", "clerk.deva.example.com");
+
+  const config = await loadConfig("production");
+  expect(config.ios?.associatedDomains).toEqual([
+    "applinks:clerk.deva.example.com",
+    "webcredentials:clerk.deva.example.com",
+    "applinks:deva.example.com",
   ]);
-  expect(assetLinks.map((link) => link.target.package_name)).toContain(identifier);
+  expect(config.android?.intentFilters?.[0]?.data).toEqual([
+    { scheme: "https", host: "deva.example.com", pathPrefix: "/threads/" },
+  ]);
 });

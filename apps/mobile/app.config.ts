@@ -77,7 +77,6 @@ const VARIANT_CONFIG = {
     scheme: "t3code-dev",
     iosBundleIdentifier: "dev.kiriketsuki.devacode.dev",
     androidPackage: "dev.kiriketsuki.devacode.dev",
-    relyingParty: "clerk.t3.codes",
     assets: DEVELOPMENT_ASSETS,
   },
   preview: {
@@ -85,7 +84,6 @@ const VARIANT_CONFIG = {
     scheme: "t3code-preview",
     iosBundleIdentifier: "dev.kiriketsuki.devacode.preview",
     androidPackage: "dev.kiriketsuki.devacode.preview",
-    relyingParty: "clerk.t3.codes",
     assets: PREVIEW_ASSETS,
   },
   production: {
@@ -93,7 +91,6 @@ const VARIANT_CONFIG = {
     scheme: "t3code",
     iosBundleIdentifier: "dev.kiriketsuki.devacode",
     androidPackage: "dev.kiriketsuki.devacode",
-    relyingParty: "clerk.t3.codes",
     assets: RELEASE_ASSETS,
   },
 } as const;
@@ -111,9 +108,34 @@ function resolveAppVariant(value: string | undefined): AppVariant {
   }
 }
 
+function resolveHostedAppHost(value: string | undefined): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.host : null;
+  } catch {
+    return null;
+  }
+}
+
 const variant = VARIANT_CONFIG[APP_VARIANT];
-// Copied thread links open the app. app.t3.codes/.well-known lists every variant's identifiers.
-const HOSTED_APP_HOST = "app.t3.codes";
+const hostedAppHost = resolveHostedAppHost(
+  repoEnv.EXPO_PUBLIC_HOSTED_APP_URL ?? process.env.EXPO_PUBLIC_HOSTED_APP_URL,
+);
+const clerkRelyingParty =
+  repoEnv.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY?.trim() &&
+  (repoEnv.EXPO_PUBLIC_CLERK_RELYING_PARTY?.trim() ||
+    process.env.EXPO_PUBLIC_CLERK_RELYING_PARTY?.trim())
+    ? (repoEnv.EXPO_PUBLIC_CLERK_RELYING_PARTY?.trim() ||
+        process.env.EXPO_PUBLIC_CLERK_RELYING_PARTY?.trim())!
+    : null;
+const associatedDomains = [
+  ...(clerkRelyingParty
+    ? [`applinks:${clerkRelyingParty}`, `webcredentials:${clerkRelyingParty}`]
+    : []),
+  ...(hostedAppHost ? [`applinks:${hostedAppHost}`] : []),
+];
 const iosBundleIdentifier = isIosPersonalTeamBuild
   ? personalTeamBundleIdentifier!
   : variant.iosBundleIdentifier;
@@ -262,11 +284,7 @@ const config: ExpoConfig = {
     bundleIdentifier: iosBundleIdentifier,
     // Avoid Personal Team fallback: it cannot sign App Groups, Apple sign-in or push entitlements.
     ...(repoEnv.T3CODE_APPLE_TEAM_ID ? { appleTeamId: repoEnv.T3CODE_APPLE_TEAM_ID } : {}),
-    associatedDomains: [
-      `applinks:${variant.relyingParty}`,
-      `webcredentials:${variant.relyingParty}`,
-      `applinks:${HOSTED_APP_HOST}`,
-    ],
+    ...(associatedDomains.length > 0 ? { associatedDomains } : {}),
     entitlements: {
       "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
     },
@@ -319,14 +337,18 @@ const config: ExpoConfig = {
     predictiveBackGestureEnabled: true,
     // expo-sensors declares this for its pedometer, which the app does not use.
     blockedPermissions: ["android.permission.ACTIVITY_RECOGNITION"],
-    intentFilters: [
-      {
-        action: "VIEW",
-        autoVerify: true,
-        data: [{ scheme: "https", host: HOSTED_APP_HOST, pathPrefix: "/threads/" }],
-        category: ["BROWSABLE", "DEFAULT"],
-      },
-    ],
+    ...(hostedAppHost
+      ? {
+          intentFilters: [
+            {
+              action: "VIEW",
+              autoVerify: true,
+              data: [{ scheme: "https", host: hostedAppHost, pathPrefix: "/threads/" }],
+              category: ["BROWSABLE", "DEFAULT"],
+            },
+          ],
+        }
+      : {}),
   },
   web: {
     favicon: variant.assets.appIcon,

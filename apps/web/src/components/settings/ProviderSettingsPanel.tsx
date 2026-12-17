@@ -221,7 +221,7 @@ function ProviderLastChecked({ environmentId }: { environmentId: EnvironmentId }
   );
 }
 
-const T3_CONNECT_NAME = "T3 Connect";
+const T3_CONNECT_NAME = "Deva Connect";
 
 function providerEnvironmentDetail(
   environment: EnvironmentPresentation,

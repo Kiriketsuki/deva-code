@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   buildHostedPairingUrl,
+  explicitHostedAppUrl,
   hasHostedPairingRequest,
+  isHostedStaticApp,
   readHostedPairingRequest,
 } from "./hostedPairing";
 
@@ -39,5 +41,14 @@ describe("hostedPairing", () => {
     expect(url.searchParams.get("label")).toBe("Workstation");
     expect(url.searchParams.has("token")).toBe(false);
     expect(url.hash).toBe("#token=pairing-token");
+  });
+
+  it("does not report an explicit hosted app URL unless VITE_HOSTED_APP_URL is configured", () => {
+    expect(explicitHostedAppUrl()).toBeNull();
+    expect(isHostedStaticApp(new URL("https://app.t3.codes/pair"))).toBe(false);
+
+    vi.stubEnv("VITE_HOSTED_APP_URL", "https://app.devacode.example");
+    expect(explicitHostedAppUrl()).toBe("https://app.devacode.example");
+    expect(isHostedStaticApp(new URL("https://app.devacode.example/pair"))).toBe(true);
   });
 });
