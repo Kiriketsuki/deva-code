@@ -5,18 +5,10 @@
  *
  * @module issue/IssueTrackerHostLive
  */
-import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { IssueTrackerAccountId, IssueTrackerKind } from "@t3tools/contracts";
-import {
-  IssueTrackerError,
-  type IssueTrackerCredential,
-} from "@t3tools/source-control-core/server/IssueTracker";
-import * as IssueTrackerHost from "@t3tools/source-control-core/server/IssueTrackerHost";
-
-import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import type { IssueTrackerCredential } from "@t3tools/source-control-core/server/IssueTracker";
 
 export function issueTrackerSecretName(
   tracker: IssueTrackerKind,
@@ -50,29 +42,3 @@ export function decodeIssueTrackerCredential(bytes: Uint8Array): IssueTrackerCre
   const text = decoder.decode(bytes);
   return Option.getOrElse(decodeStored(text), () => ({ token: text, fields: {} }));
 }
-
-const make = Effect.gen(function* () {
-  const secrets = yield* ServerSecretStore.ServerSecretStore;
-  return IssueTrackerHost.IssueTrackerHost.of({
-    credentials: {
-      get: (tracker) =>
-        Effect.flatMap(IssueTrackerHost.IssueTrackerAccount, (accountId) =>
-          secrets.get(issueTrackerSecretName(tracker, accountId)),
-        ).pipe(
-          Effect.map(Option.map(decodeIssueTrackerCredential)),
-          Effect.mapError(
-            (cause) =>
-              new IssueTrackerError({
-                tracker,
-                operation: "readCredential",
-                reason: "failed",
-                detail: "The stored credential could not be read.",
-                cause,
-              }),
-          ),
-        ),
-    },
-  });
-});
-
-export const layer = Layer.effect(IssueTrackerHost.IssueTrackerHost, make);

@@ -118,7 +118,7 @@ function makeRelayUrlConfig(fallback = buildTimeRelayUrl) {
   );
 }
 
-export const relayUrlConfig = makeRelayUrlConfig();
+const relayUrlConfig = makeRelayUrlConfig();
 
 export const resolveRelayUrlWithSecretStore = Effect.gen(function* () {
   const configured = yield* relayUrlConfig.pipe(Effect.option);
@@ -161,11 +161,6 @@ export const hostedAppUrlConfig = makePublicValueConfig(
   "T3CODE_HOSTED_APP_URL",
   DEFAULT_HOSTED_APP_URL,
 ).pipe(Config.mapEffect(validateHostedAppUrl));
-
-/**
- * Where agent sign-ins are approved when an external hosted web app is explicitly configured.
- */
-export const agentApprovalAppUrlConfig = optionalHostedAppUrlConfig;
 
 function validateHostedAppUrl(value: string) {
   try {
@@ -256,11 +251,6 @@ export function makeCloudCliOAuthConfig({
 }
 
 export const cloudCliOAuthConfig = makeCloudCliOAuthConfig();
-
-export const hasClerkCliOAuthConfig = Boolean(
-  (process.env.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() || buildTimeClerkPublishableKey) &&
-  (process.env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || buildTimeClerkCliOAuthClientId),
-);
 
 export const hasCloudPublicConfig = Boolean(
   normalizeSecureRelayUrl(process.env.DEVA_RELAY_URL ?? process.env.T3CODE_RELAY_URL ?? "") ??

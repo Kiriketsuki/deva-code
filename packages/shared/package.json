@@ -16,10 +16,6 @@
       "types": "./src/markdownFileIcon.ts",
       "import": "./src/markdownFileIcon.ts"
     },
-    "./png": {
-      "types": "./src/png.ts",
-      "import": "./src/png.ts"
-    },
     "./pullRequestAnchor": {
       "types": "./src/pullRequestAnchor.ts",
       "import": "./src/pullRequestAnchor.ts"

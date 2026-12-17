@@ -31,11 +31,6 @@ const enqueueDesktopTabOperation = (
   return pending;
 };
 
-/** Runs after tab creation and earlier calls. */
-export function withDesktopTab(tabId: string, operation: () => Promise<void>): void {
-  void enqueueDesktopTabOperation(tabId, operation).catch(() => undefined);
-}
-
 export interface AcquiredDesktopTab {
   readonly ready: Promise<void>;
   readonly release: () => void;

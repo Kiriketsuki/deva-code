@@ -13,49 +13,6 @@ interface Props {
   move?: { readonly label: string; readonly onMove: () => void };
 }
 
-export function PreviewFileNotShown({
-  url,
-  fileName,
-  downloadUrl,
-  onOpen,
-}: {
-  url: string;
-  fileName: string;
-  downloadUrl: string | null;
-  onOpen: () => void;
-}) {
-  const host = safeHost(url) ?? url;
-  return (
-    <div className="scrollbar-gutter-both relative flex h-full min-h-0 w-full overflow-y-auto bg-background">
-      <div className="mx-auto flex w-full max-w-xl flex-1 flex-col px-8 py-12 sm:py-16">
-        <ErrorIcon className="mb-6 size-12 text-muted-foreground/70" />
-        <h1 className="mb-3 text-2xl font-semibold leading-tight text-foreground">
-          <T>This file can&rsquo;t be shown here</T>
-        </h1>
-        <p className="text-sm leading-relaxed text-muted-foreground">
-          <T>
-            <span className="font-semibold text-foreground">
-              <Var>{fileName}</Var>
-            </span>{" "}
-            from <Var>{host}</Var> was downloaded instead.
-          </T>
-        </p>
-        <div className="mt-auto flex items-center gap-2 pt-8">
-          <div className="flex-1" />
-          <Button type="button" variant="outline" size="sm" onClick={onOpen}>
-            <T>Open in browser</T>
-          </Button>
-          {downloadUrl ? (
-            <Button type="button" size="sm" render={<a href={downloadUrl} download={fileName} />}>
-              <T context="verb">Download</T>
-            </Button>
-          ) : null}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export function PreviewUnreachable({ url, code, description, onReload, move }: Props) {
   const gt = useGT();
   const m = useMessages();

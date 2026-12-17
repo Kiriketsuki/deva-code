@@ -10,7 +10,7 @@ const Url = TrimmedNonEmptyString.check(Schema.isMaxLength(PREVIEW_URL_MAX_LENGT
 export const ConfiguredLocalServerUrls = Schema.Array(Url).check(
   Schema.isMaxLength(CONFIGURED_LOCAL_SERVER_URLS_MAX_ITEMS),
 );
-export const PREVIEW_TITLE_MAX_LENGTH = 512;
+const PREVIEW_TITLE_MAX_LENGTH = 512;
 export const truncatePreviewTitle = (title: string) => {
   const cut = title.slice(0, PREVIEW_TITLE_MAX_LENGTH).replace(/[\uD800-\uDBFF]$/u, "");
   // Regional indicators pair from the start of a run, so an odd run before the cut splits a flag.

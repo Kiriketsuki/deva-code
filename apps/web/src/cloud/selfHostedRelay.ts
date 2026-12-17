@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
 
-export const SELF_HOSTED_RELAY_STORAGE_KEY = "deva.selfHostedRelay.v1";
+const SELF_HOSTED_RELAY_STORAGE_KEY = "deva.selfHostedRelay.v1";
 
 const SelfHostedRelayConfigSchema = Schema.Struct({
   relayUrl: Schema.String,

@@ -9,6 +9,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   SecretProviderId,
+  SecretProviderKind,
   ServerSettings,
   ServerSettingsPatch,
   UsageLimitSourceConfig,
@@ -29,6 +30,11 @@ import * as Stream from "effect/Stream";
 import * as SchemaAST from "effect/SchemaAST";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
+import {
+  defineSecretProvider,
+  makeSecretProviderDefinitionRegistry,
+  type SecretProviderDefinitionRegistry,
+} from "@t3tools/secret-provider-core/shared/definition";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import { sourceControlHostSecretName } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as ServerConfig from "./config.ts";
@@ -52,8 +58,29 @@ const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
 const decodeServerSettingsJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ServerSettings));
 const decodeServerSettingsPatch = Schema.decodeUnknownEffect(ServerSettingsPatch);
 
-const layerServerSettings = (policy?: ManagedPolicyDocument) =>
-  ServerSettingsModule.layer.pipe(
+const testSecretProviderDefinitions = makeSecretProviderDefinitionRegistry([
+  defineSecretProvider({
+    kind: SecretProviderKind.make("test_vault"),
+    label: "Test Vault",
+    configSchema: Schema.Struct({
+      account: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)),
+    }),
+    isReference: (reference) => reference.startsWith("vault://"),
+    referencePlaceholder: "vault://Vault/Item/field",
+    invalidReferenceMessage: "Expected vault:// reference.",
+  }),
+]);
+
+const serverSettingsLayer = (definitions?: SecretProviderDefinitionRegistry) =>
+  definitions === undefined
+    ? ServerSettingsModule.layer
+    : ServerSettingsModule.layerWithSecretProviderDefinitions(definitions);
+
+const layerServerSettings = (
+  policy?: ManagedPolicyDocument,
+  definitions?: SecretProviderDefinitionRegistry,
+) =>
+  serverSettingsLayer(definitions).pipe(
     Layer.provide(ServerSecretStore.layer),
     Layer.provide(ManagedPolicy.layerTest(policy)),
     Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
@@ -66,8 +93,8 @@ const layerServerSettings = (policy?: ManagedPolicyDocument) =>
     ),
   );
 
-const layerServerSettingsWithSecrets = () =>
-  ServerSettingsModule.layer.pipe(
+const layerServerSettingsWithSecrets = (definitions?: SecretProviderDefinitionRegistry) =>
+  serverSettingsLayer(definitions).pipe(
     Layer.provideMerge(ServerSecretStore.layer),
     Layer.provide(ManagedPolicy.layerTest()),
     Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
@@ -237,14 +264,21 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           Effect.flip,
         );
       for (const entry of [
-        { kind: "one_password", label: "Personal", config: { account: "--help" } },
-        { kind: "one_password", label: "Personal" },
+        { kind: "test_vault", label: "Personal", config: { account: "--help" } },
+        { kind: "test_vault", label: "Personal" },
         { kind: "openbao", label: "Vault", config: { address: "https://x" } },
       ]) {
-        assert.deepInclude(yield* write(entry), { operation: "write-secret-provider" });
+        const error = yield* write(entry);
+        assert.deepInclude(error, { operation: "write-secret-provider" });
+        assert.include(
+          error.cause instanceof Error ? error.cause.message : String(error.cause),
+          entry.kind === "openbao"
+            ? "Unsupported secret provider kind"
+            : `Invalid ${entry.kind} config`,
+        );
       }
       assert.deepStrictEqual((yield* service.getSettings).secretProviders, {});
-    }).pipe(Effect.provide(layerServerSettings())),
+    }).pipe(Effect.provide(layerServerSettings(undefined, testSecretProviderDefinitions))),
   );
 
   it.effect("saves through a symlinked settings file without replacing the link", () =>
@@ -1007,7 +1041,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const router = ProviderInstanceId.make("openrouter");
       const reference = {
         provider: SecretProviderId.make("personal"),
-        reference: "op://Private/Hub/key",
+        reference: "vault://Private/Hub/key",
       };
       const patch = (input: {
         readonly serverUrl: string;
@@ -1057,7 +1091,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const kept = (secret: SettingsSecretValue) => [secret, secret, secret];
       yield* decodeServerSettingsPatch({
         secretProviders: {
-          personal: { kind: "one_password", label: "Personal", config: { account: "my" } },
+          personal: { kind: "test_vault", label: "Personal", config: { account: "my" } },
         },
       }).pipe(Effect.flatMap(service.updateSettings));
 
@@ -1128,7 +1162,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           );
         }
       }
-    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets(testSecretProviderDefinitions))),
   );
 
   it.effect("removing a secret provider unsets every field that read from it", () =>
@@ -1136,15 +1170,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const service = yield* ServerSettingsModule.ServerSettingsService;
       const personal = (reference: string) => ({
         provider: SecretProviderId.make("personal"),
-        reference: `op://Private/${reference}`,
+        reference: `vault://Private/${reference}`,
       });
-      const work = { provider: SecretProviderId.make("work"), reference: "op://Work/token" };
+      const work = { provider: SecretProviderId.make("work"), reference: "vault://Work/token" };
       const instanceId = ProviderInstanceId.make("antigravity_refs");
       const hub = UsageLimitSourceId.make("hub");
       yield* decodeServerSettingsPatch({
         secretProviders: {
-          personal: { kind: "one_password", label: "Personal", config: { account: "my" } },
-          work: { kind: "one_password", label: "Work", config: { account: "work" } },
+          personal: { kind: "test_vault", label: "Personal", config: { account: "my" } },
+          work: { kind: "test_vault", label: "Work", config: { account: "work" } },
         },
       }).pipe(Effect.flatMap(service.updateSettings));
       yield* service.updateSettings({
@@ -1183,7 +1217,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           },
         },
       });
-      assert.notInclude(JSON.stringify(removed), "op://Private");
+      assert.notInclude(JSON.stringify(removed), "vault://Private");
       assert.deepEqual(removed.providerInstances[instanceId]?.environment, [
         { name: "WORK_TOKEN", value: work, sensitive: true },
         { name: "PLAIN", value: "kept", sensitive: false },
@@ -1194,7 +1228,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       });
       assert.equal(removed.usageLimitSources[hub]?.managementKey, "");
       assert.deepEqual(Object.keys(removed.secretProviders), ["work"]);
-    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets(testSecretProviderDefinitions))),
   );
 
   it.effect("knows every strictly decoded field that can hold a secret reference", () =>
@@ -2173,7 +2207,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         ServerSettingsModule.ServerSettingsService.pipe(
           Effect.flatMap(use),
           Effect.provide(
-            ServerSettingsModule.layer.pipe(Layer.provide(ManagedPolicy.layerTest(document))),
+            ServerSettingsModule.layerWithSecretProviderDefinitions(
+              testSecretProviderDefinitions,
+            ).pipe(Layer.provide(ManagedPolicy.layerTest(document))),
           ),
         );
       const claudeId = ProviderInstanceId.make("claudeAgent");
@@ -2207,12 +2243,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         // Removing a secret provider still clears a hidden variable that read from it.
         const reference = {
           provider: SecretProviderId.make("personal"),
-          reference: "op://Private/Anthropic/key",
+          reference: "vault://Private/Anthropic/key",
         };
         yield* withPolicy(undefined, (service) =>
           decodeServerSettingsPatch({
             secretProviders: {
-              personal: { kind: "one_password", label: "Personal", config: { account: "my" } },
+              personal: { kind: "test_vault", label: "Personal", config: { account: "my" } },
             },
           }).pipe(
             Effect.flatMap(service.updateSettings),
@@ -2232,7 +2268,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           service.updateSettings({ secretProviders: { [reference.provider]: null } }),
         );
         const cleared = yield* withPolicy(undefined, (service) => service.getSettings);
-        assert.notInclude(JSON.stringify(cleared), "op://Private");
+        assert.notInclude(JSON.stringify(cleared), "vault://Private");
       }).pipe(Effect.provide(shared));
     });
 

@@ -63,6 +63,7 @@ import {
 } from "@t3tools/shared/serverSettings";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
+import type { SecretProviderDefinitionRegistry } from "@t3tools/secret-provider-core/shared/definition";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
 import {
@@ -245,13 +246,26 @@ function withEchoedSecretReferences(current: ServerSettings, next: ServerSetting
   );
 }
 
+function buildSecretProviderConfigGuards(definitions: SecretProviderDefinitionRegistry) {
+  return new Map(
+    definitions.definitions.map((definition) => [
+      definition.kind as string,
+      Schema.is(definition.configSchema),
+    ]),
+  );
+}
+
+const defaultSecretProviderConfigGuards =
+  buildSecretProviderConfigGuards(secretProviderDefinitions);
+
 // A newer kind's config may hold credentials this build cannot recognize, so it never leaves the server.
 function withoutUnknownSecretProviderConfigs(
   settings: ServerSettings,
+  guards = defaultSecretProviderConfigGuards,
 ): ServerSettings["secretProviders"] {
   return Object.fromEntries(
     Object.entries(settings.secretProviders).map(([id, entry]) => {
-      if (secretProviderConfigGuards.has(entry.kind)) return [id, entry];
+      if (guards.has(entry.kind)) return [id, entry];
       const { config: _config, ...envelope } = entry;
       return [id, envelope];
     }),
@@ -283,21 +297,15 @@ export function applyProviderInstanceMutation(
   return { ...settings, providerInstances, projectSettingsOverrides };
 }
 
-const secretProviderConfigGuards = new Map(
-  secretProviderDefinitions.definitions.map((definition) => [
-    definition.kind as string,
-    Schema.is(definition.configSchema),
-  ]),
-);
-
 // Rejects a kind this server has not loaded rather than storing a config it cannot check.
 function ensureSecretProviderWritesAllowed(
   patch: ServerSettingsPatch,
   settingsPath: string,
+  guards = defaultSecretProviderConfigGuards,
 ): Effect.Effect<void, ServerSettingsError> {
   for (const [id, entry] of Object.entries(patch.secretProviders ?? {})) {
     if (entry === null) continue;
-    const isConfig = secretProviderConfigGuards.get(entry.kind);
+    const isConfig = guards.get(entry.kind);
     const problem =
       isConfig === undefined
         ? `Unsupported secret provider kind: ${entry.kind}.`
@@ -486,20 +494,6 @@ const PersistedServerSettings = Schema.Struct({
 // Parse first and decode second, so a managed policy can fill its defaults in between.
 const decodeSettingsFileJsonExit = Schema.decodeUnknownExit(fromLenientJson(Schema.Unknown));
 const decodePersistedServerSettingsExit = Schema.decodeUnknownExit(PersistedServerSettings);
-
-/**
- * The settings on disk with the managed policy laid over them, read without the service: no
- * database, no write, no legacy migration. A missing or unreadable file reads as the defaults.
- */
-export const readServerSettingsFromDisk = Effect.gen(function* () {
-  const { settingsPath } = yield* ServerConfig.ServerConfig;
-  const fs = yield* FileSystem.FileSystem;
-  const { settings: managed } = yield* ManagedPolicy.ManagedPolicy;
-  const raw = yield* fs.readFileString(settingsPath).pipe(Effect.option);
-  return managed.applyLocks(
-    Option.isNone(raw) ? managed.defaults : decodeSettingsFile(raw.value, managed).settings,
-  );
-}).pipe(Effect.withSpan("ServerSettings.readServerSettingsFromDisk"));
 
 /** Why the server rejects the settings file on disk and runs on defaults, if it does. */
 export const readServerSettingsFileFailure = Effect.gen(function* () {
@@ -930,7 +924,10 @@ function foldLegacyProjectSettings(
   };
 }
 
-const make = Effect.gen(function* () {
+const makeWith = Effect.fn("serverSettings.makeWith")(function* (
+  definitions: SecretProviderDefinitionRegistry = secretProviderDefinitions,
+) {
+  const guards = buildSecretProviderConfigGuards(definitions);
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
@@ -1737,14 +1734,14 @@ const make = Effect.gen(function* () {
     getSettings: getMaterializedSettings,
     updateSettings: (patch) =>
       updateAndPersistSettings(patch, (current) =>
-        ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
+        ensureSecretProviderWritesAllowed(patch, settingsPath, guards).pipe(
           Effect.as(applyServerSettingsPatch(current, patch)),
         ),
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateAndPersistSettings(patch, (current) =>
         Effect.gen(function* () {
-          yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
+          yield* ensureSecretProviderWritesAllowed(patch, settingsPath, guards);
           yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
           const patched = applyServerSettingsPatch(current, patch);
           return applyProviderInstanceMutation(patched, mutation);
@@ -1766,7 +1763,10 @@ const make = Effect.gen(function* () {
   } satisfies ServerSettingsService["Service"];
 });
 
-export const layer = Layer.effect(ServerSettingsService, make);
+export const layer = Layer.effect(ServerSettingsService, makeWith());
+
+export const layerWithSecretProviderDefinitions = (definitions: SecretProviderDefinitionRegistry) =>
+  Layer.effect(ServerSettingsService, makeWith(definitions));
 
 /**
  * Whether the user turned off `server`'s MCP sign-in notice on this environment, or turned the
