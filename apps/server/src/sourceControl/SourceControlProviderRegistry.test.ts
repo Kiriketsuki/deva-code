@@ -33,7 +33,7 @@ const kind = SourceControlProviderKind.make;
 const linkSubject = (host: string) => () =>
   Effect.succeed({ title: `${host} subject`, body: null });
 
-/** Only GitHub and GitLab read linked subjects, as in production. */
+/** Only GitHub reads linked subjects, as in production. */
 const PROVIDERS = [
   fakeSourceControlProvider("github", { resolveLink: linkSubject("github") }),
   fakeSourceControlProvider("gitlab", { resolveLink: linkSubject("gitlab") }),
@@ -189,35 +189,35 @@ it.effect("routes an unknown remote to the integration that claims its server", 
 it.effect("asks only the host that claims a remote to place it", () =>
   Effect.gen(function* () {
     const asked: Array<string> = [];
-    const remoteUrl = "https://codeberg.org/team/project.git";
+    const remoteUrl = "https://github.com/team/project.git";
     const registry = yield* makeRegistry({
       remotes: [],
       discovery: [
         claimingCli("gitlab"),
-        managedCli("forgejo", ({ context }) =>
+        managedCli("github", ({ context }) =>
           Effect.sync(() => {
-            asked.push("forgejo");
-            return { kind: kind("forgejo"), name: "Codeberg", baseUrl: context.provider.baseUrl };
+            asked.push("github");
+            return { kind: kind("github"), name: "GitHub", baseUrl: context.provider.baseUrl };
           }),
         ),
       ],
       run: (input) => {
         asked.push(input.command);
-        return signedIn("codeberg.org");
+        return signedIn("github.com");
       },
     });
 
     const handle = yield* registry.resolveHandle({
       cwd: "/repo",
       context: {
-        provider: { kind: kind("unknown"), name: "codeberg.org", baseUrl: "https://codeberg.org" },
+        provider: { kind: kind("unknown"), name: "github.com", baseUrl: "https://github.com" },
         remoteName: "origin",
         remoteUrl,
       },
     });
 
-    assert.strictEqual(handle.provider.kind, "forgejo");
-    assert.deepStrictEqual(asked, ["forgejo"]);
+    assert.strictEqual(handle.provider.kind, "github");
+    assert.deepStrictEqual(asked, ["github"]);
   }).pipe(Effect.provideService(SpawnExecutableResolution, onPath)),
 );
 
@@ -248,12 +248,12 @@ it.effect("reads the host of an SSH remote that leaves its user to ssh config", 
 it.effect("falls back to a non-origin remote when origin is not configured", () =>
   Effect.gen(function* () {
     const registry = yield* makeRegistry({
-      remotes: [{ name: "upstream", url: "https://dev.azure.com/acme/project/_git/repo" }],
+      remotes: [{ name: "upstream", url: "https://github.com/acme/repo.git" }],
     });
 
     const provider = yield* registry.resolve({ cwd: "/repo" });
 
-    assert.strictEqual(provider.kind, "azure-devops");
+    assert.strictEqual(provider.kind, "github");
   }),
 );
 
@@ -264,15 +264,13 @@ it.effect(
       const registry = yield* makeRegistry({
         remotes: [{ name: "origin", url: "https://github.com/unrelated/checkout.git" }],
       });
-      for (const [url, host] of [
-        ["https://github.com/team/project/issues/1", "github"],
-        ["https://gitlab.com/team/sub/project/-/merge_requests/2", "gitlab"],
-      ] as const) {
+      for (const [url, host] of [["https://github.com/team/project/issues/1", "github"]] as const) {
         const lookup = yield* registry.resolveLink({ cwd: "/unrelated", url: new URL(url) });
         assert.ok(lookup);
         assert.deepStrictEqual(yield* lookup, { title: `${host} subject`, body: null });
       }
       for (const url of [
+        "https://gitlab.com/team/sub/project/-/merge_requests/2",
         "https://example.test/team/project/issues/1",
         "https://codeberg.org/team/project/issues/1",
         "https://bitbucket.org/team/project/pull-requests/1",

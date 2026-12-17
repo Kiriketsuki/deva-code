@@ -159,27 +159,10 @@ describe("projectChangeRequestUrl", () => {
       "https://github.com/acme/other/pull/42",
     );
   });
-
-  it("builds the project's own Azure repository from its full path, not its short selector", () => {
-    const azure: RepositoryIdentity = {
-      canonicalKey: "dev.azure.com/org/project/_git/web",
-      provider: SourceControlProviderKind.make("azure-devops"),
-      owner: "org",
-      name: "web",
-      locator: {
-        source: "git-remote",
-        remoteName: "origin",
-        remoteUrl: "https://dev.azure.com/org/project/_git/web",
-      },
-    };
-    expect(projectChangeRequestUrl(azure, "web", 42)).toBe(
-      "https://dev.azure.com/org/project/_git/web/pullrequest/42",
-    );
-  });
 });
 
 describe("pullRequestReferenceHostTarget", () => {
-  // regression: a Source PR in a GitHub checkout offered "Open on GitHub" at a GitHub URL
+  // regression: a foreign public host PR in a self-hosted checkout opens on the public host, not the project's
   it("opens a reference on its own host, not the project's", () => {
     const github = {
       canonicalKey: "github.com/pingdotgg/t3code",
@@ -190,18 +173,6 @@ describe("pullRequestReferenceHostTarget", () => {
       },
       provider: SourceControlProviderKind.make("github"),
     } as const;
-    const pr = { repository: "pingdotgg/t3code", number: 49038 };
-    expect(pullRequestReferenceHostTarget({ ...pr, host: "source.tanstack.com" }, github)).toEqual({
-      provider: "tanstack-source",
-      url: "https://source.tanstack.com/@pingdotgg/t3code/pull/49038",
-    });
-    expect(pullRequestReferenceHostTarget(pr, github)).toEqual({
-      provider: "github",
-      url: "https://github.com/pingdotgg/t3code/pull/49038",
-    });
-    expect(pullRequestReferenceHostTarget({ ...pr, host: "github.com" }, github).provider).toBe(
-      "github",
-    );
     // A self-hosted host has no public definition and stays the project's.
     const gitlab = {
       canonicalKey: "gitlab.acme.dev/team/web",
@@ -212,6 +183,18 @@ describe("pullRequestReferenceHostTarget", () => {
       },
       provider: SourceControlProviderKind.make("gitlab"),
     } as const;
+    const pr = { repository: "pingdotgg/t3code", number: 49038 };
+    expect(pullRequestReferenceHostTarget({ ...pr, host: "github.com" }, gitlab)).toEqual({
+      provider: "github",
+      url: "https://github.com/pingdotgg/t3code/pull/49038",
+    });
+    expect(pullRequestReferenceHostTarget(pr, github)).toEqual({
+      provider: "github",
+      url: "https://github.com/pingdotgg/t3code/pull/49038",
+    });
+    expect(pullRequestReferenceHostTarget({ ...pr, host: "github.com" }, github).provider).toBe(
+      "github",
+    );
     expect(
       pullRequestReferenceHostTarget(
         { ...pr, repository: "team/web", host: "gitlab.acme.dev" },

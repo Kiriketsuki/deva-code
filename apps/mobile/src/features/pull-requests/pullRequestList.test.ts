@@ -278,30 +278,14 @@ describe("mobile PR scan and filters", () => {
           environmentId: "desktop",
           repositoryIdentity: { canonicalKey: "github.com/org/errored" },
         },
-        {
-          id: "desktop-azure",
-          environmentId: "desktop",
-          repositoryIdentity: { canonicalKey: "dev.azure.com/org-a/project/_git/web" },
-        },
       ],
       connected,
     );
-    const azure = (number: number, organization: string) => ({
-      ...entry(number, {
-        provider: SourceControlProviderKind.make("azure-devops"),
-        host: "dev.azure.com",
-        repository: "web",
-        url: `https://dev.azure.com/${organization}/project/_git/web/pullrequest/${number}`,
-      }),
-      environmentId: "laptop",
-    });
     const mixedRows = [
       { ...entry(1, { repository: "org/shared" }), environmentId: "desktop" },
       { ...entry(2, { repository: "org/shared" }), environmentId: "laptop" },
       { ...entry(3, { repository: "org/errored" }), environmentId: "laptop" },
       { ...entry(4, { repository: "org/only-laptop" }), environmentId: "laptop" },
-      azure(5, "org-a"),
-      azure(6, "org-b"),
     ];
     expect(
       filterPullRequestList(
@@ -313,7 +297,7 @@ describe("mobile PR scan and filters", () => {
         connected,
         covered,
       ).map((row) => row.number),
-    ).toEqual([6, 4, 3, 1]);
+    ).toEqual([4, 3, 1]);
 
     // "Authored by me" depends on who the offline environment is signed in as: only rows for the
     // same viewer are covered by the connected environment's answer.

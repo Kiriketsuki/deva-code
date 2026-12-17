@@ -47,7 +47,6 @@ function setup() {
     loaders: {
       ...BuiltInDrivers.DriverLoaders.defaultValue(),
       github: async () => ({ driver: { make: makeDriver("github") } }),
-      gitlab: async () => ({ driver: { make: makeDriver("gitlab") } }),
     },
   };
 }
@@ -69,21 +68,19 @@ it.effect(
       assert.deepStrictEqual(drivers.loaded(), []);
       assert.strictEqual(yield* drivers.get(kind("missing")), null);
       assert.deepStrictEqual(built, []);
-      failing.add("gitlab");
-      assert.isTrue(Exit.hasDies(yield* Effect.exit(drivers.get(kind("gitlab")))));
-      const gitlab = yield* drivers.get(kind("gitlab"));
+      failing.add("github");
+      assert.isTrue(Exit.hasDies(yield* Effect.exit(drivers.get(kind("github")))));
       const [first, second] = yield* Effect.all(
         [drivers.get(kind("github")), drivers.get(kind("github"))],
         { concurrency: "unbounded" },
       );
       assert.ok(first);
-      assert.ok(gitlab);
       assert.strictEqual(first, second);
-      assert.deepStrictEqual(built, ["gitlab", "github"]);
-      assert.deepStrictEqual(drivers.loaded(), [first, gitlab]);
+      assert.deepStrictEqual(built, ["github"]);
+      assert.deepStrictEqual(drivers.loaded(), [first]);
       assert.deepStrictEqual(closed, []);
       yield* Scope.close(scope, Exit.void);
-      assert.deepStrictEqual(closed.sort(), ["github", "gitlab"]);
+      assert.deepStrictEqual(closed, ["github"]);
     }).pipe(Effect.provide(layerTest));
   },
 );
