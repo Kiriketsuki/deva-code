@@ -70,6 +70,7 @@ import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { usePeerLinkHosts } from "~/state/peerLinks";
 import { LoadBalancingSettings } from "./LoadBalancingSettings";
 import { PullRequestRoutingSettings } from "./PullRequestRoutingSettings";
+import { SelfHostedRelayRow } from "./SelfHostedRelayRow";
 import { Input } from "../ui/input";
 import {
   Dialog,
@@ -1703,6 +1704,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 }
               />
             ) : null}
+            {!hasCloudPublicConfig() ? <SelfHostedRelayRow /> : null}
             {isPrimaryAccess && accessEnvironment ? (
               <LocalEnvironmentMcpUrlRow entry={accessEnvironment.entry} />
             ) : null}
@@ -2090,6 +2092,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         </>
       ) : (
         <SettingsSection {...searchableSetting("connections-environment")}>
+          {!hasCloudPublicConfig() ? <SelfHostedRelayRow /> : null}
           <SettingsRow
             title={gt`No environment selected`}
             description={gt`Connect an environment to view its settings and access.`}

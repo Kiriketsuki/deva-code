@@ -7,6 +7,7 @@ import "./index.css";
 
 import { trackKeyboardLayout } from "./keyboardLayout";
 import { hasCloudPublicConfig, resolveCloudPublicConfig } from "./cloud/publicConfig";
+import { hydrateSelfHostedRelaySession } from "./cloud/selfHostedRelay";
 import { isElectron } from "./env";
 import { startAppServices } from "./appInit";
 import { AppRoot } from "./AppRoot";
@@ -20,6 +21,10 @@ const router = startAppServices();
 
 const cloudConfig = resolveCloudPublicConfig();
 const { clerkPublishableKey } = cloudConfig;
+
+if (!hasCloudPublicConfig(cloudConfig)) {
+  hydrateSelfHostedRelaySession();
+}
 
 const app = <AppRoot router={router} />;
 

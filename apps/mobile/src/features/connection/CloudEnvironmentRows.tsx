@@ -15,6 +15,7 @@ import {
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
+import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import { useState } from "react";
 import { Pressable, type TextLayoutEvent, View } from "react-native";
 
@@ -52,9 +53,17 @@ export function CloudEnvironmentRows(props: CloudEnvironmentRowsProps) {
   }
   // No cloud config means no `ClerkProvider` either, so `useAuth` would throw.
   if (!hasCloudPublicConfig()) {
-    return <ConnectedOnlyCloudEnvironmentRows {...props} />;
+    return <SelfHostedCloudEnvironmentRows {...props} />;
   }
   return <SignedInCloudEnvironmentRows {...props} />;
+}
+
+function SelfHostedCloudEnvironmentRows(props: CloudEnvironmentRowsProps) {
+  const relaySession = useAtomValue(managedRelaySessionAtom);
+  if (relaySession !== null) {
+    return <CloudEnvironmentRowsContent {...props} />;
+  }
+  return <ConnectedOnlyCloudEnvironmentRows {...props} />;
 }
 
 function SignedInCloudEnvironmentRows(props: CloudEnvironmentRowsProps) {

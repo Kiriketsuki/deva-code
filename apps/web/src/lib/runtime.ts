@@ -15,10 +15,11 @@ import {
   resolveCloudPublicConfig,
   resolveRelayTracingConfig,
 } from "../cloud/publicConfig";
+import { readSelfHostedRelayConfig } from "../cloud/selfHostedRelay";
 import * as ClientTracer from "../observability/clientTracer";
 
-function configuredRelayUrl(): string {
-  return resolveCloudPublicConfig().relayUrl ?? "http://relay.invalid";
+function resolveConfiguredRelayUrl(): string | null {
+  return readSelfHostedRelayConfig()?.relayUrl ?? resolveCloudPublicConfig().relayUrl;
 }
 
 const layerHttpClient = layerRemoteHttpClient((input, init) => globalThis.fetch(input, init));
@@ -69,7 +70,7 @@ const layerRuntime = Layer.mergeAll(
   Socket.layerWebSocketConstructorGlobal,
   ClientTracer.layer,
   layerRelayTracing,
-  ManagedRelayLayer.layer(configuredRelayUrl()).pipe(
+  ManagedRelayLayer.layer(resolveConfiguredRelayUrl).pipe(
     Layer.provide(Layer.mergeAll(layerHttpClient, Dpop.layer)),
   ),
 );

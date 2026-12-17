@@ -10,6 +10,7 @@ import {
 import { RelayOkResponse } from "@t3tools/contracts/relay";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import * as RelayClient from "@t3tools/shared/relayClient";
+import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -42,6 +43,7 @@ import * as HostEnrollment from "../cloud/HostEnrollment.ts";
 import { formatReachabilityFailure } from "../cloud/ConnectReachability.ts";
 import { filterRelayResponse } from "../cloud/relayResponse.ts";
 import {
+  CLOUD_CONFIGURED_RELAY_URL_SECRET,
   CLOUD_ENDPOINT_RUNTIME_CONFIG,
   CLOUD_LINK_REVOKED,
   CLOUD_LINKED_USER_ID,
@@ -50,7 +52,10 @@ import {
   RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
-import { relayUrlConfig } from "../cloud/publicConfig.ts";
+import {
+  optionalRelayTokenFromEnv,
+  resolveRelayUrlWithSecretStore,
+} from "../cloud/publicConfig.ts";
 import * as RelayTracing from "../cloud/relayTracing.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -76,6 +81,16 @@ export const headlessFlag = Flag.Boolean("headless").pipe(
     "Sign in with a URL and code on any device. Automatic without a terminal or over SSH.",
   ),
   Flag.withDefault(false),
+);
+
+const tokenFlag = Flag.String("token").pipe(
+  Flag.withDescription("Bearer token or HS256 JWT for a self-hosted Deva Connect relay."),
+  Flag.optional,
+);
+
+const relayUrlFlag = Flag.String("relay-url").pipe(
+  Flag.withDescription("Self-hosted Deva Connect relay base URL (HTTPS or localhost HTTP)."),
+  Flag.optional,
 );
 
 /**
@@ -107,8 +122,31 @@ function formatDeviceAuthorizationPrompt(
 
 const authorizeCli = Effect.fn("cloud.cli.authorize")(function* (options: {
   readonly headless: boolean;
+  readonly token?: Option.Option<string>;
+  readonly relayUrl?: Option.Option<string>;
 }) {
   const tokens = yield* CliTokenManager.CloudCliTokenManager;
+  const secrets = yield* ServerSecretStore.ServerSecretStore;
+  if (options.relayUrl && Option.isSome(options.relayUrl)) {
+    const normalizedRelayUrl = normalizeSecureRelayUrl(options.relayUrl.value);
+    if (normalizedRelayUrl === null) {
+      return yield* new CliError.UserError({
+        cause: "invalid-relay-url",
+        userMessage: "Relay URL must be an absolute HTTPS origin (or HTTP loopback origin).",
+      });
+    }
+    yield* secrets.set(CLOUD_CONFIGURED_RELAY_URL_SECRET, stringToBytes(normalizedRelayUrl));
+  }
+  const explicitTokenFromOption =
+    options.token && Option.isSome(options.token) ? options.token.value.trim() : "";
+  const explicitTokenFromEnv = yield* optionalRelayTokenFromEnv;
+  const explicitToken =
+    explicitTokenFromOption ||
+    (Option.isSome(explicitTokenFromEnv) ? explicitTokenFromEnv.value : "");
+  if (explicitToken.length > 0) {
+    const persisted = yield* tokens.storeBearerToken(explicitToken);
+    return persisted.identity ?? null;
+  }
   // Without a terminal, no key press can open a browser, so sign in with a code.
   const useOutOfBandOAuth =
     options.headless ||
@@ -424,7 +462,7 @@ const unlinkRelayEnvironment = Effect.fn("cloud.cli.unlink_relay_environment")(f
 
   const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const environmentId = yield* environment.getEnvironmentId;
-  const relayUrl = yield* relayUrlConfig;
+  const relayUrl = yield* resolveRelayUrlWithSecretStore;
   const httpClient = yield* HttpClient.HttpClient;
   const response = yield* HttpClientRequest.delete(
     `${relayUrl}/v1/client/environment-links/${encodeURIComponent(environmentId)}`,
@@ -590,6 +628,8 @@ function formatRelayClientReady(version: string): string {
 
 const linkEnvironmentForConnect = Effect.fn("cloud.cli.link_environment")(function* (options: {
   readonly headless: boolean;
+  readonly token?: Option.Option<string>;
+  readonly relayUrl?: Option.Option<string>;
   readonly publishOnly?: boolean;
   /** For `t3 up`, where the user already chose T3 Connect: install it quietly, without asking. */
   readonly installRelayClient?: boolean;
@@ -632,6 +672,8 @@ export { linkEnvironmentForConnect };
 const connectLoginCommand = Command.make("login", {
   ...projectLocationFlags,
   headless: headlessFlag,
+  token: tokenFlag,
+  relayUrl: relayUrlFlag,
 }).pipe(
   Command.withDescription("Authorize the T3 Connect CLI without enabling remote access."),
   Command.withHandler((flags) =>
@@ -650,6 +692,8 @@ const connectLoginCommand = Command.make("login", {
 const connectLinkCommand = Command.make("link", {
   ...projectLocationFlags,
   headless: headlessFlag,
+  token: tokenFlag,
+  relayUrl: relayUrlFlag,
   publishOnly: Flag.Boolean("publish-only").pipe(
     Flag.withDescription(
       "Link to publish agent activity only, with no managed tunnel. Reach this environment out of band (e.g. Tailscale).",
@@ -783,6 +827,7 @@ const connectStatusCommand = Command.make("status", {
           relayCredential,
           cloudUserId,
           relayUrl,
+          configuredRelayUrl,
           publishAgentActivity,
           revoked,
           executable,
@@ -795,6 +840,7 @@ const connectStatusCommand = Command.make("status", {
             secrets.get(RELAY_ENVIRONMENT_CREDENTIAL_SECRET),
             secrets.get(CLOUD_LINKED_USER_ID),
             secrets.get(RELAY_URL_SECRET),
+            secrets.get(CLOUD_CONFIGURED_RELAY_URL_SECRET),
             secrets.get(PUBLISH_AGENT_ACTIVITY_SECRET),
             secrets.get(CLOUD_LINK_REVOKED),
             relayClient.resolve,
@@ -809,13 +855,14 @@ const connectStatusCommand = Command.make("status", {
         // A publish-only link has no tunnel for other devices to reach.
         const reachability =
           desired && linkMode === "managed" ? yield* checkLiveReachability() : null;
+        const resolvedRelayUrl = Option.isSome(relayUrl) ? relayUrl : configuredRelayUrl;
         const status: CloudCliStatus = {
           desired,
           authenticated,
           linked: Option.isSome(cloudUserId),
           revoked: Option.isSome(cloudUserId) && Option.isSome(revoked),
           cloudUserId: Option.isSome(cloudUserId) ? bytesToString(cloudUserId.value) : null,
-          relayUrl: Option.isSome(relayUrl) ? bytesToString(relayUrl.value) : null,
+          relayUrl: Option.isSome(resolvedRelayUrl) ? bytesToString(resolvedRelayUrl.value) : null,
           publishAgentActivity: isAgentActivityPublishingEnabledValue(
             Option.isSome(publishAgentActivity) ? bytesToString(publishAgentActivity.value) : null,
           ),

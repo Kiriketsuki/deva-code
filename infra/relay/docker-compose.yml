@@ -1,0 +1,30 @@
+services:
+  deva-relay:
+    build:
+      context: ../..
+      dockerfile: infra/relay/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    volumes:
+      - deva-relay-data:/data
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8787"
+      RELAY_DATA_DIR: "/data"
+      # Set to your public HTTPS URL (behind Caddy / nginx / Cloudflare Tunnel):
+      # RELAY_ISSUER: "https://relay.example.com"
+      # Leave RELAY_AUTH_SECRET empty to auto-generate and persist in /data/auth-secret:
+      # RELAY_AUTH_SECRET: ""
+      DEFAULT_MAX_TUNNELS: "10"
+      # Optional external Postgres (leave unset to use embedded file-backed PGlite in /data/pgdata):
+      # DATABASE_URL: "postgres://user:pass@postgres:5432/deva_relay"
+      # Optional Cloudflare managed tunnel provisioning:
+      # CF_API_TOKEN: ""
+      # CF_ACCOUNT_ID: ""
+      # CF_ZONE_ID: ""
+      # CF_BASE_DOMAIN: "tunnels.example.com"
+      # CF_NAMESPACE: "deva"
+
+volumes:
+  deva-relay-data:

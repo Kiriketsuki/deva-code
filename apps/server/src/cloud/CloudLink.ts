@@ -99,7 +99,7 @@ import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { relayUrlConfig } from "./publicConfig.ts";
+import { resolveRelayUrlWithSecretStore } from "./publicConfig.ts";
 import {
   filterRelayResponse,
   relayRequestError,
@@ -299,12 +299,6 @@ export const shouldRetryCloudLink = (error: unknown): boolean =>
 
 const rollbackFailed = (cause: unknown) =>
   Effect.logWarning("Could not roll back a T3 Connect preference", { cause });
-
-const requireRelayUrl = relayUrlConfig.pipe(
-  Effect.mapError(
-    (cause) => new CloudLinkInternalError({ operation: "relay-url-unconfigured", cause }),
-  ),
-);
 
 function bytesToString(bytes: Uint8Array): string {
   return new TextDecoder().decode(bytes);
@@ -533,6 +527,12 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
   readonly requestAwarenessCatchUp?: () => Effect.Effect<void>;
 }) {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
+  const requireRelayUrl = resolveRelayUrlWithSecretStore.pipe(
+    Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
+    Effect.mapError(
+      (cause) => new CloudLinkInternalError({ operation: "relay-url-unconfigured", cause }),
+    ),
+  );
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const endpointRuntime = yield* ManagedEndpointRuntime.CloudManagedEndpointRuntime;
   const reachability = yield* ConnectReachability.ConnectReachability;

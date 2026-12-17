@@ -27,12 +27,14 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import { buildConnectAuthorizeRequestUrl } from "@t3tools/shared/connectAuth";
+import { decodeRelayJwt } from "@t3tools/shared/relayJwt";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 import {
   cloudCliOAuthConfig,
   hostedAppUrlConfig,
+  optionalRelayTokenFromEnv,
   type CloudCliOAuthConfig,
 } from "./publicConfig.ts";
 import { renderLoopbackAuthorizationCompleteHtml } from "./cliAuthHtml.ts";
@@ -284,6 +286,9 @@ export class CloudCliTokenManager extends Context.Service<
     readonly getExisting: Effect.Effect<Option.Option<PersistedToken>, CloudCliTokenManagerError>;
     readonly hasCredential: Effect.Effect<boolean, CloudCliTokenManagerError>;
     readonly store: (token: PersistedToken) => Effect.Effect<void, CloudCliTokenManagerError>;
+    readonly storeBearerToken: (
+      accessToken: string,
+    ) => Effect.Effect<PersistedToken, CloudCliAuthorizationError>;
     readonly clear: Effect.Effect<void, CloudCliTokenManagerError>;
   }
 >()("t3/cloud/CliTokenManager/CloudCliTokenManager") {}
@@ -495,10 +500,41 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.mapError((cause) => new CloudCliCredentialRemovalError({ cause }))),
   );
 
+  const SELF_HOSTED_STATIC_TOKEN_TTL_MS = 10 * 365 * 24 * 60 * 60 * 1_000;
+
+  const buildBearerTokenRecord = Effect.fn("cloud.cli_token.build_bearer_record")(function* (
+    accessToken: string,
+  ) {
+    const trimmed = accessToken.trim();
+    const now = yield* Clock.currentTimeMillis;
+    const claims = yield* decodeRelayJwt(trimmed).pipe(Effect.option);
+    const sub =
+      Option.isSome(claims) &&
+      typeof claims.value.sub === "string" &&
+      claims.value.sub.trim().length > 0
+        ? claims.value.sub.trim()
+        : undefined;
+    const expSeconds =
+      Option.isSome(claims) && typeof claims.value.exp === "number" ? claims.value.exp : undefined;
+    return {
+      accessToken: trimmed,
+      refreshToken: "",
+      expiresAtEpochMs:
+        expSeconds !== undefined ? expSeconds * 1_000 : now + SELF_HOSTED_STATIC_TOKEN_TTL_MS,
+      identity: sub ?? "self-hosted",
+    } satisfies PersistedToken;
+  });
+
   const read = Effect.fn("cloud.cli_token.read")(function* () {
     const encoded = yield* secrets.get(CLOUD_CLI_OAUTH_TOKEN_SECRET);
-    if (Option.isNone(encoded)) return Option.none<PersistedToken>();
-    return Option.some(yield* decodePersistedToken(bytesToString(encoded.value)));
+    if (Option.isSome(encoded)) {
+      return Option.some(yield* decodePersistedToken(bytesToString(encoded.value)));
+    }
+    const envToken = yield* optionalRelayTokenFromEnv;
+    if (Option.isNone(envToken)) {
+      return Option.none<PersistedToken>();
+    }
+    return Option.some(yield* buildBearerTokenRecord(envToken.value));
   });
 
   const refresh = Effect.fn("cloud.cli_token.refresh")(function* (token: PersistedToken) {
@@ -583,6 +619,9 @@ export const make = Effect.gen(function* () {
     const token = yield* read();
     if (Option.isNone(token)) return token;
     const now = yield* Clock.currentTimeMillis;
+    if (token.value.refreshToken.trim().length === 0) {
+      return token.value.expiresAtEpochMs > now ? token : Option.none<PersistedToken>();
+    }
     if (token.value.expiresAtEpochMs - CLOUD_CLI_OAUTH_REFRESH_EARLY_MS > now) {
       return token;
     }
@@ -645,7 +684,26 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  return CloudCliTokenManager.of({ get, getExisting, hasCredential, store, clear });
+  const storeBearerToken = Effect.fn("cloud.cli_token.store_bearer_token")(function* (
+    accessToken: string,
+  ) {
+    if (accessToken.trim().length === 0) {
+      return yield* new CloudCliAuthorizationError({ cause: "Bearer token must not be empty." });
+    }
+    const record = yield* buildBearerTokenRecord(accessToken);
+    return yield* semaphore.withPermits(1)(
+      persist(record).pipe(Effect.mapError((cause) => new CloudCliAuthorizationError({ cause }))),
+    );
+  });
+
+  return CloudCliTokenManager.of({
+    get,
+    getExisting,
+    hasCredential,
+    store,
+    storeBearerToken,
+    clear,
+  });
 });
 
 export const layer = Layer.effect(CloudCliTokenManager, make);

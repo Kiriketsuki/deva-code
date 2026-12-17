@@ -6,6 +6,7 @@ import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import * as Schema from "effect/Schema";
 
 import { isHostedStaticApp } from "../hostedPairing";
+import { readSelfHostedRelayConfig } from "./selfHostedRelay";
 
 export class CloudPublicConfigMissingError extends Schema.TaggedError<CloudPublicConfigMissingError>()(
   "CloudPublicConfigMissingError",
@@ -45,7 +46,9 @@ function normalizeSecureUrl(value: string): string | null {
 function resolveConnectConfig() {
   const clerkPublishableKey = trimNonEmpty(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY);
   const clerkJwtTemplate = trimNonEmpty(import.meta.env.VITE_CLERK_JWT_TEMPLATE);
-  const relayUrl = trimNonEmpty(import.meta.env.VITE_T3CODE_RELAY_URL);
+  const relayUrl =
+    trimNonEmpty(import.meta.env.VITE_DEVA_RELAY_URL) ??
+    trimNonEmpty(import.meta.env.VITE_T3CODE_RELAY_URL);
 
   // Keep each deployment's Clerk identity and relay together, even with a partial override.
   if (!clerkPublishableKey && !clerkJwtTemplate && !relayUrl && typeof window !== "undefined") {
@@ -60,7 +63,8 @@ export function resolveCloudPublicConfig(): CloudPublicConfig {
   return {
     clerkPublishableKey,
     clerkJwtTemplate,
-    relayUrl: normalizeSecureRelayUrl(relayUrl ?? ""),
+    relayUrl:
+      normalizeSecureRelayUrl(relayUrl ?? "") ?? readSelfHostedRelayConfig()?.relayUrl ?? null,
     relayTracing: {
       tracesUrl: normalizeSecureUrl(
         (import.meta.env.VITE_RELAY_OTLP_TRACES_URL as string | undefined) ?? "",
@@ -133,6 +137,10 @@ export function hasCloudPublicConfig(config = resolveCloudPublicConfig()): boole
   } catch {
     return false;
   }
+}
+
+export function hasSelfHostedRelayConfig(): boolean {
+  return readSelfHostedRelayConfig() !== null;
 }
 
 export function resolveRelayClerkTokenOptions() {

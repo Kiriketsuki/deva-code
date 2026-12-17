@@ -82,6 +82,7 @@ import {
 } from "../ServerUpdateAction";
 import { CloudEnvironmentConnectRows } from "../cloud/CloudEnvironmentConnectList";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
+import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 
 type SavedBackendListRowProps = {
   environment: EnvironmentPresentation;
@@ -1007,6 +1008,7 @@ export function CloudRemoteEnvironmentRows({
   readonly savedEnvironments: ReadonlyArray<EnvironmentPresentation>;
   readonly only?: EnvironmentId;
 }) {
+  const relaySession = useAtomValue(managedRelaySessionAtom);
   if (only !== undefined) {
     return (
       <CloudEnvironmentConnectRows
@@ -1016,7 +1018,7 @@ export function CloudRemoteEnvironmentRows({
       />
     );
   }
-  return hasCloudPublicConfig() ? (
+  return hasCloudPublicConfig() || relaySession !== null ? (
     <CloudEnvironmentConnectRows
       primaryEnvironmentId={primaryEnvironmentId}
       savedEnvironments={savedEnvironments}

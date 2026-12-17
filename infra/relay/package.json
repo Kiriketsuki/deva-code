@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "plan": "alchemy plan",
+    "start:selfhosted": "node src/nodeServer.ts",
     "deploy": "alchemy deploy",
     "push:android:smoke": "node scripts/android-push-smoke.ts",
     "push:android:watch": "node scripts/android-push-watch.ts",
@@ -20,8 +21,10 @@
     "@clerk/backend": "catalog:",
     "@distilled.cloud/axiom": "catalog:",
     "@distilled.cloud/cloudflare": "catalog:",
+    "@effect/platform-node": "catalog:",
     "@effect/sql-pg": "catalog:",
     "@effect/sql-sqlite-do": "catalog:",
+    "@electric-sql/pglite": "0.3.15",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
     "@t3tools/client-runtime": "workspace:*",
@@ -34,9 +37,7 @@
   "devDependencies": {
     "@alchemy.run/test": "catalog:",
     "@cloudflare/workers-types": "catalog:",
-    "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
-    "@electric-sql/pglite": "0.3.15",
     "@types/node": "catalog:",
     "drizzle-kit": "1.0.0-rc.5",
     "pg": "catalog:",

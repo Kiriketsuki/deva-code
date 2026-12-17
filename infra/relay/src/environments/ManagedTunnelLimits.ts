@@ -8,6 +8,9 @@ import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 import { DEFAULT_MANAGED_TUNNEL_LIMIT, T3CHAT_PLAN_TUNNEL_LIMITS } from "@t3tools/contracts/relay";
 
+import * as Option from "effect/Option";
+
+import * as RelayConfiguration from "../Config.ts";
 import * as RelayDb from "../db.ts";
 import {
   relayEnvironmentLinks,
@@ -116,6 +119,9 @@ export class ManagedTunnelLimits extends Context.Service<
 const make = Effect.gen(function* () {
   const db = yield* RelayDb.RelayDb;
   const t3Chat = yield* T3ChatAccounts.T3ChatAccounts;
+  const configOption = yield* Effect.serviceOption(RelayConfiguration.RelayConfiguration);
+  const configuredDefaultMaxTunnels =
+    Option.getOrUndefined(configOption)?.defaultMaxTunnels ?? DEFAULT_MANAGED_TUNNEL_LIMIT;
 
   // Asked only at the cap, so most links never call T3 Chat. Any failure keeps the lower cap.
   const t3ChatTunnelLimit = (userId: string) =>
@@ -170,7 +176,7 @@ const make = Effect.gen(function* () {
           );
 
         const override = yield* loadOverride(input.userId);
-        const baseMaxTunnels = override ?? DEFAULT_MANAGED_TUNNEL_LIMIT;
+        const baseMaxTunnels = override ?? configuredDefaultMaxTunnels;
 
         const pendingCutoff = DateTime.formatIso(
           DateTime.subtract(yield* DateTime.now, {

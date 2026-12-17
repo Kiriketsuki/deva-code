@@ -1469,6 +1469,13 @@ const SETTINGS_SEARCH_ITEMS = [
     localBackendManagementOnly: true,
   },
   {
+    id: "self-hosted-relay",
+    title: msg("Self-hosted relay"),
+    to: "/settings/access",
+    targetId: "connections-environment",
+    searchTerms: [msg("self hosted vps relay url access token deva connect")],
+  },
+  {
     id: "wsl-backend",
     title: msg("WSL backend"),
     to: "/settings/access",

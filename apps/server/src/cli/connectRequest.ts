@@ -11,7 +11,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
 import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
 import * as HostEnrollment from "../cloud/HostEnrollment.ts";
-import { hasCloudPublicConfig, relayUrlConfig } from "../cloud/publicConfig.ts";
+import { hasCloudPublicConfig, resolveRelayUrlWithSecretStore } from "../cloud/publicConfig.ts";
 import { projectLocationFlags } from "./config.ts";
 import { acquireRelayClientForLink, requireConnectAllowed, runCloudCommand } from "./connect.ts";
 import { resolveHostCliHint } from "./invocation.ts";
@@ -111,7 +111,7 @@ export const requestHostEnrollment = Effect.fn("cli.connect.request_host")(funct
   if (Option.isNone(installed)) return yield* fail("Could not install the T3 relay client.");
 
   const record = yield* HostEnrollment.createHostRequest({
-    relayUrl: yield* relayUrlConfig,
+    relayUrl: yield* resolveRelayUrlWithSecretStore,
     address,
     reported: yield* HostEnrollment.hostReported(packageJson.version),
   }).pipe(

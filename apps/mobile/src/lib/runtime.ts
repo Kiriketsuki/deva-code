@@ -7,6 +7,7 @@ import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
 import * as Dpop from "../features/cloud/dpop";
 import * as ManagedRelayLayer from "../features/cloud/managedRelayLayer";
 import { resolveCloudPublicConfig } from "../features/cloud/publicConfig";
+import { getSelfHostedRelayUrlSync } from "../features/cloud/selfHostedRelay";
 import * as Tracing from "../features/observability/tracing";
 import * as NativeWebSocket from "../native/nativeWebSocket";
 import * as Persistence from "../persistence/layer";
@@ -15,8 +16,8 @@ import { isProtectedDataAvailableSync, whenProtectedDataAvailable } from "./prot
 
 declare const module: { readonly hot?: FoundationHotModule } | undefined;
 
-function configuredRelayUrl(): string {
-  return resolveCloudPublicConfig().relay.url ?? "http://relay.invalid";
+function resolveConfiguredRelayUrl(): string | null {
+  return getSelfHostedRelayUrlSync() ?? resolveCloudPublicConfig().relay.url;
 }
 
 const layerHttpClient = layerRemoteHttpClient(fetch);
@@ -30,7 +31,7 @@ type RuntimeLayerSource =
   | typeof Tracing.layer;
 
 const layerRuntime = Layer.merge(
-  ManagedRelayLayer.layer(configuredRelayUrl()),
+  ManagedRelayLayer.layer(resolveConfiguredRelayUrl),
   NativeWebSocket.layer,
 ).pipe(
   Layer.provideMerge(Dpop.layer),

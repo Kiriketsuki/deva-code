@@ -12,7 +12,7 @@ import * as RpcHttp from "../rpc/http.ts";
 
 function layerManagedRelayTest(
   fetchFn: typeof globalThis.fetch,
-  relayUrl = "https://relay.example.test",
+  relayUrl: string | (() => string | null) = "https://relay.example.test",
   accessTokenStore?: ManagedRelay.ManagedRelayAccessTokenStore,
 ) {
   const layerHttpClient = RpcHttp.layerRemoteHttpClient(fetchFn);
@@ -320,5 +320,34 @@ describe("ManagedRelayClient", () => {
         },
       ]);
     }).pipe(Effect.provide(layerManagedRelayTest(fetchFn, undefined, accessTokenStore)));
+  });
+
+  it.effect("resolves dynamic relayUrl getters per request without rebuilding the layer", () => {
+    let currentUrl: string | null = "https://relay-one.example.test";
+    const requestedUrls: Array<string> = [];
+    const fetchFn = ((input) => {
+      requestedUrls.push(String(input));
+      return Promise.resolve(Response.json({ environments: [] }));
+    }) satisfies typeof globalThis.fetch;
+
+    return Effect.gen(function* () {
+      const relayClient = yield* ManagedRelay.ManagedRelayClient;
+      expect(relayClient.relayUrl).toBe("https://relay-one.example.test");
+      yield* relayClient.listEnvironments({ clerkToken: "static-token" });
+
+      currentUrl = "https://relay-two.example.test";
+      expect(relayClient.relayUrl).toBe("https://relay-two.example.test");
+      yield* relayClient.listEnvironments({ clerkToken: "static-token" });
+
+      currentUrl = null;
+      const err = yield* relayClient
+        .listEnvironments({ clerkToken: "static-token" })
+        .pipe(Effect.flip);
+      expect(err._tag).toBe("ManagedRelayUrlInvalidError");
+      expect(requestedUrls).toEqual([
+        "https://relay-one.example.test/v1/environments",
+        "https://relay-two.example.test/v1/environments",
+      ]);
+    }).pipe(Effect.provide(layerManagedRelayTest(fetchFn, () => currentUrl)));
   });
 });

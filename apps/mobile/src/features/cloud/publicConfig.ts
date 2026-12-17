@@ -63,7 +63,11 @@ export function resolveCloudPublicConfig(extra: ExpoExtra = Constants.expoConfig
       jwtTemplate: trimNonEmpty(extra?.clerk?.jwtTemplate),
     },
     relay: {
-      url: normalizeSecureRelayUrl(trimNonEmpty(extra?.relay?.url) ?? ""),
+      url: normalizeSecureRelayUrl(
+        trimNonEmpty(extra?.relay?.url) ??
+          trimNonEmpty(process.env.EXPO_PUBLIC_DEVA_RELAY_URL) ??
+          "",
+      ),
     },
     observability: {
       tracesUrl: normalizeSecureUrl(extra?.observability?.tracesUrl),

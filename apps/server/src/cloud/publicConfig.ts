@@ -10,8 +10,12 @@ import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
+
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { CLOUD_CONFIGURED_RELAY_URL_SECRET } from "./config.ts";
 
 declare const __T3CODE_BUILD_RELAY_URL__: string | undefined;
 declare const __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: string | undefined;
@@ -115,6 +119,30 @@ function makeRelayUrlConfig(fallback = buildTimeRelayUrl) {
 }
 
 export const relayUrlConfig = makeRelayUrlConfig();
+
+export const resolveRelayUrlWithSecretStore = Effect.gen(function* () {
+  const configured = yield* relayUrlConfig.pipe(Effect.option);
+  if (Option.isSome(configured)) {
+    return configured.value;
+  }
+  const secrets = yield* ServerSecretStore.ServerSecretStore;
+  const stored = yield* secrets
+    .get(CLOUD_CONFIGURED_RELAY_URL_SECRET)
+    .pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>()));
+  if (Option.isSome(stored)) {
+    const normalized = normalizeSecureRelayUrl(new TextDecoder().decode(stored.value).trim());
+    if (normalized !== null) {
+      return normalized;
+    }
+  }
+  return yield* relayUrlConfig;
+});
+
+export const optionalRelayTokenFromEnv = Config.option(Config.Redacted("DEVA_RELAY_TOKEN")).pipe(
+  Effect.map(Option.map((value) => Redacted.value(value).trim())),
+  Effect.map(Option.filter((value) => value.length > 0)),
+  Effect.orElseSucceed(() => Option.none<string>()),
+);
 
 export const optionalHostedAppUrlConfig = Config.all({
   deva: Config.option(Config.NonEmptyString("DEVA_HOSTED_APP_URL")),
@@ -229,9 +257,12 @@ export function makeCloudCliOAuthConfig({
 
 export const cloudCliOAuthConfig = makeCloudCliOAuthConfig();
 
-export const hasCloudPublicConfig = Boolean(
-  (normalizeSecureRelayUrl(process.env.DEVA_RELAY_URL ?? process.env.T3CODE_RELAY_URL ?? "") ??
-    buildTimeRelayUrl) &&
+export const hasClerkCliOAuthConfig = Boolean(
   (process.env.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() || buildTimeClerkPublishableKey) &&
   (process.env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || buildTimeClerkCliOAuthClientId),
+);
+
+export const hasCloudPublicConfig = Boolean(
+  normalizeSecureRelayUrl(process.env.DEVA_RELAY_URL ?? process.env.T3CODE_RELAY_URL ?? "") ??
+  buildTimeRelayUrl,
 );

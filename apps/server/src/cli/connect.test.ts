@@ -19,6 +19,7 @@ import { Command } from "effect/cli";
 import { makeCli } from "../binCli.ts";
 import { CLOUD_CLI_DESIRED_LINK_SECRET } from "../cloud/CliState.ts";
 import {
+  CLOUD_CONFIGURED_RELAY_URL_SECRET,
   CLOUD_ENDPOINT_RUNTIME_CONFIG,
   CLOUD_LINKED_USER_ID,
   RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
@@ -197,6 +198,59 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
         assert.deepEqual(requests, ["POST /api/connect/unlink"]);
         assert.include(printed, "T3 Connect is disabled locally.");
         assert.notInclude(warnings.join("\n"), "cloudflared process");
+      }),
+    );
+
+    it.effect("connect login --relay-url --token stores credentials without Clerk OAuth", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-connect-selfhosted-" });
+        const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+        const jwt = `${encode({ alg: "HS256", typ: "JWT" })}.${encode({ sub: "user_self_hosted", aud: "deva-relay" })}.sig`;
+
+        yield* Command.runWith(makeCli(), { version: "0.0.0" })([
+          "connect",
+          "login",
+          "--base-dir",
+          baseDir,
+          "--relay-url",
+          "https://relay.example.com/",
+          "--token",
+          jwt,
+        ]).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+              Layer.fresh(TestConsole.layer),
+              FetchHttpClient.layer,
+            ),
+          ),
+        );
+
+        const storedRelayUrl = yield* fs.readFileString(
+          `${baseDir}/userdata/secrets/${CLOUD_CONFIGURED_RELAY_URL_SECRET}.bin`,
+        );
+        const storedToken = JSON.parse(
+          yield* fs.readFileString(`${baseDir}/userdata/secrets/cloud-cli-oauth-token.bin`),
+        ) as {
+          readonly accessToken: string;
+          readonly refreshToken: string;
+          readonly identity?: string;
+        };
+
+        assert.equal(storedRelayUrl, "https://relay.example.com");
+        assert.deepEqual(
+          {
+            accessToken: storedToken.accessToken,
+            refreshToken: storedToken.refreshToken,
+            identity: storedToken.identity,
+          },
+          {
+            accessToken: jwt,
+            refreshToken: "",
+            identity: "user_self_hosted",
+          },
+        );
       }),
     );
   },

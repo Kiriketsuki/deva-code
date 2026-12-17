@@ -3,8 +3,17 @@ import { resourceCache } from "@clerk/expo/resource-cache";
 import { tokenCache } from "@clerk/expo/token-cache";
 import type { ReactNode } from "react";
 
-import { cloudAccountService, deactivateCloudRelayAccount } from "./cloudAccountService";
+import {
+  activateCloudRelayAccount,
+  cloudAccountService,
+  deactivateCloudRelayAccount,
+} from "./cloudAccountService";
 import { resolveCloudPublicConfig } from "./publicConfig";
+import {
+  deriveSelfHostedAccountId,
+  getSelfHostedRelayConfigSync,
+  loadSelfHostedRelayConfig,
+} from "./selfHostedRelay";
 
 const cloudConfig = resolveCloudPublicConfig();
 // Build-time constant: null when this build has no cloud config.
@@ -19,9 +28,23 @@ if (publishableKey) {
     getClerkInstance({ publishableKey, __experimental_resourceCache: resourceCache }),
   );
 } else {
-  // Without cloud config no account can ever activate, so drop anything a
-  // previous build with cloud enabled left registered.
-  deactivateCloudRelayAccount();
+  const syncConfig = getSelfHostedRelayConfigSync();
+  if (syncConfig) {
+    activateCloudRelayAccount(
+      deriveSelfHostedAccountId(syncConfig.token),
+      async () => getSelfHostedRelayConfigSync()?.token ?? null,
+    );
+  } else {
+    deactivateCloudRelayAccount();
+  }
+  void loadSelfHostedRelayConfig().then((config) => {
+    if (config) {
+      activateCloudRelayAccount(
+        deriveSelfHostedAccountId(config.token),
+        async () => getSelfHostedRelayConfigSync()?.token ?? null,
+      );
+    }
+  });
 }
 
 export function CloudAuthProvider(props: { readonly children: ReactNode }) {
