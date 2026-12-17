@@ -129,9 +129,6 @@ export default defineConfig({
       entry: [
         "src/backend/DesktopBackendRecoveryWorker.ts",
         "src/electron/WindowsForegroundFocusWorker.ts",
-        "src/snapShot/GlobalShiftShortcutWorker.ts",
-        "src/snapShot/RegionSnapShotWorker.ts",
-        "src/snapShot/SnapShotAccessibilityWorker.ts",
       ],
       clean: false,
       deps: {
@@ -208,7 +205,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "unit",
-          include: [...defaultInclude, "../../native/kde-snap-shot/src/*.test.ts"],
+          include: [...defaultInclude],
           exclude: ["**/node_modules/**", ...domTests],
           setupFiles: [
             "../../packages/shared/src/testing/longTempDir.ts",

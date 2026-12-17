@@ -293,7 +293,6 @@ async function persistImportedAttachment(
         ...common,
         type: "image",
         previewUri: fileUri,
-        ...(record.source ? { source: record.source } : {}),
       }
     : { ...common, type: "file" };
 }

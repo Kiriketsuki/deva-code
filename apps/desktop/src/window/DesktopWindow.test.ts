@@ -1,6 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { DesktopSnapShotId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -49,7 +48,6 @@ import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
-import { SNAP_SHOT_EVENT_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
 import {
@@ -395,9 +393,6 @@ function layerTest(input: {
     Layer.merge(DesktopState.layer),
   );
 }
-
-const captureOne = DesktopSnapShotId.make("11111111-1111-4111-8111-111111111111");
-const captureTwo = DesktopSnapShotId.make("22222222-2222-4222-8222-222222222222");
 
 describe("DesktopWindow", () => {
   it("restores bounds only when the window fits within a connected display", () => {
@@ -977,50 +972,6 @@ describe("DesktopWindow", () => {
           return callback.mock.lastCall?.[0];
         });
         assert.deepEqual(answers, [false, true]);
-      }).pipe(Effect.provide(layer));
-    }),
-  );
-
-  it.effect("delivers capture completion and late errors without taking focus back", () =>
-    Effect.gen(function* () {
-      const operations: Array<string> = [];
-      let foreground = "Discord";
-      const fakeWindow = makeFakeBrowserWindow();
-      fakeWindow.send.mockImplementation(() => {
-        operations.push("send");
-      });
-      const createCount = yield* Ref.make(0);
-      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
-      const layer = layerTest({
-        window: fakeWindow.window,
-        createCount,
-        mainWindow,
-        onReveal: () => {
-          foreground = "T3 Code";
-          operations.push("reveal");
-        },
-      });
-
-      yield* Effect.gen(function* () {
-        const desktopWindow = yield* DesktopWindow.DesktopWindow;
-        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
-        fakeWindow.windowListeners.get("ready-to-show")?.();
-        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
-        operations.length = 0;
-        foreground = "Discord";
-        yield* desktopWindow.dispatchSnapShotEvent({ type: "started", id: captureOne });
-        assert.equal(foreground, "T3 Code");
-        foreground = "Explorer";
-        yield* desktopWindow.dispatchSnapShotEvent({ type: "ready", id: captureOne });
-        yield* desktopWindow.dispatchSnapShotEvent({ type: "failed", id: captureTwo });
-
-        assert.equal(foreground, "Explorer");
-        assert.deepEqual(operations, ["send", "reveal", "send", "send"]);
-        assert.deepEqual(fakeWindow.send.mock.calls, [
-          [SNAP_SHOT_EVENT_CHANNEL, { type: "started", id: captureOne }],
-          [SNAP_SHOT_EVENT_CHANNEL, { type: "ready", id: captureOne }],
-          [SNAP_SHOT_EVENT_CHANNEL, { type: "failed", id: captureTwo }],
-        ]);
       }).pipe(Effect.provide(layer));
     }),
   );

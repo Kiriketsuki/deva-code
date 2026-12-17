@@ -4,10 +4,8 @@ import { useGT } from "gt-react";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
-  ImageIcon,
   MessageSquarePlusIcon,
   PencilIcon,
-  TextIcon,
   XIcon,
 } from "lucide-react";
 import { cn } from "~/lib/utils";
@@ -21,12 +19,6 @@ import { MediaActions, type MediaActionSource, useMediaActions } from "../media/
 import type { AttachPreviewFile } from "../media/mediaContent";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
 import { isContextMenuOpen } from "../../contextMenuFallback";
-import {
-  SnapShotAccessibilityData,
-  SnapShotCopyButton,
-  SnapShotContentsButton,
-  snapShotAccessibilityDetails,
-} from "./SnapShotAttachmentDetails";
 import { ZoomableImage, type ZoomableImageHandle } from "./ZoomableImage";
 import {
   type EditedImage,
@@ -136,7 +128,6 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   const gt = useGT();
   const [imageOffset, setImageOffset] = useState(0);
   const [failedImageSrc, setFailedImageSrc] = useState<string | null>(null);
-  const [accessibilityDetailsSrc, setAccessibilityDetailsSrc] = useState<string | null>(null);
   const zoomableImageRef = useRef<ZoomableImageHandle>(null);
   // Drawing happens in place over the current image, so the preview around it never moves.
   const [editing, setEditing] = useState(false);
@@ -251,14 +242,6 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
     item.originalUrl && resolveExternalWebLinkHost(item.originalUrl) !== null ? (
       <OpenMediaLink originalUrl={item.originalUrl} />
     ) : null;
-  const accessibilityDetails = item.source ? snapShotAccessibilityDetails(item.source) : undefined;
-  const showingAccessibilityDetails =
-    Boolean(accessibilityDetails) && accessibilityDetailsSrc === item.src;
-  const contentsLabel = showingAccessibilityDetails
-    ? gt`Show screenshot`
-    : accessibilityDetails?.format === "json"
-      ? gt`Show accessibility JSON`
-      : gt`Show extracted text`;
 
   return (
     <Dialog
@@ -347,30 +330,6 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                 {item.name}
                 {imageCount > 1 ? ` (${index + 1}/${imageCount})` : ""}
               </span>
-              {accessibilityDetails && item.source ? (
-                <SharedTooltipTrigger
-                  render={
-                    <Button
-                      aria-label={contentsLabel}
-                      aria-pressed={showingAccessibilityDetails}
-                      onClick={() =>
-                        setAccessibilityDetailsSrc(showingAccessibilityDetails ? null : item.src)
-                      }
-                      size="icon-micro"
-                      variant="overlay"
-                    />
-                  }
-                  label={contentsLabel}
-                >
-                  {showingAccessibilityDetails ? (
-                    <ImageIcon className="size-3" aria-hidden="true" />
-                  ) : (
-                    <TextIcon className="size-3" aria-hidden="true" />
-                  )}
-                </SharedTooltipTrigger>
-              ) : item.source ? (
-                <SnapShotContentsButton source={item.source} side="top" />
-              ) : null}
               {onAttachFile ? (
                 <AttachPreviewFileButton
                   source={actionsSource}
@@ -381,18 +340,13 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                   onAttach={onAttachFile}
                 />
               ) : null}
-              {item.onCopySnapshot && (
-                <div className="-my-1.5">
-                  <SnapShotCopyButton onCopy={item.onCopySnapshot} />
-                </div>
-              )}
               {item.edit && !isVideo ? (
                 <SharedTooltipTrigger
                   render={
                     <Button
                       ref={editButtonRef}
                       aria-label={gt`Draw on image`}
-                      disabled={showingAccessibilityDetails || imageUnavailable}
+                      disabled={imageUnavailable}
                       onClick={() => setEditing(true)}
                       size="icon"
                       variant="media-close"
@@ -416,13 +370,6 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
             </div>
             {item.type === "video" ? (
               <ExpandedVideo key={index} item={item} />
-            ) : showingAccessibilityDetails ? (
-              accessibilityDetails ? (
-                <SnapShotAccessibilityData
-                  details={accessibilityDetails}
-                  className="h-[min(var(--media-height),40rem)] w-[min(var(--media-width),42rem)] transition-opacity duration-140 ease-out starting:opacity-0 rounded-lg border border-border/70 bg-background p-4 text-xs leading-5 shadow-2xl motion-reduce:transition-none"
-                />
-              ) : null
             ) : item.src === null || failedImageSrc === item.src ? (
               <ExpandedMediaFailure>
                 <p>

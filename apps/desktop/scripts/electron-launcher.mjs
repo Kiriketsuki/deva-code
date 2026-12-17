@@ -268,7 +268,7 @@ function resolveMacBundleInfoPlistStrings(executableName) {
     CFBundleExecutable: executableName,
     CFBundleIconFile: "icon.icns",
     NSScreenCaptureUsageDescription:
-      "Deva Code uses screen access for window snapshots and to start chat minimap audio sync. Sync stops video immediately.",
+      "Deva Code uses screen access to start chat minimap audio sync. Sync stops video immediately.",
     NSAudioCaptureUsageDescription:
       "The chat minimap reacts to system audio, including calls and alerts. Audio stays on this Mac and is never saved.",
     NSDocumentsFolderUsageDescription: "Deva Code reads project files you open in the desktop app.",
