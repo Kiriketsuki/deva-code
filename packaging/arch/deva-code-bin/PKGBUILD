@@ -1,7 +1,7 @@
 # Maintainer: Kiriketsuki <kiriketsuki@gmail.com>
 
 pkgname=deva-code-bin
-pkgver=0.1.17
+pkgver=0.2.7
 pkgrel=1
 pkgdesc='Personal control plane and desktop app for coding agents'
 arch=('x86_64' 'aarch64')

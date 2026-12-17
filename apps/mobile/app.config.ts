@@ -263,7 +263,7 @@ const config: ExpoConfig = {
   slug: "deva-code",
   platforms: ["ios", "android"],
   scheme: variant.scheme,
-  version: repoEnv.T3CODE_MOBILE_VERSION ?? "0.1.17",
+  version: repoEnv.T3CODE_MOBILE_VERSION ?? "0.2.7",
   runtimeVersion: {
     // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.
     policy: runtimeVersionPolicy,
