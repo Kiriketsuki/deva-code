@@ -20,6 +20,11 @@ on:
         required: false
         default: true
         type: boolean
+      build_macos:
+        description: Also build the macOS arm64 DMG and CLI
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -265,7 +270,9 @@ jobs:
           const os = require("node:os");
           const path = require("node:path");
           const ver = JSON.parse(fs.readFileSync("package.json", "utf8")).engines.node;
+          const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
           const dirs = [
+            path.join(localAppData, "tsdown", "Caches", "node", `v${ver}`, "win-x64"),
             path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "tsdown", "node", `v${ver}`, "win-x64"),
             path.join(os.homedir(), ".cache", "tsdown", "node", `v${ver}`, "win-x64"),
           ];
@@ -279,6 +286,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export PATH="/c/Windows/System32:$PATH"
           node apps/server/scripts/cli.ts build-exe --verbose --target win-x64
           node scripts/build-cli-archive.ts \
             --platform win \
@@ -321,6 +329,7 @@ jobs:
   build-macos:
     name: Build macOS arm64
     needs: [meta, build-bundle]
+    if: github.event_name == 'workflow_dispatch' && inputs.build_macos
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -499,6 +508,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -f release-assets/builder-debug*.yml
+          rm -rf release-assets/desktop release-assets/server
 
           if [[ -f release-assets/latest-win-x64.yml && ! -f release-assets/latest.yml ]]; then
             mv -f release-assets/latest-win-x64.yml release-assets/latest.yml
@@ -529,4 +539,9 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "Deva Code $TAG" --generate-notes
           fi
-          gh release upload "$TAG" release-assets/* --clobber
+          mapfile -t assets < <(find release-assets -maxdepth 1 -type f | sort)
+          if (( ${#assets[@]} == 0 )); then
+            echo "No release assets found to upload." >&2
+            exit 1
+          fi
+          gh release upload "$TAG" "${assets[@]}" --clobber
