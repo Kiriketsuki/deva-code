@@ -650,6 +650,10 @@
       "types": "./src/state/mcpApps.ts",
       "default": "./src/state/mcpApps.ts"
     },
+    "./state/externalThreadImport": {
+      "types": "./src/state/externalThreadImport.ts",
+      "default": "./src/state/externalThreadImport.ts"
+    },
     "./source-control-clients": {
       "types": "./src/sourceControlClients.ts",
       "default": "./src/sourceControlClients.ts"

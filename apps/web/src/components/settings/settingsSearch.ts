@@ -959,6 +959,14 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("generated thread titles prompt custom style naming rename regenerate")],
   },
   {
+    id: "import-threads",
+    title: msg("Import threads"),
+    to: "/settings/threads",
+    searchTerms: [
+      msg("t3 code sqlite linked machine peer cli sessions claude codex pi antigravity"),
+    ],
+  },
+  {
     id: "app-version",
     title: msg("Version"),
     to: "/settings/about",

@@ -4,6 +4,7 @@ import { T, useGT } from "gt-react";
 import { FolderOpenIcon, FolderPlusIcon, LayersIcon } from "lucide-react";
 
 import { openCommandPalette } from "../../commandPaletteBus";
+import { openImportThreadsDialog } from "../../state/importThreadsDialog";
 import { PageEmptyState } from "../PageEmptyState";
 import { Button } from "../ui/button";
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
@@ -100,13 +101,27 @@ function ImportProjectsSection() {
         title={title}
         description={<span dir={textDirection(environment.label)}>{environment.label}</span>}
         control={
-          <Button
-            size="sm"
-            variant="outline"
-            render={<Link to="/welcome" hash={`projects:${environment.environmentId}`} />}
-          >
-            <T context="verb, opens a page">Open</T>
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                openImportThreadsDialog({
+                  environmentId: environment.environmentId,
+                  initialTab: "local-t3",
+                })
+              }
+            >
+              <T>Import threads</T>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              render={<Link to="/welcome" hash={`projects:${environment.environmentId}`} />}
+            >
+              <T context="verb, opens a page">Open</T>
+            </Button>
+          </div>
         }
       />
     </SettingsSection>

@@ -140,6 +140,20 @@ import {
   AgentSessionScanError,
 } from "./agentSessions.ts";
 import {
+  ExternalThreadImportBatchResult,
+  ExternalThreadImportError,
+  LocalT3ImportThreadsInput,
+  LocalT3ListThreadsInput,
+  LocalT3ListThreadsResult,
+  LocalT3ScanInput,
+  LocalT3ScanResult,
+  PeerImportListProjectsInput,
+  PeerImportListProjectsResult,
+  PeerImportListThreadsInput,
+  PeerImportListThreadsResult,
+  PeerImportThreadsInput,
+} from "./externalThreadImport.ts";
+import {
   AssetAccessError,
   AssetCreateUrlInput,
   AssetCreateUrlResult,
@@ -523,6 +537,12 @@ export const WS_METHODS = {
   filesystemGetMetadata: "filesystem.getMetadata",
   agentSessionsScan: "agentSessions.scan",
   agentSessionsImport: "agentSessions.import",
+  externalImportLocalT3Scan: "externalImport.localT3.scan",
+  externalImportLocalT3ListThreads: "externalImport.localT3.listThreads",
+  externalImportLocalT3Import: "externalImport.localT3.import",
+  externalImportPeerListProjects: "externalImport.peer.listProjects",
+  externalImportPeerListThreads: "externalImport.peer.listThreads",
+  externalImportPeerImport: "externalImport.peer.import",
   assetsCreateUrl: "assets.createUrl",
   assetsPersistChatAttachments: "assets.persistChatAttachments",
   attachmentsCreateUploadUrl: "attachments.createUploadUrl",
@@ -1889,6 +1909,45 @@ const WsAgentSessionsImportRpc = Rpc.make(WS_METHODS.agentSessionsImport, {
   ]),
 });
 
+const WsExternalImportLocalT3ScanRpc = Rpc.make(WS_METHODS.externalImportLocalT3Scan, {
+  payload: LocalT3ScanInput,
+  success: LocalT3ScanResult,
+  error: Schema.Union([ExternalThreadImportError, EnvironmentAuthorizationError]),
+});
+
+const WsExternalImportLocalT3ListThreadsRpc = Rpc.make(
+  WS_METHODS.externalImportLocalT3ListThreads,
+  {
+    payload: LocalT3ListThreadsInput,
+    success: LocalT3ListThreadsResult,
+    error: Schema.Union([ExternalThreadImportError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsExternalImportLocalT3ImportRpc = Rpc.make(WS_METHODS.externalImportLocalT3Import, {
+  payload: LocalT3ImportThreadsInput,
+  success: ExternalThreadImportBatchResult,
+  error: Schema.Union([ExternalThreadImportError, EnvironmentAuthorizationError]),
+});
+
+const WsExternalImportPeerListProjectsRpc = Rpc.make(WS_METHODS.externalImportPeerListProjects, {
+  payload: PeerImportListProjectsInput,
+  success: PeerImportListProjectsResult,
+  error: Schema.Union([ExternalThreadImportError, EnvironmentAuthorizationError]),
+});
+
+const WsExternalImportPeerListThreadsRpc = Rpc.make(WS_METHODS.externalImportPeerListThreads, {
+  payload: PeerImportListThreadsInput,
+  success: PeerImportListThreadsResult,
+  error: Schema.Union([ExternalThreadImportError, EnvironmentAuthorizationError]),
+});
+
+const WsExternalImportPeerImportRpc = Rpc.make(WS_METHODS.externalImportPeerImport, {
+  payload: PeerImportThreadsInput,
+  success: ExternalThreadImportBatchResult,
+  error: Schema.Union([ExternalThreadImportError, EnvironmentAuthorizationError]),
+});
+
 const WsAssetsCreateUrlRpc = Rpc.make(WS_METHODS.assetsCreateUrl, {
   payload: AssetCreateUrlInput,
   success: AssetCreateUrlResult,
@@ -2788,6 +2847,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsFilesystemGetMetadataRpc,
   WsAgentSessionsScanRpc,
   WsAgentSessionsImportRpc,
+  WsExternalImportLocalT3ScanRpc,
+  WsExternalImportLocalT3ListThreadsRpc,
+  WsExternalImportLocalT3ImportRpc,
+  WsExternalImportPeerListProjectsRpc,
+  WsExternalImportPeerListThreadsRpc,
+  WsExternalImportPeerImportRpc,
   WsAssetsCreateUrlRpc,
   WsAssetsPersistChatAttachmentsRpc,
   WsAttachmentsCreateUploadUrlRpc,

@@ -24,6 +24,7 @@ import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
+import * as ExternalThreadImportService from "./project/ExternalThreadImportService.ts";
 
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -3280,6 +3281,8 @@ const layerWsRpc = (
           yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
         const agentSessionScanner = yield* AgentSessionScanner.AgentSessionScanner;
         const agentSessionImporter = yield* AgentSessionImporter.AgentSessionImporter;
+        const externalThreadImporter =
+          yield* ExternalThreadImportService.ExternalThreadImportService;
         const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
         const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
         const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
@@ -4513,6 +4516,18 @@ const layerWsRpc = (
           [WS_METHODS.agentSessionsScan]: () => agentSessionScanner.scan,
           [WS_METHODS.agentSessionsImport]: (input) =>
             agentSessionImporter.importRecentAgentThreads(input),
+          [WS_METHODS.externalImportLocalT3Scan]: (input) =>
+            externalThreadImporter.scanLocalT3(input),
+          [WS_METHODS.externalImportLocalT3ListThreads]: (input) =>
+            externalThreadImporter.listLocalT3Threads(input),
+          [WS_METHODS.externalImportLocalT3Import]: (input) =>
+            externalThreadImporter.importLocalT3Threads(input),
+          [WS_METHODS.externalImportPeerListProjects]: (input) =>
+            externalThreadImporter.listPeerProjects(input),
+          [WS_METHODS.externalImportPeerListThreads]: (input) =>
+            externalThreadImporter.listPeerThreads(input),
+          [WS_METHODS.externalImportPeerImport]: (input) =>
+            externalThreadImporter.importPeerThreads(input),
           [WS_METHODS.assetsCreateUrl]:
             /* Request instrumentation already owns the span; keep this helper in that context. */
             Effect.fnUntraced(function* (input) {
@@ -4941,6 +4956,7 @@ export const layer = Layer.unwrap(
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
+    const externalThreadImporter = yield* ExternalThreadImportService.ExternalThreadImportService;
     const sql = yield* SqlClient.SqlClient;
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
@@ -4984,6 +5000,12 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
               Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
+              Layer.provide(
+                Layer.succeed(
+                  ExternalThreadImportService.ExternalThreadImportService,
+                  externalThreadImporter,
+                ),
+              ),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(
                   Layer.provide(

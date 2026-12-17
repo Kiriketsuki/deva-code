@@ -77,6 +77,7 @@ import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
 import { SnoozePresetsRow, sameSnoozePresets } from "./SnoozePresetsSettings";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
+import { openImportThreadsDialog } from "../../state/importThreadsDialog";
 import { managedTelemetryOffMessage, usePrimaryManagedPolicy } from "../../state/managedPolicy";
 import {
   getTextGenerationModelOptionsByInstance,
@@ -2035,8 +2036,10 @@ export function ThreadsSettingsPanel() {
   const updateSettings = useUpdateScopedSettings();
   const navigate = useNavigate();
   const { environment, connectedEnvironments, target, scope } = useSettingsScope();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
   const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
   const environmentId = environment?.environmentId ?? null;
+  const importTargetEnvironmentId = environmentId ?? primaryEnvironmentId;
   const hasServerTargets = connectedEnvironments.length > 0;
   const mixedResponseStreamingMode = useScopedSettingsMixed(["responseStreamingMode"]);
   const providersByEnvironment = useEnvironmentProviders();
@@ -2460,6 +2463,30 @@ export function ThreadsSettingsPanel() {
             }
           />
         </AdvancedSettings>
+      </SettingsSection>
+
+      <SettingsSection id="import-threads-section" title={gt`Import`}>
+        <SettingsRow
+          {...setting("import-threads")}
+          description={gt`Copy threads from a local T3 Code database, a linked machine, or local CLI sessions.`}
+          control={
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={importTargetEnvironmentId === null}
+              onClick={() => {
+                if (importTargetEnvironmentId === null) return;
+                openImportThreadsDialog({
+                  environmentId: importTargetEnvironmentId,
+                  initialTab: "local-t3",
+                  ...(target?.projectId ? { targetProjectId: target.projectId } : {}),
+                });
+              }}
+            >
+              <T>Import threads</T>
+            </Button>
+          }
+        />
       </SettingsSection>
     </SettingsPageContainer>
   );

@@ -32,6 +32,8 @@ import { textDirection } from "../../textDirection";
 
 import { requestConfirmDialog } from "~/confirmDialog";
 import { useEnvironment } from "~/state/environments";
+import { externalThreadImportEnvironment } from "~/state/externalThreadImport";
+import { openImportThreadsDialog } from "~/state/importThreadsDialog";
 import { mintPairingCodeOn } from "~/state/peerPairingCode";
 import {
   peerLinkEnvironment,
@@ -191,6 +193,9 @@ function LinkedEnvironmentRow({
   const nowMinute = useNowMinute();
   const health = peerLinkHealth(link, DateTime.makeUnsafe(nowMinute));
   const canUnlink = useAtomValue(peerLinkEnvironment.unlink.permissionAtom(environmentId));
+  const canImport = useAtomValue(
+    externalThreadImportEnvironment.peerImport.permissionAtom(environmentId),
+  );
   const { busy, forget } = useForgetPeerLink(environmentId, link);
   const status = peerLinkStatusText(health, gt);
   return (
@@ -220,16 +225,33 @@ function LinkedEnvironmentRow({
           </p>
           <p className="truncate text-xs text-muted-foreground/80">{link.urls.join(", ")}</p>
         </div>
-        {canUnlink ? (
+        {canUnlink || (health.kind === "reachable" && canImport) ? (
           <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
-            <Button
-              size="xs"
-              variant="destructive-outline"
-              disabled={busy}
-              onClick={() => void forget()}
-            >
-              {busy ? gt`Forgetting…` : gt`Forget`}
-            </Button>
+            {health.kind === "reachable" && canImport ? (
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() =>
+                  openImportThreadsDialog({
+                    environmentId,
+                    initialTab: "peer",
+                    peerEnvironmentId: link.environmentId,
+                  })
+                }
+              >
+                <T context="verb, imports threads from a linked machine">Import</T>
+              </Button>
+            ) : null}
+            {canUnlink ? (
+              <Button
+                size="xs"
+                variant="destructive-outline"
+                disabled={busy}
+                onClick={() => void forget()}
+              >
+                {busy ? gt`Forgetting…` : gt`Forget`}
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </div>

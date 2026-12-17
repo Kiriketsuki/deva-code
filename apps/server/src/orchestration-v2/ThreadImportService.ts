@@ -1,8 +1,11 @@
 import {
   CommandId,
   EventId,
+  TurnItemId,
   threadMoveMessageId,
+  type OrchestrationV2Actor,
   type OrchestrationV2AppThread,
+  type OrchestrationV2CreationSource,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2LinkOrigin,
   type OrchestratorMcpThreadImportInput,
@@ -71,6 +74,53 @@ export interface ImportedWorkspace {
   readonly undo: Effect.Effect<void>;
 }
 
+/** Deterministic local thread ID for an imported external conversation. */
+export const deriveImportedThreadId = (
+  crypto: Digest.Digest["Service"],
+  source: OrchestratorMcpThreadImportInput["source"],
+): Effect.Effect<ThreadId> =>
+  crypto
+    .digest(
+      Digest.sha256,
+      new TextEncoder().encode(`${source.environmentId}\n${source.threadId}\n${source.handoffId}`),
+    )
+    .pipe(
+      Effect.map((digest) => ThreadId.make(`thread:import:${Hex.encode(digest).slice(0, 32)}`)),
+      Effect.orDie,
+    );
+
+const historyTruncatedEvent = (input: {
+  readonly threadId: ThreadId;
+  readonly at: DateTime.Utc;
+  readonly omittedMessageCount: number;
+}): OrchestrationV2DomainEvent => {
+  const { threadId, at, omittedMessageCount } = input;
+  return {
+    id: EventId.make(`${IMPORT_EVENT_PREFIX}:history-truncated:${threadId}`),
+    type: "turn-item.updated",
+    threadId,
+    occurredAt: at,
+    payload: {
+      id: TurnItemId.make(`${IMPORT_EVENT_PREFIX}:history-truncated:${threadId}`),
+      threadId,
+      runId: null,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 0,
+      status: "completed",
+      title: null,
+      startedAt: at,
+      completedAt: at,
+      updatedAt: at,
+      type: "system_notice",
+      message: `${omittedMessageCount} earlier ${omittedMessageCount === 1 ? "message was" : "messages were"} not imported. This thread keeps the first user message and the most recent history. The original conversation is unchanged.`,
+    },
+  };
+};
+
 /**
  * Creates a thread here from another environment's conversation. Its history is run-less and
  * marked imported, so the first run gets it as context whatever the provider. Ids derive from
@@ -84,6 +134,13 @@ export class ThreadImportService extends Context.Service<
         readonly runtimeMode: RuntimeMode;
         readonly interactionMode: ProviderInteractionMode;
         readonly linkOrigin: OrchestrationV2LinkOrigin | undefined;
+        readonly createdBy?: OrchestrationV2Actor | undefined;
+        readonly creationSource?: OrchestrationV2CreationSource | undefined;
+        readonly createdAt?: DateTime.Utc | undefined;
+        readonly updatedAt?: DateTime.Utc | undefined;
+        readonly settled?: boolean | undefined;
+        readonly pinned?: boolean | undefined;
+        readonly omittedMessageCount?: number | undefined;
         /** Prepares the thread's checkout, only when this import creates the thread. */
         readonly workspace?: Effect.Effect<ImportedWorkspace, E>;
       },
@@ -99,17 +156,7 @@ const make = Effect.gen(function* () {
 
   /** The thread an import of `source` creates here, the same on every retry. */
   const importedThreadId = (source: OrchestratorMcpThreadImportInput["source"]) =>
-    crypto
-      .digest(
-        Digest.sha256,
-        new TextEncoder().encode(
-          `${source.environmentId}\n${source.threadId}\n${source.handoffId}`,
-        ),
-      )
-      .pipe(
-        Effect.map((digest) => ThreadId.make(`thread:import:${Hex.encode(digest).slice(0, 32)}`)),
-        Effect.orDie,
-      );
+    deriveImportedThreadId(crypto, source);
 
   const historyEvents = (
     threadId: ThreadId,
@@ -138,9 +185,11 @@ const make = Effect.gen(function* () {
         if (existing === null) {
           const workspace = input.workspace === undefined ? undefined : yield* input.workspace;
           const now = yield* DateTime.now;
+          const createdAt = input.createdAt ?? now;
+          const updatedAt = input.updatedAt ?? now;
           const thread: OrchestrationV2AppThread = {
-            createdBy: "agent",
-            creationSource: "mcp",
+            createdBy: input.createdBy ?? "agent",
+            creationSource: input.creationSource ?? "mcp",
             id: threadId,
             projectId: input.projectId,
             title: input.title,
@@ -162,20 +211,30 @@ const make = Effect.gen(function* () {
             ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
             lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
             forkedFrom: null,
-            createdAt: now,
-            updatedAt: now,
+            createdAt,
+            updatedAt,
             archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
+            settledOverride: input.settled ? "settled" : null,
+            settledAt: input.settled ? updatedAt : null,
             unsettledAt: null,
             snoozedUntil: null,
             snoozedAt: null,
-            pinnedAt: null,
+            pinnedAt: input.pinned ? updatedAt : null,
             pinOrderKey: null,
             activeOrderKey: null,
             lastVisitedAt: null,
             deletedAt: null,
           };
+          const truncatedNotice =
+            input.omittedMessageCount !== undefined && input.omittedMessageCount > 0
+              ? [
+                  historyTruncatedEvent({
+                    threadId,
+                    at: createdAt,
+                    omittedMessageCount: input.omittedMessageCount,
+                  }),
+                ]
+              : [];
           landed = yield* sink
             .write({
               events: [
@@ -184,9 +243,10 @@ const make = Effect.gen(function* () {
                   type: "thread.created",
                   threadId,
                   providerInstanceId: input.modelSelection.instanceId,
-                  occurredAt: now,
+                  occurredAt: createdAt,
                   payload: thread,
                 },
+                ...truncatedNotice,
                 ...historyEvents(threadId, input.messages),
               ],
             })
