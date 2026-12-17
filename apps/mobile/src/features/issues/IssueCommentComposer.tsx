@@ -6,7 +6,7 @@ import {
   issueCommentDraftAtom,
 } from "@t3tools/client-runtime/state/issues";
 import type { EnvironmentId, IssueCommentAudience } from "@t3tools/contracts";
-import { useMessages, useGT } from "gt-react-native";
+import { useGT } from "gt-react-native";
 import { useContext, useRef, useState } from "react";
 import { Platform, View } from "react-native";
 import Animated from "react-native-reanimated";
@@ -28,25 +28,16 @@ import { ComposerActionButton, ComposerInlineControl } from "../../components/Co
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { useComposerTextRole } from "../settings/appearance/useScaledTextRole";
-import {
-  ComposerDictationButton,
-  ComposerDictationError,
-  ComposerDictationLevelPill,
-  VoiceWaveform,
-} from "../voice-input/ComposerDictationControl";
-import { useVoiceInputController } from "../voice-input/useVoiceInputController";
-import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
 
 // The thread composer's editor starts after its attachment button; this keeps the same text inset.
 const EDITOR_LEADING_INSET = 14;
 
 /**
  * The comment box at the foot of an issue, in the thread composer's chrome: one row that grows
- * with the draft, dictation, and a round send button. With audiences, the editor gets its own two
+ * with the draft and a round send button. With audiences, the editor gets its own two
  * lines above the audience menu and send. `blocked` replaces the editor with the reason.
  */
 export function IssueCommentComposer(props: {
-  /** Names this draft to dictation, so a recording started here lands here. */
   readonly ownerKey: string;
   readonly environmentId: EnvironmentId;
   readonly issueUrl: string;
@@ -61,7 +52,6 @@ export function IssueCommentComposer(props: {
   readonly onHeightChange: (height: number) => void;
   readonly onFocusChange: (focused: boolean) => void;
 }) {
-  const m = useMessages();
   const gt = useGT();
   const registry = useContext(RegistryContext);
   const draftAtom = issueCommentDraftAtom(props.environmentId, props.issueUrl);
@@ -84,29 +74,7 @@ export function IssueCommentComposer(props: {
     bodyText.lineHeight * 2,
     Math.min(bodyText.lineHeight * 4, draft.length === 0 ? 0 : contentHeight),
   );
-  const voiceInput = useVoiceInputController({
-    ownerKey: props.ownerKey,
-    label: props.label,
-    readDraftMessage: () => registry.get(draftAtom).body,
-    selection,
-    disabled: props.blocked !== null,
-    hidden: props.blocked !== null,
-    onChangeDraftMessage: changeDraft,
-    onChangeSelection: setSelection,
-  });
-  const voicePresentation = resolveVoiceComposerPresentation(voiceInput.state, m);
-  // The bars cover the draft from the start of recording until the transcript lands.
-  const dictationCoversDraft =
-    !voiceInput.draftHadText &&
-    (voiceInput.state.phase === "recording" ||
-      voiceInput.state.phase === "transcribing" ||
-      voiceInput.state.phase === "post-processing");
-  // A comment that already had text stays readable; its level floats above the composer instead.
-  const dictationLevelFloats =
-    voiceInput.draftHadText &&
-    (voiceInput.state.phase === "recording" || voiceInput.state.phase === "transcribing");
-  const firstLineHeight = Math.ceil(bodyText.lineHeight);
-  const locked = posting || voiceInput.blocksSubmission;
+  const locked = posting;
   const canSend = props.blocked === null && !locked && draft.trim().length > 0;
 
   const sending = useRef(false);
@@ -201,53 +169,6 @@ export function IssueCommentComposer(props: {
       </View>
     </Menu>
   ) : null;
-  const dictationButton = (
-    <ComposerDictationButton
-      size={chrome.controlSize}
-      state={voiceInput.state}
-      statusLabel={voicePresentation.statusLabel}
-      isAvailable={voiceInput.isAvailable}
-      disabled={locked}
-      onStart={voiceInput.start}
-      onStop={voiceInput.stop}
-      onCancel={voiceInput.cancel}
-    />
-  );
-  // Keep the editor mounted at opacity 0 under the bars so its draft, height, and focus stay intact.
-  const coverableEditor = (
-    <>
-      <View
-        collapsable={false}
-        accessibilityElementsHidden={dictationCoversDraft}
-        importantForAccessibility={dictationCoversDraft ? "no-hide-descendants" : "auto"}
-        pointerEvents={dictationCoversDraft ? "none" : "auto"}
-        style={[
-          { opacity: dictationCoversDraft ? 0 : 1 },
-          props.audiences ? undefined : { flex: 1, minHeight: 0 },
-        ]}
-      >
-        {editor}
-      </View>
-      {dictationCoversDraft ? (
-        <View
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-          pointerEvents="none"
-          className="absolute inset-x-0 top-0 flex-row items-center"
-          style={
-            props.audiences || compactEditor.isExpanded
-              ? {
-                  top: props.audiences ? 0 : compactEditor.editorProps.contentInsetVertical,
-                  height: firstLineHeight,
-                }
-              : { bottom: 0 }
-          }
-        >
-          <VoiceWaveform audioLevels={voiceInput.audioLevels} height={firstLineHeight} />
-        </View>
-      ) : null}
-    </>
-  );
 
   return (
     <Animated.View
@@ -264,11 +185,6 @@ export function IssueCommentComposer(props: {
         pointerEvents="none"
       />
       <View className="w-full self-center" style={{ maxWidth: props.contentMaxWidth }}>
-        {dictationLevelFloats ? (
-          <View pointerEvents="none" className="absolute inset-x-0 bottom-full z-10 pb-2">
-            <ComposerDictationLevelPill audioLevels={voiceInput.audioLevels} />
-          </View>
-        ) : null}
         <ComposerSurface
           animateLayout={false}
           tone={props.audiences && audience === "internal" ? "warning" : undefined}
@@ -291,64 +207,43 @@ export function IssueCommentComposer(props: {
               </Text>
               {sendButton}
             </View>
+          ) : props.audiences ? (
+            <View>
+              <View className="px-3.5 pt-3 pb-1">{editor}</View>
+              {/* Send stays where the one-row composer puts it. */}
+              <View
+                className="flex-row items-center"
+                style={{ paddingLeft: EDITOR_LEADING_INSET - 8 }}
+              >
+                <View className="min-w-0 flex-1 items-start">{audienceMenu}</View>
+                {sendButton}
+              </View>
+            </View>
           ) : (
-            <>
-              <ComposerDictationError
-                error={voiceInput.state.phase === "error" ? voiceInput.state.error : null}
-                code={voiceInput.state.errorCode}
-                onDismiss={voiceInput.cancel}
-              />
-              {props.audiences ? (
-                <View>
-                  <View className="px-3.5 pt-3 pb-1">
-                    <View>{coverableEditor}</View>
-                  </View>
-                  {/* Send stays where the one-row composer puts it. */}
-                  <View
-                    className="flex-row items-center"
-                    style={{ paddingLeft: EDITOR_LEADING_INSET - 8 }}
-                  >
-                    <View className="min-w-0 flex-1 items-start">{audienceMenu}</View>
-                    {dictationButton}
-                    {sendButton}
-                  </View>
+            <View onLayout={compactEditor.onRowLayout}>
+              <View className="flex-row items-end">
+                <View style={{ width: EDITOR_LEADING_INSET - 8 }} />
+                <Animated.View
+                  className="min-w-0 flex-1"
+                  onLayout={compactEditor.onEditorLayout}
+                  style={[
+                    { minWidth: compactEditor.isExpanded ? 0 : INLINE_EDITOR_MIN_WIDTH },
+                    compactEditor.containerStyle,
+                    compactEditor.isExpanded ? { flex: 0, width: 0 } : undefined,
+                  ]}
+                />
+                {/* TalkBack orders siblings by position; outside this row the editor reads after Send. */}
+                <Animated.View style={compactEditor.editorStyle}>{editor}</Animated.View>
+                <View
+                  className="min-w-0 shrink flex-row items-center"
+                  style={
+                    compactEditor.isExpanded ? { flex: 1, justifyContent: "flex-end" } : undefined
+                  }
+                >
+                  {sendButton}
                 </View>
-              ) : (
-                <View onLayout={compactEditor.onRowLayout}>
-                  <View className="flex-row items-end">
-                    <View style={{ width: EDITOR_LEADING_INSET - 8 }} />
-                    <Animated.View
-                      className="min-w-0 flex-1"
-                      onLayout={compactEditor.onEditorLayout}
-                      style={[
-                        { minWidth: compactEditor.isExpanded ? 0 : INLINE_EDITOR_MIN_WIDTH },
-                        compactEditor.containerStyle,
-                        compactEditor.isExpanded ? { flex: 0, width: 0 } : undefined,
-                      ]}
-                    />
-                    {/* TalkBack orders siblings by position; outside this row the editor reads after Send. */}
-                    <Animated.View
-                      accessible={dictationCoversDraft || undefined}
-                      accessibilityLabel={dictationCoversDraft ? gt`Leave a comment` : undefined}
-                      style={compactEditor.editorStyle}
-                    >
-                      {coverableEditor}
-                    </Animated.View>
-                    <View
-                      className="min-w-0 shrink flex-row items-center"
-                      style={
-                        compactEditor.isExpanded
-                          ? { flex: 1, justifyContent: "flex-end" }
-                          : undefined
-                      }
-                    >
-                      {dictationButton}
-                      {sendButton}
-                    </View>
-                  </View>
-                </View>
-              )}
-            </>
+              </View>
+            </View>
           )}
         </ComposerSurface>
       </View>
