@@ -42,7 +42,7 @@ interface PendingActionState {
 }
 
 interface ComposerPrimaryActionsProps {
-  /** Footer controls (dictation) that always sit right before the primary button. */
+  /** Footer controls that always sit right before the primary button. */
   children?: ReactNode;
   compact: boolean;
   canOperateThread: boolean;
@@ -54,8 +54,6 @@ interface ComposerPrimaryActionsProps {
   canSteer?: boolean;
   alternateShortcutLabel?: string | null;
   stopShortcutLabel?: string | null;
-  /** Dictation is running; Send finishes it and submits once the transcript lands. */
-  voiceInputActive?: boolean;
   isSendBusy: boolean;
   /** A send is armed and waiting for its attachments to finish preparing or uploading. */
   isSendHeld?: boolean;
@@ -280,7 +278,6 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   canSteer = true,
   alternateShortcutLabel = null,
   stopShortcutLabel = null,
-  voiceInputActive = false,
   isSendBusy,
   isSendHeld = false,
   sendDisabledReason,
@@ -391,10 +388,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
             isEnvironmentUnavailable ||
             isSendDisabled ||
             pendingAction.isResponding ||
-            (!voiceInputActive &&
-              (pendingAction.isLastQuestion
-                ? !pendingAction.isComplete
-                : !pendingAction.canAdvance))
+            (pendingAction.isLastQuestion ? !pendingAction.isComplete : !pendingAction.canAdvance)
           }
         >
           {formatPendingPrimaryActionLabel(

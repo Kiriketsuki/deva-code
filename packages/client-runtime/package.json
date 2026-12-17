@@ -5,7 +5,6 @@
   "exports": {
     "./mobile-terminal-input": "./src/mobileTerminalInput.ts",
     "./mobile-thread-title": "./src/mobileThreadTitle.ts",
-    "./read-aloud": "./src/readAloud.ts",
     "./welcome-motion": "./src/welcomeMotion.ts",
     "./navigation-entries": {
       "types": "./src/navigationEntries.ts",
@@ -258,10 +257,6 @@
     "./providerSubProviders": {
       "types": "./src/providerSubProviders.ts",
       "default": "./src/providerSubProviders.ts"
-    },
-    "./voice-input": {
-      "types": "./src/voice-input/index.ts",
-      "default": "./src/voice-input/index.ts"
     },
     "./t3ToolSummary": {
       "types": "./src/t3ToolSummary.ts",

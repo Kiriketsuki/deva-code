@@ -1,6 +1,4 @@
 import {
-  CLOUD_SPEECH_LABELS,
-  CloudSpeechProvider,
   EasDeviceHostConfig,
   isSecretReference,
   secretReferencesInSettings,
@@ -11,7 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { getProviderClient } from "@t3tools/client-runtime/provider-clients";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import { mSource, msg } from "gt-react";
+import { mSource } from "gt-react";
 
 import type { MessageResolver } from "../../i18n/messages";
 
@@ -25,7 +23,6 @@ type SecretUseSettings = Pick<
   | "textGenerators"
   | "easDeviceHosts"
   | "simlockDeviceHosts"
-  | "cloudSpeechCredentials"
 >;
 
 interface SecretProviderUse {
@@ -113,16 +110,5 @@ export function secretProviderUses(
     ...settings.simlockDeviceHosts.flatMap((host) =>
       uses({ settingsSchema: SimlockDeviceHostConfig }, `simlock:${host.id}`, host.label, host),
     ),
-    ...CloudSpeechProvider.literals.flatMap((provider) => {
-      const credential = settings.cloudSpeechCredentials[provider];
-      return isSecretReference(credential) && credential.provider === providerId
-        ? [
-            {
-              id: `voice:${provider}`,
-              label: resolve(msg`Voice · ${{ provider: CLOUD_SPEECH_LABELS[provider] }}`),
-            },
-          ]
-        : [];
-    }),
   ];
 }
