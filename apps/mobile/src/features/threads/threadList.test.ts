@@ -83,7 +83,7 @@ describe("layoutThreadListRowMenuActions", () => {
         "move-up",
         "move-down",
       ),
-      handOff: actions("continue-elsewhere", "share-guest"),
+      handOff: actions("continue-elsewhere"),
       trailing: actions("copy-thread", "copy-thread-id", "auto-settle", "archive"),
       destructive: actions("delete"),
     };
@@ -103,7 +103,7 @@ describe("layoutThreadListRowMenuActions", () => {
       "mark-unread",
       "regenerate-title",
       "organize-menu",
-      "hand-off-menu",
+      "continue-elsewhere",
       "copy-thread",
       "copy-thread-id",
       "auto-settle",
@@ -241,18 +241,6 @@ describe("resolveThreadListStatus", () => {
     expect(resolveThreadListStatus(failed)).toBe("failed");
     expect(resolveThreadListRowStatus(failed)).toBe("ready");
     expect(resolveThreadListRowStatus({ ...failed, lastVisitedAt: null })).toBe("failed");
-  });
-
-  it("shows a waiting guest message as Request, after the agent's own requests", () => {
-    const thread = presentThreadShell(
-      environmentId,
-      decodeThreadShell(makeRawThreadShell({ status: "running" })),
-    );
-    const guest = { ...thread, pendingGuestMessageCount: 1 };
-
-    expect(resolveThreadListStatus(guest)).toBe("request");
-    expect(resolveThreadListStatus({ ...guest, hasPendingUserInput: true })).toBe("input");
-    expect(resolveThreadListStatus({ ...guest, hasPendingApprovals: true })).toBe("approval");
   });
 
   it.each([

@@ -664,3 +664,23 @@ export function replaceThreadLinks(
   }
   return cursor === 0 ? markdown : result + markdown.slice(cursor);
 }
+
+const THREAD_DEEP_LINK_SCHEME = /^(?:t3code|devacode)(?:-[a-z]+)?:$/;
+const THREAD_DEEP_LINK_PATH = /^\/([^/]+)\/([^/]+)\/?$/;
+
+export function threadDeepLinkAppPath(
+  value: string,
+  hostedAppUrl: string = DEFAULT_HOSTED_APP_URL,
+): string | null {
+  const url = parseUrl(value);
+  if (!url) return null;
+  if (THREAD_DEEP_LINK_SCHEME.test(url.protocol)) {
+    const thread = url.host === "threads" ? THREAD_DEEP_LINK_PATH.exec(url.pathname) : null;
+    return thread ? `/${thread[1]}/${thread[2]}` : null;
+  }
+  if (url.origin !== parseUrl(hostedAppUrl)?.origin) return null;
+  const thread = url.pathname.startsWith("/threads/")
+    ? THREAD_DEEP_LINK_PATH.exec(url.pathname.slice("/threads".length))
+    : null;
+  return thread ? `/${thread[1]}/${thread[2]}` : null;
+}

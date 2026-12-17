@@ -72,14 +72,6 @@ import {
   withoutPairingTarget,
 } from "./features/connection/devAutoConnect";
 import {
-  resolvePendingNewTaskPromptLink,
-  takeNewTaskPromptLink,
-} from "./features/prompt-links/newTaskPromptLink";
-import {
-  resolvePendingThreadPromptLink,
-  takeThreadPromptLink,
-} from "./features/prompt-links/threadPromptLink";
-import {
   disposeOnFoundationReplace,
   type FoundationHotModule,
 } from "./lib/foundation-fast-refresh";
@@ -143,8 +135,6 @@ function getAppStateFromPath(path: string, options: Parameters<typeof getStateFr
     getStateFromPath(path, options),
     (state) => restoreDraftLinkState(state, path),
     (state) => restoreSettingsLinkState(state, settingsLinkPage()),
-    takeThreadPromptLink,
-    takeNewTaskPromptLink,
     withoutPairingTarget,
     startDevAutoConnect,
     takeScheduledTaskNewLink,
@@ -203,8 +193,6 @@ const Navigation = createStaticNavigation(RootStack);
 function handleNavigationStateChange(state: NavigationState | undefined): void {
   recordWorkspaceSelections(state);
   presentPendingIncomingShare();
-  resolvePendingNewTaskPromptLink(state);
-  resolvePendingThreadPromptLink(state);
   if (!state) return;
   // A launch that opens another route has no Home rows for the splash to wait for.
   if (state.routes[state.index]?.name !== "Home") settleLaunchSplashHomeRows();

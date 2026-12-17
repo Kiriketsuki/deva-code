@@ -348,10 +348,6 @@
       "types": "./src/composerTrigger.ts",
       "import": "./src/composerTrigger.ts"
     },
-    "./triagePrompt": {
-      "types": "./src/triagePrompt.ts",
-      "import": "./src/triagePrompt.ts"
-    },
     "./pullRequestComposerTrigger": {
       "types": "./src/pullRequestComposerTrigger.ts",
       "import": "./src/pullRequestComposerTrigger.ts"
@@ -363,10 +359,6 @@
     "./assistantCitations": {
       "types": "./src/assistantCitations.ts",
       "import": "./src/assistantCitations.ts"
-    },
-    "./promptLinks": {
-      "types": "./src/promptLinks.ts",
-      "import": "./src/promptLinks.ts"
     },
     "./threadLinks": {
       "types": "./src/threadLinks.ts",
@@ -731,10 +723,6 @@
     "./toolActivityCopy": {
       "types": "./src/toolActivityCopy.ts",
       "import": "./src/toolActivityCopy.ts"
-    },
-    "./promptLinksCopy": {
-      "types": "./src/promptLinksCopy.ts",
-      "import": "./src/promptLinksCopy.ts"
     },
     "./paletteSearchCopy": {
       "types": "./src/paletteSearchCopy.ts",

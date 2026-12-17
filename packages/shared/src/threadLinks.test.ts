@@ -12,6 +12,7 @@ import {
   hostedThreadLink,
   parseThreadLinkHref,
   replaceThreadLinks,
+  threadDeepLinkAppPath,
   threadLinkCandidates,
   threadLinkLabelText,
   threadLinkRefs,
@@ -397,5 +398,17 @@ describe("hosted thread links", () => {
     expect(threadLinkRefs("https://app.t3.codes/threads/local/task.foo?prompt=go", local)).toEqual(
       [],
     );
+  });
+});
+
+describe("threadDeepLinkAppPath", () => {
+  it("resolves thread deep links and rejects prompt links", () => {
+    expect(threadDeepLinkAppPath("t3code://threads/env-1/thread-1")).toBe("/env-1/thread-1");
+    expect(threadDeepLinkAppPath("devacode-dev://threads/env-1/thread-1")).toBe("/env-1/thread-1");
+    expect(threadDeepLinkAppPath("https://app.t3.codes/threads/env-1/thread-1")).toBe(
+      "/env-1/thread-1",
+    );
+    expect(threadDeepLinkAppPath("t3code://new?prompt=hi")).toBeNull();
+    expect(threadDeepLinkAppPath("https://app.t3.codes/new?prompt=hi")).toBeNull();
   });
 });

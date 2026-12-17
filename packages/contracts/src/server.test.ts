@@ -635,7 +635,7 @@ describe("SERVER_SETTINGS_DEFAULTS_DIGEST", () => {
     >;
     const digestInput = {
       defaults: encodedDefaults,
-      nested: ["agentFeedback", "observability", "sourceControlWritingStyle", "storageCleanup"],
+      nested: ["observability", "sourceControlWritingStyle", "storageCleanup"],
       legacy: [
         "projectAgentBrowserAccessOverrides",
         "projectAutoPullOverrides",

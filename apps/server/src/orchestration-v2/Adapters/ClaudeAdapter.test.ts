@@ -926,7 +926,6 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       readonly mcp: boolean;
       readonly deviceToolsAvailable: boolean;
       readonly browserToolsAvailable?: boolean;
-      readonly agentFeedback?: "off" | "on-request" | "auto";
     }) => {
       const opts = ClaudeAdapter.makeClaudeQueryOptions({
         modelSelection: {
@@ -941,7 +940,6 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
           : {}),
         deviceToolsAvailable: input.deviceToolsAvailable,
         browserToolsAvailable: input.browserToolsAvailable ?? false,
-        agentFeedback: input.agentFeedback ?? "off",
         environment: {},
       });
       return Promise.all(
@@ -997,12 +995,6 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
         browserToolsAvailable: true,
       }),
       [],
-    );
-    assert.notInclude(
-      encodeJsonString(
-        await subagentContext({ mcp: true, deviceToolsAvailable: true, agentFeedback: "auto" }),
-      ),
-      "t3_feedback",
     );
   });
 
