@@ -1,11 +1,10 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type {
-  EnvironmentId,
   PreviewCloseInput,
   PreviewSessionSnapshot,
   ScopedThreadRef,
 } from "@t3tools/contracts";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { Atom, AsyncResult } from "effect/reactivity";
+import { AsyncResult } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -16,20 +15,8 @@ import {
 
 import { useClosedViewStore } from "~/closedViewStore";
 import { useRightPanelStore } from "~/rightPanelStore";
-import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 
-import { startAgentOpenedPreviews } from "./agentOpenedPreviews";
 import { closePreviewSession } from "./closePreviewSession";
-
-vi.mock("~/env", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("~/env")>()),
-  isElectron: true,
-}));
-vi.mock("~/state/primaryEnvironment", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("~/state/primaryEnvironment")>()),
-  primaryEnvironmentIdAtom: Atom.make<EnvironmentId | null>(null),
-}));
 
 const threadRef = {
   environmentId: "local" as ScopedThreadRef["environmentId"],
@@ -49,16 +36,8 @@ const snapshot: PreviewSessionSnapshot = {
   updatedAt: "2026-06-18T19:00:00.000Z",
 };
 
-const setPrimaryEnvironment = (environmentId: EnvironmentId | null) => {
-  if (!Atom.isWritable<EnvironmentId | null, EnvironmentId | null>(primaryEnvironmentIdAtom)) {
-    throw new Error("primaryEnvironmentIdAtom is not writable");
-  }
-  appAtomRegistry.set(primaryEnvironmentIdAtom, environmentId);
-};
-
 beforeEach(() => {
   resetPreviewStateForTests();
-  setPrimaryEnvironment(null);
   useClosedViewStore.setState({ entries: [] });
 });
 
@@ -93,49 +72,45 @@ describe("closePreviewSession", () => {
     expect(closePreview).toHaveBeenCalledWith({ threadId: "thread-1", tabId: "tab-1" });
   });
 
-  it("keeps a desktop tab closed while the server close is in flight", async () => {
-    setPrimaryEnvironment(threadRef.environmentId);
+  it("keeps a closed tab absent while the server close is in flight", async () => {
     useRightPanelStore.setState({ byThreadKey: {} });
-    const stopFollowing = startAgentOpenedPreviews();
-    const serverTab = (tabId: string): PreviewSessionSnapshot => ({
+    const desktopTab = (tabId: string): PreviewSessionSnapshot => ({
       ...snapshot,
       tabId,
-      runtime: "server",
+      runtime: "desktop",
     });
     const browserTabs = () =>
       useRightPanelStore
         .getState()
         .byThreadKey[scopedThreadKey(threadRef)]?.surfaces.map((surface) => surface.id);
-    try {
-      applyPreviewServerSnapshot(threadRef, serverTab("tab-1"));
-      applyPreviewServerSnapshot(threadRef, serverTab("tab-2"));
-      expect(browserTabs()).toEqual(["browser:tab-1", "browser:tab-2"]);
+    applyPreviewServerSnapshot(threadRef, desktopTab("tab-1"));
+    applyPreviewServerSnapshot(threadRef, desktopTab("tab-2"));
+    useRightPanelStore.getState().openBrowser(threadRef, "tab-1");
+    useRightPanelStore.getState().openBrowser(threadRef, "tab-2");
+    expect(browserTabs()).toEqual(["browser:tab-1", "browser:tab-2"]);
 
-      let finishClose: (() => void) | undefined;
-      useRightPanelStore.getState().closeSurfaces(threadRef, ["browser:tab-1"]);
-      const closing = closePreviewSession({
-        closePreview: () =>
-          new Promise<ReturnType<typeof AsyncResult.success<void>>>((resolve) => {
-            finishClose = () => resolve(AsyncResult.success(undefined));
-          }),
-        snapshot: serverTab("tab-1"),
-        tabId: "tab-1",
-        threadRef,
-      });
-      expect(browserTabs()).toEqual(["browser:tab-2"]);
+    let finishClose: (() => void) | undefined;
+    useRightPanelStore.getState().closeSurfaces(threadRef, ["browser:tab-1"]);
+    const closing = closePreviewSession({
+      closePreview: () =>
+        new Promise<ReturnType<typeof AsyncResult.success<void>>>((resolve) => {
+          finishClose = () => resolve(AsyncResult.success(undefined));
+        }),
+      snapshot: desktopTab("tab-1"),
+      tabId: "tab-1",
+      threadRef,
+    });
+    expect(browserTabs()).toEqual(["browser:tab-2"]);
 
-      // Another tab finishes loading before the server confirms the close.
-      applyPreviewServerSnapshot(threadRef, {
-        ...serverTab("tab-2"),
-        updatedAt: "2026-06-18T19:00:01.000Z",
-      });
-      expect(browserTabs()).toEqual(["browser:tab-2"]);
+    // Another tab finishes loading before the server confirms the close.
+    applyPreviewServerSnapshot(threadRef, {
+      ...desktopTab("tab-2"),
+      updatedAt: "2026-06-18T19:00:01.000Z",
+    });
+    expect(browserTabs()).toEqual(["browser:tab-2"]);
 
-      finishClose?.();
-      await closing;
-      expect(browserTabs()).toEqual(["browser:tab-2"]);
-    } finally {
-      stopFollowing();
-    }
+    finishClose?.();
+    await closing;
+    expect(browserTabs()).toEqual(["browser:tab-2"]);
   });
 });

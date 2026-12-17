@@ -274,95 +274,6 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "worktree-handoff",
   ),
   t3_worktree_status: tool(["Get", "Getting", "Got", "thread worktree status"], "worktree-status"),
-  preview_status: tool(["Get", "Getting", "Got", "preview browser status"], "browser", "browser"),
-  preview_open: tool(
-    ["Open", "Opening", "Opened", "a page in the preview browser"],
-    "browser",
-    "browser",
-  ),
-  preview_navigate: tool(
-    ["Navigate", "Navigating", "Navigated", "the preview browser"],
-    "browser",
-    "browser",
-  ),
-  preview_dialog: tool(
-    ["Respond", "Responding", "Responded", "to a preview browser dialog"],
-    "browser",
-    "browser",
-  ),
-  preview_snapshot: tool(
-    ["Take a snapshot of", "Taking a snapshot of", "Took a snapshot of", "the preview page"],
-    "browser",
-    "browser",
-    "Snapshot the preview page",
-  ),
-  preview_act: tool(["Use", "Using", "Used", "the preview browser"], "browser", "browser"),
-  preview_click: tool(
-    ["Click", "Clicking", "Clicked", "in the preview browser"],
-    "browser",
-    "browser",
-  ),
-  preview_press: tool(
-    ["Press", "Pressing", "Pressed", "a key in the preview browser"],
-    "browser",
-    "browser",
-  ),
-  preview_type: tool(["Type", "Typing", "Typed", "in the preview browser"], "browser", "browser"),
-  preview_hover: tool(
-    ["Hover", "Hovering", "Hovered", "in the preview browser"],
-    "browser",
-    "browser",
-  ),
-  preview_select: tool(
-    ["Choose", "Choosing", "Chose", "an option in the preview browser"],
-    "browser",
-    "browser",
-  ),
-  preview_drag: tool(
-    ["Drag", "Dragging", "Dragged", "in the preview browser"],
-    "browser",
-    "browser",
-  ),
-  preview_upload: tool(
-    ["Upload", "Uploading", "Uploaded", "files to the preview browser"],
-    "browser",
-    "browser",
-  ),
-  preview_scroll: tool(
-    ["Scroll", "Scrolling", "Scrolled", "the preview browser"],
-    "browser",
-    "browser",
-  ),
-  preview_resize: tool(
-    ["Resize", "Resizing", "Resized", "the preview browser"],
-    "browser",
-    "browser",
-  ),
-  preview_evaluate: tool(
-    ["Evaluate", "Evaluating", "Evaluated", "script in the preview browser"],
-    "browser",
-    "browser",
-  ),
-  preview_wait_for: tool(
-    ["Wait", "Waiting", "Waited", "for the preview page"],
-    "browser",
-    "browser",
-  ),
-  preview_set_appearance: tool(
-    ["Set", "Setting", "Set", "preview browser appearance"],
-    "browser",
-    "browser",
-  ),
-  preview_recording_start: tool(
-    ["Start", "Starting", "Started", "recording the preview browser"],
-    "browser",
-    "browser",
-  ),
-  preview_recording_stop: tool(
-    ["Stop", "Stopping", "Stopped", "recording the preview browser"],
-    "browser",
-    "browser",
-  ),
   run_scheduled_task_now: tool(
     ["Run", "Running", "Requested a run of", "a scheduled task"],
     "schedule-run",
@@ -412,8 +323,6 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_thread_group: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
   t3_thread_update: tool(["Update", "Updating", "Updated", "T3 thread metadata"], "thread-update"),
   t3_worktree_list: tool(["List", "Listing", "Listed", "workspace branches"], "worktree-list"),
-  t3_preview_list: tool(["List", "Listing", "Listed", "preview tabs"], "browser", "browser"),
-  t3_preview_close: tool(["Close", "Closing", "Closed", "a preview tab"], "browser", "browser"),
   t3_environment_read: tool(
     ["Read", "Reading", "Read", "environment preferences"],
     "environment-read",
@@ -553,7 +462,6 @@ const asSummaryInput = (input: unknown): SummaryInput | undefined =>
 
 /** Action tools present each call as the single-purpose tool its action replaced. */
 const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefined>> = {
-  preview_act: (action) => `preview_${action}`,
   t3_queue: (action) => `t3_queue_${action}`,
   t3_pending_request: (action) => `t3_pending_request_${action}`,
   t3_thread_transfer: (action) =>

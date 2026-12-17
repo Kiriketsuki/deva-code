@@ -253,10 +253,7 @@ import {
   type ClaudeScopedLimitNames,
 } from "../../provider/claudeUsageLimits.ts";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
-import {
-  T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
-  t3CodeOrchestrationInstructions,
-} from "@t3tools/provider-core/server/orchestrationInstructions";
+import { t3CodeOrchestrationInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   mcpToolPresentation,
@@ -2686,19 +2683,7 @@ const CLAUDE_SEND_TO_USER_INSTRUCTIONS = `
 Text you write before a tool call may reach the user only as a one-line summary. When the user must read something in full before your turn ends, such as a draft, a code block, or what a question you're about to ask refers to, send it with \`send_to_user\`. Put everything else in your final reply.
 `;
 
-// Claude reads a CLAUDE.md that names a missing browser CLI as the user asking for it, and installs it.
-const CLAUDE_BROWSER_INSTRUCTIONS = `${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()} A browser tool that project docs name but that is not installed is no reason to switch: use preview, and do not install it.`;
-
 // Native subagents start from their task, not this session's system prompt.
-const subagentInstructions =
-  (additionalContext: string): HookCallback =>
-  () =>
-    Promise.resolve({
-      hookSpecificOutput: {
-        hookEventName: "SubagentStart",
-        additionalContext,
-      },
-    });
 
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
@@ -2826,10 +2811,11 @@ export function makeClaudeQueryOptions(input: {
               : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
           },
         } as ClaudeSdkSettings);
-  const browserInstructions =
-    input.mcpServers !== undefined && input.browserToolsAvailable === true;
   const environment =
-    input.claudeInChrome === true && browserInstructions && input.environment !== undefined
+    input.claudeInChrome === true &&
+    input.mcpServers !== undefined &&
+    input.browserToolsAvailable === true &&
+    input.environment !== undefined
       ? { ...input.environment, CLAUDE_CODE_ENABLE_CFC: "1" }
       : input.environment;
   const options: ClaudeAgentSdkQueryOptions = {
@@ -2895,24 +2881,14 @@ export function makeClaudeQueryOptions(input: {
                 widgetRouting: input.homeWidgetsAvailable === true,
               }) +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
-              CLAUDE_SEND_TO_USER_INSTRUCTIONS +
-              (browserInstructions ? `\n${CLAUDE_BROWSER_INSTRUCTIONS}\n` : "")),
+              CLAUDE_SEND_TO_USER_INSTRUCTIONS),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
-    ...(browserInstructions || input.onStop !== undefined
+    ...(input.onStop !== undefined
       ? {
           hooks: {
-            ...(browserInstructions
-              ? {
-                  SubagentStart: [
-                    {
-                      hooks: [subagentInstructions(CLAUDE_BROWSER_INSTRUCTIONS)],
-                    },
-                  ],
-                }
-              : {}),
-            ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
+            Stop: [{ hooks: [input.onStop] }],
           },
         }
       : {}),
@@ -15417,7 +15393,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(mcpOverrides.mcpServers === undefined
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),
-            browserToolsAvailable: mcpSession?.capabilities?.has("preview") === true,
+            browserToolsAvailable: mcpSession?.browserToolsAvailable === true,
             homeWidgetsAvailable: Option.exists(
               yield* Effect.serviceOption(FeatureFlags.FeatureFlags),
               (flags) => flags.homeWidgets,

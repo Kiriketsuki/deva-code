@@ -6,7 +6,6 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import * as previewRuntime from "./browser/previewRuntime";
 import { type ClosedViewEntry, useClosedViewStore } from "./closedViewStore";
 import { __setClientSettingsForTests } from "./hooks/useSettings";
 import { readThreadPreviewState, resetPreviewStateForTests } from "./previewStateStore";
@@ -92,8 +91,7 @@ describe("reopenClosedView", () => {
     },
   );
 
-  it("recreates a server browser tab with its saved URL, viewport, profile, zoom and appearance, then selects its new ID", async () => {
-    using _runtime = vi.spyOn(previewRuntime, "previewRuntimeFor").mockReturnValue("server");
+  it("recreates a desktop browser tab with its saved URL, viewport and profile, then selects its new ID", async () => {
     const openPreview = vi.fn(async () => AsyncResult.success({ ...snapshot, tabId: "new-tab" }));
     const result = await reopenClosedView(
       { kind: "browser", threadRef, snapshot },
@@ -107,9 +105,6 @@ describe("reopenClosedView", () => {
         url: "https://example.com",
         viewport: snapshot.viewport,
         profileId: "work",
-        runtime: "server",
-        zoomFactor: 1.5,
-        colorScheme: "dark",
       },
     });
     expect(readThreadPreviewState(threadRef).snapshot?.tabId).toBe("new-tab");

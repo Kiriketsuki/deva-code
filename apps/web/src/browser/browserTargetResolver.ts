@@ -1,8 +1,18 @@
-import type {
-  BrowserNavigationTarget,
-  EnvironmentId,
-  PreviewUrlResolution,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts";
+
+type EnvironmentPortTarget = {
+  readonly kind: "environment-port";
+  readonly port: number;
+  readonly protocol?: "http" | "https";
+  readonly path?: string;
+};
+
+interface PreviewUrlResolution {
+  readonly requestedUrl: string;
+  readonly resolvedUrl: string;
+  readonly resolutionKind: "direct" | "direct-private-network";
+  readonly environmentId: EnvironmentId;
+}
 import { isLoopbackHost, normalizePreviewUrl } from "@t3tools/shared/preview";
 import {
   isLocalLoopbackHost,
@@ -26,7 +36,7 @@ const readEnvironmentUrl = (environmentId: EnvironmentId): URL => {
 
 const resolveEnvironmentPortTarget = (
   environmentId: EnvironmentId,
-  target: Extract<BrowserNavigationTarget, { readonly kind: "environment-port" }>,
+  target: EnvironmentPortTarget,
   environmentUrl: URL,
   requestedUrl?: string,
   sourceUrl?: URL,

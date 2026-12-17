@@ -168,7 +168,7 @@ import {
 import { issueTrackerEnvironment } from "../state/issueTrackers";
 import { useEnvironmentQuery } from "../state/query";
 import { readThreadCheckpointSummaries, readThreadShell, useProjects } from "../state/entities";
-import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
+import { serverEnvironment } from "../state/server";
 import { shellEnvironment } from "../state/shell";
 import { assetEnvironment } from "../state/assets";
 import {
@@ -481,11 +481,10 @@ const NO_MARKDOWN_EDITORS: ReadonlyArray<EditorId> = [];
 
 type MarkdownServerConfigFields = ReturnType<typeof markdownServerConfigFields>;
 
-function markdownServerConfigFields(config: ServerConfig | null, serverBrowser: boolean) {
+function markdownServerConfigFields(config: ServerConfig | null) {
   return {
     pullRequestsEnabled: config !== null,
     issuesEnabled: config?.environment.capabilities.issues === true,
-    serverBrowser,
     isMacOS: config?.environment.platform.os === "darwin",
     windowsDrivePaths: config?.environment.capabilities.windowsDrivePaths,
     homeDirectory: config?.homeDirectory,
@@ -504,7 +503,6 @@ function markdownServerConfigFieldsEqual(
   return (
     previous.pullRequestsEnabled === next.pullRequestsEnabled &&
     previous.issuesEnabled === next.issuesEnabled &&
-    previous.serverBrowser === next.serverBrowser &&
     previous.isMacOS === next.isMacOS &&
     previous.windowsDrivePaths === next.windowsDrivePaths &&
     previous.homeDirectory === next.homeDirectory &&
@@ -517,12 +515,7 @@ function markdownServerConfigFieldsEqual(
 // Compare only markdown config fields to avoid rerendering replies on every provider status push.
 const markdownServerConfigFieldsAtom = Atom.family((environmentId: EnvironmentId | null) =>
   Atom.make((get) => {
-    const next = markdownServerConfigFields(
-      get(serverEnvironment.configValueAtom(environmentId)),
-      environmentId !== null &&
-        get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
-          .serverBrowser === true,
-    );
+    const next = markdownServerConfigFields(get(serverEnvironment.configValueAtom(environmentId)));
     const previous = Option.getOrNull(get.self<MarkdownServerConfigFields>());
     return previous !== null && markdownServerConfigFieldsEqual(previous, next) ? previous : next;
   }).pipe(Atom.withLabel("markdown-server-config-fields")),
@@ -779,14 +772,11 @@ function useChatMarkdownState(
     availableEditors,
     revealInFileManager,
     isMacOS,
-    serverBrowser,
     windowsDrivePaths,
     homeDirectory,
   } = useAtomValue(markdownServerConfigFieldsAtom(environmentId));
   const canPreviewFiles =
-    threadRef !== undefined &&
-    canOperatePreview &&
-    (isPreviewSupportedInRuntime() || serverBrowser);
+    threadRef !== undefined && canOperatePreview && isPreviewSupportedInRuntime();
   const revealInFileManagerLabel =
     revealInFileManager === undefined
       ? undefined

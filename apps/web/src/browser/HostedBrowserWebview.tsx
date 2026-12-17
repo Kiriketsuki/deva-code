@@ -1,8 +1,4 @@
-import type {
-  DesktopPreviewColorScheme,
-  PreviewViewportSetting,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { PreviewViewportSetting, ScopedThreadRef } from "@t3tools/contracts";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
@@ -35,7 +31,7 @@ import {
 import { BrowserDeviceToolbar } from "./BrowserDeviceToolbar";
 import { lockedViewportAspectRatio } from "./browserDeviceToolbarState";
 import { BrowserViewportResizeHandles } from "./BrowserViewportResizeHandles";
-import { acquireDesktopTab, type AcquiredDesktopTab, withDesktopTab } from "./desktopTabLifetime";
+import { acquireDesktopTab, type AcquiredDesktopTab } from "./desktopTabLifetime";
 import { resolveHostedBrowserWebviewWrapperStyle } from "./hostedBrowserWebviewStyle";
 import { usePreviewWebviewConfig } from "./previewWebviewConfigState";
 import { useBrowserLayoutZoomFactor } from "./useBrowserLayoutZoomFactor";
@@ -71,11 +67,6 @@ export function HostedBrowserWebview(props: {
   /** Fixed for the tab lifetime; Electron reads partition before guest attachment. */
   readonly profileId: string | undefined;
   readonly zoomFactor: number;
-  readonly serverDriven?: boolean;
-  readonly serverRendering?: {
-    readonly colorScheme: DesktopPreviewColorScheme;
-    readonly zoomFactor: number;
-  };
 }) {
   const {
     threadRef,
@@ -86,8 +77,6 @@ export function HostedBrowserWebview(props: {
     pictureInPicture,
     zoomFactor,
     profileId,
-    serverDriven = false,
-    serverRendering,
   } = props;
   const clientSettingsHydrated = useClientSettingsHydrated();
   const config = usePreviewWebviewConfig(threadRef.environmentId, profileId);
@@ -115,55 +104,31 @@ export function HostedBrowserWebview(props: {
     (state) => (state.activityByTabId[runtimeTabId] ?? 0) > 0,
   );
   const recordingActive = useActiveBrowserRecordingTabIds().has(runtimeTabId);
-  usePreviewBridge({ threadRef, tabId, runtimeTabId, serverDriven });
+  usePreviewBridge({ threadRef, tabId, runtimeTabId });
   const overlay = useThreadPreviewState(threadRef).desktopByTabId[tabId];
-  const viewerSize = overlay?.viewerSize ?? null;
-
-  const serverColorScheme = serverRendering?.colorScheme;
-  const serverZoomFactor = serverRendering?.zoomFactor;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- leases the desktop preview tab for this webview and releases it on cleanup
   useEffect(() => {
     if (!clientSettingsHydrated) return;
     crashRecoveryRef.current = INITIAL_WEBVIEW_CRASH_RECOVERY_STATE;
-    const lease = acquireDesktopTab(
-      runtimeTabId,
-      serverDriven ? { threadId: threadRef.threadId, tabId } : undefined,
-    );
+    const lease = acquireDesktopTab(runtimeTabId);
     tabLeaseRef.current = lease;
     return () => {
       if (tabLeaseRef.current === lease) tabLeaseRef.current = null;
       lease.release();
     };
-  }, [clientSettingsHydrated, runtimeTabId, serverDriven, tabId, threadRef.threadId]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies the server color scheme to the desktop preview tab through the desktop bridge
-  useEffect(() => {
-    const bridge = window.desktopBridge?.preview;
-    if (!bridge || serverColorScheme === undefined) return;
-    withDesktopTab(runtimeTabId, () => bridge.setColorScheme(runtimeTabId, serverColorScheme));
-  }, [runtimeTabId, serverColorScheme]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies the server zoom factor to the desktop preview tab through the desktop bridge
-  useEffect(() => {
-    const bridge = window.desktopBridge?.preview;
-    if (!bridge || serverZoomFactor === undefined) return;
-    withDesktopTab(runtimeTabId, () => bridge.setZoomFactor(runtimeTabId, serverZoomFactor));
-  }, [runtimeTabId, serverZoomFactor]);
+  }, [clientSettingsHydrated, runtimeTabId]);
 
   const [webviewGeneration, setWebviewGeneration] = useState(0);
   const [recoverySrc, setRecoverySrc] = useState(initialSrc);
   const active = presentation.visible && presentation.rect !== null;
-  const shown = active || pictureInPicture;
-  // PreviewManager automatically mutes hidden server tabs without changing the user's mute setting.
-  const audible =
-    overlay?.hasWebContents && overlay.audible && !overlay.audioMuted && (!serverDriven || shown);
+  const audible = overlay?.hasWebContents && overlay.audible && !overlay.audioMuted;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Thread pop-outs mirror root attributes but don't host the browser guests.
   useEffect(() => {
     if (!audible) return;
     setMediaAudible(runtimeTabId, true);
     return () => setMediaAudible(runtimeTabId, false);
   }, [audible, runtimeTabId]);
-  const reportedShown = useEffectEvent(() => serverDriven && shown);
   const remountCrashedWebview = useEffectEvent(() => {
     setRecoverySrc(initialUrl ?? initialSrc);
     setWebviewGeneration((generation) => generation + 1);
@@ -193,7 +158,6 @@ export function HostedBrowserWebview(props: {
           if (Number.isInteger(webContentsId) && webContentsId > 0) {
             await bridge.registerWebview(runtimeTabId, webContentsId);
             registeredWebContentsId = webContentsId;
-            withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, reportedShown()));
           }
         } catch {}
       })();
@@ -262,20 +226,13 @@ export function HostedBrowserWebview(props: {
   }
   const content = presentation.content;
   const windowSize = useViewportSize();
-  // A streamed viewer's size is a page size at zoom 1, as a server-rendered tab applies it.
-  const watchedSize = shown || viewport._tag !== "fill" ? null : viewerSize;
-  const { width: hiddenWidth, height: hiddenHeight } = watchedSize
-    ? {
-        width: (watchedSize.width / zoomFactor) * layoutZoomFactor,
-        height: (watchedSize.height / zoomFactor) * layoutZoomFactor,
-      }
-    : resolveHiddenBrowserViewportSize({
-        setting: viewport,
-        zoomFactor: layoutZoomFactor,
-        content,
-        lastRect,
-        windowSize,
-      });
+  const { width: hiddenWidth, height: hiddenHeight } = resolveHiddenBrowserViewportSize({
+    setting: viewport,
+    zoomFactor: layoutZoomFactor,
+    content,
+    lastRect,
+    windowSize,
+  });
   // Build from primitives on each side of the resize hook to keep both objects cached.
   const containerSize =
     active && lastRect ? lastRect : { width: hiddenWidth, height: hiddenHeight };
@@ -296,7 +253,7 @@ export function HostedBrowserWebview(props: {
     aspectRatio: lockedAspectRatio,
   });
   const fittedSourceViewport =
-    presentation.fitSourceContent && lastRect && !watchedSize
+    presentation.fitSourceContent && lastRect
       ? resolveFittedBrowserViewport(viewport, presentation.fittedSourceContent, layoutZoomFactor)
       : null;
   const layout =
@@ -307,7 +264,7 @@ export function HostedBrowserWebview(props: {
   const syncContentPresentation = () => {
     const wrapper = wrapperRef.current;
     // The hidden fallback reads content back, so a viewer-sized layout would outlive the viewer.
-    if (!wrapper || watchedSize) return;
+    if (!wrapper) return;
     useBrowserSurfaceStore.getState().presentContent(runtimeTabId, {
       x: layout.viewportX,
       y: layout.viewportY,
@@ -338,14 +295,6 @@ export function HostedBrowserWebview(props: {
     viewportWidth,
   ]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Report the mounted webview's visibility to the desktop host.
-  useEffect(() => {
-    const bridge = window.desktopBridge?.preview;
-    if (!clientSettingsHydrated || !bridge || !serverDriven) return;
-    withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, shown));
-    return () => withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, false));
-  }, [clientSettingsHydrated, runtimeTabId, serverDriven, shown]);
-
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a guest outside the panel, hidden or in picture-in-picture, enters the host's top layer on HTML fullscreen and covers the app, so the host exits it
   useEffect(() => {
     const webview = webviewRef.current;
@@ -364,23 +313,7 @@ export function HostedBrowserWebview(props: {
     webviewGeneration,
   ]);
 
-  // Captures copy the guest's raster, which a scaled guest only keeps at full detail on request.
   const fullDetail = backgroundActivity || pictureInPicture || recordingActive;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the desktop host once the guest is drawn at full detail, so its screenshot waits for that frame
-  useEffect(() => {
-    const bridge = window.desktopBridge?.preview;
-    if (!clientSettingsHydrated || !bridge || !serverDriven || !fullDetail) return;
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() =>
-        withDesktopTab(runtimeTabId, () => bridge.setCaptureDrawn(runtimeTabId, true)),
-      );
-    });
-    return () => {
-      cancelAnimationFrame(frame);
-      withDesktopTab(runtimeTabId, () => bridge.setCaptureDrawn(runtimeTabId, false));
-    };
-  }, [clientSettingsHydrated, fullDetail, runtimeTabId, serverDriven]);
-
   if (!clientSettingsHydrated || !config) return null;
 
   // This fixed wrapper sits outside the right panel shell, so it takes thumb presses itself.

@@ -100,7 +100,7 @@ describe("Pi orchestration prompt section", () => {
       ],
     },
   ])("appends guidance $name", async ({ events }) => {
-    const bridge = await loadMcpBridge({ browserToolsAvailable: true });
+    const bridge = await loadMcpBridge();
     const hook = bridge.handlers.get("before_agent_start")!;
     for (const event of events) {
       const result = await hook(event, { ui: { notify: assert.fail } });
@@ -108,20 +108,13 @@ describe("Pi orchestration prompt section", () => {
       assert.isTrue(result!.systemPrompt.startsWith(`${event.systemPrompt}\n\n`));
       assert.include(result!.systemPrompt, "orchestrator_capabilities");
       assert.include(result!.systemPrompt, PULL_REQUEST_LINKING_INSTRUCTIONS);
-      assert.include(result!.systemPrompt, "## T3 Code browser");
-      const withoutBrowser = await loadMcpBridge();
-      assert.notInclude(
-        (await withoutBrowser.handlers.get("before_agent_start")!(event, {
-          ui: { notify: assert.fail },
-        }))!.systemPrompt,
-        "## T3 Code browser",
-      );
-      const sections = {};
+      assert.notInclude(result!.systemPrompt, "## T3 Code browser");
+      const sections: Record<string, string> = {};
       await hook(
         { systemPrompt: "base", systemPromptOptions: { sections } },
         { ui: { notify: assert.fail } },
       );
-      assert.include(JSON.stringify(sections), "## T3 Code browser");
+      assert.notInclude(JSON.stringify(sections), "## T3 Code browser");
     }
   });
 

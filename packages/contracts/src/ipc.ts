@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 import type { DatabaseMigrationProgress } from "./server.ts";
 import type { PreviewCaptureFailureEncoded } from "./previewCapture.ts";
 
-import { EnvironmentId, PortSchema, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { EnvironmentId, PortSchema } from "./baseSchemas.ts";
 import { BrowserProfileId } from "./browserProfile.ts";
 import type {
   BrowserImportResult,
@@ -529,10 +529,6 @@ export interface DesktopPreviewTabState {
   /** Chromium reports playback even when audioMuted is true. */
   audible: boolean;
   controller: "human" | "agent" | "none";
-  /** A screenshot or stream of the guest is pending, so the client keeps it painting while hidden. */
-  capturing: boolean;
-  /** A streamed viewer's panel size, which a fill tab takes while no desktop window shows it. */
-  viewerSize: { readonly width: number; readonly height: number } | null;
   favicon?: DesktopPreviewFavicon;
   updatedAt: string;
 }
@@ -540,15 +536,6 @@ export interface DesktopPreviewTabState {
 export const DesktopPreviewTabIdSchema = Schema.String.check(Schema.isTrimmed()).check(
   Schema.isNonEmpty(),
 );
-
-export interface DesktopPreviewPointerEvent {
-  tabId: string;
-  phase: "move" | "click";
-  x: number;
-  y: number;
-  sequence: number;
-  createdAt: string;
-}
 
 export interface DesktopPreviewOpenLinkEvent {
   tabId: string;
@@ -877,15 +864,11 @@ export const DesktopPreviewCreateTabInputSchema = Schema.Struct({
   tabId: DesktopPreviewTabIdSchema,
   zoomFactor: Schema.optional(Schema.Number.check(Schema.isGreaterThan(0))),
   colorScheme: Schema.optional(DesktopPreviewColorSchemeSchema),
-  serverTab: Schema.optional(
-    Schema.Struct({ threadId: TrimmedNonEmptyString, tabId: TrimmedNonEmptyString }),
-  ),
 });
 
 export interface DesktopPreviewTabDefaults {
   readonly zoomFactor?: number | undefined;
   readonly colorScheme?: DesktopPreviewColorScheme | undefined;
-  readonly serverTab?: { readonly threadId: string; readonly tabId: string } | undefined;
 }
 
 export const DesktopPreviewRegisterWebviewInputSchema = Schema.Struct({
@@ -959,16 +942,6 @@ export const DesktopPreviewFindInPageInputSchema = Schema.Struct({
 export const DesktopPreviewSetAudioMutedInputSchema = Schema.Struct({
   tabId: DesktopPreviewTabIdSchema,
   audioMuted: Schema.Boolean,
-});
-
-export const DesktopPreviewSetShownInputSchema = Schema.Struct({
-  tabId: DesktopPreviewTabIdSchema,
-  shown: Schema.Boolean,
-});
-
-export const DesktopPreviewSetCaptureDrawnInputSchema = Schema.Struct({
-  tabId: DesktopPreviewTabIdSchema,
-  drawn: Schema.Boolean,
 });
 
 export const DesktopPreviewAnnotationThemeInputSchema = Schema.Struct({
@@ -1185,10 +1158,6 @@ export interface DesktopPreviewBridge {
     options: { forward: boolean; newSession: boolean },
   ) => Promise<void>;
   stopFindInPage: (tabId: string) => Promise<void>;
-  /** Tells the tab's server whether its webview is on screen. */
-  setShown: (tabId: string, shown: boolean) => Promise<void>;
-  /** Tells the tab's server whether its webview is drawn at full detail for a capture. */
-  setCaptureDrawn: (tabId: string, drawn: boolean) => Promise<void>;
   openDevTools: (tabId: string) => Promise<void>;
   clearCookies: (environmentId: EnvironmentId, profileId?: string) => Promise<void>;
   clearCache: (environmentId: EnvironmentId, profileId?: string) => Promise<void>;
@@ -1243,7 +1212,6 @@ export interface DesktopPreviewBridge {
     ) => Promise<DesktopPreviewRecordingArtifact>;
   };
   onStateChange: (listener: (tabId: string, state: DesktopPreviewTabState) => void) => () => void;
-  onPointerEvent: (listener: (event: DesktopPreviewPointerEvent) => void) => () => void;
   onOpenLink: (listener: (event: DesktopPreviewOpenLinkEvent) => void) => () => void;
   onFindResult: (listener: (event: DesktopPreviewFindResultEvent) => void) => () => void;
 }

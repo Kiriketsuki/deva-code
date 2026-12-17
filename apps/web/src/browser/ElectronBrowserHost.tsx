@@ -3,7 +3,6 @@ import {
   AuthPreviewOperateScope,
   type DesktopPreviewBridge,
   type DesktopPreviewOpenLinkEvent,
-  type EnvironmentId,
   FILL_PREVIEW_VIEWPORT,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
@@ -27,34 +26,22 @@ import { useEnvironmentScope } from "~/state/session";
 
 import { readPreviewAnnotationTheme } from "./annotationTheme";
 import { useBrowserDefaults } from "./browserDefaults";
-import { useBrowserPointerStore } from "./browserPointerStore";
 import { HostedBrowserWebview } from "./HostedBrowserWebview";
 import { openUrlInPreview } from "./openFileInPreview";
-import { rendersServerTabNatively } from "./previewRuntime";
 import { previewRuntimeTabId } from "./previewRuntimeTabId";
 
 /** Every session this window renders as a hosted webview, in a fixed (non-display) order. */
-function hostedBrowserSessions(
-  previewByThreadKey: Record<string, ThreadPreviewState>,
-  primaryEnvironmentId: EnvironmentId | null,
-) {
+function hostedBrowserSessions(previewByThreadKey: Record<string, ThreadPreviewState>) {
   const activeSessions = Object.entries(previewByThreadKey).flatMap(([threadKey, previewState]) => {
     const threadRef = parseScopedThreadKey(threadKey);
     return threadRef
-      ? Object.values(previewState.sessions)
-          .filter(
-            (snapshot) =>
-              snapshot.runtime !== "server" ||
-              rendersServerTabNatively(threadRef.environmentId, primaryEnvironmentId, snapshot),
-          )
-          .map((snapshot) => ({
-            threadRef,
-            snapshot,
-            runtimeTabId: previewRuntimeTabId(threadRef, previewState.serverEpoch, snapshot.tabId),
-            pictureInPicture:
-              previewState.desktopByTabId[snapshot.tabId]?.pictureInPicture ?? false,
-            zoomFactor: previewState.desktopByTabId[snapshot.tabId]?.zoomFactor ?? 1,
-          }))
+      ? Object.values(previewState.sessions).map((snapshot) => ({
+          threadRef,
+          snapshot,
+          runtimeTabId: previewRuntimeTabId(threadRef, previewState.serverEpoch, snapshot.tabId),
+          pictureInPicture: previewState.desktopByTabId[snapshot.tabId]?.pictureInPicture ?? false,
+          zoomFactor: previewState.desktopByTabId[snapshot.tabId]?.zoomFactor ?? 1,
+        }))
       : [];
   });
   // Electron destroys a moved webview's guest, so the render order must not follow the server's
@@ -96,10 +83,9 @@ function startAnnotationThemeSync(preview: DesktopPreviewBridge): () => void {
 }
 
 function openLinkInPreview({ tabId, url, background }: DesktopPreviewOpenLinkEvent): void {
-  const source = hostedBrowserSessions(
-    readActivePreviewSessions(),
-    appAtomRegistry.get(primaryEnvironmentIdAtom),
-  ).find((session) => session.runtimeTabId === tabId);
+  const source = hostedBrowserSessions(readActivePreviewSessions()).find(
+    (session) => session.runtimeTabId === tabId,
+  );
   if (!source) return;
   void openUrlInPreview({
     threadRef: source.threadRef,
@@ -110,15 +96,12 @@ function openLinkInPreview({ tabId, url, background }: DesktopPreviewOpenLinkEve
   });
 }
 
-/** App-lifetime listeners for the desktop preview bridge: annotation theme, agent pointer, links. */
+/** App-lifetime listeners for the desktop preview bridge: annotation theme, links, tunnels. */
 export function startElectronBrowserHost(): () => void {
   const preview = window.desktopBridge?.preview;
   if (!preview) return () => {};
   const disposers = [
     startAnnotationThemeSync(preview),
-    preview.onPointerEvent((event) => {
-      useBrowserPointerStore.getState().apply(event);
-    }),
     preview.onOpenLink(openLinkInPreview),
     preview.onTunnelAccessRequest(({ requestId, environmentId }) => {
       void readPreviewTunnelUrl(environmentId).then((url) =>
@@ -135,7 +118,7 @@ export function ElectronBrowserHost() {
   const previewByThreadKey = useActivePreviewSessions();
   const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
   useDesktopHostedPreviewSessions(primaryEnvironmentId);
-  const sessions = hostedBrowserSessions(previewByThreadKey, primaryEnvironmentId);
+  const sessions = hostedBrowserSessions(previewByThreadKey);
 
   if (!isElectron) return null;
   return (
@@ -153,15 +136,6 @@ export function ElectronBrowserHost() {
             pictureInPicture={pictureInPicture}
             profileId={snapshot.profileId}
             zoomFactor={zoomFactor}
-            serverDriven={snapshot.runtime === "server"}
-            {...(snapshot.runtime === "server"
-              ? {
-                  serverRendering: {
-                    colorScheme: snapshot.colorScheme ?? "system",
-                    zoomFactor: snapshot.zoomFactor ?? 1,
-                  },
-                }
-              : {})}
           />
         );
       })}

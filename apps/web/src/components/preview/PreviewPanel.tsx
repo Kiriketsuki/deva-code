@@ -6,7 +6,7 @@ import {
 } from "@t3tools/contracts";
 
 import type { ComposerImageAttachment } from "~/composerDraftStore";
-import { usePreviewAvailable } from "~/browser/previewRuntime";
+import { isPreviewAvailableFor } from "~/browser/previewRuntime";
 import { useEnvironmentScope } from "~/state/session";
 
 import { PreviewPanelShell, type PreviewPanelMode } from "./PreviewPanelShell";
@@ -32,7 +32,7 @@ export function PreviewPanel({
   visible,
   onSendAnnotation,
 }: Props) {
-  const available = usePreviewAvailable(threadRef.environmentId);
+  const available = isPreviewAvailableFor(threadRef.environmentId);
   const gt = useGT();
   const canOperatePreview = useEnvironmentScope(threadRef.environmentId, AuthPreviewOperateScope);
   if (!canOperatePreview || !available) {

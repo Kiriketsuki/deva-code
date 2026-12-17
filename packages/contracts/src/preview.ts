@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { NonNegativeInt, PositiveInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
-import { BROWSER_PROFILE_MAX_COUNT, BrowserProfile, BrowserProfileId } from "./browserProfile.ts";
+import { BrowserProfileId } from "./browserProfile.ts";
 
 export const PREVIEW_URL_MAX_LENGTH = 2_048;
 export const CONFIGURED_LOCAL_SERVER_URLS_MAX_ITEMS = 32;
@@ -160,18 +160,8 @@ export const PreviewNavStatus = Schema.Union([
 ]);
 export type PreviewNavStatus = typeof PreviewNavStatus.Type;
 
-export const PreviewRuntime = Schema.Literals(["desktop", "server"]);
+export const PreviewRuntime = Schema.Literals(["desktop"]);
 export type PreviewRuntime = typeof PreviewRuntime.Type;
-
-/** Sent as a `hostSetup` message, then as the JSON reason for close code 4503 (shortened to fit 123 bytes). */
-export const PreviewStreamHostSetup = Schema.Struct({
-  need: Schema.Literals(["sandbox", "libraries"]),
-  command: Schema.String,
-});
-export type PreviewStreamHostSetup = typeof PreviewStreamHostSetup.Type;
-export const PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE = 4503;
-/** The server's browser cannot start (not installed, still installing, unsupported). Preceded by an `unavailable` message with its reason. */
-export const PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE = 4500;
 
 export const PreviewSessionSnapshot = Schema.Struct({
   threadId: TrimmedNonEmptyString,
@@ -185,9 +175,6 @@ export const PreviewSessionSnapshot = Schema.Struct({
   /** Fixed at open; Electron cannot change a webview partition after attach without losing page state. */
   profileId: Schema.optional(BrowserProfileId),
   runtime: Schema.optional(PreviewRuntime),
-  /** The server runs this tab in headless Chromium, so the desktop streams it like other clients. */
-  headless: Schema.optional(Schema.Boolean),
-  automationOwner: Schema.optional(Schema.String),
   reveal: Schema.optional(Schema.Boolean),
   revealRequest: Schema.optional(Schema.Struct({ id: Schema.String, force: Schema.Boolean })),
   /** The tab whose page opened this one as a popup; clients return to it when the popup closes. */
@@ -245,19 +232,6 @@ export const BROWSER_RECORDING_FRAME_RATES = [30, 60] as const;
 export const BrowserRecordingFrameRate = Schema.Literals(BROWSER_RECORDING_FRAME_RATES);
 export type BrowserRecordingFrameRate = typeof BrowserRecordingFrameRate.Type;
 export const DEFAULT_BROWSER_RECORDING_FRAME_RATE: BrowserRecordingFrameRate = 30;
-
-export const PreviewReportProfilesInput = Schema.Struct({
-  profiles: Schema.Array(BrowserProfile).check(Schema.isMaxLength(BROWSER_PROFILE_MAX_COUNT)),
-  defaultProfileId: BrowserProfileId,
-  /** Optional so older clients keep reporting; omitting it keeps the last reported rate. */
-  recordingFrameRate: Schema.optional(BrowserRecordingFrameRate),
-});
-export type PreviewReportProfilesInput = typeof PreviewReportProfilesInput.Type;
-
-export const PreviewClearProfileInput = Schema.Struct({
-  profileId: BrowserProfileId,
-});
-export type PreviewClearProfileInput = typeof PreviewClearProfileInput.Type;
 
 export const PreviewListInput = Schema.Struct({
   threadId: ThreadId,
@@ -408,31 +382,9 @@ export class PreviewInvalidUrlError extends Schema.TaggedError<PreviewInvalidUrl
 ) {
   override get message() {
     const protocol = this.protocol === undefined ? "" : `: ${this.protocol}`;
-    return `Invalid preview URL (${this.reason}${protocol}; input length ${this.inputLength}). Use an http(s) URL or a schemeless host such as localhost:5173. With preview_open, omit url when creating a new tab to open a blank tab.`;
+    return `Invalid preview URL (${this.reason}${protocol}; input length ${this.inputLength}). Use an http(s) URL or a schemeless host such as localhost:5173.`;
   }
 }
 
-export class PreviewControlRequiredError extends Schema.TaggedError<PreviewControlRequiredError>()(
-  "PreviewControlRequiredError",
-  { tabId: Schema.String },
-) {
-  override get message() {
-    return "Take control of the server browser and use its viewer controls.";
-  }
-}
-
-export class PreviewClearProfileError extends Schema.TaggedError<PreviewClearProfileError>()(
-  "PreviewClearProfileError",
-  { profileId: Schema.String, cause: Schema.Defect() },
-) {
-  override get message() {
-    return "The environment could not delete this browser profile's data.";
-  }
-}
-
-export const PreviewError = Schema.Union([
-  PreviewSessionLookupError,
-  PreviewInvalidUrlError,
-  PreviewControlRequiredError,
-]);
+export const PreviewError = Schema.Union([PreviewSessionLookupError, PreviewInvalidUrlError]);
 export type PreviewError = typeof PreviewError.Type;

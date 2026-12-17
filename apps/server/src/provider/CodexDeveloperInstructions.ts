@@ -1,28 +1,19 @@
 import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 
-import {
-  T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
-  t3CodeOrchestrationSections,
-} from "@t3tools/provider-core/server/orchestrationInstructions";
+import { t3CodeOrchestrationSections } from "@t3tools/provider-core/server/orchestrationInstructions";
 
 /** Codex silently truncates additionalContext values over 1,000 tokens, counted as UTF-8 bytes / 4. */
 export const CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES = 4_000;
 
 export interface T3CodeToolAvailability {
-  readonly browser: boolean;
   readonly nativeSubagents?: boolean;
   readonly homeWidgets?: boolean;
 }
 
 const normalizeAvailability = (
   availability: boolean | T3CodeToolAvailability,
-): T3CodeToolAvailability =>
-  typeof availability === "boolean" ? { browser: availability } : availability;
-
-/** Instructions for unavailable tools would steer the model away from its remaining automation. */
-const toolInstructions = (tools: T3CodeToolAvailability): string =>
-  tools.browser ? T3_CODE_BROWSER_TOOL_INSTRUCTIONS : "";
+): T3CodeToolAvailability => (typeof availability === "boolean" ? {} : availability);
 
 export interface CodexRuntimeInfo {
   readonly model: string;
@@ -36,7 +27,6 @@ export function buildCodexAdditionalContext(
   toolsAvailable: boolean | T3CodeToolAvailability = true,
 ): Record<string, V2TurnStartParams__AdditionalContextEntry> {
   const availability = normalizeAvailability(toolsAvailable);
-  const tools = toolInstructions(availability);
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
   return {
     ...Object.fromEntries(
@@ -52,6 +42,5 @@ export function buildCodexAdditionalContext(
       kind: "application",
       value: buildRuntimeInstructions({ harness: "Codex", ...runtime }),
     },
-    ...(tools ? { t3_code_tools: { kind: "application", value: tools } } : {}),
   };
 }

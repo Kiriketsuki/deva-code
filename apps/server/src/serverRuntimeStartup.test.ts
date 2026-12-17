@@ -59,7 +59,6 @@ import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "./persistence/Sqlite.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
-import * as PreviewAgentActivity from "./preview/PreviewAgentActivity.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
@@ -259,7 +258,6 @@ const layerStartupDependencies = (options: {
     RuntimeLayer.layerCore,
     RuntimeLayer.layerEventSink,
     EffectOutbox.layer,
-    PreviewAgentActivity.layer,
     ThreadCommandExecutor.layer,
     WorktreeSetupTracker.layer,
     ProjectStore.layer,

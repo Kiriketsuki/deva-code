@@ -22,8 +22,6 @@ function state(navStatus: DesktopPreviewTabState["navStatus"]): DesktopPreviewTa
     audioMuted: false,
     audible: false,
     controller: "none",
-    capturing: false,
-    viewerSize: null,
     favicon,
     updatedAt: "2026-08-09T00:00:00.000Z",
   };

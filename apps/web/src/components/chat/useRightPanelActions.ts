@@ -41,7 +41,7 @@ import {
   floatPanelSurfaceOnClose,
   panelBrowserTabId,
   panelSurfaceMiniPlayerSource,
-} from "../preview/agentOpenedPreviews";
+} from "../preview/previewMiniPlayerDocking";
 import { getClientSettings } from "../../hooks/useSettings";
 import type { threadPullRequestPanelTarget } from "../pullRequest/pullRequestDetail.logic";
 import { stackedThreadToast, toastManager } from "../ui/toast";

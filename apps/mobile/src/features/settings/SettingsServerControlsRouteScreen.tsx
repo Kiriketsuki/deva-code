@@ -67,7 +67,6 @@ const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettin
     "defaultThreadEnvMode",
     "defaultRuntimeMode",
     "responseStreamingMode",
-    "enableAgentBrowserAccess",
     "sidebarAutoSettleOnMerge",
     "sidebarAutoSettleAfterDays",
   ],
@@ -403,19 +402,6 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                       onPress={() => write({ responseStreamingMode: choice.mode })}
                     />
                   ))}
-                </SettingsSection>
-                <SettingsSection title={gt`Preview browser`}>
-                  <SettingsSwitchRow
-                    icon="globe"
-                    label={gt`Agent browser access`}
-                    subtitle={managedSubtitle(
-                      "enableAgentBrowserAccess",
-                      gt`Allow agents to use the in-app preview browser.`,
-                    )}
-                    value={uniform("enableAgentBrowserAccess")}
-                    disabled={disabledFor("enableAgentBrowserAccess")}
-                    onValueChange={(value) => write({ enableAgentBrowserAccess: value })}
-                  />
                 </SettingsSection>
                 <AutoSettleSettingsRows write={write} pending={pendingWrites > 0} />
                 {rememberedApprovals.length > 0 ? (

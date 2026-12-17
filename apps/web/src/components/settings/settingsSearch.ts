@@ -1103,13 +1103,6 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "agent-browser-access",
-    title: msg("Agent browser access"),
-    to: "/settings/browser",
-    scope: "project-defaults",
-    searchTerms: [msg("allow disable enable open drive preview tools sessions project override")],
-  },
-  {
     id: "browser-profiles",
     title: msg("Browser profiles"),
     to: "/settings/browser",

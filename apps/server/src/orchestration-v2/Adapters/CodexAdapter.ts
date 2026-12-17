@@ -1003,7 +1003,6 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
               reasoningEffort: effort ?? undefined,
             },
             {
-              browser: input.browserToolsAvailable ?? true,
               nativeSubagents: input.subscriptionSharing !== true,
               homeWidgets: input.homeWidgetsAvailable === true,
             },

@@ -57,12 +57,10 @@ describe("Spec: Run Execution", () => {
       Story.runningTurn(parent, "spawn a reviewer"),
       Story.emit(Provider.nativeChild(parent, { child, status: "running" })),
       Story.emit(Provider.nativeChildTurn(parent, { child, ordinal: 1, status: "running" })),
-      Story.browserFocus(parent, true),
 
       // The root finishes while its child keeps working.
       Story.emit(Provider.turnCompleted(parent)),
       Story.runs(parent, ["completed"]),
-      Story.browserFocus(parent, true),
 
       // The child's later output still lands on its own thread.
       Story.emit(
@@ -77,7 +75,6 @@ describe("Spec: Run Execution", () => {
       Story.emit(
         Provider.nativeChild(parent, { child, status: "completed", result: "REVIEW_DONE" }),
       ),
-      Story.browserFocus(parent, false),
       Story.projection(child, (p) => {
         assert.include(
           p.messages.map((message) => message.text),
@@ -146,8 +143,6 @@ describe("Spec: Run Execution", () => {
             ? Provider.turnCompleted(t1)
             : Provider.turnFailed(t1, { message: "model overloaded" }),
         ),
-        // Only a background command remains, which does not hold the agent's tab.
-        Story.browserFocus(t1, false),
         Story.emit(Provider.backgroundTasks(t1, [])),
         Story.projection(t1, (p) => {
           assert.deepEqual(
@@ -392,15 +387,12 @@ describe("Regressions: Run Execution", () => {
       yield* story(
         Story.when(Thread.create(thread)),
         Story.when(Thread.send(thread, "first")),
-        Story.browserFocus(thread, true),
         Story.when(Thread.stop(thread)),
         Story.runs(thread, ["interrupted"]),
-        Story.browserFocus(thread, false),
         Story.when(Thread.send(thread, "follow-up")),
         Story.turnStarts(thread, /follow-up$/),
         Story.emit(Provider.turnCompleted(thread)),
         Story.runs(thread, ["interrupted", "completed"]),
-        Story.browserFocus(thread, false),
       );
     }),
   );

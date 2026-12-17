@@ -1,8 +1,12 @@
-import type {
-  PreviewAutomationResizeInput,
-  PreviewViewportPresetId,
-  PreviewViewportSetting,
-} from "@t3tools/contracts";
+import type { PreviewViewportPresetId, PreviewViewportSetting } from "@t3tools/contracts";
+
+export interface PreviewViewportResizeInput {
+  readonly mode: "fill" | "preset" | "custom";
+  readonly preset?: PreviewViewportPresetId | undefined;
+  readonly orientation?: "portrait" | "landscape" | undefined;
+  readonly width?: number | undefined;
+  readonly height?: number | undefined;
+}
 import { PREVIEW_VIEWPORT_PRESET_IDS } from "@t3tools/contracts";
 
 export interface PreviewViewportPreset {
@@ -145,9 +149,7 @@ export const PREVIEW_VIEWPORT_PRESETS: ReadonlyArray<PreviewViewportPreset> =
     ...PREVIEW_VIEWPORT_PRESET_DEFINITIONS[id],
   }));
 
-export function resolvePreviewViewport(
-  input: PreviewAutomationResizeInput,
-): PreviewViewportSetting {
+export function resolvePreviewViewport(input: PreviewViewportResizeInput): PreviewViewportSetting {
   if (input.mode === "fill") return { _tag: "fill" };
   if (input.mode === "preset" && input.preset !== undefined) {
     const preset = PREVIEW_VIEWPORT_PRESETS.find((candidate) => candidate.id === input.preset);

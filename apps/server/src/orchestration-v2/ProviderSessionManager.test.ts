@@ -4,7 +4,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
-  EventId,
   type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2ProviderCapabilities,
@@ -15,11 +14,8 @@ import {
   ProviderInstanceId,
   type ProviderSessionId,
   ThreadId,
-  ServerSettingsError,
   type ThreadToolOverrides,
-  type McpServerProjectOverrides,
   missingWorkspaceMessage,
-  type ServerSettings as ServerSettingsType,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -893,141 +889,6 @@ const layerPausingMcpRegistry = (pause: {
       });
     }),
   ).pipe(Layer.provide(layerTestMcpRegistry));
-
-const seedBrowserAccessProject = (projectId: ProjectId) =>
-  Effect.gen(function* () {
-    const projects = yield* ProjectStore.ProjectStoreV2;
-    const at = "2026-01-01T00:00:00.000Z";
-    yield* projects.apply({
-      aggregateKind: "project",
-      aggregateId: projectId,
-      sequence: 1,
-      occurredAt: at,
-      eventId: EventId.make(`project:${projectId}`),
-      commandId: null,
-      causationEventId: null,
-      correlationId: null,
-      metadata: {},
-      type: "project.created",
-      payload: {
-        projectId,
-        title: "Browser access project",
-        workspaceRoot: process.cwd(),
-        defaultModelSelection: null,
-        scripts: [],
-        createdAt: at,
-        updatedAt: at,
-      },
-    });
-  });
-
-// Settings reads fail after the first `readsBeforeFailure`, as when the secret store can't be read.
-const unreadableSettings =
-  (readsBeforeFailure: number) => (layer: ReturnType<typeof ServerSettings.layerTest>) =>
-    Layer.effect(
-      ServerSettings.ServerSettingsService,
-      Effect.gen(function* () {
-        const service = yield* ServerSettings.ServerSettingsService;
-        let reads = 0;
-        return ServerSettings.ServerSettingsService.of({
-          ...service,
-          getSettings: Effect.suspend(() =>
-            reads++ < readsBeforeFailure
-              ? service.getSettings
-              : Effect.fail(
-                  new ServerSettingsError({
-                    settingsPath: "settings.json",
-                    operation: "read-secret",
-                  }),
-                ),
-          ),
-        });
-      }),
-    ).pipe(Layer.provide(layer));
-
-function runBrowserAccessScenario(input: {
-  readonly enableAgentBrowserAccess: boolean;
-  readonly projectOverride: boolean;
-  readonly createThread?: boolean;
-  readonly projectExists?: boolean;
-  readonly delegatedBy?: ThreadId;
-  readonly toolOverrides?: ThreadToolOverrides;
-  readonly settingsUnreadable?: boolean;
-  readonly settingsReadsBeforeFailure?: number;
-  readonly mcpServers?: ServerSettingsType["mcpServers"];
-  readonly projectMcpServers?: McpServerProjectOverrides;
-  readonly disabledAgentMcpServers?: ReadonlyArray<string>;
-}) {
-  return Effect.gen(function* () {
-    const state = yield* Ref.make(emptyState);
-    const mcpConfigs = yield* Ref.make<
-      ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
-    >([]);
-    const projectId = ProjectId.make("project-provider-session-manager-browser-access");
-    const threadId = ThreadId.make("thread-provider-session-manager-browser-access");
-
-    yield* Effect.gen(function* () {
-      const eventSink = yield* EventSink.EventSinkV2;
-      const idAllocator = yield* IdAllocator.IdAllocatorV2;
-      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
-      const now = yield* DateTime.now;
-      if (input.projectExists !== false) {
-        yield* seedBrowserAccessProject(projectId);
-      }
-      const providerSessionId = yield* idAllocator.allocate.providerSession({
-        providerInstanceId: modelSelection.instanceId,
-        threadId,
-      });
-      if (input.createThread !== false) {
-        yield* eventSink.write({
-          events: [
-            yield* makeThreadCreatedEvent({
-              idAllocator,
-              threadId,
-              now,
-              projectId,
-              ...(input.delegatedBy === undefined ? {} : { delegatedBy: input.delegatedBy }),
-              ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
-            }),
-          ],
-        });
-      }
-      yield* manager
-        .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
-        .pipe(Effect.ignore);
-    }).pipe(
-      Effect.provide(
-        layerTest({
-          state,
-          idleTimeoutMs: 1_000,
-          mcpConfigs,
-          serverSettingsLayer: (input.settingsUnreadable === true ||
-            input.settingsReadsBeforeFailure !== undefined
-            ? unreadableSettings(input.settingsReadsBeforeFailure ?? 0)
-            : (layer: ReturnType<typeof ServerSettings.layerTest>) => layer)(
-            ServerSettings.layerTest({
-              enableAgentBrowserAccess: input.enableAgentBrowserAccess,
-              ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
-              ...(input.disabledAgentMcpServers === undefined
-                ? {}
-                : { disabledAgentMcpServers: input.disabledAgentMcpServers }),
-              projectSettingsOverrides: {
-                [projectId]: {
-                  enableAgentBrowserAccess: input.projectOverride,
-                  ...(input.projectMcpServers === undefined
-                    ? {}
-                    : { mcpServers: input.projectMcpServers }),
-                },
-              },
-            }),
-          ),
-        }),
-      ),
-    );
-
-    return (yield* Ref.get(mcpConfigs))[0];
-  });
-}
 
 it.effect("ProviderSessionManagerV2 opens independent sessions concurrently", () =>
   Effect.gen(function* () {
@@ -1936,7 +1797,7 @@ it.effect(
         assert.equal(resolved?.thread.threadId, threadId);
         assert.deepEqual(
           resolved?.capabilities,
-          new Set(["preview", "orchestration", "worktree", "pull-requests", "issues"]),
+          new Set(["orchestration", "worktree", "pull-requests", "issues"]),
         );
 
         assert.isFalse(yield* captured!.hasPendingWake!);
@@ -1956,75 +1817,6 @@ it.effect(
         ),
       );
     }),
-);
-
-it.effect(
-  "ProviderSessionManagerV2 withholds the preview capability when agent browser access is off",
-  () =>
-    Effect.gen(function* () {
-      const state = yield* Ref.make(emptyState);
-      const mcpConfigs = yield* Ref.make<
-        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
-      >([]);
-      const effect = Effect.gen(function* () {
-        const eventSink = yield* EventSink.EventSinkV2;
-        const idAllocator = yield* IdAllocator.IdAllocatorV2;
-        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
-        const registry = yield* McpSessionRegistry.McpSessionRegistry;
-        const now = yield* DateTime.now;
-        const threadId = ThreadId.make("thread-provider-session-manager-no-browser");
-        const providerSessionId = yield* idAllocator.allocate.providerSession({
-          providerInstanceId: modelSelection.instanceId,
-          threadId,
-        });
-
-        yield* eventSink.write({
-          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
-        });
-        yield* manager.open({
-          threadId,
-          providerSessionId,
-          modelSelection,
-          runtimePolicy,
-        });
-
-        const captured = (yield* Ref.get(mcpConfigs))[0];
-        assert.isDefined(captured);
-        assert.equal(captured?.browserToolsAvailable, false);
-        const token = captured?.authorizationHeader.replace(/^Bearer\s+/, "");
-        const resolved = yield* registry.resolve(token!);
-        assert.deepEqual(
-          resolved?.capabilities,
-          new Set(["orchestration", "worktree", "pull-requests", "issues"]),
-        );
-
-        yield* manager.close(providerSessionId);
-      });
-
-      yield* effect.pipe(
-        Effect.provide(
-          layerTest({
-            state,
-            idleTimeoutMs: 1_000,
-            mcpConfigs,
-            serverSettingsLayer: ServerSettings.layerTest({
-              enableAgentBrowserAccess: false,
-            }).pipe(Layer.orDie),
-          }),
-        ),
-      );
-    }),
-);
-
-it.effect("ProviderSessionManagerV2 honors a project browser-access opt-out", () =>
-  Effect.gen(function* () {
-    const captured = yield* runBrowserAccessScenario({
-      enableAgentBrowserAccess: true,
-      projectOverride: false,
-    });
-    assert.isDefined(captured);
-    assert.equal(captured?.browserToolsAvailable, false);
-  }),
 );
 
 it.effect("ProviderSessionManagerV2 terminal detach revokes the thread's MCP credential", () =>

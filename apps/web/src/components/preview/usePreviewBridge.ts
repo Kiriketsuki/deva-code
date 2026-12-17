@@ -9,8 +9,6 @@ import { truncatePreviewTitle } from "@t3tools/contracts";
 import { useEffect, useEffectEvent, useRef } from "react";
 
 import { recordFaviconForThread } from "~/browserFaviconStore";
-import { useBrowserPointerStore } from "~/browser/browserPointerStore";
-import { acquireBrowserSurfaceActivity } from "~/browser/browserSurfaceStore";
 import { applyPreviewDesktopState, type DesktopPreviewOverlay } from "~/previewStateStore";
 import { previewEnvironment } from "~/state/preview";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -25,31 +23,13 @@ function originOf(url: string): string | null {
   }
 }
 
-/**
- * Keeps a hidden guest painting behind the app while the desktop host captures it; Electron
- * composites no offscreen guest, so its screenshot or stream would otherwise never finish.
- */
-export function createCaptureActivity(tabId: string) {
-  let release: (() => void) | null = null;
-  const update = (capturing: boolean) => {
-    if (capturing && !release) release = acquireBrowserSurfaceActivity(tabId);
-    else if (!capturing && release) {
-      release();
-      release = null;
-    }
-  };
-  return { update, release: () => update(false) };
-}
-
 /** ElectronBrowserHost owns webview lifetime. */
 export function usePreviewBridge(input: {
   threadRef: ScopedThreadRef;
   tabId: string;
   runtimeTabId: string;
-  serverDriven?: boolean;
 }): void {
-  const { threadRef, tabId, runtimeTabId, serverDriven = false } = input;
-  const clearBrowserPointer = useBrowserPointerStore((state) => state.clear);
+  const { threadRef, tabId, runtimeTabId } = input;
   const reportStatus = useAtomCommand(previewEnvironment.reportStatus, "preview status report");
   const { environmentId, threadId } = threadRef;
   const stableThreadRef: ScopedThreadRef = { environmentId, threadId };
@@ -57,16 +37,9 @@ export function usePreviewBridge(input: {
   const lastReportedUrl = useRef<string | null>(null);
   const lastReportedKind = useRef<DesktopPreviewTabState["navStatus"]["kind"] | null>(null);
   const lastReportedTitle = useRef<string | null>(null);
-  const lastDesktopNavStatus = useRef<DesktopPreviewTabState["navStatus"] | null>(null);
-  const captureActivity = useRef<ReturnType<typeof createCaptureActivity> | null>(null);
   const handleStateChange = useEffectEvent(
     (changedTabId: string, state: DesktopPreviewTabState): void => {
       if (changedTabId !== runtimeTabId) return;
-      if (shouldClearBrowserPointer(lastDesktopNavStatus.current, state.navStatus)) {
-        clearBrowserPointer(runtimeTabId);
-      }
-      lastDesktopNavStatus.current = state.navStatus;
-      captureActivity.current?.update(state.capturing);
       applyPreviewDesktopState(stableThreadRef, tabId, projectDesktopState(state));
       if (state.favicon) {
         recordFaviconForThread(stableThreadRef, state.favicon);
@@ -79,7 +52,7 @@ export function usePreviewBridge(input: {
         lastReportedKind: lastReportedKind.current,
         lastReportedTitle: lastReportedTitle.current,
       });
-      if (!reported || serverDriven) return;
+      if (!reported) return;
       lastReportedUrl.current = reported.lastReportedUrl;
       lastReportedKind.current = reported.lastReportedKind;
       lastReportedTitle.current = reported.lastReportedTitle;
@@ -89,38 +62,15 @@ export function usePreviewBridge(input: {
       });
     },
   );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to preview bridge state changes and capture activity for the current tab
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to preview bridge state changes for the current tab
   useEffect(() => {
     if (!previewBridge || typeof window === "undefined") return;
     lastReportedUrl.current = null;
     lastReportedKind.current = null;
     lastReportedTitle.current = null;
-    lastDesktopNavStatus.current = null;
-    const activity = createCaptureActivity(runtimeTabId);
-    captureActivity.current = activity;
-    const unsubscribe = previewBridge.onStateChange(handleStateChange);
-    return () => {
-      unsubscribe();
-      activity.release();
-      if (captureActivity.current === activity) captureActivity.current = null;
-    };
-  }, [
-    runtimeTabId,
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A different tab or thread starts its status reports and pointer tracking from scratch.
-    environmentId,
-    threadId,
-    tabId,
-  ]);
-}
-
-function shouldClearBrowserPointer(
-  previous: DesktopPreviewTabState["navStatus"] | null,
-  current: DesktopPreviewTabState["navStatus"],
-): boolean {
-  if (!previous) return false;
-  if (current.kind === "Loading" && previous.kind !== "Loading") return true;
-  if (current.kind === "Idle" || previous.kind === "Idle") return false;
-  return current.url !== previous.url;
+    return previewBridge.onStateChange(handleStateChange);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A different tab or thread starts its status reports from scratch.
+  }, [runtimeTabId, environmentId, threadId, tabId]);
 }
 
 function projectDesktopNavStatus(
@@ -156,7 +106,6 @@ export function projectDesktopState(state: DesktopPreviewTabState): DesktopPrevi
     audioMuted: state.audioMuted,
     audible: state.audible,
     controller: state.controller,
-    viewerSize: state.viewerSize,
     favicon: state.favicon && originOf(state.favicon.pageUrl) === navOrigin ? state.favicon : null,
   };
 }

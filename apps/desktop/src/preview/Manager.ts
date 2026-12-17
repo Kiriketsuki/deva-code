@@ -12,7 +12,6 @@ import type {
   DesktopPreviewFavicon,
   DesktopPreviewFindResultEvent,
   DesktopPreviewOpenLinkEvent,
-  DesktopPreviewPointerEvent,
   PreviewAnnotationPayload,
   PreviewAnnotationRect,
   PreviewAnnotationSubmissionResult,
@@ -22,7 +21,6 @@ import type {
   DesktopPreviewScreenshotArtifact,
   DesktopPreviewTabDefaults,
   PreviewForwardedShortcut,
-  PreviewAutomationLoadError,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { matchesKeybindingShortcut } from "@t3tools/shared/keybindings";
@@ -30,7 +28,6 @@ import { normalizePreviewUrl } from "@t3tools/shared/preview";
 import {
   BrowserWindow,
   ClipboardItem,
-  app,
   type Session,
   clipboard,
   nativeImage,
@@ -55,7 +52,6 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import * as Stream from "effect/Stream";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as SynchronizedRef from "effect/SynchronizedRef";
@@ -66,7 +62,6 @@ import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import { m } from "../i18n/messages.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import { MENU_ACTION_CHANNEL, PREVIEW_PICTURE_IN_PICTURE_FRAME_CHANNEL } from "../ipc/channels.ts";
-import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
 import { flattenBitmapOntoWhite } from "./flattenOntoWhite.ts";
 import * as PreviewPasskeys from "./Passkeys.ts";
 import * as BrowserSession from "./BrowserSession.ts";
@@ -81,7 +76,6 @@ import {
   RECORDING_CURSOR_CHANNEL,
   RECORDING_INPUT_CHANNEL,
   RECORDING_CONTROLLER_CHANNEL,
-  RECORDING_POINTER_CHANNEL,
   START_PICK_CHANNEL,
   THUMB_PRESS_CHANNEL,
 } from "./GuestProtocol.ts";
@@ -114,10 +108,7 @@ export interface PreviewTabState {
   audioMuted: boolean;
   audible: boolean;
   controller: "human" | "agent" | "none";
-  capturing: boolean;
-  viewerSize: { readonly width: number; readonly height: number } | null;
   favicon?: DesktopPreviewFavicon;
-  serverTab?: { readonly threadId: string; readonly tabId: string };
   updatedAt: string;
 }
 
@@ -287,12 +278,6 @@ const flattenOntoWhite = (image: Electron.NativeImage) => {
   return nativeImage.createFromBitmap(bitmap, { ...image.getSize(), scaleFactor: 1 });
 };
 
-const flattenScreenshotOntoWhite = (pngBase64: string) => {
-  const image = nativeImage.createFromBuffer(Buffer.from(pngBase64, "base64"));
-  const flattened = flattenOntoWhite(image);
-  return flattened === image ? pngBase64 : flattened.toPNG().toString("base64");
-};
-
 // capturePage returns a 1x NativeImage containing device pixels, so crop() uses
 // CSS coordinates scaled by the guest's devicePixelRatio (including page zoom).
 const cropAnnotationScreenshot = (
@@ -446,8 +431,6 @@ const isRecordingInput = Schema.is(DesktopPreviewRecordingInputSchema);
 
 type RecordingInputListener = (event: DesktopPreviewRecordingInputEvent) => Effect.Effect<void>;
 
-type PointerEventListener = (event: DesktopPreviewPointerEvent) => Effect.Effect<void>;
-
 type OpenLinkListener = (event: DesktopPreviewOpenLinkEvent) => Effect.Effect<void>;
 
 type FindResultListener = (event: DesktopPreviewFindResultEvent) => Effect.Effect<void>;
@@ -572,13 +555,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const parentScope = yield* Scope.Scope;
-  const browserHost = yield* DesktopBrowserHost.DesktopBrowserHost;
-  const browserSession = yield* BrowserSession.BrowserSession;
   const electronDialog = yield* ElectronDialog.ElectronDialog;
   const passkeys = yield* PreviewPasskeys.PreviewPasskeys;
   const context = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(context);
-  const runPromise = Effect.runPromiseWith(context);
   const resolvedArtifactDirectory = path.resolve(artifactDirectory);
   // Captures this process saved, by id, with the identity of the file it wrote: the only files
   // readArtifact will open.
@@ -624,7 +604,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const tabsRef = yield* SynchronizedRef.make<ReadonlyMap<string, PreviewTabState>>(new Map());
   const attachedRef = yield* Ref.make<ReadonlyMap<number, ManagedListeners>>(new Map());
   const listenersRef = yield* Ref.make<ReadonlySet<Listener>>(new Set());
-  const pointerEventListenersRef = yield* Ref.make<ReadonlySet<PointerEventListener>>(new Set());
   const openLinkListenersRef = yield* Ref.make<ReadonlySet<OpenLinkListener>>(new Set());
   const findResultListenersRef = yield* Ref.make<ReadonlySet<FindResultListener>>(new Set());
   const recordingInputListenersRef = yield* Ref.make<ReadonlySet<RecordingInputListener>>(
@@ -657,7 +636,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   >();
   const tabLifecycleGenerations = new Map<string, number>();
   // A guest can fail its first load before registerWebview installs its tab listeners.
-  const guestLoadFailures = new Map<number, PreviewAutomationLoadError>();
+  const guestLoadFailures = new Map<
+    number,
+    { readonly url: string; readonly code: number; readonly description: string }
+  >();
 
   const attempt = <A>(errorContext: PreviewOperationContext, evaluate: () => A) =>
     Effect.try({
@@ -963,8 +945,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     ).pipe(Effect.ignore);
   });
 
-  const isTabAudioMuted = (tab: PreviewTabState) =>
-    tab.audioMuted || (tab.serverTab !== undefined && !browserHost.isShown(tab.serverTab));
+  const isTabAudioMuted = (tab: PreviewTabState) => tab.audioMuted;
 
   /** Read committed mute and current guest at call time so stale snapshots cannot roll back newer actions. */
   const assertTabAudioMuted = Effect.fn("PreviewManager.assertTabAudioMuted")(function* (
@@ -1061,7 +1042,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
 
   const detachControlSession = Effect.fn("PreviewManager.detachControlSession")(function* (
     webContentsId: number,
-    closedServerTab?: PreviewTabState["serverTab"],
   ) {
     const control = yield* SynchronizedRef.modify(controlSessionsRef, (sessions) => [
       sessions.get(webContentsId),
@@ -1069,22 +1049,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         copy.delete(webContentsId);
       }),
     ]);
-    if (control) yield* releaseControlSession(control, closedServerTab);
-  });
-
-  // Closes a session already removed from `controlSessionsRef`. The server can
-  // only drive a tab while the desktop holds its debugger.
-  const releaseControlSession = Effect.fnUntraced(function* (
-    control: BrowserControlSession,
-    closedServerTab?: PreviewTabState["serverTab"],
-  ) {
-    if (closedServerTab) browserHost.detach(closedServerTab);
-    for (const tab of (yield* SynchronizedRef.get(tabsRef)).values()) {
-      if (tab.webContentsId === control.webContentsId && tab.serverTab) {
-        browserHost.detach(tab.serverTab);
-      }
-    }
-    yield* Scope.close(control.scope, Exit.void).pipe(Effect.ignore);
+    if (control) yield* Scope.close(control.scope, Exit.void).pipe(Effect.ignore);
   });
 
   const ensureControlSession = Effect.fn("PreviewManager.ensureControlSession")(function* (
@@ -1485,9 +1450,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           const current = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
           if (current?.webContentsId !== wc.id || current.navStatus !== next.value.navStatus)
             return;
-          if (current.serverTab) {
-            browserHost.loadFailed(current.serverTab, { url, code, description });
-          }
           yield* emitIfCurrent(tabId, next.value);
         }),
       );
@@ -1778,11 +1740,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
               emitOpenLink({
                 tabId,
                 url: details.url,
-                // A person's own click or key leaves the guest a focused frame; GuestInput hands
-                // focus back after the agent's press, so a foreground tab would take it again.
-                background:
-                  details.disposition === "background-tab" ||
-                  (wc.focusedFrame === null && browserHost.agentLedPage(wc)),
+                background: details.disposition === "background-tab",
               }),
             );
             return { action: "deny" };
@@ -1872,12 +1830,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           zoomFactor: normalizeZoomFactor(defaults?.zoomFactor),
           pictureInPicture: false,
           colorScheme: defaults?.colorScheme ?? "system",
-          ...(defaults?.serverTab === undefined ? {} : { serverTab: defaults.serverTab }),
           audioMuted: false,
           audible: false,
           controller: "none",
-          capturing: false,
-          viewerSize: null,
           updatedAt,
         };
         return [
@@ -1929,16 +1884,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     });
     if (Option.isNone(tab)) return;
     const closedTab = tab.value;
-    if (closedTab.serverTab) {
-      browserHost.setShown(closedTab.serverTab, undefined);
-      browserHost.setCaptureDrawn(closedTab.serverTab, undefined);
-    }
     if (closedTab.webContentsId != null) {
       yield* Effect.all(
-        [
-          detachControlSession(closedTab.webContentsId, closedTab.serverTab),
-          detachListeners(closedTab.webContentsId),
-        ],
+        [detachControlSession(closedTab.webContentsId), detachListeners(closedTab.webContentsId)],
         { concurrency: 2, discard: true },
       );
     }
@@ -1955,8 +1903,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       audioMuted: false,
       audible: false,
       controller: "none",
-      capturing: false,
-      viewerSize: null,
       updatedAt,
     };
     yield* emit(tabId, closed);
@@ -2210,7 +2156,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       guestLoadFailures.delete(webContentsId);
       runFork(
         Effect.gen(function* () {
-          yield* hideDestroyedGuest(webContentsId);
           const tabId = yield* tabIdForWebContents(webContentsId);
           if (tabId) yield* detachDestroyedWebContents(tabId, webContentsId);
         }),
@@ -2273,10 +2218,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         audioMuted: current?.audioMuted ?? false,
         audible: current?.audible ?? false,
         controller: current?.controller ?? "none",
-        capturing: current?.capturing ?? false,
-        viewerSize: current?.viewerSize ?? null,
         ...(current?.favicon ? { favicon: current.favicon } : {}),
-        ...(current?.serverTab ? { serverTab: current.serverTab } : {}),
         updatedAt,
       };
       return [
@@ -2633,29 +2575,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       const beforeAttach = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
       if (beforeAttach?.webContentsId !== wc.id) return;
       const control = yield* ensureControlSession(wc);
-      if (beforeAttach.serverTab) yield* listenToBrowserHost;
       const afterAttach = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
       if (afterAttach?.webContentsId !== wc.id) {
         yield* detachControlSession(wc.id);
         return;
-      }
-      if (afterAttach.serverTab) {
-        browserHost.attach(afterAttach.serverTab, {
-          webContents: wc,
-          debugger: control.debugger,
-          cookiesCleared: () => runPromise(browserSession.cookiesCleared(wc.session)),
-          annotating: () => Ref.getUnsafe(pickSessionsRef).has(tabId),
-          flattenScreenshot: flattenScreenshotOntoWhite,
-        });
-        // CDP cannot recover a failure that happened before it attached.
-        const { navStatus } = afterAttach;
-        if (navStatus.kind === "LoadFailed") {
-          browserHost.loadFailed(afterAttach.serverTab, {
-            url: navStatus.url,
-            code: navStatus.code,
-            description: navStatus.description,
-          });
-        }
       }
       if (afterAttach.colorScheme !== "system") {
         yield* attemptPromise({ operation: "applyColorScheme", tabId, webContentsId: wc.id }, () =>
@@ -2688,7 +2611,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           : ([false, sessions] as const),
       );
       if (!removed) return;
-      yield* releaseControlSession(detached);
+      yield* Scope.close(detached.scope, Exit.void).pipe(Effect.ignore);
     },
     (drop) => Effect.ignore(drop),
   );
@@ -2710,32 +2633,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const wc = webContents.fromId(webContentsId);
     if (!wc || wc.isDestroyed()) return;
     yield* applyColorScheme(tabId, wc, colorScheme);
-  });
-
-  const setShown = Effect.fn("PreviewManager.setShown")(function* (tabId: string, shown: boolean) {
-    const serverTab = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.serverTab;
-    if (!serverTab) return;
-    browserHost.setShown(serverTab, shown);
-    yield* assertTabAudioMuted(tabId).pipe(Effect.ignore);
-  });
-
-  const setCaptureDrawn = Effect.fn("PreviewManager.setCaptureDrawn")(function* (
-    tabId: string,
-    drawn: boolean,
-  ) {
-    const serverTab = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.serverTab;
-    if (serverTab) browserHost.setCaptureDrawn(serverTab, drawn);
-  });
-
-  // A window reload or guest crash destroys the guest without the renderer reporting it hidden.
-  // The renderer reports again once a new guest registers.
-  const hideDestroyedGuest = Effect.fnUntraced(function* (webContentsId: number) {
-    for (const tab of (yield* SynchronizedRef.get(tabsRef)).values()) {
-      if (tab.webContentsId === webContentsId && tab.serverTab) {
-        browserHost.setShown(tab.serverTab, false);
-        browserHost.setCaptureDrawn(tab.serverTab, false);
-      }
-    }
   });
 
   const setAudioMuted = Effect.fn("PreviewManager.setAudioMuted")(function* (
@@ -3713,107 +3610,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     );
   });
 
-  let pointerSequence = 0;
-  const emitAgentPointer = Effect.fn("PreviewManager.emitAgentPointer")(function* (pointer: {
-    readonly key: { readonly threadId: string; readonly tabId: string };
-    readonly phase: "move" | "click";
-    readonly x: number;
-    readonly y: number;
-  }) {
-    const tab = [...(yield* SynchronizedRef.get(tabsRef)).values()].find(
-      (candidate) =>
-        candidate.serverTab?.threadId === pointer.key.threadId &&
-        candidate.serverTab.tabId === pointer.key.tabId,
-    );
-    if (!tab) return;
-    const event: DesktopPreviewPointerEvent = {
-      tabId: tab.tabId,
-      phase: pointer.phase,
-      x: pointer.x,
-      y: pointer.y,
-      sequence: ++pointerSequence,
-      createdAt: yield* currentIso,
-    };
-    const recording = (yield* SynchronizedRef.get(frameCaptureSessionsRef)).get(tab.tabId);
-    const webContentsId = tab.webContentsId;
-    if (recording?.consumers.has("recording") && webContentsId != null) {
-      yield* attempt({ operation: "recording.pointer", tabId: tab.tabId }, () => {
-        const contents = webContents.fromId(webContentsId);
-        if (contents && !contents.isDestroyed()) contents.send(RECORDING_POINTER_CHANNEL, event);
-      }).pipe(Effect.ignore);
-    }
-    const listeners = yield* Ref.get(pointerEventListenersRef);
-    yield* Effect.forEach(
-      listeners,
-      (listener) => deliverEvent("pointer-event", tab.tabId, () => listener(event)),
-      { discard: true },
-    );
-  });
-  // A hidden or locked window draws no frames, so a guest it hid stays unpainted until unthrottled.
-  const serverCaptureLeases = new Map<string, { readonly tabId: string; readonly lease: symbol }>();
-  const updateServerTabCapturing = Effect.fn("PreviewManager.updateServerTabCapturing")(
-    function* (painting: {
-      readonly key: { readonly threadId: string; readonly tabId: string };
-      readonly active: boolean;
-    }) {
-      const tab = [...(yield* SynchronizedRef.get(tabsRef)).values()].find(
-        (candidate) =>
-          candidate.serverTab?.threadId === painting.key.threadId &&
-          candidate.serverTab.tabId === painting.key.tabId,
-      );
-      const key = `${painting.key.threadId}\u0000${painting.key.tabId}`;
-      const held = serverCaptureLeases.get(key);
-      if (!painting.active && held) {
-        serverCaptureLeases.delete(key);
-        yield* stopFrameCapture(held.tabId, held.lease);
-      } else if (painting.active && !held && tab) {
-        const lease = Symbol("server-capture");
-        yield* startFrameCapture(tab.tabId, lease).pipe(
-          Effect.andThen(
-            Effect.sync(() => serverCaptureLeases.set(key, { tabId: tab.tabId, lease })),
-          ),
-          Effect.catch((error) =>
-            Effect.logWarning("Failed to unthrottle a server tab for its capture.", {
-              tabId: tab.tabId,
-              error,
-            }),
-          ),
-        );
-      }
-      if (tab && tab.capturing !== painting.active) {
-        yield* update(tab.tabId, { capturing: painting.active });
-      }
-    },
-  );
-  const updateServerTabViewerSize = Effect.fn("PreviewManager.updateServerTabViewerSize")(
-    function* (viewer: {
-      readonly key: { readonly threadId: string; readonly tabId: string };
-      readonly size: { readonly width: number; readonly height: number } | null;
-    }) {
-      const tab = [...(yield* SynchronizedRef.get(tabsRef)).values()].find(
-        (candidate) =>
-          candidate.serverTab?.threadId === viewer.key.threadId &&
-          candidate.serverTab.tabId === viewer.key.tabId,
-      );
-      if (tab) yield* update(tab.tabId, { viewerSize: viewer.size });
-    },
-  );
-  let browserHostStarted = false;
-  // Subscribes before the attach that follows, so no event falls between the two.
-  const listenToBrowserHost = Effect.suspend(() => {
-    if (browserHostStarted) return Effect.void;
-    browserHostStarted = true;
-    const listen = Effect.forkIn(parentScope, { startImmediately: true });
-    return Effect.all(
-      [
-        browserHost.pointers.pipe(Stream.runForEach(emitAgentPointer), listen),
-        browserHost.painting.pipe(Stream.runForEach(updateServerTabCapturing), listen),
-        browserHost.viewerSizes.pipe(Stream.runForEach(updateServerTabViewerSize), listen),
-      ],
-      { discard: true },
-    );
-  });
-
   const emitOpenLink = Effect.fn("PreviewManager.emitOpenLink")(function* (
     event: DesktopPreviewOpenLinkEvent,
   ) {
@@ -3854,7 +3650,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     yield* Effect.all(
       [
         Ref.set(listenersRef, new Set()),
-        Ref.set(pointerEventListenersRef, new Set()),
         Ref.set(openLinkListenersRef, new Set()),
         Ref.set(findResultListenersRef, new Set()),
         Ref.set(recordingInputListenersRef, new Set()),
@@ -3893,8 +3688,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     setAnnotationTheme,
     setAnnotationSendEnabled,
     setAudioMuted,
-    setShown,
-    setCaptureDrawn,
     setColorScheme,
     setMainWindow,
     setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>) =>
@@ -3905,8 +3698,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     closePictureInPicture,
     stopFindInPage,
     stopRecording,
-    subscribePointerEvents: (listener: PointerEventListener) =>
-      subscribe(pointerEventListenersRef, listener),
     subscribeOpenLinks: (listener: OpenLinkListener) => subscribe(openLinkListenersRef, listener),
     subscribeFindResults: (listener: FindResultListener) =>
       subscribe(findResultListenersRef, listener),
@@ -4130,8 +3921,6 @@ export class PreviewManager extends Context.Service<
       tabId: string,
       audioMuted: boolean,
     ) => Effect.Effect<void, PreviewManagerError>;
-    readonly setShown: (tabId: string, shown: boolean) => Effect.Effect<void>;
-    readonly setCaptureDrawn: (tabId: string, drawn: boolean) => Effect.Effect<void>;
     readonly openDevTools: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly clearCookies: (
       partitions?: ReadonlyArray<string>,
@@ -4177,9 +3966,6 @@ export class PreviewManager extends Context.Service<
       data: Uint8Array,
     ) => Effect.Effect<DesktopPreviewRecordingArtifact, PreviewManagerError>;
     readonly subscribeStateChanges: (listener: Listener) => Effect.Effect<void, never, Scope.Scope>;
-    readonly subscribePointerEvents: (
-      listener: PointerEventListener,
-    ) => Effect.Effect<void, never, Scope.Scope>;
     readonly subscribeOpenLinks: (
       listener: OpenLinkListener,
     ) => Effect.Effect<void, never, Scope.Scope>;
@@ -4196,58 +3982,7 @@ export class PreviewManager extends Context.Service<
 export const make = Effect.gen(function* PreviewManagerMake() {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const browserSession = yield* BrowserSession.BrowserSession;
-  const browserHost = yield* DesktopBrowserHost.DesktopBrowserHost;
   const passkeys = yield* PreviewPasskeys.PreviewPasskeys;
-  const downloadSessions = new WeakSet<Electron.Session>();
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const copyToDownloads = Effect.fn("PreviewManager.copyToDownloads")(function* (
-    source: string,
-    fileName: string,
-  ) {
-    const directory = app.getPath("downloads");
-    const extension = path.extname(fileName);
-    const stem = path.basename(fileName, extension) || "download";
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const target = path.join(
-        directory,
-        attempt === 0 ? `${stem}${extension}` : `${stem} (${attempt})${extension}`,
-      );
-      if (yield* fileSystem.exists(target)) continue;
-      const copied = yield* Effect.tryPromise({
-        try: () => NodeFSP.copyFile(source, target, NodeFSP.constants.COPYFILE_EXCL),
-        catch: (cause) => new PreviewOperationError({ operation: "copyToDownloads", cause }),
-      }).pipe(
-        Effect.as(true),
-        Effect.catchIf(
-          (error) =>
-            error.cause instanceof Error && "code" in error.cause && error.cause.code === "EEXIST",
-          () => Effect.succeed(false),
-        ),
-      );
-      if (!copied) continue;
-      shell.showItemInFolder(target);
-      return;
-    }
-  });
-  const placeServerDownloads = (session: Electron.Session) => {
-    if (downloadSessions.has(session)) return;
-    downloadSessions.add(session);
-    session.on("will-download", (_event, item, source) => {
-      browserHost.placeDownload(
-        source,
-        item,
-        browserHost.humanStartedDownload(source)
-          ? (savePath, fileName) =>
-              copyToDownloads(savePath, fileName).pipe(
-                Effect.catch((error) =>
-                  Effect.logWarning("preview download copy failed", { cause: error }),
-                ),
-              )
-          : undefined,
-      );
-    });
-  };
 
   const operations = yield* makeNativeOperations(
     environment.browserArtifactsDir,
@@ -4266,7 +4001,6 @@ export const make = Effect.gen(function* PreviewManagerMake() {
               (cause) => new PreviewOperationError({ operation: "getBrowserSession", cause }),
             ),
           );
-        placeServerDownloads(session);
         passkeys.installSessionHandlers(session);
         return session;
       },
@@ -4291,8 +4025,6 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     setColorScheme: operations.setColorScheme,
     setZoomFactor: operations.setZoomFactor,
     setAudioMuted: operations.setAudioMuted,
-    setShown: operations.setShown,
-    setCaptureDrawn: operations.setCaptureDrawn,
     openDevTools: operations.openDevTools,
     clearCookies: Effect.fn("PreviewManager.clearCookies")(function* (partitions) {
       yield* browserSession
@@ -4335,7 +4067,6 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     stopRecording: operations.stopRecording,
     saveRecording: operations.saveRecording,
     subscribeStateChanges: operations.subscribeStateChanges,
-    subscribePointerEvents: operations.subscribePointerEvents,
     subscribeOpenLinks: operations.subscribeOpenLinks,
     subscribeFindResults: operations.subscribeFindResults,
     subscribeRecordingInputs: operations.subscribeRecordingInputs,

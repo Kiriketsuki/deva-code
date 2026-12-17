@@ -8,8 +8,6 @@ const DESKTOP_RUNTIME_EXTERNAL_PREFIXES = [
   "koffi",
   "@koromix/",
   "@yuuang/",
-  // Playwright reads its runtime bundle/driver from disk; inlining cannot replace those files.
-  "playwright-core",
 ] as const;
 
 export function isDesktopRuntimeExternalDependency(id: string): boolean {

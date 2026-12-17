@@ -3,7 +3,6 @@ import {
   type EnvironmentId,
   McpCapabilityUnavailableError,
   OrchestratorMcpFailure,
-  PreviewAutomationUnavailableError,
   type ProviderInstanceId,
   type ProviderInteractionMode,
   type OrchestrationV2LinkedSender,
@@ -18,7 +17,6 @@ import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSessi
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
 
 const ALL_MCP_CAPABILITIES = [
-  "preview",
   "orchestration",
   "worktree",
   "pull-requests",
@@ -282,9 +280,7 @@ export const hiddenWithoutForge = (): boolean => {
   return scope?.forge !== false;
 };
 
-export type McpCapabilityError<C extends McpCapability> = C extends "preview"
-  ? PreviewAutomationUnavailableError
-  : McpCapabilityUnavailableError;
+export type McpCapabilityError = McpCapabilityUnavailableError;
 
 const invocationScopeFields = (invocation: McpInvocationScope) => ({
   environmentId: invocation.environmentId,
@@ -297,40 +293,14 @@ const invocationScopeFields = (invocation: McpInvocationScope) => ({
       }),
 });
 
-const missingCapability = (
-  invocation: McpInvocationScope,
-  capability: McpCapability,
-): PreviewAutomationUnavailableError | McpCapabilityUnavailableError => {
-  const fields = invocationScopeFields(invocation);
-  return capability === "preview"
-    ? new PreviewAutomationUnavailableError({ capability, ...fields })
-    : new McpCapabilityUnavailableError({ capability, ...fields });
-};
-
 export const requireMcpCapability = <const C extends McpCapability>(
   capability: C,
-): Effect.Effect<McpInvocationScope, McpCapabilityError<C>, McpInvocationContext> =>
+): Effect.Effect<McpInvocationScope, McpCapabilityUnavailableError, McpInvocationContext> =>
   McpInvocationContext.pipe(
     Effect.filterOrFail(
       (invocation) => invocation.capabilities.has(capability),
-      (invocation) => missingCapability(invocation, capability) as McpCapabilityError<C>,
-    ),
-    Effect.withSpan("mcp.requireCapability"),
-  );
-
-export const requireThreadMcpCapability = (
-  capability: "preview",
-): Effect.Effect<
-  McpThreadInvocationScope,
-  PreviewAutomationUnavailableError,
-  McpInvocationContext
-> =>
-  McpInvocationContext.pipe(
-    Effect.filterOrFail(
-      (invocation): invocation is McpThreadInvocationScope =>
-        invocation.capabilities.has(capability) && invocation.thread !== undefined,
       (invocation) =>
-        new PreviewAutomationUnavailableError({
+        new McpCapabilityUnavailableError({
           capability,
           ...invocationScopeFields(invocation),
         }),

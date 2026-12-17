@@ -439,7 +439,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         },
         desktopDependencies: {
           "@napi-rs/keyring": "1.3.0",
-          "playwright-core": "1.60.0",
         },
         arch: "arm64",
         fffNodeVersion: "0.9.4",
@@ -448,7 +447,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         "@ff-labs/fff-node": "0.9.4",
         "node-pty": "1.1.0",
         "@napi-rs/keyring": "1.3.0",
-        "playwright-core": "1.60.0",
         "@ff-labs/fff-bin-darwin-arm64": "0.9.4",
       },
     );

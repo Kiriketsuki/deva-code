@@ -28,7 +28,6 @@ export async function addBrowserSurface<E>(input: {
           ...(source.viewport === undefined ? {} : { viewport: source.viewport }),
           ...(source.zoomFactor === undefined ? {} : { zoomFactor: source.zoomFactor }),
           ...(source.colorScheme === undefined ? {} : { colorScheme: source.colorScheme }),
-          runtime: source.runtime ?? "desktop",
         }),
   });
   return mapAtomCommandResult(result, (snapshot) => {

@@ -16,8 +16,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   ComposerContextRecord,
   OrchestratorMcpTaskRole,
-  PreviewAutomationError,
-  PreviewAutomationUnavailableError,
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -69,8 +67,6 @@ import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
 import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.ts";
 import { MessageToolkit } from "../../apps/server/src/mcp/toolkits/message/tools.ts";
 import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestrator/tools.ts";
-import { PreviewToolkit } from "../../apps/server/src/mcp/toolkits/preview/tools.ts";
-import { PreviewControlsToolkit } from "../../apps/server/src/mcp/toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "../../apps/server/src/mcp/toolkits/project/tools.ts";
 import {
   CHILD_PULL_REQUEST_REPORT_NEXT,
@@ -504,10 +500,8 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   EnvironmentToolkit,
   ThemeToolkit,
   HomeWidgetToolkit,
-  PreviewControlsToolkit,
   WorktreeToolkit,
   PullRequestsToolkit,
-  PreviewToolkit,
   IssuesToolkit,
   HtmlToolkit,
   MessageToolkit,
@@ -526,15 +520,7 @@ const t3Tools: ReadonlyArray<ApiTool> = t3SourceTools.map((tool) => ({
   description: Tool.getDescription(tool) ?? "",
   input_schema: advertisedJsonSchema(tool),
 }));
-// T3 gates these on the `preview` capability, which agent browser access decides.
-const PREVIEW_TOOLS = new Set(
-  [PreviewToolkit, PreviewControlsToolkit].flatMap((toolkit) =>
-    Object.values(toolkit.tools).map((tool: Tool.Any) => tool.name),
-  ),
-);
 const decodeForgePause = Schema.decodeUnknownOption(SourceControlRateLimitPausedError);
-const decodePreviewError = Schema.decodeUnknownOption(PreviewAutomationError);
-const previewFailure = (mock: unknown) => Option.getOrUndefined(decodePreviewError(mock));
 const enabledWhen = (predicate: () => boolean) =>
   new Set(
     t3SourceTools
@@ -662,7 +648,7 @@ const t3ContextReport = (model: Model) => {
   const descriptions = t3Tools.reduce((sum, tool) => sum + valueText(tool.description).length, 0);
   const schemas = JSON.stringify(t3Tools).length;
   return [
-    `- T3 context: system text ${size((isCodex(model) ? JSON.stringify(buildCodexAdditionalContext({ model }, { browser: true })) : t3SystemAppend(model)).length)}`,
+    `- T3 context: system text ${size((isCodex(model) ? JSON.stringify(buildCodexAdditionalContext({ model })) : t3SystemAppend(model)).length)}`,
     `tool descriptions ${size(descriptions)}`,
     `full tool schemas ${size(schemas)} across ${t3Tools.length} tools.`,
   ].join(", ");
@@ -836,7 +822,6 @@ const buildCodexBase = (
       reasoningEffort: effort,
     },
     {
-      browser: options.browserAccess ?? true,
       homeWidgets: true,
     },
   );
@@ -1831,15 +1816,6 @@ export const t3Default = (
         htmlRender: { attachmentId: "att-1", title: input.title ?? "Visual", height: 560 },
         message: HTML_RENDERED,
       };
-    case "preview_status":
-      return {
-        available: false,
-        visible: false,
-        tabId: null,
-        url: null,
-        title: null,
-        loading: false,
-      };
     default:
       return { ok: true };
   }
@@ -2422,17 +2398,6 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
     return failed("Give `themeId`, `appearance`, or both. `theme` needs a `themeId`.");
   }
   const mock = nextMock(sample, name, testCase.setup.mocks?.[name], input);
-  if (isT3Name(call.name) && PREVIEW_TOOLS.has(name)) {
-    if (testCase.setup.world?.browserAgentAccess === false)
-      return failed(
-        new PreviewAutomationUnavailableError({
-          capability: "preview",
-          environmentId: EVAL_ENVIRONMENT_ID,
-        }).message,
-      );
-    const previewError = previewFailure(mock);
-    if (previewError !== undefined) return failed(previewError.message);
-  }
   const fromWorld = mock === undefined || mock === "default";
   if (sample.backgroundWait && isT3Name(call.name) && name === "t3_background_wait" && fromWorld) {
     const result = yield* sample.backgroundWait(input);

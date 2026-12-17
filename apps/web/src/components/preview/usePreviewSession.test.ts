@@ -27,8 +27,7 @@ function makeSnapshot(threadId: string, tabId: string): PreviewSessionSnapshot {
     canGoBack: false,
     canGoForward: false,
     updatedAt: "2026-01-01T00:00:00.000Z",
-    runtime: "server",
-    reveal: true,
+    runtime: "desktop",
   };
 }
 

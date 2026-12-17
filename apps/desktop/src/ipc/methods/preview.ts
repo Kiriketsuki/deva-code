@@ -12,8 +12,6 @@ import {
   DesktopPreviewRegisterWebviewInputSchema,
   DesktopPreviewScreenshotArtifactSchema,
   DesktopPreviewSetAudioMutedInputSchema,
-  DesktopPreviewSetShownInputSchema,
-  DesktopPreviewSetCaptureDrawnInputSchema,
   DesktopPreviewSetColorSchemeInputSchema,
   DesktopPreviewSetZoomFactorInputSchema,
   BrowserImportResult,
@@ -61,9 +59,6 @@ export const installPreviewEventForwarding = Effect.fn(
   yield* manager.subscribeRecordingInputs((event) =>
     electronWindow.sendAll(IpcChannels.PREVIEW_RECORDING_INPUT_CHANNEL, event),
   );
-  yield* manager.subscribePointerEvents((event) =>
-    electronWindow.sendAll(IpcChannels.PREVIEW_POINTER_EVENT_CHANNEL, event),
-  );
   yield* manager.subscribeOpenLinks((event) =>
     electronWindow.sendAll(IpcChannels.PREVIEW_OPEN_LINK_CHANNEL, event),
   );
@@ -94,10 +89,9 @@ const createTab = DesktopIpc.makeIpcMethod({
     tabId,
     zoomFactor,
     colorScheme,
-    serverTab,
   }) {
     const manager = yield* PreviewManager.PreviewManager;
-    yield* manager.createTab(tabId, { zoomFactor, colorScheme, serverTab });
+    yield* manager.createTab(tabId, { zoomFactor, colorScheme });
   }),
 });
 
@@ -234,24 +228,6 @@ const setAudioMuted = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.preview.setAudioMuted")(function* ({ tabId, audioMuted }) {
     const manager = yield* PreviewManager.PreviewManager;
     yield* manager.setAudioMuted(tabId, audioMuted);
-  }),
-});
-const setShown = DesktopIpc.makeIpcMethod({
-  channel: IpcChannels.PREVIEW_SET_SHOWN_CHANNEL,
-  payload: DesktopPreviewSetShownInputSchema,
-  result: Schema.Void,
-  handler: Effect.fn("desktop.ipc.preview.setShown")(function* ({ tabId, shown }) {
-    const manager = yield* PreviewManager.PreviewManager;
-    yield* manager.setShown(tabId, shown);
-  }),
-});
-const setCaptureDrawn = DesktopIpc.makeIpcMethod({
-  channel: IpcChannels.PREVIEW_SET_CAPTURE_DRAWN_CHANNEL,
-  payload: DesktopPreviewSetCaptureDrawnInputSchema,
-  result: Schema.Void,
-  handler: Effect.fn("desktop.ipc.preview.setCaptureDrawn")(function* ({ tabId, drawn }) {
-    const manager = yield* PreviewManager.PreviewManager;
-    yield* manager.setCaptureDrawn(tabId, drawn);
   }),
 });
 const openDevTools = tabMethod(
@@ -564,8 +540,6 @@ export const methods = [
   setColorScheme,
   setZoomFactor,
   setAudioMuted,
-  setShown,
-  setCaptureDrawn,
   openDevTools,
   clearCookies,
   clearCache,

@@ -52,11 +52,11 @@ const make = Effect.gen(function* () {
   const open: ThreadBrowser["Service"]["open"] = Effect.fn("ThreadBrowser.open")(function* (input) {
     const target = yield* linkTarget;
     if (target === "system") return target;
-    // A server tab with no automation owner: every client can show it, and no agent holds it.
+    // A desktop tab with no automation owner.
     yield* previews.open({
       threadId: input.threadId,
       url: input.url,
-      runtime: "server",
+      runtime: "desktop",
       reveal: true,
     });
     return target;

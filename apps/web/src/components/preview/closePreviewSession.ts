@@ -6,15 +6,8 @@ import type {
   ScopedThreadRef,
 } from "@t3tools/contracts";
 
-import { rendersServerTabNatively } from "~/browser/previewRuntime";
 import { useClosedViewStore } from "~/closedViewStore";
-import {
-  beginPreviewSessionClose,
-  cancelPreviewSessionClose,
-  markPreviewSessionClosing,
-} from "~/previewStateStore";
-import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
+import { beginPreviewSessionClose, cancelPreviewSessionClose } from "~/previewStateStore";
 
 interface ClosePreviewSessionInput<E> {
   readonly closePreview: (input: {
@@ -29,16 +22,7 @@ interface ClosePreviewSessionInput<E> {
 export async function closePreviewSession<E>(
   input: ClosePreviewSessionInput<E>,
 ): Promise<AtomCommandResult<void, E>> {
-  // Unmounting a webview destroys its page, so a tab this window renders stays mounted until the
-  // server has unloaded it.
-  const keepMounted = rendersServerTabNatively(
-    input.threadRef.environmentId,
-    appAtomRegistry.get(primaryEnvironmentIdAtom),
-    input.snapshot,
-  );
-  let fallbackTabId: string | undefined;
-  if (keepMounted) markPreviewSessionClosing(input.threadRef, input.tabId);
-  else fallbackTabId = beginPreviewSessionClose(input.threadRef, input.tabId);
+  const fallbackTabId = beginPreviewSessionClose(input.threadRef, input.tabId);
   const result = await input.closePreview({
     environmentId: input.threadRef.environmentId,
     input: { threadId: input.threadRef.threadId, tabId: input.tabId },
@@ -47,7 +31,6 @@ export async function closePreviewSession<E>(
     cancelPreviewSessionClose(input.threadRef, input.snapshot, input.tabId, fallbackTabId);
     return result;
   }
-  if (keepMounted) beginPreviewSessionClose(input.threadRef, input.tabId);
   if (input.snapshot) {
     useClosedViewStore.getState().remember({
       kind: "browser",

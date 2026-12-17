@@ -58,12 +58,12 @@ afterEach(() => {
 });
 
 describe("openPreviewSession", () => {
-  it("duplicates a browser beside its source using its URL, profile, viewport and runtime", async () => {
+  it("duplicates a browser beside its source using its URL, profile and viewport", async () => {
     const source: PreviewSessionSnapshot = {
       ...snapshot,
       profileId: "work",
       viewport: { _tag: "freeform", width: 800, height: 600 },
-      runtime: "server",
+      runtime: "desktop",
     };
     const panels = useRightPanelStore.getState();
     panels.openBrowser(threadRef, source.tabId);
@@ -81,9 +81,6 @@ describe("openPreviewSession", () => {
         url: "https://t3.chat/",
         profileId: "work",
         viewport: source.viewport,
-        runtime: "server",
-        zoomFactor: 1,
-        colorScheme: "system",
       },
     });
     const state = useRightPanelStore.getState();
@@ -103,14 +100,6 @@ describe("openPreviewSession", () => {
     });
     expect(failed._tag).toBe("Failure");
     expect(useRightPanelStore.getState().byThreadKey).toBe(state.byThreadKey);
-
-    vi.spyOn(previewRuntime, "previewRuntimeFor").mockReturnValue("server");
-    const clientRendered = { ...source, runtime: undefined };
-    await addBrowserSurface({ threadRef, openPreview, duplicateFrom: clientRendered });
-    expect(openPreview).toHaveBeenLastCalledWith({
-      environmentId: threadRef.environmentId,
-      input: expect.not.objectContaining({ runtime: expect.anything() }),
-    });
   });
 
   it.each(["session", "link"] as const)(

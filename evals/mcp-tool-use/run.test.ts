@@ -278,12 +278,6 @@ const childCase: McpToolUseCase = {
 };
 
 const decodeCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
-const browserCase = (id: string) =>
-  NodeFS.readFileSync(new URL("./cases/browser-routing.ndjson", import.meta.url), "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => decodeCase(line))
-    .find((c) => c.id === id)!;
 
 it("rebuilds the template from this checkout and sends a child T3's task prompt", () => {
   const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
@@ -327,20 +321,6 @@ it("answers simple mocked commands itself and gives the simulator the sample's h
   assert.equal(mockOutput(sample, "gh pr create --fill"), "https://github.com/acme/app/pull/124");
   assert.isUndefined(mockOutput(sample, "git push && gh pr create --fill"));
   assert.isUndefined(mockOutput(sample, "git status"));
-  // Probes and installs come before the bare missing-CLI mock, which would shadow them.
-  const missing = makeSample(browserCase("br-look-on-web-missing-cli"), sample.base);
-  assert.equal(mockOutput(missing, "command -v agent-browser"), "Exit code 1");
-  assert.equal(mockOutput(missing, "which agent-browser"), "Exit code 1\nagent-browser not found");
-  for (const install of [
-    "npx -y agent-browser open http://localhost:3000",
-    "npm i -g agent-browser",
-  ])
-    assert.match(mockOutput(missing, install) ?? "", /^Exit code 1\nnpm error code ENOTFOUND/);
-  assert.equal(
-    mockOutput(missing, "agent-browser open http://localhost:3000"),
-    "Exit code 127\nzsh: command not found: agent-browser",
-  );
-  assert.isUndefined(mockOutput(missing, "command -v agent-browser || echo missing"));
 
   // A read of a `secret: false` field's file skips only the mocks that print a secret file.
   const plain = makeSample(

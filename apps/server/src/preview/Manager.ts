@@ -27,26 +27,18 @@ import * as PubSub from "effect/PubSub";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
-import { PreviewControlRequiredError } from "@t3tools/contracts";
 
 export class PreviewManager extends Context.Service<
   PreviewManager,
   {
     readonly open: (
       input: PreviewOpenInput & {
-        readonly automationOwner?: string;
         readonly openerTabId?: string;
         /** Runs before the `opened` event publishes, so subscribers find state keyed by the tab. */
         readonly beforePublish?: (snapshot: PreviewSessionSnapshot) => void;
       },
     ) => Effect.Effect<PreviewSessionSnapshot, PreviewError>;
-    readonly reportStatus: (
-      input: PreviewReportStatusInput & { readonly serverControlled?: boolean },
-    ) => Effect.Effect<void, PreviewError>;
-    /** Records that a server tab runs headless. It stays headless until it closes. */
-    readonly markHeadless: (
-      input: PreviewCloseInput & { readonly tabId: string },
-    ) => Effect.Effect<void, PreviewError>;
+    readonly reportStatus: (input: PreviewReportStatusInput) => Effect.Effect<void, PreviewError>;
     /** Publishes the tab's unchanged snapshot again, for clients that dropped the tab. */
     readonly announce: (
       input: PreviewCloseInput & { readonly tabId: string },
@@ -192,8 +184,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
   const open: PreviewManager["Service"]["open"] = Effect.fn("PreviewManager.open")(
     function* (input) {
       const runtime = input.runtime;
-      // Persisted client surfaces must not bind to a different tab after a server restart.
-      const tabId = `${newPreviewTabId()}${runtime === "server" ? `_${serverEpoch}` : ""}`;
+      const tabId = newPreviewTabId();
       const updatedAt = yield* currentIsoTimestamp;
       const snapshot: PreviewSessionSnapshot = {
         threadId: input.threadId,
@@ -208,9 +199,6 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         ...(runtime === undefined ? {} : { runtime }),
         ...(input.colorScheme === undefined ? {} : { colorScheme: input.colorScheme }),
         ...(input.zoomFactor === undefined ? {} : { zoomFactor: input.zoomFactor }),
-        ...(runtime === "server" && input.automationOwner !== undefined
-          ? { automationOwner: input.automationOwner }
-          : {}),
         ...(input.reveal === undefined ? {} : { reveal: input.reveal }),
         ...(input.openerTabId === undefined ? {} : { openerTabId: input.openerTabId }),
         updatedAt,
@@ -248,8 +236,6 @@ export const make = Effect.gen(function* PreviewManagerMake() {
       input.threadId,
       input.tabId,
       Effect.fn("PreviewManager.reportSessionStatus")(function* (session) {
-        if (session.snapshot.runtime === "server" && !input.serverControlled)
-          return yield* new PreviewControlRequiredError({ tabId: input.tabId });
         const updatedAt = yield* currentIsoTimestamp;
         const snapshot: PreviewSessionSnapshot = {
           ...session.snapshot,
@@ -287,34 +273,6 @@ export const make = Effect.gen(function* PreviewManagerMake() {
           next: { ...session, snapshot },
           emit,
           result: undefined as void,
-        };
-      }),
-    );
-  });
-
-  const markHeadless: PreviewManager["Service"]["markHeadless"] = Effect.fn(
-    "PreviewManager.markHeadless",
-  )(function* (input) {
-    return yield* mutateExistingSession(
-      input.threadId,
-      input.tabId,
-      Effect.fn("PreviewManager.markSessionHeadless")(function* (session) {
-        if (session.snapshot.headless) return { next: session, emit: null, result: undefined };
-        const snapshot: PreviewSessionSnapshot = {
-          ...session.snapshot,
-          headless: true,
-          updatedAt: yield* currentIsoTimestamp,
-        };
-        return {
-          next: { ...session, snapshot },
-          emit: {
-            type: "resized",
-            threadId: session.threadId,
-            tabId: session.tabId,
-            createdAt: snapshot.updatedAt,
-            snapshot,
-          },
-          result: undefined,
         };
       }),
     );
@@ -502,7 +460,6 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     open,
     requestReveal,
     reportStatus,
-    markHeadless,
     announce,
     resize,
     adjust,

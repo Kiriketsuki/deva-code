@@ -52,7 +52,6 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import type * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
-import { T3_CODE_BROWSER_TOOL_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { formatClaudeResumeCompactionQuestion } from "@t3tools/shared/claudeCompaction";
@@ -82,7 +81,6 @@ import { EnvironmentToolkit } from "../../mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../mcp/toolkits/html/tools.ts";
 import { MessageToolkit } from "../../mcp/toolkits/message/tools.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
-import { PreviewControlsToolkit } from "../../mcp/toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import { ThemeToolkit } from "../../mcp/toolkits/theme/tools.ts";
 import { HomeWidgetToolkit } from "../../mcp/toolkits/homeWidgets/tools.ts";
@@ -753,7 +751,6 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       ...Object.values(EnvironmentToolkit.tools),
       ...Object.values(ThemeToolkit.tools),
       ...Object.values(HomeWidgetToolkit.tools),
-      ...Object.values(PreviewControlsToolkit.tools),
       ...Object.values(HtmlToolkit.tools),
       ...Object.values(MessageToolkit.tools),
     ]
@@ -914,64 +911,6 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.deepEqual(logged.settingKeys, ["env", "showThinkingSummaries"]);
     assert.notInclude(encodeJsonString(logged), "secret-claude-token");
     assert.notInclude(encodeJsonString(logged), "secret-settings-key");
-  });
-
-  it("gives native subagents browser blocks only with browser access", async () => {
-    const NOT_INSTALLED_BROWSER_RULE =
-      "A browser tool that project docs name but that is not installed is no reason to switch: use preview, and do not install it.";
-    const subagentContext = (input: {
-      readonly mcp: boolean;
-      readonly browserToolsAvailable?: boolean;
-    }) => {
-      const opts = ClaudeAdapter.makeClaudeQueryOptions({
-        modelSelection: {
-          instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
-          model: "claude-opus-5-5",
-        },
-        nativeThreadId: "native-thread-claude-devices",
-        resume: false,
-        cwd: "/workspace",
-        ...(input.mcp
-          ? { mcpServers: { "t3-code": { type: "http" as const, url: "http://127.0.0.1/mcp" } } }
-          : {}),
-        browserToolsAvailable: input.browserToolsAvailable ?? false,
-        environment: {},
-      });
-      return Promise.all(
-        (opts.hooks?.SubagentStart ?? []).flatMap((matcher) =>
-          matcher.hooks.map((hook) =>
-            hook(
-              {
-                hook_event_name: "SubagentStart",
-                agent_id: "agent-1",
-                agent_type: "general-purpose",
-                session_id: "native-thread-claude-devices",
-                transcript_path: "/transcript.jsonl",
-                cwd: "/workspace",
-              },
-              undefined,
-              { signal: new AbortController().signal },
-            ),
-          ),
-        ),
-      );
-    };
-    assert.deepEqual(await subagentContext({ mcp: true, browserToolsAvailable: true }), [
-      {
-        hookSpecificOutput: {
-          hookEventName: "SubagentStart",
-          additionalContext: `${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()} ${NOT_INSTALLED_BROWSER_RULE}`,
-        },
-      },
-    ]);
-    assert.deepEqual(await subagentContext({ mcp: true, browserToolsAvailable: false }), []);
-    assert.deepEqual(
-      await subagentContext({
-        mcp: false,
-        browserToolsAvailable: true,
-      }),
-      [],
-    );
   });
 
   it.effect(
@@ -2105,9 +2044,7 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
               yield* (yield* McpProviderSessions.McpProviderSessions).set(
                 makeMcpSession(h.threadId, {
                   browserToolsAvailable: browserAccess,
-                  capabilities: new Set(
-                    browserAccess ? ["orchestration", "preview"] : ["orchestration"],
-                  ),
+                  capabilities: new Set(["orchestration"]),
                 }),
               );
               yield* h.startTurn("Open my dashboard.");

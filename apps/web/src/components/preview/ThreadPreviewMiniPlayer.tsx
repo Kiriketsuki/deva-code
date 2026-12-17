@@ -1,8 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { previewPdfAssetUrl } from "@t3tools/shared/preview";
-import { useEnvironmentHttpBaseUrl } from "~/state/environments";
 import { PanelRightIcon, PictureInPicture2, XIcon } from "lucide-react";
 import {
   type PointerEvent as ReactPointerEvent,
@@ -22,14 +20,6 @@ import {
 } from "~/browser/browserRecording";
 import type { BrowserViewportResizeDirection } from "~/browser/browserViewportLayout";
 import { previewRuntimeTabId } from "~/browser/previewRuntimeTabId";
-import { type ServerBrowserHandle, ServerBrowserSurface } from "~/browser/ServerBrowserSurface";
-import {
-  closeServerPictureInPicture,
-  openServerPictureInPicture,
-  serverPictureInPictureKey,
-  supportsServerPictureInPicture,
-  useServerPictureInPictureKey,
-} from "~/browser/serverPictureInPicture";
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { cn } from "~/lib/utils";
@@ -37,17 +27,14 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import {
   type PreviewMiniPlayerSize,
   type PreviewMiniPlayerState,
-  browserMiniPlayerSource,
   previewMiniPlayerSourceKey,
   previewMiniPlayerSourceThreadRef,
   usePreviewMiniPlayerStore,
 } from "~/previewMiniPlayerStore";
-import { whenPreviewTabKnown } from "~/previewStateStore";
 import { useRightPanelStore } from "~/rightPanelStore";
 
 import { previewBridge } from "./previewBridge";
 import { PreviewUnreachable } from "./PreviewUnreachable";
-import { showPreviewPopup } from "./showPreviewPopup";
 import {
   type PreviewMiniPlayerGesture,
   settlePreviewMiniPlayerResize,
@@ -62,7 +49,6 @@ import {
   streamedSourceKey,
   useBrowserMiniPlayerSource,
   useHeldSourceSize,
-  useStreamedSourceSize,
 } from "./threadPreviewMiniPlayerState";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 
@@ -108,21 +94,15 @@ function BrowserMiniPlayer({
   const gt = useGT();
   const threadRef = previewMiniPlayerSourceThreadRef(hostRef, miniPlayer.source);
   const foreign = threadRef !== hostRef;
-  const httpBaseUrl = useEnvironmentHttpBaseUrl(threadRef.environmentId);
-  const { serverEpoch, snapshot, desktopOverlay, serverTab, sourceSize } =
-    useBrowserMiniPlayerSource(threadRef, tabId);
+  const { serverEpoch, snapshot, desktopOverlay, sourceSize } = useBrowserMiniPlayerSource(
+    threadRef,
+    tabId,
+  );
   const runtimeTabId = previewRuntimeTabId(threadRef, serverEpoch, tabId);
   const recordingTabIds = useActiveBrowserRecordingTabIds();
   const recording =
     recordingTabIds.has(runtimeTabId) ||
     findActiveBrowserRecordingRuntimeTabId(threadRef, tabId) !== null;
-  const serverSurfaceRef = useRef<ServerBrowserHandle | null>(null);
-  const serverPictureInPicture =
-    useServerPictureInPictureKey() === serverPictureInPictureKey(threadRef.threadId, tabId);
-  const viewportKey = streamedSourceKey(
-    threadRef,
-    previewMiniPlayerSourceKey(browserMiniPlayerSource(tabId)),
-  );
 
   const openInPanel = () => {
     usePreviewMiniPlayerStore.getState().close(hostRef);
@@ -131,15 +111,7 @@ function BrowserMiniPlayer({
 
   const toggleNativePictureInPicture = async () => {
     try {
-      if (serverTab) {
-        if (serverPictureInPicture) closeServerPictureInPicture();
-        else
-          await openServerPictureInPicture({
-            ...threadRef,
-            tabId,
-            seed: serverSurfaceRef.current?.canvas() ?? null,
-          });
-      } else if (previewBridge) {
+      if (previewBridge) {
         const operation = desktopOverlay?.pictureInPicture
           ? previewBridge.pictureInPicture.close
           : previewBridge.pictureInPicture.open;
@@ -148,22 +120,15 @@ function BrowserMiniPlayer({
     } catch (error) {
       toastManager.add({
         type: "error",
-        title: serverTab ? gt`Unable to pop out preview` : gt`Unable to update popped-out preview`,
+        title: gt`Unable to update popped-out preview`,
         description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
       });
     }
   };
 
   if (!snapshot) return null;
-  const pdfUrl =
-    snapshot.navStatus._tag === "Success"
-      ? previewPdfAssetUrl(snapshot.navStatus.url, httpBaseUrl)
-      : null;
   const loadFailed = snapshot.navStatus._tag === "LoadFailed" ? snapshot.navStatus : null;
-  const poppedOut = serverTab ? serverPictureInPicture : Boolean(desktopOverlay?.pictureInPicture);
-  const canPopOut = serverTab
-    ? poppedOut || (pdfUrl === null && supportsServerPictureInPicture())
-    : true;
+  const poppedOut = Boolean(desktopOverlay?.pictureInPicture);
 
   return (
     <MiniPlayerShell
@@ -174,93 +139,52 @@ function BrowserMiniPlayer({
       recording={recording}
       onOpenInPanel={foreign ? undefined : openInPanel}
       pillActions={
-        canPopOut ? (
-          <SharedTooltipTrigger
-            render={
-              <Button
-                variant={poppedOut ? "secondary" : "ghost"}
-                size="icon-xs"
-                aria-label={
-                  poppedOut ? gt`Close popped-out preview` : gt`Pop preview into separate window`
-                }
-                disabled={!serverTab && !desktopOverlay?.hasWebContents}
-                onPointerDown={(event) => event.stopPropagation()}
-                onClick={toggleNativePictureInPicture}
-              />
-            }
-            label={poppedOut ? gt`Close separate window` : gt`Pop into separate window`}
-          >
-            <PictureInPicture2 />
-          </SharedTooltipTrigger>
-        ) : null
+        <SharedTooltipTrigger
+          render={
+            <Button
+              variant={poppedOut ? "secondary" : "ghost"}
+              size="icon-xs"
+              aria-label={
+                poppedOut ? gt`Close popped-out preview` : gt`Pop preview into separate window`
+              }
+              disabled={!desktopOverlay?.hasWebContents}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={toggleNativePictureInPicture}
+            />
+          }
+          label={poppedOut ? gt`Close separate window` : gt`Pop into separate window`}
+        >
+          <PictureInPicture2 />
+        </SharedTooltipTrigger>
       }
     >
-      {(frame) =>
-        serverTab ? (
-          <div
-            className="pointer-events-auto absolute inset-0 overflow-hidden rounded-[inherit]"
-            style={{ zIndex: PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX }}
-          >
-            <ServerBrowserSurface
-              ref={serverSurfaceRef}
-              environmentId={threadRef.environmentId}
-              threadId={threadRef.threadId}
-              tabId={tabId}
-              pdfUrl={pdfUrl}
-              visible
-              followSize={false}
-              controlPosition="bottom"
-              onViewport={(viewport) =>
-                useStreamedSourceSize.setState(
-                  (state) =>
-                    state?.key === viewportKey &&
-                    state.viewport.width === viewport.width &&
-                    state.viewport.height === viewport.height
-                      ? state
-                      : { key: viewportKey, viewport },
-                  true,
-                )
-              }
-              onPopup={(popupTabId) =>
-                foreign
-                  ? whenPreviewTabKnown(threadRef, popupTabId, () =>
-                      usePreviewMiniPlayerStore
-                        .getState()
-                        .open(hostRef, browserMiniPlayerSource(popupTabId, threadRef.threadId)),
-                    )
-                  : showPreviewPopup(threadRef, popupTabId, "floating")
-              }
-              className="size-full"
-            />
-          </div>
-        ) : (
-          <>
-            <BrowserSurfaceSlot
-              tabId={runtimeTabId}
-              visible={Boolean(desktopOverlay?.hasWebContents) && !loadFailed}
-              cornerRadius={PREVIEW_MINI_PLAYER_CORNER_RADIUS}
-              zIndex={PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX}
-              fitSourceContent
-              layoutVersion={`${frame.x}:${frame.y}`}
-              className="absolute inset-0"
-            />
-            {loadFailed ? (
-              <div className="pointer-events-auto absolute inset-0 z-[48] overflow-hidden rounded-[inherit]">
-                <PreviewUnreachable
-                  url={loadFailed.url}
-                  code={loadFailed.code}
-                  description={loadFailed.description}
-                  onReload={() => void previewBridge?.refresh(runtimeTabId)}
-                />
-              </div>
-            ) : !desktopOverlay?.hasWebContents ? (
-              <div className="pointer-events-none absolute inset-0 z-[49] flex items-center justify-center rounded-[inherit] bg-muted text-xs text-muted-foreground">
-                <T>Reconnecting preview…</T>
-              </div>
-            ) : null}
-          </>
-        )
-      }
+      {(frame) => (
+        <>
+          <BrowserSurfaceSlot
+            tabId={runtimeTabId}
+            visible={Boolean(desktopOverlay?.hasWebContents) && !loadFailed}
+            cornerRadius={PREVIEW_MINI_PLAYER_CORNER_RADIUS}
+            zIndex={PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX}
+            fitSourceContent
+            layoutVersion={`${frame.x}:${frame.y}`}
+            className="absolute inset-0"
+          />
+          {loadFailed ? (
+            <div className="pointer-events-auto absolute inset-0 z-[48] overflow-hidden rounded-[inherit]">
+              <PreviewUnreachable
+                url={loadFailed.url}
+                code={loadFailed.code}
+                description={loadFailed.description}
+                onReload={() => void previewBridge?.refresh(runtimeTabId)}
+              />
+            </div>
+          ) : !desktopOverlay?.hasWebContents ? (
+            <div className="pointer-events-none absolute inset-0 z-[49] flex items-center justify-center rounded-[inherit] bg-muted text-xs text-muted-foreground">
+              <T>Reconnecting preview…</T>
+            </div>
+          ) : null}
+        </>
+      )}
     </MiniPlayerShell>
   );
 }
