@@ -107,8 +107,7 @@
         "index.ts!",
         "fingerprint.config.js",
         "plugins/*.cjs",
-        "scripts/generate-device-stream.mts",
-        "src/features/devices/device-stream.browser.ts!",
+        "scripts/generate-preview-stream.mts",
         "src/features/browser/preview-stream.browser.ts!",
       ],
       // Fonts are configured as asset paths; Expo autolinks the native packages.

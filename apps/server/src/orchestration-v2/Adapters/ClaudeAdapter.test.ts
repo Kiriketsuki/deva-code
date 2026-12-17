@@ -52,10 +52,7 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import type * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
-import {
-  T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
-  T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
-} from "@t3tools/provider-core/server/orchestrationInstructions";
+import { T3_CODE_BROWSER_TOOL_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { formatClaudeResumeCompactionQuestion } from "@t3tools/shared/claudeCompaction";
@@ -919,12 +916,11 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.notInclude(encodeJsonString(logged), "secret-settings-key");
   });
 
-  it("gives native subagents browser and device blocks only with the corresponding access", async () => {
+  it("gives native subagents browser blocks only with browser access", async () => {
     const NOT_INSTALLED_BROWSER_RULE =
       "A browser tool that project docs name but that is not installed is no reason to switch: use preview, and do not install it.";
     const subagentContext = (input: {
       readonly mcp: boolean;
-      readonly deviceToolsAvailable: boolean;
       readonly browserToolsAvailable?: boolean;
     }) => {
       const opts = ClaudeAdapter.makeClaudeQueryOptions({
@@ -938,7 +934,6 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
         ...(input.mcp
           ? { mcpServers: { "t3-code": { type: "http" as const, url: "http://127.0.0.1/mcp" } } }
           : {}),
-        deviceToolsAvailable: input.deviceToolsAvailable,
         browserToolsAvailable: input.browserToolsAvailable ?? false,
         environment: {},
       });
@@ -961,37 +956,18 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
         ),
       );
     };
-    assert.deepEqual(await subagentContext({ mcp: true, deviceToolsAvailable: true }), [
+    assert.deepEqual(await subagentContext({ mcp: true, browserToolsAvailable: true }), [
       {
         hookSpecificOutput: {
           hookEventName: "SubagentStart",
-          additionalContext: T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+          additionalContext: `${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()} ${NOT_INSTALLED_BROWSER_RULE}`,
         },
       },
     ]);
-    for (const deviceToolsAvailable of [false, true]) {
-      assert.deepEqual(
-        await subagentContext({ mcp: true, deviceToolsAvailable, browserToolsAvailable: true }),
-        [
-          {
-            hookSpecificOutput: {
-              hookEventName: "SubagentStart",
-              additionalContext: [
-                `${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()} ${NOT_INSTALLED_BROWSER_RULE}`,
-                ...(deviceToolsAvailable
-                  ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH]
-                  : []),
-              ].join("\n\n"),
-            },
-          },
-        ],
-      );
-    }
-    assert.deepEqual(await subagentContext({ mcp: true, deviceToolsAvailable: false }), []);
+    assert.deepEqual(await subagentContext({ mcp: true, browserToolsAvailable: false }), []);
     assert.deepEqual(
       await subagentContext({
         mcp: false,
-        deviceToolsAvailable: true,
         browserToolsAvailable: true,
       }),
       [],

@@ -1,6 +1,5 @@
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useSidebarWorkspaceTabs } from "../layout/workspace/useSystemWorkspaceTabBar";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import {
@@ -161,7 +160,6 @@ import {
 } from "../../lib/layout";
 import { editPendingThreadMessage } from "../../state/edit-pending-thread-message";
 import { environmentCatalog } from "../../connection/catalog";
-import { useThreadDevicePreviewCount } from "../../state/device";
 import { ThreadBrowserFloat } from "../browser/ThreadBrowserFloat";
 import { previewEnvironment, useThreadServerBrowserTabCount } from "../../state/preview";
 import { useHtmlRenderTheme } from "./HtmlRenderWebView";
@@ -474,29 +472,7 @@ function ThreadDetailBody(
   if (sidebarSearchActive && composerOwnsKeyboard) setComposerOwnsKeyboard(false);
   const navigation = useNavigation();
   const openLinkedThread = useOpenLinkedThread();
-  const openInspector = useOpenThreadInspector();
   const reportedModelSelection = useThreadReportedModelSelection(props.selectedThreadDetailRef);
-  const deviceSupportEnabled =
-    !props.draftMode && props.serverConfig?.settings.enableDeviceSupport === true;
-  const devicePreviewCount = useThreadDevicePreviewCount({
-    environmentId: props.environmentId,
-    threadId: props.selectedThread.id,
-    enabled: deviceSupportEnabled,
-  });
-  const openDevicePreview = () => {
-    Keyboard.dismiss();
-    if (
-      openInspector(
-        { environmentId: props.environmentId, threadId: props.selectedThread.id },
-        { type: "device", environmentId: props.environmentId, threadId: props.selectedThread.id },
-      )
-    )
-      return;
-    navigation.navigate("ThreadDevicePreview", {
-      environmentId: props.environmentId,
-      threadId: props.selectedThread.id,
-    });
-  };
   const serverBrowserEnabled =
     !props.draftMode && props.serverConfig?.environment.capabilities.serverBrowser === true;
   const browserTabCount = useThreadServerBrowserTabCount({
@@ -989,11 +965,7 @@ function ThreadDetailBody(
   })();
   const showWorkingControl = floatingStatus !== null;
   const showFloatingStatus =
-    showWorkingControl ||
-    queuedCount > 0 ||
-    agentsSegment !== null ||
-    devicePreviewCount > 0 ||
-    browserTabCount > 0;
+    showWorkingControl || queuedCount > 0 || agentsSegment !== null || browserTabCount > 0;
   const selectedThreadFeed = props.selectedThreadFeed;
   // A palette message result opens the thread at that message: earlier
   // history loads until the message is in the feed, which then scrolls to it.
@@ -1822,11 +1794,6 @@ function ThreadDetailBody(
                         : null
                     }
                     lift={floatingControlLift}
-                    devicePreview={
-                      devicePreviewCount > 0
-                        ? { count: devicePreviewCount, onPress: openDevicePreview }
-                        : null
-                    }
                     browserPreview={
                       browserTabCount > 0
                         ? { count: browserTabCount, onPress: () => openBrowserPreview() }

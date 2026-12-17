@@ -1,9 +1,7 @@
 import {
-  EasDeviceHostConfig,
   isSecretReference,
   secretReferencesInSettings,
   type ServerSettings,
-  SimlockDeviceHostConfig,
   TextGeneratorConfig,
   UsageLimitSourceConfig,
 } from "@t3tools/contracts";
@@ -17,12 +15,7 @@ import { deriveProviderSettingsFields, type SettingsFormDefinition } from "./Pro
 
 type SecretUseSettings = Pick<
   ServerSettings,
-  | "providerInstances"
-  | "sourceControlHosts"
-  | "usageLimitSources"
-  | "textGenerators"
-  | "easDeviceHosts"
-  | "simlockDeviceHosts"
+  "providerInstances" | "sourceControlHosts" | "usageLimitSources" | "textGenerators"
 >;
 
 interface SecretProviderUse {
@@ -103,12 +96,6 @@ export function secretProviderUses(
         generator.label ?? generator.baseUrl,
         generator,
       ),
-    ),
-    ...settings.easDeviceHosts.flatMap((host) =>
-      uses({ settingsSchema: EasDeviceHostConfig }, `eas:${host.id}`, host.label, host),
-    ),
-    ...settings.simlockDeviceHosts.flatMap((host) =>
-      uses({ settingsSchema: SimlockDeviceHostConfig }, `simlock:${host.id}`, host.label, host),
     ),
   ];
 }

@@ -1,5 +1,5 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { DevicePlatform, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import type { ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { create } from "zustand";
 
 export interface PreviewMiniPlayerPosition {
@@ -12,20 +12,12 @@ export interface PreviewMiniPlayerSize {
   readonly height: number;
 }
 
-export type PreviewMiniPlayerSource =
-  | {
-      readonly kind: "browser";
-      readonly tabId: string;
-      /** A side chat's tab floating over the chat whose panel hosts that side chat. */
-      readonly threadId?: ThreadId;
-    }
-  | {
-      readonly kind: "device";
-      readonly hostId: string;
-      readonly deviceId: string;
-      readonly platform: DevicePlatform;
-      readonly name: string;
-    };
+export type PreviewMiniPlayerSource = {
+  readonly kind: "browser";
+  readonly tabId: string;
+  /** A side chat's tab floating over the chat whose panel hosts that side chat. */
+  readonly threadId?: ThreadId;
+};
 
 export interface PreviewMiniPlayerState {
   readonly source: PreviewMiniPlayerSource;
@@ -53,9 +45,7 @@ interface PreviewMiniPlayerStoreState {
 }
 
 export function previewMiniPlayerSourceKey(source: PreviewMiniPlayerSource): string {
-  return source.kind === "browser"
-    ? `browser:${source.tabId}`
-    : `device:${encodeURIComponent(source.hostId)}:${encodeURIComponent(source.deviceId)}`;
+  return `browser:${source.tabId}`;
 }
 
 export const browserMiniPlayerSource = (

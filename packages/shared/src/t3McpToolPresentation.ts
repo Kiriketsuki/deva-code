@@ -363,18 +363,6 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "browser",
     "browser",
   ),
-  device_list: tool(["List", "Listing", "Listed", "simulators and emulators"], "device", "device"),
-  device_open: tool(
-    ["Open", "Opening", "Opened", "a device in the Device panel"],
-    "device",
-    "device",
-  ),
-  device_screenshot: tool(
-    ["Take a screenshot of", "Taking a screenshot of", "Took a screenshot of", "the device"],
-    "device",
-    "device",
-  ),
-  device_close: tool(["Close", "Closing", "Closed", "a device"], "device", "device"),
   run_scheduled_task_now: tool(
     ["Run", "Running", "Requested a run of", "a scheduled task"],
     "schedule-run",

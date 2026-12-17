@@ -948,9 +948,6 @@ const unreadableSettings =
 function runBrowserAccessScenario(input: {
   readonly enableAgentBrowserAccess: boolean;
   readonly projectOverride: boolean;
-  readonly deviceOverride?: boolean;
-  readonly enableAgentDeviceAccess?: boolean;
-  readonly enableDeviceSupport?: boolean;
   readonly createThread?: boolean;
   readonly projectExists?: boolean;
   readonly delegatedBy?: ThreadId;
@@ -1014,18 +1011,9 @@ function runBrowserAccessScenario(input: {
               ...(input.disabledAgentMcpServers === undefined
                 ? {}
                 : { disabledAgentMcpServers: input.disabledAgentMcpServers }),
-              ...(input.enableAgentDeviceAccess === undefined
-                ? {}
-                : { enableAgentDeviceAccess: input.enableAgentDeviceAccess }),
-              ...(input.enableDeviceSupport === undefined
-                ? {}
-                : { enableDeviceSupport: input.enableDeviceSupport }),
               projectSettingsOverrides: {
                 [projectId]: {
                   enableAgentBrowserAccess: input.projectOverride,
-                  ...(input.deviceOverride === undefined
-                    ? {}
-                    : { enableAgentDeviceAccess: input.deviceOverride }),
                   ...(input.projectMcpServers === undefined
                     ? {}
                     : { mcpServers: input.projectMcpServers }),
@@ -2479,42 +2467,6 @@ it.effect.each(["missing", "file"] as const)(
         );
       }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-it.effect("ProviderSessionManagerV2 withholds device tools while device support is off", () =>
-  Effect.gen(function* () {
-    const global = yield* runBrowserAccessScenario({
-      enableAgentBrowserAccess: false,
-      projectOverride: false,
-      enableAgentDeviceAccess: true,
-      enableDeviceSupport: false,
-    });
-    assert.isFalse(
-      global?.capabilities?.has("device"),
-      "global agent device access granted device tools with device support off",
-    );
-    const project = yield* runBrowserAccessScenario({
-      enableAgentBrowserAccess: false,
-      projectOverride: false,
-      deviceOverride: true,
-      enableDeviceSupport: false,
-    });
-    assert.isFalse(
-      project?.capabilities?.has("device"),
-      "project agent device access granted device tools with device support off",
-    );
-    const missingProject = yield* runBrowserAccessScenario({
-      enableAgentBrowserAccess: false,
-      projectOverride: false,
-      enableAgentDeviceAccess: true,
-      enableDeviceSupport: false,
-      projectExists: false,
-    });
-    assert.isFalse(
-      missingProject?.capabilities?.has("device"),
-      "agent device access granted device tools with device support off for a missing project",
-    );
-  }),
 );
 
 // regression: #49432 the four-hour idle pin cap killed background work that dies with its process

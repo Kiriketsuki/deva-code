@@ -84,8 +84,8 @@ const screenshotItem = {
   ordinal: 1,
   status: "completed" as const,
   title: null,
-  toolName: "mcp__t3-code__device_screenshot",
-  input: { deviceId: "phone" },
+  toolName: "mcp__t3-code__preview_screenshot",
+  input: { tabId: "tab-1" },
   output: {
     content: [
       {

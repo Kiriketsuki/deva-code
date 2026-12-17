@@ -316,7 +316,6 @@ export function resolveActiveReferenceCopyTarget(
       }
       case "pull-requests":
       case "subagents":
-      case "device":
       case "terminal":
       case "workflow-run":
         break;
