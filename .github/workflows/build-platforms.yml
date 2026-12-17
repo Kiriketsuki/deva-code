@@ -115,7 +115,7 @@ jobs:
   build-linux:
     name: Build Linux x64
     needs: [meta, build-bundle]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       APP_VERSION: ${{ needs.meta.outputs.version }}
@@ -470,7 +470,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [meta, build-linux, build-windows, build-macos, build-android]
-    if: always() && needs.meta.outputs.should_publish == 'true' && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success')
+    if: always() && needs.meta.outputs.should_publish == 'true' && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
