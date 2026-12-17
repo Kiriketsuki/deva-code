@@ -66,9 +66,11 @@ jobs:
             should_publish="$INPUT_PUBLISH_RELEASE"
           fi
           version="${raw#v}"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          echo "should_publish=$should_publish" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=$version"
+            echo "tag=v$version"
+            echo "should_publish=$should_publish"
+          } >> "$GITHUB_OUTPUT"
 
   build-bundle:
     name: Build JS Bundle
