@@ -1,7 +1,6 @@
-# T3 Code Mobile
+# Deva Code Mobile
 
-> [!NOTE]
-> To install the released app from the App Store or Google Play, see [Mobile app](../../docs/user/install.md#mobile-app). This guide covers building it from source.
+Building the React Native mobile client from source.
 
 ## Quickstart
 
@@ -10,15 +9,13 @@
 
 This app has three variants:
 
-- `development`: Expo dev client, installable side-by-side as `T3 Code Dev`
-- `preview`: persistent internal preview build, installable side-by-side as `T3 Code Preview`
-- `production`: store/release build as `T3 Code`
+- `development`: Expo dev client, installable side-by-side as `Deva Code Dev`
+- `preview`: persistent internal preview build, installable side-by-side as `Deva Code Preview`
+- `production`: release build as `Deva Code`
 
 Run commands from `apps/mobile`.
 
-T3 Connect is optional and disabled in a fresh clone. Public configuration belongs in the
-repository-root `.env` or `.env.local`, not an `apps/mobile/.env` file. See
-[`../../.env.example`](../../.env.example).
+Relay connectivity is optional and configured at runtime in **Settings -> Environments -> Self-hosted relay** (or via `.env` / `.env.local` in the repo root; see [infra/relay/README.md](../../infra/relay/README.md)).
 
 ## Development
 
@@ -37,7 +34,7 @@ and reuses a matching client. Otherwise it installs the build for that fingerpri
 `~/.cache/t3code/native-clients/artifacts`, then the shared task cache, and builds only when
 neither has it. A build runs in the `Mobile Dev Client` workflow (Blacksmith runners with warm
 Gradle and ccache state, and a macOS runner for iOS) when `gh` may dispatch workflows on
-`pingdotgg/t3code` and HEAD is pushed; the helper waits for the client in the shared cache.
+`Kiriketsuki/deva-code` and HEAD is pushed; the helper waits for the client in the shared cache.
 Otherwise, or when HEAD lacks your native edits or `T3_NATIVE_CLIENT_BUILD=local` is set, it builds
 on this machine. Main's client is built there on every native change, so most checkouts hit. One
 iOS simulator build serves every iPhone and iPad simulator, and one APK per ABI (x86_64 or
@@ -82,8 +79,7 @@ vp run dev:client:reset
 Run that reset once after installing or changing the Uniwind dependency patch. Cached transforms
 can otherwise reference its previous pnpm package path. Ordinary Metro starts still keep the cache.
 
-Component edits use Fast Refresh. See [mobile development lifecycle](../../docs/internals/13_mobile-development.md)
-before changing runtime ownership or refresh behavior.
+Component edits use Fast Refresh.
 
 Build and run the local iOS dev client:
 

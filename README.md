@@ -1,21 +1,21 @@
 <h1 align="center">Deva Code</h1>
 
-<p align="center">Personal coding-agent control plane and desktop client.</p>
+<p align="center">Personal multi-provider coding-agent control plane across desktop, web, mobile, and linked machines.</p>
 
-> **Unofficial Fork Notice:** Deva Code is an unofficial personal fork derived from the MIT-licensed [T3 Code](https://github.com/pingdotgg/t3code) source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
+## Why "Deva Code"
 
-## Overview
+The name references the **Deva System** in _Persona_ (_Shin Megami Tensei: Persona_) — the machine that manifests Personas from thought into reality — and the idea of summoning distinct, purpose-built identities for different kinds of work.
 
-Deva Code runs local and remote coding agents behind one interface (`https://github.com/Kiriketsuki/deva-code`), with isolated local state in `~/.deva-code` (separate from `~/.t3`).
+Deva Code bakes that model directly into the orchestrator rather than keeping personas as loose prompt snippets:
 
-## Configured Providers
+- **Persona Threads:** First-class role threads (such as Owner, Orchestrator, Worker, Reviewer, and specialist personas) with durable instructions, scope, and provider/model defaults built into the thread model.
+- **Long-Lived Bots:** Persistent background bots that stay running across sessions and linked machines, watch repositories and work queues, coordinate child threads, and wake on schedules or events.
 
-- **Claude (`claudeAgent`)** including API, personal, KLIProxy, and Anthropic-compatible endpoints (such as GLM / Z.AI)
-- **Codex (`codex`)**
-- **Antigravity (`antigravity`)**
-- **OpenCode (`opencode`)** including GLM / Z.AI and custom provider configs
-- **Pi (`pi`)** including GLM / Z.AI and custom provider configs
-- **ACP Registry (`acpRegistry`)** kept for `Replay (dev)` and custom local ACP commands
+## Focus Areas
+
+- **Multi-provider blending:** Run and switch across Claude (API, personal accounts, KLIProxy, and Anthropic-compatible endpoints such as GLM and Z.AI), Codex, Antigravity, OpenCode, Pi, and local ACP agents inside one thread system.
+- **Self-hosted remote and multi-machine access:** Connect desktops, servers, and phones over a self-hosted relay ([`infra/relay`](./infra/relay/README.md)), Tailscale, Cloudflare Tunnel, or direct peer links. Local data stays isolated in `~/.deva-code`.
+- **Thread workspace:** Event-sourced thread runtime with isolated Git worktrees, turn diffs, integrated terminals, inline HTML previews, and a lightweight embedded desktop browser (Electron `<webview>` with cookie import, without a Playwright server runtime).
 
 ## Development
 
@@ -26,14 +26,16 @@ vp i
 vp run dev
 ```
 
-For desktop development:
+Start the Electron desktop client:
 
 ```sh
 vp run dev:desktop
 ```
 
-## License and Trademarks
+See [Development](./docs/development.md), [Remote Access](./docs/remote-access.md), and [Deva Connect Relay](./infra/relay/README.md) for setup, builds, and self-hosting details.
+
+## License and Attribution
 
 The source code in this repository is licensed under the [MIT License](./LICENSE).
 
-MIT applies **only to the source code** and grants no rights to T3 Tools, Inc. trademarks, wordmarks, logos, or brand assets. Replace remaining icon PNGs in `assets/` and `apps/web/public/` before distributing public builds. See [TRADEMARK.md](./TRADEMARK.md).
+Deva Code is an independent, unofficial fork derived from the MIT-licensed T3 Code source code (`pingdotgg/t3code`). It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.

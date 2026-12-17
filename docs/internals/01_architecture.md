@@ -1,6 +1,6 @@
 # Architecture
 
-T3 Code keeps execution in the environment that owns the workspace. Web, desktop, and mobile
+Deva Code keeps execution in the environment that owns the workspace. Web, desktop, and mobile
 clients control it over authenticated RPC. A remote client must never substitute its own filesystem,
 provider credentials, or machine state for the environment's. The desktop app bundles a server,
 but its renderer follows the same boundary.
@@ -71,5 +71,4 @@ Native modules never load on the Electron main process startup path. Native capa
 crash or stall (such as accessibility or window-capture helpers) run in isolated child processes or
 workers with deadlines, never as top-level imports in main.
 
-See the [glossary](./00_glossary.md) for shared terms and the
-[development runbook](../operations/00_development.md) for setup and checks.
+See the [development guide](../development.md) for setup and checks.

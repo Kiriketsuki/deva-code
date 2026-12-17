@@ -489,9 +489,6 @@ importers:
 
   .:
     devDependencies:
-      '@coderabbitai/config':
-        specifier: 1.2.0
-        version: 1.2.0
       '@effect/tsgo':
         specifier: 0.76.2
         version: 0.76.2
@@ -3032,9 +3029,6 @@ packages:
 
   '@cloudflare/workers-types@5.20261211.1':
     resolution: {integrity: sha512-YRLqA8XVBT78i2GjU6A0Tl+crHfwMegzNRkszSapYAXMQx54xREyFUQ6dmMAqn+KYgOHoCX5nRa1JO8VbLbp7A==}
-
-  '@coderabbitai/config@1.2.0':
-    resolution: {integrity: sha512-o9CzGIJcXj8JZtJ167xFZ0CQgxXzaWHiO7aP5m4STKTFXHU3l6/RMxjJRmz87ufncu2KMBLY1hOraAnCeXDBHQ==}
 
   '@crowecawcaw/xa11y-darwin-arm64@0.15.4':
     resolution: {integrity: sha512-/8I+o3JR2tY8thwH/lEcmIuyTxHY8rLW422UFFcP0jI4XRD4+kx5fSjSGV2QIUaQ9tlNsyZkPS0cTYX4oF9GKw==}
@@ -12903,10 +12897,6 @@ snapshots:
   '@cloudflare/workers-types@5.20261129.1': {}
 
   '@cloudflare/workers-types@5.20261211.1': {}
-
-  '@coderabbitai/config@1.2.0':
-    dependencies:
-      zod: 4.6.7
 
   '@crowecawcaw/xa11y-darwin-arm64@0.15.4':
     optional: true

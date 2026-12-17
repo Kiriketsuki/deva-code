@@ -1,0 +1,100 @@
+# Development
+
+## First Checkout
+
+Install [Vite+](https://viteplus.dev/guide/) (`vp` provides the pinned Node version from `package.json`):
+
+```sh
+curl -fsSL https://vite.plus | bash
+# Windows PowerShell: irm https://vite.plus/ps1 | iex
+```
+
+On Windows, clone with long paths enabled so `.repos/` checks out cleanly:
+
+```powershell
+git clone -c core.longpaths=true https://github.com/Kiriketsuki/deva-code.git
+```
+
+From the repository root:
+
+```sh
+vp i
+vp run dev
+```
+
+Open the pairing URL printed by the dev runner (the bare origin does not authenticate a new browser).
+
+## Running Dev Servers
+
+- `vp run dev` (server + web), `vp run dev:desktop` (Electron), `vp run dev:server`, `vp run dev:web`. See [apps/mobile/README.md](../apps/mobile/README.md) for mobile.
+- To load a trusted worktree frontend inside an already open desktop app, run `vp run dev:web` in that worktree and paste its local URL into **View -> Use Custom Frontend...**.
+- Pass flags directly after the task name (for example `vp run dev --home-dir /tmp/deva-dev`).
+- **State and ports:** Linked worktrees default to `<worktree>/.t3/userdata` (outranking `T3CODE_HOME`) and seed from a read-only snapshot when present (`--no-seed` or `T3CODE_DEV_SEED=0` skips; `vp run migrate-dev-db` refreshes manually). Main checkouts default to `~/.deva-code/dev` (or `~/.t3/dev`). Never start a dev server against live user data. Read ports from `[dev-runner]` output (`T3CODE_PORT_OFFSET` / `T3CODE_DEV_INSTANCE` override).
+- **Resource monitor:** First start builds `native/resource-monitor` via Cargo when missing; without Rust, dev runs without process telemetry.
+- **Sharing:** `vp run dev --share` exposes the web port over Tailscale and prints a pairing URL. Add `--built` to serve `apps/web/dist` via `vp build --watch`. Never set `VITE_HTTP_URL` or `VITE_WS_URL` in dev; Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known` single-origin.
+
+### Replay Provider
+
+`vp run dev` registers `Replay (dev)` ([dev-replay-agent.ts](../apps/server/scripts/dev-replay-agent.ts)), a local ACP agent that streams recorded transcripts without calling a paid model.
+
+### Reusable dev credential
+
+Only use this on a hostname where you trust every service (browsers share cookies across ports on the same hostname). Generate a secret once and place it in the main checkout's gitignored `.env` (`t3.json` links it into worktrees):
+
+```sh
+openssl rand -hex 32
+# Add to .env: T3CODE_DEV_AUTH_TOKEN=<value>
+```
+
+Restart `vp run dev --share` and open its printed pairing URL once per browser profile. Never commit or publish the token or startup URLs. Desktop and non-dev servers ignore it; see [environment auth](./internals/04_environment-auth.md#reusable-dev-credential).
+
+## Checks
+
+- `vp run check:changed` — fast branch checks (format, lint, knip, i18n catalogs, affected type checks and nearby tests, React Compiler coverage).
+- Focused iteration: `vp test run <files>`, `vp run check <paths>`, `vp run knip:check`, `vp run lint:mobile`.
+- `apps/web` uses real Chromium (`*.browser.test.{ts,tsx}`) for DOM/React tests and Node for `*.test.ts`.
+- `vp run check` runs `effect-tsgo vp check` across the workspace (format, lint, type checks, Effect rules). Stock `vp lint` and `vp check` fail on the `effecttsgo` plugin.
+
+## Desktop Artifacts
+
+Unsigned local builds write to `release/`:
+
+```sh
+vp run dist:desktop:dmg
+vp run dist:desktop:linux
+vp run dist:desktop:win
+# Linux ARM64: vp run dist:desktop:artifact --platform linux --target AppImage --arch arm64
+```
+
+Run `vp run dist:desktop:artifact --help` for `--arch`, `--signed`, and `--keep-stage`.
+
+### Linux AppImage prerequisites
+
+Build on Linux (the browser-secret helper links against `libsecret`). Install Rust stable (`rustup`), C/C++ build tools, `libsecret` dev headers, `pkg-config`, ImageMagick, and Electron runtime libs (`gtk3`, `nss`, `alsa`, `gbm`):
+
+```sh
+# Ubuntu 24.04 / Debian 13 (on 22.04/Debian 12 use libgtk-3-0 and libasound2)
+sudo apt-get install build-essential libsecret-1-dev pkg-config imagemagick libgtk-3-0t64 libnss3 libasound2t64 libgbm1
+
+# Fedora
+sudo dnf install gcc gcc-c++ make libsecret-devel pkgconf-pkg-config ImageMagick gtk3 nss alsa-lib mesa-libgbm
+
+# Arch
+sudo pacman -S base-devel libsecret pkgconf imagemagick gtk3 nss alsa-lib mesa
+```
+
+### macOS DMG prerequisites
+
+Install Xcode Command Line Tools (`xcode-select --install`) and Rust. For cross-arch/universal builds:
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+```
+
+### Windows installer prerequisites
+
+Install Rust, Python 3, and Visual Studio Build Tools (**Desktop development with C++**, Windows SDK, MSVC build tools, Spectre-mitigated libraries), then add the Rust target:
+
+```powershell
+rustup target add x86_64-pc-windows-msvc   # or aarch64-pc-windows-msvc
+```

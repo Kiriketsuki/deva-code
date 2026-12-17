@@ -5,7 +5,7 @@ import { m } from "../i18n/messages.ts";
 
 export const PICKER_ORIGIN = "https://frontend-picker.invalid";
 export const GUIDE =
-  "https://github.com/Kiriketsuki/deva-code/blob/main/docs/user/custom-frontends.md";
+  "https://github.com/Kiriketsuki/deva-code/blob/main/docs/development.md#running-dev-servers";
 export const TERMS = "https://github.com/Kiriketsuki/deva-code/blob/main/LICENSE";
 
 const escapeHtml = (value: string) =>
