@@ -1179,12 +1179,17 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   if (claims.entryFileName !== undefined) {
     // Before the file is resolved and read, so the recorded state is never newer than the response.
     const revisions = yield* WorkspacePreviewRevisions.WorkspacePreviewRevisions;
+    const entryRelativePath = (
+      claims.baseRelativePath === "."
+        ? claims.entryFileName
+        : path.join(claims.baseRelativePath, claims.entryFileName)
+    ).replaceAll(path.sep, "/");
     yield* revisions.observe(
       {
         workspaceRoot: claims.workspaceRoot,
-        entryRelativePath: path.join(claims.baseRelativePath, claims.entryFileName),
+        entryRelativePath,
       },
-      joinedRelativePath,
+      joinedRelativePath.replaceAll(path.sep, "/"),
     );
   }
   const workspaceFile = yield* resolveCanonicalWorkspaceFileForRequest({
