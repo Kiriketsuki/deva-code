@@ -17,9 +17,9 @@
     </p>
   </description>
   <launchable type="desktop-id">deva-code.desktop</launchable>
-  <icon type="stock">t3code</icon>
+  <icon type="stock">deva-code</icon>
   <provides>
-    <binary>t3code</binary>
+    <binary>deva-code</binary>
   </provides>
   <categories>
     <category>Development</category>
