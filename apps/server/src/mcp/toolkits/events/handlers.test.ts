@@ -28,6 +28,7 @@ import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import {
   makeRun,
   makeThread,
+  runEvent,
   threadCreatedEvent,
 } from "../../../../testkit/PersistenceFixtures.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
@@ -401,7 +402,11 @@ describe("EventToolkit handlers", () => {
         });
         assert.strictEqual(subsBefore.length, 1);
         assert.isTrue(subsBefore[0]!.oneShot);
-        assert.deepStrictEqual(subsBefore[0]!.eventTypes, ["thread.settled", "thread.failed"]);
+        assert.deepStrictEqual(subsBefore[0]!.eventTypes, [
+          "thread.run_completed",
+          "thread.settled",
+          "thread.failed",
+        ]);
 
         // Simulate server restart: shut down bus1 and boot a fresh bus2 on the same SQLite DB.
         yield* Scope.close(scope1, Exit.void);
@@ -424,7 +429,37 @@ describe("EventToolkit handlers", () => {
           const bus2 = yield* OrchestrationEventBus.OrchestrationEventBus;
           yield* bus2.start();
 
-          // Emit thread.settled on the child after restart.
+          // Emit completed first run without settling after restart -> caller wakes ONCE durably.
+          const completedAt = DateTime.makeUnsafe("2026-12-19T12:04:00.000Z");
+          yield* TestClock.setTime(DateTime.toEpochMillis(completedAt));
+          const completedRun = makeRun(childThreadId, launched.runId!, baseTime, {
+            ordinal: 1,
+            userMessageId: launchedInputs[0]!.initialMessage!.messageId!,
+            status: "completed",
+            completedAt,
+          });
+          yield* eventSink.write({
+            events: [runEvent("evt:child-run-completed", "run.updated", completedRun)],
+          });
+          yield* bus2.drain;
+          yield* TestClock.adjust(Duration.millis(500));
+          yield* bus2.drain;
+
+          assert.strictEqual(recorder.dispatched.length, 1);
+          assert.strictEqual(recorder.dispatched[0]!.threadId, callerId);
+          assert.strictEqual(recorder.dispatched[0]!.envelope?.origin, "system_event");
+          if (recorder.dispatched[0]!.envelope?.origin === "system_event") {
+            assert.strictEqual(recorder.dispatched[0]!.envelope.eventType, "thread.run_completed");
+          }
+
+          const subsAfter = yield* bus2.listSubscriptions({
+            subscriberThreadId: callerId,
+            sourceThreadId: childThreadId,
+          });
+          assert.strictEqual(subsAfter.length, 1);
+          assert.strictEqual(subsAfter[0]!.status, "fired");
+
+          // If the launched thread later settles, the already-fired one-shot subscription MUST NOT double-wake.
           const settledAt = DateTime.makeUnsafe("2026-12-19T12:05:00.000Z");
           yield* TestClock.setTime(DateTime.toEpochMillis(settledAt));
           yield* eventSink.write({
@@ -448,18 +483,6 @@ describe("EventToolkit handlers", () => {
           yield* bus2.drain;
 
           assert.strictEqual(recorder.dispatched.length, 1);
-          assert.strictEqual(recorder.dispatched[0]!.threadId, callerId);
-          assert.strictEqual(recorder.dispatched[0]!.envelope?.origin, "system_event");
-          if (recorder.dispatched[0]!.envelope?.origin === "system_event") {
-            assert.strictEqual(recorder.dispatched[0]!.envelope.eventType, "thread.settled");
-          }
-
-          const subsAfter = yield* bus2.listSubscriptions({
-            subscriberThreadId: callerId,
-            sourceThreadId: childThreadId,
-          });
-          assert.strictEqual(subsAfter.length, 1);
-          assert.strictEqual(subsAfter[0]!.status, "fired");
         }).pipe(
           Effect.scoped,
           Effect.provide(

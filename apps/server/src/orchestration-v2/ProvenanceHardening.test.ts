@@ -295,11 +295,32 @@ describe("WS provenance hardening and human presence classification", () => {
           },
         });
 
+        // Queue a system_event message (e.g., event-bus wake).
+        const systemQueuedMsgId = MessageId.make("msg:system-queued");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd:system-queued"),
+          threadId,
+          messageId: systemQueuedMsgId,
+          text: "Child thread settled. [thread.settled]",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+          envelope: {
+            origin: "system_event",
+            eventType: "thread.settled",
+            sourceId: "thread:child-1",
+          },
+        });
+
         const projection = yield* orchestrator.getThreadProjection(threadId);
         const humanRun = projection.runs.find((run) => run.userMessageId === humanQueuedMsgId);
         const agentRun = projection.runs.find((run) => run.userMessageId === agentQueuedMsgId);
+        const systemRun = projection.runs.find((run) => run.userMessageId === systemQueuedMsgId);
         assert.isDefined(humanRun);
         assert.isDefined(agentRun);
+        assert.isDefined(systemRun);
 
         // Agent edit of human queued message MUST be rejected.
         const agentEditHumanExit = yield* Effect.exit(
@@ -314,6 +335,20 @@ describe("WS provenance hardening and human presence classification", () => {
           }),
         );
         assert.isTrue(Exit.isFailure(agentEditHumanExit));
+
+        // Agent edit of queued system_event message MUST also be rejected.
+        const agentEditSystemExit = yield* Effect.exit(
+          orchestrator.dispatch({
+            type: "queued-run.edit",
+            commandId: CommandId.make("cmd:agent-edit-system"),
+            threadId,
+            runId: systemRun!.id,
+            text: "Forged system event payload",
+            createdBy: "agent",
+            creationSource: "mcp",
+          }),
+        );
+        assert.isTrue(Exit.isFailure(agentEditSystemExit));
 
         // Human edit of human queued message MUST succeed and preserve human envelope.
         yield* orchestrator.dispatch({
@@ -340,10 +375,13 @@ describe("WS provenance hardening and human presence classification", () => {
         const after = yield* orchestrator.getThreadProjection(threadId);
         const editedHuman = after.messages.find((msg) => msg.id === humanQueuedMsgId);
         const editedAgent = after.messages.find((msg) => msg.id === agentQueuedMsgId);
+        const untouchedSystem = after.messages.find((msg) => msg.id === systemQueuedMsgId);
         assert.strictEqual(editedHuman?.text, "Still do not deploy");
         assert.deepStrictEqual(editedHuman?.envelope, { origin: "human", channel: "web" });
         assert.strictEqual(editedAgent?.text, "Updated child status");
         assert.strictEqual(editedAgent?.envelope?.origin, "inter_thread");
+        assert.strictEqual(untouchedSystem?.text, "Child thread settled. [thread.settled]");
+        assert.strictEqual(untouchedSystem?.envelope?.origin, "system_event");
       }).pipe(Effect.provide(makeOrchestratorTestLayer())),
   );
 });

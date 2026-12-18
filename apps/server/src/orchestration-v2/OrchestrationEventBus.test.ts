@@ -768,4 +768,339 @@ describe("OrchestrationEventBus", () => {
       );
     },
   );
+
+  it.effect(
+    "suppresses auto-hierarchy callbacks for provider-native subagents while allowing explicit subscriptions",
+    () => {
+      const recorder = makeRecordingOrchestrator();
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+        const sink = yield* EventSink.EventSinkV2;
+        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+        yield* bus.start();
+
+        const parentId = ThreadId.make("thread-native-parent");
+        const nativeChildId = ThreadId.make("thread-native-child");
+        const watcherId = ThreadId.make("thread-explicit-watcher");
+
+        const nativeChild: OrchestrationV2AppThread = {
+          ...makeThread(nativeChildId, baseTime),
+          creationSource: "provider",
+          lineage: {
+            rootThreadId: parentId,
+            parentThreadId: parentId,
+            relationshipToParent: "subagent",
+          },
+        };
+
+        yield* sink.write({
+          events: [
+            threadCreatedEvent("create-native-parent", makeThread(parentId, baseTime)),
+            threadCreatedEvent("create-native-child", nativeChild),
+            threadCreatedEvent("create-watcher", makeThread(watcherId, baseTime)),
+          ],
+        });
+
+        // Explicit subscription on the provider-native subagent MUST still fire.
+        yield* bus.subscribe({
+          subscriberThreadId: watcherId,
+          sourceThreadId: nativeChildId,
+          eventTypes: ["thread.settled"],
+          coalesceWindowMs: 10,
+        });
+
+        yield* sink.write({
+          events: [
+            settledEvent(
+              "native-child-settle",
+              nativeChild,
+              DateTime.add(baseTime, { seconds: 2 }),
+            ),
+          ],
+        });
+        yield* bus.drain;
+        yield* TestClock.adjust(Duration.millis(50));
+        yield* bus.drain;
+
+        // Parent MUST NOT receive a duplicate auto-hierarchy wake; explicit watcher MUST receive 1 wake.
+        assert.strictEqual(recorder.dispatched.length, 1);
+        assert.strictEqual(recorder.dispatched[0]!.threadId, watcherId);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          OrchestrationEventBus.layer.pipe(
+            Layer.provideMerge(makeBaseInfra()),
+            Layer.provideMerge(recorder.layer),
+            Layer.provide(
+              Layer.succeed(OrchestrationEventBus.OrchestrationEventBusConfig, {
+                coalesceWindowMs: 10,
+                maxCoalesceWaitMs: 500,
+                maxChainDepth: 5,
+                pingPongWindowMs: 60_000,
+                pingPongThreshold: 4,
+              }),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect("collapses multi-event coalesced bursts when detecting A <-> B ping-pong loops", () => {
+    const recorder = makeRecordingOrchestrator();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+      const sql = yield* SqlClient.SqlClient;
+      const sink = yield* EventSink.EventSinkV2;
+      const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+      yield* bus.start();
+
+      const threadA = ThreadId.make("thread-burst-a");
+      const threadB = ThreadId.make("thread-burst-b");
+      yield* sink.write({
+        events: [
+          threadCreatedEvent("create-burst-a", makeThread(threadA, baseTime)),
+          threadCreatedEvent("create-burst-b", makeThread(threadB, baseTime)),
+        ],
+      });
+      yield* bus.subscribe({
+        subscriberThreadId: threadB,
+        sourceThreadId: threadA,
+        eventTypes: ["thread.settled"],
+        coalesceWindowMs: 10,
+      });
+      yield* bus.subscribe({
+        subscriberThreadId: threadA,
+        sourceThreadId: threadB,
+        eventTypes: ["thread.settled"],
+        coalesceWindowMs: 10,
+      });
+
+      // Each hop emits 2 coalesced events in the same direction: (A->B x2), (B->A x2), (A->B x2), then B->A.
+      const burstSources = [threadA, threadB, threadA] as const;
+      for (const [hopIdx, sourceThreadId] of burstSources.entries()) {
+        for (let eventIdx = 0; eventIdx < 2; eventIdx += 1) {
+          const at = DateTime.add(baseTime, { seconds: hopIdx * 10 + eventIdx + 1 });
+          yield* bus.publish({
+            type: "thread.settled",
+            busEventId: `burst-${hopIdx}-${eventIdx}`,
+            occurredAt: IsoDateTime.make(DateTime.formatIso(at)),
+            sourceThreadId,
+            settledAt: IsoDateTime.make(DateTime.formatIso(at)),
+          });
+        }
+        yield* TestClock.adjust(Duration.millis(25));
+        yield* bus.drain;
+      }
+      assert.strictEqual(recorder.dispatched.length, 3);
+
+      // 4th alternating hop (B -> A) MUST trip ping_pong_loop despite multi-event coalesced bursts.
+      const tripAt = DateTime.add(baseTime, { seconds: 40 });
+      yield* bus.publish({
+        type: "thread.settled",
+        busEventId: "burst-trip-4",
+        occurredAt: IsoDateTime.make(DateTime.formatIso(tripAt)),
+        sourceThreadId: threadB,
+        settledAt: IsoDateTime.make(DateTime.formatIso(tripAt)),
+      });
+      yield* TestClock.adjust(Duration.millis(25));
+      yield* bus.drain;
+
+      assert.strictEqual(recorder.dispatched.length, 3);
+      const rows = yield* sql<{
+        readonly status: string;
+        readonly suppression_reason: string | null;
+      }>`
+          SELECT status, suppression_reason
+          FROM orchestration_v2_event_deliveries
+          WHERE bus_event_id = 'burst-trip-4'
+        `;
+      assert.deepStrictEqual(rows, [
+        { status: "suppressed", suppression_reason: "ping_pong_loop" },
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        OrchestrationEventBus.layer.pipe(
+          Layer.provideMerge(makeBaseInfra()),
+          Layer.provideMerge(recorder.layer),
+          Layer.provide(
+            Layer.succeed(OrchestrationEventBus.OrchestrationEventBusConfig, {
+              coalesceWindowMs: 10,
+              maxCoalesceWaitMs: 500,
+              maxChainDepth: 5,
+              pingPongWindowMs: 60_000,
+              pingPongThreshold: 4,
+            }),
+          ),
+        ),
+      ),
+    );
+  });
+
+  it.effect(
+    "translates completed/interrupted/cancelled runs into thread.run_completed without auto-hierarchy wakes",
+    () => {
+      const recorder = makeRecordingOrchestrator();
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+        const sink = yield* EventSink.EventSinkV2;
+        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+        yield* bus.start();
+
+        const parentId = ThreadId.make("thread-rc-parent");
+        const childId = ThreadId.make("thread-rc-child");
+        const watcherId = ThreadId.make("thread-rc-watcher");
+        const child: OrchestrationV2AppThread = {
+          ...makeThread(childId, baseTime),
+          lineage: {
+            rootThreadId: parentId,
+            parentThreadId: parentId,
+            relationshipToParent: "subagent",
+          },
+        };
+
+        yield* sink.write({
+          events: [
+            threadCreatedEvent("create-rc-parent", makeThread(parentId, baseTime)),
+            threadCreatedEvent("create-rc-child", child),
+            threadCreatedEvent("create-rc-watcher", makeThread(watcherId, baseTime)),
+          ],
+        });
+
+        // One-shot subscription on thread.run_completed + thread.settled + thread.failed.
+        yield* bus.subscribe({
+          subscriberThreadId: watcherId,
+          sourceThreadId: childId,
+          eventTypes: ["thread.run_completed", "thread.settled", "thread.failed"],
+          oneShot: true,
+          coalesceWindowMs: 10,
+        });
+
+        // Child completes its first run without settling.
+        const completedRun = makeRun(childId, RunId.make("run-rc-1"), baseTime, {
+          ordinal: 1,
+          userMessageId: MessageId.make("msg-rc-1"),
+          status: "completed",
+          completedAt: DateTime.add(baseTime, { seconds: 2 }),
+        });
+        yield* sink.write({
+          events: [runEvent("rc-run-completed", "run.updated", completedRun)],
+        });
+        yield* bus.drain;
+        yield* TestClock.adjust(Duration.millis(50));
+        yield* bus.drain;
+
+        // Explicit subscriber wakes ONCE on thread.run_completed; parent does NOT receive auto-hierarchy wake.
+        assert.strictEqual(recorder.dispatched.length, 1);
+        assert.strictEqual(recorder.dispatched[0]!.threadId, watcherId);
+        assert.include(recorder.dispatched[0]!.text, "thread.run_completed");
+
+        // Subscription is now fired; later thread.settled MUST NOT double-wake the explicit subscriber
+        // (while parent DOES receive its normal auto-hierarchy wake on thread.settled).
+        yield* sink.write({
+          events: [settledEvent("rc-child-settle", child, DateTime.add(baseTime, { seconds: 5 }))],
+        });
+        yield* bus.drain;
+        yield* TestClock.adjust(Duration.millis(50));
+        yield* bus.drain;
+
+        assert.strictEqual(recorder.dispatched.length, 2);
+        assert.strictEqual(recorder.dispatched[1]!.threadId, parentId);
+        assert.include(recorder.dispatched[1]!.text, "thread.settled");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          OrchestrationEventBus.layer.pipe(
+            Layer.provideMerge(makeBaseInfra()),
+            Layer.provideMerge(recorder.layer),
+            Layer.provide(
+              Layer.succeed(OrchestrationEventBus.OrchestrationEventBusConfig, {
+                coalesceWindowMs: 10,
+                maxCoalesceWaitMs: 500,
+                maxChainDepth: 5,
+                pingPongWindowMs: 60_000,
+                pingPongThreshold: 4,
+              }),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "cancels active coalescing timer fiber when a subscriber thread is archived or deleted",
+    () => {
+      const recorder = makeRecordingOrchestrator();
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+        const sink = yield* EventSink.EventSinkV2;
+        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+        yield* bus.start();
+
+        const subscriberId = ThreadId.make("thread-archive-sub");
+        const sourceId = ThreadId.make("thread-archive-src");
+        const subscriberThread = makeThread(subscriberId, baseTime);
+        yield* sink.write({
+          events: [
+            threadCreatedEvent("create-arch-sub", subscriberThread),
+            threadCreatedEvent("create-arch-src", makeThread(sourceId, baseTime)),
+          ],
+        });
+        yield* bus.subscribe({
+          subscriberThreadId: subscriberId,
+          sourceThreadId: sourceId,
+          eventTypes: ["thread.settled"],
+          coalesceWindowMs: 500,
+        });
+
+        // Queue a pending delivery with a 500ms debounce timer.
+        yield* bus.publish({
+          type: "thread.settled",
+          busEventId: "arch-pending-1",
+          occurredAt: IsoDateTime.make("2026-12-19T12:00:01.000Z"),
+          sourceThreadId: sourceId,
+          settledAt: IsoDateTime.make("2026-12-19T12:00:01.000Z"),
+        });
+        assert.strictEqual(recorder.dispatched.length, 0);
+
+        // Archive subscriber BEFORE the 500ms timer expires.
+        const archivedAt = DateTime.add(baseTime, { seconds: 2 });
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("archive-sub-event"),
+              type: "thread.archived",
+              threadId: subscriberId,
+              occurredAt: archivedAt,
+              payload: { ...subscriberThread, archivedAt, updatedAt: archivedAt },
+            },
+          ],
+        });
+        yield* bus.drain;
+        yield* TestClock.adjust(Duration.millis(1_000));
+        yield* bus.drain;
+
+        assert.strictEqual(recorder.dispatched.length, 0);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          OrchestrationEventBus.layer.pipe(
+            Layer.provideMerge(makeBaseInfra()),
+            Layer.provideMerge(recorder.layer),
+            Layer.provide(
+              Layer.succeed(OrchestrationEventBus.OrchestrationEventBusConfig, {
+                coalesceWindowMs: 500,
+                maxCoalesceWaitMs: 2_000,
+                maxChainDepth: 5,
+                pingPongWindowMs: 60_000,
+                pingPongThreshold: 4,
+              }),
+            ),
+          ),
+        ),
+      );
+    },
+  );
 });

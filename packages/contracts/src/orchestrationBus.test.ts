@@ -320,6 +320,16 @@ describe("orchestrationBus contracts", () => {
         reason: "Exited with code 1",
       });
       expect(failedEvent.type).toBe("thread.failed");
+
+      const runCompletedEvent = decodeBusEvent({
+        type: "thread.run_completed",
+        busEventId: "bus-run-done-1",
+        occurredAt: "2026-12-19T02:51:00.000Z",
+        sourceThreadId: ThreadId.make("thread-child"),
+        runId: RunId.make("run-2"),
+        status: "completed",
+      });
+      expect(runCompletedEvent.type).toBe("thread.run_completed");
     });
 
     it("uses zero sparse wire bytes at human presence defaults and enforces 1..1440 bounds", () => {

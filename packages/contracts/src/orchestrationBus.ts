@@ -330,6 +330,7 @@ export function formatTurnMessageWithEnvelope(input: FormatTurnMessageWithEnvelo
 }
 
 export const OrchestrationBusEventType = Schema.Literals([
+  "thread.run_completed",
   "thread.settled",
   "thread.blocked",
   "thread.failed",
@@ -355,6 +356,13 @@ const OrchestrationBusEventBase = {
 };
 
 export const OrchestrationBusEvent = Schema.Union([
+  Schema.Struct({
+    ...OrchestrationBusEventBase,
+    type: Schema.Literal("thread.run_completed"),
+    sourceThreadId: ThreadId,
+    runId: RunId,
+    status: Schema.Literals(["completed", "interrupted", "cancelled"]),
+  }),
   Schema.Struct({
     ...OrchestrationBusEventBase,
     type: Schema.Literal("thread.settled"),
