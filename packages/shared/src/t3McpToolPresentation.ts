@@ -376,6 +376,24 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Delete", "Deleting", "Deleted", "a Home Screen widget"],
     "widget-delete",
   ),
+  deva_wait_add: tool(["Add", "Adding", "Added", "a coordinator wait"], "queue-edit"),
+  deva_wait_resolve: tool(["Resolve", "Resolving", "Resolved", "a coordinator wait"], "queue-edit"),
+  deva_wait_list: tool(["List", "Listing", "Listed", "coordinator waits"], "queue-list"),
+  deva_needs_you_add: tool(["Add", "Adding", "Added", "a needs-you item"], "question-respond"),
+  deva_needs_you_resolve: tool(
+    ["Resolve", "Resolving", "Resolved", "a needs-you item"],
+    "question-respond",
+  ),
+  deva_needs_you_list: tool(["List", "Listing", "Listed", "needs-you items"], "question-list"),
+  deva_decision_record: tool(
+    ["Record", "Recording", "Recorded", "a coordinator decision"],
+    "thread-update",
+  ),
+  deva_decision_override: tool(
+    ["Override", "Overriding", "Overrode", "a coordinator decision"],
+    "thread-update",
+  ),
+  deva_decision_list: tool(["List", "Listing", "Listed", "coordinator decisions"], "queue-list"),
   deva_mcp_servers_read: tool(["List", "Listing", "Listed", "MCP servers"], "mcp-server-list"),
   deva_mcp_server_update: tool(
     ["Set up", "Setting up", "Set up", "an MCP server"],

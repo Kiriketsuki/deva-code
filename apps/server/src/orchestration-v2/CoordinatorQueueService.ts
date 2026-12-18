@@ -1,0 +1,1660 @@
+import {
+  COORDINATOR_VISUAL_DIFF_MAX_LENGTH,
+  CommandId,
+  CoordinatorDecisionActor,
+  CoordinatorDecisionId,
+  CoordinatorDecisionStatus,
+  type CoordinatorDecisionItem,
+  type CoordinatorExternalEvent,
+  CoordinatorNeedsYouCategory,
+  CoordinatorNeedsYouId,
+  CoordinatorNeedsYouOption,
+  CoordinatorNeedsYouPriority,
+  CoordinatorNeedsYouStatus,
+  type CoordinatorNeedsYouItem,
+  CoordinatorQueueConflictError,
+  type CoordinatorQueueError,
+  CoordinatorQueueNotFoundError,
+  CoordinatorQueuePersistenceError,
+  type CoordinatorQueueSnapshot,
+  CoordinatorQueueValidationError,
+  type CoordinatorQueuesDismissNeedsYouInput,
+  type CoordinatorQueuesDismissNeedsYouResult,
+  type CoordinatorQueuesOverrideDecisionInput,
+  type CoordinatorQueuesOverrideDecisionResult,
+  type CoordinatorQueuesQueryInput,
+  type CoordinatorQueuesResolveNeedsYouInput,
+  type CoordinatorQueuesResolveNeedsYouResult,
+  type CoordinatorQueuesResolveWaitInput,
+  type CoordinatorQueuesResolveWaitResult,
+  type CoordinatorQueuesRetrySteerInput,
+  type CoordinatorQueuesRetrySteerResult,
+  CoordinatorSteerDelivery,
+  CoordinatorSteerStatus,
+  CoordinatorVisualArtifact,
+  CoordinatorWaitId,
+  CoordinatorWaitKind,
+  CoordinatorWaitStatus,
+  type CoordinatorWaitItem,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@deva/contracts";
+import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
+import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+
+import {
+  parseAttachmentFileExtension,
+  parseThreadSegmentFromAttachmentId,
+  resolveAttachmentPathById,
+  toSafeThreadAttachmentSegment,
+} from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
+import { SAFE_IMAGE_FILE_EXTENSIONS } from "../imageMime.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
+
+const MAX_OPEN_WAITS_PER_THREAD = 100;
+const MAX_OPEN_NEEDS_YOU_PER_THREAD = 50;
+const MAX_DECISIONS_PER_THREAD = 500;
+const MAX_STEER_ERROR_CHARS = 500;
+
+export interface AddWaitInput {
+  readonly threadId: ThreadId;
+  readonly projectId?: ProjectId | null | undefined;
+  readonly label: string;
+  readonly kind: CoordinatorWaitKind;
+  readonly targetKey: string;
+  readonly targetThreadId?: ThreadId | null | undefined;
+  readonly targetUrl?: string | null | undefined;
+  readonly summary?: string | null | undefined;
+  readonly wakeOnResolve?: boolean | undefined;
+}
+
+export interface ListWaitsInput {
+  readonly threadId?: ThreadId | undefined;
+  readonly status?: CoordinatorWaitStatus | undefined;
+}
+
+export interface AddNeedsYouInput {
+  readonly threadId: ThreadId;
+  readonly projectId?: ProjectId | null | undefined;
+  readonly title: string;
+  readonly summary: string;
+  readonly category: CoordinatorNeedsYouCategory;
+  readonly priority?: CoordinatorNeedsYouPriority | undefined;
+  readonly options?: ReadonlyArray<CoordinatorNeedsYouOption> | undefined;
+  readonly allowCustomAnswer?: boolean | undefined;
+  readonly defaultTaken?: string | null | undefined;
+  readonly visualArtifact?: CoordinatorVisualArtifact | null | undefined;
+}
+
+export interface ListNeedsYouInput {
+  readonly threadId?: ThreadId | undefined;
+  readonly status?: CoordinatorNeedsYouStatus | undefined;
+  readonly category?: CoordinatorNeedsYouCategory | undefined;
+}
+
+export interface RecordDecisionInput {
+  readonly threadId: ThreadId;
+  readonly projectId?: ProjectId | null | undefined;
+  readonly actor?: CoordinatorDecisionActor | undefined;
+  readonly category?: CoordinatorNeedsYouCategory | undefined;
+  readonly title: string;
+  readonly chosenOption: string;
+  readonly rationale: string;
+  readonly alternatives?: ReadonlyArray<string> | undefined;
+  readonly reversible?: boolean | undefined;
+  readonly visualArtifact?: CoordinatorVisualArtifact | null | undefined;
+}
+
+export interface ListDecisionsInput {
+  readonly threadId?: ThreadId | undefined;
+  readonly status?: CoordinatorDecisionStatus | undefined;
+  readonly category?: CoordinatorNeedsYouCategory | undefined;
+}
+
+export interface ResolveWaitsByTargetInput {
+  readonly kind: CoordinatorWaitKind;
+  readonly targetKey: string;
+  readonly resolutionSummary: string;
+  readonly eventId?: string | undefined;
+  readonly wakeOwners?: boolean | undefined;
+}
+
+export class CoordinatorQueueService extends Context.Service<
+  CoordinatorQueueService,
+  {
+    readonly getSnapshot: (
+      input?: CoordinatorQueuesQueryInput,
+    ) => Effect.Effect<CoordinatorQueueSnapshot, CoordinatorQueueError>;
+    readonly subscribe: (
+      input?: CoordinatorQueuesQueryInput,
+    ) => Stream.Stream<CoordinatorQueueSnapshot, CoordinatorQueueError>;
+    readonly subscribeMutations: () => Stream.Stream<void>;
+
+    readonly addWait: (
+      input: AddWaitInput,
+    ) => Effect.Effect<CoordinatorWaitItem, CoordinatorQueueError>;
+    readonly resolveWait: (
+      input: CoordinatorQueuesResolveWaitInput,
+    ) => Effect.Effect<CoordinatorQueuesResolveWaitResult, CoordinatorQueueError>;
+    readonly listWaits: (
+      input?: ListWaitsInput,
+    ) => Effect.Effect<ReadonlyArray<CoordinatorWaitItem>, CoordinatorQueueError>;
+
+    readonly addNeedsYou: (
+      input: AddNeedsYouInput,
+    ) => Effect.Effect<CoordinatorNeedsYouItem, CoordinatorQueueError>;
+    readonly resolveNeedsYou: (
+      input: CoordinatorQueuesResolveNeedsYouInput,
+    ) => Effect.Effect<CoordinatorQueuesResolveNeedsYouResult, CoordinatorQueueError>;
+    readonly dismissNeedsYou: (
+      input: CoordinatorQueuesDismissNeedsYouInput,
+    ) => Effect.Effect<CoordinatorQueuesDismissNeedsYouResult, CoordinatorQueueError>;
+    readonly listNeedsYou: (
+      input?: ListNeedsYouInput,
+    ) => Effect.Effect<ReadonlyArray<CoordinatorNeedsYouItem>, CoordinatorQueueError>;
+
+    readonly recordDecision: (
+      input: RecordDecisionInput,
+    ) => Effect.Effect<CoordinatorDecisionItem, CoordinatorQueueError>;
+    readonly overrideDecision: (
+      input: CoordinatorQueuesOverrideDecisionInput,
+    ) => Effect.Effect<CoordinatorQueuesOverrideDecisionResult, CoordinatorQueueError>;
+    readonly listDecisions: (
+      input?: ListDecisionsInput,
+    ) => Effect.Effect<ReadonlyArray<CoordinatorDecisionItem>, CoordinatorQueueError>;
+
+    readonly retrySteer: (
+      input: CoordinatorQueuesRetrySteerInput,
+    ) => Effect.Effect<CoordinatorQueuesRetrySteerResult, CoordinatorQueueError>;
+
+    readonly resolveWaitsByTarget: (
+      input: ResolveWaitsByTargetInput,
+    ) => Effect.Effect<ReadonlyArray<CoordinatorWaitItem>, CoordinatorQueueError>;
+    readonly onExternalEvent: (
+      event: CoordinatorExternalEvent,
+    ) => Effect.Effect<ReadonlyArray<CoordinatorWaitItem>, CoordinatorQueueError>;
+  }
+>()("deva/orchestration-v2/CoordinatorQueueService") {}
+
+const WaitRow = Schema.Struct({
+  id: CoordinatorWaitId,
+  threadId: ThreadId,
+  projectId: Schema.NullOr(ProjectId),
+  label: Schema.String,
+  kind: CoordinatorWaitKind,
+  targetKey: Schema.String,
+  targetThreadId: Schema.NullOr(ThreadId),
+  targetUrl: Schema.NullOr(Schema.String),
+  summary: Schema.NullOr(Schema.String),
+  status: CoordinatorWaitStatus,
+  wakeOnResolve: Schema.Number,
+  resolutionSummary: Schema.NullOr(Schema.String),
+  resolvedByEventId: Schema.NullOr(Schema.String),
+  wakeStatus: CoordinatorSteerStatus,
+  wakeError: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+  resolvedAt: Schema.NullOr(Schema.String),
+});
+
+const NeedsYouRow = Schema.Struct({
+  id: CoordinatorNeedsYouId,
+  threadId: ThreadId,
+  projectId: Schema.NullOr(ProjectId),
+  title: Schema.String,
+  summary: Schema.String,
+  category: CoordinatorNeedsYouCategory,
+  priority: CoordinatorNeedsYouPriority,
+  options: Schema.fromJsonString(Schema.Array(CoordinatorNeedsYouOption)),
+  allowCustomAnswer: Schema.Number,
+  defaultTaken: Schema.NullOr(Schema.String),
+  visualArtifact: Schema.NullOr(Schema.fromJsonString(CoordinatorVisualArtifact)),
+  status: CoordinatorNeedsYouStatus,
+  chosenOptionId: Schema.NullOr(Schema.String),
+  humanNote: Schema.NullOr(Schema.String),
+  steerStatus: CoordinatorSteerStatus,
+  steerDelivery: Schema.NullOr(CoordinatorSteerDelivery),
+  steerRunId: Schema.NullOr(RunId),
+  steerError: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+  resolvedAt: Schema.NullOr(Schema.String),
+});
+
+const DecisionRow = Schema.Struct({
+  id: CoordinatorDecisionId,
+  threadId: ThreadId,
+  projectId: Schema.NullOr(ProjectId),
+  sourceNeedsYouId: Schema.NullOr(CoordinatorNeedsYouId),
+  actor: CoordinatorDecisionActor,
+  category: CoordinatorNeedsYouCategory,
+  title: Schema.String,
+  chosenOption: Schema.String,
+  rationale: Schema.String,
+  alternatives: Schema.fromJsonString(Schema.Array(Schema.String)),
+  reversible: Schema.Number,
+  visualArtifact: Schema.NullOr(Schema.fromJsonString(CoordinatorVisualArtifact)),
+  status: CoordinatorDecisionStatus,
+  version: Schema.Int,
+  overrideChoice: Schema.NullOr(Schema.String),
+  overrideNote: Schema.NullOr(Schema.String),
+  overriddenAt: Schema.NullOr(Schema.String),
+  steerStatus: CoordinatorSteerStatus,
+  steerDelivery: Schema.NullOr(CoordinatorSteerDelivery),
+  steerRunId: Schema.NullOr(RunId),
+  steerError: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+
+const decodeWaitRows = Schema.decodeUnknownEffect(Schema.Array(WaitRow));
+const decodeNeedsYouRows = Schema.decodeUnknownEffect(Schema.Array(NeedsYouRow));
+const decodeDecisionRows = Schema.decodeUnknownEffect(Schema.Array(DecisionRow));
+const encodeOptions = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Array(CoordinatorNeedsYouOption)),
+);
+const encodeAlternatives = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
+const encodeVisualArtifact = Schema.encodeEffect(Schema.fromJsonString(CoordinatorVisualArtifact));
+
+const toWaitItem = (row: typeof WaitRow.Type): CoordinatorWaitItem => ({
+  id: row.id,
+  threadId: row.threadId,
+  projectId: row.projectId,
+  label: row.label,
+  kind: row.kind,
+  targetKey: row.targetKey,
+  targetThreadId: row.targetThreadId,
+  targetUrl: row.targetUrl,
+  summary: row.summary,
+  status: row.status,
+  wakeOnResolve: row.wakeOnResolve === 1,
+  resolutionSummary: row.resolutionSummary,
+  resolvedByEventId: row.resolvedByEventId,
+  wakeStatus: row.wakeStatus,
+  wakeError: row.wakeError,
+  createdAt: row.createdAt,
+  updatedAt: row.updatedAt,
+  resolvedAt: row.resolvedAt,
+});
+
+const toNeedsYouItem = (row: typeof NeedsYouRow.Type): CoordinatorNeedsYouItem => ({
+  id: row.id,
+  threadId: row.threadId,
+  projectId: row.projectId,
+  title: row.title,
+  summary: row.summary,
+  category: row.category,
+  priority: row.priority,
+  options: row.options,
+  allowCustomAnswer: row.allowCustomAnswer === 1,
+  defaultTaken: row.defaultTaken,
+  visualArtifact: row.visualArtifact,
+  status: row.status,
+  chosenOptionId: row.chosenOptionId,
+  humanNote: row.humanNote,
+  steerStatus: row.steerStatus,
+  steerDelivery: row.steerDelivery,
+  steerRunId: row.steerRunId,
+  steerError: row.steerError,
+  createdAt: row.createdAt,
+  updatedAt: row.updatedAt,
+  resolvedAt: row.resolvedAt,
+});
+
+const toDecisionItem = (row: typeof DecisionRow.Type): CoordinatorDecisionItem => ({
+  id: row.id,
+  threadId: row.threadId,
+  projectId: row.projectId,
+  sourceNeedsYouId: row.sourceNeedsYouId,
+  actor: row.actor,
+  category: row.category,
+  title: row.title,
+  chosenOption: row.chosenOption,
+  rationale: row.rationale,
+  alternatives: row.alternatives,
+  reversible: row.reversible === 1,
+  visualArtifact: row.visualArtifact,
+  status: row.status,
+  version: row.version,
+  overrideChoice: row.overrideChoice,
+  overrideNote: row.overrideNote,
+  overriddenAt: row.overriddenAt,
+  steerStatus: row.steerStatus,
+  steerDelivery: row.steerDelivery,
+  steerRunId: row.steerRunId,
+  steerError: row.steerError,
+  createdAt: row.createdAt,
+  updatedAt: row.updatedAt,
+});
+
+const isDomainError = (error: unknown): error is CoordinatorQueueError =>
+  typeof error === "object" &&
+  error !== null &&
+  "_tag" in error &&
+  (error._tag === "CoordinatorQueueNotFoundError" ||
+    error._tag === "CoordinatorQueueConflictError" ||
+    error._tag === "CoordinatorQueueValidationError" ||
+    error._tag === "CoordinatorQueuePersistenceError");
+
+const mapPersistenceError =
+  (operation: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, CoordinatorQueueError, R> =>
+    effect.pipe(
+      Effect.mapError((cause) =>
+        isDomainError(cause) ? cause : new CoordinatorQueuePersistenceError({ operation, cause }),
+      ),
+    );
+
+const formatErrorSummary = (error: unknown): string => {
+  const raw =
+    typeof error === "object" &&
+    error !== null &&
+    "message" in error &&
+    typeof error.message === "string" &&
+    error.message.trim().length > 0
+      ? error.message.trim()
+      : "Failed to deliver steer message to thread.";
+  return raw.slice(0, MAX_STEER_ERROR_CHARS);
+};
+
+const needsYouCommandId = (id: CoordinatorNeedsYouId) => CommandId.make(`coord:needs-you:${id}`);
+const needsYouMessageId = (id: CoordinatorNeedsYouId) => MessageId.make(`coord:needs-you:${id}`);
+
+const decisionOverrideCommandId = (id: CoordinatorDecisionId, version: number) =>
+  CommandId.make(`coord:decision-override:${id}:v${version}`);
+const decisionOverrideMessageId = (id: CoordinatorDecisionId, version: number) =>
+  MessageId.make(`coord:decision-override:${id}:v${version}`);
+
+const waitWakeCommandId = (id: CoordinatorWaitId) => CommandId.make(`coord:wait:${id}`);
+const waitWakeMessageId = (id: CoordinatorWaitId) => MessageId.make(`coord:wait:${id}`);
+
+const formatNeedsYouSteerText = (
+  item: CoordinatorNeedsYouItem,
+  chosenLabel: string | null,
+): string =>
+  [
+    `[Coordinator Decision · Needs-You Resolved] ${item.title}`,
+    ...(chosenLabel !== null ? [`Chosen option: ${chosenLabel}`] : []),
+    ...(item.humanNote !== null && item.humanNote.trim().length > 0
+      ? [`User note: ${item.humanNote.trim()}`]
+      : []),
+    `Item ID: ${item.id}`,
+  ].join("\n");
+
+const formatDecisionOverrideSteerText = (decision: CoordinatorDecisionItem): string =>
+  [
+    `[Coordinator Decision Overridden] ${decision.title}`,
+    `Previous choice: ${decision.chosenOption}`,
+    `New choice: ${decision.overrideChoice ?? ""}`,
+    ...(decision.overrideNote !== null && decision.overrideNote.trim().length > 0
+      ? [`Override note: ${decision.overrideNote.trim()}`]
+      : []),
+    `Decision ID: ${decision.id} (v${decision.version})`,
+  ].join("\n");
+
+const formatWaitWakeText = (wait: CoordinatorWaitItem): string =>
+  [
+    `[Coordinator Wait Resolved] ${wait.label}`,
+    `Target: ${wait.kind}:${wait.targetKey}`,
+    ...(wait.resolutionSummary !== null && wait.resolutionSummary.trim().length > 0
+      ? [`Summary: ${wait.resolutionSummary.trim()}`]
+      : []),
+    `Wait ID: ${wait.id}`,
+  ].join("\n");
+
+const trimOrNull = (value: string | null | undefined): string | null => {
+  if (value === null || value === undefined) return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
+const WAIT_SELECT_COLUMNS = `
+  item_id AS "id",
+  thread_id AS "threadId",
+  project_id AS "projectId",
+  label,
+  kind,
+  target_key AS "targetKey",
+  target_thread_id AS "targetThreadId",
+  target_url AS "targetUrl",
+  summary,
+  status,
+  wake_on_resolve AS "wakeOnResolve",
+  resolution_summary AS "resolutionSummary",
+  resolved_by_event_id AS "resolvedByEventId",
+  wake_status AS "wakeStatus",
+  wake_error AS "wakeError",
+  created_at AS "createdAt",
+  updated_at AS "updatedAt",
+  resolved_at AS "resolvedAt"
+`;
+
+const NEEDS_YOU_SELECT_COLUMNS = `
+  item_id AS "id",
+  thread_id AS "threadId",
+  project_id AS "projectId",
+  title,
+  summary,
+  category,
+  priority,
+  options_json AS "options",
+  allow_custom_answer AS "allowCustomAnswer",
+  default_taken AS "defaultTaken",
+  visual_artifact_json AS "visualArtifact",
+  status,
+  chosen_option_id AS "chosenOptionId",
+  human_note AS "humanNote",
+  steer_status AS "steerStatus",
+  steer_delivery AS "steerDelivery",
+  steer_run_id AS "steerRunId",
+  steer_error AS "steerError",
+  created_at AS "createdAt",
+  updated_at AS "updatedAt",
+  resolved_at AS "resolvedAt"
+`;
+
+const DECISION_SELECT_COLUMNS = `
+  decision_id AS "id",
+  thread_id AS "threadId",
+  project_id AS "projectId",
+  source_needs_you_id AS "sourceNeedsYouId",
+  actor,
+  category,
+  title,
+  chosen_option AS "chosenOption",
+  rationale,
+  alternatives_json AS "alternatives",
+  reversible,
+  visual_artifact_json AS "visualArtifact",
+  status,
+  version,
+  override_choice AS "overrideChoice",
+  override_note AS "overrideNote",
+  overridden_at AS "overriddenAt",
+  steer_status AS "steerStatus",
+  steer_delivery AS "steerDelivery",
+  steer_run_id AS "steerRunId",
+  steer_error AS "steerError",
+  created_at AS "createdAt",
+  updated_at AS "updatedAt"
+`;
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const random = yield* SecureRandom.SecureRandom;
+  const config = yield* ServerConfig.ServerConfig;
+  const path = yield* Path.Path;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+
+  const sequenceRef = yield* Ref.make(0);
+  // Every change re-emits the current snapshot, so slow subscribers coalesce to the latest signal.
+  const changes = yield* PubSub.sliding<void>(1);
+  const notifyChanged = Ref.update(sequenceRef, (seq) => seq + 1).pipe(
+    Effect.andThen(PubSub.publish(changes, undefined)),
+    Effect.asVoid,
+  );
+
+  // Untraced: internal helper shared by public traced service operations.
+  const resolveProjectId = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    explicit: ProjectId | null | undefined,
+  ) {
+    if (explicit !== undefined && explicit !== null) return explicit;
+    const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+    return shell !== null && shell.deletedAt === null ? shell.projectId : null;
+  });
+
+  // Untraced: internal helper shared by addNeedsYou and recordDecision.
+  const validateVisualArtifact = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    visualArtifact: CoordinatorVisualArtifact | null | undefined,
+  ) {
+    if (visualArtifact === undefined || visualArtifact === null) return;
+    if (visualArtifact.kind === "diff") {
+      if (visualArtifact.diff.length > COORDINATOR_VISUAL_DIFF_MAX_LENGTH) {
+        return yield* new CoordinatorQueueValidationError({
+          field: "visualArtifact.diff",
+          reason: `Diff exceeds maximum length of ${COORDINATOR_VISUAL_DIFF_MAX_LENGTH} characters.`,
+        });
+      }
+      return;
+    }
+    const expectedSegment = toSafeThreadAttachmentSegment(threadId);
+    const actualSegment = parseThreadSegmentFromAttachmentId(visualArtifact.attachmentId);
+    if (expectedSegment === null || actualSegment !== expectedSegment) {
+      return yield* new CoordinatorQueueValidationError({
+        field: "visualArtifact.attachmentId",
+        reason: "Visual artifact attachment must belong to the target thread.",
+      });
+    }
+    const resolvedPath = resolveAttachmentPathById({
+      attachmentsDir: config.attachmentsDir,
+      attachmentId: visualArtifact.attachmentId,
+    });
+    if (resolvedPath === null) {
+      return yield* new CoordinatorQueueValidationError({
+        field: "visualArtifact.attachmentId",
+        reason: "Visual artifact attachment was not found.",
+      });
+    }
+    const parsedExt = parseAttachmentFileExtension(visualArtifact.attachmentId);
+    const pathExt = path.extname(resolvedPath).toLowerCase();
+    const idExt = parsedExt === null ? pathExt : `.${parsedExt}`;
+    if (visualArtifact.kind === "html") {
+      if (idExt !== ".html" || pathExt !== ".html") {
+        return yield* new CoordinatorQueueValidationError({
+          field: "visualArtifact.attachmentId",
+          reason: 'HTML visual artifact must reference an ".html" attachment.',
+        });
+      }
+      return;
+    }
+    if (!SAFE_IMAGE_FILE_EXTENSIONS.has(idExt) || !SAFE_IMAGE_FILE_EXTENSIONS.has(pathExt)) {
+      return yield* new CoordinatorQueueValidationError({
+        field: "visualArtifact.attachmentId",
+        reason: "Image visual artifact must reference a supported image attachment.",
+      });
+    }
+  });
+
+  // Untraced: post-commit thread delivery shared by resolve/override/wake/retry operations.
+  const deliverSteer = Effect.fnUntraced(function* (input: {
+    readonly threadId: ThreadId;
+    readonly projectId: ProjectId | null;
+    readonly commandId: CommandId;
+    readonly messageId: MessageId;
+    readonly text: string;
+    readonly createdBy: "user" | "system";
+  }) {
+    const projectId = yield* resolveProjectId(input.threadId, input.projectId);
+    if (projectId === null) {
+      return {
+        ok: false as const,
+        error: `Thread ${input.threadId} was not found.`,
+      };
+    }
+    const sent = yield* threads
+      .sendToThread({
+        projectId,
+        commandId: input.commandId,
+        threadId: input.threadId,
+        messageId: input.messageId,
+        text: input.text,
+        attachments: [],
+        mode: "auto",
+        createdBy: input.createdBy,
+        creationSource: "server",
+      })
+      .pipe(Effect.result);
+    if (Result.isSuccess(sent)) {
+      return {
+        ok: true as const,
+        delivery: sent.success.delivery,
+        runId: sent.success.run.id,
+      };
+    }
+    return {
+      ok: false as const,
+      error: formatErrorSummary(sent.failure),
+    };
+  });
+
+  const listWaits: CoordinatorQueueService["Service"]["listWaits"] = Effect.fn(
+    "CoordinatorQueueService.listWaits",
+  )(function* (input = {}) {
+    const rows = yield* sql`
+      SELECT ${sql.unsafe(WAIT_SELECT_COLUMNS)}
+      FROM coordinator_wait_items
+      WHERE (${input.threadId ?? null} IS NULL OR thread_id = ${input.threadId ?? null})
+        AND (${input.status ?? null} IS NULL OR status = ${input.status ?? null})
+      ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END ASC, updated_at DESC
+    `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("listWaits"));
+    const decoded = yield* decodeWaitRows(rows).pipe(mapPersistenceError("listWaits"));
+    return decoded.map(toWaitItem);
+  });
+
+  const listNeedsYou: CoordinatorQueueService["Service"]["listNeedsYou"] = Effect.fn(
+    "CoordinatorQueueService.listNeedsYou",
+  )(function* (input = {}) {
+    const rows = yield* sql`
+      SELECT ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
+      FROM coordinator_needs_you_items
+      WHERE (${input.threadId ?? null} IS NULL OR thread_id = ${input.threadId ?? null})
+        AND (${input.status ?? null} IS NULL OR status = ${input.status ?? null})
+        AND (${input.category ?? null} IS NULL OR category = ${input.category ?? null})
+      ORDER BY
+        CASE WHEN status = 'open' THEN 0 ELSE 1 END ASC,
+        CASE priority
+          WHEN 'urgent' THEN 0
+          WHEN 'high' THEN 1
+          WHEN 'normal' THEN 2
+          ELSE 3
+        END ASC,
+        created_at DESC
+    `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("listNeedsYou"));
+    const decoded = yield* decodeNeedsYouRows(rows).pipe(mapPersistenceError("listNeedsYou"));
+    return decoded.map(toNeedsYouItem);
+  });
+
+  const listDecisions: CoordinatorQueueService["Service"]["listDecisions"] = Effect.fn(
+    "CoordinatorQueueService.listDecisions",
+  )(function* (input = {}) {
+    const rows = yield* sql`
+      SELECT ${sql.unsafe(DECISION_SELECT_COLUMNS)}
+      FROM coordinator_decisions
+      WHERE (${input.threadId ?? null} IS NULL OR thread_id = ${input.threadId ?? null})
+        AND (${input.status ?? null} IS NULL OR status = ${input.status ?? null})
+        AND (${input.category ?? null} IS NULL OR category = ${input.category ?? null})
+      ORDER BY updated_at DESC
+    `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("listDecisions"));
+    const decoded = yield* decodeDecisionRows(rows).pipe(mapPersistenceError("listDecisions"));
+    return decoded.map(toDecisionItem);
+  });
+
+  const getSnapshot: CoordinatorQueueService["Service"]["getSnapshot"] = Effect.fn(
+    "CoordinatorQueueService.getSnapshot",
+  )(function* (input = {}) {
+    const threadId = input.threadId ?? null;
+    const includeResolved = input.includeResolved === true;
+    const sequence = yield* Ref.get(sequenceRef);
+    const [
+      waitCountRows,
+      needsYouCountRows,
+      decisionCountRows,
+      waitRows,
+      needsYouRows,
+      decisionRows,
+    ] = yield* Effect.all([
+      sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS "count"
+          FROM coordinator_wait_items
+          WHERE status = 'open' AND (${threadId} IS NULL OR thread_id = ${threadId})
+        `.pipe(NodeSqliteClient.readOnly),
+      sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS "count"
+          FROM coordinator_needs_you_items
+          WHERE status = 'open' AND (${threadId} IS NULL OR thread_id = ${threadId})
+        `.pipe(NodeSqliteClient.readOnly),
+      sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS "count"
+          FROM coordinator_decisions
+          WHERE status = 'active' AND (${threadId} IS NULL OR thread_id = ${threadId})
+        `.pipe(NodeSqliteClient.readOnly),
+      sql`
+          SELECT ${sql.unsafe(WAIT_SELECT_COLUMNS)}
+          FROM coordinator_wait_items
+          WHERE (${threadId} IS NULL OR thread_id = ${threadId})
+            AND (${includeResolved ? 1 : 0} = 1 OR status = 'open')
+          ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END ASC, updated_at DESC
+        `.pipe(NodeSqliteClient.readOnly),
+      sql`
+          SELECT ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
+          FROM coordinator_needs_you_items
+          WHERE (${threadId} IS NULL OR thread_id = ${threadId})
+            AND (${includeResolved ? 1 : 0} = 1 OR status = 'open')
+          ORDER BY
+            CASE WHEN status = 'open' THEN 0 ELSE 1 END ASC,
+            CASE priority
+              WHEN 'urgent' THEN 0
+              WHEN 'high' THEN 1
+              WHEN 'normal' THEN 2
+              ELSE 3
+            END ASC,
+            created_at DESC
+        `.pipe(NodeSqliteClient.readOnly),
+      sql`
+          SELECT ${sql.unsafe(DECISION_SELECT_COLUMNS)}
+          FROM coordinator_decisions
+          WHERE (${threadId} IS NULL OR thread_id = ${threadId})
+            AND (${includeResolved ? 1 : 0} = 1 OR status = 'active')
+          ORDER BY updated_at DESC
+        `.pipe(NodeSqliteClient.readOnly),
+    ]).pipe(mapPersistenceError("getSnapshot"));
+    const [waits, needsYou, decisions] = yield* Effect.all([
+      decodeWaitRows(waitRows),
+      decodeNeedsYouRows(needsYouRows),
+      decodeDecisionRows(decisionRows),
+    ]).pipe(mapPersistenceError("getSnapshot"));
+    return {
+      sequence,
+      counts: {
+        openNeedsYou: needsYouCountRows[0]?.count ?? 0,
+        openWaits: waitCountRows[0]?.count ?? 0,
+        activeDecisions: decisionCountRows[0]?.count ?? 0,
+      },
+      waits: waits.map(toWaitItem),
+      needsYou: needsYou.map(toNeedsYouItem),
+      decisions: decisions.map(toDecisionItem),
+    };
+  });
+
+  const subscribe: CoordinatorQueueService["Service"]["subscribe"] = (input) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        // Subscribe before reading so a mutation between the two is never missed.
+        const subscription = yield* PubSub.subscribe(changes);
+        return Stream.concat(
+          Stream.fromEffect(getSnapshot(input)),
+          Stream.fromSubscription(subscription).pipe(Stream.mapEffect(() => getSnapshot(input))),
+        );
+      }),
+    );
+
+  const subscribeMutations: CoordinatorQueueService["Service"]["subscribeMutations"] = () =>
+    Stream.unwrap(Effect.map(PubSub.subscribe(changes), Stream.fromSubscription));
+
+  const addWait: CoordinatorQueueService["Service"]["addWait"] = Effect.fn(
+    "CoordinatorQueueService.addWait",
+  )(function* (input) {
+    const label = input.label.trim();
+    const targetKey = input.targetKey.trim();
+    if (label.length === 0) {
+      return yield* new CoordinatorQueueValidationError({
+        field: "label",
+        reason: "Wait label must not be blank.",
+      });
+    }
+    if (targetKey.length === 0) {
+      return yield* new CoordinatorQueueValidationError({
+        field: "targetKey",
+        reason: "Wait targetKey must not be blank.",
+      });
+    }
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const projectId = yield* resolveProjectId(input.threadId, input.projectId);
+    const targetThreadId = input.targetThreadId ?? null;
+    const targetUrl = trimOrNull(input.targetUrl);
+    const summary = trimOrNull(input.summary);
+    const wakeOnResolve = input.wakeOnResolve === false ? 0 : 1;
+
+    const write = Effect.gen(function* () {
+      const existing = yield* sql`
+        SELECT ${sql.unsafe(WAIT_SELECT_COLUMNS)}
+        FROM coordinator_wait_items
+        WHERE thread_id = ${input.threadId}
+          AND kind = ${input.kind}
+          AND target_key = ${targetKey}
+          AND status = 'open'
+        LIMIT 1
+      `;
+      if (existing.length > 0) {
+        const [updated] = yield* sql`
+          UPDATE coordinator_wait_items
+          SET label = ${label},
+            project_id = COALESCE(${projectId}, project_id),
+            target_thread_id = COALESCE(${targetThreadId}, target_thread_id),
+            target_url = COALESCE(${targetUrl}, target_url),
+            summary = COALESCE(${summary}, summary),
+            wake_on_resolve = ${wakeOnResolve},
+            updated_at = ${now}
+          WHERE thread_id = ${input.threadId}
+            AND kind = ${input.kind}
+            AND target_key = ${targetKey}
+            AND status = 'open'
+          RETURNING ${sql.unsafe(WAIT_SELECT_COLUMNS)}
+        `;
+        const [decoded] = yield* decodeWaitRows(updated === undefined ? [] : [updated]);
+        if (decoded === undefined) {
+          return yield* new CoordinatorQueuePersistenceError({ operation: "addWait.dedupe" });
+        }
+        return toWaitItem(decoded);
+      }
+      const counted = yield* sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS "count"
+        FROM coordinator_wait_items
+        WHERE thread_id = ${input.threadId} AND status = 'open'
+      `;
+      if ((counted[0]?.count ?? 0) >= MAX_OPEN_WAITS_PER_THREAD) {
+        return yield* new CoordinatorQueueValidationError({
+          field: "threadId",
+          reason: `Thread already has ${MAX_OPEN_WAITS_PER_THREAD} open waits. Resolve or cancel one first.`,
+        });
+      }
+      const id = CoordinatorWaitId.make(`wait:${yield* random.uuidV4()}`);
+      const [inserted] = yield* sql`
+        INSERT INTO coordinator_wait_items (
+          item_id, thread_id, project_id, label, kind, target_key,
+          target_thread_id, target_url, summary, status, wake_on_resolve,
+          resolution_summary, resolved_by_event_id, wake_status, wake_error,
+          created_at, updated_at, resolved_at
+        )
+        VALUES (
+          ${id}, ${input.threadId}, ${projectId}, ${label}, ${input.kind}, ${targetKey},
+          ${targetThreadId}, ${targetUrl}, ${summary}, 'open', ${wakeOnResolve},
+          NULL, NULL, 'none', NULL,
+          ${now}, ${now}, NULL
+        )
+        RETURNING ${sql.unsafe(WAIT_SELECT_COLUMNS)}
+      `;
+      const [decoded] = yield* decodeWaitRows(inserted === undefined ? [] : [inserted]);
+      if (decoded === undefined) {
+        return yield* new CoordinatorQueuePersistenceError({ operation: "addWait.insert" });
+      }
+      return toWaitItem(decoded);
+    });
+
+    return yield* sql.withTransaction(write).pipe(
+      mapPersistenceError("addWait"),
+      Effect.tap(() => notifyChanged),
+      Effect.uninterruptible,
+    );
+  });
+
+  // Untraced: post-commit wake delivery shared by resolveWait, resolveWaitsByTarget, and retrySteer.
+  const deliverWaitWake = Effect.fnUntraced(function* (wait: CoordinatorWaitItem) {
+    const delivered = yield* deliverSteer({
+      threadId: wait.threadId,
+      projectId: wait.projectId,
+      commandId: waitWakeCommandId(wait.id),
+      messageId: waitWakeMessageId(wait.id),
+      text: formatWaitWakeText(wait),
+      createdBy: "system",
+    });
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const wakeStatus: CoordinatorSteerStatus = delivered.ok ? "sent" : "failed";
+    const wakeError = delivered.ok ? null : delivered.error;
+    const rows = yield* sql`
+      UPDATE coordinator_wait_items
+      SET wake_status = ${wakeStatus},
+        wake_error = ${wakeError},
+        updated_at = ${now}
+      WHERE item_id = ${wait.id}
+      RETURNING ${sql.unsafe(WAIT_SELECT_COLUMNS)}
+    `.pipe(
+      mapPersistenceError("deliverWaitWake"),
+      Effect.tap(() => notifyChanged),
+      Effect.uninterruptible,
+    );
+    const [decoded] = yield* decodeWaitRows(rows).pipe(mapPersistenceError("deliverWaitWake"));
+    return decoded === undefined
+      ? { ...wait, wakeStatus, wakeError, updatedAt: now }
+      : toWaitItem(decoded);
+  });
+
+  const resolveWait: CoordinatorQueueService["Service"]["resolveWait"] = Effect.fn(
+    "CoordinatorQueueService.resolveWait",
+  )(function* (input) {
+    const nextStatus = input.status ?? "resolved";
+    const resolutionSummary = trimOrNull(input.resolutionSummary);
+    const now = DateTime.formatIso(yield* DateTime.now);
+
+    const write = Effect.gen(function* () {
+      const existingRows = yield* sql<{ readonly status: string; readonly wakeOnResolve: number }>`
+        SELECT status, wake_on_resolve AS "wakeOnResolve"
+        FROM coordinator_wait_items
+        WHERE item_id = ${input.id}
+      `;
+      const existing = existingRows[0];
+      if (existing === undefined) {
+        return yield* new CoordinatorQueueNotFoundError({ entity: "wait", id: input.id });
+      }
+      if (existing.status !== "open") {
+        return yield* new CoordinatorQueueConflictError({
+          entity: "wait",
+          id: input.id,
+          reason: `Wait item is already ${existing.status}.`,
+        });
+      }
+      const shouldWake =
+        nextStatus === "resolved" && (input.wakeOwner ?? existing.wakeOnResolve === 1);
+      const initialWakeStatus: CoordinatorSteerStatus =
+        nextStatus === "cancelled" ? "none" : shouldWake ? "pending" : "skipped";
+      const updated = yield* sql`
+        UPDATE coordinator_wait_items
+        SET status = ${nextStatus},
+          resolution_summary = COALESCE(${resolutionSummary}, resolution_summary),
+          wake_status = ${initialWakeStatus},
+          wake_error = NULL,
+          updated_at = ${now},
+          resolved_at = ${now}
+        WHERE item_id = ${input.id} AND status = 'open'
+        RETURNING ${sql.unsafe(WAIT_SELECT_COLUMNS)}
+      `;
+      if (updated.length === 0) {
+        return yield* new CoordinatorQueueConflictError({
+          entity: "wait",
+          id: input.id,
+          reason: "Wait item was already resolved concurrently.",
+        });
+      }
+      const [decoded] = yield* decodeWaitRows(updated);
+      if (decoded === undefined) {
+        return yield* new CoordinatorQueuePersistenceError({ operation: "resolveWait" });
+      }
+      return { wait: toWaitItem(decoded), shouldWake };
+    });
+
+    const committed = yield* sql.withTransaction(write).pipe(
+      mapPersistenceError("resolveWait"),
+      Effect.tap(() => notifyChanged),
+      Effect.uninterruptible,
+    );
+    if (!committed.shouldWake) {
+      return { wait: committed.wait };
+    }
+    const finalWait = yield* deliverWaitWake(committed.wait);
+    return { wait: finalWait };
+  });
+
+  const addNeedsYou: CoordinatorQueueService["Service"]["addNeedsYou"] = Effect.fn(
+    "CoordinatorQueueService.addNeedsYou",
+  )(function* (input) {
+    const title = input.title.trim();
+    if (title.length === 0) {
+      return yield* new CoordinatorQueueValidationError({
+        field: "title",
+        reason: "Title must not be blank.",
+      });
+    }
+    const visualArtifact = input.visualArtifact ?? null;
+    if (
+      input.category === "ui" &&
+      (visualArtifact === null ||
+        (visualArtifact.kind !== "html" && visualArtifact.kind !== "image"))
+    ) {
+      return yield* new CoordinatorQueueValidationError({
+        field: "visualArtifact",
+        reason:
+          'Needs-you items with category "ui" require a visualArtifact of kind "html" or "image".',
+      });
+    }
+    yield* validateVisualArtifact(input.threadId, visualArtifact);
+
+    const options = input.options ?? [];
+    const seenOptionIds = new Set<string>();
+    for (const option of options) {
+      if (seenOptionIds.has(option.id)) {
+        return yield* new CoordinatorQueueValidationError({
+          field: "options",
+          reason: `Duplicate option id '${option.id}'.`,
+        });
+      }
+      seenOptionIds.add(option.id);
+    }
+
+    const optionsJson = yield* encodeOptions(options).pipe(mapPersistenceError("addNeedsYou"));
+    const visualArtifactJson =
+      visualArtifact === null
+        ? null
+        : yield* encodeVisualArtifact(visualArtifact).pipe(mapPersistenceError("addNeedsYou"));
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const projectId = yield* resolveProjectId(input.threadId, input.projectId);
+    const priority = input.priority ?? "normal";
+    const allowCustomAnswer = input.allowCustomAnswer === false ? 0 : 1;
+    const defaultTaken = trimOrNull(input.defaultTaken);
+
+    const write = Effect.gen(function* () {
+      const counted = yield* sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS "count"
+        FROM coordinator_needs_you_items
+        WHERE thread_id = ${input.threadId} AND status = 'open'
+      `;
+      if ((counted[0]?.count ?? 0) >= MAX_OPEN_NEEDS_YOU_PER_THREAD) {
+        return yield* new CoordinatorQueueValidationError({
+          field: "threadId",
+          reason: `Thread already has ${MAX_OPEN_NEEDS_YOU_PER_THREAD} open needs-you items. Resolve or dismiss one first.`,
+        });
+      }
+      const id = CoordinatorNeedsYouId.make(`needs-you:${yield* random.uuidV4()}`);
+      const inserted = yield* sql`
+        INSERT INTO coordinator_needs_you_items (
+          item_id, thread_id, project_id, title, summary, category, priority,
+          options_json, allow_custom_answer, default_taken, visual_artifact_json,
+          status, chosen_option_id, human_note, steer_status, steer_delivery,
+          steer_run_id, steer_error, created_at, updated_at, resolved_at
+        )
+        VALUES (
+          ${id}, ${input.threadId}, ${projectId}, ${title}, ${input.summary}, ${input.category}, ${priority},
+          ${optionsJson}, ${allowCustomAnswer}, ${defaultTaken}, ${visualArtifactJson},
+          'open', NULL, NULL, 'none', NULL,
+          NULL, NULL, ${now}, ${now}, NULL
+        )
+        RETURNING ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
+      `;
+      const [decoded] = yield* decodeNeedsYouRows(inserted);
+      if (decoded === undefined) {
+        return yield* new CoordinatorQueuePersistenceError({ operation: "addNeedsYou" });
+      }
+      return toNeedsYouItem(decoded);
+    });
+
+    return yield* sql.withTransaction(write).pipe(
+      mapPersistenceError("addNeedsYou"),
+      Effect.tap(() => notifyChanged),
+      Effect.uninterruptible,
+    );
+  });
+
+  // Untraced: post-commit steer delivery shared by resolveNeedsYou and retrySteer.
+  const deliverNeedsYouSteer = Effect.fnUntraced(function* (item: CoordinatorNeedsYouItem) {
+    const chosenOption =
+      item.chosenOptionId === null
+        ? undefined
+        : item.options.find((option) => option.id === item.chosenOptionId);
+    const chosenLabel = chosenOption?.label ?? item.chosenOptionId;
+    const delivered = yield* deliverSteer({
+      threadId: item.threadId,
+      projectId: item.projectId,
+      commandId: needsYouCommandId(item.id),
+      messageId: needsYouMessageId(item.id),
+      text: formatNeedsYouSteerText(item, chosenLabel),
+      createdBy: "user",
+    });
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const steerStatus: CoordinatorSteerStatus = delivered.ok ? "sent" : "failed";
+    const steerDelivery = delivered.ok ? delivered.delivery : null;
+    const steerRunId = delivered.ok ? delivered.runId : null;
+    const steerError = delivered.ok ? null : delivered.error;
+    const rows = yield* sql`
+      UPDATE coordinator_needs_you_items
+      SET steer_status = ${steerStatus},
+        steer_delivery = ${steerDelivery},
+        steer_run_id = ${steerRunId},
+        steer_error = ${steerError},
+        updated_at = ${now}
+      WHERE item_id = ${item.id}
+      RETURNING ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
+    `.pipe(
+      mapPersistenceError("deliverNeedsYouSteer"),
+      Effect.tap(() => notifyChanged),
+      Effect.uninterruptible,
+    );
+    const [decoded] = yield* decodeNeedsYouRows(rows).pipe(
+      mapPersistenceError("deliverNeedsYouSteer"),
+    );
+    return decoded === undefined
+      ? {
+          ...item,
+          steerStatus,
+          steerDelivery,
+          steerRunId,
+          steerError,
+          updatedAt: now,
+        }
+      : toNeedsYouItem(decoded);
+  });
+
+  const resolveNeedsYou: CoordinatorQueueService["Service"]["resolveNeedsYou"] = Effect.fn(
+    "CoordinatorQueueService.resolveNeedsYou",
+  )(function* (input) {
+    const chosenOptionId = trimOrNull(input.chosenOptionId);
+    const humanNote = trimOrNull(input.humanNote);
+    if (chosenOptionId === null && humanNote === null) {
+      return yield* new CoordinatorQueueValidationError({
+        field: "chosenOptionId",
+        reason: "Provide either chosenOptionId or a non-empty humanNote to resolve.",
+      });
+    }
+    const shouldSteer = input.steerThread !== false;
+    const initialSteerStatus: CoordinatorSteerStatus = shouldSteer ? "pending" : "skipped";
+    const now = DateTime.formatIso(yield* DateTime.now);
+
+    const write = Effect.gen(function* () {
+      const existingRows = yield* sql`
+        SELECT ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
+        FROM coordinator_needs_you_items
+        WHERE item_id = ${input.id}
+      `;
+      const [existingDecoded] = yield* decodeNeedsYouRows(existingRows);
+      if (existingDecoded === undefined) {
+        return yield* new CoordinatorQueueNotFoundError({ entity: "needs_you", id: input.id });
+      }
+      const existing = toNeedsYouItem(existingDecoded);
+      if (existing.status !== "open") {
+        return yield* new CoordinatorQueueConflictError({
+          entity: "needs_you",
+          id: input.id,
+          reason: `Needs-you item is already ${existing.status}.`,
+        });
+      }
+
+      const matchedOption =
+        chosenOptionId === null
+          ? undefined
+          : existing.options.find((option) => option.id === chosenOptionId);
+      if (chosenOptionId !== null && existing.options.length > 0 && matchedOption === undefined) {
+        return yield* new CoordinatorQueueValidationError({
+          field: "chosenOptionId",
+          reason: `Option '${chosenOptionId}' does not match any offered option.`,
+        });
+      }
+      if (chosenOptionId === null && !existing.allowCustomAnswer) {
+        return yield* new CoordinatorQueueValidationError({
+          field: "chosenOptionId",
+          reason: "Custom answers are disabled for this item; choose one of the offered options.",
+        });
+      }
+
+      const updatedRows = yield* sql`
+        UPDATE coordinator_needs_you_items
+        SET status = 'resolved',
+          chosen_option_id = ${chosenOptionId},
+          human_note = ${humanNote},
+          steer_status = ${initialSteerStatus},
+          steer_delivery = NULL,
+          steer_run_id = NULL,
+          steer_error = NULL,
+          updated_at = ${now},
+          resolved_at = ${now}
+        WHERE item_id = ${input.id} AND status = 'open'
+        RETURNING ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
+      `;
+      if (updatedRows.length === 0) {
+        return yield* new CoordinatorQueueConflictError({
+          entity: "needs_you",
+          id: input.id,
+          reason: "Needs-you item was already resolved concurrently.",
+        });
+      }
+      const [updatedDecoded] = yield* decodeNeedsYouRows(updatedRows);
+      if (updatedDecoded === undefined) {
+        return yield* new CoordinatorQueuePersistenceError({ operation: "resolveNeedsYou" });
+      }
+      const resolvedItem = toNeedsYouItem(updatedDecoded);
+
+      const decisionId = CoordinatorDecisionId.make(`decision:${yield* random.uuidV4()}`);
+      const chosenOptionLabel =
+        matchedOption?.label ?? chosenOptionId ?? (humanNote ?? "Custom answer").slice(0, 200);
+      const rationale =
+        humanNote ?? matchedOption?.description ?? "Resolved by user from Needs-You queue.";
+      const alternatives = existing.options
+        .filter((option) => option.id !== chosenOptionId)
+        .map((option) => option.label);
+      const alternativesJson = yield* encodeAlternatives(alternatives);
+      const visualArtifactJson =
+        existing.visualArtifact === null
+          ? null
+          : yield* encodeVisualArtifact(existing.visualArtifact);
+
+      const insertedDecisions = yield* sql`
+        INSERT INTO coordinator_decisions (
+          decision_id, thread_id, project_id, source_needs_you_id, actor, category,
+          title, chosen_option, rationale, alternatives_json, reversible, visual_artifact_json,
+          status, version, override_choice, override_note, overridden_at,
+          steer_status, steer_delivery, steer_run_id, steer_error,
+          created_at, updated_at
+        )
+        VALUES (
+          ${decisionId}, ${resolvedItem.threadId}, ${resolvedItem.projectId}, ${resolvedItem.id},
+          'user', ${resolvedItem.category}, ${resolvedItem.title}, ${chosenOptionLabel},
+          ${rationale}, ${alternativesJson}, 1, ${visualArtifactJson},
+          'active', 1, NULL, NULL, NULL,
+          'none', NULL, NULL, NULL,
+          ${now}, ${now}
+        )
+        RETURNING ${sql.unsafe(DECISION_SELECT_COLUMNS)}
+      `;
+      const [decisionDecoded] = yield* decodeDecisionRows(insertedDecisions);
+      if (decisionDecoded === undefined) {
+        return yield* new CoordinatorQueuePersistenceError({
+          operation: "resolveNeedsYou.decision",
+        });
+      }
+      return { item: resolvedItem, decision: toDecisionItem(decisionDecoded) };
+    });
+
+    const committed = yield* sql.withTransaction(write).pipe(
+      mapPersistenceError("resolveNeedsYou"),
+      Effect.tap(() => notifyChanged),
+      Effect.uninterruptible,
+    );
+    if (!shouldSteer) {
+      return committed;
+    }
+    const steeredItem = yield* deliverNeedsYouSteer(committed.item);
+    return { item: steeredItem, decision: committed.decision };
+  });
+
+  const dismissNeedsYou: CoordinatorQueueService["Service"]["dismissNeedsYou"] = Effect.fn(
+    "CoordinatorQueueService.dismissNeedsYou",
+  )(function* (input) {
+    const humanNote = trimOrNull(input.humanNote);
+    const now = DateTime.formatIso(yield* DateTime.now);
+
+    const write = Effect.gen(function* () {
+      const existingRows = yield* sql<{ readonly status: string }>`
+        SELECT status FROM coordinator_needs_you_items WHERE item_id = ${input.id}
+      `;
+      const existing = existingRows[0];
+      if (existing === undefined) {
+        return yield* new CoordinatorQueueNotFoundError({ entity: "needs_you", id: input.id });
+      }
+      if (existing.status !== "open") {
+        return yield* new CoordinatorQueueConflictError({
+          entity: "needs_you",
+          id: input.id,
+          reason: `Needs-you item is already ${existing.status}.`,
+        });
+      }
+      const updated = yield* sql`
+        UPDATE coordinator_needs_you_items
+        SET status = 'dismissed',
+          human_note = COALESCE(${humanNote}, human_note),
+          steer_status = 'none',
+          updated_at = ${now},
+          resolved_at = ${now}
+        WHERE item_id = ${input.id} AND status = 'open'
+        RETURNING ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
+      `;
+      if (updated.length === 0) {
+        return yield* new CoordinatorQueueConflictError({
+          entity: "needs_you",
+          id: input.id,
+          reason: "Needs-you item was already closed concurrently.",
+        });
+      }
+      const [decoded] = yield* decodeNeedsYouRows(updated);
+      if (decoded === undefined) {
+        return yield* new CoordinatorQueuePersistenceError({ operation: "dismissNeedsYou" });
+      }
+      return { item: toNeedsYouItem(decoded) };
+    });
+
+    return yield* sql.withTransaction(write).pipe(
+      mapPersistenceError("dismissNeedsYou"),
+      Effect.tap(() => notifyChanged),
+      Effect.uninterruptible,
+    );
+  });
+
+  const recordDecision: CoordinatorQueueService["Service"]["recordDecision"] = Effect.fn(
+    "CoordinatorQueueService.recordDecision",
+  )(function* (input) {
+    const title = input.title.trim();
+    const chosenOption = input.chosenOption.trim();
+    if (title.length === 0) {
+      return yield* new CoordinatorQueueValidationError({
+        field: "title",
+        reason: "Decision title must not be blank.",
+      });
+    }
+    if (chosenOption.length === 0) {
+      return yield* new CoordinatorQueueValidationError({
+        field: "chosenOption",
+        reason: "Decision chosenOption must not be blank.",
+      });
+    }
+    const visualArtifact = input.visualArtifact ?? null;
+    yield* validateVisualArtifact(input.threadId, visualArtifact);
+
+    const alternativesJson = yield* encodeAlternatives(input.alternatives ?? []).pipe(
+      mapPersistenceError("recordDecision"),
+    );
+    const visualArtifactJson =
+      visualArtifact === null
+        ? null
+        : yield* encodeVisualArtifact(visualArtifact).pipe(mapPersistenceError("recordDecision"));
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const projectId = yield* resolveProjectId(input.threadId, input.projectId);
+    const actor = input.actor ?? "agent";
+    const category = input.category ?? "other";
+    const reversible = input.reversible === false ? 0 : 1;
+
+    const write = Effect.gen(function* () {
+      const counted = yield* sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS "count"
+        FROM coordinator_decisions
+        WHERE thread_id = ${input.threadId}
+      `;
+      if ((counted[0]?.count ?? 0) >= MAX_DECISIONS_PER_THREAD) {
+        return yield* new CoordinatorQueueValidationError({
+          field: "threadId",
+          reason: `Thread already has ${MAX_DECISIONS_PER_THREAD} recorded decisions.`,
+        });
+      }
+      const id = CoordinatorDecisionId.make(`decision:${yield* random.uuidV4()}`);
+      const inserted = yield* sql`
+        INSERT INTO coordinator_decisions (
+          decision_id, thread_id, project_id, source_needs_you_id, actor, category,
+          title, chosen_option, rationale, alternatives_json, reversible, visual_artifact_json,
+          status, version, override_choice, override_note, overridden_at,
+          steer_status, steer_delivery, steer_run_id, steer_error,
+          created_at, updated_at
+        )
+        VALUES (
+          ${id}, ${input.threadId}, ${projectId}, NULL, ${actor}, ${category},
+          ${title}, ${chosenOption}, ${input.rationale}, ${alternativesJson}, ${reversible}, ${visualArtifactJson},
+          'active', 1, NULL, NULL, NULL,
+          'none', NULL, NULL, NULL,
+          ${now}, ${now}
+        )
+        RETURNING ${sql.unsafe(DECISION_SELECT_COLUMNS)}
+      `;
+      const [decoded] = yield* decodeDecisionRows(inserted);
+      if (decoded === undefined) {
+        return yield* new CoordinatorQueuePersistenceError({ operation: "recordDecision" });
+      }
+      return toDecisionItem(decoded);
+    });
+
+    return yield* sql.withTransaction(write).pipe(
+      mapPersistenceError("recordDecision"),
+      Effect.tap(() => notifyChanged),
+      Effect.uninterruptible,
+    );
+  });
+
+  // Untraced: post-commit steer delivery shared by overrideDecision and retrySteer.
+  const deliverDecisionOverrideSteer = Effect.fnUntraced(function* (
+    decision: CoordinatorDecisionItem,
+  ) {
+    const delivered = yield* deliverSteer({
+      threadId: decision.threadId,
+      projectId: decision.projectId,
+      commandId: decisionOverrideCommandId(decision.id, decision.version),
+      messageId: decisionOverrideMessageId(decision.id, decision.version),
+      text: formatDecisionOverrideSteerText(decision),
+      createdBy: "user",
+    });
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const steerStatus: CoordinatorSteerStatus = delivered.ok ? "sent" : "failed";
+    const steerDelivery = delivered.ok ? delivered.delivery : null;
+    const steerRunId = delivered.ok ? delivered.runId : null;
+    const steerError = delivered.ok ? null : delivered.error;
+    const rows = yield* sql`
+      UPDATE coordinator_decisions
+      SET steer_status = ${steerStatus},
+        steer_delivery = ${steerDelivery},
+        steer_run_id = ${steerRunId},
+        steer_error = ${steerError},
+        updated_at = ${now}
+      WHERE decision_id = ${decision.id} AND version = ${decision.version}
+      RETURNING ${sql.unsafe(DECISION_SELECT_COLUMNS)}
+    `.pipe(
+      mapPersistenceError("deliverDecisionOverrideSteer"),
+      Effect.tap(() => notifyChanged),
+      Effect.uninterruptible,
+    );
+    const [decoded] = yield* decodeDecisionRows(rows).pipe(
+      mapPersistenceError("deliverDecisionOverrideSteer"),
+    );
+    return decoded === undefined
+      ? {
+          ...decision,
+          steerStatus,
+          steerDelivery,
+          steerRunId,
+          steerError,
+          updatedAt: now,
+        }
+      : toDecisionItem(decoded);
+  });
+
+  const overrideDecision: CoordinatorQueueService["Service"]["overrideDecision"] = Effect.fn(
+    "CoordinatorQueueService.overrideDecision",
+  )(function* (input) {
+    const overrideChoice = input.overrideChoice.trim();
+    if (overrideChoice.length === 0) {
+      return yield* new CoordinatorQueueValidationError({
+        field: "overrideChoice",
+        reason: "overrideChoice must not be blank.",
+      });
+    }
+    const expectedVersion = input.expectedVersion ?? 1;
+    const overrideNote = trimOrNull(input.overrideNote);
+    const shouldSteer = input.steerThread !== false;
+    const initialSteerStatus: CoordinatorSteerStatus = shouldSteer ? "pending" : "skipped";
+    const now = DateTime.formatIso(yield* DateTime.now);
+
+    const write = Effect.gen(function* () {
+      const updated = yield* sql`
+        UPDATE coordinator_decisions
+        SET status = 'overridden',
+          version = version + 1,
+          override_choice = ${overrideChoice},
+          override_note = ${overrideNote},
+          overridden_at = ${now},
+          steer_status = ${initialSteerStatus},
+          steer_delivery = NULL,
+          steer_run_id = NULL,
+          steer_error = NULL,
+          updated_at = ${now}
+        WHERE decision_id = ${input.id} AND version = ${expectedVersion}
+        RETURNING ${sql.unsafe(DECISION_SELECT_COLUMNS)}
+      `;
+      if (updated.length === 0) {
+        const existingRows = yield* sql<{ readonly version: number }>`
+          SELECT version FROM coordinator_decisions WHERE decision_id = ${input.id}
+        `;
+        const existing = existingRows[0];
+        if (existing === undefined) {
+          return yield* new CoordinatorQueueNotFoundError({ entity: "decision", id: input.id });
+        }
+        return yield* new CoordinatorQueueConflictError({
+          entity: "decision",
+          id: input.id,
+          reason: `Version conflict: expected ${expectedVersion}, current version is ${existing.version}.`,
+        });
+      }
+      const [decoded] = yield* decodeDecisionRows(updated);
+      if (decoded === undefined) {
+        return yield* new CoordinatorQueuePersistenceError({ operation: "overrideDecision" });
+      }
+      return toDecisionItem(decoded);
+    });
+
+    const committed = yield* sql.withTransaction(write).pipe(
+      mapPersistenceError("overrideDecision"),
+      Effect.tap(() => notifyChanged),
+      Effect.uninterruptible,
+    );
+    if (!shouldSteer) {
+      return { decision: committed };
+    }
+    const steered = yield* deliverDecisionOverrideSteer(committed);
+    return { decision: steered };
+  });
+
+  const retrySteer: CoordinatorQueueService["Service"]["retrySteer"] = Effect.fn(
+    "CoordinatorQueueService.retrySteer",
+  )(function* (input) {
+    if (input.targetKind === "needs_you") {
+      const rows = yield* sql`
+        SELECT ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
+        FROM coordinator_needs_you_items
+        WHERE item_id = ${input.id}
+      `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("retrySteer.needsYou"));
+      const [decoded] = yield* decodeNeedsYouRows(rows).pipe(
+        mapPersistenceError("retrySteer.needsYou"),
+      );
+      if (decoded === undefined) {
+        return yield* new CoordinatorQueueNotFoundError({ entity: "needs_you", id: input.id });
+      }
+      const item = toNeedsYouItem(decoded);
+      if (item.status !== "resolved") {
+        return yield* new CoordinatorQueueConflictError({
+          entity: "needs_you",
+          id: input.id,
+          reason: `Cannot retry steer while needs-you item is ${item.status}.`,
+        });
+      }
+      const retried = yield* deliverNeedsYouSteer(item);
+      return { targetKind: "needs_you" as const, item: retried };
+    }
+
+    if (input.targetKind === "decision") {
+      const rows = yield* sql`
+        SELECT ${sql.unsafe(DECISION_SELECT_COLUMNS)}
+        FROM coordinator_decisions
+        WHERE decision_id = ${input.id}
+      `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("retrySteer.decision"));
+      const [decoded] = yield* decodeDecisionRows(rows).pipe(
+        mapPersistenceError("retrySteer.decision"),
+      );
+      if (decoded === undefined) {
+        return yield* new CoordinatorQueueNotFoundError({ entity: "decision", id: input.id });
+      }
+      const decision = toDecisionItem(decoded);
+      if (decision.status !== "overridden" || decision.overrideChoice === null) {
+        return yield* new CoordinatorQueueConflictError({
+          entity: "decision",
+          id: input.id,
+          reason: "Cannot retry steer on a decision that has not been overridden.",
+        });
+      }
+      const retried = yield* deliverDecisionOverrideSteer(decision);
+      return { targetKind: "decision" as const, decision: retried };
+    }
+
+    const rows = yield* sql`
+      SELECT ${sql.unsafe(WAIT_SELECT_COLUMNS)}
+      FROM coordinator_wait_items
+      WHERE item_id = ${input.id}
+    `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("retrySteer.wait"));
+    const [decoded] = yield* decodeWaitRows(rows).pipe(mapPersistenceError("retrySteer.wait"));
+    if (decoded === undefined) {
+      return yield* new CoordinatorQueueNotFoundError({ entity: "wait", id: input.id });
+    }
+    const wait = toWaitItem(decoded);
+    if (wait.status !== "resolved") {
+      return yield* new CoordinatorQueueConflictError({
+        entity: "wait",
+        id: input.id,
+        reason: `Cannot retry wake while wait item is ${wait.status}.`,
+      });
+    }
+    const retried = yield* deliverWaitWake(wait);
+    return { targetKind: "wait" as const, wait: retried };
+  });
+
+  const resolveWaitsByTarget: CoordinatorQueueService["Service"]["resolveWaitsByTarget"] =
+    Effect.fn("CoordinatorQueueService.resolveWaitsByTarget")(function* (input) {
+      const targetKey = input.targetKey.trim();
+      if (targetKey.length === 0) return [];
+      const resolutionSummary = trimOrNull(input.resolutionSummary);
+      const eventId = trimOrNull(input.eventId);
+      const wakeOwners = input.wakeOwners !== false ? 1 : 0;
+      const now = DateTime.formatIso(yield* DateTime.now);
+
+      const write = Effect.gen(function* () {
+        const updated = yield* sql`
+          UPDATE coordinator_wait_items
+          SET status = 'resolved',
+            resolution_summary = COALESCE(${resolutionSummary}, resolution_summary),
+            resolved_by_event_id = COALESCE(${eventId}, resolved_by_event_id),
+            wake_status = CASE WHEN (${wakeOwners} = 1 AND wake_on_resolve = 1) THEN 'pending' ELSE 'skipped' END,
+            wake_error = NULL,
+            updated_at = ${now},
+            resolved_at = ${now}
+          WHERE kind = ${input.kind}
+            AND target_key = ${targetKey}
+            AND status = 'open'
+          RETURNING ${sql.unsafe(WAIT_SELECT_COLUMNS)}
+        `;
+        const decoded = yield* decodeWaitRows(updated);
+        return decoded.map(toWaitItem);
+      });
+
+      const resolved = yield* sql.withTransaction(write).pipe(
+        mapPersistenceError("resolveWaitsByTarget"),
+        Effect.tap((items) => (items.length === 0 ? Effect.void : notifyChanged)),
+        Effect.uninterruptible,
+      );
+      if (resolved.length === 0) return [];
+
+      const finalized: Array<CoordinatorWaitItem> = [];
+      for (const wait of resolved) {
+        finalized.push(wait.wakeStatus === "pending" ? yield* deliverWaitWake(wait) : wait);
+      }
+      return finalized;
+    });
+
+  const onExternalEvent: CoordinatorQueueService["Service"]["onExternalEvent"] = Effect.fn(
+    "CoordinatorQueueService.onExternalEvent",
+  )(function* (event) {
+    switch (event.type) {
+      case "thread.settled":
+        return yield* resolveWaitsByTarget({
+          kind: "thread",
+          targetKey: event.threadId,
+          resolutionSummary: event.summary ?? `Thread ${event.threadId} settled.`,
+          eventId: event.eventId,
+        });
+      case "thread.run_settled":
+        return yield* resolveWaitsByTarget({
+          kind: "thread",
+          targetKey: event.threadId,
+          resolutionSummary:
+            event.summary ??
+            `Run ${event.runId} on thread ${event.threadId} settled${event.status ? ` (${event.status})` : ""}.`,
+          eventId: event.eventId,
+        });
+      case "pr.merged":
+      case "pr.closed":
+      case "pr.checks_completed": {
+        const defaultSummary =
+          event.type === "pr.merged"
+            ? `Pull request ${event.prKey} merged.`
+            : event.type === "pr.closed"
+              ? `Pull request ${event.prKey} closed.`
+              : `Pull request ${event.prKey} checks completed${event.conclusion ? ` (${event.conclusion})` : ""}.`;
+        const summary = event.summary ?? defaultSummary;
+        const primary = yield* resolveWaitsByTarget({
+          kind: "pr",
+          targetKey: event.prKey,
+          resolutionSummary: summary,
+          eventId: event.eventId,
+        });
+        if (event.url === undefined || event.url === event.prKey) return primary;
+        const byUrl = yield* resolveWaitsByTarget({
+          kind: "pr",
+          targetKey: event.url,
+          resolutionSummary: summary,
+          eventId: event.eventId,
+        });
+        return [...primary, ...byUrl];
+      }
+      case "workflow.run_ended":
+        return yield* resolveWaitsByTarget({
+          kind: "event",
+          targetKey: event.workflowRunId,
+          resolutionSummary:
+            event.summary ??
+            `Workflow run ${event.workflowRunId} ended${event.status ? ` (${event.status})` : ""}.`,
+          eventId: event.eventId,
+        });
+      case "custom.event":
+        return yield* resolveWaitsByTarget({
+          kind: event.kind ?? "event",
+          targetKey: event.targetKey,
+          resolutionSummary: event.summary ?? `Event ${event.targetKey} occurred.`,
+          eventId: event.eventId,
+        });
+    }
+  });
+
+  return CoordinatorQueueService.of({
+    getSnapshot,
+    subscribe,
+    subscribeMutations,
+    addWait,
+    resolveWait,
+    listWaits,
+    addNeedsYou,
+    resolveNeedsYou,
+    dismissNeedsYou,
+    listNeedsYou,
+    recordDecision,
+    overrideDecision,
+    listDecisions,
+    retrySteer,
+    resolveWaitsByTarget,
+    onExternalEvent,
+  });
+});
+
+export const layer = Layer.effect(CoordinatorQueueService, make);

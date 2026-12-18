@@ -123,7 +123,11 @@ import {
 } from "@deva/shared/toolOutput";
 import { normalizeProjectPathForComparison } from "@deva/shared/path";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@deva/shared/turnFoldReplies";
-import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+import {
+  parseThreadSegmentFromAttachmentId,
+  threadHtmlRenderAttachmentIds,
+  toSafeThreadAttachmentSegment,
+} from "../attachmentStore.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
@@ -9009,6 +9013,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ),
             ),
         );
+        const coordinatorArtifacts = yield* sql<{ id: string }>`
+          SELECT DISTINCT json_extract(visual_artifact_json, '$.attachmentId') AS id
+          FROM coordinator_needs_you_items
+          WHERE thread_id = ${threadId}
+            AND visual_artifact_json IS NOT NULL
+            AND json_extract(visual_artifact_json, '$.attachmentId') IS NOT NULL
+          UNION
+          SELECT DISTINCT json_extract(visual_artifact_json, '$.attachmentId') AS id
+          FROM coordinator_decisions
+          WHERE thread_id = ${threadId}
+            AND visual_artifact_json IS NOT NULL
+            AND json_extract(visual_artifact_json, '$.attachmentId') IS NOT NULL
+        `;
+        const ownSegment = toSafeThreadAttachmentSegment(threadId);
+        const ownedCoordinatorAttachments =
+          ownSegment === null
+            ? []
+            : coordinatorArtifacts
+                .map((row) => row.id)
+                .filter((id) => parseThreadSegmentFromAttachmentId(id) === ownSegment);
         return [
           ...new Set([
             ...(yield* unshownRunAttachmentIds(
@@ -9017,6 +9041,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               Number.MAX_SAFE_INTEGER,
             )),
             ...released.flat(),
+            ...ownedCoordinatorAttachments,
           ]),
         ];
       },
