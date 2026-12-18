@@ -97,7 +97,7 @@ Type=Application
 Icon=deva-code
 StartupWMClass=dev.kiriketsuki.DevaCode
 Categories=Development;
-MimeType=x-scheme-handler/t3code;
+MimeType=x-scheme-handler/devacode;
 EOF
 
   install -Dm644 "$srcdir/${pkgname}-${pkgver}-LICENSE" \

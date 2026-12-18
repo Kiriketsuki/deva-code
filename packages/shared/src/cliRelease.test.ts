@@ -1,20 +1,30 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { cliArchiveTarCommand, newestCliReleaseVersion, parseChecksums } from "./cliRelease.ts";
+import {
+  cliArchiveFileName,
+  cliArchiveTarCommand,
+  newestCliReleaseVersion,
+  parseChecksums,
+} from "./cliRelease.ts";
 
 describe("cliRelease", () => {
   it("parses sha256sum output including binary-mode markers", () => {
     const checksums = parseChecksums(
       [
-        `${"a".repeat(64)}  t3-1.2.3-linux-x64.tar.gz`,
-        `${"B".repeat(64)} *t3-1.2.3-win32-x64.zip`,
+        `${"a".repeat(64)}  deva-1.2.3-linux-x64.tar.gz`,
+        `${"B".repeat(64)} *deva-1.2.3-win32-x64.zip`,
         "not a checksum line",
         "",
       ].join("\n"),
     );
-    expect(checksums.get("t3-1.2.3-linux-x64.tar.gz")).toBe("a".repeat(64));
-    expect(checksums.get("t3-1.2.3-win32-x64.zip")).toBe("b".repeat(64));
+    expect(checksums.get("deva-1.2.3-linux-x64.tar.gz")).toBe("a".repeat(64));
+    expect(checksums.get("deva-1.2.3-win32-x64.zip")).toBe("b".repeat(64));
     expect(checksums.size).toBe(2);
+  });
+
+  it("formats CLI release archive filenames with the deva prefix", () => {
+    expect(cliArchiveFileName("1.2.3", "linux-x64")).toBe("deva-1.2.3-linux-x64.tar.gz");
+    expect(cliArchiveFileName("1.2.3", "win32-x64")).toBe("deva-1.2.3-win32-x64.zip");
   });
 
   it("extracts with the System32 bsdtar on Windows and plain tar elsewhere", () => {

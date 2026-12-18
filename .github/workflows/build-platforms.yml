@@ -309,7 +309,7 @@ jobs:
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
         run: |
           set -euo pipefail
-          wsl_archive="$(echo wsl-runtime/t3-*-linux-x64.tar.gz)"
+          wsl_archive="$(echo wsl-runtime/deva-*-linux-x64.tar.gz)"
           vp run dist:desktop:artifact \
             --platform win \
             --target nsis \
