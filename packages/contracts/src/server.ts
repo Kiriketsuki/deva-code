@@ -27,6 +27,7 @@ import { EditorId, FileManagerRevealKind, RemoteOpenTarget } from "./editor.ts";
 import { ManagedPolicySummary } from "./managedPolicy.ts";
 import { ModelCapabilities, ModelCapabilityProfiles, ProviderOptionDescriptor } from "./model.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
+import { HumanPresenceSnapshot } from "./orchestrationBus.ts";
 import { HostPressure } from "./resourceTelemetry.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { SkillSourceKind } from "./skills.ts";
@@ -1163,6 +1164,8 @@ export const ServerConfig = Schema.Struct({
   usageLimitSources: Schema.optional(UsageLimitSourceSnapshots),
   /** Stream-only and opt-in, like `usageLimitSources`; absent while there is none. */
   hostPressure: Schema.optional(HostPressure),
+  /** Stream-only and opt-in; carries current human presence status when requested. */
+  humanPresence: Schema.optional(HumanPresenceSnapshot),
 });
 export type ServerConfig = typeof ServerConfig.Type;
 
@@ -1370,6 +1373,14 @@ export const ServerConfigStreamHostPressureUpdatedEvent = Schema.Struct({
 export type ServerConfigStreamHostPressureUpdatedEvent =
   typeof ServerConfigStreamHostPressureUpdatedEvent.Type;
 
+export const ServerConfigStreamHumanPresenceUpdatedEvent = Schema.Struct({
+  version: Schema.Literal(1),
+  type: Schema.Literal("humanPresenceUpdated"),
+  humanPresence: HumanPresenceSnapshot,
+});
+export type ServerConfigStreamHumanPresenceUpdatedEvent =
+  typeof ServerConfigStreamHumanPresenceUpdatedEvent.Type;
+
 export const ServerConfigDiscoveryUpdatedPayload = Schema.Struct({
   availableEditors: Schema.optionalKey(ForwardCompatibleArray(EditorId)),
   shellRevealInFileManager: Schema.optionalKey(Schema.Boolean),
@@ -1413,6 +1424,7 @@ export const ServerConfigStreamEvent = Schema.Union([
   ServerConfigStreamEnvironmentThemesUpdatedEvent,
   ServerConfigStreamUsageLimitSourcesUpdatedEvent,
   ServerConfigStreamHostPressureUpdatedEvent,
+  ServerConfigStreamHumanPresenceUpdatedEvent,
   ServerConfigStreamDiscoveryUpdatedEvent,
   ServerConfigStreamCheckStampsUpdatedEvent,
 ]);

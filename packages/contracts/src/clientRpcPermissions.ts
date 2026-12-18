@@ -43,6 +43,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.skillsRegistryList]: AuthOrchestrationReadScope,
   [WS_METHODS.skillsRootsUpdate]: AuthSettingsWriteScope,
   [WS_METHODS.skillsRead]: AuthFilesystemReadScope,
+  [WS_METHODS.serverSetHumanPresence]: AuthOrchestrationOperateScope,
   [WS_METHODS.pullRequestsRunAction]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsUpdate]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsComment]: AuthSourceControlWriteScope,

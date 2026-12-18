@@ -187,6 +187,7 @@ const CLIENT_SERVER_CONFIG_OPT_INS = {
   environmentThemes: true,
   usageLimitSources: true,
   hostPressure: true,
+  humanPresence: true,
   usageLimitsCommand: true,
   workspaceSnapshotsOnDemand: true,
   providerCatalogsOnDemand: true,

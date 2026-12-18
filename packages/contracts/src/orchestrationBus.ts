@@ -1,0 +1,499 @@
+import * as Schema from "effect/Schema";
+
+import {
+  CommandId,
+  EnvironmentId,
+  IsoDateTime,
+  type MessageId,
+  NonNegativeInt,
+  PositiveInt,
+  ProjectId,
+  RunId,
+  type ScheduledTaskId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
+import { canonicalJsonDigest } from "./canonicalDigest.ts";
+
+/**
+ * The thread in a linked environment whose agent sent this message here, and its title
+ * then, for a client that cannot reach that environment. `senderThreadId` names only a
+ * thread in this environment.
+ */
+export const OrchestrationV2LinkedSender = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  title: Schema.String,
+});
+export type OrchestrationV2LinkedSender = typeof OrchestrationV2LinkedSender.Type;
+
+export const HumanMessageChannel = Schema.Literals(["web", "mobile"]);
+export type HumanMessageChannel = typeof HumanMessageChannel.Type;
+
+export const InterThreadRelation = Schema.Literals(["parent", "child", "peer"]);
+export type InterThreadRelation = typeof InterThreadRelation.Type;
+
+export const MessageEnvelopeHuman = Schema.Struct({
+  origin: Schema.Literal("human"),
+  channel: HumanMessageChannel,
+});
+export type MessageEnvelopeHuman = typeof MessageEnvelopeHuman.Type;
+
+export const MessageEnvelopeInterThread = Schema.Struct({
+  origin: Schema.Literal("inter_thread"),
+  senderThreadId: Schema.optional(ThreadId),
+  senderTitle: Schema.optional(Schema.String),
+  senderRole: Schema.optional(Schema.String),
+  relation: InterThreadRelation,
+  linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+  busEventId: Schema.optional(TrimmedNonEmptyString),
+});
+export type MessageEnvelopeInterThread = typeof MessageEnvelopeInterThread.Type;
+
+export const MessageEnvelopeSystemEvent = Schema.Struct({
+  origin: Schema.Literal("system_event"),
+  eventType: TrimmedNonEmptyString,
+  sourceId: Schema.optional(Schema.String),
+  summary: Schema.optional(Schema.String),
+});
+export type MessageEnvelopeSystemEvent = typeof MessageEnvelopeSystemEvent.Type;
+
+export const MessageEnvelope = Schema.Union([
+  MessageEnvelopeHuman,
+  MessageEnvelopeInterThread,
+  MessageEnvelopeSystemEvent,
+]);
+export type MessageEnvelope = typeof MessageEnvelope.Type;
+
+export interface LegacyEnvelopeMessageInput {
+  readonly envelope?: MessageEnvelope | undefined;
+  readonly createdBy: "user" | "agent" | "system";
+  readonly creationSource: string;
+  readonly scheduledTaskId?: ScheduledTaskId | undefined;
+  readonly senderThreadId?: ThreadId | undefined;
+  readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+  readonly notification?:
+    | {
+        readonly source: { readonly kind: string };
+        readonly summary?: string | undefined;
+      }
+    | undefined;
+  readonly delegatedCompletion?:
+    | {
+        readonly parentRunId: string;
+        readonly taskIds: ReadonlyArray<string>;
+      }
+    | undefined;
+}
+
+/** Pure fallback resolver for persisted rows written before typed message envelopes existed. */
+export function resolveMessageEnvelope(legacyMessage: LegacyEnvelopeMessageInput): MessageEnvelope {
+  if (legacyMessage.envelope !== undefined) {
+    return legacyMessage.envelope;
+  }
+  if (legacyMessage.linkedSender !== undefined || legacyMessage.senderThreadId !== undefined) {
+    const title = legacyMessage.linkedSender?.title.trim();
+    return {
+      origin: "inter_thread",
+      relation: "peer",
+      ...(legacyMessage.senderThreadId === undefined
+        ? {}
+        : { senderThreadId: legacyMessage.senderThreadId }),
+      ...(title !== undefined && title.length > 0 ? { senderTitle: title } : {}),
+      ...(legacyMessage.linkedSender === undefined
+        ? {}
+        : { linkedSender: legacyMessage.linkedSender }),
+    };
+  }
+  if (legacyMessage.scheduledTaskId !== undefined) {
+    return {
+      origin: "system_event",
+      eventType: "scheduled_task",
+      sourceId: legacyMessage.scheduledTaskId,
+    };
+  }
+  if (legacyMessage.delegatedCompletion !== undefined) {
+    return {
+      origin: "system_event",
+      eventType: "delegated_completion",
+      sourceId: legacyMessage.delegatedCompletion.parentRunId,
+    };
+  }
+  if (legacyMessage.notification !== undefined) {
+    const summary = legacyMessage.notification.summary?.trim();
+    return {
+      origin: "system_event",
+      eventType: `notification.${legacyMessage.notification.source.kind}`,
+      ...(summary !== undefined && summary.length > 0 ? { summary } : {}),
+    };
+  }
+  if (legacyMessage.createdBy === "agent" && legacyMessage.creationSource === "mcp") {
+    return {
+      origin: "inter_thread",
+      relation: "peer",
+    };
+  }
+  if (legacyMessage.createdBy === "user") {
+    return {
+      origin: "human",
+      channel: legacyMessage.creationSource === "mobile" ? "mobile" : "web",
+    };
+  }
+  const source = legacyMessage.creationSource.trim();
+  return {
+    origin: "system_event",
+    eventType: source.length > 0 ? source : "system",
+  };
+}
+
+export const HumanPresenceMode = Schema.Literals(["auto", "present", "away"]);
+export type HumanPresenceMode = typeof HumanPresenceMode.Type;
+export const DEFAULT_HUMAN_PRESENCE_MODE: HumanPresenceMode = "auto";
+
+export const HumanPresenceStatus = Schema.Literals(["present", "away"]);
+export type HumanPresenceStatus = typeof HumanPresenceStatus.Type;
+
+export const MIN_HUMAN_PRESENCE_AUTO_AWAY_MINUTES = 1;
+export const MAX_HUMAN_PRESENCE_AUTO_AWAY_MINUTES = 1440;
+export const DEFAULT_HUMAN_PRESENCE_AUTO_AWAY_MINUTES = 20;
+
+export const HumanPresenceAutoAwayMinutes = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_HUMAN_PRESENCE_AUTO_AWAY_MINUTES,
+    maximum: MAX_HUMAN_PRESENCE_AUTO_AWAY_MINUTES,
+  }),
+);
+export type HumanPresenceAutoAwayMinutes = typeof HumanPresenceAutoAwayMinutes.Type;
+
+export const HumanPresenceSnapshot = Schema.Struct({
+  status: HumanPresenceStatus,
+  mode: HumanPresenceMode,
+  autoAwayMinutes: HumanPresenceAutoAwayMinutes,
+  lastHumanInteractionAt: Schema.NullOr(IsoDateTime),
+  statusChangedAt: IsoDateTime,
+});
+export type HumanPresenceSnapshot = typeof HumanPresenceSnapshot.Type;
+
+export const ThreadHumanPresenceSnapshot = Schema.Struct({
+  ...HumanPresenceSnapshot.fields,
+  threadId: ThreadId,
+  lastThreadHumanInteractionAt: Schema.NullOr(IsoDateTime),
+});
+export type ThreadHumanPresenceSnapshot = typeof ThreadHumanPresenceSnapshot.Type;
+
+export const ServerSetHumanPresenceInput = Schema.Struct({
+  mode: Schema.optionalKey(HumanPresenceMode),
+  autoAwayMinutes: Schema.optionalKey(HumanPresenceAutoAwayMinutes),
+});
+export type ServerSetHumanPresenceInput = typeof ServerSetHumanPresenceInput.Type;
+
+// A leading slash token with a second slash is a filesystem path, not a slash command.
+const LEADING_HUMAN_COMMAND = /^\s*(?:\/[^\s/]+(?:\s|$)|\p{Sc}[a-zA-Z0-9:_-]*[a-zA-Z](?:\s|$))/u;
+// Antigravity scans the whole prompt for `/command`, so word-joiners neutralize commands in metadata.
+const QUOTED_SLASH_COMMAND = /(?<=^|\s)\/(?=[^\s/]+(?:\s|$))/gu;
+const COLLIDING_BOUNDARY_TAG = /<(\/?deva_(?:envelope|body)\b)/gi;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]+/g;
+
+function sanitizeEnvelopeMetadata(value: string, maxLength = 160): string {
+  const collapsed = value
+    .replace(CONTROL_CHARS, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(QUOTED_SLASH_COMMAND, "/\u2060");
+  return collapsed.length > maxLength
+    ? `${collapsed.slice(0, maxLength).toWellFormed()}...`
+    : collapsed;
+}
+
+function escapeBoundaryTags(text: string): string {
+  return text.replace(COLLIDING_BOUNDARY_TAG, "&lt;$1");
+}
+
+function deriveBoundaryToken(messageId: string, boundaryNonce?: string): string {
+  return canonicalJsonDigest({
+    kind: "deva_envelope_v1",
+    messageId,
+    nonce: boundaryNonce ?? "",
+  });
+}
+
+function formatPresenceLine(
+  presence: HumanPresenceSnapshot | ThreadHumanPresenceSnapshot | null | undefined,
+): string {
+  if (presence === null || presence === undefined) {
+    return "human_presence: unknown";
+  }
+  const parts = [
+    `mode=${presence.mode}`,
+    `last_global=${presence.lastHumanInteractionAt ?? "never"}`,
+  ];
+  if ("lastThreadHumanInteractionAt" in presence) {
+    parts.push(`last_thread=${presence.lastThreadHumanInteractionAt ?? "never"}`);
+  }
+  return `human_presence: ${presence.status} (${parts.join(", ")})`;
+}
+
+function formatEnvelopeLines(
+  envelope: MessageEnvelope,
+  presence: HumanPresenceSnapshot | ThreadHumanPresenceSnapshot | null | undefined,
+): ReadonlyArray<string> {
+  const lines: Array<string> = [];
+  switch (envelope.origin) {
+    case "human":
+      lines.push(`origin: human (channel=${envelope.channel})`);
+      break;
+    case "inter_thread": {
+      const attrs = [`relation=${envelope.relation}`];
+      if (envelope.senderThreadId !== undefined) {
+        attrs.push(`sender_thread=${sanitizeEnvelopeMetadata(envelope.senderThreadId, 96)}`);
+      }
+      if (envelope.senderRole !== undefined && envelope.senderRole.trim().length > 0) {
+        attrs.push(`sender_role=${sanitizeEnvelopeMetadata(envelope.senderRole, 48)}`);
+      }
+      if (envelope.senderTitle !== undefined && envelope.senderTitle.trim().length > 0) {
+        attrs.push(`sender_title=${sanitizeEnvelopeMetadata(envelope.senderTitle, 120)}`);
+      }
+      if (envelope.linkedSender !== undefined) {
+        attrs.push(
+          `linked_env=${sanitizeEnvelopeMetadata(envelope.linkedSender.environmentId, 96)}`,
+          `linked_thread=${sanitizeEnvelopeMetadata(envelope.linkedSender.threadId, 96)}`,
+        );
+      }
+      if (envelope.busEventId !== undefined) {
+        attrs.push(`bus_event=${sanitizeEnvelopeMetadata(envelope.busEventId, 96)}`);
+      }
+      lines.push(`origin: inter_thread (${attrs.join(", ")})`);
+      lines.push("trust: message from another agent thread, not typed directly by the human");
+      break;
+    }
+    case "system_event": {
+      const attrs = [`event=${sanitizeEnvelopeMetadata(envelope.eventType, 96)}`];
+      if (envelope.sourceId !== undefined && envelope.sourceId.trim().length > 0) {
+        attrs.push(`source=${sanitizeEnvelopeMetadata(envelope.sourceId, 96)}`);
+      }
+      if (envelope.summary !== undefined && envelope.summary.trim().length > 0) {
+        attrs.push(`summary=${sanitizeEnvelopeMetadata(envelope.summary, 160)}`);
+      }
+      lines.push(`origin: system_event (${attrs.join(", ")})`);
+      lines.push("trust: automated server event, not typed directly by the human");
+      break;
+    }
+  }
+  lines.push(formatPresenceLine(presence));
+  return lines;
+}
+
+export interface FormatTurnMessageWithEnvelopeInput {
+  readonly text: string;
+  readonly envelope: MessageEnvelope;
+  readonly presence?: HumanPresenceSnapshot | ThreadHumanPresenceSnapshot | null | undefined;
+  readonly messageId: MessageId | string;
+  readonly boundaryNonce?: string | undefined;
+}
+
+export interface FormattedTurnMessageWithEnvelope {
+  readonly promptText: string;
+  readonly prefixLength: number;
+}
+
+/**
+ * Renders anti-spoofing provenance framing alongside the exact prefix length before the body
+ * so callers such as Claude prompt-suggestion checks keep `inlineContextLength` accurate.
+ */
+export function formatTurnMessageWithEnvelopeDetails(
+  input: FormatTurnMessageWithEnvelopeInput,
+): FormattedTurnMessageWithEnvelope {
+  const token = deriveBoundaryToken(input.messageId, input.boundaryNonce);
+  const envelopeLines = formatEnvelopeLines(input.envelope, input.presence);
+  const envelopeBlock = `<deva_envelope id="${token}">\n${envelopeLines.join("\n")}\n</deva_envelope>`;
+  const escapedBody = escapeBoundaryTags(input.text);
+
+  // Genuine human slash/skill commands must stay at offset 0 for provider dispatch while retaining provenance.
+  if (input.envelope.origin === "human" && LEADING_HUMAN_COMMAND.test(input.text)) {
+    return {
+      promptText: `${escapedBody}\n${envelopeBlock}`,
+      prefixLength: 0,
+    };
+  }
+
+  const prefix = `${envelopeBlock}\n<deva_body id="${token}">\n`;
+  return {
+    promptText: `${prefix}${escapedBody}\n</deva_body>`,
+    prefixLength: prefix.length,
+  };
+}
+
+export function formatTurnMessageWithEnvelope(input: FormatTurnMessageWithEnvelopeInput): string {
+  return formatTurnMessageWithEnvelopeDetails(input).promptText;
+}
+
+export const OrchestrationBusEventType = Schema.Literals([
+  "thread.settled",
+  "thread.blocked",
+  "thread.failed",
+  "thread.pr_opened",
+  "pr.checks_passed",
+  "pr.checks_failed",
+  "wait.resolved",
+]);
+export type OrchestrationBusEventType = typeof OrchestrationBusEventType.Type;
+
+export const WaitResolutionOutcome = Schema.Literals([
+  "resolved",
+  "timed_out",
+  "cancelled",
+  "failed",
+]);
+export type WaitResolutionOutcome = typeof WaitResolutionOutcome.Type;
+
+const OrchestrationBusEventBase = {
+  busEventId: TrimmedNonEmptyString,
+  occurredAt: IsoDateTime,
+  projectId: Schema.optional(ProjectId),
+};
+
+export const OrchestrationBusEvent = Schema.Union([
+  Schema.Struct({
+    ...OrchestrationBusEventBase,
+    type: Schema.Literal("thread.settled"),
+    sourceThreadId: ThreadId,
+    title: Schema.optional(Schema.String),
+    settledAt: IsoDateTime,
+  }),
+  Schema.Struct({
+    ...OrchestrationBusEventBase,
+    type: Schema.Literal("thread.blocked"),
+    sourceThreadId: ThreadId,
+    requestId: TrimmedNonEmptyString,
+    requestKind: TrimmedNonEmptyString,
+    summary: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    ...OrchestrationBusEventBase,
+    type: Schema.Literal("thread.failed"),
+    sourceThreadId: ThreadId,
+    runId: RunId,
+    reason: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    ...OrchestrationBusEventBase,
+    type: Schema.Literal("thread.pr_opened"),
+    sourceThreadId: ThreadId,
+    prKey: TrimmedNonEmptyString,
+    number: PositiveInt,
+    url: TrimmedNonEmptyString,
+    repository: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({
+    ...OrchestrationBusEventBase,
+    type: Schema.Literal("pr.checks_passed"),
+    sourceThreadId: ThreadId,
+    prKey: TrimmedNonEmptyString,
+    number: PositiveInt,
+    url: TrimmedNonEmptyString,
+    headSha: Schema.NullOr(TrimmedNonEmptyString),
+  }),
+  Schema.Struct({
+    ...OrchestrationBusEventBase,
+    type: Schema.Literal("pr.checks_failed"),
+    sourceThreadId: ThreadId,
+    prKey: TrimmedNonEmptyString,
+    number: PositiveInt,
+    url: TrimmedNonEmptyString,
+    headSha: Schema.NullOr(TrimmedNonEmptyString),
+    failedChecks: Schema.Array(TrimmedNonEmptyString),
+  }),
+  Schema.Struct({
+    ...OrchestrationBusEventBase,
+    type: Schema.Literal("wait.resolved"),
+    sourceThreadId: Schema.optional(ThreadId),
+    subscriberThreadId: Schema.optional(ThreadId),
+    waitId: TrimmedNonEmptyString,
+    resolution: WaitResolutionOutcome,
+    summary: Schema.optional(Schema.String),
+  }),
+]);
+export type OrchestrationBusEvent = typeof OrchestrationBusEvent.Type;
+
+export const EventSubscriptionStatus = Schema.Literals(["active", "fired", "cancelled", "expired"]);
+export type EventSubscriptionStatus = typeof EventSubscriptionStatus.Type;
+
+export const EventDeliveryStatus = Schema.Literals([
+  "pending",
+  "dispatched",
+  "suppressed",
+  "failed",
+]);
+export type EventDeliveryStatus = typeof EventDeliveryStatus.Type;
+
+export const EventDeliverySuppressionReason = Schema.Literals([
+  "max_chain_depth",
+  "ping_pong_loop",
+  "subscriber_unavailable",
+  "expired",
+]);
+export type EventDeliverySuppressionReason = typeof EventDeliverySuppressionReason.Type;
+
+export const EventSubscriptionRecord = Schema.Struct({
+  subscriptionId: TrimmedNonEmptyString,
+  subscriberThreadId: ThreadId,
+  sourceThreadId: Schema.NullOr(ThreadId),
+  sourceProjectId: Schema.NullOr(ProjectId),
+  eventTypes: Schema.Array(OrchestrationBusEventType),
+  oneShot: Schema.Boolean,
+  coalesceWindowMs: NonNegativeInt,
+  status: EventSubscriptionStatus,
+  createdBy: TrimmedNonEmptyString,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  expiresAt: Schema.NullOr(IsoDateTime),
+});
+export type EventSubscriptionRecord = typeof EventSubscriptionRecord.Type;
+
+export const EventDeliveryRecord = Schema.Struct({
+  deliveryId: TrimmedNonEmptyString,
+  dedupeKey: TrimmedNonEmptyString,
+  subscriptionId: Schema.NullOr(TrimmedNonEmptyString),
+  subscriberThreadId: ThreadId,
+  sourceThreadId: Schema.NullOr(ThreadId),
+  eventType: OrchestrationBusEventType,
+  busEventId: TrimmedNonEmptyString,
+  eventSequence: Schema.NullOr(NonNegativeInt),
+  payloadJson: Schema.String,
+  status: EventDeliveryStatus,
+  batchCommandId: Schema.NullOr(CommandId),
+  suppressionReason: Schema.NullOr(EventDeliverySuppressionReason),
+  chainDepth: PositiveInt,
+  availableAt: IsoDateTime,
+  createdAt: IsoDateTime,
+  dispatchedAt: Schema.NullOr(IsoDateTime),
+});
+export type EventDeliveryRecord = typeof EventDeliveryRecord.Type;
+
+export const EventSubscribeInput = Schema.Struct({
+  subscriberThreadId: ThreadId,
+  sourceThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  sourceProjectId: Schema.optional(Schema.NullOr(ProjectId)),
+  eventTypes: Schema.Array(OrchestrationBusEventType).check(Schema.isMinLength(1)),
+  oneShot: Schema.optional(Schema.Boolean),
+  coalesceWindowMs: Schema.optional(NonNegativeInt),
+  createdBy: Schema.optional(TrimmedNonEmptyString),
+  expiresAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+});
+export type EventSubscribeInput = typeof EventSubscribeInput.Type;
+
+export const EventListInput = Schema.Struct({
+  subscriberThreadId: Schema.optional(ThreadId),
+  sourceThreadId: Schema.optional(ThreadId),
+  sourceProjectId: Schema.optional(ProjectId),
+  status: Schema.optional(EventSubscriptionStatus),
+});
+export type EventListInput = typeof EventListInput.Type;
+
+export const EventUnsubscribeInput = Schema.Struct({
+  subscriptionId: TrimmedNonEmptyString,
+  subscriberThreadId: Schema.optional(ThreadId),
+});
+export type EventUnsubscribeInput = typeof EventUnsubscribeInput.Type;
