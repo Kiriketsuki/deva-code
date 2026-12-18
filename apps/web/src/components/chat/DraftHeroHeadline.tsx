@@ -58,6 +58,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { InlineButton } from "../ui/button";
 import { DraftProjectName } from "./DraftProjectName";
 import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
+import { ThreadRolePicker } from "./ThreadRolePicker";
 
 const ADD_PROJECT_VALUE = "add-project";
 
@@ -87,6 +88,10 @@ export function DraftHeroHeadline({
   const groupName = useComposerDraftStore((store) =>
     draftId ? (store.getDraftSession(draftId)?.group?.name ?? null) : null,
   );
+  const draftConstitution = useComposerDraftStore((store) =>
+    draftId ? (store.getDraftSession(draftId)?.constitution ?? null) : null,
+  );
+  const draftRole = draftConstitution?.role ?? "none";
   // A machine with Thread groups off starts the thread ungrouped, so the draft names no group.
   const sendsToGroup =
     environments.find((entry) => entry.environmentId === activeProjectRef?.environmentId)
@@ -259,6 +264,33 @@ export function DraftHeroHeadline({
           <ListTreeIcon aria-hidden className="size-4 shrink-0" />
           <span className="min-w-0 truncate">{gt`In group ${{ name: groupName }}`}</span>
         </p>
+      )}
+      {draftId === null ? null : (
+        <div className="pointer-events-auto mt-2 flex items-center justify-center">
+          <ThreadRolePicker
+            value={draftRole}
+            variant="ghost"
+            size="xs"
+            compactTriggerLabel
+            customLabel={draftConstitution?.rolePresetOverrides?.customLabel}
+            ariaLabel={gt`Initial thread role`}
+            onChange={(nextRole) => {
+              const hasOtherContent =
+                (draftConstitution?.threadDoc?.trim().length ?? 0) > 0 ||
+                draftConstitution?.rolePresetOverrides !== undefined;
+              const nextConstitution =
+                nextRole === "none" && !hasOtherContent
+                  ? null
+                  : {
+                      ...draftConstitution,
+                      role: nextRole,
+                    };
+              useComposerDraftStore
+                .getState()
+                .setDraftThreadContext(draftId, { constitution: nextConstitution });
+            }}
+          />
+        </div>
       )}
     </div>
   );

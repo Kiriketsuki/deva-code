@@ -526,6 +526,10 @@
       "types": "./src/state/threadCheckpoints.ts",
       "default": "./src/state/threadCheckpoints.ts"
     },
+    "./state/thread-constitution": {
+      "types": "./src/state/threadConstitution.ts",
+      "default": "./src/state/threadConstitution.ts"
+    },
     "./state/thread-repositories": {
       "types": "./src/state/threadRepositories.ts",
       "default": "./src/state/threadRepositories.ts"
