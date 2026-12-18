@@ -66,6 +66,9 @@ const MODEL_COMMAND_DESCRIPTION = msg("Switch response model for this thread");
 const SIDE_COMMAND_DESCRIPTION = msg("Ask a side question in a new side chat");
 const BTW_COMMAND_DESCRIPTION = msg("Same as /side");
 const CLEAR_COMMAND_DESCRIPTION = msg("Start a fresh session; earlier messages stay visible");
+const RESEED_COMMAND_DESCRIPTION = msg(
+  "Pause to curate a handoff checklist and reseed a fresh context window",
+);
 const EMPTY_PULL_REQUEST_LIST_TARGETS: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>> =
   [];
 
@@ -82,6 +85,7 @@ export function useComposerMenuItems({
   sideChatAvailable,
   sideChatDisabledReason,
   freshSessionAvailable,
+  handheldCompactionAvailable,
   compactSlashCommandAvailable,
   slashCommandAtPromptStart,
   selectedProvider,
@@ -103,6 +107,7 @@ export function useComposerMenuItems({
   readonly sideChatAvailable: boolean;
   readonly sideChatDisabledReason: string | null;
   readonly freshSessionAvailable: boolean;
+  readonly handheldCompactionAvailable?: boolean;
   readonly compactSlashCommandAvailable: boolean;
   readonly slashCommandAtPromptStart: boolean;
   readonly selectedProvider: ProviderDriverKind;
@@ -308,6 +313,17 @@ export function useComposerMenuItems({
                 command: "clear",
                 label: "/clear",
                 description: messages(CLEAR_COMMAND_DESCRIPTION),
+              },
+            ] as const)
+          : []),
+        ...(handheldCompactionAvailable
+          ? ([
+              {
+                id: "slash:reseed",
+                type: "slash-command",
+                command: "reseed",
+                label: "/reseed",
+                description: messages(RESEED_COMMAND_DESCRIPTION),
               },
             ] as const)
           : []),

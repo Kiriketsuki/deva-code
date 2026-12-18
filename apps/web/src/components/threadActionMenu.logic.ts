@@ -27,6 +27,7 @@ export type ThreadActionMenuId =
   | "clear-parent"
   | "rename"
   | "regenerate-title"
+  | "handheld-compact"
   | "mark-unread"
   | "organize"
   | "hand-off"
@@ -145,6 +146,10 @@ export interface ThreadActionMenuState {
   /** The thread's machine offers links, this client may move threads, and no move is under way. */
   readonly canContinueElsewhere?: boolean;
   readonly canMoveWorkspace?: boolean;
+  /** The thread can start or review handheld pre-compaction & guided reseed. */
+  readonly canHandheldCompact?: boolean;
+  /** A handheld pre-compaction session is already active on this thread. */
+  readonly handheldCompactionActive?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
@@ -260,6 +265,7 @@ export const THREAD_ACTION_SHORTCUTS: Partial<Record<ThreadActionMenuId, Keybind
   pin: "thread.pin",
   unpin: "thread.pin",
   "regenerate-title": "thread.regenerateTitle",
+  "handheld-compact": "thread.handheldCompact",
 };
 
 function withShortcutDetails(
@@ -447,6 +453,17 @@ export function buildSidebarThreadMenuItems(
       : []),
     ...(state.supportsTopology === true && state.hasHierarchyParent === true
       ? [{ id: "clear-parent" as const, label: resolve(msg("Clear parent thread")) }]
+      : []),
+    ...(state.canHandheldCompact
+      ? [
+          {
+            id: "handheld-compact" as const,
+            label: state.handheldCompactionActive
+              ? resolve(msg("Review pre-compaction…"))
+              : resolve(msg("Pre-compact & reseed…")),
+            icon: "list-checks",
+          },
+        ]
       : []),
     ...(state.canMoveWorkspace
       ? [
@@ -671,6 +688,17 @@ export function buildThreadActionMenuItems(
       : []),
     ...(state.hasCompletedRun && !state.isRunning
       ? [{ id: "mark-unread" as const, label: resolve(msg("Mark unread")), icon: "mail-open" }]
+      : []),
+    ...(state.canHandheldCompact
+      ? [
+          {
+            id: "handheld-compact" as const,
+            label: state.handheldCompactionActive
+              ? resolve(msg("Review pre-compaction…"))
+              : resolve(msg("Pre-compact & reseed…")),
+            icon: "list-checks",
+          },
+        ]
       : []),
     ...(state.canMoveWorkspace
       ? [

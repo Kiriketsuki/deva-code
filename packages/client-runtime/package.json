@@ -558,6 +558,10 @@
       "types": "./src/state/contextWindow.ts",
       "default": "./src/state/contextWindow.ts"
     },
+    "./state/handheld-compaction": {
+      "types": "./src/state/handheldCompaction.ts",
+      "default": "./src/state/handheldCompaction.ts"
+    },
     "./state/thread-subagents": {
       "types": "./src/state/threadSubagents.ts",
       "default": "./src/state/threadSubagents.ts"

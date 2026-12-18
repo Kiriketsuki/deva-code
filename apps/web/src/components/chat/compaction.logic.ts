@@ -41,7 +41,18 @@ export function formatContextWindowCompactionMessage(
   autoCompactThreshold?: number | null,
   resolve: MessageResolver = mSource,
   locale?: string,
+  handheldThresholdTokens?: number | null,
 ): string {
+  if (typeof handheldThresholdTokens === "number" && handheldThresholdTokens > 0) {
+    if (typeof autoCompactThreshold === "number" && autoCompactThreshold > 0) {
+      return resolve(
+        msg`Pauses for handheld compaction at about ${{ handheld: handheldThresholdTokens.toLocaleString(locale) }} tokens (auto-compacts at ${{ auto: autoCompactThreshold.toLocaleString(locale) }}).`,
+      );
+    }
+    return resolve(
+      msg`Pauses for handheld compaction at about ${{ handheld: handheldThresholdTokens.toLocaleString(locale) }} tokens.`,
+    );
+  }
   if (typeof autoCompactThreshold === "number" && autoCompactThreshold > 0) {
     return resolve(
       msg`Compacts automatically at about ${{ tokens: autoCompactThreshold.toLocaleString(locale) }} tokens.`,

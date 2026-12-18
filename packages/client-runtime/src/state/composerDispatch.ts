@@ -1,4 +1,8 @@
-import { isClearComposerCommand, parseSideChatCommand } from "@deva/shared/composerTrigger";
+import {
+  isClearComposerCommand,
+  isReseedComposerCommand,
+  parseSideChatCommand,
+} from "@deva/shared/composerTrigger";
 import { isUsageLimitsCommand } from "@deva/shared/usageLimits";
 
 import { parseCodexFeedbackCommand } from "./threadFeedback.ts";
@@ -65,6 +69,7 @@ export function composerRunsDraftLocally(input: {
   readonly usageLimits: boolean;
   readonly codexFeedback: boolean;
   readonly freshSession: boolean;
+  readonly handheldCompaction?: boolean;
 }): boolean {
   if (input.sideChat && parseSideChatCommand(input.text) !== null) return true;
   if (!input.holdsOnlyText) return false;
@@ -72,6 +77,7 @@ export function composerRunsDraftLocally(input: {
   return (
     (input.usageLimits && isUsageLimitsCommand(input.text)) ||
     (input.codexFeedback && parseCodexFeedbackCommand(commandText) !== null) ||
-    (input.freshSession && isClearComposerCommand(commandText))
+    (input.freshSession && isClearComposerCommand(commandText)) ||
+    (input.handheldCompaction === true && isReseedComposerCommand(commandText))
   );
 }

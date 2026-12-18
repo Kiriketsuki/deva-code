@@ -1,16 +1,30 @@
 import type {
   EnvironmentId,
+  HandheldCompactionMutation,
   MessageId,
   OrchestrationV2ThreadProjection,
   ThreadId,
 } from "@deva/contracts";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@deva/client-runtime/state/runtime";
 import { rewindFileRestore } from "@deva/client-runtime/state/thread-repositories";
 import { useAtomValue } from "@effect/atom-react";
-import { T, Var } from "gt-react";
+import { T, Var, useGT } from "gt-react";
 import { Atom } from "effect/reactivity";
+import { useState } from "react";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import {
+  canRunHandheldCompactionAtom,
+  handheldCompactionEnvironment,
+  useHandheldCompactionSession,
+} from "~/state/handheldCompaction";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { PullRequestThreadDialog } from "../PullRequestThreadDialog";
+import { stackedThreadToast, toastManager } from "../ui/toast";
+import { HandheldCompactionSheet } from "./HandheldCompactionSheet";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -53,6 +67,133 @@ function closeThreadOverlay<T>(atom: ThreadOverlayAtom<T>): void {
 function useThreadOverlay<T>(atom: ThreadOverlayAtom<T>, threadKey: string | null): T | null {
   const entry = useAtomValue(atom);
   return threadKey !== null && entry?.threadKey === threadKey ? entry.value : null;
+}
+
+const handheldCompactionSheetAtom = makeThreadOverlayAtom<true>("handheld-compaction-sheet");
+
+export function openHandheldCompactionSheet(threadKey: string): void {
+  appAtomRegistry.set(handheldCompactionSheetAtom, { threadKey, value: true });
+}
+
+export function closeHandheldCompactionSheet(threadKey?: string): void {
+  const current = appAtomRegistry.get(handheldCompactionSheetAtom);
+  if (current === null) return;
+  if (threadKey === undefined || current.threadKey === threadKey) {
+    closeThreadOverlay(handheldCompactionSheetAtom);
+  }
+}
+
+export function HandheldCompactionSheetHost(props: {
+  readonly threadKey: string | null;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) {
+  const open = useThreadOverlay(handheldCompactionSheetAtom, props.threadKey) !== null;
+  const session = useHandheldCompactionSession(
+    open ? props.environmentId : null,
+    open ? props.threadId : null,
+  );
+  const canOperate = useAtomValue(canRunHandheldCompactionAtom(props.environmentId));
+  const gt = useGT();
+  const mutate = useAtomCommand(handheldCompactionEnvironment.mutate, { reportFailure: false });
+  const retryExtract = useAtomCommand(handheldCompactionEnvironment.retryExtract, {
+    reportFailure: false,
+  });
+  const confirmReseed = useAtomCommand(handheldCompactionEnvironment.confirmReseed, {
+    reportFailure: false,
+  });
+  const cancel = useAtomCommand(handheldCompactionEnvironment.cancel, { reportFailure: false });
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
+  const [isRetrying, setIsRetrying] = useState(false);
+
+  if (!open || session === null) return null;
+
+  const showError = (title: string, error: unknown) => {
+    toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title,
+        ...(error instanceof Error ? { description: error.message } : {}),
+      }),
+    );
+  };
+
+  const handleMutate = async (mutation: HandheldCompactionMutation) => {
+    const result = await mutate({
+      environmentId: props.environmentId,
+      input: {
+        threadId: props.threadId,
+        pauseId: session.id,
+        mutation,
+      },
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      showError(gt`Could not update checklist`, squashAtomCommandFailure(result));
+    }
+  };
+
+  const handleRetryExtract = async () => {
+    setIsRetrying(true);
+    const result = await retryExtract({
+      environmentId: props.environmentId,
+      input: { threadId: props.threadId, pauseId: session.id },
+    });
+    setIsRetrying(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      showError(gt`Could not retry extraction`, squashAtomCommandFailure(result));
+    }
+  };
+
+  const handleConfirmReseed = async () => {
+    setIsSubmitting(true);
+    const result = await confirmReseed({
+      environmentId: props.environmentId,
+      input: { threadId: props.threadId, pauseId: session.id },
+    });
+    setIsSubmitting(false);
+    if (result._tag === "Success") {
+      closeHandheldCompactionSheet(props.threadKey ?? undefined);
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      showError(gt`Could not reseed context`, squashAtomCommandFailure(result));
+    }
+  };
+
+  const handleCancel = async () => {
+    setIsCancelling(true);
+    const result = await cancel({
+      environmentId: props.environmentId,
+      input: { threadId: props.threadId, pauseId: session.id, resumeQueuedRuns: true },
+    });
+    setIsCancelling(false);
+    if (result._tag === "Success") {
+      closeHandheldCompactionSheet(props.threadKey ?? undefined);
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      showError(gt`Could not resume thread`, squashAtomCommandFailure(result));
+    }
+  };
+
+  return (
+    <HandheldCompactionSheet
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) closeHandheldCompactionSheet(props.threadKey ?? undefined);
+      }}
+      session={session}
+      canOperate={canOperate}
+      isSubmitting={isSubmitting}
+      isCancelling={isCancelling}
+      isRetrying={isRetrying}
+      onMutate={handleMutate}
+      onRetryExtract={handleRetryExtract}
+      onConfirmReseed={handleConfirmReseed}
+      onCancel={handleCancel}
+    />
+  );
 }
 
 const pullRequestThreadDialogAtom = makeThreadOverlayAtom<{
