@@ -347,7 +347,6 @@ import {
 } from "./chat/composerPromptHistory";
 import { resolveThreadConstitutionSummary } from "@deva/client-runtime/state/thread-constitution";
 import type { ThreadConstitution } from "@deva/contracts";
-import { Atom } from "effect/reactivity";
 import { threadConstitutionEnvironment } from "../state/threadConstitution";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
 import { ThreadConstitutionDrawer } from "./chat/ThreadConstitutionDrawer";
