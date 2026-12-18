@@ -5,8 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodeModule from "node:module";
 import * as NodeVM from "node:vm";
 import { assert, describe, it } from "@effect/vitest";
-import { t3CodeOrchestrationSections } from "@deva/provider-core/server/orchestrationInstructions";
-import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@deva/provider-core/server/runtimeInstructions";
+import { devaCodeOrchestrationSections } from "@deva/provider-core/server/orchestrationInstructions";
 
 import {
   PI_T3_COMPACTION_EXTENSION_SOURCE,
@@ -106,8 +105,9 @@ describe("Pi orchestration prompt section", () => {
       const result = await hook(event, { ui: { notify: assert.fail } });
       assert.isDefined(result);
       assert.isTrue(result!.systemPrompt.startsWith(`${event.systemPrompt}\n\n`));
-      assert.include(result!.systemPrompt, "orchestrator_capabilities");
-      assert.include(result!.systemPrompt, PULL_REQUEST_LINKING_INSTRUCTIONS);
+      assert.include(result!.systemPrompt, "delegate_task");
+      assert.notInclude(result!.systemPrompt, "<pull_request_linking>");
+      assert.isFalse(result!.systemPrompt.endsWith("\n\n"));
       assert.notInclude(result!.systemPrompt, "## Deva Code browser");
       const sections: Record<string, string> = {};
       await hook(
@@ -127,12 +127,19 @@ describe("Pi orchestration prompt section", () => {
         { ui: { notify: assert.fail } },
       );
     assert.isUndefined(await start());
-    assert.include(sections.deva_code_orchestration, t3CodeOrchestrationSections(false)[0]!);
-    assert.include(sections.deva_code_orchestration, PULL_REQUEST_LINKING_INSTRUCTIONS);
+    assert.include(
+      sections.deva_code_orchestration,
+      devaCodeOrchestrationSections({ nativeSubagents: false })[0]!,
+    );
+    assert.notInclude(sections.deva_code_orchestration, "<pull_request_linking>");
+    assert.isFalse(sections.deva_code_orchestration!.endsWith("\n\n"));
 
     bridge.restoreActiveTools([...bridge.getActiveTools(), "subagent"]);
     await start();
-    assert.include(sections.deva_code_orchestration, t3CodeOrchestrationSections(true)[0]!);
+    assert.include(
+      sections.deva_code_orchestration,
+      devaCodeOrchestrationSections({ nativeSubagents: true })[0]!,
+    );
   });
 });
 
@@ -243,7 +250,7 @@ describe("Pi MCP tool exposure", () => {
     const start = bridge.handlers.get("before_agent_start");
     assert.isDefined(start);
     const prompt = await start!({ systemPrompt: "Pi system prompt" }, discoveryContext);
-    assert.include(prompt?.systemPrompt ?? "", "orchestrator_capabilities");
+    assert.include(prompt?.systemPrompt ?? "", "delegate_task");
     assert.equal(bridge.servers.length, 0);
     assert.equal(bridge.tools.length, 8);
     const aliases = [

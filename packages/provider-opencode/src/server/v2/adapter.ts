@@ -72,7 +72,7 @@ import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import * as McpProviderSession from "@deva/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@deva/provider-core/server/runtimeInstructions";
-import { t3OrchestrationSystemPrompt } from "@deva/provider-core/server/orchestrationInstructions";
+import { devaOrchestrationSystemPrompt } from "@deva/provider-core/server/orchestrationInstructions";
 import { splitsSurrogatePair } from "@deva/shared/assistantCitations";
 import { SKILL_MENTION_PATTERN } from "@deva/shared/composerInlineTokens";
 import { HTML_RENDER_TOOL_NAME } from "@deva/shared/htmlRender";
@@ -4976,7 +4976,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           model: turnInput.modelSelection.model,
           runtimePolicy: turnInput.runtimePolicy,
         }),
-        t3OrchestrationSystemPrompt(mcpAvailable),
+        devaOrchestrationSystemPrompt(mcpAvailable),
         mcpAvailable
           ? 'To wait for a background shell you started (tests, a build), call `deva_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. If it ends only after the user acts, such as approving a sign-in link you sent, also pass `needsUserAction: true`. Do not mark work you leave running, or PRs.'
           : undefined,
