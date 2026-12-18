@@ -2,6 +2,7 @@ import {
   CommandId,
   type EnvironmentId,
   GitRefName,
+  isListedThreadLineage,
   linkOriginIsFenced,
   MessageId,
   type ModelSelection,
@@ -24,7 +25,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
-import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorDispatchError,
+  OrchestratorRuntimeModeAboveCeilingError,
+} from "../../../orchestration-v2/Orchestrator.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
@@ -70,6 +74,7 @@ import { ThreadToolkit } from "../thread/tools.ts";
 import { ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
+const isDispatchError = Schema.is(OrchestratorDispatchError);
 
 function projectFailure(error: Project.ProjectServiceError) {
   if (error._tag === "ProjectOperationError") return unavailable();
@@ -632,6 +637,15 @@ const launchesThread = McpToolAccess.startsThreads(
           )?.supportedRuntimeModes,
         });
       }
+      const hierarchyParentThreadId =
+        input.parentThreadId !== undefined
+          ? input.parentThreadId
+          : caller !== undefined &&
+              isListedThreadLineage(caller.lineage) &&
+              input.delegatedFrom === undefined &&
+              input.workflowRun === undefined
+            ? caller.id
+            : undefined;
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
@@ -644,6 +658,8 @@ const launchesThread = McpToolAccess.startsThreads(
         interactionMode,
         // A worker gets its caller's tools as they are now; later changes stay with the caller.
         ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
+        ...(hierarchyParentThreadId === undefined ? {} : { hierarchyParentThreadId }),
+        ...(input.hierarchyRole === undefined ? {} : { hierarchyRole: input.hierarchyRole }),
         workspaceStrategy: strategy ?? { type: "root" },
         // A blank message is no message: clients that fill every optional field send "".
         ...(!input.message?.trim() && attachments.length === 0
@@ -689,6 +705,17 @@ const launchesThread = McpToolAccess.startsThreads(
             return new OrchestratorMcpFailure({
               code: "invalid_request",
               message: error.cause.message,
+            });
+          }
+          if (
+            error._tag === "ThreadLaunchError" &&
+            isDispatchError(error.cause) &&
+            typeof error.cause.cause === "string" &&
+            error.cause.cause.length > 0
+          ) {
+            return new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: error.cause.cause,
             });
           }
           return unavailable();

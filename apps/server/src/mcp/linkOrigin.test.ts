@@ -143,6 +143,10 @@ const makeTestLayer = () => {
               worktreePath: null,
               ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
               ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
+              ...(input.hierarchyParentThreadId === undefined
+                ? {}
+                : { hierarchyParentThreadId: input.hierarchyParentThreadId }),
+              ...(input.hierarchyRole === undefined ? {} : { hierarchyRole: input.hierarchyRole }),
               createdBy: input.createdBy,
               creationSource: input.creationSource,
             })
@@ -550,14 +554,87 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       yield* setGroup(parent, moved);
       assert.equal(yield* launch(agent(true), "First worker", retry), first);
       assert.equal(yield* groupOf(first), null);
-      // An agent sets the icon, and a rename that leaves it out keeps it.
+      // An agent sets the icon and parentGroupId; a rename that omits them preserves both, and explicit null clears parentGroupId.
       const icon = { kind: "lucide", name: "rocket", color: "violet" } as const;
-      yield* call(agent(true), "deva_thread_group", { action: "group", group: { ...moved, icon } });
+      const rootGroup = { id: "root-parent-group", name: "Root Parent" };
+      yield* setGroup(first, rootGroup);
+      yield* call(agent(true), "deva_thread_group", {
+        action: "group",
+        group: { ...moved, icon, parentGroupId: rootGroup.id },
+      });
       yield* call(agent(true), "deva_thread_group", {
         action: "group",
         group: { id: moved.id, name: "Shipped" },
       });
+      assert.deepEqual(yield* groupOf(parent), {
+        id: moved.id,
+        name: "Shipped",
+        icon,
+        parentGroupId: rootGroup.id,
+      });
+      yield* call(agent(true), "deva_thread_group", {
+        action: "group",
+        group: { id: moved.id, name: "Shipped", parentGroupId: null },
+      });
       assert.deepEqual(yield* groupOf(parent), { id: moved.id, name: "Shipped", icon });
+      yield* setGroup(first, null);
+
+      // Local launch from a listed caller defaults hierarchyParentThreadId to caller.id; parentThreadId: null opts out.
+      const launchedDefaultChild = yield* launch(agent(true), "Hierarchy default child", {
+        hierarchyRole: "build",
+      });
+      const launchedRootOptOut = yield* launch(agent(true), "Hierarchy root opt-out", {
+        parentThreadId: null,
+        hierarchyRole: "ops",
+      });
+      const defaultChildRead = (yield* call(agent(true), "deva_thread_read", {
+        threadId: launchedDefaultChild,
+      })).structuredContent as {
+        thread: { hierarchyParentThreadId?: ThreadId; hierarchyRole?: string };
+      };
+      assert.equal(defaultChildRead.thread.hierarchyParentThreadId, parent);
+      assert.equal(defaultChildRead.thread.hierarchyRole, "build");
+      const optOutRead = (yield* call(agent(true), "deva_thread_read", {
+        threadId: launchedRootOptOut,
+      })).structuredContent as {
+        thread: { hierarchyParentThreadId?: ThreadId; hierarchyRole?: string };
+      };
+      assert.isUndefined(optOutRead.thread.hierarchyParentThreadId);
+      assert.equal(optOutRead.thread.hierarchyRole, "ops");
+
+      // deva_thread_organize set_hierarchy sets parent & role, updates role independently, and detaches with null.
+      const setHierarchyResult = yield* call(agent(true), "deva_thread_organize", {
+        threadId: launchedRootOptOut,
+        action: "set_hierarchy",
+        parentThreadId: launchedDefaultChild,
+        hierarchyRole: "review",
+      });
+      assert.equal(setHierarchyResult.isError, false, JSON.stringify(setHierarchyResult.content));
+      const organizedList = (yield* call(agent(true), "deva_thread_list", { limit: 50 }))
+        .structuredContent as {
+        threads: ReadonlyArray<{
+          threadId: ThreadId;
+          hierarchyParentThreadId?: ThreadId;
+          hierarchyRole?: string;
+        }>;
+      };
+      const organizedEntry = organizedList.threads.find(
+        (entry) => entry.threadId === launchedRootOptOut,
+      );
+      assert.equal(organizedEntry?.hierarchyParentThreadId, launchedDefaultChild);
+      assert.equal(organizedEntry?.hierarchyRole, "review");
+      yield* call(agent(true), "deva_thread_organize", {
+        threadId: launchedRootOptOut,
+        action: "set_hierarchy",
+        parentThreadId: null,
+      });
+      const detachedRead = (yield* call(agent(true), "deva_thread_read", {
+        threadId: launchedRootOptOut,
+      })).structuredContent as {
+        thread: { hierarchyParentThreadId?: ThreadId; hierarchyRole?: string };
+      };
+      assert.isUndefined(detachedRead.thread.hierarchyParentThreadId);
+      assert.equal(detachedRead.thread.hierarchyRole, "review");
 
       // An ungrouped parent joins a new group with its next launch. Earlier ones stay put.
       yield* setGroup(parent, null);
