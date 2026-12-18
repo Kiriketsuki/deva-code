@@ -17,7 +17,7 @@ const APP_DISPLAY_NAME = isDevelopment ? "Deva Code (Dev)" : "Deva Code";
 const APP_BUNDLE_ID = isDevelopment
   ? `dev.kiriketsuki.devacode.dev.${devBundleIdSuffix || "local"}`
   : "dev.kiriketsuki.devacode";
-const APP_PROTOCOL_SCHEMES = isDevelopment ? ["t3code-dev"] : ["t3code"];
+const APP_PROTOCOL_SCHEMES = isDevelopment ? ["devacode-dev"] : ["devacode"];
 const LAUNCHER_VERSION = 21;
 const developmentMacIconPngPath = NodePath.join(
   repoRoot,
