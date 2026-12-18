@@ -29,6 +29,7 @@ import {
   OrchestratorDispatchError,
   OrchestratorRuntimeModeAboveCeilingError,
 } from "../../../orchestration-v2/Orchestrator.ts";
+import * as OrchestrationEventBus from "../../../orchestration-v2/OrchestrationEventBus.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
@@ -64,6 +65,7 @@ import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
+  buildInterThreadEnvelope,
   loadCaller,
   newCommandId,
   readCaller,
@@ -338,12 +340,21 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
       dispatchMode: { type: "queue_after_active" },
       createdBy: "agent",
       creationSource: "server",
+      envelope: {
+        origin: "system_event",
+        eventType: "thread.launch_completed",
+        sourceId: launched.threadId,
+        summary: `Launched thread ${status}`,
+      },
     });
   },
   (effect) => effect.pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
 );
 
-const launchesThread = McpToolAccess.startsThreads(
+const makeLaunchesThread = (
+  layerEventBusOption: Option.Option<OrchestrationEventBus.OrchestrationEventBus["Service"]>,
+) =>
+  McpToolAccess.startsThreads(
   (input: Tool.Parameters<typeof ProjectToolkit.tools.deva_thread_launch>) => input,
   (input, { runtimeMode, interactionMode, linkOrigin }) =>
     Effect.gen(function* () {
@@ -672,6 +683,11 @@ const launchesThread = McpToolAccess.startsThreads(
                 ...(caller === undefined && scope.client?.senderThread !== undefined
                   ? { linkedSender: scope.client.senderThread }
                   : {}),
+                envelope: buildInterThreadEnvelope({
+                  sender: caller,
+                  relation: caller !== undefined ? "parent" : "peer",
+                  linkedSender: caller === undefined ? scope.client?.senderThread : undefined,
+                }),
                 text: input.message ?? "",
                 attachments,
                 ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
@@ -730,14 +746,46 @@ const launchesThread = McpToolAccess.startsThreads(
           SpawnGroup.joinSpawnGroup(context.threads, thread.id, group),
         );
       const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
-      if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined)
-        yield* notifyWhenLaunchEnds({
-          callerId: caller.id,
-          threadId: thread.id,
-          projectId: thread.projectId,
-          runId: run.id,
-          link,
-        });
+      if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined) {
+        const runtimeEventBusOption = yield* Effect.serviceOption(
+          OrchestrationEventBus.OrchestrationEventBus,
+        );
+        const eventBusOption = Option.orElse(runtimeEventBusOption, () => layerEventBusOption);
+        if (Option.isSome(eventBusOption)) {
+          const existing = yield* eventBusOption.value
+            .listSubscriptions({
+              subscriberThreadId: caller.id,
+              sourceThreadId: thread.id,
+              status: "active",
+            })
+            .pipe(Effect.mapError(unavailable));
+          const alreadySubscribed = existing.some(
+            (sub) =>
+              sub.oneShot &&
+              sub.eventTypes.includes("thread.settled") &&
+              sub.eventTypes.includes("thread.failed"),
+          );
+          if (!alreadySubscribed) {
+            yield* eventBusOption.value
+              .subscribe({
+                subscriberThreadId: caller.id,
+                sourceThreadId: thread.id,
+                eventTypes: ["thread.settled", "thread.failed"],
+                oneShot: true,
+                createdBy: `notify_on_completion:${caller.id}`,
+              })
+              .pipe(Effect.mapError(unavailable));
+          }
+        } else {
+          yield* notifyWhenLaunchEnds({
+            callerId: caller.id,
+            threadId: thread.id,
+            projectId: thread.projectId,
+            runId: run.id,
+            link,
+          });
+        }
+      }
       return {
         threadId: thread.id,
         link,
@@ -751,7 +799,14 @@ const launchesThread = McpToolAccess.startsThreads(
   "stamped",
 );
 
-export const layer = McpToolAccess.toLayer(ProjectToolkit, {
+export const layer = McpToolAccess.toLayer(
+  ProjectToolkit,
+  Effect.gen(function* () {
+    const layerEventBusOption = yield* Effect.serviceOption(
+      OrchestrationEventBus.OrchestrationEventBus,
+    );
+    const launchesThread = makeLaunchesThread(layerEventBusOption);
+    return {
   deva_thread_launch: McpToolAccess.afterForwarding(
     launchesThread,
     (input, environmentId, launched) =>
@@ -1030,4 +1085,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     // An existing destination is never adopted.
     { linkedCallers: "allowed" },
   ),
-});
+    };
+  }),
+);

@@ -939,11 +939,21 @@ function codexReasoningEffort(
 }
 
 // Retries and resumes can reuse the original message without a new submission.
-function codexTurnTrigger(
+export function codexTurnTrigger(
   turn: ProviderAdapter.ProviderAdapterTurnInput,
 ): "user" | "automation" | "agent" | undefined {
   if (turn.resume === true || turn.restartContinuationOfRunId !== undefined) return undefined;
-  const { createdBy, creationSource, scheduledTaskId, senderThreadId } = turn.message;
+  const { createdBy, creationSource, scheduledTaskId, senderThreadId, envelope } = turn.message;
+  if (envelope !== undefined) {
+    switch (envelope.origin) {
+      case "human":
+        return "user";
+      case "inter_thread":
+        return "agent";
+      case "system_event":
+        return "automation";
+    }
+  }
   // A task inherits its author's identity, including on manual and webhook runs.
   if (scheduledTaskId !== undefined) return "automation";
   if (createdBy === "agent" && (senderThreadId !== undefined || creationSource === "mcp")) {

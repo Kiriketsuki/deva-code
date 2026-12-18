@@ -96,6 +96,8 @@ import { ExternalImportToolkit } from "./toolkits/externalImport/tools.ts";
 import * as ExternalImportHandlers from "./toolkits/externalImport/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
+import { EventToolkit } from "./toolkits/events/tools.ts";
+import * as EventHandlers from "./toolkits/events/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -923,6 +925,8 @@ const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, Workflow
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
+export const layerEventToolkit = servedToolkitRegistration(EventToolkit, EventHandlers.layer);
+
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeToolkit,
   WorktreeHandlers.layer,
@@ -1025,6 +1029,7 @@ export const layerTools = Layer.mergeAll(
   layerCoordinatorQueuesToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
+  layerEventToolkit,
 );
 
 const enabledWhenFallbackClient = {

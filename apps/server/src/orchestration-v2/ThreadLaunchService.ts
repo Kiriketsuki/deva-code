@@ -6,6 +6,7 @@ import {
   CommandId,
   WORKTREE_SETUP_STAGE_ORDER,
   type ChatAttachment,
+  type MessageEnvelope,
   type MessageId,
   type ModelSelection,
   type OrchestrationV2Actor,
@@ -101,6 +102,7 @@ export interface ThreadLaunchInitialMessage {
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
+  readonly envelope?: MessageEnvelope;
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly context?: import("@deva/contracts").OrchestrationMessageContext | undefined;
@@ -1659,6 +1661,9 @@ const make = Effect.gen(function* () {
               ...(input.initialMessage.linkedSender === undefined
                 ? {}
                 : { linkedSender: input.initialMessage.linkedSender }),
+              ...(input.initialMessage.envelope === undefined
+                ? {}
+                : { envelope: input.initialMessage.envelope }),
               attachments: input.initialMessage.attachments,
               ...(input.initialMessage.context ? { context: input.initialMessage.context } : {}),
               ...(input.initialMessage.outputSchema === undefined
