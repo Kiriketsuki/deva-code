@@ -157,6 +157,7 @@ import {
 } from "./delegatedTaskModes.ts";
 import {
   assertSendableThread,
+  buildInterThreadEnvelope,
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
   assertTargetWithinLimits,
@@ -3844,6 +3845,10 @@ const make = Effect.gen(function* () {
                   ? undefined
                   : {
                       senderThreadId: scope.thread.threadId,
+                      envelope: buildInterThreadEnvelope({
+                        sender: parent.thread,
+                        relation: "parent",
+                      }),
                       messageId: stableMessageId({
                         scope,
                         requestKey: key,
@@ -4259,6 +4264,7 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "thread-send",
       });
+      const linkedSender = parent === undefined ? scope.client?.senderThread : undefined;
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
@@ -4270,9 +4276,12 @@ const make = Effect.gen(function* () {
           threadId: input.threadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.
-          ...(parent === undefined && scope.client?.senderThread !== undefined
-            ? { linkedSender: scope.client.senderThread }
-            : {}),
+          ...(linkedSender === undefined ? {} : { linkedSender }),
+          envelope: buildInterThreadEnvelope({
+            sender: parent?.thread,
+            target: target.thread,
+            linkedSender,
+          }),
           messageId,
           text: input.message,
           attachments: [],

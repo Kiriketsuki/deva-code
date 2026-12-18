@@ -96,6 +96,9 @@ export type T3McpToolSummaryAction =
   | "html-preview"
   | "html-render"
   | "send-to-user"
+  | "event-subscribe"
+  | "event-list"
+  | "event-unsubscribe"
   | "feedback"
   | "tool-search"
   | "skill-list"
@@ -468,6 +471,15 @@ const T3_MCP_TOOL_DEFINITIONS = {
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
+  deva_event_subscribe: tool(
+    ["Subscribe", "Subscribing", "Subscribed", "to orchestration events"],
+    "event-subscribe",
+  ),
+  deva_event_list: tool(["List", "Listing", "Listed", "event subscriptions"], "event-list"),
+  deva_event_unsubscribe: tool(
+    ["Unsubscribe", "Unsubscribing", "Unsubscribed", "from an event"],
+    "event-unsubscribe",
+  ),
   tool_search: tool(["Search", "Searching", "Searched", "Deva tools"], "tool-search"),
   deva_skill: tool(["Read", "Reading", "Read", "a skill"], "skill-read"),
   deva_skill_list: tool(["List", "Listing", "Listed", "skills"], "skill-list"),

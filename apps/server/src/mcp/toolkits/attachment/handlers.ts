@@ -18,6 +18,7 @@ import {
 } from "../../OrchestratorMcpService.ts";
 import {
   assertSendableThread,
+  buildInterThreadEnvelope,
   dispatchFailure,
   newCommandId,
   readThread,
@@ -140,6 +141,7 @@ export const layer = McpToolAccess.toLayer(
               projection.thread.id,
               input,
             );
+            const linkedSender = caller === undefined ? scope.client?.senderThread : undefined;
             const result = yield* sendToThread({
               retryable: input.clientRequestId !== undefined,
               projectId: projection.thread.projectId,
@@ -147,6 +149,12 @@ export const layer = McpToolAccess.toLayer(
               commandId,
               messageId,
               ...(caller === undefined ? {} : { senderThreadId: caller.id }),
+              ...(linkedSender === undefined ? {} : { linkedSender }),
+              envelope: buildInterThreadEnvelope({
+                sender: caller,
+                target: projection.thread,
+                linkedSender,
+              }),
               text: input.message ?? "",
               attachments,
               mode: "auto",

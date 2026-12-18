@@ -189,12 +189,19 @@ const make = Effect.gen(function* () {
             reason: `Thread ${input.thread} no longer exists, so it cannot be continued.`,
           });
         }
+        const workflowEnvelope = {
+          origin: "system_event" as const,
+          eventType: "workflow_step",
+          sourceId: input.origin.runId,
+          ...(input.title.trim().length > 0 ? { summary: input.title } : {}),
+        };
         const sent = yield* threads
           .sendToThread({
             projectId: shell.projectId,
             commandId,
             threadId,
             messageId,
+            envelope: workflowEnvelope,
             text: input.prompt,
             attachments: [],
             mode: "queue",
@@ -245,7 +252,18 @@ const make = Effect.gen(function* () {
           runtimeMode: input.launch?.runtimeMode ?? defaults.defaultRuntimeMode,
           interactionMode: input.launch?.interactionMode ?? "default",
           workspaceStrategy: input.launch?.workspace ?? { type: "root" },
-          initialMessage: { messageId, text: input.prompt, attachments: [], ...outputSchema },
+          initialMessage: {
+            messageId,
+            text: input.prompt,
+            attachments: [],
+            envelope: {
+              origin: "system_event",
+              eventType: "workflow_step",
+              sourceId: input.origin.runId,
+              ...(input.title.trim().length > 0 ? { summary: input.title } : {}),
+            },
+            ...outputSchema,
+          },
           createdBy: "system",
           creationSource: "server",
           workflowRun: { environmentId: here, ...input.origin },

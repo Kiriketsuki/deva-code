@@ -5,8 +5,12 @@ import type {
 import {
   CommandId,
   EnvironmentId,
+  type InterThreadRelation,
   isProviderNativeSubagentThread,
   isRuntimeModeAbove,
+  type MessageEnvelopeInterThread,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2LinkedSender,
   OrchestratorMcpFailure,
   orchestratorMcpReadOnlySubagentSend,
   type ProjectId,
@@ -30,6 +34,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
+import { resolveParentThreadId } from "../orchestration-v2/OrchestrationEventBus.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
@@ -423,3 +428,45 @@ export const newCommandId = Effect.fn("mcp.newCommandId")(function* () {
   const random = yield* SecureRandom.SecureRandom;
   return CommandId.make(`mcp:${yield* random.uuidV4()}`);
 });
+
+const SENDER_ROLE_TITLE_PREFIX = /^([A-Za-z][A-Za-z0-9 _-]{0,24}):\s/u;
+
+export function deriveSenderRoleFromTitle(title: string | undefined): string | undefined {
+  if (title === undefined) return undefined;
+  const match = SENDER_ROLE_TITLE_PREFIX.exec(title.trim());
+  const role = match?.[1]?.trim();
+  return role !== undefined && role.length > 0 ? role.toLowerCase() : undefined;
+}
+
+type EnvelopeThreadRef = Pick<OrchestrationV2AppThread, "id" | "title" | "lineage"> & {
+  readonly hierarchyParentThreadId?: ThreadId | null | undefined;
+};
+
+export function buildInterThreadEnvelope(input: {
+  readonly sender?: EnvelopeThreadRef | undefined;
+  readonly target?: EnvelopeThreadRef | undefined;
+  readonly relation?: InterThreadRelation | undefined;
+  readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+}): MessageEnvelopeInterThread {
+  const relation: InterThreadRelation =
+    input.relation ??
+    (input.sender !== undefined &&
+    input.target !== undefined &&
+    resolveParentThreadId(input.target) === input.sender.id
+      ? "parent"
+      : input.sender !== undefined &&
+          input.target !== undefined &&
+          resolveParentThreadId(input.sender) === input.target.id
+        ? "child"
+        : "peer");
+  const senderTitle = input.sender?.title.trim() || input.linkedSender?.title.trim() || undefined;
+  const senderRole = deriveSenderRoleFromTitle(senderTitle);
+  return {
+    origin: "inter_thread",
+    relation,
+    ...(input.sender === undefined ? {} : { senderThreadId: input.sender.id }),
+    ...(senderTitle === undefined ? {} : { senderTitle }),
+    ...(senderRole === undefined ? {} : { senderRole }),
+    ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
+  };
+}

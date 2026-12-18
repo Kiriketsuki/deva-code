@@ -31,6 +31,8 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
+import * as HumanPresenceService from "./HumanPresenceService.ts";
+import * as OrchestrationEventBus from "./OrchestrationEventBus.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
@@ -397,6 +399,10 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
   ),
 );
 
+const layerOrchestrationEventBusProvided = OrchestrationEventBus.layer.pipe(
+  Layer.provide(Layer.mergeAll(layerEventSink, layerOrchestratorProvided)),
+);
+
 /**
  * The orchestration graph over the services it reads and drives but does not own: provider
  * adapters and their continuation queue, runtime policy, projections, command output, text
@@ -407,6 +413,7 @@ export const layerCore = Layer.mergeAll(
   DelegateLaunches.layer,
   BackgroundCompactionService.layer,
   layerOrchestratorProvided,
+  layerOrchestrationEventBusProvided,
   layerMcpAppRequestsProvided,
   layerMcpSignInProvided,
   layerThreadManagementProvided,
@@ -418,7 +425,7 @@ export const layerCore = Layer.mergeAll(
   layerLegacyV1ThreadImporterProvided,
   layerProviderContinuationWorkerProvided,
   layerThreadTitleRegenerationProvided,
-);
+).pipe(Layer.provideMerge(HumanPresenceService.layer));
 
 const layerLeaves = Layer.mergeAll(
   ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
