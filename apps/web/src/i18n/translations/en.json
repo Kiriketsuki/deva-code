@@ -20180,6 +20180,28 @@
   "4845d80ee1fe19a3": "Until it clears",
   "8ecce321b138f497": "For 1 hour",
   "ade891d044b9530c": "Until tomorrow",
+  "13237c69567ce5be": ["Presence: ", ["status"], " (", ["mode"], ")"],
+  "f17e6750837eef4b": "Could not update presence",
+  "c5bb742fee83ce46": "No recent human activity",
+  "3553f50660917b75": ["Last active ", ["time"]],
+  "7ece5e539cf162e3": "Present",
+  "13b73940672417f1": "Away",
+  "8d8670db39f7349a": "Auto",
+  "e180d85d80652de1": "Present",
+  "3206e77ffca72ae1": "Away",
+  "54c7752fe6e01862": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " min"],
+        "other": [["count"], " min"]
+      }
+    ]
+  ],
+  "7d6201ef5b3468bb": "Presence",
+  "a10b30890e450f41": "Mode",
+  "27262b0bfa135761": "Auto-away after",
   "7737f15cc36390b8": ", needs you",
   "47b0ec14afc8d78e": ", failed",
   "d65c42826207b5ea": ", done",
