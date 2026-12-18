@@ -62,6 +62,7 @@ import * as PreviewManager from "../preview/Manager.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ExternalThreadImportService from "../project/ExternalThreadImportService.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
@@ -289,6 +290,7 @@ const layerPeersAndHandoff = Layer.mergeAll(
   ThreadHandoff.layer,
   HandoffImport.layer,
   ThreadIssueService.layer,
+  ExternalThreadImportService.layer,
 ).pipe(Layer.provideMerge(layerPeerForwarding));
 
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(

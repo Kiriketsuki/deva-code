@@ -87,6 +87,8 @@ import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import * as IssuesHandlers from "./toolkits/issues/handlers.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
+import { ExternalImportToolkit } from "./toolkits/externalImport/tools.ts";
+import * as ExternalImportHandlers from "./toolkits/externalImport/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
@@ -956,6 +958,11 @@ export const layerPullRequestsToolkit = servedToolkitRegistration(
 
 const layerIssuesToolkit = servedToolkitRegistration(IssuesToolkit, IssuesHandlers.layer);
 
+const layerExternalImportToolkit = servedToolkitRegistration(
+  ExternalImportToolkit,
+  ExternalImportHandlers.layer,
+);
+
 /**
  * `McpServer` for in-process calls, which provide `McpInvocationContext`
  * around `callTool` as the auth middleware does for each /mcp request.
@@ -998,6 +1005,7 @@ export const layerTools = Layer.mergeAll(
   layerWorktreeToolkitRegistration,
   layerPullRequestsToolkit,
   layerIssuesToolkit,
+  layerExternalImportToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
 );
