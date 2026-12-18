@@ -36,7 +36,7 @@ const PEER_IMPORT_BATCH_SIZE = 50;
 
 const databaseFlag = Flag.String("db").pipe(
   Flag.withDescription(
-    "Path to a local T3 Code statev2.sqlite file. Defaults to ~/.t3/userdata/statev2.sqlite.",
+    "Path to a local Deva Code or T3 Code statev2.sqlite file. Defaults to ~/.t3/userdata/statev2.sqlite.",
   ),
   Flag.optional,
 );
@@ -47,7 +47,7 @@ const projectFilterFlag = Flag.String("project").pipe(
 );
 
 const targetProjectFlag = Flag.String("target-project").pipe(
-  Flag.withDescription("Local project id or folder path to import threads into."),
+  Flag.withDescription("Local project id or folder path to migrate threads into."),
   Flag.optional,
 );
 
@@ -59,7 +59,9 @@ const createMissingProjectsFlag = Flag.Boolean("create-missing-projects").pipe(
 );
 
 const includeArchivedFlag = Flag.Boolean("include-archived").pipe(
-  Flag.withDescription("Include archived threads when scanning/listing local T3 Code SQLite."),
+  Flag.withDescription(
+    "Include archived threads when scanning or listing a local SQLite database.",
+  ),
   Flag.withDefault(false),
 );
 
@@ -86,12 +88,12 @@ const allPagesFlag = Flag.Boolean("all").pipe(
 );
 
 const dryRunFlag = Flag.Boolean("dry-run").pipe(
-  Flag.withDescription("List matching thread ids without importing anything."),
+  Flag.withDescription("List matching thread ids without migrating anything."),
   Flag.withDefault(false),
 );
 
 const threadIdsFlag = Flag.String("thread").pipe(
-  Flag.withDescription("Source thread id to import. Repeat for multiple threads."),
+  Flag.withDescription("Source thread id to migrate. Repeat for multiple threads."),
   Flag.atLeast(0),
 );
 
@@ -285,7 +287,9 @@ const t3ScanCommand = Command.make("scan", {
   databasePath: databaseFlag,
   json: jsonFlag,
 }).pipe(
-  Command.withDescription("Scan a local T3 Code statev2.sqlite database and list projects."),
+  Command.withDescription(
+    "Scan a local Deva Code or T3 Code statev2.sqlite database and list projects.",
+  ),
   Command.withHandler((flags) =>
     withThreadTools(
       flags,
@@ -322,7 +326,7 @@ const t3ListCommand = Command.make("list", {
   all: allPagesFlag,
   json: jsonFlag,
 }).pipe(
-  Command.withDescription("List threads in a local T3 Code SQLite database."),
+  Command.withDescription("List threads in a local Deva Code or T3 Code SQLite database."),
   Command.withHandler((flags) =>
     withThreadTools(
       flags,
@@ -379,7 +383,7 @@ const t3RunCommand = Command.make("run", {
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
-    "Import selected threads (or all matching threads) from local T3 SQLite.",
+    "Migrate selected threads (or all matching threads) from a local Deva Code or T3 Code SQLite database.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -602,7 +606,7 @@ const cliScanCommand = Command.make("scan", {
   ...projectLocationFlags,
   json: jsonFlag,
 }).pipe(
-  Command.withDescription("Scan local Claude Code, Codex, and Pi CLI session transcripts."),
+  Command.withDescription("Scan local Claude Code, Codex, and Pi provider sessions."),
   Command.withHandler((flags) =>
     withThreadTools(
       flags,
@@ -632,7 +636,9 @@ const cliRunCommand = Command.make("run", {
   ),
   json: jsonFlag,
 }).pipe(
-  Command.withDescription("Import recent Claude Code, Codex, or Pi CLI sessions into a project."),
+  Command.withDescription(
+    "Migrate recent Claude Code, Codex, or Pi provider sessions into a project.",
+  ),
   Command.withHandler((flags) =>
     withThreadTools(
       flags,
@@ -657,10 +663,18 @@ const cliRunCommand = Command.make("run", {
   ),
 );
 
+const localMigrateGroup = Command.make("local").pipe(
+  Command.withDescription(
+    "Scan, list, and migrate threads from a local Deva Code or T3 Code statev2.sqlite database.",
+  ),
+  Command.withSubcommands([t3ScanCommand, t3ListCommand, t3RunCommand]),
+);
+
 const t3ImportGroup = Command.make("t3").pipe(
   Command.withDescription(
-    "Scan, list, and import threads from a local T3 Code statev2.sqlite database.",
+    "Alias for local. Scan, list, and migrate threads from a local Deva Code or T3 Code statev2.sqlite database.",
   ),
+  Command.unlisted,
   Command.withSubcommands([t3ScanCommand, t3ListCommand, t3RunCommand]),
 );
 
@@ -672,15 +686,20 @@ const peerImportGroup = Command.make("peer").pipe(
 );
 
 const cliImportGroup = Command.make("cli").pipe(
-  Command.withDescription(
-    "Scan and import local Claude Code, Codex, and Pi CLI session transcripts.",
-  ),
+  Command.withDescription("Scan and migrate local Claude Code, Codex, and Pi provider sessions."),
   Command.withSubcommands([cliScanCommand, cliRunCommand]),
 );
 
+const migrateDescription =
+  "Migrate threads from local Deva Code or T3 Code databases, linked machines, or provider sessions.";
+
+export const migrateCommand = Command.make("migrate").pipe(
+  Command.withDescription(migrateDescription),
+  Command.withSubcommands([localMigrateGroup, t3ImportGroup, peerImportGroup, cliImportGroup]),
+);
+
 export const importCommand = Command.make("import").pipe(
-  Command.withDescription(
-    "Import threads from local T3 Code databases, linked machines, and local agent CLIs.",
-  ),
-  Command.withSubcommands([t3ImportGroup, peerImportGroup, cliImportGroup]),
+  Command.withDescription(`Alias for migrate. ${migrateDescription}`),
+  Command.unlisted,
+  Command.withSubcommands([localMigrateGroup, t3ImportGroup, peerImportGroup, cliImportGroup]),
 );

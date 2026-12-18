@@ -104,8 +104,8 @@ function showImportToast(
       title: gt`${plural(
         { count: importedCount },
         {
-          one: part`Imported ${{ count: importedCount }} thread`,
-          other: part`Imported ${{ count: importedCount }} threads`,
+          one: part`Migrated ${{ count: importedCount }} thread`,
+          other: part`Migrated ${{ count: importedCount }} threads`,
         },
       )}`,
     });
@@ -114,7 +114,7 @@ function showImportToast(
   if (importedCount > 0 && skippedReasons.length > 0) {
     toastManager.add({
       type: "warning",
-      title: gt`Imported ${{ importedCount }} and skipped ${{ skippedCount: skippedReasons.length }}`,
+      title: gt`Migrated ${{ importedCount }} and skipped ${{ skippedCount: skippedReasons.length }}`,
       ...(firstSkipped ? { description: firstSkipped } : {}),
       timeout: 0,
     });
@@ -122,7 +122,7 @@ function showImportToast(
   }
   toastManager.add({
     type: "error",
-    title: gt`No threads were imported`,
+    title: gt`No threads were migrated`,
     ...(firstSkipped ? { description: firstSkipped } : {}),
   });
 }
@@ -339,6 +339,8 @@ function LocalT3ImportTab({
   const allProjects = useProjects();
   const localProjects = allProjects.filter((project) => project.environmentId === environmentId);
 
+  const [databasePathInput, setDatabasePathInput] = useState("");
+  const [appliedDatabasePath, setAppliedDatabasePath] = useState<string | undefined>(undefined);
   const [projectFilter, setProjectFilter] = useState<string>(ALL_PROJECTS_VALUE);
   const [searchText, setSearchText] = useState("");
   const [includeArchived, setIncludeArchived] = useState(false);
@@ -358,7 +360,10 @@ function LocalT3ImportTab({
   });
 
   const scan = useEnvironmentQuery(
-    externalThreadImportEnvironment.localT3Scan({ environmentId, input: {} }),
+    externalThreadImportEnvironment.localT3Scan({
+      environmentId,
+      input: appliedDatabasePath !== undefined ? { databasePath: appliedDatabasePath } : {},
+    }),
   );
   const scanAvailable = scan.data?.available === true;
   const threadsQuery = useEnvironmentQuery(
@@ -366,6 +371,7 @@ function LocalT3ImportTab({
       ? externalThreadImportEnvironment.localT3ListThreads({
           environmentId,
           input: {
+            ...(appliedDatabasePath !== undefined ? { databasePath: appliedDatabasePath } : {}),
             ...(projectFilter !== ALL_PROJECTS_VALUE
               ? { projectId: projectFilter as ProjectId }
               : {}),
@@ -377,6 +383,19 @@ function LocalT3ImportTab({
         })
       : null,
   );
+
+  const applyDatabasePath = (rawValue: string) => {
+    const trimmed = rawValue.trim();
+    const nextPath = trimmed.length > 0 ? trimmed : undefined;
+    if (nextPath === appliedDatabasePath) {
+      scan.refresh();
+      return;
+    }
+    setAppliedDatabasePath(nextPath);
+    setProjectFilter(ALL_PROJECTS_VALUE);
+    setCursor(0);
+    setSelectedIds(new Set());
+  };
 
   const sourceProjects = scan.data?.projects ?? [];
   const sourceProjectTitles = new Map(
@@ -401,6 +420,7 @@ function LocalT3ImportTab({
       const result = await importThreads({
         environmentId,
         input: {
+          ...(appliedDatabasePath !== undefined ? { databasePath: appliedDatabasePath } : {}),
           threadIds: [...selectedIds],
           ...(targetProjectId !== AUTO_TARGET_PROJECT_VALUE
             ? { targetProjectId: targetProjectId as ProjectId }
@@ -421,7 +441,7 @@ function LocalT3ImportTab({
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: gt`Could not import threads`,
+            title: gt`Could not migrate threads`,
             ...(error instanceof Error ? { description: error.message } : {}),
           }),
         );
@@ -433,10 +453,45 @@ function LocalT3ImportTab({
 
   return (
     <div className="flex flex-col gap-3">
+      <form
+        className="flex flex-col gap-2 sm:flex-row sm:items-center"
+        onSubmit={(event) => {
+          event.preventDefault();
+          applyDatabasePath(databasePathInput);
+        }}
+      >
+        <Input
+          size="sm"
+          className="flex-1"
+          value={databasePathInput}
+          onChange={(event) => setDatabasePathInput(event.target.value)}
+          placeholder={gt`Path to statev2.sqlite (defaults to ~/.t3/userdata/statev2.sqlite)`}
+          aria-label={gt`Local database path`}
+        />
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button type="submit" size="sm" variant="outline">
+            <T>Load</T>
+          </Button>
+          {appliedDatabasePath !== undefined || databasePathInput.length > 0 ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setDatabasePathInput("");
+                applyDatabasePath("");
+              }}
+            >
+              <T>Default</T>
+            </Button>
+          ) : null}
+        </div>
+      </form>
+
       {scan.isPending && scan.data === null ? (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <Spinner size="sm" />
-          <T>Checking local T3 Code database…</T>
+          <T>Checking local database…</T>
         </p>
       ) : scan.error ? (
         <p role="alert" className="text-sm text-destructive">
@@ -444,7 +499,7 @@ function LocalT3ImportTab({
         </p>
       ) : !scan.data?.available ? (
         <p className="text-sm text-muted-foreground">
-          {scan.data?.reason ?? gt`No local T3 Code database was found on this machine.`}
+          {scan.data?.reason ?? gt`No local database was found on this machine.`}
         </p>
       ) : (
         <>
@@ -561,15 +616,15 @@ function LocalT3ImportTab({
           onClick={() => void handleImport()}
         >
           {isImporting ? (
-            <T>Importing…</T>
+            <T>Migrating…</T>
           ) : selectedIds.size === 0 ? (
-            <T>Import threads</T>
+            <T>Migrate threads</T>
           ) : (
             gt`${plural(
               { count: selectedIds.size },
               {
-                one: part`Import ${{ count: selectedIds.size }} thread`,
-                other: part`Import ${{ count: selectedIds.size }} threads`,
+                one: part`Migrate ${{ count: selectedIds.size }} thread`,
+                other: part`Migrate ${{ count: selectedIds.size }} threads`,
               },
             )}`
           )}
@@ -948,7 +1003,7 @@ function CliSessionsImportTab({
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
         <span>
-          <T>Scan local Claude Code, Codex, and Pi transcripts by project folder.</T>
+          <T>Scan local Claude Code, Codex, and Pi provider sessions by project folder.</T>
         </span>
         <Link
           to="/welcome"
@@ -963,7 +1018,7 @@ function CliSessionsImportTab({
       {scanQuery.isPending && candidates.length === 0 ? (
         <p className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
           <Spinner size="sm" />
-          <T>Scanning CLI transcripts…</T>
+          <T>Scanning provider sessions…</T>
         </p>
       ) : scanQuery.error ? (
         <p role="alert" className="text-sm text-destructive">
@@ -1053,15 +1108,15 @@ function CliSessionsImportTab({
           onClick={() => void handleImport()}
         >
           {isImporting ? (
-            <T>Importing…</T>
+            <T>Migrating…</T>
           ) : selectedPaths.size === 0 ? (
-            <T>Import CLI sessions</T>
+            <T>Migrate provider sessions</T>
           ) : (
             gt`${plural(
               { count: selectedPaths.size },
               {
-                one: part`Import ${{ count: selectedPaths.size }} project`,
-                other: part`Import ${{ count: selectedPaths.size }} projects`,
+                one: part`Migrate ${{ count: selectedPaths.size }} project`,
+                other: part`Migrate ${{ count: selectedPaths.size }} projects`,
               },
             )}`
           )}
@@ -1095,18 +1150,19 @@ function ImportThreadsDialog({
       <DialogPopup className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>
-            <T>Import threads</T>
+            <T>Migrate threads</T>
           </DialogTitle>
           <DialogDescription>
             <T>
-              Copy conversations into <Var>{environmentLabel}</Var> without altering the source.
+              Migrate conversations from threads or providers into <Var>{environmentLabel}</Var>{" "}
+              without altering the source.
             </T>
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <div className="flex flex-col gap-3">
             <ToggleGroup
-              aria-label={gt`Import source`}
+              aria-label={gt`Migration source`}
               className="w-full *:flex-1"
               value={[tab]}
               onValueChange={(next) => {
@@ -1117,13 +1173,13 @@ function ImportThreadsDialog({
               }}
             >
               <Toggle value="local-t3">
-                <T>T3 Code (Local)</T>
+                <T>Local database</T>
               </Toggle>
               <Toggle value="peer">
                 <T>Linked machine</T>
               </Toggle>
               <Toggle value="cli">
-                <T>CLI sessions</T>
+                <T>Provider sessions</T>
               </Toggle>
             </ToggleGroup>
 

@@ -7524,13 +7524,13 @@
   "5576fbfe6ee82d77": "Loading threads…",
   "a9352942a2a6c840": "No matching threads found.",
   "17e2d611f7cdf25f": "Auto-match or add folder",
-  "e549e36f68bb634a": [
+  "337299c2ab331dd7": [
     [
       "count",
       "plural",
       {
-        "one": ["Import ", ["count"], " thread"],
-        "other": ["Import ", ["count"], " threads"]
+        "one": ["Migrate ", ["count"], " thread"],
+        "other": ["Migrate ", ["count"], " threads"]
       }
     ]
   ],
@@ -10343,18 +10343,30 @@
       }
     ]
   ],
-  "083520714cffe9e1": [
+  "9ed0d829bfbef58c": [
     [
       "count",
       "plural",
       {
-        "one": ["Import ", ["count"], " project"],
-        "other": ["Import ", ["count"], " projects"]
+        "one": ["Migrate ", ["count"], " project"],
+        "other": ["Migrate ", ["count"], " projects"]
       }
     ]
   ],
   "a2ba193e74ee5e1b": "this machine",
-  "85099bc966f7ab2e": "Import source",
+  "90c9e7d91aeca46d": "Migration source",
+  "fcc5132726a8ebc1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Migrated ", ["count"], " thread"],
+        "other": ["Migrated ", ["count"], " threads"]
+      }
+    ]
+  ],
+  "bae06ae2ae5b0d3f": ["Migrated ", ["importedCount"], " and skipped ", ["skippedCount"]],
+  "60432879e702bb36": "No threads were migrated",
   "6984eaf8ef935d1e": "Move thread",
   "66e4b3e778f6dc5b": ["Move to ", ["machine"]],
   "5c22704c8f35eb62": "Continue on another machine",
@@ -11382,8 +11394,10 @@
   "abf353ad9fc0ef97": "Unknown",
   "a786ea8ac5e27547": "Deselect page",
   "532a35c24adbf1aa": "Select page",
-  "37539bcf7363e39b": "Could not import threads",
-  "68ca7a5a7e2931b6": "No local T3 Code database was found on this machine.",
+  "a848e8b2a3d8cf76": "Could not migrate threads",
+  "0af5cfdd096f6c41": "Path to statev2.sqlite (defaults to ~/.t3/userdata/statev2.sqlite)",
+  "0b76b2948096114b": "Local database path",
+  "67d490fb0f8d99d7": "No local database was found on this machine.",
   "675ace56292fd9f2": "Filter by project",
   "224e9839195b63b2": "Revoke",
   "1d693f240f41851d": "Quote",
@@ -12234,8 +12248,6 @@
       }
     ]
   ],
-  "fca39ff67360e085": ["Imported ", ["importedCount"], " and skipped ", ["skippedCount"]],
-  "1043519f14dbcd6e": "No threads were imported",
   "ce8b13388756203d": "Destination project",
   "c151211d43e063e7": [
     "Showing ",
@@ -12256,7 +12268,9 @@
   ],
   "4286c7ee9b28dc2d": "Imported",
   "aa39c8d4b0caedfb": "Previous",
-  "df434d9676340c16": "Checking local T3 Code database…",
+  "b4d66bc37d4ef86d": "Load",
+  "affaa9baf4210546": "Default",
+  "d355736e388d3475": "Checking local database…",
   "599b203896ceb853": [
     "Schema v",
     {
@@ -12265,6 +12279,8 @@
     }
   ],
   "9e0e71048f2e77ca": "Archived",
+  "ff20dbcb39a77ad9": "Migrating…",
+  "e469ec55e010f9f5": "Migrate threads",
   "b56e9401514cd4dd": "Could not finish setup",
   "33d42c9d59f5feb3": "Your settings could not be saved. Try again.",
   "271368293f28803c": "Welcome",
@@ -15228,28 +15244,28 @@
   "2860d54cde04d33f": "Importing cookies",
   "81149d282e60295a": "This may take a moment.",
   "f207560eef7a6e83": "Importing…",
-  "e32ccc356b3d924b": "Import threads",
   "8da55fb0b53fea1a": "Loading linked machines…",
   "5ac20998160a4b91": "Pulling copies conversation history to this machine without closing or modifying the remote thread.",
   "90758e8f0c6b881a": "Pulling…",
   "d7691dc5a2e38d4b": "Pull threads",
-  "8bdaaa65fc926e32": "Scan local Claude Code, Codex, and Pi transcripts by project folder.",
+  "48b256e0cadfda7a": "Scan local Claude Code, Codex, and Pi provider sessions by project folder.",
   "ace5fea8c9e1960e": "Open full onboarding importer",
-  "4693b5db2be2f005": "Scanning CLI transcripts…",
+  "3c6c357024030051": "Scanning provider sessions…",
   "fbf3bc0622d5b10c": "No recent Claude Code, Codex, or Pi sessions were found.",
   "e6c21167702d3442": "In workspace",
-  "0bf3503af260149b": "Import CLI sessions",
-  "a11a3f726e97e50b": [
-    "Copy conversations into ",
+  "f5199966b2826e79": "Migrate provider sessions",
+  "c43435d6fd88d4da": [
+    "Migrate conversations from threads or providers into ",
     {
       "i": 1,
       "v": "v"
     },
-    " without altering the source."
+    " ",
+    "without altering the source."
   ],
-  "2f9601cacebbbbc4": "T3 Code (Local)",
+  "cb9105e20d7e0ad5": "Local database",
   "9da545e375236629": "Linked machine",
-  "a72d270619449ff3": "CLI sessions",
+  "f07e4bfa72233f44": "Provider sessions",
   "cc8e87df9bd2d18f": [
     "Checking ",
     {
@@ -16503,7 +16519,7 @@
     "'s Sharing & access to end the session there too."
   ],
   "135dc50eb50cd920": "Could not forget the link",
-  "5fccb4e3ef83ca13": "Import",
+  "dcfe1b2a943c1658": "Migrate",
   "130e51beb6cf5aad": "Link an environment",
   "122c3e355699e69d": "Agents here can then launch, message and wait on threads there. It appears under Authorized clients in that environment's Sharing & access, where it can be revoked.",
   "dc9a0b68d101e904": "Already linked. Linking again renews it with the access you pick.",
@@ -16837,6 +16853,7 @@
   "fcb5f3c4d4753326": "This connection cannot approve commands. Use a client that can use the terminal.",
   "8e312c92e9aaa529": "Choose a project to manage its name, icon, checkouts and actions.",
   "1fc8349c3ff7e61a": "Your projects",
+  "2b3d534601b9213f": "Migrate projects and their threads",
   "067beea7d8f6e2c9": "Show all environments",
   "eb576a5feda7b535": "Open",
   "e134599f9e75ef5e": "Accent color hue",
@@ -18014,8 +18031,8 @@
   "05747a6c1e5a21d8": "Text generation model not saved",
   "cd3bbca43f9ed096": "The selected targets use different streaming modes.",
   "8875da1dd20012e8": "Reset response streaming to default",
-  "fbecd088fa73cff9": "Import",
-  "b7671565c25ee74c": "Copy threads from a local T3 Code database, a linked machine, or local CLI sessions.",
+  "a1832edef04d335f": "Migrate",
+  "9d2c4a7051538a0d": "Migrate threads from local databases, linked machines, or provider sessions.",
   "474db3fce8eb73f9": "Updates",
   "c509b1f3f867965e": "Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear.",
   "0f07e21a024523ec": "Reset provider update checks to default",
@@ -19536,8 +19553,8 @@
   "d5a157cc8a5c372f": "confirmation desktop app exit direct hold double click press twice",
   "2446344cc0192553": "generated thread titles source control content default provider",
   "d503b7b5c884e329": "generated thread titles prompt custom style naming rename regenerate",
-  "f472c6cd157d4d7a": "Import threads",
-  "f616c982ae95327a": "t3 code sqlite linked machine peer cli sessions claude codex pi antigravity",
+  "fa1060adecb00473": "Migrate threads",
+  "1f7dce2aa3a1639a": "migrate import local database deva code t3 code sqlite linked machine peer provider cli sessions claude codex pi antigravity",
   "4a586e2689f2d497": "about check for updates download install upgrade release",
   "44d8a71d6a8af6ff": "release channel stable latest nightly prerelease",
   "57e546f4a6e5972e": "t3 command",

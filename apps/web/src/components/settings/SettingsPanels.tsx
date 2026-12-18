@@ -2462,10 +2462,10 @@ export function ThreadsSettingsPanel() {
         </AdvancedSettings>
       </SettingsSection>
 
-      <SettingsSection id="import-threads-section" title={gt`Import`}>
+      <SettingsSection id="import-threads-section" title={gt`Migrate`}>
         <SettingsRow
           {...setting("import-threads")}
-          description={gt`Copy threads from a local T3 Code database, a linked machine, or local CLI sessions.`}
+          description={gt`Migrate threads from local databases, linked machines, or provider sessions.`}
           control={
             <Button
               size="sm"
@@ -2480,7 +2480,7 @@ export function ThreadsSettingsPanel() {
                 });
               }}
             >
-              <T>Import threads</T>
+              <T>Migrate threads</T>
             </Button>
           }
         />

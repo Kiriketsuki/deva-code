@@ -417,7 +417,7 @@ const make = Effect.gen(function* () {
       if (!exists) {
         return yield* new ExternalThreadImportError({
           reason: "not_found",
-          message: `T3 Code database was not found at ${databasePath}.`,
+          message: `Database was not found at ${databasePath}.`,
         });
       }
       return yield* Effect.acquireRelease(
@@ -426,7 +426,7 @@ const make = Effect.gen(function* () {
           catch: (cause) =>
             new ExternalThreadImportError({
               reason: "incompatible_database",
-              message: `Could not open T3 Code database at ${databasePath} in read-only mode.`,
+              message: `Could not open database at ${databasePath} in read-only mode.`,
               cause,
             }),
         }),
@@ -472,7 +472,7 @@ const make = Effect.gen(function* () {
       catch: (cause) =>
         new ExternalThreadImportError({
           reason: "incompatible_database",
-          message: `Database at ${databasePath} does not match the T3 Code V2 schema.`,
+          message: `Database at ${databasePath} does not match the Deva Code / T3 Code V2 schema.`,
           cause,
         }),
     });
@@ -753,7 +753,7 @@ const make = Effect.gen(function* () {
       return {
         databasePath,
         available: false,
-        reason: `No T3 Code database was found at ${databasePath}.`,
+        reason: `No local database was found at ${databasePath}.`,
         migrationHead: null,
         projects: [],
       } satisfies LocalT3ScanResult;
@@ -1003,7 +1003,7 @@ const make = Effect.gen(function* () {
         if (entry.row === null) {
           skipped.push({
             sourceThreadId: entry.sourceThreadId,
-            reason: "Thread was not found or has been deleted in the T3 Code database.",
+            reason: "Thread was not found or has been deleted in the source database.",
           });
           continue;
         }
