@@ -27,6 +27,7 @@ import {
   type BackgroundCompactionStart,
   type PreparedBackgroundCompaction,
 } from "./BackgroundCompaction.ts";
+import * as HandheldCompactionStore from "./HandheldCompactionStore.ts";
 import type { OrchestratorV2Shape } from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -176,11 +177,20 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const compactions = yield* BackgroundCompactions;
+  const handheldCompactionStore = yield* Effect.serviceOption(
+    HandheldCompactionStore.HandheldCompactionStore,
+  );
   const settings = yield* ServerSettings.ServerSettingsService;
   const enabled = settings.getSettings.pipe(
-    Effect.map((current) => current.backgroundCompactionEnabled),
+    Effect.map(
+      (current) => current.backgroundCompactionEnabled && !current.handheldCompactionEnabled,
+    ),
     Effect.orElseSucceed(() => false),
   );
+  const hasActiveHandheldCompaction = (threadId: ThreadId) =>
+    Option.isNone(handheldCompactionStore)
+      ? Effect.succeed(false)
+      : handheldCompactionStore.value.isPaused(threadId).pipe(Effect.orElseSucceed(() => false));
 
   const prepare = Effect.fn("BackgroundCompactionService.prepare")(
     function* (input: {
@@ -196,7 +206,7 @@ export const make = Effect.gen(function* () {
     }) {
       // The reservation exists now, so turning the flag off from here on drops it; an earlier
       // turn-off found nothing to drop.
-      if (!(yield* enabled)) return;
+      if (!(yield* enabled) || (yield* hasActiveHandheldCompaction(input.threadId))) return;
       const runId =
         input.runId ??
         (yield* projections.getThreadRecords(input.threadId, ["attempts"], {
@@ -422,7 +432,8 @@ export const make = Effect.gen(function* () {
         event.payload.tokenUsage === undefined ||
         unsupported.has(event.payload.providerThreadId) ||
         (yield* compactions.has(event.payload.providerThreadId)) ||
-        !(yield* enabled)
+        !(yield* enabled) ||
+        (yield* hasActiveHandheldCompaction(event.threadId))
       )
         return;
       const usage = event.payload.tokenUsage;
@@ -474,7 +485,9 @@ export const make = Effect.gen(function* () {
     yield* forkParked(Stream.runForEach(events, onEvent));
     yield* forkParked(
       settings.streamChanges.pipe(
-        Stream.map((current) => current.backgroundCompactionEnabled),
+        Stream.map(
+          (current) => current.backgroundCompactionEnabled && !current.handheldCompactionEnabled,
+        ),
         Stream.changes,
         Stream.filter((on) => !on),
         Stream.runForEach(() => drop(() => true, "turned off")),

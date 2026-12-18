@@ -473,6 +473,19 @@ import {
   ScheduledTaskMutationResult,
 } from "./scheduledTask.ts";
 import {
+  HandheldCompactionCancelInput,
+  HandheldCompactionCancelResult,
+  HandheldCompactionConfirmReseedInput,
+  HandheldCompactionError,
+  HandheldCompactionGetInput,
+  HandheldCompactionGetResult,
+  HandheldCompactionMutateInput,
+  HandheldCompactionRetryExtractInput,
+  HandheldCompactionSession,
+  HandheldCompactionStartInput,
+  HandheldCompactionSubscribeInput,
+} from "./handheldCompaction.ts";
+import {
   HomeWidgetApplyEditsInput,
   HomeWidgetApplyEditsResult,
   HomeWidgetDeleteInput,
@@ -715,6 +728,13 @@ export const WS_METHODS = {
   coordinatorQueuesOverrideDecision: "coordinatorQueues.overrideDecision",
   coordinatorQueuesResolveWait: "coordinatorQueues.resolveWait",
   coordinatorQueuesRetrySteer: "coordinatorQueues.retrySteer",
+  handheldCompactionGet: "handheldCompaction.get",
+  handheldCompactionSubscribe: "handheldCompaction.subscribe",
+  handheldCompactionStart: "handheldCompaction.start",
+  handheldCompactionRetryExtract: "handheldCompaction.retryExtract",
+  handheldCompactionMutate: "handheldCompaction.mutate",
+  handheldCompactionConfirmReseed: "handheldCompaction.confirmReseed",
+  handheldCompactionCancel: "handheldCompaction.cancel",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2716,6 +2736,49 @@ const WsCoordinatorQueuesRetrySteerRpc = Rpc.make(WS_METHODS.coordinatorQueuesRe
   error: Schema.Union([CoordinatorQueueError, EnvironmentAuthorizationError]),
 });
 
+const WsHandheldCompactionGetRpc = Rpc.make(WS_METHODS.handheldCompactionGet, {
+  payload: HandheldCompactionGetInput,
+  success: HandheldCompactionGetResult,
+  error: Schema.Union([HandheldCompactionError, EnvironmentAuthorizationError]),
+});
+
+const WsHandheldCompactionSubscribeRpc = Rpc.make(WS_METHODS.handheldCompactionSubscribe, {
+  payload: HandheldCompactionSubscribeInput,
+  success: HandheldCompactionGetResult,
+  error: Schema.Union([HandheldCompactionError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsHandheldCompactionStartRpc = Rpc.make(WS_METHODS.handheldCompactionStart, {
+  payload: HandheldCompactionStartInput,
+  success: HandheldCompactionSession,
+  error: Schema.Union([HandheldCompactionError, EnvironmentAuthorizationError]),
+});
+
+const WsHandheldCompactionRetryExtractRpc = Rpc.make(WS_METHODS.handheldCompactionRetryExtract, {
+  payload: HandheldCompactionRetryExtractInput,
+  success: HandheldCompactionSession,
+  error: Schema.Union([HandheldCompactionError, EnvironmentAuthorizationError]),
+});
+
+const WsHandheldCompactionMutateRpc = Rpc.make(WS_METHODS.handheldCompactionMutate, {
+  payload: HandheldCompactionMutateInput,
+  success: HandheldCompactionSession,
+  error: Schema.Union([HandheldCompactionError, EnvironmentAuthorizationError]),
+});
+
+const WsHandheldCompactionConfirmReseedRpc = Rpc.make(WS_METHODS.handheldCompactionConfirmReseed, {
+  payload: HandheldCompactionConfirmReseedInput,
+  success: HandheldCompactionSession,
+  error: Schema.Union([HandheldCompactionError, EnvironmentAuthorizationError]),
+});
+
+const WsHandheldCompactionCancelRpc = Rpc.make(WS_METHODS.handheldCompactionCancel, {
+  payload: HandheldCompactionCancelInput,
+  success: HandheldCompactionCancelResult,
+  error: Schema.Union([HandheldCompactionError, EnvironmentAuthorizationError]),
+});
+
 const WsSecretsAnswerRequestRpc = Rpc.make(WS_METHODS.secretsAnswerRequest, {
   payload: SecretRequestAnswerInput,
   error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
@@ -2867,6 +2930,13 @@ export const WsRpcGroup = RpcGroup.make(
   WsCoordinatorQueuesOverrideDecisionRpc,
   WsCoordinatorQueuesResolveWaitRpc,
   WsCoordinatorQueuesRetrySteerRpc,
+  WsHandheldCompactionGetRpc,
+  WsHandheldCompactionSubscribeRpc,
+  WsHandheldCompactionStartRpc,
+  WsHandheldCompactionRetryExtractRpc,
+  WsHandheldCompactionMutateRpc,
+  WsHandheldCompactionConfirmReseedRpc,
+  WsHandheldCompactionCancelRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

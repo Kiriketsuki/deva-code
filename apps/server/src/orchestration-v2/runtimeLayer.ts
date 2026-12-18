@@ -27,9 +27,12 @@ import * as CommandPolicy from "./CommandPolicy.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as CoordinatorQueueService from "./CoordinatorQueueService.ts";
+import * as ContextReseedRegistry from "./ContextReseedRegistry.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
+import * as HandheldCompactionService from "./HandheldCompactionService.ts";
+import * as HandheldCompactionStore from "./HandheldCompactionStore.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
@@ -230,6 +233,7 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       BackgroundCompactionService.layer,
+      HandheldCompactionStore.layer,
       layerCheckpointServiceProvided,
       CommandPolicy.layer,
       layerStores,
@@ -389,6 +393,19 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
   ),
 );
 
+const layerHandheldCompactionProvided = HandheldCompactionService.layer.pipe(
+  Layer.provideMerge(Layer.mergeAll(HandheldCompactionStore.layer, ContextReseedRegistry.layer)),
+  Layer.provide(
+    Layer.mergeAll(
+      layerOrchestratorProvided,
+      layerProviderSessionManagerProvided,
+      layerEventSink,
+      IdAllocator.layer,
+      ThreadViewers.layer,
+    ),
+  ),
+);
+
 /**
  * The orchestration graph over the services it reads and drives but does not own: provider
  * adapters and their continuation queue, runtime policy, projections, command output, text
@@ -398,6 +415,7 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
 export const layerCore = Layer.mergeAll(
   BackgroundCompactionService.layer,
   ThreadConstitutionService.layer,
+  layerHandheldCompactionProvided,
   layerOrchestratorProvided,
   layerMcpAppRequestsProvided,
   layerMcpSignInProvided,

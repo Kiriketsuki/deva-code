@@ -60,6 +60,11 @@ export type T3McpToolSummaryAction =
   | "widget-set"
   | "widget-list"
   | "widget-delete"
+  | "compaction-status"
+  | "compaction-start"
+  | "compaction-mutate"
+  | "compaction-confirm"
+  | "compaction-cancel"
   | "mcp-server-list"
   | "mcp-server-update"
   | "mcp-server-remove"
@@ -402,6 +407,26 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "thread-update",
   ),
   deva_decision_list: tool(["List", "Listing", "Listed", "coordinator decisions"], "queue-list"),
+  deva_compaction_status: tool(
+    ["Check", "Checking", "Checked", "handheld compaction status"],
+    "compaction-status",
+  ),
+  deva_compaction_start: tool(
+    ["Start", "Starting", "Started", "handheld compaction"],
+    "compaction-start",
+  ),
+  deva_compaction_mutate: tool(
+    ["Update", "Updating", "Updated", "handheld compaction checklist"],
+    "compaction-mutate",
+  ),
+  deva_compaction_confirm: tool(
+    ["Confirm", "Confirming", "Confirmed", "handheld compaction reseed"],
+    "compaction-confirm",
+  ),
+  deva_compaction_cancel: tool(
+    ["Cancel", "Canceling", "Cancelled", "handheld compaction"],
+    "compaction-cancel",
+  ),
   deva_mcp_servers_read: tool(["List", "Listing", "Listed", "MCP servers"], "mcp-server-list"),
   deva_mcp_server_update: tool(
     ["Set up", "Setting up", "Set up", "an MCP server"],

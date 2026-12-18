@@ -6805,6 +6805,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       function* (input: ProviderAdapter.ProviderAdapterOpenSessionInput) {
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
+        const handheldCompactionEnabled = input.handheldCompaction ?? Effect.succeed(false);
+        const compactionThresholdEnabled = Effect.zipWith(
+          backgroundCompactionEnabled,
+          handheldCompactionEnabled,
+          (bg, handheld) => bg || handheld,
+        );
         const sessionScope = yield* Effect.scope;
         const now = yield* DateTime.now;
         const session = providerSession({
@@ -7688,7 +7694,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const live = yield* Ref.get(queryContext);
             const nativeThreadId = context.nativeThreadId;
             if (
-              !(yield* backgroundCompactionEnabled) ||
+              !(yield* compactionThresholdEnabled) ||
               live?.nativeThreadId !== nativeThreadId ||
               live.query.autoCompactThreshold === undefined
             ) {
@@ -17378,7 +17384,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           applyPreparedCompaction,
           discardPreparedCompaction,
           compactionThreshold: (nativeThreadId: string) =>
-            backgroundCompactionEnabled.pipe(
+            compactionThresholdEnabled.pipe(
               Effect.map((enabled) =>
                 enabled ? autoCompactThresholds.get(nativeThreadId) : undefined,
               ),
