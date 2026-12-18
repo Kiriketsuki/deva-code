@@ -6,13 +6,13 @@ import {
   ProjectId,
   type RepositoryIdentity,
   SourceControlProviderKind,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import type {
   IssueTrackerApi,
   TrackerIssueDetail,
-} from "@t3tools/source-control-core/server/IssueTracker";
-import type { ProviderChangeRequestDetail } from "@t3tools/source-control-core/server/PullRequestProvider";
-import { fakePullRequestProvider } from "@t3tools/source-control-testing/fakeSourceControlDriver";
+} from "@deva/source-control-core/server/IssueTracker";
+import type { ProviderChangeRequestDetail } from "@deva/source-control-core/server/PullRequestProvider";
+import { fakePullRequestProvider } from "@deva/source-control-testing/fakeSourceControlDriver";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

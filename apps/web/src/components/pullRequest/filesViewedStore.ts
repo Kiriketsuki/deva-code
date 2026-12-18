@@ -2,12 +2,8 @@ import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
   runAtomCommand,
-} from "@t3tools/client-runtime/state/runtime";
-import type {
-  EnvironmentId,
-  PullRequestFilesViewedResult,
-  PullRequestRef,
-} from "@t3tools/contracts";
+} from "@deva/client-runtime/state/runtime";
+import type { EnvironmentId, PullRequestFilesViewedResult, PullRequestRef } from "@deva/contracts";
 
 import { getMessages, msg } from "gt-react";
 

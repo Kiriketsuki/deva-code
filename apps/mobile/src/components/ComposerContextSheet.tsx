@@ -4,19 +4,19 @@ import { Button } from "./ui/Button";
 import * as Dialog from "./ui/Dialog";
 import { useOpenPullRequest } from "../native/useOpenPullRequest";
 import { SourceFileSurface } from "../features/files/SourceFileSurface";
-import { filePreviewKind } from "@t3tools/shared/filePreview";
+import { filePreviewKind } from "@deva/shared/filePreview";
 import type {
   ComposerContextRecord,
   ElementContextSource,
   EnvironmentId,
   ProjectId,
   ScopedThreadRef,
-} from "@t3tools/contracts";
-import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+} from "@deva/contracts";
+import { formatAttachmentSize } from "@deva/client-runtime/state/attachments";
 import { useFormattingLocale } from "../i18n/formattingLocale";
-import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import { sourceControlClients } from "@deva/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../lib/changeRequestTerm";
-import { videoMimeType } from "@t3tools/shared/video";
+import { videoMimeType } from "@deva/shared/video";
 import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

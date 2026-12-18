@@ -1,11 +1,7 @@
-import {
-  scopedThreadKey,
-  scopeProjectRef,
-  scopeThreadRef,
-} from "@t3tools/client-runtime/environment";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
-import { createModelSelection } from "@t3tools/shared/model";
+import { scopedThreadKey, scopeProjectRef, scopeThreadRef } from "@deva/client-runtime/environment";
+import type { EnvironmentProject } from "@deva/client-runtime/state/shell";
+import { EnvironmentId, ProjectId, ProviderInstanceId } from "@deva/contracts";
+import { createModelSelection } from "@deva/shared/model";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { draftFanoutSelectionsAtom } from "../components/chat/chatViewSend";

@@ -1,5 +1,5 @@
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { FILL_PREVIEW_VIEWPORT, type ScopedThreadRef } from "@t3tools/contracts";
+import { scopedThreadKey } from "@deva/client-runtime/environment";
+import { FILL_PREVIEW_VIEWPORT, type ScopedThreadRef } from "@deva/contracts";
 import { create } from "zustand";
 
 import { useBrowserSurfaceStore } from "~/browser/browserSurfaceStore";

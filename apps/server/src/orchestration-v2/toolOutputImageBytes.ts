@@ -1,11 +1,11 @@
-import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
-import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
-import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
+import type { OrchestrationV2TurnItem } from "@deva/contracts";
+import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@deva/shared/mcpApp";
+import { viewedImagePreviewPath } from "@deva/shared/mediaPreview";
 import {
   MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH,
   readToolOutputImage,
   toolOutputImageBlocks,
-} from "@t3tools/shared/toolOutput";
+} from "@deva/shared/toolOutput";
 
 const IMAGE_MIME_KEYS = ["mimeType", "mime_type", "media_type", "type"] as const;
 const IMAGE_BODY_KEYS = new Set(["data", "blob", "base64"]);

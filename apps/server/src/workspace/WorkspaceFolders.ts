@@ -9,15 +9,15 @@ import {
   type WorkspaceListFoldersResult,
   type WorkspaceScanFoldersInput,
   type WorkspaceScanFoldersResult,
-} from "@t3tools/contracts";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { fromLenientJson } from "@t3tools/shared/schemaJson";
-import { LEGACY_T3_PROJECT_FILE_NAME, T3_PROJECT_FILE_NAME } from "@t3tools/contracts";
-import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
+} from "@deva/contracts";
+import { expandHomePath } from "@deva/provider-core/server/pathExpansion";
+import { splitsSurrogatePair } from "@deva/shared/assistantCitations";
+import * as HostProcess from "@deva/shared/HostProcess";
+import { fromLenientJson } from "@deva/shared/schemaJson";
+import { LEGACY_T3_PROJECT_FILE_NAME, T3_PROJECT_FILE_NAME } from "@deva/contracts";
+import { parseT3ProjectFile } from "@deva/shared/t3ProjectFile";
 import * as Context from "effect/Context";
-import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
+import { directoryCandidateNames } from "@deva/shared/directoryEntries";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -285,7 +285,7 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   );
   const entries = yield* readEntries(root).pipe(
     Effect.mapError(
-      // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
+      // oxlint-disable-next-line deva/require-error-cause -- RPC wire error with no cause field; clients show only this detail
       () => new WorkspaceFoldersError({ operation: "scan", detail: `Could not read ${root}.` }),
     ),
   );
@@ -480,7 +480,7 @@ const make = Effect.gen(function* () {
   const readProject = Effect.fn("WorkspaceFolders.readProject")(function* (projectId: ProjectId) {
     const row = yield* projects.get(projectId).pipe(
       Effect.mapError(
-        // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
+        // oxlint-disable-next-line deva/require-error-cause -- RPC wire error with no cause field; clients show only this detail
         () => new WorkspaceFoldersError({ operation: "list", detail: "Failed to read project." }),
       ),
     );

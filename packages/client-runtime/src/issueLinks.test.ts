@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId, SourceControlProviderKind } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, SourceControlProviderKind } from "@deva/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { mayContainStandaloneIssueLink, resolveIssueLinkTarget } from "./issueLinks.ts";

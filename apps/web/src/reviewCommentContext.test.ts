@@ -1,14 +1,14 @@
 import { hydratePartialDiff } from "@pierre/diffs";
 import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
-import { pullRequestComposerContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
+import { pullRequestComposerContext } from "@deva/client-runtime/pull-request-agent-tasks";
 import {
   formatComposerContextReference,
   projectComposerContextForProvider,
-} from "@t3tools/shared/composerContextReferences";
+} from "@deva/shared/composerContextReferences";
 import {
   isFileQuoteReviewComment,
   isUserAuthoredReviewComment,
-} from "@t3tools/shared/reviewCommentFormat";
+} from "@deva/shared/reviewCommentFormat";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

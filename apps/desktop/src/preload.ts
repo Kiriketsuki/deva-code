@@ -4,7 +4,7 @@ import type {
   DesktopPreviewOpenLinkEvent,
   DesktopPreviewRecordingInputEvent,
   DesktopPreviewTabState,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import { exposeClerkBridge } from "@clerk/electron/preload";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 
@@ -25,7 +25,7 @@ try {
   }
 } catch {}
 
-// oxlint-disable-next-line t3code/no-global-process-runtime -- Electron exposes the client platform in its sandboxed preload process.
+// oxlint-disable-next-line deva/no-global-process-runtime -- Electron exposes the client platform in its sandboxed preload process.
 const clientPlatform = process.platform;
 
 ipcRenderer.on(IpcChannels.MUSIC_PLAYBACK_CHANNEL, (_, playing: boolean) => {

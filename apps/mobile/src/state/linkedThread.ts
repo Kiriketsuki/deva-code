@@ -2,8 +2,8 @@ import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import {
   connectLinkedEnvironment,
   type LinkedThreadTarget,
-} from "@t3tools/client-runtime/linked-thread";
-import type { EnvironmentId, OrchestrationV2Subagent } from "@t3tools/contracts";
+} from "@deva/client-runtime/linked-thread";
+import type { EnvironmentId, OrchestrationV2Subagent } from "@deva/contracts";
 import { Atom } from "effect/reactivity";
 import { useState } from "react";
 

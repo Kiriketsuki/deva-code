@@ -4,12 +4,12 @@ import {
   CodexSettings,
   isProviderDriverKind,
   ProviderDriverKind,
-} from "@t3tools/contracts";
-import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
-import { makeProviderClientRegistry, type ProviderIcon } from "@t3tools/provider-core/client";
-import { modelShortName } from "@t3tools/provider-core/modelShortName";
-import { openCodeClient } from "@t3tools/provider-opencode/client";
-import { piClient } from "@t3tools/provider-pi/client";
+} from "@deva/contracts";
+import { acpRegistryClient } from "@deva/provider-acp-registry/client";
+import { makeProviderClientRegistry, type ProviderIcon } from "@deva/provider-core/client";
+import { modelShortName } from "@deva/provider-core/modelShortName";
+import { openCodeClient } from "@deva/provider-opencode/client";
+import { piClient } from "@deva/provider-pi/client";
 
 // OpenRouter's Ink and Cloud glyphs from https://openrouter.ai/brand.
 export const openRouterIcon: ProviderIcon = {

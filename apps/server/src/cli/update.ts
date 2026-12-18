@@ -1,4 +1,4 @@
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@deva/shared/HostProcess";
 import {
   CLI_RELEASE_BASE_URL_ENV,
   CLI_RELEASE_CHANNELS,
@@ -8,8 +8,8 @@ import {
   releaseAssetUrl,
   updateFeedFileName,
   type CliReleaseChannel,
-} from "@t3tools/shared/cliRelease";
-import { fromYaml } from "@t3tools/shared/schemaYaml";
+} from "@deva/shared/cliRelease";
+import { fromYaml } from "@deva/shared/schemaYaml";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

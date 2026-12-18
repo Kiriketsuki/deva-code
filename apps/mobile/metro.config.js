@@ -30,7 +30,7 @@ config.resolver = {
   ],
   extraNodeModules: {
     ...config.resolver?.extraNodeModules,
-    "@t3tools/mobile-third-party-licenses": generatedLicenseModuleRoot,
+    "@deva/mobile-third-party-licenses": generatedLicenseModuleRoot,
   },
 };
 

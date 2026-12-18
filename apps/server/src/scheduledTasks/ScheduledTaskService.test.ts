@@ -14,7 +14,7 @@ import {
   SecretRef,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

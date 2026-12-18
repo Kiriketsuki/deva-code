@@ -1,17 +1,17 @@
-import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import { resolveUserMessagePresentation } from "@deva/client-runtime/user-message";
 import {
   EnvironmentContextRecord,
   type OrchestrationMessageContext,
   ThreadContextRecord,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import {
   ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
   collectComposerContextReferences,
   replaceComposerContextReferences,
-} from "@t3tools/shared/composerContextReferences";
-import { legacyReviewCommentSpans } from "@t3tools/shared/composerContextLegacy";
-import { restoreTrailingTokenSpace } from "@t3tools/shared/composerInlineTokens";
-import { trimMessageText } from "@t3tools/shared/model";
+} from "@deva/shared/composerContextReferences";
+import { legacyReviewCommentSpans } from "@deva/shared/composerContextLegacy";
+import { restoreTrailingTokenSpace } from "@deva/shared/composerInlineTokens";
+import { trimMessageText } from "@deva/shared/model";
 import { Schema } from "effect";
 import { collectComposerPromptInlineTokens } from "../../composer-editor-mentions";
 import { PLAN_IMPLEMENTATION_PROMPT_PREFIX } from "../../proposedPlan";

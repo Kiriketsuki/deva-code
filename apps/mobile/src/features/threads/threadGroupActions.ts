@@ -1,12 +1,12 @@
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { errorDisplayMessage } from "@deva/client-runtime/errors";
+import { runAtomCommand } from "@deva/client-runtime/state/runtime";
+import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
 import {
   listedThreadGroups,
   threadGroupEditTargets,
   threadGroupName,
-} from "@t3tools/client-runtime/state/thread-groups";
-import { AuthOrchestrationOperateScope, type ThreadGroup } from "@t3tools/contracts";
+} from "@deva/client-runtime/state/thread-groups";
+import { AuthOrchestrationOperateScope, type ThreadGroup } from "@deva/contracts";
 import * as Cause from "effect/Cause";
 import { getMessages, type M, msg, part, plural } from "gt-react-native";
 

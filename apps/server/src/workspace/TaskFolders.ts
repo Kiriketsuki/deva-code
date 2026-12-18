@@ -20,14 +20,14 @@ import {
   type WorktreeLayoutCommandKind,
   LEGACY_T3_PROJECT_FILE_NAME,
   T3_PROJECT_FILE_NAME,
-} from "@t3tools/contracts";
-import { isNetworkPath, isSameOrInsideProjectPath, isWslSharePath } from "@t3tools/shared/path";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { flattenTemporaryWorktreeBranchName, isTemporaryWorktreeBranch } from "@t3tools/shared/git";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
-import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
+} from "@deva/contracts";
+import { isNetworkPath, isSameOrInsideProjectPath, isWslSharePath } from "@deva/shared/path";
+import { resolveProjectSettings } from "@deva/shared/projectSettings";
+import { flattenTemporaryWorktreeBranchName, isTemporaryWorktreeBranch } from "@deva/shared/git";
+import * as HostProcess from "@deva/shared/HostProcess";
+import { windowsSystem32Path } from "@deva/shared/windowsSystem";
+import * as KeyedLock from "@deva/shared/KeyedLock";
+import { parseT3ProjectFile } from "@deva/shared/t3ProjectFile";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";

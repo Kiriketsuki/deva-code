@@ -1,16 +1,12 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import {
-  scopeProjectRef,
-  scopeThreadRef,
-  scopedThreadKey,
-} from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environment";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   ThreadId,
   WS_METHODS,
   type OrchestrationV2ThreadLaunchInput,
-} from "@t3tools/contracts";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+} from "@deva/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@deva/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";

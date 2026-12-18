@@ -1,4 +1,4 @@
-import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
+import { writeFakeCli } from "@deva/provider-testing/fakeCli";
 import { expect } from "e2e";
 
 import { T3_HOME } from "../e2e.config.ts";
@@ -72,7 +72,7 @@ test(
     // Repository grouping folds the nested project into the monorepo's picker row.
     await browser.addInitScript(() => {
       localStorage.setItem(
-        "t3code:client-settings:v1",
+        "deva:client-settings:v1",
         JSON.stringify({ sidebarProjectGroupingMode: "separate" }),
       );
     });

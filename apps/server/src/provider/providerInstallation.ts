@@ -8,9 +8,9 @@ import {
   type ProviderInstanceId,
   ProviderSetupError,
   type ProviderSetupInput,
-} from "@t3tools/contracts";
-import { resolveCommandPath } from "@t3tools/shared/shell";
-import type { VendorCliInstallDriver } from "@t3tools/shared/vendorCliInstall";
+} from "@deva/contracts";
+import { resolveCommandPath } from "@deva/shared/shell";
+import type { VendorCliInstallDriver } from "@deva/shared/vendorCliInstall";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -30,7 +30,7 @@ import * as VendorCliInstallation from "./VendorCliInstallation.ts";
 import {
   mergeProviderInstanceEnvironment,
   withVendorCliInstallPath,
-} from "@t3tools/provider-core/server/instanceEnvironment";
+} from "@deva/provider-core/server/instanceEnvironment";
 
 const ANTIGRAVITY = ProviderDriverKind.make("antigravity");
 const CODEX = ProviderDriverKind.make("codex");

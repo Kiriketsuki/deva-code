@@ -1,10 +1,10 @@
-import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import { imageMimeTypeFromBytes } from "@deva/shared/image";
+import * as HostProcess from "@deva/shared/HostProcess";
 import * as NodeUtil from "node:util";
-import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
-import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
-import { readToolOutputImage } from "@t3tools/shared/toolOutput";
-import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
+import { trackAgentProcess, AgentScope } from "@deva/shared/AgentScope";
+import { getModelSelectionStringOptionValue } from "@deva/shared/model";
+import { readToolOutputImage } from "@deva/shared/toolOutput";
+import { viewedImagePreviewPath } from "@deva/shared/mediaPreview";
 import * as Predicate from "effect/Predicate";
 import {
   isDelegatedAppThread,
@@ -27,7 +27,7 @@ import {
   type MessageId,
   type OrchestrationV2ProviderTurnTokenUsage,
   type TurnTokenUsage,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import type { PiSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -46,30 +46,27 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import * as ProviderHost from "@deva/provider-core/server/ProviderHost";
 import {
   makeLatestPromptSampler,
   offerablePromptSuggestion,
   PROMPT_SUGGESTION_INSTRUCTION,
-} from "@t3tools/provider-core/server/promptSuggestion";
-import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
-import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+} from "@deva/provider-core/server/promptSuggestion";
+import { providerMessageTextWithAttachmentPaths } from "@deva/provider-core/server/attachmentPrompt";
+import { mcpToolPresentation } from "@deva/provider-core/server/mcpToolPresentation";
+import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
 import { parsePiCompactCommand, type PiCompactCommand } from "./commands.ts";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { mergeProviderInstanceEnvironment } from "@deva/provider-core/server/instanceEnvironment";
+import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
+import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
+import * as ProviderContinuationRequests from "@deva/provider-core/server/ProviderContinuationRequests";
 import {
   ProviderAdapterDriverCreateError,
   type ProviderAdapterDriver,
   type ProviderAdapterDriverCreateInput,
-} from "@t3tools/provider-core/server/adapterDriver";
-import {
-  makeProviderFailure,
-  makeProviderRetryTurnItem,
-} from "@t3tools/provider-core/server/failure";
-import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
+} from "@deva/provider-core/server/adapterDriver";
+import { makeProviderFailure, makeProviderRetryTurnItem } from "@deva/provider-core/server/failure";
+import { turnScopedSelectionTransition } from "@deva/provider-core/server/selectionTransition";
 import {
   findReportedPiModel,
   makePiRpcConnection,
@@ -5512,7 +5509,7 @@ const rpivField = (input: unknown, key: string) =>
   recordString(input, key)?.replace(/\r\n/g, "\n").replace(/\r/g, "");
 
 const rpivOptionLine = (option: unknown, index: number) =>
-  // oxlint-disable-next-line t3code/no-em-dash-copy -- Matches the extension's option line format.
+  // oxlint-disable-next-line deva/no-em-dash-copy -- Matches the extension's option line format.
   `${index + 1}. ${rpivField(option, "label")} — ${rpivField(option, "description")}`;
 
 /** The extension folds option previews into the select title, the only place clients show them. */

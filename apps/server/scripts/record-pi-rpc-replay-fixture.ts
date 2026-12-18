@@ -1,7 +1,7 @@
 import { pipe } from "effect/Function";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { ProviderReplayEntry, ProviderReplayTranscript } from "@t3tools/contracts";
+import type { ProviderReplayEntry, ProviderReplayTranscript } from "@deva/contracts";
 import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -20,8 +20,8 @@ import {
   PiOrchestratorReplayHarness,
 } from "../src/orchestration-v2/Adapters/PiAdapter.testkit.ts";
 import * as PiAdapterTestkit from "../src/orchestration-v2/Adapters/PiAdapter.testkit.ts";
-import { PI_PROVIDER } from "@t3tools/provider-pi/server";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { PI_PROVIDER } from "@deva/provider-pi/server";
+import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
 import { provideDeterministicTestRuntime } from "../testkit/DeterministicRuntime.ts";
 import { ORCHESTRATOR_REPLAY_FIXTURES } from "../testkit/fixtures/index.ts";
 import { materializeFixtureInput } from "../testkit/fixtures/shared.ts";
@@ -32,7 +32,7 @@ import {
 import {
   checkpointWorkspace,
   makeCheckpointWorkspace,
-} from "@t3tools/provider-testing/replayWorkspace";
+} from "@deva/provider-testing/replayWorkspace";
 
 // Exclude user context; --approve lets the throwaway workspace's `.pi/settings.json` load.
 const HERMETIC_LAUNCH_ARGS =

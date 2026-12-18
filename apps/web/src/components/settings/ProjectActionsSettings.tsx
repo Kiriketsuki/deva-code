@@ -1,14 +1,14 @@
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { thrownErrorMessage } from "@deva/client-runtime/errors";
 
 import { useScopedSettingsWriteAllowed } from "./useScopedSettings";
 import { scopedSettingsTargetMember } from "./scopedSettings";
-import { AuthSettingsWriteScope } from "@t3tools/contracts";
-import { EnvironmentId, type T3ProjectFileScript } from "@t3tools/contracts";
+import { AuthSettingsWriteScope } from "@deva/contracts";
+import { EnvironmentId, type T3ProjectFileScript } from "@deva/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
+} from "@deva/client-runtime/state/runtime";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@deva/shared/keybindings";
 import { ChevronDownIcon, PlusIcon } from "lucide-react";
 import { useMessages, T, useGT } from "gt-react";
 import { useState } from "react";

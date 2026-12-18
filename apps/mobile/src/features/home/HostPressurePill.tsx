@@ -1,13 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeThreadRef } from "@deva/client-runtime/environment";
 import {
   canHideHostPressureUntilClear,
   type HostPressureHide,
   hideHostPressure,
   macOSMemoryMessage,
   shownHostPressureKinds,
-} from "@t3tools/client-runtime/host-pressure-dismissals";
-import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
+} from "@deva/client-runtime/host-pressure-dismissals";
+import { isAtomCommandInterrupted } from "@deva/client-runtime/state/runtime";
 import {
   type EnvironmentId,
   HOST_PRESSURE_KINDS,
@@ -16,8 +16,8 @@ import {
   type HostPressureKind,
   type RunId,
   hostPressureRanking,
-} from "@t3tools/contracts";
-import { formatBytes } from "@t3tools/shared/formatBytes";
+} from "@deva/contracts";
+import { formatBytes } from "@deva/shared/formatBytes";
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";

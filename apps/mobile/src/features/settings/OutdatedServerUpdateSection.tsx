@@ -1,8 +1,8 @@
 import { useGT, useMessages } from "gt-react-native";
 import { useAtom, useAtomValue } from "@effect/atom-react";
-import { serverUpdateFailureText } from "@t3tools/client-runtime/state/server";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { serverUpdateFailureText } from "@deva/client-runtime/state/server";
+import { squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
+import type { EnvironmentId } from "@deva/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useState } from "react";
 import { View } from "react-native";
@@ -77,7 +77,7 @@ export function OutdatedServerUpdateSection({
   }
 
   return (
-    // oxlint-disable-next-line t3code/no-untranslated-copy -- product name
+    // oxlint-disable-next-line deva/no-untranslated-copy -- product name
     <SettingsSection title="Deva Code">
       <View className="gap-1 p-4">
         <Text className="text-base text-foreground">

@@ -3,21 +3,21 @@ import * as NodeCrypto from "node:crypto";
 export type {
   ProviderMaintenanceCapabilities,
   ProviderMaintenanceCommandAction,
-} from "@t3tools/provider-core/server/maintenance";
+} from "@deva/provider-core/server/maintenance";
 import type {
   ProviderMaintenanceCapabilities,
   ProviderMaintenanceCommandAction,
-} from "@t3tools/provider-core/server/maintenance";
+} from "@deva/provider-core/server/maintenance";
 import {
   ProviderDriverKind,
   type ServerProvider,
   type ServerProviderVersionAdvisory,
-} from "@t3tools/contracts";
-import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
-import { compareSemverVersions, satisfiesSemverRange } from "@t3tools/shared/semver";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { causeErrorTag } from "@t3tools/shared/observability";
-import { resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
+} from "@deva/contracts";
+import { stripAppImageRuntimeEnv } from "@deva/shared/appImageRuntimeEnv";
+import { compareSemverVersions, satisfiesSemverRange } from "@deva/shared/semver";
+import * as HostProcess from "@deva/shared/HostProcess";
+import { causeErrorTag } from "@deva/shared/observability";
+import { resolveCommandPath, resolveSpawnCommand } from "@deva/shared/shell";
 import * as Arr from "effect/Array";
 import * as Cache from "effect/Cache";
 import * as Config from "effect/Config";

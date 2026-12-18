@@ -1,9 +1,9 @@
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef } from "@deva/client-runtime/environment";
 import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
-} from "@t3tools/client-runtime/state/project-grouping";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+} from "@deva/client-runtime/state/project-grouping";
+import type { EnvironmentProject } from "@deva/client-runtime/state/shell";
 
 import { carryFanoutSelections } from "../components/chat/useDraftEnvironmentRouting";
 import {

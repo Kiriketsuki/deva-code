@@ -53,7 +53,7 @@ export function WelcomeRouteScreen() {
     (catalog) => catalog.entries.size > 0,
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- React mounts Welcome before iOS presents it; hiding the launch splash before then shows what is under it.
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- React mounts Welcome before iOS presents it; hiding the launch splash before then shows what is under it.
   useEffect(
     () =>
       navigation.addListener("transitionEnd", (event) => {
@@ -64,7 +64,7 @@ export function WelcomeRouteScreen() {
     [navigation],
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clerk and pairing finish outside this screen. Leave any link or subsequent setup sheet in control.
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Clerk and pairing finish outside this screen. Leave any link or subsequent setup sheet in control.
   useEffect(() => {
     if (accountPresented) return;
     if (focused) {
@@ -190,7 +190,7 @@ export function WelcomeAfterSignOut() {
   const [cover, setCover] = useState<"hidden" | "fading" | "ready">("hidden");
   const covering = cover !== "hidden";
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clerk and the catalog change outside React; a sign-out that empties the catalog starts the cover.
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Clerk and the catalog change outside React; a sign-out that empties the catalog starts the cover.
   useEffect(() => {
     if (isSignedIn) wasSignedIn.current = true;
     if (isSignedIn !== false || !empty || !wasSignedIn.current) return;
@@ -198,7 +198,7 @@ export function WelcomeAfterSignOut() {
     setCover("fading");
   }, [empty, isSignedIn]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep the cover until Welcome reports its native presentation has finished.
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- keep the cover until Welcome reports its native presentation has finished.
   useEffect(() => {
     if (!covering) return;
     const uncover = () => setCover("hidden");
@@ -219,7 +219,7 @@ export function WelcomeAfterSignOut() {
     };
   }, [colorScheme, covering]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- UIKit cannot present Welcome until the account sheet has finished dismissing.
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- UIKit cannot present Welcome until the account sheet has finished dismissing.
   useEffect(() => {
     if (cover !== "ready" || accountPresented) return;
     whenRootNavigationReady(() =>

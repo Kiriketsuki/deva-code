@@ -1,4 +1,4 @@
-import { ProjectId, ThreadId, WS_METHODS } from "@t3tools/contracts";
+import { ProjectId, ThreadId, WS_METHODS } from "@deva/contracts";
 import { describe, it } from "@effect/vitest";
 
 import * as Story from "../testkit/story/Story.ts";

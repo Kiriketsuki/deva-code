@@ -1,11 +1,11 @@
-import { backgroundCompactionDescription } from "@t3tools/client-runtime/contract-labels";
+import { backgroundCompactionDescription } from "@deva/client-runtime/contract-labels";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { FlaskConicalIcon } from "lucide-react";
 import { useState } from "react";
 import {
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import { T, useGT, useMessages } from "gt-react";
 
 import {

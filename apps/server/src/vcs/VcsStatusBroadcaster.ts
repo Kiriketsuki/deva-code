@@ -29,12 +29,12 @@ import type {
   VcsStatusResult,
   VcsStatusStreamEvent,
   VcsStatusSubscriptionInput,
-} from "@t3tools/contracts";
-import { DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL } from "@t3tools/contracts";
-import { mergeGitStatusParts } from "@t3tools/shared/git";
-import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import { routineSpan, withoutRoutineSpans } from "@t3tools/shared/observability";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+} from "@deva/contracts";
+import { DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL } from "@deva/contracts";
+import { mergeGitStatusParts } from "@deva/shared/git";
+import * as KeyedLock from "@deva/shared/KeyedLock";
+import { routineSpan, withoutRoutineSpans } from "@deva/shared/observability";
+import { resolveProjectSettings } from "@deva/shared/projectSettings";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
@@ -1302,7 +1302,7 @@ export const make = Effect.gen(function* () {
 
   const retryCheckedOutRef = <E>(cwd: string, refresh: Effect.Effect<unknown, E>) =>
     refresh.pipe(
-      // oxlint-disable-next-line t3code/no-unbounded-retry -- a held index.lock fails the read and nothing triggers another; ends when the read succeeds or the head watcher is interrupted
+      // oxlint-disable-next-line deva/no-unbounded-retry -- a held index.lock fails the read and nothing triggers another; ends when the read succeeds or the head watcher is interrupted
       Effect.retry(CHECKOUT_REFRESH_RETRY),
       Effect.catchCause((cause) =>
         Effect.logWarning("VCS checked-out ref refresh failed", {

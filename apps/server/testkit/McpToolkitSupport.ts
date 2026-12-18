@@ -8,11 +8,11 @@ import {
   ProviderTurnId,
   type ExecutionEnvironmentDescriptor,
   type OrchestrationV2ProviderCapabilities,
-} from "@t3tools/contracts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
+} from "@deva/contracts";
+import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
+import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
+import * as ProviderContinuationRequests from "@deva/provider-core/server/ProviderContinuationRequests";
+import * as FeatureFlags from "@deva/shared/FeatureFlags";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";

@@ -1,18 +1,18 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
-import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
-import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
-import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
+import { scopeThreadRef } from "@deva/client-runtime/environment";
+import type { ThreadStructure } from "@deva/client-runtime/state/shell";
+import type { CommandOutputView } from "@deva/client-runtime/state/command-output";
+import { commandDisplayText } from "@deva/client-runtime/work-log/command-label";
+import { formatSubagentDisplayTitle } from "@deva/client-runtime/state/subagent-display";
 import {
   type EnvironmentId,
   type OrchestrationV2PendingBackgroundTask,
   type ThreadId,
   type TurnItemId,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import {
   backgroundWorkHoldsCompletion,
   isPullRequestWatchTask,
-} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+} from "@deva/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import { T, useGT, useMessages, msg } from "gt-react";
 import { useId, useState, type ComponentProps } from "react";

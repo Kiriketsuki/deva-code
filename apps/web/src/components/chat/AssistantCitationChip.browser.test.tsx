@@ -1,4 +1,4 @@
-import { type AssistantCitation, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { type AssistantCitation, EnvironmentId, MessageId, ThreadId } from "@deva/contracts";
 import { useState, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 

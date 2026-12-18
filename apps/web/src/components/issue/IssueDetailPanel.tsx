@@ -1,6 +1,6 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { issueEventSentence, issueWriteAccess } from "@t3tools/client-runtime/issue-presentation";
-import { createIssueCommentPager } from "@t3tools/client-runtime/state/issues";
+import { issueEventSentence, issueWriteAccess } from "@deva/client-runtime/issue-presentation";
+import { createIssueCommentPager } from "@deva/client-runtime/state/issues";
 import {
   issueAssigneeHeld,
   issueAssigneeSearchView,
@@ -11,9 +11,9 @@ import {
   issueWriteAfterPicks,
   matchingIssueLabels,
   noIssuePicks,
-} from "@t3tools/client-runtime/issue-selection";
-import { isSelected, toggleSelection } from "@t3tools/client-runtime/pull-request-selection";
-import { executeAtomQuery, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+} from "@deva/client-runtime/issue-selection";
+import { isSelected, toggleSelection } from "@deva/client-runtime/pull-request-selection";
+import { executeAtomQuery, squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
 import type {
   EnvironmentId,
   IssueAssigneeCandidate,
@@ -28,7 +28,7 @@ import type {
   IssueRef,
   PullRequestRef,
   ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -496,7 +496,7 @@ export function IssueDetailPanel({
   const editTitleButtonRef = useRef<HTMLButtonElement>(null);
   const titleFormRef = useRef<HTMLFormElement>(null);
   const editDescriptionButtonRef = useRef<HTMLButtonElement>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores the issue scroller before paint, including when detail loads after a remount
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- restores the issue scroller before paint, including when detail loads after a remount
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     if (scrollKey === null || scroller === null) return;

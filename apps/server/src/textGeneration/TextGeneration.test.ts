@@ -8,12 +8,12 @@ import {
   ProviderInstanceId,
   type ModelSelection,
   type ServerProvider,
-} from "@t3tools/contracts";
-import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
-import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
-import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
-import * as Quiescence from "@t3tools/shared/Quiescence";
-import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
+} from "@deva/contracts";
+import type { ProviderInstance } from "@deva/provider-core/server/driver";
+import type { ManagedServerProvider } from "@deva/provider-core/server/snapshot";
+import * as TextGenerationOperations from "@deva/provider-core/server/textGenerationOperations";
+import * as Quiescence from "@deva/shared/Quiescence";
+import * as TestSourceControlHost from "@deva/source-control-testing/TestSourceControlHost";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as HttpClient from "effect/http/HttpClient";

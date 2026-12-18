@@ -105,7 +105,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          vp run --filter @t3tools/desktop build:bundle
+          vp run --filter @deva/desktop build:bundle
           node scripts/apply-web-brand-assets.ts production apps/server/dist/client
 
       - name: Upload JS bundle
@@ -137,7 +137,7 @@ jobs:
       - name: Setup Vite+ and dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
-          install-args: --filter=@t3tools/desktop... --filter=deva... --filter=@t3tools/scripts...
+          install-args: --filter=@deva/desktop... --filter=deva... --filter=@deva/scripts...
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -228,7 +228,7 @@ jobs:
       - name: Setup Vite+ and dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
-          install-args: --filter=@t3tools/desktop... --filter=deva... --filter=@t3tools/scripts...
+          install-args: --filter=@deva/desktop... --filter=deva... --filter=@deva/scripts...
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -347,7 +347,7 @@ jobs:
       - name: Setup Vite+ and dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
-          install-args: --filter=@t3tools/desktop... --filter=deva... --filter=@t3tools/scripts...
+          install-args: --filter=@deva/desktop... --filter=deva... --filter=@deva/scripts...
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -436,7 +436,7 @@ jobs:
       - name: Setup Vite+ and dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
-          install-args: --filter=@t3tools/mobile...
+          install-args: --filter=@deva/mobile...
 
       - name: Setup Java
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0

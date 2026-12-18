@@ -9,7 +9,7 @@ import * as Planetscale from "@alchemy.run/planetscale";
 import * as Test from "@alchemy.run/test/Vitest";
 import { createClerkClient } from "@clerk/backend";
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@deva/contracts";
 import {
   RelayAccessTokenType,
   RelayDpopTokenExchangeGrantType,
@@ -18,8 +18,8 @@ import {
   RelayEnvironmentStatusScope,
   RelayJwtSubjectTokenType,
   RelayMobileClientId,
-} from "@t3tools/contracts/relay";
-import { RELAY_LINK_PROOF_TYP } from "@t3tools/shared/relayJwt";
+} from "@deva/contracts/relay";
+import { RELAY_LINK_PROOF_TYP } from "@deva/shared/relayJwt";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
@@ -245,7 +245,7 @@ const runLiveRelayE2e = Effect.fn("LiveStage.runLiveRelayE2e")(function* (rawBas
       (res) => new RelayHealthNotReadyError({ status: res.status, body: res.text }),
     ),
     Effect.retry({
-      // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- Waiting on external Cloudflare DNS + TLS propagation right after deploy.
+      // oxlint-disable-next-line deva/no-real-time-wait-in-tests -- Waiting on external Cloudflare DNS + TLS propagation right after deploy.
       schedule: Schedule.spaced("2 seconds"),
       times: 15,
     }),

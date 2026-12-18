@@ -1,6 +1,6 @@
-import { AuthTerminalOperateScope, type EnvironmentId } from "@t3tools/contracts";
-import { isWildcardHost } from "@t3tools/shared/hostClassification";
-import { isLoopbackHost } from "@t3tools/shared/preview";
+import { AuthTerminalOperateScope, type EnvironmentId } from "@deva/contracts";
+import { isWildcardHost } from "@deva/shared/hostClassification";
+import { isLoopbackHost } from "@deva/shared/preview";
 import { msg, useMessages } from "gt-react";
 
 import { isElectron } from "~/env";

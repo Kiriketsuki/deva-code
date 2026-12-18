@@ -1,8 +1,4 @@
-import type {
-  EnvironmentId,
-  ServerSettingsPatch,
-  UsageModelPriceOverride,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ServerSettingsPatch, UsageModelPriceOverride } from "@deva/contracts";
 import { getMessages, msg } from "gt-react";
 
 export interface UsagePriceTarget {

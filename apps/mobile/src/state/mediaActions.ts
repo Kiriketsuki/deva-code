@@ -1,20 +1,17 @@
-import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { settlePromise, squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
+import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import * as Dialog from "../components/ui/Dialog";
 import type { AttachPreviewFile, MediaActionsSource } from "../lib/mediaActionsSource";
 import { useNavigation } from "@react-navigation/native";
 import { useMessages, msg, useGT } from "gt-react-native";
 
-import {
-  formatFilePathForClipboard,
-  type MediaActionId,
-} from "@t3tools/client-runtime/media-actions";
+import { formatFilePathForClipboard, type MediaActionId } from "@deva/client-runtime/media-actions";
 import {
   AuthFilesystemReadScope,
   type EnvironmentId,
   sessionGrantsScope,
   type SessionGrantInput,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import { normalizeNativeMarkdownUrl } from "../lib/markdownLinks";
 import { AsyncResult } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
@@ -81,7 +78,7 @@ export function useMediaActions(
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [busy, setBusy] = useState<"share" | "save-to-library" | "attach-file" | null>(null);
   const [saved, setSaved] = useState(false);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels page-owned work and stops updating busy state on unmount
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- cancels page-owned work and stops updating busy state on unmount
   useEffect(
     () => () => {
       controller.current?.abort();

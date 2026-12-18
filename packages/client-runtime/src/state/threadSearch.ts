@@ -7,7 +7,7 @@ import {
   type OrchestrationV2SearchThreadsInput,
   type OrchestrationV2SearchThreadsResult,
   type OrchestrationV2ThreadFamily,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -17,9 +17,9 @@ import {
   messageSearchTokens,
   THREAD_OPEN_DEDUPE_MS,
   type ThreadSearchSubject,
-} from "@t3tools/shared/paletteSearch";
-import { foldLatinDiacritics } from "@t3tools/shared/path";
-import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
+} from "@deva/shared/paletteSearch";
+import { foldLatinDiacritics } from "@deva/shared/path";
+import { threadSearchPullRequests } from "@deva/shared/threadPullRequests";
 
 import type { EnvironmentThreadShell } from "./models.ts";
 import { getThreadSortTimestamp } from "./threadSort.ts";

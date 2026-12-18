@@ -1,5 +1,5 @@
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { PreviewSessionSnapshot, ScopedThreadRef } from "@t3tools/contracts";
+import { scopedThreadKey } from "@deva/client-runtime/environment";
+import type { PreviewSessionSnapshot, ScopedThreadRef } from "@deva/contracts";
 
 import {
   browserMiniPlayerSource,

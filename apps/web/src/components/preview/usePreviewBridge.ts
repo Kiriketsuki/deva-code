@@ -4,8 +4,8 @@ import type {
   PreviewSessionSnapshot,
   ScopedThreadRef,
   ThreadId,
-} from "@t3tools/contracts";
-import { truncatePreviewTitle } from "@t3tools/contracts";
+} from "@deva/contracts";
+import { truncatePreviewTitle } from "@deva/contracts";
 import { useEffect, useEffectEvent, useRef } from "react";
 
 import { recordFaviconForThread } from "~/browserFaviconStore";
@@ -62,7 +62,7 @@ export function usePreviewBridge(input: {
       });
     },
   );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to preview bridge state changes for the current tab
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- subscribes to preview bridge state changes for the current tab
   useEffect(() => {
     if (!previewBridge || typeof window === "undefined") return;
     lastReportedUrl.current = null;

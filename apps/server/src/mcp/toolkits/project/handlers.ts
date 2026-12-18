@@ -15,7 +15,7 @@ import {
   type ServerProvider,
   LEGACY_T3_PROJECT_FILE_NAME,
   T3_PROJECT_FILE_NAME,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import type { Tool } from "effect/ai";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -41,13 +41,13 @@ import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as DateTime from "effect/DateTime";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { resolveNewThreadModelSelection } from "@deva/shared/usageLimits";
 import {
   resolveProjectFileBackedSetting,
   resolveProjectSettings,
-} from "@t3tools/shared/projectSettings";
-import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
-import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
+} from "@deva/shared/projectSettings";
+import { resolveProjectScripts } from "@deva/shared/projectScripts";
+import { parseT3ProjectFile } from "@deva/shared/t3ProjectFile";
 import {
   providerOptionDescriptors,
   refuseAgentModePick,

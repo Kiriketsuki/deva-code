@@ -2,10 +2,10 @@
 import {
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3CodeOrchestrationSections,
-} from "@t3tools/provider-core/server/orchestrationInstructions";
-import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
-import { SKILL_TRAILING_PUNCTUATION } from "@t3tools/shared/composerInlineTokens";
-import { SCRIPT_PUNCTUATION } from "@t3tools/shared/markdownLinks";
+} from "@deva/provider-core/server/orchestrationInstructions";
+import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@deva/provider-core/server/runtimeInstructions";
+import { SKILL_TRAILING_PUNCTUATION } from "@deva/shared/composerInlineTokens";
+import { SCRIPT_PUNCTUATION } from "@deva/shared/markdownLinks";
 
 export const PI_T3_MCP_EXTENSION_FILENAME = "pi-t3-mcp-extension.ts";
 

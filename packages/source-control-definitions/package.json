@@ -1,5 +1,5 @@
 {
-  "name": "@t3tools/source-control-definitions",
+  "name": "@deva/source-control-definitions",
   "private": true,
   "type": "module",
   "exports": {
@@ -9,7 +9,7 @@
     }
   },
   "dependencies": {
-    "@t3tools/source-control-core": "workspace:*",
-    "@t3tools/source-control-github": "workspace:*"
+    "@deva/source-control-core": "workspace:*",
+    "@deva/source-control-github": "workspace:*"
   }
 }

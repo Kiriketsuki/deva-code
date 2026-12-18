@@ -1,11 +1,8 @@
-import type { ManagedPolicySummary } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import {
-  nodeProcessRuntimeAttributes,
-  processServiceInstanceId,
-} from "@t3tools/shared/observability";
-import { isRelayTracingEnabled } from "@t3tools/shared/otelEnvironment";
-import * as RelayTracing from "@t3tools/shared/relayTracing";
+import type { ManagedPolicySummary } from "@deva/contracts";
+import * as HostProcess from "@deva/shared/HostProcess";
+import { nodeProcessRuntimeAttributes, processServiceInstanceId } from "@deva/shared/observability";
+import { isRelayTracingEnabled } from "@deva/shared/otelEnvironment";
+import * as RelayTracing from "@deva/shared/relayTracing";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 

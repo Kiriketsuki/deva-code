@@ -1,5 +1,5 @@
 {
-  "name": "@t3tools/secret-provider-definitions",
+  "name": "@deva/secret-provider-definitions",
   "private": true,
   "type": "module",
   "exports": {
@@ -9,6 +9,6 @@
     }
   },
   "dependencies": {
-    "@t3tools/secret-provider-core": "workspace:*"
+    "@deva/secret-provider-core": "workspace:*"
   }
 }

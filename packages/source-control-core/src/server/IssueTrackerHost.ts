@@ -1,4 +1,4 @@
-import type { IssueTrackerAccountId } from "@t3tools/contracts";
+import type { IssueTrackerAccountId } from "@deva/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
@@ -9,7 +9,7 @@ import type { IssueTrackerApi } from "./IssueTracker.ts";
  * the tracker's first account.
  */
 export const IssueTrackerAccount = Context.Reference<IssueTrackerAccountId | null>(
-  "@t3tools/source-control-core/server/IssueTrackerHost/IssueTrackerAccount",
+  "@deva/source-control-core/server/IssueTrackerHost/IssueTrackerAccount",
   { defaultValue: () => null },
 );
 

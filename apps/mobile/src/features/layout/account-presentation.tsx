@@ -34,7 +34,7 @@ const hostLayersAtom = Atom.make<readonly object[]>([]).pipe(Atom.keepAlive);
  */
 export function AccountSheetHost() {
   const [layer] = useState(() => ({}));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this host as a presentation layer while it is mounted
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- registers this host as a presentation layer while it is mounted
   useEffect(() => {
     appAtomRegistry.update(hostLayersAtom, (layers) => [...layers, layer]);
     return () =>
@@ -68,7 +68,7 @@ export function AccountSheetHost() {
  */
 export function AccountRouteScreen() {
   const navigation = useNavigation();
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a deep link landed on this route; leave it and open the account sheet once it is gone
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- a deep link landed on this route; leave it and open the account sheet once it is gone
   useEffect(() => {
     navigation.goBack();
     return openAccount;

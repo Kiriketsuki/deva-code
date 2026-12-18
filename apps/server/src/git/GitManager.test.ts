@@ -3,7 +3,7 @@ import {
   type PullRequestDetail,
   type PullRequestSummary,
   SourceControlProviderKind,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 // oxlint-disable effecttsgo/node-builtin-import -- builds real git repositories on disk with synchronous writes and git child processes
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -34,7 +34,7 @@ import type {
   GitPreparePullRequestThreadInput,
   ModelSelection,
   ServerProvider,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -50,13 +50,10 @@ import {
   TextGenerationError,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as DateTime from "effect/DateTime";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
-import {
-  fromRunner,
-  decodeJsonReply,
-} from "@t3tools/provider-core/server/textGenerationOperations";
+import { fromRunner, decodeJsonReply } from "@deva/provider-core/server/textGenerationOperations";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
@@ -70,8 +67,8 @@ import {
 import type {
   SourceControlProvider,
   SourceControlRefSelector,
-} from "@t3tools/source-control-core/server/SourceControlProvider";
-import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
+} from "@deva/source-control-core/server/SourceControlProvider";
+import * as SourceControlRateLimit from "@deva/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";

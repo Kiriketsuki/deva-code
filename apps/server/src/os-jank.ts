@@ -1,4 +1,4 @@
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@deva/shared/HostProcess";
 import {
   buildEnvironmentCaptureCommand,
   extractEnvironmentValues,
@@ -13,7 +13,7 @@ import {
   setWindowsPath,
   WindowsPathRegistry,
   WindowsShellEnvironment,
-} from "@t3tools/shared/shell";
+} from "@deva/shared/shell";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

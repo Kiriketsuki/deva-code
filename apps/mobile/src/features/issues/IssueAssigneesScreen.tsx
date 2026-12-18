@@ -8,9 +8,9 @@ import {
   issuePicksFor,
   issueWriteAfterPicks,
   noIssuePicks,
-} from "@t3tools/client-runtime/issue-selection";
-import { isSelected, toggleSelection } from "@t3tools/client-runtime/pull-request-selection";
-import type { IssueAssigneeCandidate } from "@t3tools/contracts";
+} from "@deva/client-runtime/issue-selection";
+import { isSelected, toggleSelection } from "@deva/client-runtime/pull-request-selection";
+import type { IssueAssigneeCandidate } from "@deva/contracts";
 import { useMessages, msg, useGT } from "gt-react-native";
 import { useEffectEvent, useEffect, useState } from "react";
 
@@ -66,7 +66,7 @@ export function IssueAssigneesScreen({ route }: StaticScreenProps<IssueParams>) 
   const held = (candidate: IssueAssigneeCandidate) =>
     detail ? issueAssigneeHeld(detail, candidate) : false;
   const candidates = view.candidates;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- picks are sent when the sheet leaves the navigation stack, however it is dismissed
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- picks are sent when the sheet leaves the navigation stack, however it is dismissed
   useEffect(
     () =>
       navigation.addListener("beforeRemove", () => {

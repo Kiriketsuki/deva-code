@@ -8,10 +8,10 @@ import {
   type ThreadPullRequestLink,
   type ThreadPullRequestSnapshot,
   type ThreadPullRequestStack,
-} from "@t3tools/contracts";
-import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
-import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
-import * as KeyedLock from "@t3tools/shared/KeyedLock";
+} from "@deva/contracts";
+import { canonicalizeGitCafePullRequestUrl } from "@deva/source-control-definitions/registry";
+import { makeDrainableWorker } from "@deva/shared/DrainableWorker";
+import * as KeyedLock from "@deva/shared/KeyedLock";
 import {
   threadPullRequestKeyOf,
   normalizeThreadPullRequestKey,
@@ -36,7 +36,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as GitManager from "../git/GitManager.ts";
-import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
+import { PullRequestProviderError } from "@deva/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";

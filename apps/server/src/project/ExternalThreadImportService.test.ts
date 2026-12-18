@@ -7,7 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
 import { expect, it } from "@effect/vitest";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
 import {
   CommandId,
   EnvironmentId,
@@ -16,7 +16,7 @@ import {
   ProviderInstanceId,
   ThreadId,
   type ServerProvider,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";

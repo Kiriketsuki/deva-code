@@ -24,7 +24,7 @@ import {
   maxLoadWait,
   motion,
   splashLift,
-} from "@t3tools/client-runtime/welcome-motion";
+} from "@deva/client-runtime/welcome-motion";
 
 import { useLaunchSplashHidden } from "../../lib/launch-splash";
 import { useControlTheme } from "./useControlTheme";
@@ -161,7 +161,7 @@ export function WelcomeIntro({ children }: { children: ReactNode }) {
   const contentStyle = useAnimatedStyle(() => ({ opacity: contentOpacity(clock.get()) }));
   const splashHidden = useLaunchSplashHidden();
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measure the slot before the first paint so Welcome's first frame sits exactly on the launch splash.
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Measure the slot before the first paint so Welcome's first frame sits exactly on the launch splash.
   useLayoutEffect(() => {
     // Both frames are centred on the window. The Duo's side rail can change its safe area
     // during presentation, so only measure the vertical distance to the slot.
@@ -175,7 +175,7 @@ export function WelcomeIntro({ children }: { children: ReactNode }) {
     });
   }, [clock, reduced, width, window.height, window.width]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Start the native clock once frame 0 is drawn and the splash is gone; the timer keeps missing artwork from holding sign-in.
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Start the native clock once frame 0 is drawn and the splash is gone; the timer keeps missing artwork from holding sign-in.
   useEffect(() => {
     if (!ready) {
       const timeout = setTimeout(() => setReady(true), maxLoadWait);

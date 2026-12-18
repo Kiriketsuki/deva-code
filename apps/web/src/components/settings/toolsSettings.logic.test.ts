@@ -1,8 +1,4 @@
-import {
-  suggestMcpServerName,
-  type AgentMcpServer,
-  type McpServerConfig,
-} from "@t3tools/contracts";
+import { suggestMcpServerName, type AgentMcpServer, type McpServerConfig } from "@deva/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { isAgentMcpServerInT3 } from "./toolsSettings.logic";

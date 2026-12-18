@@ -181,7 +181,7 @@ export function AgentActivityWidget(
             lineLimit(1),
           ]}
         >
-          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name */}
+          {/* oxlint-disable-next-line deva/no-untranslated-copy -- product name */}
           {summary || (accessory ? "Deva Code" : "")}
         </Text>
         <Spacer minLength={0} />

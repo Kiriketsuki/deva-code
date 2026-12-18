@@ -2,7 +2,7 @@ import {
   ThreadId,
   type OrchestrationV2ThreadShell,
   type ThreadPullRequestLink,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Option from "effect/Option";
 

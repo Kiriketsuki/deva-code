@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { ManagedRelay, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
-import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
+import { ManagedRelay, managedRelaySessionAtom } from "@deva/client-runtime/relay";
+import { normalizeSecureRelayUrl } from "@deva/shared/relayUrl";
 import * as Effect from "effect/Effect";
 import { useGT } from "gt-react-native";
 import { useState } from "react";

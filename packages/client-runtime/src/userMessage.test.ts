@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { ComposerContextId } from "@t3tools/contracts";
+import { ComposerContextId } from "@deva/contracts";
 
 import { resolveUserMessageFileCards } from "./userMessage.ts";
 

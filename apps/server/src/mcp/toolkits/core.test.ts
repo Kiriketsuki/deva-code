@@ -20,9 +20,9 @@ import {
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadShell,
   type ScheduledTask,
-} from "@t3tools/contracts";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
+} from "@deva/contracts";
+import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
+import { htmlRenderFromToolItem } from "@deva/shared/toolOutput";
 import * as Effect from "effect/Effect";
 import { FetchHttpClient } from "effect/http";
 import * as Layer from "effect/Layer";

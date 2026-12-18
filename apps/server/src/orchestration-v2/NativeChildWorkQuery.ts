@@ -1,10 +1,10 @@
-import { loadProviderModule } from "@t3tools/provider-core/server/lazyAdapter";
+import { loadProviderModule } from "@deva/provider-core/server/lazyAdapter";
 import {
   isProviderNativeSubagentThread,
   OrchestrationV2GetNativeChildWorkError,
   type OrchestrationV2GetNativeChildWorkInput,
   type OrchestrationV2GetNativeChildWorkResult,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";

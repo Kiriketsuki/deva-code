@@ -1,9 +1,5 @@
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type {
-  PreviewCloseInput,
-  PreviewSessionSnapshot,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+import { scopedThreadKey } from "@deva/client-runtime/environment";
+import type { PreviewCloseInput, PreviewSessionSnapshot, ScopedThreadRef } from "@deva/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 

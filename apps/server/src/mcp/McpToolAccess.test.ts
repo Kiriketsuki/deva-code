@@ -15,7 +15,7 @@ import {
   RuntimeMode,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -624,7 +624,7 @@ const makeLinkedProbeServer = () => {
     PeerMcpClient.PeerMcpClient,
     PeerMcpClient.PeerMcpClient.of({
       call: (input) =>
-        // oxlint-disable-next-line t3code/no-inline-schema-compile -- each tool call carries its own response schema
+        // oxlint-disable-next-line deva/no-inline-schema-compile -- each tool call carries its own response schema
         Schema.decodeEffect(input.success)({
           ran: `${input.tool} in ${input.environmentId}`,
         }).pipe(Effect.orDie),

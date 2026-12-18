@@ -1,5 +1,5 @@
-import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
-import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
+import { tokenizeCliArgs } from "@deva/shared/cliArgs";
+import { compareSemverVersions, parseSemver } from "@deva/shared/semver";
 
 const DEVA_CODEX_LAUNCH_ARGS_ENV = "DEVA_CODEX_LAUNCH_ARGS";
 

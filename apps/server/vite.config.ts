@@ -83,7 +83,7 @@ export default mergeConfig(
       tasks: {
         build: {
           command: "node scripts/cli.ts build",
-          dependsOn: ["@t3tools/web#build"],
+          dependsOn: ["@deva/web#build"],
           cache: false,
         },
       },
@@ -92,7 +92,7 @@ export default mergeConfig(
       plugins: [
         {
           // Every server module reads its version from this manifest import.
-          name: "t3code:build-version",
+          name: "deva:build-version",
           load(id) {
             if (NodePath.resolve(id) !== serverManifestPath) return;
             return {

@@ -1,20 +1,16 @@
-import type { ClientSettings } from "@t3tools/contracts/settings";
-import type {
-  AssistantCitation,
-  EnvironmentId,
-  ResolvedKeybindingsConfig,
-} from "@t3tools/contracts";
-import type { ComposerPathSearchTarget } from "@t3tools/client-runtime/state/threads";
+import type { ClientSettings } from "@deva/contracts/settings";
+import type { AssistantCitation, EnvironmentId, ResolvedKeybindingsConfig } from "@deva/contracts";
+import type { ComposerPathSearchTarget } from "@deva/client-runtime/state/threads";
 import {
   serializeAssistantCitation,
   withAssistantCitationComment,
-} from "@t3tools/shared/assistantCitations";
+} from "@deva/shared/assistantCitations";
 import {
   detectComposerPullRequestTrigger,
   detectComposerPathTrigger,
   detectComposerSkillTrigger,
   isPathWord,
-} from "@t3tools/shared/composerTrigger";
+} from "@deva/shared/composerTrigger";
 import {
   splitPromptIntoComposerSegments,
   type ComposerPromptSegment,
@@ -347,4 +343,4 @@ export function extendReplacementRangeForTrailingSpace(
   return text[rangeEnd] === " " ? rangeEnd + 1 : rangeEnd;
 }
 
-export { replaceTextRange } from "@t3tools/shared/composerTrigger";
+export { replaceTextRange } from "@deva/shared/composerTrigger";

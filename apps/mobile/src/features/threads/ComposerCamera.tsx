@@ -1,5 +1,5 @@
 import { useIsFocused, useRoute } from "@react-navigation/native";
-import { fitImageAttachmentSize } from "@t3tools/client-runtime/image-attachment-size";
+import { fitImageAttachmentSize } from "@deva/client-runtime/image-attachment-size";
 import { Camera, CameraView, type CameraType } from "expo-camera";
 import type { ImageManipulatorContext, ImageRef } from "expo-image-manipulator";
 import type { ImagePickerResult } from "expo-image-picker";
@@ -27,7 +27,7 @@ export function useComposerCamera() {
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const active = useIsFocused() && tabActive;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a retained screen can lose focus while permission or capture is pending
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- a retained screen can lose focus while permission or capture is pending
   useEffect(() => {
     if (!active) return;
     return () => {
@@ -177,7 +177,7 @@ function ComposerCamera({ request }: { request: Capture }) {
     phase === "openingVideo" || phase === "cancelOpening" || recording || phase === "stopping";
   const canRecord = request.maxVideoBytes > 0;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Expo can return a partial movie as soon as iOS becomes inactive.
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Expo can return a partial movie as soon as iOS becomes inactive.
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
       if (requestingMicrophone.current) return;
@@ -189,7 +189,7 @@ function ComposerCamera({ request }: { request: Capture }) {
     };
   }, [request, video]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a microphone prompt can outlive the gesture that requested it.
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- a microphone prompt can outlive the gesture that requested it.
   useEffect(() => {
     if (phase !== "permission") return;
     let current = true;
@@ -224,7 +224,7 @@ function ComposerCamera({ request }: { request: Capture }) {
   }, [gt, phase, request]);
 
   const savingClip = useEffectEvent(() => phase === "stopping");
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep the native recording alive only while the shutter is held.
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- keep the native recording alive only while the shutter is held.
   useEffect(() => {
     const recorder = camera.current;
     if (!recording || !recorder) return;
@@ -265,7 +265,7 @@ function ComposerCamera({ request }: { request: Capture }) {
     };
   }, [recording, request]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- CameraX can stay pending without sending Expo a mount error.
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- CameraX can stay pending without sending Expo a mount error.
   useEffect(() => {
     if (phase === "ready" || phase === "permission" || phase === "recording") return;
     const timeout = setTimeout(() => {

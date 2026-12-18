@@ -1,5 +1,5 @@
 {
-  "name": "t3code-relay",
+  "name": "deva-relay",
   "private": true,
   "type": "module",
   "scripts": {
@@ -19,6 +19,9 @@
     "@alchemy.run/drizzle": "catalog:",
     "@alchemy.run/planetscale": "catalog:",
     "@clerk/backend": "catalog:",
+    "@deva/client-runtime": "workspace:*",
+    "@deva/contracts": "workspace:*",
+    "@deva/shared": "workspace:*",
     "@distilled.cloud/axiom": "catalog:",
     "@distilled.cloud/cloudflare": "catalog:",
     "@effect/platform-node": "catalog:",
@@ -27,9 +30,6 @@
     "@electric-sql/pglite": "0.3.15",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
-    "@t3tools/client-runtime": "workspace:*",
-    "@t3tools/contracts": "workspace:*",
-    "@t3tools/shared": "workspace:*",
     "alchemy": "catalog:",
     "drizzle-orm": "1.0.0-rc.5",
     "effect": "catalog:"

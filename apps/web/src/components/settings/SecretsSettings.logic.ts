@@ -4,9 +4,9 @@ import {
   type ServerSettings,
   TextGeneratorConfig,
   UsageLimitSourceConfig,
-} from "@t3tools/contracts";
-import { getProviderClient } from "@t3tools/client-runtime/provider-clients";
-import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+} from "@deva/contracts";
+import { getProviderClient } from "@deva/client-runtime/provider-clients";
+import { sourceControlClients } from "@deva/client-runtime/source-control-clients";
 import { mSource } from "gt-react";
 
 import type { MessageResolver } from "../../i18n/messages";

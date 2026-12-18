@@ -2,7 +2,7 @@ import {
   type EnvironmentCloudLinkStateResult,
   type EnvironmentCloudPreferencesRequest,
   type EnvironmentCloudRelayConfigResult,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import {
   RelayCloudEnvironmentHealthProofPayload,
   type RelayCloudEnvironmentHealthRequest,
@@ -24,8 +24,8 @@ import {
   RelayManagedEndpointRecoveryResponse,
   type RelayManagedEndpointRuntimeConfig,
   RelayOkResponse,
-} from "@t3tools/contracts/relay";
-import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
+} from "@deva/contracts/relay";
+import { withRelayClientTracing } from "@deva/shared/relayTracing";
 import {
   decodeRelayJwt,
   normalizeRelayIssuer,
@@ -36,8 +36,8 @@ import {
   RELAY_MINT_REQUEST_TYP,
   RELAY_MINT_RESPONSE_TYP,
   verifyRelayJwt,
-} from "@t3tools/shared/relayJwt";
-import { isSecureRelayUrl, normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
+} from "@deva/shared/relayJwt";
+import { isSecureRelayUrl, normalizeSecureRelayUrl } from "@deva/shared/relayUrl";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -716,7 +716,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
     const activate = activateManagedTunnel(input);
     return retryRuntimeFailures
       ? activate.pipe(
-          // oxlint-disable-next-line t3code/no-unbounded-retry -- startup recovery waits for a cloudflared that is missing or failed to spawn; the while predicate or interruption ends it
+          // oxlint-disable-next-line deva/no-unbounded-retry -- startup recovery waits for a cloudflared that is missing or failed to spawn; the while predicate or interruption ends it
           Effect.retry({
             while: (error) =>
               error._tag === "CloudLinkEndpointUnavailableError" &&

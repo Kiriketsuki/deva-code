@@ -1,5 +1,5 @@
 import { useMessages, msg } from "gt-react";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { thrownErrorMessage } from "@deva/client-runtime/errors";
 
 import type {
   KeybindingCommand,
@@ -7,17 +7,17 @@ import type {
   ProjectScript,
   EnvironmentId,
   ServerSettings,
-} from "@t3tools/contracts";
-import { AuthSettingsWriteScope, EnvironmentAuthorizationError } from "@t3tools/contracts";
-import type { UnifiedSettings } from "@t3tools/contracts/settings";
+} from "@deva/contracts";
+import { AuthSettingsWriteScope, EnvironmentAuthorizationError } from "@deva/contracts";
+import type { UnifiedSettings } from "@deva/contracts/settings";
 import {
   isAtomCommandInterrupted,
   mapAtomCommandResult,
   squashAtomCommandFailure,
   type AtomCommandResult,
-} from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
+} from "@deva/client-runtime/state/runtime";
+import type { EnvironmentProject } from "@deva/client-runtime/state/shell";
+import { resolveProjectScripts } from "@deva/shared/projectScripts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { useRef } from "react";

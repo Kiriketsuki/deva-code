@@ -3,7 +3,7 @@ import {
   type ComposerContextClipboardFragment,
   type ComposerContextId,
   EnvironmentId,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import { writeCopiedSelectionComposerContext } from "./selectionCopyComposerContext";
 
 const fragment: ComposerContextClipboardFragment = {

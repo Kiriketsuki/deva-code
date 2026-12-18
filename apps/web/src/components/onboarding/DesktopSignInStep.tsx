@@ -1,7 +1,7 @@
 import type { Clerk } from "@clerk/clerk-js";
 import { passkeys } from "@clerk/electron/passkeys";
 import { useAuth, useClerk } from "@clerk/react";
-import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
+import { managedCapabilityDenial } from "@deva/client-runtime/contract-labels";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
 import { FingerprintPatternIcon, MailIcon } from "lucide-react";
@@ -22,7 +22,7 @@ import { WorkspacePageHeader } from "../WorkspacePageHeader";
 
 type SignInMethod = "github" | "google" | "email" | "passkey";
 
-const SKIPPED_STORAGE_KEY = "t3code:desktop-welcome-sign-in-skipped:v1";
+const SKIPPED_STORAGE_KEY = "deva:desktop-welcome-sign-in-skipped:v1";
 
 // A person who backs out is not shown an error.
 const CANCELLED_CODES = new Set([
@@ -175,7 +175,7 @@ function SignInPage({
     strategy: "oauth_github" | "oauth_google",
     isCurrent: () => boolean,
   ) => {
-    // oxlint-disable-next-line t3code/no-rpc-permission-bypass -- Clerk's client, not an environment RPC client
+    // oxlint-disable-next-line deva/no-rpc-permission-bypass -- Clerk's client, not an environment RPC client
     const signIn = clerk.client?.signIn;
     // Without the desktop transport Clerk would send this window away; its modal handles that.
     if (!signIn || clerk.__internal_oauthTransport === null) {
@@ -221,7 +221,7 @@ function SignInPage({
   };
 
   const signInWithPasskey = async (isCurrent: () => boolean) => {
-    // oxlint-disable-next-line t3code/no-rpc-permission-bypass -- Clerk's client, not an environment RPC client
+    // oxlint-disable-next-line deva/no-rpc-permission-bypass -- Clerk's client, not an environment RPC client
     const signIn = clerk.client?.signIn;
     if (!signIn) return;
     const result = await signIn.authenticateWithPasskey({ flow: "discoverable" });

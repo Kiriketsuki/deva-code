@@ -39,10 +39,10 @@ import {
   type PeerImportThreadsInput,
   type Project,
   type ServerProvider,
-} from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+} from "@deva/contracts";
+import * as HostProcess from "@deva/shared/HostProcess";
+import { normalizeProjectPathForComparison } from "@deva/shared/path";
+import { resolveProjectSettings } from "@deva/shared/projectSettings";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";

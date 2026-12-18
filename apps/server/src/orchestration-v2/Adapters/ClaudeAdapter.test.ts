@@ -44,19 +44,19 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
-import type * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
-import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { formatClaudeResumeCompactionQuestion } from "@t3tools/shared/claudeCompaction";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { mcpAppFromToolItem, toolOutputImages } from "@t3tools/shared/toolOutput";
+} from "@deva/contracts";
+import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
+import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
+import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
+import type * as ProviderContinuationRequests from "@deva/provider-core/server/ProviderContinuationRequests";
+import * as ProviderEventLoggers from "@deva/provider-core/server/ProviderEventLoggers";
+import { makeProviderFailure } from "@deva/provider-core/server/failure";
+import type * as McpProviderSession from "@deva/provider-core/server/mcpSession";
+import * as AdapterHarness from "@deva/provider-testing/adapterHarness";
+import * as HostProcess from "@deva/shared/HostProcess";
+import { formatClaudeResumeCompactionQuestion } from "@deva/shared/claudeCompaction";
+import { backgroundWorkHoldsCompletion } from "@deva/shared/orchestrationV2PendingBackgroundWork";
+import { mcpAppFromToolItem, toolOutputImages } from "@deva/shared/toolOutput";
 import { Tool } from "effect/ai";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

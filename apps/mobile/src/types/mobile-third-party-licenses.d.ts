@@ -1,4 +1,4 @@
-declare module "@t3tools/mobile-third-party-licenses" {
+declare module "@deva/mobile-third-party-licenses" {
   const manifest: unknown;
   export default manifest;
 }

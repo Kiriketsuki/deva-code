@@ -4,7 +4,7 @@
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
+import { fromJsonStringPretty } from "@deva/shared/schemaJson";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -116,7 +116,7 @@ const runCommand = Command.make(
         const runServer = input.only === "all" || input.only === "server";
         const runClient = input.only === "all" || input.only === "client";
 
-        const workDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-wire-metrics-" });
+        const workDir = yield* fs.makeTempDirectoryScoped({ prefix: "deva-wire-metrics-" });
         const serverJsonPath = path.join(workDir, "wire-transfer-benchmark.json");
         const serverMdPath = path.join(workDir, "wire-transfer-benchmark.md");
         const clientJsonPath = path.join(workDir, "client-wire-benchmark.json");

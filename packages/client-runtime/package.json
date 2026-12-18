@@ -1,5 +1,5 @@
 {
-  "name": "@t3tools/client-runtime",
+  "name": "@deva/client-runtime",
   "private": true,
   "type": "module",
   "exports": {
@@ -755,16 +755,16 @@
     "test": "vp test run"
   },
   "dependencies": {
+    "@deva/contracts": "workspace:*",
+    "@deva/provider-acp-registry": "workspace:*",
+    "@deva/provider-core": "workspace:*",
+    "@deva/provider-opencode": "workspace:*",
+    "@deva/provider-pi": "workspace:*",
+    "@deva/secret-provider-definitions": "workspace:*",
+    "@deva/shared": "workspace:*",
+    "@deva/source-control-core": "workspace:*",
+    "@deva/source-control-definitions": "workspace:*",
     "@pierre/diffs": "catalog:",
-    "@t3tools/contracts": "workspace:*",
-    "@t3tools/provider-acp-registry": "workspace:*",
-    "@t3tools/provider-core": "workspace:*",
-    "@t3tools/provider-opencode": "workspace:*",
-    "@t3tools/provider-pi": "workspace:*",
-    "@t3tools/secret-provider-definitions": "workspace:*",
-    "@t3tools/shared": "workspace:*",
-    "@t3tools/source-control-core": "workspace:*",
-    "@t3tools/source-control-definitions": "workspace:*",
     "@zip.js/zip.js": "2.25.0",
     "effect": "catalog:",
     "gt-i18n": "12.0.0-samsara.21",

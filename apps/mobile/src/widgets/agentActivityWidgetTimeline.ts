@@ -1,4 +1,4 @@
-import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
+import type { RelayAgentActivityAggregateState } from "@deva/contracts/relay";
 import { mSource, msg, plural, part } from "gt-react-native";
 
 import type { MessageResolver } from "../i18n/messages";
@@ -92,7 +92,7 @@ export function agentActivityWidgetTimeline(
   if (source.kind !== "snapshot" || !source.aggregate) {
     const props: AgentActivityProps = {
       text: agentActivityText(0, resolve),
-      // oxlint-disable-next-line t3code/no-untranslated-copy -- product name
+      // oxlint-disable-next-line deva/no-untranslated-copy -- product name
       title: "Deva Code",
       subtitle:
         source.kind === "signed-out"

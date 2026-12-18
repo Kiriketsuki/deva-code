@@ -28,7 +28,7 @@ vi.mock("../../state/server", () => ({
 }));
 
 import { useComposerCommandMenu } from "./use-composer-command-menu";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@deva/contracts";
 import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
 import { projectEnvironment } from "../../state/projects";

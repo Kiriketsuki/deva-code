@@ -1,4 +1,4 @@
-import type { OrchestrationV2ProviderCapabilities } from "@t3tools/contracts";
+import type { OrchestrationV2ProviderCapabilities } from "@deva/contracts";
 
 export const PiProviderCapabilities = {
   runtimePolicy: { enforcement: "client-boundary" },

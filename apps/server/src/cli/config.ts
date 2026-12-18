@@ -1,18 +1,14 @@
-import * as NetService from "@t3tools/shared/Net";
-import { isWildcardHost, normalizeHostname } from "@t3tools/shared/hostClassification";
-import {
-  OtlpHeadersFromString,
-  OtlpProtocol,
-  type SignalExport,
-} from "@t3tools/shared/observability";
-import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
-import { parsePersistedServerObservabilitySettings } from "@t3tools/shared/serverSettings";
+import * as NetService from "@deva/shared/Net";
+import { isWildcardHost, normalizeHostname } from "@deva/shared/hostClassification";
+import { OtlpHeadersFromString, OtlpProtocol, type SignalExport } from "@deva/shared/observability";
+import * as OtelEnvironment from "@deva/shared/otelEnvironment";
+import { parsePersistedServerObservabilitySettings } from "@deva/shared/serverSettings";
 import {
   CloudflareTunnelModeSchema,
   type CloudflareTunnelMode,
   DesktopBackendBootstrap,
   PortSchema,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

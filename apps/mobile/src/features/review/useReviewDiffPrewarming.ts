@@ -112,7 +112,7 @@ export function useReviewDiffPrewarming(input: {
   const locale = useLocale();
   const resolve = useMessages();
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prewarms pending review diff sections in idle callbacks and cancels the idle handle on cleanup
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- prewarms pending review diff sections in idle callbacks and cancels the idle handle on cleanup
   useEffect(() => {
     if (!threadKey) {
       return;

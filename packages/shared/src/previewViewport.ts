@@ -1,4 +1,4 @@
-import type { PreviewViewportPresetId, PreviewViewportSetting } from "@t3tools/contracts";
+import type { PreviewViewportPresetId, PreviewViewportSetting } from "@deva/contracts";
 
 export interface PreviewViewportResizeInput {
   readonly mode: "fill" | "preset" | "custom";
@@ -7,7 +7,7 @@ export interface PreviewViewportResizeInput {
   readonly width?: number | undefined;
   readonly height?: number | undefined;
 }
-import { PREVIEW_VIEWPORT_PRESET_IDS } from "@t3tools/contracts";
+import { PREVIEW_VIEWPORT_PRESET_IDS } from "@deva/contracts";
 
 export interface PreviewViewportPreset {
   readonly id: PreviewViewportPresetId;

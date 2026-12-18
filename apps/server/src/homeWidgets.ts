@@ -8,8 +8,8 @@ import {
   HomeWidgetId,
   type HomeWidgetListResult,
   type ThreadId,
-} from "@t3tools/contracts";
-import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+} from "@deva/contracts";
+import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";

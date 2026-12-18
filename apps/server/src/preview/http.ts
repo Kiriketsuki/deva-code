@@ -1,4 +1,4 @@
-import { AuthPreviewOperateScope, EnvironmentHttpApi } from "@t3tools/contracts";
+import { AuthPreviewOperateScope, EnvironmentHttpApi } from "@deva/contracts";
 import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 

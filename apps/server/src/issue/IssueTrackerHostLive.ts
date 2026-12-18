@@ -7,8 +7,8 @@
  */
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type { IssueTrackerAccountId, IssueTrackerKind } from "@t3tools/contracts";
-import type { IssueTrackerCredential } from "@t3tools/source-control-core/server/IssueTracker";
+import type { IssueTrackerAccountId, IssueTrackerKind } from "@deva/contracts";
+import type { IssueTrackerCredential } from "@deva/source-control-core/server/IssueTracker";
 
 export function issueTrackerSecretName(
   tracker: IssueTrackerKind,

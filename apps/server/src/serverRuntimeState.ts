@@ -4,9 +4,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { CloudflareTunnelModeSchema } from "@t3tools/contracts";
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import { formatHostForUrl, isWildcardHost } from "@t3tools/shared/hostClassification";
+import { CloudflareTunnelModeSchema } from "@deva/contracts";
+import { writeFileStringAtomically } from "@deva/shared/atomicWrite";
+import { formatHostForUrl, isWildcardHost } from "@deva/shared/hostClassification";
 import packageJson from "../package.json" with { type: "json" };
 import type * as ServerConfig from "./config.ts";
 
