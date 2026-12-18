@@ -40,6 +40,12 @@ import {
   ProviderOptionSelections,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import {
+  DEFAULT_HUMAN_PRESENCE_AUTO_AWAY_MINUTES,
+  DEFAULT_HUMAN_PRESENCE_MODE,
+  HumanPresenceAutoAwayMinutes,
+  HumanPresenceMode,
+} from "./orchestrationBus.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
 import { BrowserProfile, BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from "./browserProfile.ts";
@@ -1593,6 +1599,14 @@ export const ServerSettings = Schema.Struct({
   disableNativeProviderMemory: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
+  /** Presence tracking mode: auto-away after inactivity, or manually pinned present/away. */
+  humanPresenceMode: HumanPresenceMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_HUMAN_PRESENCE_MODE)),
+  ),
+  /** Minutes of human inactivity before auto mode marks presence away (1..1440). */
+  humanPresenceAutoAwayMinutes: HumanPresenceAutoAwayMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_HUMAN_PRESENCE_AUTO_AWAY_MINUTES)),
+  ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2295,6 +2309,8 @@ export const ServerSettingsPatch = Schema.Struct({
   kiokuMemoryEnabled: Schema.optionalKey(Schema.Boolean),
   kiokuRepoDir: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   disableNativeProviderMemory: Schema.optionalKey(Schema.Boolean),
+  humanPresenceMode: Schema.optionalKey(HumanPresenceMode),
+  humanPresenceAutoAwayMinutes: Schema.optionalKey(HumanPresenceAutoAwayMinutes),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

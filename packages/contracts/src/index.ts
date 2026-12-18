@@ -41,6 +41,7 @@ export * from "./pullRequestReviewGuide.ts";
 export * from "./issue.ts";
 export * from "./orchestrationDispatch.ts";
 export * from "./orchestrationProject.ts";
+export * from "./orchestrationBus.ts";
 export * from "./orchestrationV2.ts";
 export * from "./applicationEvent.ts";
 export * from "./orchestratorMcp.ts";
