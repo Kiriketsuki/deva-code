@@ -808,6 +808,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.group.set":
     case "thread.hierarchy.set":
     case "thread.tool-overrides.set":
+    case "thread.constitution-summary.set":
     case "thread.visit":
     case "thread.mark-unread":
     case "thread.metadata.update":
@@ -5016,6 +5017,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.group.set"
           | "thread.hierarchy.set"
           | "thread.tool-overrides.set"
+          | "thread.constitution-summary.set"
           | "thread.active.reorder"
           | "thread.mark-unread"
           | "thread.metadata.update"
@@ -6012,6 +6014,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         case "thread.tool-overrides.set":
           return { ...thread, toolOverrides: command.toolOverrides };
+        case "thread.constitution-summary.set":
+          if (
+            thread.constitutionSummary !== undefined &&
+            thread.constitutionSummary.revision > command.constitutionSummary.revision
+          ) {
+            return thread;
+          }
+          return { ...thread, constitutionSummary: command.constitutionSummary };
         case "thread.group.set": {
           const nextGroup = resolvedNextGroup === undefined ? command.group : resolvedNextGroup;
           return groupSnoozedUntil === null
@@ -6522,6 +6532,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           };
       }
     })();
+    if (command.type === "thread.constitution-summary.set" && updatedThread === thread) {
+      return;
+    }
     if (command.type === "thread.pull-request-watch.checks-reopen") {
       if (updatedThread === thread) return;
       yield* emit(
@@ -6590,6 +6603,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // Like a tag, group and hierarchy changes are organization and not activity. Older clients decode this event.
         case "thread.group.set":
         case "thread.hierarchy.set":
+        case "thread.constitution-summary.set":
           return "thread.tags-updated" as const;
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
@@ -18571,6 +18585,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.group.set":
       case "thread.hierarchy.set":
       case "thread.tool-overrides.set":
+      case "thread.constitution-summary.set":
       case "thread.mark-unread":
       case "thread.pull-request.link":
       case "thread.pull-request.unlink":
@@ -19053,6 +19068,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // A group or hierarchy state the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
           command.type === "thread.hierarchy.set" ||
+          // Stale constitution summary revisions produce no event.
+          command.type === "thread.constitution-summary.set" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({

@@ -4198,4 +4198,123 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         yield* thread.turn("Turn 4", { threadConstitution: rev2 });
       }),
   );
+
+  it.effect(
+    "clears stale deva-code-constitution on restart or after session.compaction.ended while skipping normal threads without a constitution",
+    () =>
+      Effect.gen(function* () {
+        const rev1Text = "## Thread Role: Build\n\nActive before compaction.";
+        const rev1 = {
+          role: "build" as const,
+          revision: 1,
+          renderedText: rev1Text,
+          sections: [rev1Text],
+          truncated: false,
+        };
+        const clearedAfterRestart = {
+          role: "none" as const,
+          revision: 2,
+          renderedText: "",
+          sections: [] as ReadonlyArray<string>,
+          truncated: false,
+          cleared: true as const,
+        };
+        const clearedAfterCompaction = {
+          role: "none" as const,
+          revision: 3,
+          renderedText: "",
+          sections: [] as ReadonlyArray<string>,
+          truncated: false,
+          cleared: true as const,
+        };
+
+        // Case 1: Fresh resumed ThreadState (simulating server restart) receiving cleared=true
+        // MUST put value: "" even though state.constitutionInstructions is undefined.
+        const { thread } = yield* openResumed(
+          [
+            // Turn 1: cleared=true on fresh ThreadState -> puts deva-code + deva-code-constitution=""
+            ...req("session.instructions.entry.put", {
+              sessionID: SESSION,
+              key: "deva-code",
+              value: "<any>",
+            }),
+            ...req("session.instructions.entry.put", {
+              sessionID: SESSION,
+              key: "deva-code-constitution",
+              value: "",
+            }),
+            ...promptSeq("Turn 1 cleared after restart", turnNativeId(1)),
+            execStart(),
+            textEnded("msg_asst_1", "Done 1"),
+            execOk(),
+            // Turn 2: still cleared -> skips redundant deva-code-constitution put
+            ...promptSeq("Turn 2 still cleared", turnNativeId(2)),
+            execStart(),
+            textEnded("msg_asst_2", "Done 2"),
+            execOk(),
+            // Turn 3: active rev 1 + compaction ended (resets state.constitutionInstructions = undefined)
+            ...req("session.instructions.entry.put", {
+              sessionID: SESSION,
+              key: "deva-code-constitution",
+              value: rev1Text,
+            }),
+            ...promptSeq("Turn 3 active + compact", turnNativeId(3)),
+            execStart(),
+            ev("session.compaction.started", { sessionID: SESSION, reason: "auto" }),
+            ev("session.compaction.ended", {
+              sessionID: SESSION,
+              reason: "auto",
+              text: "Compacted.",
+              recent: "",
+            }),
+            textEnded("msg_asst_3", "Done 3"),
+            execOk(),
+            // Turn 4: cleared after compaction -> MUST put deva-code-constitution=""
+            ...req("session.instructions.entry.put", {
+              sessionID: SESSION,
+              key: "deva-code",
+              value: "<any>",
+            }),
+            ...req("session.instructions.entry.put", {
+              sessionID: SESSION,
+              key: "deva-code-constitution",
+              value: "",
+            }),
+            ...promptSeq("Turn 4 cleared after compaction", turnNativeId(4)),
+            execStart(),
+            textEnded("msg_asst_4", "Done 4"),
+            execOk(),
+          ],
+          { version: "2.2.6" },
+        );
+
+        yield* thread.turn("Turn 1 cleared after restart", {
+          threadConstitution: clearedAfterRestart,
+        });
+        yield* thread.turn("Turn 2 still cleared", {
+          threadConstitution: clearedAfterRestart,
+        });
+        yield* thread.turn("Turn 3 active + compact", { threadConstitution: rev1 });
+        yield* thread.turn("Turn 4 cleared after compaction", {
+          threadConstitution: clearedAfterCompaction,
+        });
+
+        // Case 2: Normal thread with threadConstitution === undefined skips deva-code-constitution put
+        const { thread: plainThread } = yield* openResumed(
+          [
+            ...req("session.instructions.entry.put", {
+              sessionID: SESSION,
+              key: "deva-code",
+              value: "<any>",
+            }),
+            ...promptSeq("Plain turn without constitution", turnNativeId(1)),
+            execStart(),
+            textEnded("msg_asst_plain", "Done plain"),
+            execOk(),
+          ],
+          { version: "2.2.6" },
+        );
+        yield* plainThread.turn("Plain turn without constitution");
+      }),
+  );
 });

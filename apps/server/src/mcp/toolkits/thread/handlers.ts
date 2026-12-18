@@ -615,7 +615,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       return { sequence: result.sequence };
     }),
   ),
-  deva_thread_constitution_read: McpToolAccess.readsAsCaller((input) =>
+  deva_thread_constitution_read: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const { projection } = yield* readThread(input.threadId);
       const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
@@ -634,7 +634,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   deva_thread_constitution_update: writesThread((input) =>
     Effect.gen(function* () {
-      const { projection } = yield* readThread(input.threadId);
+      const { threads, projection } = yield* readThread(input.threadId);
       const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
       const constitution = yield* constitutions
         .update({
@@ -656,6 +656,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               : unavailable(),
           ),
         );
+      yield* ThreadConstitutionService.publishThreadConstitutionSummary({
+        dispatch: threads.dispatch,
+        commandId: yield* newCommandId(),
+        constitution,
+      });
       const rendered = renderThreadConstitutionPrompt(constitution);
       return {
         constitution,

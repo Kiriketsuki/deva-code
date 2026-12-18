@@ -3709,6 +3709,25 @@ const unseenClaudeAppContext = (
 };
 
 // Trusted thread constitution delta for mid-thread updates or post-compaction re-injection.
+export const resolveClaudeConstitutionTurnAction = (input: {
+  readonly constitution: ProviderAdapter.ProviderThreadConstitutionInput;
+  readonly openedConstitutionRevision: number | undefined;
+  readonly deliveredRevision: number | null | undefined;
+}): "commit-only" | "inject" | "none" => {
+  const { constitution, openedConstitutionRevision, deliveredRevision } = input;
+  if (openedConstitutionRevision === constitution.revision && deliveredRevision === undefined) {
+    return "commit-only";
+  }
+  if (deliveredRevision === constitution.revision) {
+    return "none";
+  }
+  // Treat post-compaction null the same as undefined so a cleared constitution is not re-emitted.
+  if (constitution.cleared === true && deliveredRevision == null) {
+    return "commit-only";
+  }
+  return "inject";
+};
+
 // Leading slash commands are never wrapped; the constitution delta waits for the next normal prompt.
 export const withClaudeThreadConstitution = (
   message: SDKUserMessage,
@@ -15972,25 +15991,22 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             let constitutionRevisionForCommit: number | undefined;
             let finalUserMessage = userMessage;
             if (constitution !== undefined) {
-              const deliveredRev = deliveredConstitutionRevision.get(querySession.nativeThreadId);
-              const coveredByFreshSystemPrompt =
-                querySession.openedConstitutionRevision === constitution.revision &&
-                deliveredRev === undefined;
-              if (coveredByFreshSystemPrompt) {
+              const action = resolveClaudeConstitutionTurnAction({
+                constitution,
+                openedConstitutionRevision: querySession.openedConstitutionRevision,
+                deliveredRevision: deliveredConstitutionRevision.get(querySession.nativeThreadId),
+              });
+              if (action === "commit-only") {
                 constitutionRevisionForCommit = constitution.revision;
-              } else if (deliveredRev !== constitution.revision) {
-                if (constitution.cleared === true && deliveredRev === undefined) {
+              } else if (action === "inject" && finalUserMessage !== null && !turnInput.resume) {
+                const withConstitution = withClaudeThreadConstitution(
+                  finalUserMessage,
+                  constitution,
+                  pdfReservation,
+                );
+                if (withConstitution !== finalUserMessage) {
+                  finalUserMessage = withConstitution;
                   constitutionRevisionForCommit = constitution.revision;
-                } else if (finalUserMessage !== null && !turnInput.resume) {
-                  const withConstitution = withClaudeThreadConstitution(
-                    finalUserMessage,
-                    constitution,
-                    pdfReservation,
-                  );
-                  if (withConstitution !== finalUserMessage) {
-                    finalUserMessage = withConstitution;
-                    constitutionRevisionForCommit = constitution.revision;
-                  }
                 }
               }
             }

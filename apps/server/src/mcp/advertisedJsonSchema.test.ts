@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
+import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
-import { Tool } from "effect/ai";
+import { McpSchema, Tool } from "effect/ai";
 
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
@@ -154,4 +155,16 @@ it("advertises null for topology detach parameters on deva_thread_launch and dev
   expect(organizeSchema.properties.hierarchyRole).toMatchObject({
     anyOf: [{ type: "string" }, { type: "null" }],
   });
+});
+
+it("keeps deva_thread_constitution_read and deva_thread_constitution_update symmetric on environmentId and EnabledWhen", () => {
+  const readTool = ThreadToolkit.tools.deva_thread_constitution_read;
+  const updateTool = ThreadToolkit.tools.deva_thread_constitution_update;
+  const readSchema = advertisedJsonSchema(readTool) as { properties: Record<string, unknown> };
+  const updateSchema = advertisedJsonSchema(updateTool) as { properties: Record<string, unknown> };
+
+  expect(readSchema.properties.environmentId).toEqual(updateSchema.properties.environmentId);
+  expect(Context.getOrUndefined(readTool.annotations, McpSchema.EnabledWhen)).toBe(
+    Context.getOrUndefined(updateTool.annotations, McpSchema.EnabledWhen),
+  );
 });

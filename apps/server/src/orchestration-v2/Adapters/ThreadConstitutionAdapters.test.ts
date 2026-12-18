@@ -25,7 +25,11 @@ import {
   buildCodexConstitutionContext,
   CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
 } from "../../provider/CodexDeveloperInstructions.ts";
-import { makeClaudeQueryOptions, withClaudeThreadConstitution } from "./ClaudeAdapter.ts";
+import {
+  makeClaudeQueryOptions,
+  resolveClaudeConstitutionTurnAction,
+  withClaudeThreadConstitution,
+} from "./ClaudeAdapter.ts";
 
 function makeConstitutionInput(
   revision: number,
@@ -145,6 +149,40 @@ describe("Thread Constitution across all 6 kept provider adapters", () => {
     assert.include(
       clearJson,
       '<deva_thread_constitution revision=\\"2\\" role=\\"none\\" cleared=\\"true\\">',
+    );
+
+    // N1: after compaction (deliveredRevision === null), do not re-emit cleared="true"
+    assert.strictEqual(
+      resolveClaudeConstitutionTurnAction({
+        constitution: cleared,
+        openedConstitutionRevision: undefined,
+        deliveredRevision: null,
+      }),
+      "commit-only",
+    );
+    assert.strictEqual(
+      resolveClaudeConstitutionTurnAction({
+        constitution: cleared,
+        openedConstitutionRevision: undefined,
+        deliveredRevision: undefined,
+      }),
+      "commit-only",
+    );
+    assert.strictEqual(
+      resolveClaudeConstitutionTurnAction({
+        constitution: cleared,
+        openedConstitutionRevision: undefined,
+        deliveredRevision: 1,
+      }),
+      "inject",
+    );
+    assert.strictEqual(
+      resolveClaudeConstitutionTurnAction({
+        constitution: rev2,
+        openedConstitutionRevision: undefined,
+        deliveredRevision: null,
+      }),
+      "inject",
     );
   });
 

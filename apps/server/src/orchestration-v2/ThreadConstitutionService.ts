@@ -1,7 +1,9 @@
 import {
+  type CommandId,
   hasActiveThreadConstitution,
   IsoDateTime,
   NonNegativeInt,
+  type OrchestrationV2ServerCommand,
   renderThreadConstitutionPrompt,
   summarizeThreadConstitution,
   type RenderedThreadConstitution,
@@ -174,6 +176,32 @@ export const getThreadConstitutionForReseed = Effect.fn(
 )(function* (threadId: ThreadId) {
   const service = yield* ThreadConstitutionService;
   return yield* service.getForReseed(threadId);
+});
+
+/** Broadcasts the updated constitution summary on the live shell stream after a committed write. */
+export const publishThreadConstitutionSummary = Effect.fn(
+  "ThreadConstitutionService.publishThreadConstitutionSummary",
+)(function* <E>(input: {
+  readonly dispatch: (command: OrchestrationV2ServerCommand) => Effect.Effect<unknown, E>;
+  readonly commandId: CommandId;
+  readonly constitution: ThreadConstitution;
+}) {
+  yield* input
+    .dispatch({
+      type: "thread.constitution-summary.set",
+      commandId: input.commandId,
+      threadId: input.constitution.threadId,
+      constitutionSummary: summarizeThreadConstitution(input.constitution),
+    })
+    .pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Failed to publish thread constitution shell summary.", {
+          threadId: input.constitution.threadId,
+          revision: input.constitution.revision,
+          cause,
+        }),
+      ),
+    );
 });
 
 const make = Effect.gen(function* () {

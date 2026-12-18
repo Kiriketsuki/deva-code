@@ -413,4 +413,100 @@ describe("Thread constitution UI", () => {
     await expect.element(page.getByRole("button", { name: "Save" })).toBeDisabled();
     await expect.element(page.getByRole("button", { name: "Revert" })).toBeDisabled();
   });
+
+  it("shows custom promptOverride on unchanged role and clears stale overrides when switching roles or to none", async () => {
+    const updates: Array<ThreadConstitutionUpdateInput> = [];
+    const customPrompt = "Custom build prompt override strictly for benchmarking.";
+    using env = await createConstitutionHarness({
+      canEdit: true,
+      initial: makeConstitution({
+        role: "build",
+        rolePresetOverrides: {
+          promptOverride: customPrompt,
+          titlePrefix: "Bench:",
+          disableDefaultPrompt: true,
+        },
+        threadDoc: "Benchmark everything.",
+        revision: NonNegativeInt.make(2),
+      }),
+      onUpdate: (input) =>
+        Effect.sync(() => {
+          updates.push(input);
+          return {
+            constitution: makeConstitution({
+              role: input.role ?? "none",
+              ...(input.rolePresetOverrides
+                ? { rolePresetOverrides: input.rolePresetOverrides }
+                : {}),
+              threadDoc: input.threadDoc ?? "",
+              revision: NonNegativeInt.make((input.expectedRevision ?? 0) + 1),
+              updatedAt: IsoDateTime.make("2026-12-19T00:15:00.000Z"),
+            }),
+          };
+        }),
+    });
+
+    await using _screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <ThreadConstitutionDrawer
+          open
+          onOpenChange={() => {}}
+          environmentId={ENVIRONMENT_ID}
+          threadId={THREAD_ID}
+          constitutionEnvironment={env.constitutionEnvironment}
+        />
+      </RegistryContext.Provider>,
+    );
+
+    // Viewing unchanged role with promptOverride shows the custom override accurately.
+    await expect.element(page.getByText(customPrompt)).toBeVisible();
+
+    // Switching role from build -> review clears stale promptOverride/titlePrefix/disableDefaultPrompt on save.
+    const rolePicker = page.getByRole("combobox", { name: "Thread role" });
+    await rolePicker.click();
+    await page.getByRole("option", { name: /Review/ }).click();
+
+    await expect.element(page.getByText(customPrompt)).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect.element(page.getByText("rev 3")).toBeVisible();
+
+    expect(updates[0]).toEqual({
+      threadId: THREAD_ID,
+      role: "review",
+      rolePresetOverrides: null,
+      threadDoc: "Benchmark everything.",
+      expectedRevision: 2,
+    });
+
+    // Reload a constitution with role overrides on review, then switch to none and save.
+    env.registry.set(
+      env.constitutionEnvironment.cachedAtom(THREAD_REF),
+      makeConstitution({
+        role: "review",
+        rolePresetOverrides: {
+          promptOverride: "Custom review prompt.",
+          titlePrefix: "Audit:",
+          disableDefaultPrompt: true,
+        },
+        threadDoc: "",
+        revision: NonNegativeInt.make(4),
+        updatedAt: IsoDateTime.make("2026-12-19T00:20:00.000Z"),
+      }),
+    );
+    await expect.element(page.getByText("Custom review prompt.")).toBeVisible();
+
+    await rolePicker.click();
+    await page.getByRole("option", { name: /None/ }).click();
+    await expect.element(page.getByText("Custom review prompt.")).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect.element(page.getByText("rev 5")).toBeVisible();
+
+    expect(updates[1]).toEqual({
+      threadId: THREAD_ID,
+      role: "none",
+      rolePresetOverrides: null,
+      threadDoc: "",
+      expectedRevision: 4,
+    });
+  });
 });

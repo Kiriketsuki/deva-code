@@ -3859,6 +3859,17 @@ const layerWsRpc = (
           [WS_METHODS.threadConstitutionUpdate]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(threadConstitutions.update(input)),
+              Effect.tap((constitution) =>
+                serverCommandId("constitution-summary").pipe(
+                  Effect.flatMap((commandId) =>
+                    ThreadConstitutionService.publishThreadConstitutionSummary({
+                      dispatch: threadManagement.dispatch,
+                      commandId,
+                      constitution,
+                    }),
+                  ),
+                ),
+              ),
               Effect.map((constitution) => ({ constitution })),
             ),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
