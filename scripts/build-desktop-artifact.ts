@@ -1109,7 +1109,7 @@ export const LINUX_BROWSER_SECRET_EXTRA_RESOURCES = [
 ] as const;
 export const LINUX_REQUIRED_RESOURCE_EXECUTABLES = [
   `resource-monitor/${resourceMonitorExecutableName("linux")}`,
-  "browser-secret/t3-browser-secret",
+  "browser-secret/deva-browser-secret",
 ] as const;
 
 export interface MacPasskeySigningConfiguration {
@@ -2409,7 +2409,7 @@ export const stageBrowserSecret = Effect.fn("stageBrowserSecret")(function* (inp
         "--arch",
         input.arch === "arm64" ? "arm64" : "x64",
         "--output",
-        path.join(input.stageResourcesDir, "browser-secret", "t3-browser-secret"),
+        path.join(input.stageResourcesDir, "browser-secret", "deva-browser-secret"),
       ],
       { cwd: input.repoRoot },
     ),

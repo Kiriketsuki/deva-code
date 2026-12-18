@@ -2205,7 +2205,7 @@ it.layer(
 
   it.effect("opens pages in T3's browser unless BROWSER is already set", () =>
     Effect.gen(function* () {
-      const browserCommand = "/home/me/.t3/userdata/bin/t3-browser";
+      const browserCommand = "/home/me/.deva-code/userdata/bin/deva-browser";
       const parentEnv = { BROWSER: "firefox" };
       for (const [env, terminalEnv, providerUnset, expected] of [
         [{}, undefined, undefined, browserCommand],

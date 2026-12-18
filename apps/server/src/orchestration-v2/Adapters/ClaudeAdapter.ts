@@ -15318,7 +15318,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 }),
                 resolveToolSearchOverride(turnInput.runtimePolicy.cwd, launchArgSettings),
                 resolveClaudeInChrome(
-                  mcpSession?.capabilities?.has("preview") === true,
+                  mcpSession?.browserToolsAvailable === true,
                   turnInput.runtimePolicy.cwd,
                 ),
               ],

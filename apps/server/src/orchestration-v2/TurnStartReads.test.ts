@@ -471,21 +471,31 @@ it.effect.each(["sqlite"] as const)(
           },
         },
       });
-      const recordingId = "thread-completion-reads-0b9f6c1e-3c1d-4f7a-9d2e-5a6b7c8d9e0f-webm";
+      const renderAttachmentId =
+        "thread-completion-reads-0b9f6c1e-3c1d-4f7a-9d2e-5a6b7c8d9e0f-html";
       yield* store.apply({
-        id: EventId.make("attachment:recording-event"),
+        id: EventId.make("attachment:render-event"),
         type: "turn-item.updated",
         threadId,
         runId: oldRunId,
         occurredAt: now,
         payload: {
           ...item,
-          id: TurnItemId.make("attachment:recording"),
+          id: TurnItemId.make("attachment:render"),
           type: "dynamic_tool",
-          toolName: "mcp__deva-code__preview_recording_stop",
+          toolName: "mcp__deva-code__html_render",
           input: {},
           output: [
-            { type: "text", text: JSON.stringify({ id: recordingId, mimeType: "video/webm" }) },
+            {
+              type: "text",
+              text: JSON.stringify({
+                htmlRender: {
+                  attachmentId: renderAttachmentId,
+                  title: "Summary",
+                  height: 240,
+                },
+              }),
+            },
           ],
         },
       });
@@ -494,7 +504,7 @@ it.effect.each(["sqlite"] as const)(
         "answer-image",
         "attachment:old",
         "message-file",
-        recordingId,
+        renderAttachmentId,
       ]);
     }).pipe(Effect.provide(layerDatabase)),
 );

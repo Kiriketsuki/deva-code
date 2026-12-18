@@ -11,8 +11,8 @@ describe.skipIf(hostPlatform !== "linux")("bundled libsecret helper", () => {
   let directory;
   let executable;
   beforeAll(() => {
-    directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-browser-secret-test-"));
-    executable = NodePath.join(directory, "t3-browser-secret");
+    directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "deva-browser-secret-test-"));
+    executable = NodePath.join(directory, "deva-browser-secret");
     const root = NodeURL.fileURLToPath(new URL("../../../native/browser-secret/", import.meta.url));
     const flags = NodeChildProcess.execFileSync(
       "pkg-config",
