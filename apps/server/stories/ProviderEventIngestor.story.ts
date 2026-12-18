@@ -290,7 +290,7 @@ describe("Regressions: Provider Event Ingestion", () => {
             id: "screenshot",
             type: "dynamic_tool",
             status: "completed",
-            toolName: "mcp__t3-code__device_screenshot",
+            toolName: "mcp__deva-code__device_screenshot",
             input: {},
             output: {
               content: [

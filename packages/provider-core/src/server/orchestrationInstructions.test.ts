@@ -45,7 +45,10 @@ describe("T3 orchestration instructions", () => {
       interactionMode: "default",
       hasT3Mcp: true,
     } as const;
-    assert.include(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "T3 Code orchestration");
+    assert.include(
+      t3AcpPromptWithInstructions({ prompt: "Hi.", state }),
+      "Deva Code orchestration",
+    );
     assert.equal(
       t3AcpPromptWithInstructions({ prompt: "Again.", state, previousState: state }),
       "Again.",

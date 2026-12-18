@@ -39,46 +39,46 @@ const IMPORT_LINKED_CALLER_REFUSED = {
 } as const;
 
 export const layer = McpToolAccess.toLayer(ExternalImportToolkit, {
-  t3_import_local_t3_scan: McpToolAccess.readsHistory((input) =>
+  deva_import_local_t3_scan: McpToolAccess.readsHistory((input) =>
     ExternalThreadImportService.ExternalThreadImportService.use((service) =>
       service.scanLocalT3(input),
     ).pipe(Effect.mapError(mapImportError)),
   ),
-  t3_import_local_t3_list: McpToolAccess.readsHistory((input) =>
+  deva_import_local_t3_list: McpToolAccess.readsHistory((input) =>
     ExternalThreadImportService.ExternalThreadImportService.use((service) =>
       service.listLocalT3Threads(input),
     ).pipe(Effect.mapError(mapImportError)),
   ),
-  t3_import_local_t3_run: McpToolAccess.writes(
+  deva_import_local_t3_run: McpToolAccess.writes(
     (input) =>
       ExternalThreadImportService.ExternalThreadImportService.use((service) =>
         service.importLocalT3Threads(input),
       ).pipe(Effect.mapError(mapImportError)),
     IMPORT_LINKED_CALLER_REFUSED,
   ),
-  t3_import_peer_projects: McpToolAccess.readsHistory((input) =>
+  deva_import_peer_projects: McpToolAccess.readsHistory((input) =>
     ExternalThreadImportService.ExternalThreadImportService.use((service) =>
       service.listPeerProjects(input),
     ).pipe(Effect.mapError(mapImportError)),
   ),
-  t3_import_peer_list: McpToolAccess.readsHistory((input) =>
+  deva_import_peer_list: McpToolAccess.readsHistory((input) =>
     ExternalThreadImportService.ExternalThreadImportService.use((service) =>
       service.listPeerThreads(input),
     ).pipe(Effect.mapError(mapImportError)),
   ),
-  t3_import_peer_pull: McpToolAccess.writes(
+  deva_import_peer_pull: McpToolAccess.writes(
     (input) =>
       ExternalThreadImportService.ExternalThreadImportService.use((service) =>
         service.importPeerThreads(input),
       ).pipe(Effect.mapError(mapImportError)),
     IMPORT_LINKED_CALLER_REFUSED,
   ),
-  t3_import_cli_scan: McpToolAccess.readsHistory(() =>
+  deva_import_cli_scan: McpToolAccess.readsHistory(() =>
     AgentSessionScanner.AgentSessionScanner.use((scanner) => scanner.scan).pipe(
       Effect.mapError(mapImportError),
     ),
   ),
-  t3_import_cli_run: McpToolAccess.writes(
+  deva_import_cli_run: McpToolAccess.writes(
     (input) =>
       AgentSessionImporter.AgentSessionImporter.use((importer) =>
         importer.importRecentAgentThreads(input),

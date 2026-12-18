@@ -6,7 +6,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { HomeWidgetToolkit } from "./tools.ts";
 
 const PLACEMENT =
-  "Saved. On their phone, the user long-presses the Home Screen, adds the T3 Code widget, and picks this one by title. It updates when the T3 Code app syncs.";
+  "Saved. On their phone, the user long-presses the Home Screen, adds the Deva Code widget, and picks this one by title. It updates when the Deva Code app syncs.";
 
 const toFailure = (error: HomeWidgetError) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
@@ -14,7 +14,7 @@ const toFailure = (error: HomeWidgetError) =>
 const linkedCallers = { refused: "change this environment's Home Screen widgets" } as const;
 
 export const layer = McpToolAccess.toLayer(HomeWidgetToolkit, {
-  t3_widget_set: McpToolAccess.writes(
+  deva_widget_set: McpToolAccess.writes(
     ({ id, title, elements }) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -26,13 +26,13 @@ export const layer = McpToolAccess.toLayer(HomeWidgetToolkit, {
       }),
     { linkedCallers },
   ),
-  t3_widget_list: McpToolAccess.reads(() =>
+  deva_widget_list: McpToolAccess.reads(() =>
     HomeWidgets.HomeWidgetService.pipe(
       Effect.flatMap((widgets) => widgets.list()),
       Effect.mapError(toFailure),
     ),
   ),
-  t3_widget_delete: McpToolAccess.writes(
+  deva_widget_delete: McpToolAccess.writes(
     ({ id }) =>
       HomeWidgets.HomeWidgetService.pipe(
         Effect.flatMap((widgets) => widgets.delete(id)),

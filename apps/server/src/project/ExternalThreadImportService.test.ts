@@ -419,10 +419,10 @@ const makeHarness = (fixture: ReturnType<typeof createTempFixture>) => {
     PeerMcpClient.PeerMcpClient.of({
       call: (input) =>
         Effect.sync(() => {
-          if (input.tool === "t3_project_list") {
+          if (input.tool === "deva_project_list") {
             return peerProjectsPayload as never;
           }
-          if (input.tool === "t3_thread_list") {
+          if (input.tool === "deva_thread_list") {
             return {
               projectId: input.arguments.projectId ?? null,
               currentThreadId: null,
@@ -457,7 +457,7 @@ const makeHarness = (fixture: ReturnType<typeof createTempFixture>) => {
               total: 1,
             } as never;
           }
-          if (input.tool === "t3_thread_read") {
+          if (input.tool === "deva_thread_read") {
             const args = input.arguments;
             if (args.itemId === "item-user-1" && args.textOffset === 6) {
               return {

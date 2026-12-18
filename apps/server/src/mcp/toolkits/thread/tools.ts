@@ -34,7 +34,7 @@ import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskServ
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
-const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
+const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
   description:
     "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread, `snoozedUntil` to never wake. Settling this thread applies at turn end. A failed turn or queued message leaves it active.",
   parameters: Schema.Struct({
@@ -80,10 +80,10 @@ const commandTool = {
   ],
 };
 // Its own tool, so a machine with Labs → Thread groups off advertises nothing about groups.
-const ThreadGroupTool = Tool.make("t3_thread_group", {
+const ThreadGroupTool = Tool.make("deva_thread_group", {
   ...commandTool,
   description:
-    'Put a thread in a group, or take it out. Omit `threadId` for this thread. `group` needs `group` {id, name, icon?}: threads that share an id form one group across projects and machines. Reuse a group by passing its id, name and icon exactly as `t3_thread_list` shows them, or use a new UUID and a short topic name. For a new group, set `icon` {kind: "lucide", name, color}: the Lucide name that best fits the work (any name on lucide.dev, such as credit-card, flask-conical or rocket) and a color other groups do not use. Changing a group\'s name or icon updates one thread: apply it to every member. To organize loose threads, list with `allProjects` and group only threads that have no group. A thread in another group needs `ungroup` first.',
+    'Put a thread in a group, or take it out. Omit `threadId` for this thread. `group` needs `group` {id, name, icon?}: threads that share an id form one group across projects and machines. Reuse a group by passing its id, name and icon exactly as `deva_thread_list` shows them, or use a new UUID and a short topic name. For a new group, set `icon` {kind: "lucide", name, color}: the Lucide name that best fits the work (any name on lucide.dev, such as credit-card, flask-conical or rocket) and a color other groups do not use. Changing a group\'s name or icon updates one thread: apply it to every member. To organize loose threads, list with `allProjects` and group only threads that have no group. A thread in another group needs `ungroup` first.',
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -102,7 +102,7 @@ const queueEntry = Schema.Struct({
   truncated: Schema.Boolean,
 });
 const QUEUE_READ_ACTIONS = ["list", "read"] as const;
-const QueueTool = Tool.make("t3_queue", {
+const QueueTool = Tool.make("deva_queue", {
   ...commandTool,
   description:
     "Manage a thread's queued messages. Omit `threadId` for this thread. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. edit: replace its `text`; attachments stay. cancel. reorder: before `beforeRunId` (null: end). promote_to_steer: steer active `targetRunId` with it now. Writes fail after it leaves the queue.",
@@ -148,7 +148,7 @@ const question = Schema.Struct({
   initialAnswer: Schema.optional(Schema.String),
   required: Schema.optional(Schema.Boolean),
 });
-const PendingRequestTool = Tool.make("t3_pending_request", {
+const PendingRequestTool = Tool.make("deva_pending_request", {
   ...commandTool,
   description:
     "Pending user questions in a thread. Omit `threadId` for this thread. list: their ids; approvals are not listed. read: one by `requestId`. respond: answer one with `answers`; this cannot approve a permission request.",
@@ -174,7 +174,7 @@ const threadConfiguration = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
 });
-const ThreadConfigureTool = Tool.make("t3_thread_configure", {
+const ThreadConfigureTool = Tool.make("deva_thread_configure", {
   ...commandTool,
   description:
     "Read a thread's provider, model, and modes, or set its provider, model, and options with `modelSelection`. Omit `threadId` for this thread. Permission modes stay. Values from `orchestrator_capabilities`.",
@@ -187,7 +187,7 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   dependencies: [...commandTool.dependencies, ProviderRegistry.ProviderRegistry],
 }).annotate(Tool.Destructive, true);
 
-const ThreadTransferTool = Tool.make("t3_thread_transfer", {
+const ThreadTransferTool = Tool.make("deva_thread_transfer", {
   ...commandTool,
   description:
     "Move context between threads. Omit `threadId` for this thread. fork: copy it from `sourcePoint` (default latest stable run) into a new thread with the same setup; no turn runs yet. merge_back: merge it from `sourcePoint` into a related `targetThreadId` in the same project. status: its context transfers.",
@@ -214,7 +214,7 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
   ]),
 }).annotate(Tool.Destructive, true);
 
-const ThreadSearchTool = Tool.make("t3_thread_search", {
+const ThreadSearchTool = Tool.make("deva_thread_search", {
   ...commandTool,
   description:
     "Search active threads by title, branch, PR, project, then message text. Skips subagent threads. `projectId`: one project, else yours, else all outside a thread. Not exhaustive.",
@@ -265,7 +265,7 @@ const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
 
-const SubmitOutputTool = Tool.make("t3_submit_output", {
+const SubmitOutputTool = Tool.make("deva_submit_output", {
   ...commandTool,
   description:
     "Return this turn's result as data, when the message asked for one. `json`: JSON text matching the schema it gave. A rejection says what did not fit; fix it and call again.",

@@ -1013,7 +1013,7 @@ describe("AcpRegistryAdapter", () => {
       const http = (authorization: string, exposure: string) => [
         {
           type: "http",
-          name: "t3-code",
+          name: "deva-code",
           url: endpoint,
           headers: [
             { name: "Authorization", value: authorization },
@@ -1023,7 +1023,7 @@ describe("AcpRegistryAdapter", () => {
       ];
       const stdio = (authorization: string, proxy: boolean) => [
         {
-          name: "t3-code",
+          name: "deva-code",
           command: selfInvocation.command,
           args: [...selfInvocationArgs(selfInvocation, ["acp-mcp-bridge"])],
           env: [
@@ -1038,7 +1038,7 @@ describe("AcpRegistryAdapter", () => {
       const copilot = yield* inspectTransport({ agentId: "github-copilot-cli" });
       assert.deepEqual(copilot.initial.httpMcpServers, http("Bearer opened-token", "deferred"));
       assert.deepEqual(copilot.initial.acpMcpServers, [
-        { type: "acp", name: "t3-code", serverId: "t3-code" },
+        { type: "acp", name: "deva-code", serverId: "deva-code" },
       ]);
       assert.deepEqual(copilot.initial.mcpServers, stdio("Bearer opened-token", false));
       assert.deepEqual(
@@ -2075,7 +2075,7 @@ describe("AcpRegistryAdapter", () => {
                 i.type === "dynamic_tool" &&
                 i.nativeItemRef?.nativeId === "agent-1:session:grandchild:tool:terminal-tool" &&
                 i.threadId === resumedRow?.childThreadId &&
-                i.toolName === "t3-code.orchestrator_capabilities",
+                i.toolName === "deva-code.orchestrator_capabilities",
             ),
         );
         assert.isTrue(yield* reg.harness.session.hasPendingBackgroundWork!);

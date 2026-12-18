@@ -232,7 +232,7 @@ describe("SettingsServerControlsRouteScreen", () => {
     const approval = {
       projectId: ProjectId.make("project"),
       instanceId: ProviderInstanceId.make("codex"),
-      server: "t3-code-direct",
+      server: "deva-code-direct",
       tool: "delegate_task",
     } as const;
     const second = { ...approval, projectId: ProjectId.make("second-checkout") };
@@ -262,10 +262,10 @@ describe("SettingsServerControlsRouteScreen", () => {
     const delegate = {
       projectId: ProjectId.make("project"),
       instanceId: ProviderInstanceId.make("codex"),
-      server: "t3-code-direct",
+      server: "deva-code-direct",
       tool: "delegate_task",
     } as const;
-    const schedule = { ...delegate, server: "t3-code", tool: "schedule_task" } as const;
+    const schedule = { ...delegate, server: "deva-code", tool: "schedule_task" } as const;
     local.serverConfig.settings.codexMcpToolApprovals = [
       delegate,
       schedule,

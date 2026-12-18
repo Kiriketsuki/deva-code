@@ -96,7 +96,7 @@ const threadIdsFlag = Flag.String("thread").pipe(
 );
 
 const peerArgument = Argument.String("peer").pipe(
-  Argument.withDescription("Linked peer environment id or label (see `t3_environment_links`)."),
+  Argument.withDescription("Linked peer environment id or label (see `deva_environment_links`)."),
 );
 
 const chunkArray = <T>(items: ReadonlyArray<T>, size: number): ReadonlyArray<ReadonlyArray<T>> => {
@@ -248,7 +248,7 @@ const resolvePeerEnvironmentId = Effect.fn("cli.import.resolvePeerEnvironmentId"
     return yield* new ThreadUsageError({ detail: "Peer identifier cannot be empty." });
   }
   const result = yield* tools.call(
-    "t3_environment_links",
+    "deva_environment_links",
     {},
     OrchestratorMcpEnvironmentLinksResult,
   );
@@ -291,7 +291,7 @@ const t3ScanCommand = Command.make("scan", {
       flags,
       Effect.fn("cli.import.t3.scan")(function* (tools) {
         const result = yield* tools.call(
-          "t3_import_local_t3_scan",
+          "deva_import_local_t3_scan",
           Option.isSome(flags.databasePath) ? { databasePath: flags.databasePath.value } : {},
           LocalT3ScanResult,
         );
@@ -333,7 +333,7 @@ const t3ListCommand = Command.make("list", {
           limit: flags.limit,
           fetchPage: (cursor, limit) =>
             tools.call(
-              "t3_import_local_t3_list",
+              "deva_import_local_t3_list",
               {
                 ...(Option.isSome(flags.databasePath)
                   ? { databasePath: flags.databasePath.value }
@@ -397,7 +397,7 @@ const t3RunCommand = Command.make("run", {
               limit: Option.some(LOCAL_T3_LIST_PAGE_LIMIT),
               fetchPage: (cursor, limit) =>
                 tools.call(
-                  "t3_import_local_t3_list",
+                  "deva_import_local_t3_list",
                   {
                     ...(Option.isSome(flags.databasePath)
                       ? { databasePath: flags.databasePath.value }
@@ -427,7 +427,7 @@ const t3RunCommand = Command.make("run", {
             json: flags.json,
             importBatch: (batch) =>
               tools.call(
-                "t3_import_local_t3_run",
+                "deva_import_local_t3_run",
                 {
                   ...(Option.isSome(flags.databasePath)
                     ? { databasePath: flags.databasePath.value }
@@ -457,7 +457,7 @@ const peerProjectsCommand = Command.make("projects", {
       Effect.fn("cli.import.peer.projects")(function* (tools) {
         const peerEnvironmentId = yield* resolvePeerEnvironmentId(tools, flags.peer);
         const result = yield* tools.call(
-          "t3_import_peer_projects",
+          "deva_import_peer_projects",
           { peerEnvironmentId },
           PeerImportListProjectsResult,
         );
@@ -496,7 +496,7 @@ const peerListCommand = Command.make("list", {
           limit: flags.limit,
           fetchPage: (cursor, limit) =>
             tools.call(
-              "t3_import_peer_list",
+              "deva_import_peer_list",
               {
                 peerEnvironmentId,
                 ...(Option.isSome(flags.project)
@@ -555,7 +555,7 @@ const peerPullCommand = Command.make("pull", {
               limit: Option.some(LOCAL_T3_LIST_PAGE_LIMIT),
               fetchPage: (cursor, limit) =>
                 tools.call(
-                  "t3_import_peer_list",
+                  "deva_import_peer_list",
                   {
                     peerEnvironmentId,
                     ...(Option.isSome(flags.project)
@@ -582,7 +582,7 @@ const peerPullCommand = Command.make("pull", {
             json: flags.json,
             importBatch: (batch) =>
               tools.call(
-                "t3_import_peer_pull",
+                "deva_import_peer_pull",
                 {
                   peerEnvironmentId,
                   threadIds: [...batch],
@@ -607,7 +607,7 @@ const cliScanCommand = Command.make("scan", {
     withThreadTools(
       flags,
       Effect.fn("cli.import.cli.scan")(function* (tools) {
-        const result = yield* tools.call("t3_import_cli_scan", {}, AgentSessionScanResult);
+        const result = yield* tools.call("deva_import_cli_scan", {}, AgentSessionScanResult);
         if (flags.json) return yield* printJson(result);
         for (const candidate of result.candidates) {
           yield* Console.log(
@@ -639,7 +639,7 @@ const cliRunCommand = Command.make("run", {
       Effect.fn("cli.import.cli.run")(function* (tools) {
         const project = yield* resolveProject(tools, flags.project);
         const result = yield* tools.call(
-          "t3_import_cli_run",
+          "deva_import_cli_run",
           {
             projectId: project.id,
             ...(Option.isSome(flags.expectedWorkspaceRoot)

@@ -84,7 +84,7 @@ const screenshotItem = {
   ordinal: 1,
   status: "completed" as const,
   title: null,
-  toolName: "mcp__t3-code__preview_screenshot",
+  toolName: "mcp__deva-code__preview_screenshot",
   input: { tabId: "tab-1" },
   output: {
     content: [

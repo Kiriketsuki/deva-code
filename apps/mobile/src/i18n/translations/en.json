@@ -7780,87 +7780,87 @@
       }
     ]
   ],
-  "f07ed192005ff2e7": [
+  "e8a2278634f4157c": [
     [
       "status",
       "select",
       {
-        "completed": "Created T3 threads",
-        "declined": "Declined to create T3 threads",
-        "failed": "Failed to create T3 threads",
-        "inProgress": "Creating T3 threads",
-        "other": "Creating T3 threads",
-        "stopped": "Stopped creating T3 threads"
+        "completed": "Created Deva threads",
+        "declined": "Declined to create Deva threads",
+        "failed": "Failed to create Deva threads",
+        "inProgress": "Creating Deva threads",
+        "other": "Creating Deva threads",
+        "stopped": "Stopped creating Deva threads"
       }
     ]
   ],
-  "8cba2374c6af2325": [
+  "21f26c9deac34b3b": [
     [
       "status",
       "select",
       {
-        "completed": "Started a T3 thread",
-        "declined": "Declined to start a T3 thread",
-        "failed": "Failed to start a T3 thread",
-        "inProgress": "Starting a T3 thread",
-        "other": "Starting a T3 thread",
-        "stopped": "Stopped starting a T3 thread"
+        "completed": "Started a Deva thread",
+        "declined": "Declined to start a Deva thread",
+        "failed": "Failed to start a Deva thread",
+        "inProgress": "Starting a Deva thread",
+        "other": "Starting a Deva thread",
+        "stopped": "Stopped starting a Deva thread"
       }
     ]
   ],
-  "7143e444132a8d5a": [
+  "cad6e12738a05f03": [
     [
       "status",
       "select",
       {
-        "completed": "Listed T3 threads",
-        "declined": "Declined to list T3 threads",
-        "failed": "Failed to list T3 threads",
-        "inProgress": "Listing T3 threads",
-        "other": "Listing T3 threads",
-        "stopped": "Stopped listing T3 threads"
+        "completed": "Listed Deva threads",
+        "declined": "Declined to list Deva threads",
+        "failed": "Failed to list Deva threads",
+        "inProgress": "Listing Deva threads",
+        "other": "Listing Deva threads",
+        "stopped": "Stopped listing Deva threads"
       }
     ]
   ],
-  "9361a5a94ab1a281": [
+  "d37693abd28c4edd": [
     [
       "status",
       "select",
       {
-        "completed": "Read a T3 thread",
-        "declined": "Declined to read a T3 thread",
-        "failed": "Failed to read a T3 thread",
-        "inProgress": "Reading a T3 thread",
-        "other": "Reading a T3 thread",
-        "stopped": "Stopped reading a T3 thread"
+        "completed": "Read a Deva thread",
+        "declined": "Declined to read a Deva thread",
+        "failed": "Failed to read a Deva thread",
+        "inProgress": "Reading a Deva thread",
+        "other": "Reading a Deva thread",
+        "stopped": "Stopped reading a Deva thread"
       }
     ]
   ],
-  "6a0a61799496d235": [
+  "c0a828d924bf3a4d": [
     [
       "status",
       "select",
       {
-        "completed": "Sent to a T3 thread",
-        "declined": "Declined to send to a T3 thread",
-        "failed": "Failed to send to a T3 thread",
-        "inProgress": "Sending to a T3 thread",
-        "other": "Sending to a T3 thread",
-        "stopped": "Stopped sending to a T3 thread"
+        "completed": "Sent to a Deva thread",
+        "declined": "Declined to send to a Deva thread",
+        "failed": "Failed to send to a Deva thread",
+        "inProgress": "Sending to a Deva thread",
+        "other": "Sending to a Deva thread",
+        "stopped": "Stopped sending to a Deva thread"
       }
     ]
   ],
-  "3632732db1ce1416": [
+  "ea29a9b3b2ba0b9d": [
     [
       "status",
       "select",
       {
-        "completed": "Waited for a T3 thread",
-        "declined": "Declined to wait for a T3 thread",
-        "failed": "Failed to wait for a T3 thread",
-        "inProgress": "Waiting for a T3 thread",
-        "other": "Waiting for a T3 thread",
-        "stopped": "Stopped waiting for a T3 thread"
+        "completed": "Waited for a Deva thread",
+        "declined": "Declined to wait for a Deva thread",
+        "failed": "Failed to wait for a Deva thread",
+        "inProgress": "Waiting for a Deva thread",
+        "other": "Waiting for a Deva thread",
+        "stopped": "Stopped waiting for a Deva thread"
       }
     ]
   ],
@@ -7892,17 +7892,17 @@
       }
     ]
   ],
-  "0f51af35ebc9e0b0": [
+  "7514602052668ec4": [
     [
       "status",
       "select",
       {
-        "completed": "Requested an interrupt of a T3 thread",
-        "declined": "Declined to interrupt a T3 thread",
-        "failed": "Failed to interrupt a T3 thread",
-        "inProgress": "Interrupting a T3 thread",
-        "other": "Interrupting a T3 thread",
-        "stopped": "Stopped interrupting a T3 thread"
+        "completed": "Requested an interrupt of a Deva thread",
+        "declined": "Declined to interrupt a Deva thread",
+        "failed": "Failed to interrupt a Deva thread",
+        "inProgress": "Interrupting a Deva thread",
+        "other": "Interrupting a Deva thread",
+        "stopped": "Stopped interrupting a Deva thread"
       }
     ]
   ],
@@ -8550,17 +8550,17 @@
       }
     ]
   ],
-  "8b317df13b514c87": [
+  "4bde0a38aa946290": [
     [
       "status",
       "select",
       {
-        "completed": "Updated T3 thread metadata",
-        "declined": "Declined to update T3 thread metadata",
-        "failed": "Failed to update T3 thread metadata",
-        "inProgress": "Updating T3 thread metadata",
-        "other": "Updating T3 thread metadata",
-        "stopped": "Stopped updating T3 thread metadata"
+        "completed": "Updated Deva thread metadata",
+        "declined": "Declined to update Deva thread metadata",
+        "failed": "Failed to update Deva thread metadata",
+        "inProgress": "Updating Deva thread metadata",
+        "other": "Updating Deva thread metadata",
+        "stopped": "Stopped updating Deva thread metadata"
       }
     ]
   ],
@@ -9070,15 +9070,15 @@
   "40c8e225eed10ca7": "Update a scheduled task",
   "0e50139ae52e8574": "Delete a scheduled task",
   "426e688beafeafb5": "Ask for a secret",
-  "65c6ae1b8c479bd9": "Create T3 threads",
-  "0bf893cf81f4d690": "Start a T3 thread",
-  "991645bf3b64de7e": "List T3 threads",
-  "fd3ad10da61be23e": "Read a T3 thread",
-  "a4ec28193a956093": "Send to a T3 thread",
-  "aff5dac41c1f2c66": "Wait for a T3 thread",
+  "892bcce06b48c521": "Create Deva threads",
+  "9d5b079ad332cb4e": "Start a Deva thread",
+  "d4a1237ecb66d6aa": "List Deva threads",
+  "6e3811d838618d84": "Read a Deva thread",
+  "1e597019167fa393": "Send to a Deva thread",
+  "3b3ad266c7a50afe": "Wait for a Deva thread",
   "6c0f36e93d8e8707": "Stop a workflow",
   "ad9eee7524568002": "Update background waits",
-  "19b48fcc52328f1a": "Interrupt a T3 thread",
+  "e26ba6e6ad98fa0c": "Interrupt a Deva thread",
   "c2df5bdda884d8bc": "Hand off thread to a git worktree",
   "d27ed5407327d529": "Get thread worktree status",
   "db33e42cde6e999b": "Run a scheduled task",
@@ -9101,7 +9101,7 @@
   "b8f026420851a65e": "Search thread content",
   "5f92fd5ae0997594": "Read thread transfers",
   "51dba0dc3fafe4af": "Organize a thread",
-  "aabc7679b1936396": "Update T3 thread metadata",
+  "95a7fdb8b3b39c52": "Update Deva thread metadata",
   "bfe15d7f26aa7012": "List workspace branches",
   "71eba0368e8e3de1": "Read environment preferences",
   "4feb18d51be76d7b": "List linked environments",
@@ -12718,6 +12718,26 @@
       }
     ]
   ],
+  "a24d06c655577be5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Searched Deva tools ", ["count"], " time"],
+        "other": ["Searched Deva tools ", ["count"], " times"]
+      }
+    ]
+  ],
+  "c0f751feb67fb4bb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to search Deva tools ", ["count"], " time"],
+        "other": ["Tried to search Deva tools ", ["count"], " times"]
+      }
+    ]
+  ],
   "99d5c1ebf7b55fa5": [
     [
       "status",
@@ -12732,37 +12752,17 @@
       }
     ]
   ],
-  "7691b8f075264bbf": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Searched T3 tools ", ["count"], " time"],
-        "other": ["Searched T3 tools ", ["count"], " times"]
-      }
-    ]
-  ],
-  "8da6d26f2524bdc3": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Tried to search T3 tools ", ["count"], " time"],
-        "other": ["Tried to search T3 tools ", ["count"], " times"]
-      }
-    ]
-  ],
-  "0bbbf11cb77ddc50": [
+  "1e5ffc56ef8ea158": [
     [
       "status",
       "select",
       {
-        "completed": "Searched T3 tools",
-        "declined": "Declined to search T3 tools",
-        "failed": "Failed to search T3 tools",
-        "inProgress": "Searching T3 tools",
-        "other": "Searching T3 tools",
-        "stopped": "Stopped searching T3 tools"
+        "completed": "Searched Deva tools",
+        "declined": "Declined to search Deva tools",
+        "failed": "Failed to search Deva tools",
+        "inProgress": "Searching Deva tools",
+        "other": "Searching Deva tools",
+        "stopped": "Stopped searching Deva tools"
       }
     ]
   ],

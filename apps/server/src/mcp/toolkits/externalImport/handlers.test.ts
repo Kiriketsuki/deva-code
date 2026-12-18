@@ -260,7 +260,7 @@ const makeHarness = Effect.fn("externalImport.test.makeHarness")(function* (
     PeerMcpClient.PeerMcpClient.of({
       call: (callInput) =>
         Effect.sync(() => {
-          if (callInput.tool === "t3_project_list") {
+          if (callInput.tool === "deva_project_list") {
             return {
               projects: [
                 {
@@ -273,7 +273,7 @@ const makeHarness = Effect.fn("externalImport.test.makeHarness")(function* (
               nextCursor: null,
             } as never;
           }
-          if (callInput.tool === "t3_thread_list") {
+          if (callInput.tool === "deva_thread_list") {
             return {
               projectId: callInput.arguments.projectId ?? null,
               currentThreadId: null,
@@ -310,7 +310,7 @@ const makeHarness = Effect.fn("externalImport.test.makeHarness")(function* (
               total: 1,
             } as never;
           }
-          if (callInput.tool === "t3_thread_read") {
+          if (callInput.tool === "deva_thread_read") {
             return {
               thread: remoteThreadDetail,
               recentRuns: [],
@@ -409,25 +409,25 @@ it.effect("gates read-only and linked callers while letting full-access clients 
             const { call } = yield* makeHarness(fixture, { access: "read-only" });
 
             expect(
-              yield* call("t3_import_local_t3_scan", { databasePath: fixture.dbPath }),
+              yield* call("deva_import_local_t3_scan", { databasePath: fixture.dbPath }),
             ).toMatchObject({
               available: true,
               migrationHead: 160,
             });
-            expect(yield* call("t3_import_cli_scan", {})).toMatchObject({
+            expect(yield* call("deva_import_cli_scan", {})).toMatchObject({
               candidates: [],
             });
 
             for (const writeFailure of [
-              yield* call("t3_import_local_t3_run", {
+              yield* call("deva_import_local_t3_run", {
                 databasePath: fixture.dbPath,
                 threadIds: [ThreadId.make("t-anti")],
               }),
-              yield* call("t3_import_peer_pull", {
+              yield* call("deva_import_peer_pull", {
                 peerEnvironmentId: peerEnvId,
                 threadIds: [ThreadId.make("remote-thread-1")],
               }),
-              yield* call("t3_import_cli_run", {
+              yield* call("deva_import_cli_run", {
                 projectId: projectAId,
               }),
             ]) {
@@ -445,15 +445,15 @@ it.effect("gates read-only and linked callers while letting full-access clients 
             });
 
             for (const linkedFailure of [
-              yield* call("t3_import_local_t3_run", {
+              yield* call("deva_import_local_t3_run", {
                 databasePath: fixture.dbPath,
                 threadIds: [ThreadId.make("t-anti")],
               }),
-              yield* call("t3_import_peer_pull", {
+              yield* call("deva_import_peer_pull", {
                 peerEnvironmentId: peerEnvId,
                 threadIds: [ThreadId.make("remote-thread-1")],
               }),
-              yield* call("t3_import_cli_run", {
+              yield* call("deva_import_cli_run", {
                 projectId: projectAId,
               }),
             ]) {
@@ -498,7 +498,7 @@ it.effect("gates read-only and linked callers while letting full-access clients 
           `;
             }).pipe(Effect.provideContext(built));
 
-            const listedLocal = yield* call("t3_import_local_t3_list", {
+            const listedLocal = yield* call("deva_import_local_t3_list", {
               databasePath: fixture.dbPath,
             });
             expect(listedLocal).toMatchObject({
@@ -506,7 +506,7 @@ it.effect("gates read-only and linked callers while letting full-access clients 
               threads: [{ threadId: "t-anti", alreadyImported: false }],
             });
 
-            const importedLocal = yield* call("t3_import_local_t3_run", {
+            const importedLocal = yield* call("deva_import_local_t3_run", {
               databasePath: fixture.dbPath,
               threadIds: [ThreadId.make("t-anti")],
               targetProjectId: projectAId,
@@ -516,14 +516,14 @@ it.effect("gates read-only and linked callers while letting full-access clients 
               skipped: [],
             });
 
-            const peerProjects = yield* call("t3_import_peer_projects", {
+            const peerProjects = yield* call("deva_import_peer_projects", {
               peerEnvironmentId: peerEnvId,
             });
             expect(peerProjects).toMatchObject({
               projects: [{ projectId: "remote-proj-a", localProjectId: projectAId }],
             });
 
-            const peerThreads = yield* call("t3_import_peer_list", {
+            const peerThreads = yield* call("deva_import_peer_list", {
               peerEnvironmentId: peerEnvId,
               projectId: ProjectId.make("remote-proj-a"),
             });
@@ -531,7 +531,7 @@ it.effect("gates read-only and linked callers while letting full-access clients 
               threads: [{ threadId: "remote-thread-1", alreadyImported: false }],
             });
 
-            const pulledPeer = yield* call("t3_import_peer_pull", {
+            const pulledPeer = yield* call("deva_import_peer_pull", {
               peerEnvironmentId: peerEnvId,
               threadIds: [ThreadId.make("remote-thread-1")],
               targetProjectId: projectAId,
@@ -543,7 +543,7 @@ it.effect("gates read-only and linked callers while letting full-access clients 
               skipped: [],
             });
 
-            const missingCliProject = yield* call("t3_import_cli_run", {
+            const missingCliProject = yield* call("deva_import_cli_run", {
               projectId: ProjectId.make("missing-project"),
             });
             expect(missingCliProject).toMatchObject({

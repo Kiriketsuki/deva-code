@@ -95,7 +95,7 @@ it.effect("scans local T3 SQLite and supports --all --dry-run without mutating",
     ]).pipe(
       provideToolSession((tool, args) => {
         calls.push(tool);
-        if (tool === "t3_import_local_t3_scan") {
+        if (tool === "deva_import_local_t3_scan") {
           assert.deepStrictEqual(args, { databasePath: "/tmp/t3.sqlite" });
           return Effect.succeed({
             structuredContent: {
@@ -131,7 +131,7 @@ it.effect("scans local T3 SQLite and supports --all --dry-run without mutating",
     ]).pipe(
       provideToolSession((tool) => {
         calls.push(tool);
-        if (tool === "t3_import_local_t3_list") {
+        if (tool === "deva_import_local_t3_list") {
           return Effect.succeed({
             structuredContent: {
               threads: summaries,
@@ -154,7 +154,7 @@ it.effect("scans local T3 SQLite and supports --all --dry-run without mutating",
     assert.strictEqual(dryOut.count, 2);
     assert.deepStrictEqual(dryOut.threadIds, ["t3-src-1", "t3-src-2"]);
     assert.strictEqual(dryOut.threads.length, 2);
-    assert.isFalse(calls.includes("t3_import_local_t3_run"));
+    assert.isFalse(calls.includes("deva_import_local_t3_run"));
   }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
 
@@ -166,7 +166,7 @@ it.effect("paginates and chunks t3 run --all into batches of 100", () =>
 
     yield* runImport(["t3", "run", "--all", "--json", "--base-dir", baseDir]).pipe(
       provideToolSession((tool, args) => {
-        if (tool === "t3_import_local_t3_list") {
+        if (tool === "deva_import_local_t3_list") {
           const cursor = (args as { readonly cursor?: number }).cursor ?? 0;
           const slice = allThreads.slice(cursor, cursor + 100);
           return Effect.succeed({
@@ -177,7 +177,7 @@ it.effect("paginates and chunks t3 run --all into batches of 100", () =>
             },
           });
         }
-        if (tool === "t3_import_local_t3_run") {
+        if (tool === "deva_import_local_t3_run") {
           const ids = (args as { readonly threadIds: ReadonlyArray<string> }).threadIds;
           batchSizes.push(ids.length);
           return Effect.succeed({
@@ -208,7 +208,7 @@ it.effect("paginates and chunks t3 run --all into batches of 100", () =>
 );
 
 it.effect(
-  "resolves peer label via t3_environment_links and chunks peer pull into batches of 50",
+  "resolves peer label via deva_environment_links and chunks peer pull into batches of 50",
   () =>
     Effect.gen(function* () {
       const baseDir = yield* setupBaseDir("deva-import-peer-pull-");
@@ -218,7 +218,7 @@ it.effect(
 
       yield* runImport(["peer", "pull", "Laptop", "--all", "--json", "--base-dir", baseDir]).pipe(
         provideToolSession((tool, args) => {
-          if (tool === "t3_environment_links") {
+          if (tool === "deva_environment_links") {
             return Effect.succeed({
               structuredContent: {
                 environmentId: "env-local",
@@ -236,7 +236,7 @@ it.effect(
               },
             });
           }
-          if (tool === "t3_import_peer_list") {
+          if (tool === "deva_import_peer_list") {
             const cursor = (args as { readonly cursor?: number }).cursor ?? 0;
             const slice = peerThreads.slice(cursor, cursor + 50);
             return Effect.succeed({
@@ -248,7 +248,7 @@ it.effect(
               },
             });
           }
-          if (tool === "t3_import_peer_pull") {
+          if (tool === "deva_import_peer_pull") {
             const typed = args as {
               readonly peerEnvironmentId: string;
               readonly threadIds: ReadonlyArray<string>;
@@ -294,7 +294,7 @@ it.effect("runs cli scan and cli run for a resolved project", () =>
 
     yield* runImport(["cli", "scan", "--json", "--base-dir", baseDir]).pipe(
       provideToolSession((tool) => {
-        if (tool === "t3_import_cli_scan") {
+        if (tool === "deva_import_cli_scan") {
           return Effect.succeed({
             structuredContent: {
               candidates: [],
@@ -322,7 +322,7 @@ it.effect("runs cli scan and cli run for a resolved project", () =>
       baseDir,
     ]).pipe(
       provideToolSession((tool, args) => {
-        if (tool === "t3_project_list") {
+        if (tool === "deva_project_list") {
           return Effect.succeed({
             structuredContent: {
               projects: [
@@ -336,7 +336,7 @@ it.effect("runs cli scan and cli run for a resolved project", () =>
             },
           });
         }
-        if (tool === "t3_import_cli_run") {
+        if (tool === "deva_import_cli_run") {
           capturedImportArgs = args;
           return Effect.succeed({
             structuredContent: {

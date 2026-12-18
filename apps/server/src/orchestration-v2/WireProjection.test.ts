@@ -199,7 +199,7 @@ describe("orchestration V2 wire projection", () => {
     const item = {
       ...base,
       type: "dynamic_tool" as const,
-      toolName: "mcp__t3-code__preview_screenshot",
+      toolName: "mcp__deva-code__preview_screenshot",
       input: { tabId: "tab-1" },
       output: {
         content: [{ type: "image", source: { type: "base64", media_type: "image/png", data } }],
