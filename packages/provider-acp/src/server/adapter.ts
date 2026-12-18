@@ -148,10 +148,10 @@ import {
 } from "./sessionConfig.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
-  startsWithT3PromptInstructions,
-  stripT3PromptInstructions,
-  t3AcpPromptWithInstructions,
-  type T3AcpInstructionState,
+  devaAcpPromptWithInstructions,
+  startsWithDevaPromptInstructions,
+  stripDevaPromptInstructions,
+  type DevaAcpInstructionState,
 } from "@deva/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@deva/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
@@ -2711,9 +2711,9 @@ interface SnapshotMessageState {
 
 /** Keeps the display text's own unwrap; the uncut text only recovers an envelope the cut broke. */
 const unwrapLoadedUserText = (text: string, uncut: string | undefined): string => {
-  const shown = stripT3PromptInstructions(text);
+  const shown = stripDevaPromptInstructions(text);
   if (shown !== text || uncut === undefined) return shown;
-  const recovered = stripT3PromptInstructions(uncut);
+  const recovered = stripDevaPromptInstructions(uncut);
   return recovered === uncut ? shown : boundedContentText(recovered);
 };
 
@@ -3208,7 +3208,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const configuredRuntimeMode = yield* Ref.make<
           ProviderAdapter.ProviderAdapterRuntimePolicy["runtimeMode"] | null
         >(null);
-        const promptInstructionStates = yield* Ref.make(new Map<string, T3AcpInstructionState>());
+        const promptInstructionStates = yield* Ref.make(new Map<string, DevaAcpInstructionState>());
         const promptRuntimeInstructions = yield* Ref.make(new Map<string, string>());
         const deliveredAppContext = yield* Ref.make(new Map<string, ReadonlyMap<string, string>>());
         // Unique markers keep delayed prompt completions from clearing later compactions.
@@ -5168,7 +5168,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 providerTurnId: null,
                 nativeItemRef: { driver, nativeId: nativeItemId, strength: "weak" },
                 role: "user",
-                text: stripT3PromptInstructions(entry.text),
+                text: stripDevaPromptInstructions(entry.text),
                 ordinal,
                 now: entry.createdAt ?? now,
               });
@@ -7660,7 +7660,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   uncutBefore !== undefined || uncutText.length > text.length
                     ? `${uncutBefore ?? (replace ? "" : (previous?.text ?? ""))}${uncutText}`
                     : undefined;
-                if (uncut !== undefined && startsWithT3PromptInstructions(uncut)) {
+                if (uncut !== undefined && startsWithDevaPromptInstructions(uncut)) {
                   current.uncutUserText.set(key, uncut);
                 } else {
                   current.uncutUserText.delete(key);
@@ -8724,8 +8724,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   // Unwrap before the display cut: the cut can drop the envelope's closing tag.
                   const shown =
                     content.type === "text"
-                      ? boundedContentText(stripT3PromptInstructions(content.text))
-                      : stripT3PromptInstructions(display);
+                      ? boundedContentText(stripDevaPromptInstructions(content.text))
+                      : stripDevaPromptInstructions(display);
                   return shown.length === 0 ? [] : [shown];
                 })
                 .join("\n");
@@ -12266,9 +12266,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
-            hasT3Mcp: mcpSession !== undefined,
+            hasDevaMcp: mcpSession !== undefined,
+            nativeSubagents: flavor.capabilities.subagents.supportsSubagents,
             ...(toolExposure === undefined ? {} : { toolExposure }),
-          } satisfies T3AcpInstructionState;
+          } satisfies DevaAcpInstructionState;
           const userText =
             flavor.rewriteUserText === undefined
               ? turnInput.message.text
@@ -12301,9 +12302,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             deliveredContext,
             isNativeSlashCommand,
           );
-          const text = t3AcpPromptWithInstructions({
+          const text = devaAcpPromptWithInstructions({
             prompt: messageText,
             state: instructionState,
+            isWindows: yield* HostProcess.isWindows,
             ...(previousInstructionState === undefined || compactionMarker !== undefined
               ? {}
               : { previousState: previousInstructionState }),
@@ -12345,7 +12347,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           return {
             prompt,
-            instructionState: text === messageText ? undefined : instructionState,
+            instructionState: isNativeSlashCommand ? undefined : instructionState,
             runtimeInstructions: sendRuntimeInstructions ? runtimeInstructions : undefined,
             appContextEntries,
             compactionMarker,
