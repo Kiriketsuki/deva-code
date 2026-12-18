@@ -23,6 +23,7 @@ import {
   type ThreadPullRequestLink,
 } from "@deva/contracts";
 import * as KeyedLock from "@deva/shared/KeyedLock";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -129,6 +130,9 @@ export class OrchestrationEventBus extends Context.Service<
     readonly publish: (
       event: OrchestrationBusEvent,
     ) => Effect.Effect<void, OrchestrationEventBusError>;
+    readonly registerExternalEventListener: (
+      listener: (event: OrchestrationBusEvent) => Effect.Effect<void>,
+    ) => Effect.Effect<void, never, Scope.Scope>;
     readonly start: () => Effect.Effect<void, OrchestrationEventBusError, Scope.Scope>;
     readonly drain: Effect.Effect<void, OrchestrationEventBusError>;
   }
@@ -317,6 +321,30 @@ const make = Effect.gen(function* () {
   const subscriberTimers = new Map<ThreadId, PendingDispatchTimer>();
   const humanResetAtByThread = new Map<ThreadId, string>();
   const lastPrChecksStateByKey = new Map<string, string>();
+  const externalEventListeners = new Set<(event: OrchestrationBusEvent) => Effect.Effect<void>>();
+
+  // Untraced: per-event listener dispatch is covered by handleStoredEvent and publish spans.
+  const notifyExternalEventListeners = Effect.fnUntraced(function* (
+    events: ReadonlyArray<OrchestrationBusEvent>,
+  ) {
+    if (events.length === 0 || externalEventListeners.size === 0) return;
+    const listeners = Array.from(externalEventListeners);
+    for (const event of events) {
+      for (const listener of listeners) {
+        yield* listener(event).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Orchestration event bus external listener failed", {
+                  eventType: event.type,
+                  busEventId: event.busEventId,
+                  cause: Cause.pretty(cause),
+                }),
+          ),
+        );
+      }
+    }
+  });
 
   const notifySequenceWaiters = (seq: number) => {
     for (let index = sequenceWaiters.length - 1; index >= 0; index -= 1) {
@@ -1255,6 +1283,7 @@ const make = Effect.gen(function* () {
       `;
     } else {
       yield* enqueueEventDeliveries(translated, sequence);
+      yield* notifyExternalEventListeners(translated.map((item) => item.event));
     }
 
     lastProcessedSequence = Math.max(lastProcessedSequence, sequence);
@@ -1419,7 +1448,18 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
+    yield* notifyExternalEventListeners([event]);
   });
+
+  const registerExternalEventListener: OrchestrationEventBus["Service"]["registerExternalEventListener"] =
+    Effect.fn("OrchestrationEventBus.registerExternalEventListener")(function* (listener) {
+      externalEventListeners.add(listener);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          externalEventListeners.delete(listener);
+        }),
+      );
+    });
 
   const start: OrchestrationEventBus["Service"]["start"] = Effect.fn("OrchestrationEventBus.start")(
     function* () {
@@ -1599,6 +1639,7 @@ const make = Effect.gen(function* () {
     listSubscriptions,
     unsubscribe,
     publish,
+    registerExternalEventListener,
     start,
     drain,
   });

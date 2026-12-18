@@ -28,6 +28,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as CoordinatorQueueService from "./CoordinatorQueueService.ts";
 import * as ContextReseedRegistry from "./ContextReseedRegistry.ts";
+import * as CrossFeatureIntegration from "./CrossFeatureIntegration.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
@@ -458,7 +459,7 @@ export const layer = layerCore.pipe(Layer.provideMerge(layerLeaves));
 
 export const layerScheduledTask = layerScheduledTaskProvided.pipe(Layer.provide(layerLeaves));
 
-export const layerProduction = Layer.mergeAll(
+const layerProductionCore = Layer.mergeAll(
   WorktreeBranchSync.layer.pipe(Layer.provide(layerThreadManagementProvided)),
   layerCore,
   layerManagedProjectFoldersProvided,
@@ -475,7 +476,10 @@ export const layerProduction = Layer.mergeAll(
   layerAgentSessionScannerProvided,
   layerAgentSessionImporterProvided,
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
-).pipe(
+);
+
+export const layerProduction = CrossFeatureIntegration.layer.pipe(
+  Layer.provideMerge(layerProductionCore),
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),
   Layer.provideMerge(layerLeaves),
   Layer.provideMerge(layerProjectService),

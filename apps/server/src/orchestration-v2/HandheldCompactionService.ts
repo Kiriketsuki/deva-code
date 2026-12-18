@@ -59,6 +59,7 @@ import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { ContextReseedRegistry, compileHandheldReseedPrompt } from "./ContextReseedRegistry.ts";
 import * as EventSink from "./EventSink.ts";
 import * as HandheldCompactionStore from "./HandheldCompactionStore.ts";
+import * as HumanPresenceService from "./HumanPresenceService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -371,6 +372,7 @@ const make = Effect.gen(function* () {
   const customExtractor = yield* Effect.serviceOption(HandheldCompactionExtractor);
   const textGenerators = yield* Effect.serviceOption(TextGenerators.TextGenerators);
   const backgroundCompactions = yield* Effect.serviceOption(BackgroundCompactions);
+  const humanPresence = yield* Effect.serviceOption(HumanPresenceService.HumanPresence);
 
   const threadLocks = yield* KeyedLock.make<ThreadId>();
   const updates = yield* PubSub.unbounded<SessionUpdateEvent>();
@@ -777,6 +779,10 @@ const make = Effect.gen(function* () {
         const pauseId = existing?.id ?? HandheldCompactionId.make(`hc:${yield* random.uuidV4()}`);
         const manualItems = existing?.items.filter((item) => item.source === "manual") ?? [];
         const userNotes = existing?.userNotes ?? "";
+        const humanIsAway =
+          input.triggerReason === "threshold" && Option.isSome(humanPresence)
+            ? (yield* humanPresence.value.getSnapshot).status === "away"
+            : false;
         const extractingSession: HandheldCompactionSession = {
           id: pauseId,
           threadId: input.threadId,
@@ -787,7 +793,8 @@ const make = Effect.gen(function* () {
           status: "extracting",
           triggerReason: input.triggerReason,
           awayModePaused:
-            input.triggerReason === "threshold" && !threadViewers.isViewed(input.threadId),
+            input.triggerReason === "threshold" &&
+            (!threadViewers.isViewed(input.threadId) || humanIsAway),
           usage,
           items: manualItems,
           sections: [],
