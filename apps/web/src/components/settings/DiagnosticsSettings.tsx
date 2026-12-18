@@ -10,6 +10,7 @@ import { RefreshIcon } from "~/components/ui/refresh-icon";
 import {
   AlertTriangleIcon,
   CopyIcon,
+  DownloadIcon,
   FolderOpenIcon,
   InfoIcon,
   ChevronDownIcon,
@@ -44,7 +45,9 @@ import { ScrollArea } from "../ui/scroll-area";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 import {
+  buildDiagnosticsExportBundle,
   formatDiagnosticsDuration,
+  formatDiagnosticsExportFilename,
   formatProcessName,
   formatShortProcessName,
 } from "./DiagnosticsSettings.logic";
@@ -70,6 +73,16 @@ function RelativeTimeNoWrap(props: { value: DateTime.Utc }) {
 function shortenTraceId(traceId: string): string {
   if (traceId.length <= 32) return traceId;
   return `${traceId.slice(0, 18)}...${traceId.slice(-10)}`;
+}
+
+function downloadDiagnosticsBundle(filename: string, contents: string): void {
+  const url = URL.createObjectURL(new Blob([contents], { type: "application/json" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  // Delay revocation so browsers can open the download stream.
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
 function isStaleProcessSignalMessage(message: string | undefined): boolean {
@@ -810,6 +823,28 @@ function DiagnosticsSettingsBody() {
   const [signalingPid, setSignalingPid] = useState<number | null>(null);
   const signalingPidRef = useRef<number | null>(null);
 
+  const canExportDiagnostics = data !== null || processData !== null || resourceData !== null;
+  const exportDiagnostics = () => {
+    if (!canExportDiagnostics) return;
+    const exportedAt = new Date();
+    const bundle = buildDiagnosticsExportBundle({
+      exportedAt,
+      environment: environment
+        ? { environmentId: environment.environmentId, label: environment.label }
+        : null,
+      traceDiagnostics: data,
+      processDiagnostics: processData,
+      resourceHistory: resourceData,
+    });
+    const filename = formatDiagnosticsExportFilename(exportedAt);
+    downloadDiagnosticsBundle(filename, JSON.stringify(bundle, null, 2));
+    toastManager.add({
+      type: "success",
+      title: gt`Exported diagnostics`,
+      description: filename,
+    });
+  };
+
   const openLogsDirectory = () => {
     const logsDirectoryPath = observability?.logsDirectoryPath ?? null;
     if (!logsDirectoryPath) return;
@@ -1102,6 +1137,15 @@ function DiagnosticsSettingsBody() {
         headerAction={
           <div className="flex items-center gap-1.5">
             <DiagnosticsLastChecked checkedAt={data?.readAt ?? null} />
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!canExportDiagnostics}
+              onClick={exportDiagnostics}
+            >
+              <DownloadIcon />
+              <T>Export diagnostics</T>
+            </Button>
             <SharedTooltipTrigger
               render={
                 <Button
@@ -1132,6 +1176,9 @@ function DiagnosticsSettingsBody() {
           </div>
         }
       >
+        <p className="border-b border-border/60 px-4 py-2.5 text-xs text-muted-foreground sm:px-5">
+          <T>Diagnostics stay local unless you export them or configure an OTLP endpoint below.</T>
+        </p>
         <StatsGrid>
           <StatBlock
             label={gt`Spans`}
