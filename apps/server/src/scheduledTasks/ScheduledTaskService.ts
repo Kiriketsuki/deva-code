@@ -1545,6 +1545,12 @@ export const layer = Layer.effect(
               threadId,
               messageId,
               scheduledTaskId: active.id,
+              envelope: {
+                origin: "system_event",
+                eventType: "scheduled_task",
+                sourceId: active.id,
+                ...(active.title.trim().length > 0 ? { summary: active.title } : {}),
+              },
               text: prompt,
               attachments: [],
               mode: boundMode,
@@ -1586,6 +1592,12 @@ export const layer = Layer.effect(
                       initialMessage: {
                         messageId,
                         scheduledTaskId: active.id,
+                        envelope: {
+                          origin: "system_event",
+                          eventType: "scheduled_task",
+                          sourceId: active.id,
+                          ...(active.title.trim().length > 0 ? { summary: active.title } : {}),
+                        },
                         text: prompt,
                         attachments: [],
                       },

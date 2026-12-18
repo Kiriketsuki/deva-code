@@ -72,6 +72,7 @@ import {
   OrchestrationSearchThreadsError,
   OrchestrationV2SearchThreadError,
   type OrchestrationV2SearchThreadInput,
+  type OrchestrationV2Command,
   type OrchestrationV2ThreadProjection,
   OrchestrationGetTurnDiffError,
   ORCHESTRATION_V2_WS_METHODS,
@@ -291,6 +292,7 @@ import * as DefectReporter from "./observability/DefectReporter.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import * as AuthPairingLinks from "./persistence/AuthPairingLinks.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
 import * as RpcInstrumentation from "./observability/RpcInstrumentation.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
@@ -1206,6 +1208,151 @@ const pickServerWsRpcGroup = <const Tags extends ReadonlyArray<ServerWsRpc["_tag
     ),
   );
 };
+
+const NON_HUMAN_WS_SESSION_SUBJECTS = new Set([
+  "cli-issued-session",
+  EnvironmentAuth.INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT,
+  "mcp-client",
+]);
+
+export function isHumanWsSessionSubject(subject: string): boolean {
+  if (NON_HUMAN_WS_SESSION_SUBJECTS.has(subject)) return false;
+  if (
+    subject.startsWith(AuthPairingLinks.MCP_APPROVAL_SUBJECT_PREFIX) ||
+    subject.startsWith(AuthPairingLinks.PEER_LINK_PAIRING_SUBJECT_PREFIX)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+const HUMAN_GLOBAL_WS_METHODS: ReadonlySet<string> = new Set([
+  WS_METHODS.serverUpdateSettings,
+  WS_METHODS.serverSetHumanPresence,
+  WS_METHODS.projectsMutate,
+  WS_METHODS.vcsPull,
+  WS_METHODS.vcsCreateWorktree,
+  WS_METHODS.vcsRemoveWorktree,
+  WS_METHODS.vcsCreateRef,
+  WS_METHODS.vcsSwitchRef,
+  WS_METHODS.vcsInit,
+  WS_METHODS.gitRunStackedAction,
+  WS_METHODS.gitPreparePullRequestThread,
+  WS_METHODS.pullRequestsRunAction,
+  WS_METHODS.pullRequestsUpdate,
+  WS_METHODS.pullRequestsComment,
+  WS_METHODS.pullRequestsUpdateComment,
+  WS_METHODS.pullRequestsSubmitReview,
+  WS_METHODS.pullRequestsReplyToThread,
+  WS_METHODS.pullRequestsSetThreadResolution,
+  WS_METHODS.pullRequestsSetReaction,
+  WS_METHODS.pullRequestsSetFilesViewed,
+  WS_METHODS.pullRequestsRequestReviewers,
+  WS_METHODS.pullRequestsSetLabels,
+  WS_METHODS.pullRequestsGenerateReviewGuide,
+  WS_METHODS.issuesCreate,
+  WS_METHODS.issuesComment,
+  WS_METHODS.issuesUpdate,
+  WS_METHODS.issuesSetState,
+  WS_METHODS.issuesReact,
+]);
+
+const HUMAN_THREAD_OR_GLOBAL_WS_METHODS: ReadonlySet<string> = new Set([
+  ORCHESTRATION_V2_WS_METHODS.launchThread,
+  ORCHESTRATION_V2_WS_METHODS.forceStopThread,
+  ORCHESTRATION_V2_WS_METHODS.stopWorkflow,
+  WS_METHODS.secretsAnswerRequest,
+  WS_METHODS.peerLinksAnswerRequest,
+  WS_METHODS.workflowsAnswer,
+  WS_METHODS.workflowsResume,
+  WS_METHODS.workflowsCancel,
+  WS_METHODS.terminalWrite,
+  WS_METHODS.threadsMoveWorkspace,
+]);
+
+const extractThreadId = (payload: unknown): ThreadId | undefined => {
+  if (typeof payload !== "object" || payload === null) return undefined;
+  const candidate = (payload as { readonly threadId?: unknown }).threadId;
+  return typeof candidate === "string" && candidate.length > 0
+    ? ThreadId.make(candidate)
+    : undefined;
+};
+
+export function classifyHumanWsInteraction(
+  method: string,
+  payload: unknown,
+): { readonly kind: "global" } | { readonly kind: "thread"; readonly threadId: ThreadId } | null {
+  if (method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
+    if (typeof payload !== "object" || payload === null) return null;
+    const command = payload as OrchestrationV2Command;
+    switch (command.type) {
+      case "message.dispatch":
+      case "runtime-request.respond":
+      case "thread.user-input.dismiss":
+      case "thread.create":
+      case "thread.stop":
+      case "run.interrupt":
+      case "subagent.stop":
+      case "thread.settle":
+      case "thread.unsettle":
+      case "thread.snooze":
+      case "thread.unsnooze":
+      case "thread.pin":
+      case "thread.unpin":
+      case "thread.archive":
+      case "thread.unarchive":
+      case "thread.delete":
+      case "thread.mark-unread":
+      case "checkpoint.rollback":
+      case "queued-run.cancel":
+      case "queued-run.edit":
+      case "queued-run.reorder":
+      case "queued-run.start":
+      case "queued-message.promote-to-steer":
+      case "queue.resume":
+      case "provider.switch":
+      case "thread.auto-settle.set":
+      case "thread.tag.set":
+      case "thread.group.set":
+      case "thread.tool-overrides.set":
+      case "thread.runtime-mode.set":
+      case "thread.interaction-mode.set":
+      case "thread.model-selection.set":
+      case "thread.metadata.update":
+      case "thread.pull-request.link":
+      case "thread.pull-request.unlink":
+      case "thread.pull-request.watch":
+      case "thread.issue.link":
+      case "thread.issue.unlink":
+        return { kind: "thread", threadId: command.threadId };
+      case "thread.fork":
+      case "thread.merge_back":
+        return { kind: "thread", threadId: command.targetThreadId };
+      case "thread.visit":
+        return command.opened === true ? { kind: "thread", threadId: command.threadId } : null;
+      default:
+        return null;
+    }
+  }
+  if (method === WS_METHODS.serverReportClientActivity) {
+    if (typeof payload !== "object" || payload === null) return null;
+    const activity = payload as {
+      readonly visible?: unknown;
+      readonly recentlyInteracted?: unknown;
+    };
+    return activity.visible === true && activity.recentlyInteracted === true
+      ? { kind: "global" }
+      : null;
+  }
+  if (HUMAN_THREAD_OR_GLOBAL_WS_METHODS.has(method)) {
+    const threadId = extractThreadId(payload);
+    return threadId === undefined ? { kind: "global" } : { kind: "thread", threadId };
+  }
+  if (HUMAN_GLOBAL_WS_METHODS.has(method)) {
+    return { kind: "global" };
+  }
+  return null;
+}
 
 const SERVER_CONFIG_WS_RPC_TAGS = [
   WS_METHODS.serverGetConfig,
@@ -3132,19 +3279,23 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                 .enqueueCommand(
                   (command.type === "prepared-run.retry"
                     ? threadLaunch.retryPreparation(command)
-                    : ThreadMessageIntake.dispatchCommand(
-                        ThreadManagementService.withCreationProvenance(command, {
-                          createdBy: "user",
-                          creationSource:
-                            ("creationSource" in command && command.creationSource !== "server"
-                              ? command.creationSource
-                              : undefined) ?? "web",
-                        }),
-                        {
-                          managesProviders:
-                            currentSession.scopes.includes(AuthProvidersManageScope),
-                        },
-                      )
+                    : (() => {
+                        const channel =
+                          "creationSource" in command && command.creationSource === "mobile"
+                            ? ("mobile" as const)
+                            : ("web" as const);
+                        return ThreadMessageIntake.dispatchCommand(
+                          ThreadManagementService.withCreationProvenance(command, {
+                            createdBy: "user",
+                            creationSource: channel,
+                            envelope: { origin: "human", channel },
+                          }),
+                          {
+                            managesProviders:
+                              currentSession.scopes.includes(AuthProvidersManageScope),
+                          },
+                        );
+                      })()
                   ).pipe(
                     Effect.provide(intakeContext),
                     Effect.provideService(
@@ -3692,6 +3843,8 @@ const layerWsRpc = (
                         projectId: input.projectId,
                         workspaceStrategy,
                       });
+                      const channel =
+                        input.creationSource === "mobile" ? ("mobile" as const) : ("web" as const);
                       return yield* ThreadMessageIntake.launchThread({
                         ...(projectCheckStartedAt && { projectCheckStartedAt }),
                         commandId: input.commandId,
@@ -3730,10 +3883,11 @@ const layerWsRpc = (
                                 ...(input.initialMessage.context === undefined
                                   ? {}
                                   : { context: input.initialMessage.context }),
+                                envelope: { origin: "human", channel },
                               },
                             }),
                         createdBy: "user",
-                        creationSource: input.creationSource ?? "web",
+                        creationSource: channel,
                       });
                     }).pipe(Effect.provide(intakeContext)),
                   )
@@ -5011,8 +5165,21 @@ export const makeWsRoute = <E, R>(
       const ackWindow = parseSocketAckWindow(
         url.value.searchParams.get(SOCKET_ACK_WINDOW_QUERY_PARAM),
       );
+      const humanPresenceOption = yield* Effect.serviceOption(HumanPresenceService.HumanPresence);
+      const onAuthorized =
+        Option.isSome(humanPresenceOption) && isHumanWsSessionSubject(session.subject)
+          ? (method: string, payload: unknown) => {
+              const interaction = classifyHumanWsInteraction(method, payload);
+              if (interaction === null) return Effect.void;
+              return humanPresenceOption.value
+                .recordHumanInteraction(
+                  interaction.kind === "thread" ? { threadId: interaction.threadId } : undefined,
+                )
+                .pipe(Effect.asVoid);
+            }
+          : undefined;
       const middleware = Layer.merge(
-        RpcAuthorization.layer(session.scopes),
+        RpcAuthorization.layer(session.scopes, onAuthorized),
         RpcInstrumentation.makeRpcInstrumentationLayer({
           userAgent: request.headers["user-agent"],
           surface: clientSurface,

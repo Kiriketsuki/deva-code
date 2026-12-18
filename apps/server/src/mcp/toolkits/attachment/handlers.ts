@@ -10,6 +10,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { isThreadManagementError, threadManagementFailure } from "../../OrchestratorMcpService.ts";
 import {
   assertSendableThread,
+  buildInterThreadEnvelope,
   dispatchFailure,
   newCommandId,
   readThread,
@@ -86,7 +87,7 @@ export const layer = McpToolAccess.toLayer(
         (input) => [input.threadId],
         (input) =>
           Effect.gen(function* () {
-            const { caller, projection } = yield* readThread(
+            const { scope, caller, projection } = yield* readThread(
               input.threadId,
               ["messages"],
               input.attachments.every(Claims.attachmentIsPendingUpload)
@@ -105,12 +106,19 @@ export const layer = McpToolAccess.toLayer(
             );
             const commandId = yield* newCommandId();
             const messageId = MessageId.make(commandId);
+            const linkedSender = caller === undefined ? scope.client?.senderThread : undefined;
             const result = yield* ThreadMessageIntake.sendToThread({
               projectId: projection.thread.projectId,
               threadId: projection.thread.id,
               commandId,
               messageId,
               ...(caller === undefined ? {} : { senderThreadId: caller.id }),
+              ...(linkedSender === undefined ? {} : { linkedSender }),
+              envelope: buildInterThreadEnvelope({
+                sender: caller,
+                target: projection.thread,
+                linkedSender,
+              }),
               text: input.message ?? "",
               attachments,
               mode: "auto",

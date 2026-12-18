@@ -1,12 +1,15 @@
 import {
+  formatTurnMessageWithEnvelopeDetails,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2RunAttempt,
-  withMessageSenderNote,
+  resolveMessageEnvelope,
 } from "@deva/contracts";
 import { projectComposerContextForProvider } from "@deva/shared/composerContextReferences";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
+import * as HumanPresenceService from "./HumanPresenceService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isProviderCommand } from "./runOutput.ts";
 
@@ -20,6 +23,10 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
   }) {
     const { attempt, providerMessage } = input;
     const store = yield* ProjectionStore.ProjectionStoreV2;
+    const humanPresenceOption = yield* Effect.serviceOption(HumanPresenceService.HumanPresence);
+    const presence = Option.isSome(humanPresenceOption)
+      ? yield* humanPresenceOption.value.getThreadPresence(providerMessage.threadId)
+      : null;
     // Read after the interrupt settles so late receipts from the previous turn are visible.
     const carriedSteers =
       attempt.reason === "steering_restart" &&
@@ -52,23 +59,50 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             .toSorted((a, b) => a.ordinal - b.ordinal)
         : [];
     const promptMessages = [...carriedSteers, providerMessage];
-    const promptText = promptMessages
-      .map((part, index) => {
-        const text = withMessageSenderNote(
-          part,
-          projectComposerContextForProvider({
-            text: part.text,
-            records: part.context?.records ?? [],
-          }),
-        );
-        return part.createdBy === "user" && promptMessages[index - 1]?.createdBy === "agent"
-          ? `User message:\n${text}`
-          : text;
-      })
-      .join("\n\n");
+    // Provider control commands (/compact, /logout, /goal) are parsed verbatim by adapters.
+    if (promptMessages.length === 1 && isProviderCommand(providerMessage)) {
+      return {
+        promptText: projectComposerContextForProvider({
+          text: providerMessage.text,
+          records: providerMessage.context?.records ?? [],
+        }),
+        envelopePrefixLength: 0,
+        promptAttachments: providerMessage.attachments,
+        carriedSteerMessageIds: [],
+      };
+    }
+    let envelopePrefixLength = 0;
+    const parts: Array<string> = [];
+    let offset = 0;
+    for (let index = 0; index < promptMessages.length; index += 1) {
+      const part = promptMessages[index]!;
+      const body = projectComposerContextForProvider({
+        text: part.text,
+        records: part.context?.records ?? [],
+      });
+      const messageId = "messageId" in part ? part.messageId : part.id;
+      const formatted = formatTurnMessageWithEnvelopeDetails({
+        text: body,
+        envelope: resolveMessageEnvelope(part),
+        presence,
+        messageId,
+      });
+      const label =
+        part.createdBy === "user" && promptMessages[index - 1]?.createdBy === "agent"
+          ? "User message:\n"
+          : "";
+      const rendered = `${label}${formatted.promptText}`;
+      if (index === promptMessages.length - 1) {
+        envelopePrefixLength = offset + label.length + formatted.prefixLength;
+      }
+      parts.push(rendered);
+      offset += rendered.length + 2;
+    }
+    const promptText = parts.join("\n\n");
     const promptAttachments = promptMessages.flatMap((part) => part.attachments);
     return {
       promptText,
+      envelopePrefixLength,
       promptAttachments,
       carriedSteerMessageIds: carriedSteers.map((steer) => steer.messageId),
     };

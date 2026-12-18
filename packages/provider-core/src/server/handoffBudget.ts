@@ -8,7 +8,7 @@ import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2TurnItem,
 } from "@deva/contracts";
-import { withMessageSenderNote } from "@deva/contracts";
+import { formatTurnMessageWithEnvelope, resolveMessageEnvelope } from "@deva/contracts";
 
 import * as Config from "effect/Config";
 
@@ -156,7 +156,12 @@ export function historicalMessage(
   let text: string;
   switch (item.type) {
     case "user_message":
-      text = withMessageSenderNote(item, item.text);
+      text = formatTurnMessageWithEnvelope({
+        text: item.text,
+        envelope: resolveMessageEnvelope(item),
+        presence: null,
+        messageId: item.messageId,
+      });
       break;
     case "assistant_message":
       text = item.text;

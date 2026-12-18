@@ -1,0 +1,263 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { assert, describe, it } from "@effect/vitest";
+import {
+  MessageId,
+  NodeId,
+  ProviderInstanceId,
+  ProviderThreadId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2RunAttempt,
+} from "@deva/contracts";
+import { historicalMessage } from "@deva/provider-core/server/handoffBudget";
+import { t3CodeOrchestrationSections } from "@deva/provider-core/server/orchestrationInstructions";
+import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Scope from "effect/Scope";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import {
+  buildCodexAdditionalContext,
+  CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+} from "../provider/CodexDeveloperInstructions.ts";
+import { codexTurnTrigger } from "./Adapters/CodexAdapter.ts";
+import * as HumanPresenceService from "./HumanPresenceService.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+import { restartSteerPrompt } from "./restartSteerPrompt.ts";
+
+const baseTime = DateTime.makeUnsafe("2026-12-19T12:00:00.000Z");
+const threadId = ThreadId.make("thread:framing-test");
+const runId = RunId.make("run:framing-test");
+const attemptId = RunAttemptId.make("attempt:framing-test");
+const rootNodeId = NodeId.make("node:framing-test");
+const providerInstanceId = ProviderInstanceId.make("claudeAgent");
+const providerThreadId = ProviderThreadId.make("pthread:framing-test");
+
+const baseAttempt: OrchestrationV2RunAttempt = {
+  id: attemptId,
+  runId,
+  attemptOrdinal: 1,
+  rootNodeId,
+  providerInstanceId,
+  providerThreadId,
+  providerTurnId: null,
+  reason: "initial",
+  status: "running",
+  startedAt: baseTime,
+  completedAt: null,
+};
+
+const makeUserMessage = (
+  overrides: Partial<OrchestrationV2ConversationMessage> = {},
+): OrchestrationV2ConversationMessage => ({
+  id: MessageId.make("msg:framing-1"),
+  threadId,
+  runId,
+  nodeId: rootNodeId,
+  role: "user",
+  text: "Check the logs",
+  attachments: [],
+  streaming: false,
+  createdBy: "user",
+  creationSource: "web",
+  createdAt: baseTime,
+  updatedAt: baseTime,
+  ...overrides,
+});
+
+describe("Envelope and presence prompt framing", () => {
+  it.effect(
+    "injects live human presence at turn-start time and computes exact envelopePrefixLength",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+
+        const layerDb = SqlitePersistence.layerMemory;
+        const layerTest = Layer.mergeAll(
+          ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
+          HumanPresenceService.layer,
+        ).pipe(Layer.provideMerge(layerDb));
+
+        yield* Effect.gen(function* () {
+          const presence = yield* HumanPresenceService.HumanPresence;
+          const scope = yield* Scope.make();
+          yield* presence.start().pipe(Scope.provide(scope));
+
+          // Human interacts now -> status is present.
+          yield* presence.recordHumanInteraction({ threadId });
+
+          const interThreadMsg = makeUserMessage({
+            id: MessageId.make("msg:inter-1"),
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: ThreadId.make("thread:sender-1"),
+            text: "Please review PR #28",
+            envelope: {
+              origin: "inter_thread",
+              relation: "child",
+              senderThreadId: ThreadId.make("thread:sender-1"),
+              senderTitle: "Build: $deploy worker",
+              senderRole: "build",
+            },
+          });
+
+          const presentResult = yield* restartSteerPrompt({
+            attempt: baseAttempt,
+            attempts: [baseAttempt],
+            providerMessage: interThreadMsg,
+            manualResume: false,
+            supportsReceipts: false,
+          });
+          assert.include(presentResult.promptText, "origin: inter_thread");
+          assert.include(presentResult.promptText, "human_presence: present (");
+          // Prefix length skips the entire <deva_envelope> (including "$deploy" in senderTitle)
+          // so Claude $skill scanning starts right at the body text.
+          assert.isTrue(
+            presentResult.promptText
+              .slice(presentResult.envelopePrefixLength)
+              .startsWith("Please review PR #28"),
+          );
+
+          // Advance past default 20-minute auto-away window -> presence flips to away dynamically.
+          yield* TestClock.adjust(Duration.minutes(25));
+          const awayResult = yield* restartSteerPrompt({
+            attempt: baseAttempt,
+            attempts: [baseAttempt],
+            providerMessage: interThreadMsg,
+            manualResume: false,
+            supportsReceipts: false,
+          });
+          assert.include(awayResult.promptText, "human_presence: away (");
+
+          // Genuine human $skill / slash command keeps prefixLength 0 at offset 0.
+          const humanSkillResult = yield* restartSteerPrompt({
+            attempt: baseAttempt,
+            attempts: [baseAttempt],
+            providerMessage: makeUserMessage({
+              id: MessageId.make("msg:skill-1"),
+              text: "$deploy staging",
+              envelope: { origin: "human", channel: "web" },
+            }),
+            manualResume: false,
+            supportsReceipts: false,
+          });
+          assert.strictEqual(humanSkillResult.envelopePrefixLength, 0);
+          assert.isTrue(humanSkillResult.promptText.startsWith("$deploy staging\n<deva_envelope "));
+
+          // Provider control commands (/compact, /logout, /goal) stay verbatim with prefixLength 0.
+          const compactResult = yield* restartSteerPrompt({
+            attempt: baseAttempt,
+            attempts: [baseAttempt],
+            providerMessage: makeUserMessage({
+              id: MessageId.make("msg:compact-1"),
+              text: "/compact",
+              envelope: { origin: "human", channel: "web" },
+            }),
+            manualResume: false,
+            supportsReceipts: false,
+          });
+          assert.strictEqual(compactResult.promptText, "/compact");
+          assert.strictEqual(compactResult.envelopePrefixLength, 0);
+
+          yield* Scope.close(scope, Exit.void);
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
+
+  it("frames historical user_message handoffs with typed envelope and unknown presence", () => {
+    const item = historicalMessage({
+      id: TurnItemId.make("item:hist-1"),
+      threadId,
+      runId,
+      nodeId: rootNodeId,
+      providerThreadId,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed",
+      title: null,
+      startedAt: baseTime,
+      completedAt: baseTime,
+      updatedAt: baseTime,
+      type: "user_message",
+      messageId: MessageId.make("msg:hist-1"),
+      inputIntent: "turn_start",
+      text: "Check status",
+      attachments: [],
+      createdBy: "agent",
+      creationSource: "mcp",
+      envelope: {
+        origin: "inter_thread",
+        relation: "peer",
+        senderThreadId: ThreadId.make("thread:peer-1"),
+      },
+    });
+    assert.isNotNull(item);
+    assert.include(item!.text, "origin: inter_thread");
+    assert.include(item!.text, "human_presence: unknown");
+    assert.include(item!.text, "Check status");
+  });
+
+  it("keeps Codex additionalContext entries below 4,000 bytes with provenance rules included", () => {
+    const sections = t3CodeOrchestrationSections(true, { themeRouting: true, widgetRouting: true });
+    assert.isTrue(sections.some((section) => section.includes("<deva_envelope")));
+    assert.isTrue(sections.some((section) => section.includes("<deva_body")));
+
+    const context = buildCodexAdditionalContext(
+      { model: "gpt-5.3-codex", modelName: "GPT-5.3 Codex", reasoningEffort: "high" },
+      { nativeSubagents: true, homeWidgets: true },
+    );
+    for (const [key, entry] of Object.entries(context)) {
+      const bytes = Buffer.byteLength(entry.value, "utf8");
+      assert.isAtMost(
+        bytes,
+        CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+        `${key} exceeded Codex 4,000 byte cap (${bytes} bytes)`,
+      );
+    }
+  });
+
+  it("maps envelope.origin accurately in codexTurnTrigger", () => {
+    const makeTurn = (
+      message: Partial<ProviderAdapter.ProviderAdapterTurnMessage>,
+    ): ProviderAdapter.ProviderAdapterTurnInput =>
+      ({
+        message: {
+          messageId: MessageId.make("msg:trigger"),
+          text: "hello",
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "server",
+          ...message,
+        },
+      }) as ProviderAdapter.ProviderAdapterTurnInput;
+
+    assert.strictEqual(
+      codexTurnTrigger(makeTurn({ envelope: { origin: "human", channel: "web" } })),
+      "user",
+    );
+    assert.strictEqual(
+      codexTurnTrigger(makeTurn({ envelope: { origin: "inter_thread", relation: "peer" } })),
+      "agent",
+    );
+    assert.strictEqual(
+      codexTurnTrigger(
+        makeTurn({ envelope: { origin: "system_event", eventType: "thread.settled" } }),
+      ),
+      "automation",
+    );
+    // Legacy provider continuation without explicit envelope keeps undefined.
+    assert.isUndefined(
+      codexTurnTrigger(makeTurn({ createdBy: "agent", creationSource: "provider" })),
+    );
+  });
+});
