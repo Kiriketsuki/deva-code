@@ -55,7 +55,7 @@ class ComposerPasteTest {
   @Config(sdk = [33, 36])
   fun sentImageCopySurvivesAClipboardBridgeDroppingHtml() {
     val id = "file_sent-image"
-    val copiedText = "Review this image\n ![android-smoke.png](t3-context://v1/image/$id)"
+    val copiedText = "Review this image\n ![android-smoke.png](deva-context://v1/image/$id)"
     val fragment = """
       {
         "version": 1,
@@ -307,8 +307,8 @@ class ComposerPasteTest {
 
   @Test
   fun attachContextClipboardPreservesExistingRichHtml() {
-    val copied = "Bold [short](t3-context://v1/file/file_1)"
-    val canonical = "Bold [index.ts](t3-context://v1/file/file_1)"
+    val copied = "Bold [short](deva-context://v1/file/file_1)"
+    val canonical = "Bold [index.ts](deva-context://v1/file/file_1)"
     val fragment =
       """{"version":1,"source":{"environmentId":"env-1"},""" +
         """"records":[{"contextId":"file_1","kind":"file","label":"index.ts"}]}"""
@@ -316,7 +316,7 @@ class ComposerPasteTest {
       ClipData.newHtmlText(
         "EnrichedMarkdown",
         copied,
-        "<html><body><b>Bold</b> <a href=\"t3-context://v1/file/file_1\">short</a></body></html>"
+        "<html><body><b>Bold</b> <a href=\"deva-context://v1/file/file_1\">short</a></body></html>"
       )
     )
 
@@ -331,7 +331,7 @@ class ComposerPasteTest {
 
   @Test
   fun attachContextClipboardAddsMetadataWhenBodyMentionsFragmentAttribute() {
-    val copied = "Check data-t3-context-fragment=foo and [index.ts](t3-context://v1/file/file_1)"
+    val copied = "Check data-t3-context-fragment=foo and [index.ts](deva-context://v1/file/file_1)"
     val fragment =
       """{"version":1,"source":{"environmentId":"env-1"},""" +
         """"records":[{"contextId":"file_1","kind":"file","label":"index.ts"}]}"""
@@ -369,7 +369,7 @@ class ComposerPasteTest {
 
     T3ComposerClipboard.attach(
       context,
-      "Bold [index.ts](t3-context://v1/file/file_1)",
+      "Bold [index.ts](deva-context://v1/file/file_1)",
       fragment
     )
 

@@ -4680,7 +4680,7 @@ describe("OrchestratorMcpService thread stop", () => {
   });
 
   it.effect(
-    "t3_thread_interrupt stop reports the run it interrupted on a running turn with a queued message",
+    "deva_thread_interrupt stop reports the run it interrupted on a running turn with a queued message",
     () =>
       Effect.gen(function* () {
         const cwd = yield* checkpointWorkspace("mcp-thread-stop");
@@ -4900,7 +4900,7 @@ describe("OrchestratorMcpService thread stop", () => {
           const childTurn = (yield* orchestrator.getThreadProjection(childThreadId))
             .providerTurns[0]!;
 
-          // Parent ends its turn while delegate runs: t3_thread_list exposes an id task_status accepts.
+          // Parent ends its turn while delegate runs: deva_thread_list exposes an id task_status accepts.
           const parent = turns.find((entry) => entry.turn.threadId === parentThreadId)!;
           const parentTurn = (yield* orchestrator.getThreadProjection(parentThreadId))
             .providerTurns[0]!;

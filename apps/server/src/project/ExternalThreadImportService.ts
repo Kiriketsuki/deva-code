@@ -1075,7 +1075,7 @@ const make = Effect.gen(function* () {
         const page: PeerProjectListResult = yield* peerMcpClient
           .call({
             environmentId: peerEnvironmentId,
-            tool: "t3_project_list",
+            tool: "deva_project_list",
             arguments: { cursor, limit: PEER_READ_PAGE_LIMIT },
             limits: PEER_READ_LIMITS,
             success: PeerProjectListResult,
@@ -1122,7 +1122,7 @@ const make = Effect.gen(function* () {
     const listed = yield* peerMcpClient
       .call({
         environmentId: input.peerEnvironmentId,
-        tool: "t3_thread_list",
+        tool: "deva_thread_list",
         arguments: {
           ...(input.projectId !== undefined
             ? { projectId: input.projectId }
@@ -1185,7 +1185,7 @@ const make = Effect.gen(function* () {
         const page: OrchestratorMcpThreadReadResult = yield* peerMcpClient
           .call({
             environmentId: input.peerEnvironmentId,
-            tool: "t3_thread_read",
+            tool: "deva_thread_read",
             arguments: {
               threadId: input.threadId,
               itemId: input.itemId,
@@ -1223,7 +1223,7 @@ const make = Effect.gen(function* () {
       const page: OrchestratorMcpThreadReadResult = yield* peerMcpClient
         .call({
           environmentId: peerEnvironmentId,
-          tool: "t3_thread_read",
+          tool: "deva_thread_read",
           arguments: {
             threadId,
             view: "messages",

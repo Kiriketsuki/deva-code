@@ -23,7 +23,7 @@ import * as AgentSessionScanner from "../../../project/AgentSessionScanner.ts";
 import * as ExternalThreadImportService from "../../../project/ExternalThreadImportService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
-const LocalT3ScanTool = Tool.make("t3_import_local_t3_scan", {
+const LocalT3ScanTool = Tool.make("deva_import_local_t3_scan", {
   description: "Scan a local T3 Code statev2.sqlite database read-only and list its projects.",
   parameters: LocalT3ScanInput,
   success: LocalT3ScanResult,
@@ -37,7 +37,7 @@ const LocalT3ScanTool = Tool.make("t3_import_local_t3_scan", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
 
-const LocalT3ListTool = Tool.make("t3_import_local_t3_list", {
+const LocalT3ListTool = Tool.make("deva_import_local_t3_list", {
   description: "List threads in a local T3 Code SQLite database read-only.",
   parameters: LocalT3ListThreadsInput,
   success: LocalT3ListThreadsResult,
@@ -51,7 +51,7 @@ const LocalT3ListTool = Tool.make("t3_import_local_t3_list", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
 
-const LocalT3RunTool = Tool.make("t3_import_local_t3_run", {
+const LocalT3RunTool = Tool.make("deva_import_local_t3_run", {
   description: "Import selected threads from a local T3 Code SQLite database without modifying it.",
   parameters: LocalT3ImportThreadsInput,
   success: ExternalThreadImportBatchResult,
@@ -64,7 +64,7 @@ const LocalT3RunTool = Tool.make("t3_import_local_t3_run", {
   ],
 }).annotate(Tool.Destructive, false);
 
-const PeerImportProjectsTool = Tool.make("t3_import_peer_projects", {
+const PeerImportProjectsTool = Tool.make("deva_import_peer_projects", {
   description: "List projects on a linked machine and match them to local repositories.",
   parameters: PeerImportListProjectsInput,
   success: PeerImportListProjectsResult,
@@ -78,7 +78,7 @@ const PeerImportProjectsTool = Tool.make("t3_import_peer_projects", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
 
-const PeerImportListTool = Tool.make("t3_import_peer_list", {
+const PeerImportListTool = Tool.make("deva_import_peer_list", {
   description: "List threads on a linked machine for non-destructive pull.",
   parameters: PeerImportListThreadsInput,
   success: PeerImportListThreadsResult,
@@ -92,7 +92,7 @@ const PeerImportListTool = Tool.make("t3_import_peer_list", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
 
-const PeerImportPullTool = Tool.make("t3_import_peer_pull", {
+const PeerImportPullTool = Tool.make("deva_import_peer_pull", {
   description: "Pull selected threads from a linked machine without altering the remote copy.",
   parameters: PeerImportThreadsInput,
   success: ExternalThreadImportBatchResult,
@@ -105,7 +105,7 @@ const PeerImportPullTool = Tool.make("t3_import_peer_pull", {
   ],
 }).annotate(Tool.Destructive, false);
 
-const CliImportScanTool = Tool.make("t3_import_cli_scan", {
+const CliImportScanTool = Tool.make("deva_import_cli_scan", {
   description: "Scan local Claude Code, Codex, and Pi CLI transcripts.",
   success: AgentSessionScanResult,
   failure: OrchestratorMcpFailure,
@@ -118,7 +118,7 @@ const CliImportScanTool = Tool.make("t3_import_cli_scan", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
 
-const CliImportRunTool = Tool.make("t3_import_cli_run", {
+const CliImportRunTool = Tool.make("deva_import_cli_run", {
   description: "Import recent Claude Code, Codex, or Pi CLI sessions into a project.",
   parameters: AgentSessionImportInput,
   success: AgentSessionImportResult,

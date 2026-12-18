@@ -2667,12 +2667,12 @@ function splitClaudeSleepTimerSteps(tail: string): string[] | undefined {
 const LISTED_BACKGROUND_TASK_IDS_MAX = 256;
 
 // Claude Code defers most MCP tools behind ToolSearch, and the system prompt tells it when
-// to reach for t3_background_wait.
+// to reach for deva_background_wait.
 const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
 
 ### Background work you wait on
 
-To wait for a background command or Monitor, call \`t3_background_wait\` with \`taskIds: ["<id>"]\` before ending your turn. If only the user can end it (a sign-in), add \`needsUserAction: true\`. Do not mark work you leave running, or PRs.
+To wait for a background command or Monitor, call \`deva_background_wait\` with \`taskIds: ["<id>"]\` before ending your turn. If only the user can end it (a sign-in), add \`needsUserAction: true\`. Do not mark work you leave running, or PRs.
 `;
 
 // Claude 5.1+ returns text written before a tool call as a progress update, which the API
@@ -2948,39 +2948,38 @@ const readClaudeAppendSystemPromptFile = Effect.fnUntraced(function* (input: {
     );
 });
 
-export const CLAUDE_T3_MCP_TOOL_WILDCARD = "mcp__t3-code__*";
+export const CLAUDE_T3_MCP_TOOL_WILDCARD = "mcp__deva-code__*";
 
 // Keep in sync with OrchestratorToolkit Tool.Readonly annotations; ClaudeAdapter.test.ts checks this.
 export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
-  "mcp__t3-code__orchestrator_capabilities",
-  "mcp__t3-code__list_scheduled_tasks",
-  "mcp__t3-code__t3_background_wait",
-  "mcp__t3-code__t3_thread_list",
-  "mcp__t3-code__t3_thread_wait",
-  "mcp__t3-code__t3_worktree_status",
-  "mcp__t3-code__t3_worktree_list",
-  "mcp__t3-code__t3_project_list",
-  "mcp__t3-code__t3_project_read",
-  "mcp__t3-code__t3_thread_search",
-  "mcp__t3-code__t3_preview_list",
-  "mcp__t3-code__t3_environment_read",
-  "mcp__t3-code__t3_environment_links",
-  "mcp__t3-code__t3_import_local_t3_scan",
-  "mcp__t3-code__t3_import_local_t3_list",
-  "mcp__t3-code__t3_import_peer_projects",
-  "mcp__t3-code__t3_import_peer_list",
-  "mcp__t3-code__t3_import_cli_scan",
-  "mcp__t3-code__t3_mcp_servers_read",
-  "mcp__t3-code__t3_theme_read",
-  "mcp__t3-code__t3_widget_list",
-  "mcp__t3-code__html_preview",
-  "mcp__t3-code__html_render",
-  "mcp__t3-code__send_to_user",
-  "mcp__t3-code__t3_submit_output",
+  "mcp__deva-code__orchestrator_capabilities",
+  "mcp__deva-code__list_scheduled_tasks",
+  "mcp__deva-code__deva_background_wait",
+  "mcp__deva-code__deva_thread_list",
+  "mcp__deva-code__deva_thread_wait",
+  "mcp__deva-code__deva_worktree_status",
+  "mcp__deva-code__deva_worktree_list",
+  "mcp__deva-code__deva_project_list",
+  "mcp__deva-code__deva_project_read",
+  "mcp__deva-code__deva_thread_search",
+  "mcp__deva-code__deva_environment_read",
+  "mcp__deva-code__deva_environment_links",
+  "mcp__deva-code__deva_import_local_t3_scan",
+  "mcp__deva-code__deva_import_local_t3_list",
+  "mcp__deva-code__deva_import_peer_projects",
+  "mcp__deva-code__deva_import_peer_list",
+  "mcp__deva-code__deva_import_cli_scan",
+  "mcp__deva-code__deva_mcp_servers_read",
+  "mcp__deva-code__deva_theme_read",
+  "mcp__deva-code__deva_widget_list",
+  "mcp__deva-code__html_preview",
+  "mcp__deva-code__html_render",
+  "mcp__deva-code__send_to_user",
+  "mcp__deva-code__deva_submit_output",
 ];
 
-// The name this adapter registers T3's MCP server under, and so the one Claude gives for it.
-const CLAUDE_T3_MCP_SERVER = "t3-code";
+// The name this adapter registers Deva's MCP server under, and so the one Claude gives for it.
+const CLAUDE_T3_MCP_SERVER = "deva-code";
 
 // request_secret can wait an hour; exceed Claude's default 60 s timeout.
 export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
@@ -10230,7 +10229,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const { liveQuery, toolCall } = input;
             if (
               !toolCall.toolName.startsWith("mcp__") ||
-              toolCall.toolName.startsWith("mcp__t3-code__") ||
+              toolCall.toolName.startsWith("mcp__deva-code__") ||
               !claudeSupportsMcpApps(liveQuery.capabilities)
             ) {
               return undefined;

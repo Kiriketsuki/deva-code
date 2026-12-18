@@ -23,7 +23,7 @@ test(
     await composer.tap();
     await browser.evaluate((threadId: string) => {
       const environmentId = decodeURIComponent(window.location.pathname.split("/")[1]!);
-      const link = `<t3-thread://v2/${environmentId}/${threadId}>`;
+      const link = `<deva-thread://v2/${environmentId}/${threadId}>`;
       const clipboardData = new DataTransfer();
       clipboardData.setData("text/plain", `\uFEFF~~~\n${link}\n~~~\n${link}`);
       const editor = document.activeElement;
