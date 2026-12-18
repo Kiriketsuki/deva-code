@@ -1,7 +1,7 @@
 import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
 import { buildRuntimeInstructions } from "@deva/provider-core/server/runtimeInstructions";
 
-import { t3CodeOrchestrationSections } from "@deva/provider-core/server/orchestrationInstructions";
+import { devaCodeOrchestrationSections } from "@deva/provider-core/server/orchestrationInstructions";
 
 /** Codex silently truncates additionalContext values over 1,000 tokens, counted as UTF-8 bytes / 4. */
 export const CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES = 4_000;
@@ -30,9 +30,10 @@ export function buildCodexAdditionalContext(
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
   return {
     ...Object.fromEntries(
-      t3CodeOrchestrationSections(availability.nativeSubagents, {
+      devaCodeOrchestrationSections(availability.nativeSubagents, {
         themeRouting: true,
         widgetRouting: availability.homeWidgets === true,
+        nativeToolHint: "codex",
       }).map((section, index) => [
         `deva_code_orchestration_${String(index + 1).padStart(2, "0")}`,
         { kind: "application" as const, value: section },
