@@ -67,6 +67,7 @@ import {
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import * as ThreadConstitutionService from "./ThreadConstitutionService.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import { userFacingDatabaseErrorMessage } from "./UserFacingErrors.ts";
 
@@ -776,6 +777,7 @@ export const layer: Layer.Layer<
   | ProviderEventIngestor.ProviderEventIngestorV2
   | ServerSettings.ServerSettingsService
   | McpAppModelContext.McpAppModelContext
+  | ThreadConstitutionService.ThreadConstitutionService
   | TurnItemPositionStore.TurnItemPositionStoreV2
   | ThreadCommandExecutor.ThreadCommandExecutor
   | Path.Path
@@ -796,6 +798,7 @@ export const layer: Layer.Layer<
       Effect.orElseSucceed(() => true),
     );
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const threadConstitutionService = yield* ThreadConstitutionService.ThreadConstitutionService;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const finalizationObserver = yield* RunFinalizationService.RunFinalizationObserver;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
@@ -2490,6 +2493,9 @@ export const layer: Layer.Layer<
                 mcpAppModelContext,
                 input.run.threadId,
               );
+              const threadConstitution = yield* threadConstitutionService.forProvider(
+                input.run.threadId,
+              );
               // Ingestion can settle the run during the context read. A failed
               // ownership read fails the start below.
               const shouldStart =
@@ -2497,13 +2503,13 @@ export const layer: Layer.Layer<
                   ? Exit.succeed(true)
                   : yield* Effect.exit(input.shouldStartProviderTurn());
               if (Exit.isSuccess(shouldStart) && !shouldStart.value) return null;
-              return { providerEventFiber, appContext, shouldStart };
+              return { providerEventFiber, appContext, threadConstitution, shouldStart };
             }),
           (fiber, exit) =>
             Exit.isFailure(exit) || exit.value === null ? Fiber.interrupt(fiber) : Effect.void,
         );
         if (prepared === null) return;
-        const { providerEventFiber, appContext, shouldStart } = prepared;
+        const { providerEventFiber, appContext, threadConstitution, shouldStart } = prepared;
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -2524,6 +2530,7 @@ export const layer: Layer.Layer<
           message: input.message,
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
+          ...(threadConstitution === undefined ? {} : { threadConstitution }),
           ...(appContext.length === 0 ? {} : { appContext }),
           ...(input.readLatestProviderTurnOrdinal === undefined
             ? {}

@@ -121,6 +121,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
   hierarchyParentThreadId: "keep",
   hierarchyRole: "keep",
   toolOverrides: "keep",
+  constitutionSummary: "keep",
   lastVisitedAt: "null",
   opens: "null",
   titleRegeneration: "null",

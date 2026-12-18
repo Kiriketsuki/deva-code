@@ -1,8 +1,10 @@
 import * as NodeAssert from "node:assert/strict";
 import { describe, it } from "vite-plus/test";
+import { renderThreadConstitutionPrompt } from "@deva/contracts";
 
 import {
   buildCodexAdditionalContext,
+  buildCodexConstitutionContext,
   CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
 } from "./CodexDeveloperInstructions.ts";
 
@@ -26,5 +28,46 @@ describe("buildCodexAdditionalContext", () => {
         }
       },
     );
+  });
+
+  it("emits numbered kind:'application' constitution sections strictly under 4,000 UTF-8 bytes and drops them when cleared", () => {
+    const rendered = renderThreadConstitutionPrompt({
+      role: "build",
+      threadDoc: "Section rule 🚀日本語.\n\n".repeat(350),
+    });
+    const context = buildCodexAdditionalContext({ model: "gpt-5-codex" }, true, {
+      role: "build",
+      revision: 1,
+      renderedText: rendered.text,
+      sections: rendered.sections,
+      truncated: rendered.truncated,
+    });
+
+    const constitutionKeys = Object.keys(context).filter((k) =>
+      k.startsWith("deva_code_constitution_"),
+    );
+    NodeAssert.ok(constitutionKeys.length >= 2);
+    NodeAssert.equal(constitutionKeys[0], "deva_code_constitution_01");
+    NodeAssert.equal(constitutionKeys[1], "deva_code_constitution_02");
+    for (const key of constitutionKeys) {
+      const entry = context[key]!;
+      NodeAssert.equal(entry.kind, "application");
+      const bytes = Buffer.byteLength(entry.value, "utf8");
+      NodeAssert.ok(
+        bytes <= CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+        `${key} exceeded 4,000 bytes: ${bytes}`,
+      );
+    }
+
+    // Cleared constitution produces no entries
+    const cleared = buildCodexConstitutionContext({
+      role: "none",
+      revision: 2,
+      renderedText: "",
+      sections: [],
+      truncated: false,
+      cleared: true,
+    });
+    NodeAssert.deepEqual(cleared, {});
   });
 });

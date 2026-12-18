@@ -57,6 +57,7 @@ import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as ThreadConstitutionService from "./ThreadConstitutionService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -163,6 +164,7 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       McpAppModelContext.layer,
+      ThreadConstitutionService.layer,
       layerCheckpointServiceProvided,
       layerEventSink,
       ThreadViewers.layer,
@@ -241,6 +243,7 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       layerProviderSessionManagerProvided,
       ProviderSwitchService.layer,
       layerRunExecutionServiceProvided,
+      ThreadConstitutionService.layer,
       ThreadForkService.layer,
     ),
   ),
@@ -394,6 +397,7 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
  */
 export const layerCore = Layer.mergeAll(
   BackgroundCompactionService.layer,
+  ThreadConstitutionService.layer,
   layerOrchestratorProvided,
   layerMcpAppRequestsProvided,
   layerMcpSignInProvided,

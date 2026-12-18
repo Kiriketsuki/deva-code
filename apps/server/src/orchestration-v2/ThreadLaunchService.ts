@@ -21,6 +21,7 @@ import {
   type ProviderInteractionMode,
   type ThreadGroup,
   type ThreadHierarchyRole,
+  type ThreadConstitutionInput,
   type ThreadToolOverrides,
   ProjectId,
   type RunId,
@@ -121,6 +122,7 @@ export interface ThreadLaunchInput {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly toolOverrides?: ThreadToolOverrides;
+  readonly constitution?: ThreadConstitutionInput;
   /** The group a new thread starts in. */
   readonly group?: ThreadGroup;
   readonly hierarchyParentThreadId?: ThreadId | null;
@@ -1685,6 +1687,7 @@ const make = Effect.gen(function* () {
               branch: initialBranch,
               worktreePath: initialWorktreePath,
               ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
+              ...(input.constitution === undefined ? {} : { constitution: input.constitution }),
               ...(input.group === undefined ? {} : { group: input.group }),
               ...(input.hierarchyParentThreadId === undefined
                 ? {}

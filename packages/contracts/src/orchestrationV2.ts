@@ -49,6 +49,7 @@ import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { ThreadGroup, ThreadHierarchyRole, sameThreadGroup } from "./threadTopology.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
+import { ThreadConstitutionInput, ThreadConstitutionSummary } from "./threadConstitution.ts";
 import {
   OrchestrationSearchThreadsInput,
   OrchestrationSearchThreadsResult,
@@ -630,6 +631,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   hierarchyRole: Schema.optional(Schema.NullOr(ThreadHierarchyRole)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** Lightweight summary of the thread's role and constitution doc (never includes full threadDoc). */
+  constitutionSummary: Schema.optional(ThreadConstitutionSummary),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -1351,6 +1354,8 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
   ),
   /** MCP app notes already in the Claude session's history: note key to a digest of its text. */
   claudeDeliveredAppContext: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  /** Last thread constitution revision delivered to this Claude session. */
+  claudeDeliveredConstitutionRevision: Schema.optional(NonNegativeInt),
 });
 export type OrchestrationV2ProviderThreadNativeMetadata =
   typeof OrchestrationV2ProviderThreadNativeMetadata.Type;
@@ -2732,6 +2737,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   hierarchyRole: Schema.optional(Schema.NullOr(ThreadHierarchyRole)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** Lightweight summary of the thread's role and constitution doc (never includes full threadDoc). */
+  constitutionSummary: Schema.optional(ThreadConstitutionSummary),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   opens: Schema.optional(LenientThreadOpens),
   titleRegeneration: Schema.optional(
@@ -2822,6 +2829,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   hierarchyParentThreadId: OrchestrationV2ThreadShell.fields.hierarchyParentThreadId,
   hierarchyRole: OrchestrationV2ThreadShell.fields.hierarchyRole,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
+  constitutionSummary: OrchestrationV2ThreadShell.fields.constitutionSummary,
   lastVisitedAt: OrchestrationV2ThreadShell.fields.lastVisitedAt,
   opens: OrchestrationV2ThreadShell.fields.opens,
   titleRegeneration: OrchestrationV2ThreadShell.fields.titleRegeneration,
@@ -3494,6 +3502,8 @@ export const OrchestrationV2Command = Schema.Union([
     branch: Schema.NullOr(GitRefName),
     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
     toolOverrides: Schema.optional(ThreadToolOverrides),
+    /** Initial role and persistent constitution document for the new thread. */
+    constitution: Schema.optional(ThreadConstitutionInput),
     /** The group the new thread starts in. Ignored while Thread groups is off. */
     group: Schema.optional(ThreadGroup),
     /** Optional organizational parent thread id; distinct from immutable fork/subagent lineage. */
@@ -4430,6 +4440,8 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   group: Schema.optional(ThreadGroup),
   hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
   hierarchyRole: Schema.optional(Schema.NullOr(ThreadHierarchyRole)),
+  /** Initial role and persistent constitution document for the new thread. */
+  constitution: Schema.optional(ThreadConstitutionInput),
   initialMessage: Schema.optional(
     Schema.Struct({
       messageId: Schema.optional(MessageId),

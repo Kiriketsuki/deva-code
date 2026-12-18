@@ -100,6 +100,7 @@ import {
   RuntimeRequestId,
   ThreadLinkedPullRequest,
   ThreadId,
+  summarizeThreadConstitution,
   TurnItemId,
   TrimmedNonEmptyString,
   managedRuntimeModeCeilingMessage,
@@ -155,6 +156,7 @@ import {
   SHARED_WORKSPACE_RESTORE_MESSAGE,
 } from "./CheckpointRestoreSafety.ts";
 import { CheckpointServiceV2 } from "./CheckpointService.ts";
+import * as ThreadConstitutionService from "./ThreadConstitutionService.ts";
 import {
   CanRememberProjectApproval,
   CommandPolicyV2,
@@ -1966,6 +1968,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .resolve({ thread, modelSelection, includeWorkspace: false })
       .pipe(Effect.map((policy) => policy.cwd));
   const threadForkService = yield* ThreadForkServiceV2;
+  const threadConstitution = yield* ThreadConstitutionService.ThreadConstitutionService;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   // Usage snapshots repeat the running turn. Once the queue is empty, only parking
   // another steer under the thread lock can give this attempt something to deliver.
@@ -4720,6 +4723,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
     }
+    const initializedConstitution =
+      command.constitution === undefined
+        ? undefined
+        : yield* threadConstitution
+            .initializeForThread(command.threadId, command.constitution)
+            .pipe(mapDispatchError(command));
+    const constitutionSummary =
+      initializedConstitution === undefined
+        ? undefined
+        : summarizeThreadConstitution(initializedConstitution);
     const thread: OrchestrationV2AppThread = {
       createdBy: command.createdBy,
       creationSource: command.creationSource,
@@ -4734,6 +4747,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       branch: command.branch,
       worktreePath: command.worktreePath,
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
+      ...(constitutionSummary === undefined ? {} : { constitutionSummary }),
       ...(group === undefined ? {} : { group }),
       ...(hierarchyParentThreadId === null ? {} : { hierarchyParentThreadId }),
       ...(hierarchyRole === null ? {} : { hierarchyRole }),
@@ -20477,6 +20491,7 @@ export const layer: Layer.Layer<
   | RuntimePolicyV2
   | ServerSettings.ServerSettingsService
   | TaskFolderStore.TaskFolderStore
+  | ThreadConstitutionService.ThreadConstitutionService
   | ThreadForkServiceV2
 > = Layer.effect(OrchestratorV2, makeOrchestrator()).pipe(
   // Layers memoize by reference, so this is the tracker ThreadLaunchService holds workspaces in.

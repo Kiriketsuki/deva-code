@@ -12,6 +12,7 @@ import {
   PI_T3_COMPACTION_EXTENSION_SOURCE,
   PI_T3_COMPACTION_POINT_COMMAND,
   PI_T3_COMPACTION_POINT_STATUS,
+  PI_T3_CONSTITUTION_COMMAND,
   PI_T3_MCP_EXTENSION_SOURCE,
   PI_T3_PREPARED_COMPACTION_COMMAND,
   PI_T3_SERVICE_TIER_COMMAND,
@@ -133,6 +134,62 @@ describe("Pi orchestration prompt section", () => {
     bridge.restoreActiveTools([...bridge.getActiveTools(), "subagent"]);
     await start();
     assert.include(sections.deva_code_orchestration, devaCodeOrchestrationSections(true)[0]!);
+  });
+
+  it("updates and clears sections.deva_code_constitution via PI_T3_CONSTITUTION_COMMAND", async () => {
+    const handlers = new Map<string, (...args: Array<any>) => any>();
+    const commands = new Map<string, CommandHandler>();
+    const source = NodeModule.stripTypeScriptTypes(
+      PI_T3_MCP_EXTENSION_SOURCE.replace(/^import .*;$/gm, "").replace(
+        "export default async function",
+        "async function",
+      ),
+    );
+    await NodeVM.runInNewContext(`${source}\nt3McpExtension(pi)`, {
+      process: { env: {} },
+      Buffer,
+      pi: {
+        on: (name: string, handler: (...args: Array<any>) => any) => handlers.set(name, handler),
+        registerCommand: (name: string, options: { handler: CommandHandler }) =>
+          commands.set(name, options.handler),
+        getActiveTools: () => [],
+        getCommands: () => [],
+      },
+    });
+    const setConstitution = commands.get(PI_T3_CONSTITUTION_COMMAND);
+    const beforeAgentStart = handlers.get("before_agent_start");
+    assert.isDefined(setConstitution);
+    assert.isDefined(beforeAgentStart);
+
+    const sections: Record<string, string> = {};
+    const ctx = { ui: { notify: assert.fail } };
+
+    // Initially absent
+    beforeAgentStart!({ systemPrompt: "base", systemPromptOptions: { sections } }, ctx);
+    assert.isUndefined(sections.deva_code_constitution);
+
+    // Revision 1 set via base64 IPC
+    const rev1 = "## Thread Role: Build\n\nStay scoped to Wave A.";
+    await setConstitution!(Buffer.from(rev1, "utf8").toString("base64"));
+    beforeAgentStart!({ systemPrompt: "base", systemPromptOptions: { sections } }, ctx);
+    assert.strictEqual(sections.deva_code_constitution, rev1);
+
+    // Revision 2 update replaces section cleanly
+    const rev2 = "## Thread Role: Review\n\nVerify all 6 adapters.";
+    await setConstitution!(Buffer.from(rev2, "utf8").toString("base64"));
+    beforeAgentStart!({ systemPrompt: "base", systemPromptOptions: { sections } }, ctx);
+    assert.strictEqual(sections.deva_code_constitution, rev2);
+
+    // Fallback when systemPromptOptions.sections is unavailable appends to systemPrompt
+    const fallbackResult = beforeAgentStart!({ systemPrompt: "base" }, ctx) as {
+      systemPrompt: string;
+    };
+    assert.include(fallbackResult.systemPrompt, rev2);
+
+    // Clearing removes section
+    await setConstitution!("");
+    beforeAgentStart!({ systemPrompt: "base", systemPromptOptions: { sections } }, ctx);
+    assert.isUndefined(sections.deva_code_constitution);
   });
 });
 
