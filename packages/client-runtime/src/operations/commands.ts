@@ -27,6 +27,7 @@ import {
   type RunId,
   type RuntimeMode,
   type RuntimeRequestId,
+  type ThreadConstitutionInput,
   type ThreadGroup,
   type ThreadHierarchyRole,
   type ThreadId,
@@ -107,6 +108,7 @@ export interface CreateThreadInput extends CommandMetadata {
   readonly interactionMode: ProviderInteractionMode;
   readonly branch: string | null;
   readonly worktreePath: string | null;
+  readonly constitution?: ThreadConstitutionInput;
 }
 
 export interface ThreadCommandInput extends CommandMetadata {
@@ -203,6 +205,8 @@ interface StartThreadBootstrap {
     readonly createdAt: string;
     /** The group the new thread starts in. */
     readonly group?: ThreadGroup;
+    /** Initial role and persistent constitution document for the new thread. */
+    readonly constitution?: ThreadConstitutionInput;
   };
   /**
    * Avoids a round trip to fetch thread metadata when preparing a worktree for a loaded thread.
@@ -595,6 +599,7 @@ export const createThread = Effect.fn("EnvironmentCommands.createThread")(functi
     interactionMode: input.interactionMode,
     branch: input.branch,
     worktreePath: input.worktreePath,
+    ...(input.constitution === undefined ? {} : { constitution: input.constitution }),
   });
 });
 
@@ -921,6 +926,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       interactionMode: input.interactionMode,
       workspaceStrategy,
       ...(bootstrap?.group === undefined ? {} : { group: bootstrap.group }),
+      ...(bootstrap?.constitution === undefined ? {} : { constitution: bootstrap.constitution }),
       initialMessage: {
         messageId: input.message.messageId,
         text: input.message.text,

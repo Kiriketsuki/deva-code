@@ -29,6 +29,7 @@ import {
   PastedTextAttachmentSource,
   type PreviewAnnotationPayload,
   RuntimeMode,
+  ThreadConstitutionInput,
   ThreadContextRecord,
   ThreadGroup,
   sameThreadGroup,
@@ -480,6 +481,7 @@ const PersistedDraftThreadState = Schema.Struct({
   ),
   worktreeRepositories: Schema.optionalKey(Schema.Array(Schema.String)),
   group: Schema.optionalKey(ThreadGroup),
+  constitution: Schema.optionalKey(ThreadConstitutionInput),
   promotedTo: Schema.optionalKey(
     Schema.NullOr(
       Schema.Struct({
@@ -591,6 +593,8 @@ export interface DraftSessionState {
    * own draft for the project: it is never the one an ordinary New thread opens.
    */
   group?: ThreadGroup;
+  /** Initial role and persistent constitution document for the new thread. */
+  constitution?: ThreadConstitutionInput;
   promotedTo?: ScopedThreadRef | null;
 }
 
@@ -672,6 +676,8 @@ interface ComposerDraftStoreState {
       checkoutPullRequest?: DraftCheckoutPullRequest | null;
       /** Omitted keeps the draft's group. */
       group?: ThreadGroup | null;
+      /** Omitted keeps the draft's constitution; null clears it. */
+      constitution?: ThreadConstitutionInput | null;
     },
   ) => void;
   setProjectDraftThreadId: (
@@ -708,6 +714,7 @@ interface ComposerDraftStoreState {
       loadBalancedEnvironmentId?: EnvironmentId | null;
       checkoutPullRequest?: DraftCheckoutPullRequest | null;
       worktreeRepositories?: ReadonlyArray<string> | null;
+      constitution?: ThreadConstitutionInput | null;
     },
   ) => void;
   clearProjectDraftThreadId: (projectRef: ScopedProjectRef) => void;
@@ -1819,6 +1826,7 @@ function createDraftThreadState(
     loadBalancedEnvironmentId?: EnvironmentId | null;
     checkoutPullRequest?: DraftCheckoutPullRequest | null;
     group?: ThreadGroup | null;
+    constitution?: ThreadConstitutionInput | null;
   },
 ): DraftThreadState {
   const projectChanged =
@@ -1849,6 +1857,8 @@ function createDraftThreadState(
     projectChanged,
   );
   const group = options?.group === undefined ? existingThread?.group : options.group;
+  const constitution =
+    options?.constitution === undefined ? existingThread?.constitution : options.constitution;
   return {
     threadId,
     environmentId: projectRef.environmentId,
@@ -1881,6 +1891,7 @@ function createDraftThreadState(
       ? { worktreeRepositories: existingThread.worktreeRepositories }
       : {}),
     ...(group ? { group } : {}),
+    ...(constitution ? { constitution } : {}),
     promotedTo: null,
   };
 }
@@ -1925,6 +1936,25 @@ function isDraftThreadPromoting(draftThread: DraftThreadState | null | undefined
   return draftThread?.promotedTo !== null && draftThread?.promotedTo !== undefined;
 }
 
+function sameThreadConstitutionInput(
+  left: ThreadConstitutionInput | undefined,
+  right: ThreadConstitutionInput | undefined,
+): boolean {
+  if (left === right) return true;
+  if (left === undefined || right === undefined) return false;
+  const leftOverrides = left.rolePresetOverrides;
+  const rightOverrides = right.rolePresetOverrides;
+  const overridesEqual =
+    leftOverrides === rightOverrides ||
+    (leftOverrides != null &&
+      rightOverrides != null &&
+      leftOverrides.customLabel === rightOverrides.customLabel &&
+      leftOverrides.titlePrefix === rightOverrides.titlePrefix &&
+      leftOverrides.promptOverride === rightOverrides.promptOverride &&
+      leftOverrides.disableDefaultPrompt === rightOverrides.disableDefaultPrompt);
+  return left.role === right.role && left.threadDoc === right.threadDoc && overridesEqual;
+}
+
 function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThreadState): boolean {
   return (
     !!left &&
@@ -1945,6 +1975,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     checkoutPullRequestsEqual(left.checkoutPullRequest, right.checkoutPullRequest) &&
     worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
     sameThreadGroup(left.group, right.group) &&
+    sameThreadConstitutionInput(left.constitution, right.constitution) &&
     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
   );
 }
@@ -2140,6 +2171,9 @@ function normalizePersistedDraftThreads(
             }
           : {}),
         ...(isThreadGroup(candidateDraftThread.group) ? { group: candidateDraftThread.group } : {}),
+        ...(isThreadConstitutionInput(candidateDraftThread.constitution)
+          ? { constitution: candidateDraftThread.constitution }
+          : {}),
         promotedTo,
       };
     }
@@ -2213,6 +2247,7 @@ function normalizePersistedDraftThreads(
 }
 
 const isThreadGroup = Schema.is(ThreadGroup);
+const isThreadConstitutionInput = Schema.is(ThreadConstitutionInput);
 const decodePersistedModelSelection = Schema.decodeUnknownOption(ModelSelection);
 
 /** Storage v3-v5 wrote `provider` and object-shaped options; the schema upgrades both. */
@@ -2997,6 +3032,9 @@ function toHydratedDraftThreadState(
       ? { worktreeRepositories: persistedDraftThread.worktreeRepositories }
       : {}),
     ...(persistedDraftThread.group ? { group: persistedDraftThread.group } : {}),
+    ...(persistedDraftThread.constitution
+      ? { constitution: persistedDraftThread.constitution }
+      : {}),
     promotedTo: persistedDraftThread.promotedTo
       ? scopeThreadRef(
           persistedDraftThread.promotedTo.environmentId as EnvironmentId,
@@ -3269,6 +3307,10 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   ? undefined
                   : existing.worktreeRepositories
                 : (options.worktreeRepositories ?? undefined);
+            const nextConstitution =
+              options.constitution === undefined
+                ? existing.constitution
+                : (options.constitution ?? undefined);
             const nextDraftThread: DraftThreadState = {
               threadId: existing.threadId,
               environmentId: nextProjectRef.environmentId,
@@ -3298,6 +3340,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...(checkoutPullRequest ? { checkoutPullRequest } : {}),
               ...(worktreeRepositories ? { worktreeRepositories } : {}),
               ...(existing.group ? { group: existing.group } : {}),
+              ...(nextConstitution ? { constitution: nextConstitution } : {}),
               promotedTo: existing.promotedTo ?? null,
             };
             const isUnchanged =
@@ -3322,6 +3365,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 nextDraftThread.worktreeRepositories,
                 existing.worktreeRepositories,
               ) &&
+              sameThreadConstitutionInput(nextDraftThread.constitution, existing.constitution) &&
               scopedThreadRefsEqual(nextDraftThread.promotedTo, existing.promotedTo);
             if (isUnchanged) {
               return state;

@@ -1627,6 +1627,11 @@ export function useComposerSend(input: ComposerSendInput) {
     let turnStartSucceeded = false;
     if (failure === null && turnAttachmentsResult._tag === "Success") {
       const sendGroup = draftSendGroup(draftThread?.group, environmentId);
+      const sendConstitution =
+        (draftId === null
+          ? draftThread?.constitution
+          : useComposerDraftStore.getState().getDraftSession(draftId)?.constitution) ??
+        draftThread?.constitution;
       const bootstrap =
         isLocalDraftThread || prepareWorktree
           ? {
@@ -1642,6 +1647,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       worktreePath: activeThread.worktreePath,
                       createdAt: activeThread.createdAt,
                       ...(sendGroup ? { group: sendGroup } : {}),
+                      ...(sendConstitution ? { constitution: sendConstitution } : {}),
                     },
                   }
                 : {
