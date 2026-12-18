@@ -1,7 +1,29 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
 import { expect, it } from "@effect/vitest";
-import { MessageId, type OrchestrationV2ThreadProjection, RunId } from "@deva/contracts";
+import {
+  EnvironmentId,
+  MessageId,
+  type OrchestrationV2ServerCommand,
+  type OrchestrationV2ThreadProjection,
+  RunId,
+  ThreadId,
+} from "@deva/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
-import { normalizeAnswerKeys, queueEntry } from "./handlers.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as ThreadConstitutionService from "../../../orchestration-v2/ThreadConstitutionService.ts";
+import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
+import { runMigrations } from "../../../persistence/Migrations.ts";
+import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
+import { layer as ThreadHandlersLayer, normalizeAnswerKeys, queueEntry } from "./handlers.ts";
+import { ThreadToolkit } from "./tools.ts";
 
 it("queueEntry cuts queued text at a whole grapheme", () => {
   const runId = RunId.make("run-1");
@@ -40,3 +62,105 @@ it("normalizeAnswerKeys unwraps a quoted key only when it uniquely matches a que
     expect(normalizeAnswerKeys(answers, new Set(ids))).toBe(answers);
   }
 });
+
+it.effect(
+  "deva_thread_constitution_read allows outside clients and deva_thread_constitution_update dispatches thread.constitution-summary.set",
+  () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread:mcp-constitution");
+      const shell = McpToolAccessTestkit.liveThreadShell(threadId);
+      const projection = McpToolAccessTestkit.idleThreadProjection(shell);
+      const dispatched: Array<OrchestrationV2ServerCommand> = [];
+
+      const database = NodeSqliteClient.layer({ filename: ":memory:" });
+      const constitutionsLayer = ThreadConstitutionService.layer.pipe(Layer.provide(database));
+      const threadManagementLayer = Layer.succeed(ThreadManagement.ThreadManagementService, {
+        getThreadShell: () => Effect.succeed(shell),
+        getThreadRecords: () => Effect.succeed(projection),
+        getProjectThreadRecords: () => Effect.succeed(projection),
+        dispatch: (command: OrchestrationV2ServerCommand) =>
+          Effect.sync(() => {
+            dispatched.push(command);
+            return { sequence: dispatched.length };
+          }),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"]);
+
+      const outsideScope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("env:mcp-constitution"),
+        requestNamespace: "client:outside",
+        thread: undefined,
+        client: {
+          sessionId: "client-1",
+          label: "Outside client",
+          access: "full-access",
+        },
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+
+      const baseDeps = Layer.mergeAll(
+        database,
+        constitutionsLayer,
+        threadManagementLayer,
+        NodeCrypto.layerSecureRandom,
+        Layer.succeed(McpInvocationContext.McpInvocationContext, outsideScope),
+        Layer.succeed(
+          ThreadSearch.ThreadSearch,
+          {} as unknown as ThreadSearch.ThreadSearch["Service"],
+        ),
+        Layer.succeed(
+          ProviderRegistry.ProviderRegistry,
+          {} as unknown as ProviderRegistry.ProviderRegistry["Service"],
+        ),
+        Layer.succeed(
+          ScheduledTasks.ScheduledTaskService,
+          {} as unknown as ScheduledTasks.ScheduledTaskService["Service"],
+        ),
+      );
+
+      const fullLayer = Layer.merge(
+        baseDeps,
+        McpToolAccess.HandlersLayer.layer(ThreadHandlersLayer).pipe(Layer.provide(baseDeps)),
+      );
+
+      yield* Effect.gen(function* () {
+        yield* runMigrations();
+        const handlers = yield* ThreadToolkit;
+
+        // Outside client can update constitution, which publishes thread.constitution-summary.set.
+        const updatedParts = yield* handlers
+          .handle("deva_thread_constitution_update", {
+            threadId,
+            role: "review",
+            threadDoc: "Audit carefully.",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const updated = updatedParts.at(-1)!;
+        expect(updated.isFailure).toBe(false);
+        expect(dispatched).toHaveLength(1);
+        expect(dispatched[0]).toMatchObject({
+          type: "thread.constitution-summary.set",
+          threadId,
+          constitutionSummary: {
+            role: "review",
+            revision: 1,
+            hasThreadDoc: true,
+          },
+        });
+
+        // Outside client can symmetrically read the updated constitution.
+        const readParts = yield* handlers
+          .handle("deva_thread_constitution_read", { threadId })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const read = readParts.at(-1)!;
+        expect(read.isFailure).toBe(false);
+        expect(read.result).toMatchObject({
+          constitution: {
+            role: "review",
+            revision: 1,
+            threadDoc: "Audit carefully.",
+          },
+        });
+      }).pipe(Effect.provide(fullLayer));
+    }),
+);

@@ -900,6 +900,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             nativeCompacting = false;
             preparedMayBeInstalled = false;
             compactionPointReporting = false;
+            appliedConstitutionRevision = undefined;
+            appliedConstitutionViaExtension = false;
             rejectedHeldCount = 0;
             heldPrompts.length = 0;
             if (threadState !== null) threadState.settledTurn = null;
@@ -4079,6 +4081,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             }).pipe(Effect.ignore);
           }
           appliedConstitutionRevision = undefined;
+          appliedConstitutionViaExtension = false;
           return { fallbackPromptPrefix: undefined, fallbackRevision: undefined };
         }
         if (appliedConstitutionRevision === constitution.revision) {

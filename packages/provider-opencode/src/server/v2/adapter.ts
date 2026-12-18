@@ -4968,13 +4968,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         });
         state.instructions = instructions;
       }
+      const constitutionCleared = turnInput.threadConstitution?.cleared === true;
       const constitutionText =
-        turnInput.threadConstitution === undefined || turnInput.threadConstitution.cleared === true
+        turnInput.threadConstitution === undefined || constitutionCleared
           ? ""
           : turnInput.threadConstitution.renderedText.trim();
       if (
         constitutionText !== state.constitutionInstructions &&
-        (constitutionText.length > 0 || state.constitutionInstructions !== undefined)
+        (constitutionText.length > 0 ||
+          constitutionCleared ||
+          state.constitutionInstructions !== undefined)
       ) {
         yield* client.session.instructions.entry.put({
           sessionID: Session.ID.make(sessionId),

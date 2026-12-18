@@ -328,7 +328,10 @@ function splitChunkWithinMaxBytes(chunk: string, maxBytes: number): ReadonlyArra
   return parts;
 }
 
-function splitIntoSizedSections(text: string, maxBytes: number): ReadonlyArray<string> {
+export function splitThreadConstitutionSections(
+  text: string,
+  maxBytes: number,
+): ReadonlyArray<string> {
   if (text.length === 0) return [];
   if (utf8ByteLength(text) <= maxBytes) return [text];
 
@@ -452,7 +455,10 @@ export function renderThreadConstitutionPrompt(
   }
 
   const byteLength = utf8ByteLength(text);
-  const sections = splitIntoSizedSections(text, THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES);
+  const sections = splitThreadConstitutionSections(
+    text,
+    THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES,
+  );
 
   return {
     text,

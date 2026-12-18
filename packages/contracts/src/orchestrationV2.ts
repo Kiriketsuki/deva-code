@@ -4325,6 +4325,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
       }),
     ),
   }),
+  /** Internal so shell summaries only advance after ThreadConstitutionService commits. */
+  Schema.Struct({
+    type: Schema.Literal("thread.constitution-summary.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    constitutionSummary: ThreadConstitutionSummary,
+  }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;
 

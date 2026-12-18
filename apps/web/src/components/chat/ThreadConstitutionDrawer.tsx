@@ -71,6 +71,7 @@ export interface ThreadConstitutionDrawerProps {
 function buildRolePresetOverrides(
   role: ThreadRoleId,
   customLabel: string,
+  baseRole: ThreadRoleId | undefined,
   baseOverrides: ThreadRolePresetOverrides | undefined,
 ): ThreadRolePresetOverrides | null {
   const trimmedLabel = role === "custom" ? customLabel.trim() : "";
@@ -83,14 +84,17 @@ function buildRolePresetOverrides(
   if (trimmedLabel.length > 0) {
     next.customLabel = trimmedLabel;
   }
-  if (baseOverrides?.titlePrefix !== undefined) {
-    next.titlePrefix = baseOverrides.titlePrefix;
-  }
-  if (baseOverrides?.promptOverride !== undefined) {
-    next.promptOverride = baseOverrides.promptOverride;
-  }
-  if (baseOverrides?.disableDefaultPrompt === true) {
-    next.disableDefaultPrompt = true;
+  const preserveRoleOverrides = role !== "none" && baseRole !== undefined && role === baseRole;
+  if (preserveRoleOverrides) {
+    if (baseOverrides?.titlePrefix !== undefined) {
+      next.titlePrefix = baseOverrides.titlePrefix;
+    }
+    if (baseOverrides?.promptOverride !== undefined) {
+      next.promptOverride = baseOverrides.promptOverride;
+    }
+    if (baseOverrides?.disableDefaultPrompt === true) {
+      next.disableDefaultPrompt = true;
+    }
   }
   return Object.keys(next).length === 0 ? null : (next as ThreadRolePresetOverrides);
 }
@@ -235,6 +239,7 @@ export function ThreadConstitutionDrawer({
   const previewOverrides = buildRolePresetOverrides(
     draftRole,
     draftCustomLabel,
+    cachedConstitution?.role,
     cachedConstitution?.rolePresetOverrides,
   );
   const rendered = renderThreadConstitutionPrompt({
@@ -244,6 +249,12 @@ export function ThreadConstitutionDrawer({
   });
 
   const selectedPreset = THREAD_ROLE_PRESETS[draftRole];
+  const hasPromptOverride = previewOverrides?.promptOverride !== undefined;
+  const effectiveRolePrompt = hasPromptOverride
+    ? previewOverrides.promptOverride.trim()
+    : previewOverrides?.disableDefaultPrompt === true
+      ? ""
+      : selectedPreset.defaultPrompt.trim();
   const selectedAuthorityLabel = resolveThreadRoleAuthorityLabel(selectedPreset.authority.level, m);
   const selectedRoleDescription = resolveThreadRoleDescription(draftRole, m);
 
@@ -297,6 +308,7 @@ export function ThreadConstitutionDrawer({
     const nextOverrides = buildRolePresetOverrides(
       draftRole,
       draftCustomLabel,
+      cachedConstitution?.role,
       cachedConstitution?.rolePresetOverrides,
     );
     const result = await updateConstitution({
@@ -525,14 +537,18 @@ export function ThreadConstitutionDrawer({
                         />
                       </div>
                     ) : null}
-                    {selectedPreset.defaultPrompt.length > 0 ? (
+                    {effectiveRolePrompt.length > 0 ? (
                       <div className="mt-1 rounded-lg border border-border/70 bg-muted/30 p-3">
                         <div className="mb-1 flex items-center gap-1.5 font-medium text-xs text-foreground">
                           <InfoIcon aria-hidden className="size-3.5 text-muted-foreground" />
-                          <T>Built-in role prompt</T>
+                          {hasPromptOverride ? (
+                            <T>Custom role prompt override</T>
+                          ) : (
+                            <T>Built-in role prompt</T>
+                          )}
                         </div>
                         <p className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
-                          {selectedPreset.defaultPrompt}
+                          {effectiveRolePrompt}
                         </p>
                       </div>
                     ) : null}

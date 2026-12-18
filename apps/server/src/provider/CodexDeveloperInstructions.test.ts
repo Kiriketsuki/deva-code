@@ -70,4 +70,31 @@ describe("buildCodexAdditionalContext", () => {
     });
     NodeAssert.deepEqual(cleared, {});
   });
+
+  it("defensively splits oversized raw sections passed directly to buildCodexConstitutionContext under 4,000 UTF-8 bytes", () => {
+    const oversizedSection = "Direct caller rule 🚀日本語.\n".repeat(350);
+    NodeAssert.ok(
+      Buffer.byteLength(oversizedSection, "utf8") > CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+    );
+
+    const context = buildCodexConstitutionContext({
+      role: "build",
+      revision: 1,
+      renderedText: oversizedSection,
+      sections: [oversizedSection],
+      truncated: false,
+    });
+
+    const keys = Object.keys(context);
+    NodeAssert.ok(keys.length >= 2);
+    for (const key of keys) {
+      const entry = context[key]!;
+      NodeAssert.equal(entry.kind, "application");
+      const bytes = Buffer.byteLength(entry.value, "utf8");
+      NodeAssert.ok(
+        bytes <= CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+        `${key} exceeded 4,000 bytes: ${bytes}`,
+      );
+    }
+  });
 });

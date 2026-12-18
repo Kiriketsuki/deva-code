@@ -1,3 +1,4 @@
+import { splitThreadConstitutionSections } from "@deva/contracts";
 import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
 import { buildRuntimeInstructions } from "@deva/provider-core/server/runtimeInstructions";
 import type { ProviderThreadConstitutionInput } from "@deva/provider-core/server/ProviderAdapter";
@@ -32,8 +33,14 @@ export function buildCodexConstitutionContext(
   ) {
     return {};
   }
+  const boundedSections = constitution.sections.flatMap((section) =>
+    splitThreadConstitutionSections(section, CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES),
+  );
+  if (boundedSections.length === 0) {
+    return {};
+  }
   return Object.fromEntries(
-    constitution.sections.map((section, index) => [
+    boundedSections.map((section, index) => [
       `deva_code_constitution_${String(index + 1).padStart(2, "0")}`,
       { kind: "application" as const, value: section },
     ]),

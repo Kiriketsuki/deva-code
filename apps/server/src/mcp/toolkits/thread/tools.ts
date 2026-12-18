@@ -295,6 +295,7 @@ const ThreadConstitutionReadTool = Tool.make("deva_thread_constitution_read", {
   description:
     "Read a thread's persistent role preset, custom overrides, thread constitution document, and rendered prompt byte budget. Omit `threadId` for this thread.",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
   }),
   success: Schema.Struct({
@@ -308,8 +309,7 @@ const ThreadConstitutionReadTool = Tool.make("deva_thread_constitution_read", {
 })
   .annotate(Tool.Title, "Read thread constitution")
   .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(Tool.Destructive, false);
 
 const ThreadConstitutionUpdateTool = Tool.make("deva_thread_constitution_update", {
   ...commandTool,
