@@ -574,7 +574,16 @@ export const layerWithOptions = (
       const backgroundCompactionEnabled = Option.isNone(serverSettings)
         ? Effect.succeed(false)
         : serverSettings.value.getSettings.pipe(
-            Effect.map((settings) => settings.backgroundCompactionEnabled),
+            Effect.map(
+              (settings) =>
+                settings.backgroundCompactionEnabled && !settings.handheldCompactionEnabled,
+            ),
+            Effect.orElseSucceed(() => false),
+          );
+      const handheldCompactionEnabled = Option.isNone(serverSettings)
+        ? Effect.succeed(false)
+        : serverSettings.value.getSettings.pipe(
+            Effect.map((settings) => settings.handheldCompactionEnabled),
             Effect.orElseSucceed(() => false),
           );
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
@@ -3643,6 +3652,7 @@ export const layerWithOptions = (
                     runtimePolicy: input.runtimePolicy,
                     promptSuggestions: promptSuggestionsEnabled,
                     backgroundCompaction: backgroundCompactionEnabled,
+                    handheldCompaction: handheldCompactionEnabled,
                     ...(input.resumeFromSession === undefined
                       ? {}
                       : { resumeFromSession: input.resumeFromSession }),

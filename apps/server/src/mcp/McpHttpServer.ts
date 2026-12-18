@@ -67,6 +67,9 @@ import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
 import * as HomeWidgetHandlers from "./toolkits/homeWidgets/handlers.ts";
 import { CoordinatorQueuesToolkit } from "./toolkits/coordinatorQueues/tools.ts";
 import * as CoordinatorQueuesHandlers from "./toolkits/coordinatorQueues/handlers.ts";
+import { HandheldCompactionToolkit } from "./toolkits/handheldCompaction/tools.ts";
+import * as HandheldCompactionHandlers from "./toolkits/handheldCompaction/handlers.ts";
+import * as HandheldCompactionMcpService from "./HandheldCompactionMcpService.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
@@ -970,6 +973,11 @@ const layerCoordinatorQueuesToolkit = servedToolkitRegistration(
   CoordinatorQueuesHandlers.layer,
 ).pipe(Layer.provide(HtmlRender.layer));
 
+const layerHandheldCompactionToolkit = servedToolkitRegistration(
+  HandheldCompactionToolkit,
+  HandheldCompactionHandlers.layer,
+).pipe(Layer.provide(HandheldCompactionMcpService.layer));
+
 /**
  * `McpServer` for in-process calls, which provide `McpInvocationContext`
  * around `callTool` as the auth middleware does for each /mcp request.
@@ -1009,6 +1017,7 @@ export const layerTools = Layer.mergeAll(
   layerEnvironmentToolkit,
   layerThemeToolkit,
   layerHomeWidgetToolkit,
+  layerHandheldCompactionToolkit,
   layerWorktreeToolkitRegistration,
   layerPullRequestsToolkit,
   layerIssuesToolkit,

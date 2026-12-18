@@ -446,6 +446,12 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
       const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
       const mcpSession = yield* mcpSessions.read(input.threadId);
       const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
+      const handheldCompactionEnabled = input.handheldCompaction ?? Effect.succeed(false);
+      const compactionThresholdEnabled = Effect.zipWith(
+        backgroundCompactionEnabled,
+        handheldCompactionEnabled,
+        (bg, handheld) => bg || handheld,
+      );
       const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
       const provideCacheFs = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
         effect.pipe(
@@ -2615,7 +2621,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             addMessageUsage(turn, recordField(message, "usage"));
             // Some providers stream zero usage and report it only on the finished message, whose
             // totalTokens is the context Pi compares to its compaction point.
-            if (yield* backgroundCompactionEnabled) {
+            if (yield* compactionThresholdEnabled) {
               yield* reportLiveUsage(turn, recordField(message, "usage"));
             }
             return;
@@ -4049,7 +4055,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
 
       // Before every turn; cleanup runs on wakes too. Best effort: without it Pi compacts as before.
       const syncBackgroundCompaction = Effect.fnUntraced(function* (continuation: boolean) {
-        if (yield* backgroundCompactionEnabled) {
+        if (yield* compactionThresholdEnabled) {
           if (continuation) return;
           // Each turn, so a setting turned on mid-session or a reloaded extension reports too.
           yield* request({ type: "prompt", message: `/${PI_T3_COMPACTION_POINT_COMMAND}` }).pipe(
@@ -4222,7 +4228,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         prepareCompaction,
         discardPreparedCompaction,
         compactionThreshold: (nativeThreadId: string) =>
-          backgroundCompactionEnabled.pipe(
+          compactionThresholdEnabled.pipe(
             Effect.map((enabled) =>
               !enabled ||
               threadState?.providerThread.nativeThreadRef?.nativeId !== nativeThreadId ||

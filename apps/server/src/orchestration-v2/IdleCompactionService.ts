@@ -12,11 +12,13 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as HandheldCompactionStore from "./HandheldCompactionStore.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -31,6 +33,13 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+  const handheldCompactionStore = yield* Effect.serviceOption(
+    HandheldCompactionStore.HandheldCompactionStore,
+  );
+  const hasActiveHandheldCompaction = (threadId: ThreadId) =>
+    Option.isNone(handheldCompactionStore)
+      ? Effect.succeed(false)
+      : handheldCompactionStore.value.isPaused(threadId).pipe(Effect.orElseSucceed(() => false));
 
   /** When the scheduled task that sent this run fires again in the same session, or null. */
   const nextScheduledRunMs = Effect.fn("IdleCompactionService.nextScheduledRunMs")(function* (
@@ -63,6 +72,9 @@ export const make = Effect.gen(function* () {
       // Loops after the wait or a retarget: the thread may have moved on.
       while (true) {
         const current = yield* settings.getSettings;
+        if (current.handheldCompactionEnabled || (yield* hasActiveHandheldCompaction(threadId))) {
+          return;
+        }
         const thread = yield* projections.getThread(threadId);
         const claudeInstance = Object.hasOwn(current.providerInstances, thread.providerInstanceId)
           ? current.providerInstances[thread.providerInstanceId]?.driver === "claudeAgent"
