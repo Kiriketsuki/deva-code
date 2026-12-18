@@ -1898,10 +1898,10 @@
   "f1717c61ed32a017": "The page could not be loaded.",
   "0b069aa27d11360d": "Try Again",
   "ca49803f0ea85df9": "Connection diagnostics",
-  "641906e0a2b7a594": [
-    "When the app connects to a computer through ",
+  "713e13d1d8546f51": [
+    "Off by default. When turned on, connecting to a computer through ",
     ["product"],
-    ", it sends the Deva Code team how long each step took, any error type, an ID for this app session, and the app version. Traces never include your threads, prompts, or code."
+    " sends step timings, any error type, a session ID, and the app version. Traces never include your threads, prompts, or code."
   ],
   "ae81653f020635c8": "Send connection traces",
   "16f7045d6e848fd9": "Startup crashes",
@@ -10011,7 +10011,7 @@
   "dc7bb245682702c3": "Send crash reports",
   "93eb8ae0bf209025": "Reading crash log…",
   "4429ccae147b2b2f": "Paste the report into a GitHub issue. It contains the app version, the JavaScript error message, and the component stack. Error messages can quote values from the app, so read it over before sharing.",
-  "a45836b9ba29da29": "When the app crashes or hits an error, it sends the error message, the stack trace, the app version, and the device model and OS version to the Deva Code team. Each launch also sends startup timings. Reports carry a random ID for this install.",
+  "1096d7d53a8a22fb": "Off by default. When turned on, crashes and errors send the error message, stack trace, app version, device model, OS version, and startup timings to the Deva Code team with a random install ID.",
   "1dd993097b000338": "Could not display diff",
   "9f5803fbf9c4c9f2": "Try loading the diff view again.",
   "6303d25312581389": "Retry diff",

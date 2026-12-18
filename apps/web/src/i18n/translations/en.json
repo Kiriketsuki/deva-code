@@ -8813,7 +8813,6 @@
   "8911e168161fd65e": "Desktop WSL state is unavailable.",
   "540fd44cfe628730": "Failed to load WSL state.",
   "857a246a038cdef7": "The project did not appear in the desktop app.",
-  "408c27891222a45e": [["organization"], " turned off product usage data."],
   "004b2b37fbbf025e": ["Managed by ", ["organization"], "."],
   "32fc030f2962f0cf": "Connect to this server to check releases.",
   "14cba9a2080ebbc9": "This server does not support registry lookups. Update it before switching tracks.",
@@ -12392,27 +12391,7 @@
   ],
   "e91952ce5869d80c": "now",
   "216ab7514aea1d61": "Start without an agent",
-  "be5d2192726a2d3a": [
-    "Deva Code collects pseudonymous product usage data to improve the app. To opt out, see the",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "privacy policy"
-    },
-    "."
-  ],
   "3ea437f214bc0c1d": "Back",
-  "b33f35083757b42c": [
-    "See the",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "privacy policy"
-    },
-    "."
-  ],
   "f77d000c0710f066": "Turn on",
   "867aad9fa51d58df": "Set up all",
   "d45aa3e45e1f98e3": [
@@ -15684,6 +15663,7 @@
   "40ac2ccd1592697e": ["Avg ", ["average"], "%, peak ", ["peak"], "%"],
   "5d425a19a50fc757": "Process history period",
   "2c6975d322e1d722": ["Checked ", ["time"]],
+  "80fc06cfb5f585c6": "Exported diagnostics",
   "5366f6bf29b3653b": "Unable to open logs folder.",
   "cb0baf7653941ff9": [
     "Send SIGKILL to process ",
@@ -15781,7 +15761,9 @@
     " ",
     "ago"
   ],
+  "8209f423e25c62ea": "Export diagnostics",
   "42765186ac32bfb7": "Open logs folder",
+  "463054ebed34a38b": "Diagnostics stay local unless you export them or configure an OTLP endpoint below.",
   "45fadeb3f2729fc2": "Time",
   "536fa3ca6eb2c9cb": "Level",
   "90bdd3b254b5264a": "Span",
@@ -18036,8 +18018,7 @@
   ],
   "f21837892a7c1322": "See your agents, import projects, and set up your phone.",
   "4caaafb5bd6e5556": "Legal",
-  "dd5fc01e273b1c6f": "How we handle your data, including the pseudonymous product usage data Deva Code collects.",
-  "839480a750be0623": ["How we handle your data. ", ["telemetryOff"]],
+  "ede3bf36b736a176": "How we handle your data. Diagnostics stay local unless you export them or configure an OTLP endpoint.",
   "dbc3be9fc50732c0": "Notices for dependencies, assets, and optional tools used by Deva Code.",
   "e39a57514be028e9": "Review",
   "7c0512387c3a42ea": "Stable",
