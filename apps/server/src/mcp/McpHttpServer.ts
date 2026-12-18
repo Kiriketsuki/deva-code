@@ -1066,7 +1066,7 @@ export const layerSkillsResources = Layer.effectDiscard(
   }),
 );
 export const layerMemoryToolkit = servedToolkitRegistration(MemoryToolkit, MemoryHandlers.layer);
-export const layerEventToolkit = servedToolkitRegistration(EventToolkit, EventHandlers.layer);
+const layerEventToolkit = servedToolkitRegistration(EventToolkit, EventHandlers.layer);
 
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeToolkit,

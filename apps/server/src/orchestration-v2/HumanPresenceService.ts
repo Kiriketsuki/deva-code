@@ -33,11 +33,11 @@ const GLOBAL_SCOPE_KEY = "global";
 const THREAD_SCOPE_PREFIX = "thread:";
 const DEFAULT_WATERMARK_FLUSH_INTERVAL_MS = 5_000;
 
-export interface HumanPresenceConfigValue {
+interface HumanPresenceConfigValue {
   readonly watermarkFlushIntervalMs: number;
 }
 
-export const HumanPresenceConfig = Context.Reference<HumanPresenceConfigValue>(
+const HumanPresenceConfig = Context.Reference<HumanPresenceConfigValue>(
   "deva/orchestration-v2/HumanPresenceConfig",
   {
     defaultValue: () => ({

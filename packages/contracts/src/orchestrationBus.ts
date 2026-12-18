@@ -153,8 +153,8 @@ export const DEFAULT_HUMAN_PRESENCE_MODE: HumanPresenceMode = "auto";
 export const HumanPresenceStatus = Schema.Literals(["present", "away"]);
 export type HumanPresenceStatus = typeof HumanPresenceStatus.Type;
 
-export const MIN_HUMAN_PRESENCE_AUTO_AWAY_MINUTES = 1;
-export const MAX_HUMAN_PRESENCE_AUTO_AWAY_MINUTES = 1440;
+const MIN_HUMAN_PRESENCE_AUTO_AWAY_MINUTES = 1;
+const MAX_HUMAN_PRESENCE_AUTO_AWAY_MINUTES = 1440;
 export const DEFAULT_HUMAN_PRESENCE_AUTO_AWAY_MINUTES = 20;
 
 export const HumanPresenceAutoAwayMinutes = Schema.Int.check(
