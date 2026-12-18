@@ -16,10 +16,12 @@ import {
 import { canSnooze, effectiveSnoozed } from "@deva/client-runtime/state/thread-settled";
 import {
   AuthOrchestrationOperateScope,
+  ThreadId,
+  validateThreadHierarchyParent,
   type ScopedThreadRef,
-  type ThreadId,
   type ContextMenuSource,
 } from "@deva/contracts";
+import { filterVisibleThreadListThreads } from "@deva/client-runtime/state/thread-list";
 import { useRouter } from "@tanstack/react-router";
 import { type M, useMessages, msg } from "gt-react";
 
@@ -48,7 +50,9 @@ import { readEnvironmentScope } from "../state/session";
 import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
+  readEnvironmentSupportsThreadTopology,
   readThreadShell,
+  readThreadShells,
   useProjects,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
@@ -111,6 +115,9 @@ export function useThreadActionMenu(input: {
     turnThreadIntoProject,
   } = useThreadActions();
   const setThreadGroups = useSetThreadGroups();
+  const setThreadHierarchy = useOrchestrationCommand(threadEnvironment.setHierarchy, {
+    reportFailure: false,
+  });
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
@@ -151,6 +158,35 @@ export function useThreadActionMenu(input: {
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId, m);
     const groups = joinableGroups([thread]);
+    const supportsTopology = readEnvironmentSupportsThreadTopology(threadRef.environmentId);
+    const parentCandidates = supportsTopology
+      ? (() => {
+          const envThreads = filterVisibleThreadListThreads(readThreadShells()).filter(
+            (candidate) =>
+              candidate.environmentId === thread.environmentId && candidate.archivedAt === null,
+          );
+          const parentsMap = new Map(
+            envThreads.map((candidate) => [
+              candidate.id,
+              candidate.hierarchyParentThreadId ?? null,
+            ]),
+          );
+          return envThreads
+            .filter(
+              (candidate) =>
+                candidate.id !== thread.id &&
+                candidate.id !== thread.hierarchyParentThreadId &&
+                validateThreadHierarchyParent({
+                  threadId: thread.id,
+                  parentThreadId: candidate.id,
+                  parents: parentsMap,
+                }).ok,
+            )
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            .slice(0, 12)
+            .map((candidate) => ({ id: candidate.id, title: candidate.title }));
+        })()
+      : [];
     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
     const wasPoppedOut = isThreadPoppedOut(threadRef);
     const items = buildThreadActionMenuItems(
@@ -163,6 +199,9 @@ export function useThreadActionMenu(input: {
         isPoppedOut: wasPoppedOut,
         canRename: onStartRename !== undefined,
         ...(groups ? { grouped: !!thread.group, groups } : {}),
+        supportsTopology,
+        hasHierarchyParent: thread.hierarchyParentThreadId != null,
+        parentCandidates,
         branch: thread.branch ?? null,
         isPinned: thread.pinnedAt != null,
         isSettled: supports.settlement && thread.settledOverride === "settled",
@@ -234,7 +273,33 @@ export function useThreadActionMenu(input: {
           failureToast(title, squashAtomCommandFailure(result), m);
         }
       };
+      if (action.startsWith("set-parent:")) {
+        const parentThreadId = ThreadId.make(action.slice("set-parent:".length));
+        await reportFailure(m(msg("Failed to update parent thread")), () =>
+          setThreadHierarchy({
+            environmentId: threadRef.environmentId,
+            input: {
+              threadId: threadRef.threadId,
+              parentThreadId,
+              expectedParentThreadId: thread.hierarchyParentThreadId ?? null,
+            },
+          }),
+        );
+        return;
+      }
       switch (action) {
+        case "clear-parent":
+          await reportFailure(m(msg("Failed to clear parent thread")), () =>
+            setThreadHierarchy({
+              environmentId: threadRef.environmentId,
+              input: {
+                threadId: threadRef.threadId,
+                parentThreadId: null,
+                expectedParentThreadId: thread.hierarchyParentThreadId ?? null,
+              },
+            }),
+          );
+          return;
         case "group":
           openThreadGroupDialog({ kind: "add", threads: [thread] });
           return;

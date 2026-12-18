@@ -1,4 +1,4 @@
-import type { ContextMenuItem, KeybindingCommand, ThreadGroup } from "@deva/contracts";
+import type { ContextMenuItem, KeybindingCommand, ThreadGroup, ThreadId } from "@deva/contracts";
 import type { SnoozePreset } from "@deva/client-runtime/state/thread-settled";
 import { mSource, msg } from "gt-react";
 
@@ -21,6 +21,9 @@ export type ThreadActionMenuId =
   | `snooze:${string}`
   | "unsnooze"
   | GroupMenuId
+  | "set-parent"
+  | `set-parent:${string}`
+  | "clear-parent"
   | "rename"
   | "regenerate-title"
   | "mark-unread"
@@ -113,6 +116,12 @@ export interface ThreadActionMenuState {
   readonly grouped?: boolean;
   /** The groups this thread can join. */
   readonly groups?: ReadonlyArray<ThreadGroup>;
+  /** Server supports thread hierarchy & topology actions. */
+  readonly supportsTopology?: boolean;
+  /** True when the thread currently has an explicit `hierarchyParentThreadId`. */
+  readonly hasHierarchyParent?: boolean;
+  /** Valid organizational parent candidates on the same environment. */
+  readonly parentCandidates?: ReadonlyArray<{ readonly id: ThreadId; readonly title: string }>;
   readonly branch: string | null;
   readonly isPinned: boolean;
   readonly isSettled: boolean;
@@ -418,6 +427,25 @@ export function buildSidebarThreadMenuItems(
             : []),
         ]
       : []),
+    ...(state.supportsTopology === true &&
+    state.parentCandidates &&
+    state.parentCandidates.length > 0
+      ? [
+          {
+            id: "set-parent" as const,
+            label: state.hasHierarchyParent
+              ? resolve(msg("Change parent thread"))
+              : resolve(msg("Set parent thread")),
+            children: state.parentCandidates.slice(0, 12).map((candidate) => ({
+              id: `set-parent:${candidate.id}` as const,
+              label: candidate.title,
+            })),
+          },
+        ]
+      : []),
+    ...(state.supportsTopology === true && state.hasHierarchyParent === true
+      ? [{ id: "clear-parent" as const, label: resolve(msg("Clear parent thread")) }]
+      : []),
     ...(state.canMoveWorkspace
       ? [
           {
@@ -587,6 +615,32 @@ export function buildThreadActionMenuItems(
       : []),
     ...(state.grouped !== undefined
       ? buildGroupMenuItems({ grouped: state.grouped, groups: state.groups ?? [] }, resolve)
+      : []),
+    ...(state.supportsTopology === true &&
+    state.parentCandidates &&
+    state.parentCandidates.length > 0
+      ? [
+          {
+            id: "set-parent" as const,
+            label: state.hasHierarchyParent
+              ? resolve(msg("Change parent thread"))
+              : resolve(msg("Set parent thread")),
+            icon: "git-branch",
+            children: state.parentCandidates.slice(0, 12).map((candidate) => ({
+              id: `set-parent:${candidate.id}` as const,
+              label: candidate.title,
+            })),
+          },
+        ]
+      : []),
+    ...(state.supportsTopology === true && state.hasHierarchyParent === true
+      ? [
+          {
+            id: "clear-parent" as const,
+            label: resolve(msg("Clear parent thread")),
+            icon: "ungroup",
+          },
+        ]
       : []),
     {
       id: "rename",

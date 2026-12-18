@@ -444,12 +444,18 @@ export function readEnvironmentSupportsAutoSettleOptOut(environmentId: Environme
   );
 }
 
-/** Whether the environment's Labs → Thread groups setting is on. */
+/** Whether the environment's Threads → Thread groups setting is on. */
 export function readEnvironmentThreadGroupsEnabled(environmentId: EnvironmentId): boolean {
   return (
     appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.settings
       .threadGroupsEnabled === true
   );
+}
+
+/** Whether the environment's server supports nested thread groups and thread hierarchy. */
+export function readEnvironmentSupportsThreadTopology(environmentId: EnvironmentId): boolean {
+  const config = appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId);
+  return config !== undefined && config.environment.capabilities.threadTopology !== false;
 }
 
 export function readEnvironmentThreadRefs(

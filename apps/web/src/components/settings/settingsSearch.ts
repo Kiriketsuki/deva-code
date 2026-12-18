@@ -556,19 +556,23 @@ const SETTINGS_SEARCH_ITEMS = [
   {
     id: "thread-groups",
     title: msg("Thread groups"),
-    to: "/settings/labs",
+    to: "/settings/threads",
     scope: "environment-defaults",
     searchTerms: [
       msg(
-        "beta group related threads sidebar machines add to group move to group organize by topic projects forks subagents",
+        "group related threads sidebar machines add to group move to group organize by topic projects forks subagents hierarchy subgroup topology graph",
       ),
     ],
   },
   {
     id: "thread-group-tint",
     title: msg("Group color background"),
-    to: "/settings/labs",
-    searchTerms: [msg("beta thread group tint colour background highlight sidebar")],
+    to: "/settings/appearance",
+    searchTerms: [
+      msg(
+        "thread group tint colour background highlight sidebar hierarchy subgroup topology graph",
+      ),
+    ],
   },
   {
     id: "boring-sidebar-multiline",

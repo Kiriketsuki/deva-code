@@ -15,11 +15,18 @@ import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { readEnvironmentScope } from "../../state/session";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
+import {
+  planRenameThreadGroup,
+  planUngroupThreadGroup,
+  type ThreadGroupChange,
+} from "./threadGroupActions.logic";
+
+export { planRenameThreadGroup, planUngroupThreadGroup };
 
 // Native menus and prompts call these outside React, as the web dialog's actions do.
 
 type Thread = EnvironmentThreadShell;
-type GroupChange = { readonly thread: Thread; readonly group: ThreadGroup | null };
+type GroupChange = ThreadGroupChange;
 
 function liveThreads(): ReadonlyArray<Thread> {
   return appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
@@ -130,29 +137,37 @@ export function renameThreadGroup(group: ThreadGroup, m: M) {
     onConfirm: (value) => {
       const name = threadGroupName(value);
       if (name === null) return;
-      const members = threadGroupEditTargets(liveThreads(), group.id);
-      const icon = members.find((thread) => thread.group?.icon)?.group?.icon;
-      const targets = members.filter((thread) => thread.group?.name !== name);
-      if (targets.length === 0) return;
-      void setThreadGroups(
-        targets.map((thread) => ({
-          thread,
-          group: { id: group.id, name, ...(icon ? { icon } : {}) },
-        })),
-      );
+      const changes = planRenameThreadGroup(liveThreads(), group, name);
+      if (changes.length === 0) return;
+      void setThreadGroups(changes);
     },
   });
 }
 
 export function ungroupThreadGroup(group: ThreadGroup, m: M) {
-  if (!canChange(threadGroupEditTargets(liveThreads(), group.id), m)) return;
+  const preview = planUngroupThreadGroup(liveThreads(), group);
+  if (
+    !canChange(
+      preview.changes.map((entry) => entry.thread),
+      m,
+    )
+  )
+    return;
   Dialog.confirm({
     title: m(msg`Ungroup ${{ name: group.name }}?`),
-    message: m(msg("Threads stay in their current lists.")),
+    message:
+      preview.promotedChildCount > 0
+        ? m(
+            msg(
+              "Threads stay in their current lists. Direct sub-groups will be promoted one level.",
+            ),
+          )
+        : m(msg("Threads stay in their current lists.")),
     confirmText: m(msg("Ungroup threads")),
     onConfirm: () => {
-      const targets = threadGroupEditTargets(liveThreads(), group.id);
-      void setThreadGroups(targets.map((thread) => ({ thread, group: null })));
+      const { changes } = planUngroupThreadGroup(liveThreads(), group);
+      if (changes.length === 0) return;
+      void setThreadGroups(changes);
     },
   });
 }

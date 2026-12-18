@@ -231,17 +231,23 @@ export type SidebarListItem =
       readonly kind: "thread";
       readonly key: string;
       readonly section: SidebarSection;
-      /** The thread group this row lists under. */
+      /** The immediate thread group this row lists under. */
       readonly group?: string;
+      /** Root-to-immediate group ids containing this thread row. */
+      readonly ancestorGroups?: readonly string[];
       /** A member of a collapsed group. It keeps its place in the order and draws no row. */
       readonly hidden?: true;
     }
   | {
-      /** A thread group's heading. Its members follow it. */
+      /** A thread group's heading. Its members and child sub-groups follow it. */
       readonly kind: "group";
       readonly key: string;
       readonly section: SidebarSection;
       readonly group: string;
+      readonly depth?: number;
+      readonly parentGroupId?: string | null;
+      /** Root-to-parent group ids above this heading. */
+      readonly ancestorGroups?: readonly string[];
       readonly collapsed?: true;
     }
   | { readonly kind: "marker"; readonly marker: SidebarListMarker };
@@ -290,11 +296,22 @@ const inGroup = (item: SidebarListItem | undefined, group: string) =>
 const hiddenIn = (item: SidebarListItem | undefined, group: string) =>
   item?.kind === "thread" && item.group === group && item.hidden === true;
 
+/** Whether `item` is part of `group`'s heading, direct rows, or any nested descendant sub-group. */
+export function inGroupSubtree(item: SidebarListItem | undefined, group: string): boolean {
+  if (!item || item.kind === "marker") return false;
+  if (item.group === group) return true;
+  return item.ancestorGroups?.includes(group) ?? false;
+}
+
+function rootGroupOfItem(item: SidebarListItem | undefined): string | undefined {
+  if (!item || item.kind === "marker") return undefined;
+  return item.ancestorGroups?.[0] ?? item.group;
+}
+
 /**
- * Where a drag over `overId` puts the dragged row. A thread dropped under a group's heading or
- * between its members joins the group; dropped anywhere else in Pinned or Active, it leaves its
- * group. A heading moves with its members, within its section and never into another group.
- * In Active, groups list above ungrouped threads, so a drop across that line returns null.
+ * Resolves where dragging `activeKey` over `overId` lands. Threads join/leave groups on drop;
+ * group headings move atomically with their entire nested subtree within their section.
+ * In Active, groups stay above ungrouped threads.
  */
 export function resolveSidebarDropTarget(
   items: readonly SidebarListItem[],
@@ -307,19 +324,20 @@ export function resolveSidebarDropTarget(
   const over = items[overIndex];
   if (!active || !over || active.kind === "marker") return null;
   let end = activeIndex + 1;
-  if (active.kind === "group") while (inGroup(items[end], active.group)) end += 1;
+  if (active.kind === "group") {
+    while (end < items.length && inGroupSubtree(items[end], active.group)) end += 1;
+  }
   const block = items.slice(activeIndex, end);
   const rest = [...items.slice(0, activeIndex), ...items.slice(end)];
   const down = overIndex > activeIndex;
   let at = down ? Math.max(activeIndex, overIndex - block.length + 1) : overIndex;
   const prior = rest[at - 1];
   if (active.kind === "group") {
-    const host = prior?.kind === "marker" ? undefined : prior?.group;
-    if (host !== undefined && inGroup(rest[at], host)) {
-      if (down) while (inGroup(rest[at], host)) at += 1;
+    const hostRoot = rootGroupOfItem(prior);
+    if (hostRoot !== undefined && inGroupSubtree(rest[at], hostRoot)) {
+      if (down) while (inGroupSubtree(rest[at], hostRoot)) at += 1;
       else {
-        while (inGroup(rest[at - 1], host)) at -= 1;
-        at -= 1;
+        while (inGroupSubtree(rest[at - 1], hostRoot)) at -= 1;
       }
     }
   } else if (over.kind === "group" && !down) {
@@ -397,12 +415,19 @@ export function resolveSidebarDropTarget(
     // In Active, a unit is bounded only by units of its own kind.
     if (section === "active" && loose(item) === (group !== null)) return lead(index + step, step);
     if (loose(item)) return item.key;
+    const unitRoot = rootGroupOfItem(item)!;
     let first = index;
-    while (inGroup(moved[first - 1], item.group!)) first -= 1;
-    if (item.kind === "group") first += 1;
-    const member = moved[first];
-    // A heading that lost its only member to this drag has no unit.
-    return inGroup(member, item.group!) ? sidebarListItemId(member!) : lead(index + step, step);
+    while (first > 0 && inGroupSubtree(moved[first - 1], unitRoot)) first -= 1;
+    // Scan forward inside the root group's subtree to find its first listed thread member.
+    for (
+      let cursor = first;
+      cursor < moved.length && inGroupSubtree(moved[cursor], unitRoot);
+      cursor += 1
+    ) {
+      const candidate = moved[cursor]!;
+      if (candidate.kind === "thread") return sidebarListItemId(candidate);
+    }
+    return lead(index + step, step);
   };
   const joins = active.kind === "thread" && group !== null;
   const next = items[activeIndex + 1];

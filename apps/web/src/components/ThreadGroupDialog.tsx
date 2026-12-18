@@ -7,8 +7,12 @@ import {
   createListedThreadGroupsCache,
   listedThreadGroups,
 } from "@deva/client-runtime/state/thread-groups";
+import {
+  canNestThreadGroup,
+  formatGroupBreadcrumb,
+} from "@deva/client-runtime/state/thread-topology";
 import { filterVisibleThreadListThreads } from "@deva/client-runtime/state/thread-list";
-import type { ThreadGroup } from "@deva/contracts";
+import { ThreadGroupId, type ThreadGroup } from "@deva/contracts";
 import { Atom } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react";
 import { ListTreeIcon } from "lucide-react";
@@ -31,15 +35,25 @@ import {
   DialogFooter,
 } from "./ui/dialog";
 import { Input } from "./ui/input";
+import { Label } from "./ui/label";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { toastManager } from "./ui/toast";
 import { ThreadGroupIcon } from "./ProjectFavicon";
 
 // The full Lucide set loads only when a group is edited.
 const GroupIconEditor = lazy(() => import("./ThreadGroupIconEditor"));
 
+const NO_PARENT_VALUE = "__none__";
+
 type Thread = EnvironmentThreadShell;
 type Request =
-  | { kind: "add"; threads: readonly Thread[] }
+  | { kind: "add"; threads: readonly Thread[]; defaultParentGroupId?: string | null }
+  | {
+      kind: "create-subgroup";
+      parentGroup: ThreadGroup;
+      threads?: readonly Thread[];
+      onCreateSubgroup?: (group: ThreadGroup) => void;
+    }
   | { kind: "rename" | "dissolve"; threads: readonly Thread[]; group: ThreadGroup };
 
 const useRequest = create<{ request: (Request & { key: string }) | null }>(() => ({
@@ -67,6 +81,37 @@ type GroupChange = { readonly thread: Thread; readonly group: ThreadGroup | null
 /** The changes that take each grouped thread out of its group. */
 export function ungrouped(threads: readonly Thread[]): GroupChange[] {
   return threads.flatMap((thread) => (thread.group ? [{ thread, group: null }] : []));
+}
+
+/**
+ * Builds the changes to dissolve `group`: direct members become ungrouped and direct child
+ * sub-groups are promoted to `group.parentGroupId ?? null`.
+ */
+export function dissolveThreadGroupChanges(
+  allThreads: readonly Thread[],
+  group: ThreadGroup,
+): { readonly changes: GroupChange[]; readonly promotedChildCount: number } {
+  const promotedParentId = group.parentGroupId ?? null;
+  const changes: GroupChange[] = [];
+  const promotedChildGroupIds = new Set<string>();
+  for (const thread of allThreads) {
+    if (!thread.group) continue;
+    if (thread.group.id === group.id) {
+      changes.push({ thread, group: null });
+    } else if (thread.group.parentGroupId === group.id) {
+      promotedChildGroupIds.add(thread.group.id);
+      changes.push({
+        thread,
+        group: {
+          id: thread.group.id,
+          name: thread.group.name,
+          ...(thread.group.icon ? { icon: thread.group.icon } : {}),
+          parentGroupId: promotedParentId,
+        },
+      });
+    }
+  }
+  return { changes, promotedChildCount: promotedChildGroupIds.size };
 }
 
 /**
@@ -133,7 +178,7 @@ const visibleGroupMemberCountAtom = Atom.family((groupId: string) =>
 function ThreadGroupDialog({ request, close }: { request: Request; close: () => void }) {
   const gt = useGT();
   const groups = useAtomValue(
-    request.kind === "add" ? listedThreadGroupsAtom : EMPTY_THREAD_GROUPS_ATOM,
+    request.kind === "dissolve" ? EMPTY_THREAD_GROUPS_ATOM : listedThreadGroupsAtom,
   );
   const memberCount = useAtomValue(
     request.kind === "rename"
@@ -141,6 +186,12 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
       : ZERO_MEMBER_COUNT_ATOM,
   );
   const [name, setName] = useState(request.kind === "rename" ? request.group.name : "");
+  const [parentGroupId, setParentGroupId] = useState<string | null>(() => {
+    if (request.kind === "rename") return request.group.parentGroupId ?? null;
+    if (request.kind === "create-subgroup") return request.parentGroup.id;
+    if (request.kind === "add") return request.defaultParentGroupId ?? null;
+    return null;
+  });
   // The heading may miss the icon when a filter hides the member that holds it.
   const [icon, setIcon] = useState<ThreadGroup["icon"] | null>(() =>
     request.kind === "rename"
@@ -153,6 +204,27 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
   const [busy, setBusy] = useState(false);
   const setGroups = useSetThreadGroups();
   const removing = request.kind === "dissolve";
+  const creatingSubgroup = request.kind === "create-subgroup";
+
+  const hasChildSubgroups =
+    removing &&
+    readThreadShells().some((thread) => thread.group?.parentGroupId === request.group.id);
+
+  // Filter candidate parents with canNestThreadGroup so cyclic or depth > 4 targets cannot be chosen.
+  const editingGroupId = request.kind === "rename" ? request.group.id : null;
+  const parentOptions = groups
+    .filter((candidate) => canNestThreadGroup(editingGroupId, candidate.id, groups))
+    .map((candidate) => ({
+      id: candidate.id,
+      label: formatGroupBreadcrumb(candidate.id, groups),
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+
+  const effectiveParentGroupId =
+    parentGroupId !== null && parentOptions.some((option) => option.id === parentGroupId)
+      ? parentGroupId
+      : null;
+
   // Match only offered groups so typing a name cannot silently reopen a settled group.
   const namedGroup =
     request.kind === "add"
@@ -161,6 +233,21 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
 
   const apply = async (target: ThreadGroup | null) => {
     setBusy(true);
+    if (removing) {
+      const { changes } = dissolveThreadGroupChanges(readThreadShells(), request.group);
+      await setGroups(changes);
+      close();
+      return;
+    }
+    if (creatingSubgroup) {
+      if (target !== null && request.threads && request.threads.length > 0) {
+        await setGroups(request.threads.map((thread) => ({ thread, group: target })));
+      } else if (target !== null && request.onCreateSubgroup) {
+        request.onCreateSubgroup(target);
+      }
+      close();
+      return;
+    }
     // A rename or ungroup covers every member, including threads a filter or the archive hides.
     const targets =
       request.kind === "add"
@@ -171,17 +258,57 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
   };
 
   const title =
-    request.kind === "rename" ? gt`Edit group` : removing ? gt`Ungroup threads` : gt`Add to group`;
+    request.kind === "rename"
+      ? gt`Edit group`
+      : removing
+        ? gt`Ungroup threads`
+        : creatingSubgroup
+          ? gt`New sub-group`
+          : gt`Add to group`;
+
   const submit = () => {
     if (busy) return;
     if (removing) return void apply(null);
     if (!name.trim() || icon === null) return;
+    if (request.kind === "rename") {
+      const nextGroup: ThreadGroup = {
+        id: request.group.id,
+        name: name.trim(),
+        ...(icon ? { icon } : {}),
+        parentGroupId:
+          effectiveParentGroupId !== null ? ThreadGroupId.make(effectiveParentGroupId) : null,
+      };
+      void apply(nextGroup);
+      return;
+    }
+    if (creatingSubgroup) {
+      const nextGroup: ThreadGroup = {
+        id: ThreadGroupId.make(randomUUID()),
+        name: name.trim(),
+        ...(effectiveParentGroupId !== null
+          ? { parentGroupId: ThreadGroupId.make(effectiveParentGroupId) }
+          : {}),
+      };
+      void apply(nextGroup);
+      return;
+    }
     void apply(
-      request.kind === "rename"
-        ? { id: request.group.id, name: name.trim(), ...(icon ? { icon } : {}) }
-        : (namedGroup ?? { id: randomUUID(), name: name.trim() }),
+      namedGroup ?? {
+        id: ThreadGroupId.make(randomUUID()),
+        name: name.trim(),
+        ...(effectiveParentGroupId !== null
+          ? { parentGroupId: ThreadGroupId.make(effectiveParentGroupId) }
+          : {}),
+      },
     );
   };
+
+  const selectedParentLabel =
+    effectiveParentGroupId !== null
+      ? (parentOptions.find((option) => option.id === effectiveParentGroupId)?.label ??
+        gt`None (top-level)`)
+      : gt`None (top-level)`;
+
   return (
     <Dialog
       open
@@ -206,11 +333,22 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
             </DialogTitle>
             {removing ? (
               <DialogDescription>
-                <T>Threads stay in their current lists.</T>
+                {hasChildSubgroups ? (
+                  <T>
+                    Threads stay in their current lists. Direct sub-groups will be promoted one
+                    level.
+                  </T>
+                ) : (
+                  <T>Threads stay in their current lists.</T>
+                )}
               </DialogDescription>
             ) : request.kind === "rename" ? (
               <DialogDescription>
-                <T>Change the group's name, icon, and color.</T>
+                <T>Change the group's name, parent group, icon, and color.</T>
+              </DialogDescription>
+            ) : creatingSubgroup ? (
+              <DialogDescription>
+                <T>Create a nested sub-group inside another group.</T>
               </DialogDescription>
             ) : null}
           </DialogHeader>
@@ -223,19 +361,57 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
                   fallbackName={request.group.name}
                   icon={icon}
                   onIconChange={setIcon}
+                  parentGroupId={effectiveParentGroupId}
+                  onParentGroupIdChange={setParentGroupId}
+                  parentOptions={parentOptions}
                   count={memberCount}
                 />
               </Suspense>
             ) : removing ? null : (
-              <Input
-                aria-label={gt`Group name`}
-                dir="auto"
-                autoFocus
-                placeholder={gt`Group name`}
-                value={name}
-                maxLength={80}
-                onChange={(event) => setName(event.target.value)}
-              />
+              <div className="space-y-3">
+                <Input
+                  aria-label={creatingSubgroup ? gt`Sub-group name` : gt`Group name`}
+                  dir="auto"
+                  autoFocus
+                  placeholder={creatingSubgroup ? gt`Sub-group name` : gt`Group name`}
+                  value={name}
+                  maxLength={80}
+                  onChange={(event) => setName(event.target.value)}
+                />
+                {parentOptions.length > 0 && (creatingSubgroup || !namedGroup) ? (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="thread-group-dialog-parent">
+                      <T>Parent group</T>
+                    </Label>
+                    <div className="w-full">
+                      <Select
+                        value={effectiveParentGroupId ?? NO_PARENT_VALUE}
+                        onValueChange={(value) => {
+                          setParentGroupId(
+                            value === null || value === NO_PARENT_VALUE ? null : value,
+                          );
+                        }}
+                      >
+                        <SelectTrigger
+                          id="thread-group-dialog-parent"
+                          size="sm"
+                          aria-label={gt`Parent group`}
+                        >
+                          <SelectValue>{selectedParentLabel}</SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup align="start" alignItemWithTrigger={false}>
+                          <SelectItem value={NO_PARENT_VALUE}>{gt`None (top-level)`}</SelectItem>
+                          {parentOptions.map((option) => (
+                            <SelectItem key={option.id} value={option.id}>
+                              {option.label}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
             )}
             {request.kind === "add" && groups.length > 0 ? (
               <div className="mt-3 flex flex-col">
@@ -243,25 +419,30 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
                   .filter(
                     (g) =>
                       request.threads.some((t) => t.group?.id !== g.id) &&
-                      g.name.toLowerCase().includes(name.trim().toLowerCase()),
+                      formatGroupBreadcrumb(g.id, groups)
+                        .toLowerCase()
+                        .includes(name.trim().toLowerCase()),
                   )
-                  .map((g) => (
-                    <button
-                      key={g.id}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void apply(g)}
-                      className="flex h-9 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-accent"
-                    >
-                      <ThreadGroupIcon
-                        icon={g.icon}
-                        className="size-4 shrink-0 text-muted-foreground"
-                      />
-                      <span className="truncate" dir={textDirection(g.name)}>
-                        {g.name}
-                      </span>
-                    </button>
-                  ))}
+                  .map((g) => {
+                    const label = formatGroupBreadcrumb(g.id, groups);
+                    return (
+                      <button
+                        key={g.id}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void apply(g)}
+                        className="flex h-9 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-accent"
+                      >
+                        <ThreadGroupIcon
+                          icon={g.icon}
+                          className="size-4 shrink-0 text-muted-foreground"
+                        />
+                        <span className="truncate" dir={textDirection(label)}>
+                          {label}
+                        </span>
+                      </button>
+                    );
+                  })}
               </div>
             ) : null}
           </DialogPanel>
@@ -274,9 +455,11 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
                 ? title
                 : request.kind === "rename"
                   ? gt`Save`
-                  : namedGroup
-                    ? gt`Add to group`
-                    : gt`Create group`}
+                  : creatingSubgroup
+                    ? gt`Create sub-group`
+                    : namedGroup
+                      ? gt`Add to group`
+                      : gt`Create group`}
             </Button>
           </DialogFooter>
         </form>
