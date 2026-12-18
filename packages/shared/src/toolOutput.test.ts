@@ -42,14 +42,14 @@ describe("compactDynamicToolOutput", () => {
     expect(compactT3McpToolOutput("deva-code.send_to_user", output)).toEqual({
       sentMessage: "Draft",
     });
+    expect(compactT3McpToolOutput("deva-code.send_to_user", { isError: true })).toEqual({
+      isError: true,
+    });
     expect(
       compactT3McpToolOutput("deva-code.preview_recording_stop", {
         structuredContent: { id: "thread-rec-1", path: "/tmp/rec.webm" },
       }),
-    ).toEqual({ id: "thread-rec-1" });
-    expect(
-      compactT3McpToolOutput("deva-code.preview_recording_stop", { isError: true, id: "ignored" }),
-    ).toEqual({ isError: true });
+    ).toBeUndefined();
     expect(compactT3McpToolOutput("other.send_to_user", output)).toBeUndefined();
   });
 

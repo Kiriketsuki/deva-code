@@ -170,16 +170,15 @@ describe("resolveWorkEntryToolPresentation", () => {
     };
     expect(workEntryDisplayIndicatesToolFailure(childFailure)).toBe(false);
   });
-  it.each([
-    "mcp__deva-code__preview_click",
-    "Deva-code.preview_click",
-    "mcp__t3-code__preview_click",
-  ])("recognizes browser tool names across providers: %s", (label) => {
-    expect(resolveWorkEntryToolPresentation({ label })).toEqual({
-      displayName: "Clicking in the preview browser",
-      icon: "browser",
-    });
-  });
+  it.each(["mcp__deva-code__html_preview", "Deva-code.html_preview", "mcp__t3-code__html_preview"])(
+    "recognizes Deva MCP tool names across providers: %s",
+    (label) => {
+      expect(resolveWorkEntryToolPresentation({ label })).toEqual({
+        displayName: "Previewing an HTML page",
+        icon: "deva-code",
+      });
+    },
+  );
 });
 
 describe("workEntriesViewedImages", () => {

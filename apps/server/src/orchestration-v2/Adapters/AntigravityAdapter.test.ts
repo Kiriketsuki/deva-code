@@ -40,7 +40,6 @@ import { resolveSelfInvocation } from "@deva/shared/nodeRuntime";
 import {
   compactDynamicToolOutput,
   htmlRenderFromToolItem,
-  previewRecordingIdFromToolItem,
   sentMessageFromToolItem,
   toolOutputImages,
 } from "@deva/shared/toolOutput";
@@ -1436,31 +1435,20 @@ describe("AntigravityAdapter html_render pages", () => {
               yield* upd("send-bare-fail", "failed");
               yield* upd("send-bare-fail-sibling", "completed");
 
-              yield* start("recording-stop", "preview_recording_stop", {
-                toolSummary: "Stop preview recording",
-              });
+              yield* start("snapshot", "html_preview", { includeImage: true });
               yield* mcpSessions.recordToolResult(
                 threadId,
-                "preview_recording_stop",
-                {},
-                { id: `${threadId}-rec-1` },
-              );
-              yield* upd("recording-stop", "completed");
-
-              yield* start("snapshot", "preview_snapshot", { includeImage: true });
-              yield* mcpSessions.recordToolResult(
-                threadId,
-                "preview_snapshot",
+                "html_preview",
                 { includeImage: true },
                 { content: [{ type: "image", mimeType: "image/png", data: "AAAA" }] },
               );
               yield* upd("snapshot", "completed");
 
               for (const tabId of ["tab-1", "tab-2", "tab-3"]) {
-                yield* start(`large-${tabId}`, "preview_snapshot", { tabId });
+                yield* start(`large-${tabId}`, "html_preview", { tabId });
                 yield* mcpSessions.recordToolResult(
                   threadId,
-                  "preview_snapshot",
+                  "html_preview",
                   { tabId },
                   { content: [{ type: "image", mimeType: "image/png", data: largeShot }] },
                 );
@@ -1516,10 +1504,6 @@ describe("AntigravityAdapter html_render pages", () => {
           assert.strictEqual(sentMessageFromToolItem(toolOf(turn, id)!), expected, id);
         }
         assert.strictEqual(toolOf(turn1, "send-late-error-sibling")?.output, undefined);
-        assert.strictEqual(
-          previewRecordingIdFromToolItem(toolOf(turn1, "recording-stop")!),
-          `${threadId}-rec-1`,
-        );
         assert.deepEqual(toolOutputImages(toolOf(turn1, "snapshot")?.output), [
           { mimeType: "image/png", data: "AAAA" },
         ]);

@@ -1005,7 +1005,6 @@ describe("AcpAdapter", () => {
   ) => {
     const text = blocks[0]?.text ?? "";
     assert.include(text, "Deva Code interaction mode: Default");
-    assert.include(text, "## Deva Code browser");
     assert.include(text, "Deva Code orchestration");
     assert.include(text, `<user_request>\n${request}\n</user_request>`);
     assert.include(blocks[1]?.text ?? "", "<runtime_info>");

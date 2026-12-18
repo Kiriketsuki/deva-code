@@ -6,11 +6,7 @@ import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 
 import type { ChatAttachment } from "@deva/contracts";
-import {
-  htmlRenderFromToolItem,
-  mcpAppFromToolItem,
-  previewRecordingIdFromToolItem,
-} from "@deva/shared/toolOutput";
+import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@deva/shared/toolOutput";
 
 import {
   attachmentStoragePaths,
@@ -140,9 +136,7 @@ export function threadHtmlRenderAttachmentIds(
   if (segment === null) return [];
   return Array.from(items).flatMap((item) => {
     const attachmentId =
-      htmlRenderFromToolItem(item)?.attachmentId ??
-      mcpAppFromToolItem(item)?.attachmentId ??
-      previewRecordingIdFromToolItem(item);
+      htmlRenderFromToolItem(item)?.attachmentId ?? mcpAppFromToolItem(item)?.attachmentId;
     return attachmentId !== undefined &&
       parseThreadSegmentFromAttachmentId(attachmentId) === segment
       ? [attachmentId]

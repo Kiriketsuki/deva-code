@@ -21,7 +21,7 @@ export const writeTerminalBrowserCommand = Effect.fn("terminal.writeBrowserComma
   if (platform === "win32" || platform === "darwin") return undefined;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const scriptPath = path.join(config.stateDir, "bin", "t3-browser");
+  const scriptPath = path.join(config.stateDir, "bin", "deva-browser");
   if (/[\s'"\\`$]/.test(scriptPath)) return undefined;
   // `--base-dir` always resolves to userdata, so a dev server's state is found by its dev URL.
   const location =
