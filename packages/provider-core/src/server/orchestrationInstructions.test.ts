@@ -43,7 +43,7 @@ describe("Deva orchestration instructions", () => {
       const sections = buildDevaOrchestrationSections({ nativeSubagents });
       assert.deepEqual(
         sections.map((section) => section.id),
-        ["delegation", "visuals"],
+        ["delegation", "visuals", "provenance"],
       );
       for (const section of sections) {
         assert.isTrue(section.content.startsWith("#"), `section ${section.id} must have a heading`);

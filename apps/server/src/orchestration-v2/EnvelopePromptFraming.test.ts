@@ -13,7 +13,7 @@ import {
   type OrchestrationV2RunAttempt,
 } from "@deva/contracts";
 import { historicalMessage } from "@deva/provider-core/server/handoffBudget";
-import { t3CodeOrchestrationSections } from "@deva/provider-core/server/orchestrationInstructions";
+import { devaCodeOrchestrationSections } from "@deva/provider-core/server/orchestrationInstructions";
 import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -257,7 +257,10 @@ describe("Envelope and presence prompt framing", () => {
   });
 
   it("keeps Codex additionalContext entries below 4,000 bytes with provenance rules included", () => {
-    const sections = t3CodeOrchestrationSections(true, { themeRouting: true, widgetRouting: true });
+    const sections = devaCodeOrchestrationSections(true, {
+      themeRouting: true,
+      widgetRouting: true,
+    });
     assert.isTrue(sections.some((section) => section.includes("<deva_envelope")));
     assert.isTrue(sections.some((section) => section.includes("<deva_body")));
 
