@@ -696,6 +696,8 @@ export interface ProviderAdapterSteerInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly providerTurnId: ProviderTurnId;
   readonly message: ProviderAdapterTurnMessage;
+  /** Leading characters of `message.text` that are inline envelope/handoff context, not the user's words. */
+  readonly inlineContextLength?: number;
   /** The selection sent with the message when it differs from the running turn's. */
   readonly modelSelection?: ModelSelection;
   /** The thread's MCP app notes; the adapter sends those the agent has not seen yet. */
