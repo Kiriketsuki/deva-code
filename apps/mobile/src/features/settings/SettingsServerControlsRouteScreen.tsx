@@ -1,20 +1,27 @@
-import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react-native";
+import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
+import { msg, part, plural, T, useGT, useMessages, Var, type Msg } from "gt-react-native";
 import { useNavigation } from "@react-navigation/native";
 import { SettingsRow } from "./components/SettingsRow";
-import { AuthSettingsWriteScope, codexMcpToolApprovalKey } from "@deva/contracts";
-import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
-import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
-import { AppText as Text } from "../../components/ui/AppText";
 import {
+  AuthSettingsWriteScope,
+  codexMcpToolApprovalKey,
+  PROJECT_SCOPED_SERVER_SETTING_KEYS,
+  type HumanPresenceMode,
+  type ProjectScopedServerSettingKey,
   type ResponseStreamingMode,
+  type ServerSetHumanPresenceInput,
   type ServerSettings,
   type ServerSettingsPatch,
   type ThreadEnvMode,
   type WorktreeSubmodules,
-  PROJECT_SCOPED_SERVER_SETTING_KEYS,
-  type ProjectScopedServerSettingKey,
 } from "@deva/contracts";
-import { useRef, useState } from "react";
+import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { AppText as Text } from "../../components/ui/AppText";
+import { useMemo, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -33,7 +40,7 @@ import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { IssueTrackerSection } from "./components/IssueTrackerSection";
 import { SourceControlProvidersSection } from "./components/SourceControlProvidersSection";
 import { SettingsProjectOverridesSection } from "./components/SettingsProjectOverridesSection";
-import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
+import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 import { useSettingsWriter } from "./useSettingsWriter";
 import {
   managedSettingReason,
@@ -146,6 +153,30 @@ const STREAMING_CHOICES: ReadonlyArray<{
     description: msg("Show each paragraph or code block as it completes."),
   },
 ];
+
+const PRESENCE_MODE_CHOICES: ReadonlyArray<{
+  readonly mode: HumanPresenceMode;
+  readonly label: string | Msg;
+  readonly description: string;
+}> = [
+  {
+    mode: "auto",
+    label: msg({ context: "human presence mode, switches automatically based on activity" })`Auto`,
+    description: msg("Switch between present and away based on recent activity."),
+  },
+  {
+    mode: "present",
+    label: msg({ context: "human presence mode, manually set as present" })`Present`,
+    description: msg("Always report that you are available to agents."),
+  },
+  {
+    mode: "away",
+    label: msg({ context: "human presence mode, manually set as away" })`Away`,
+    description: msg("Always report that you are away from the keyboard."),
+  },
+];
+
+const AUTO_AWAY_MINUTE_OPTIONS: ReadonlyArray<number> = [5, 10, 15, 20, 30, 60];
 
 // Only servers with thread auto-settlement store these, so other targets get the rest of a patch.
 const AUTO_SETTLE_SETTING_KEYS: ReadonlySet<string> = new Set([
@@ -606,6 +637,15 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
             {props.page === "maintenance" ? (
               <>
                 {!projectSelected ? (
+                  <HumanPresenceSettingsSection
+                    targets={selectedTargets.filter(
+                      (target) =>
+                        target.serverConfig.environment.capabilities.humanPresence === true &&
+                        target.serverConfig.humanPresence !== undefined,
+                    )}
+                  />
+                ) : null}
+                {!projectSelected ? (
                   <DatabaseStorageNotice
                     targets={selectedTargets.filter(
                       (target) =>
@@ -679,6 +719,140 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
         )}
       </ScrollView>
     </SettingsScreen>
+  );
+}
+
+function HumanPresenceSettingsSection(props: { readonly targets: readonly SettingsTarget[] }) {
+  const gt = useGT();
+  const m = useMessages();
+  const [autoAwayOpen, setAutoAwayOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const setHumanPresence = useAtomCommand(serverEnvironment.setHumanPresence, {
+    label: "human presence update",
+    reportFailure: true,
+  });
+  const canSetPresenceAtom = useMemo(
+    () =>
+      Atom.make(
+        (get) =>
+          props.targets.length > 0 &&
+          props.targets.every((target) =>
+            get(serverEnvironment.setHumanPresence.permissionAtom(target.environmentId)),
+          ),
+      ),
+    [props.targets],
+  );
+  const canSetPresence = useAtomValue(canSetPresenceAtom);
+
+  if (props.targets.length === 0) return null;
+
+  const firstPresence = props.targets[0]?.serverConfig.humanPresence;
+  const uniformMode =
+    firstPresence !== undefined &&
+    props.targets.every((target) => target.serverConfig.humanPresence?.mode === firstPresence.mode)
+      ? firstPresence.mode
+      : null;
+  const uniformStatus =
+    firstPresence !== undefined &&
+    props.targets.every(
+      (target) => target.serverConfig.humanPresence?.status === firstPresence.status,
+    )
+      ? firstPresence.status
+      : null;
+  const uniformAutoAway =
+    firstPresence !== undefined &&
+    props.targets.every(
+      (target) =>
+        target.serverConfig.humanPresence?.autoAwayMinutes === firstPresence.autoAwayMinutes,
+    )
+      ? firstPresence.autoAwayMinutes
+      : null;
+
+  const autoAwayOptions =
+    uniformAutoAway !== null && !AUTO_AWAY_MINUTE_OPTIONS.includes(uniformAutoAway)
+      ? [...AUTO_AWAY_MINUTE_OPTIONS, uniformAutoAway].sort((left, right) => left - right)
+      : AUTO_AWAY_MINUTE_OPTIONS;
+
+  const formatMinutes = (minutes: number) =>
+    gt`${plural(
+      { count: minutes },
+      {
+        one: part`${{ count: minutes }} minute`,
+        other: part`${{ count: minutes }} minutes`,
+      },
+    )}`;
+
+  const disabled = !canSetPresence || pending;
+
+  const updatePresence = (input: ServerSetHumanPresenceInput) => {
+    if (disabled) return;
+    setPending(true);
+    void Promise.all(
+      props.targets.map((target) =>
+        setHumanPresence({
+          environmentId: target.environmentId,
+          input,
+        }),
+      ),
+    ).finally(() => setPending(false));
+  };
+
+  const footer =
+    uniformStatus === "present"
+      ? gt`Currently present. Agents see whether you are active or away.`
+      : uniformStatus === "away"
+        ? gt`Currently away. Agents see whether you are active or away.`
+        : gt`Agents see whether you are active or away.`;
+
+  const autoAwayValue =
+    uniformAutoAway === null
+      ? gt({ context: "selected environments have different values" })`Mixed`
+      : formatMinutes(uniformAutoAway);
+
+  return (
+    <SettingsSection
+      title={gt`Presence`}
+      footer={footer}
+      trailing={
+        !pending && uniformMode === null ? <MixedValuesLabel projectSelected={false} /> : null
+      }
+    >
+      {PRESENCE_MODE_CHOICES.map((choice, index) => (
+        <SettingsChoiceRow
+          key={choice.mode}
+          label={m(choice.label)}
+          description={m(choice.description)}
+          selected={uniformMode === choice.mode}
+          separated={index > 0}
+          disabled={disabled}
+          onPress={() => updatePresence({ mode: choice.mode })}
+        />
+      ))}
+      <View className="border-t border-border-subtle">
+        <SettingsRow
+          icon="clock"
+          label={gt`Auto-away after`}
+          value={autoAwayValue}
+          disabled={disabled}
+          onPress={() => setAutoAwayOpen(!autoAwayOpen)}
+        />
+      </View>
+      {autoAwayOpen
+        ? autoAwayOptions.map((minutes) => (
+            <SettingsChoiceRow
+              key={minutes}
+              label={formatMinutes(minutes)}
+              selected={uniformAutoAway === minutes}
+              separated
+              disabled={disabled}
+              onPress={() => {
+                setAutoAwayOpen(false);
+                updatePresence({ autoAwayMinutes: minutes });
+              }}
+            />
+          ))
+        : null}
+    </SettingsSection>
   );
 }
 

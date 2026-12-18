@@ -17,6 +17,7 @@ import {
   applyServerConfigProjection,
   expandServerConfigStreamEvent,
   reuseUnchanged,
+  withoutEnvironmentThemes,
 } from "./serverConfigProjection.ts";
 
 describe("reuseUnchanged", () => {
@@ -504,5 +505,100 @@ describe("applyServerConfigProjection checkStampsUpdated", () => {
       },
     });
     expect(Option.getOrThrow(unchanged).config).toBe(config);
+  });
+});
+
+describe("applyServerConfigProjection humanPresenceUpdated", () => {
+  const presentSnapshot = {
+    status: "present" as const,
+    mode: "auto" as const,
+    autoAwayMinutes: 20,
+    lastHumanInteractionAt: "2026-12-19T00:00:00.000Z",
+    statusChangedAt: "2026-12-19T00:00:00.000Z",
+  };
+  const awaySnapshot = {
+    status: "away" as const,
+    mode: "away" as const,
+    autoAwayMinutes: 15,
+    lastHumanInteractionAt: "2026-12-19T00:00:00.000Z",
+    statusChangedAt: "2026-12-19T00:15:00.000Z",
+  };
+  const baseConfig = (humanPresenceCapable: boolean) =>
+    ({
+      environment: {
+        capabilities: humanPresenceCapable ? { humanPresence: true } : {},
+      },
+      providers: [],
+      settings: DEFAULT_SERVER_SETTINGS,
+    }) as unknown as ServerConfig;
+
+  it("projects humanPresenceUpdated and preserves reference identity for unchanged payloads", () => {
+    const initial = applyServerConfigProjection(Option.none(), {
+      version: 1,
+      type: "snapshot",
+      config: baseConfig(true),
+    });
+
+    const updated = applyServerConfigProjection(initial, {
+      version: 1,
+      type: "humanPresenceUpdated",
+      humanPresence: presentSnapshot,
+    });
+    const afterFirst = Option.getOrThrow(updated).config;
+    expect(afterFirst.humanPresence).toEqual(presentSnapshot);
+
+    const repeated = applyServerConfigProjection(updated, {
+      version: 1,
+      type: "humanPresenceUpdated",
+      humanPresence: { ...presentSnapshot },
+    });
+    expect(Option.getOrThrow(repeated).config).toBe(afterFirst);
+    expect(Option.getOrThrow(repeated).config.humanPresence).toBe(afterFirst.humanPresence);
+
+    const changed = applyServerConfigProjection(updated, {
+      version: 1,
+      type: "humanPresenceUpdated",
+      humanPresence: awaySnapshot,
+    });
+    expect(Option.getOrThrow(changed).config.humanPresence).toEqual(awaySnapshot);
+  });
+
+  it("carries over held humanPresence on snapshot only when the server advertises capability", () => {
+    const initial = applyServerConfigProjection(Option.none(), {
+      version: 1,
+      type: "snapshot",
+      config: baseConfig(true),
+    });
+    const withPresence = applyServerConfigProjection(initial, {
+      version: 1,
+      type: "humanPresenceUpdated",
+      humanPresence: presentSnapshot,
+    });
+
+    const reconnectedCapable = applyServerConfigProjection(withPresence, {
+      version: 1,
+      type: "snapshot",
+      config: baseConfig(true),
+    });
+    expect(Option.getOrThrow(reconnectedCapable).config.humanPresence).toEqual(presentSnapshot);
+
+    const reconnectedIncapable = applyServerConfigProjection(withPresence, {
+      version: 1,
+      type: "snapshot",
+      config: baseConfig(false),
+    });
+    expect(Option.getOrThrow(reconnectedIncapable).config.humanPresence).toBeUndefined();
+  });
+
+  it("strips live humanPresence in withoutEnvironmentThemes so offline caches stay clean", () => {
+    const configWithPresence = {
+      ...baseConfig(true),
+      humanPresence: presentSnapshot,
+    } as ServerConfig;
+
+    const stripped = withoutEnvironmentThemes(configWithPresence);
+    expect(stripped.humanPresence).toBeUndefined();
+    expect("humanPresence" in stripped).toBe(false);
+    expect(withoutEnvironmentThemes(stripped)).toBe(stripped);
   });
 });

@@ -2052,6 +2052,12 @@ export function createServerEnvironmentAtoms<R, E>(
       }),
     }),
     updateSettings,
+    setHumanPresence: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:set-human-presence",
+      tag: WS_METHODS.serverSetHumanPresence,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     mutateProviderInstance: updateSettings,
     prepareAcpRegistryAgent: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:acp-registry:prepare",
