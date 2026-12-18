@@ -20,14 +20,15 @@ export interface ServerConfigProjection {
 }
 
 /**
- * Published themes, usage-limit sources and host pressure are current machine
- * state, so a cache could restore a set the machine no longer reports.
+ * Published themes, usage-limit sources, host pressure, and human presence are
+ * current machine state, so a cache could restore values the machine no longer reports.
  */
 export function withoutEnvironmentThemes(config: ServerConfig): ServerConfig {
   if (
     config.environmentThemes === undefined &&
     config.usageLimitSources === undefined &&
-    config.hostPressure === undefined
+    config.hostPressure === undefined &&
+    config.humanPresence === undefined
   ) {
     return config;
   }
@@ -35,6 +36,7 @@ export function withoutEnvironmentThemes(config: ServerConfig): ServerConfig {
     environmentThemes: _themes,
     usageLimitSources: _sources,
     hostPressure: _pressure,
+    humanPresence: _humanPresence,
     ...rest
   } = config;
   return rest;
@@ -191,6 +193,14 @@ export function applyServerConfigProjection(
         heldPressure !== undefined && event.config.environment.capabilities.hostPressure === true
           ? heldPressure
           : undefined;
+      // A server without the event would never clear carried presence.
+      const heldPresence = Option.isSome(current) ? current.value.config.humanPresence : undefined;
+      const carriedPresence =
+        event.config.humanPresence === undefined &&
+        heldPresence !== undefined &&
+        event.config.environment.capabilities.humanPresence === true
+          ? heldPresence
+          : undefined;
       const config: ServerConfig = {
         ...event.config,
         providers: withHeldProviderCatalogs(
@@ -200,6 +210,7 @@ export function applyServerConfigProjection(
         ...(carriedThemes === undefined ? {} : { environmentThemes: carriedThemes }),
         ...(carriedSources === undefined ? {} : { usageLimitSources: carriedSources }),
         ...(carriedPressure === undefined ? {} : { hostPressure: carriedPressure }),
+        ...(carriedPresence === undefined ? {} : { humanPresence: carriedPresence }),
       };
       return Option.some({
         // Every reconnect re-sends the whole config, usually unchanged apart from timestamps.
@@ -274,6 +285,18 @@ export function applyServerConfigProjection(
           latestEvent: event,
           source: "live",
         });
+      });
+    case "humanPresenceUpdated":
+      return Option.map(current, (projection) => {
+        const humanPresence = reuseUnchanged(projection.config.humanPresence, event.humanPresence);
+        return {
+          config:
+            humanPresence === projection.config.humanPresence
+              ? projection.config
+              : { ...projection.config, humanPresence },
+          latestEvent: event,
+          source: "live",
+        };
       });
     case "usageLimitSourcesUpdated":
       return Option.map(current, (projection) => ({

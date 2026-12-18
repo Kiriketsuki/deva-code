@@ -4,7 +4,12 @@ import {
   createEnvironmentPresentationAtoms,
   createEnvironmentSummaryAtoms,
 } from "@deva/client-runtime/state/presentation";
-import type { EnvironmentId, HostPressure, ServerConfig } from "@deva/contracts";
+import type {
+  EnvironmentId,
+  HostPressure,
+  HumanPresenceSnapshot,
+  ServerConfig,
+} from "@deva/contracts";
 import { isAgentMcpServerOff } from "@deva/shared/agentTools";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -18,8 +23,10 @@ const presentationConfigAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
     const config = get(serverEnvironment.configValueAtom(environmentId));
     if (config === null) return null;
-    const { hostPressure: _hostPressure, ...presentation } = config;
-    const previous = Option.getOrNull(get.self<Omit<ServerConfig, "hostPressure"> | null>());
+    const { hostPressure: _hostPressure, humanPresence: _humanPresence, ...presentation } = config;
+    const previous = Option.getOrNull(
+      get.self<Omit<ServerConfig, "hostPressure" | "humanPresence"> | null>(),
+    );
     return previous !== null && shallow(previous, presentation) ? previous : presentation;
   }).pipe(Atom.withLabel(`web-environment-presentation-config:${environmentId}`)),
 );
@@ -66,6 +73,16 @@ export const environmentHostPressureAtom = Atom.make((get) => {
   const previous = Option.getOrNull(get.self<ReadonlyMap<EnvironmentId, HostPressure>>());
   return previous !== null && shallow(previous, next) ? previous : next;
 }).pipe(Atom.withLabel("web-environment-host-pressure"));
+
+// Human presence updates replace the config on check-ins and mode flips. Only presence controls read them.
+export const environmentHumanPresenceAtom = Atom.make((get) => {
+  const next = new Map<EnvironmentId, HumanPresenceSnapshot>();
+  for (const [environmentId, config] of get(environmentServerConfigsAtom)) {
+    if (config.humanPresence !== undefined) next.set(environmentId, config.humanPresence);
+  }
+  const previous = Option.getOrNull(get.self<ReadonlyMap<EnvironmentId, HumanPresenceSnapshot>>());
+  return previous !== null && shallow(previous, next) ? previous : next;
+}).pipe(Atom.withLabel("web-environment-human-presence"));
 
 export const environmentSummaries = createEnvironmentSummaryAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
