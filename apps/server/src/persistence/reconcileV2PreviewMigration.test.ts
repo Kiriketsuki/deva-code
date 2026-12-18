@@ -129,6 +129,8 @@ describe("V2 preview upgrade", () => {
         [148, "HomeWidgets"],
         [149, "HomeWidgetInlineWorkOutput"],
         [150, "CoordinatorQueues"],
+        [151, "ThreadTopologyIndexes"],
+        [152, "ThreadConstitutions"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

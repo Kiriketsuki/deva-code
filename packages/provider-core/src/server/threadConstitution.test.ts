@@ -2,9 +2,9 @@ import { describe, it, expect } from "vite-plus/test";
 import { renderThreadConstitutionPrompt } from "@deva/contracts";
 
 import {
-  t3AcpPromptWithInstructions,
+  devaAcpPromptWithInstructions,
   wrapThreadConstitutionBlock,
-  type T3AcpInstructionState,
+  type DevaAcpInstructionState,
 } from "./orchestrationInstructions.ts";
 import type { ProviderThreadConstitutionInput } from "./ProviderAdapter.ts";
 
@@ -52,14 +52,14 @@ describe("threadConstitution provider-core helpers", () => {
 
   it("injects ACP constitution on turn 1, skips unchanged turns, re-injects on revision change and post-compaction, and preserves leading / slash commands", () => {
     const rev1 = makeProviderConstitution(1, "review", "Read-only review.");
-    const state1: T3AcpInstructionState = {
+    const state1: DevaAcpInstructionState = {
       interactionMode: "default",
-      hasT3Mcp: true,
+      hasDevaMcp: true,
       constitutionRevision: 1,
     };
 
     // Turn 1: initial inject includes both base instructions and constitution
-    const turn1 = t3AcpPromptWithInstructions({
+    const turn1 = devaAcpPromptWithInstructions({
       prompt: "Check the diff",
       state: state1,
       constitutionBlock: wrapThreadConstitutionBlock(rev1),
@@ -70,7 +70,7 @@ describe("threadConstitution provider-core helpers", () => {
     expect(turn1).toContain("<user_request>\nCheck the diff\n</user_request>");
 
     // Turn 2: unchanged revision -> no re-injection
-    const turn2 = t3AcpPromptWithInstructions({
+    const turn2 = devaAcpPromptWithInstructions({
       prompt: "Follow up question",
       state: state1,
       previousState: state1,
@@ -80,11 +80,11 @@ describe("threadConstitution provider-core helpers", () => {
 
     // Turn 3: leading slash command must stay untouched even when revision changed
     const rev2 = makeProviderConstitution(2, "fix", "Apply minimal fix.");
-    const state2: T3AcpInstructionState = {
+    const state2: DevaAcpInstructionState = {
       ...state1,
       constitutionRevision: 2,
     };
-    const slashTurn = t3AcpPromptWithInstructions({
+    const slashTurn = devaAcpPromptWithInstructions({
       prompt: "  /compact keep review notes",
       state: state2,
       previousState: state1,
@@ -93,7 +93,7 @@ describe("threadConstitution provider-core helpers", () => {
     expect(slashTurn).toBe("  /compact keep review notes");
 
     // Turn 4: mid-thread revision change -> re-injects constitution delta on next turn
-    const turn4 = t3AcpPromptWithInstructions({
+    const turn4 = devaAcpPromptWithInstructions({
       prompt: "Now fix the bug",
       state: state2,
       previousState: state1,
@@ -105,7 +105,7 @@ describe("threadConstitution provider-core helpers", () => {
     expect(turn4).toContain("<user_request>\nNow fix the bug\n</user_request>");
 
     // Turn 5: post-compaction (previousState cleared) -> re-injects both base and latest constitution
-    const turn5 = t3AcpPromptWithInstructions({
+    const turn5 = devaAcpPromptWithInstructions({
       prompt: "Continue after compaction",
       state: state2,
       constitutionBlock: wrapThreadConstitutionBlock(rev2),
