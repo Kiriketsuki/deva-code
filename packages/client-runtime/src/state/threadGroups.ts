@@ -12,7 +12,7 @@ import { buildThreadGroupTree, rootGroupIdOf } from "./threadTopology.ts";
 
 type Grouped = { readonly group?: ThreadGroup | null | undefined };
 
-export function threadGroups<T extends Grouped>(threads: readonly T[]) {
+function threadGroups<T extends Grouped>(threads: readonly T[]) {
   const groups = new Map<string, T[]>();
   for (const thread of threads) {
     if (!thread.group) continue;

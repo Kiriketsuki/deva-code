@@ -5,7 +5,7 @@ import {
   useSetThreadGroups,
 } from "../components/ThreadGroupDialog";
 import { thrownErrorMessage } from "@deva/client-runtime/errors";
-import { scopeProjectRef } from "@deva/client-runtime/environment";
+import { scopeProjectRef, scopedThreadKey } from "@deva/client-runtime/environment";
 import { requestCustomSnooze } from "../components/customSnoozeDialogStore";
 import {
   type AtomCommandResult,
@@ -322,6 +322,21 @@ export function useThreadActionMenu(input: {
             params: buildThreadRouteParams(threadRef),
           });
           return;
+        case "reveal-in-graph": {
+          const revealScope =
+            thread.settledOverride === "settled" ||
+            effectiveSnoozed(thread, { now: now.toISOString() })
+              ? ("all" as const)
+              : undefined;
+          void router.navigate({
+            to: "/topology",
+            search: {
+              focus: scopedThreadKey(threadRef),
+              ...(revealScope ? { scope: revealScope } : {}),
+            },
+          });
+          return;
+        }
         case "project-settings": {
           const project = projects.find(
             (candidate) =>

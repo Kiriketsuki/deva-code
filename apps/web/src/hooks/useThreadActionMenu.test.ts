@@ -54,7 +54,10 @@ vi.mock("react", () => ({
 }));
 vi.mock("../threadPopoutActions", () => ({ popOutThread: vi.fn() }));
 vi.mock("@tanstack/react-router", () => ({
-  useRouter: () => ({ navigate: async () => recordEffect("project-settings") }),
+  useRouter: () => ({
+    navigate: async (options: { readonly to?: string }) =>
+      recordEffect(options.to === "/topology" ? "reveal-in-graph" : "project-settings"),
+  }),
 }));
 vi.mock("../state/session", () => ({
   readEnvironmentScope: (environmentId: string, scope: string) =>
@@ -64,6 +67,8 @@ vi.mock("../state/session", () => ({
 vi.mock("../state/entities", () => ({
   readEnvironmentServerConfigLoaded: () => true,
   readEnvironmentSupportsAutoSettleOptOut: () => true,
+  readEnvironmentSupportsThreadTopology: () => false,
+  readThreadShells: () => [],
   readThreadShell: () => ({
     id: "thread",
     environmentId: "secondary",
@@ -258,5 +263,14 @@ describe("thread menu snooze", () => {
     createMenu().openMenu(position);
     await state.completed.promise;
     expect(state.effects).toEqual(["snoozeThread"]);
+  });
+});
+
+describe("thread menu topology", () => {
+  it("reveals the thread in the topology graph even without operate scope", async () => {
+    state.show.mockResolvedValue("reveal-in-graph");
+    createMenu().openMenu(position);
+    await state.completed.promise;
+    expect(state.effects).toEqual(["reveal-in-graph"]);
   });
 });

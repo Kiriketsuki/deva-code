@@ -16,6 +16,7 @@ import {
   MessageSquareIcon,
   MessageSquarePlusIcon,
   MonitorUpIcon,
+  NetworkIcon,
   PinIcon,
   PinOffIcon,
   RefreshCwIcon,
@@ -49,6 +50,7 @@ const ICONS: Record<string, LucideIcon> = {
   "message-square": MessageSquareIcon,
   "message-square-plus": MessageSquarePlusIcon,
   "monitor-up": MonitorUpIcon,
+  network: NetworkIcon,
   pin: PinIcon,
   "pin-off": PinOffIcon,
   "refresh-cw": RefreshCwIcon,
@@ -67,6 +69,7 @@ const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set([
 
 const SEARCH_TERMS: Partial<Record<ThreadActionMenuId, ReadonlyArray<string>>> = {
   popout: ["popout", "pop out", "detach", "window", "new window", "main window"],
+  "reveal-in-graph": ["topology", "graph", "dag", "hierarchy", "map", "reveal"],
 };
 
 /** The open thread's menu actions (settle, pin, snooze, archive...) as palette rows. */

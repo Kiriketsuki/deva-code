@@ -12243,6 +12243,7 @@
   "c2cb29128044e0d2": "New group",
   "2cec26b48868bb17": "Create",
   "24f4b84c739c460f": ["Ungroup ", ["name"], "?"],
+  "eed7341e97019d2f": "Threads stay in their current lists. Direct sub-groups will be promoted one level.",
   "3399ff8d8652ca56": "Threads stay in their current lists.",
   "9f93cd2411723c4a": "Long-press a thread. Choose More → Add to group, or More → Group if already grouped. Forks and agent-started threads join automatically. Subagents stay separate.",
   "3842b7c563d94e76": "Long-press a thread. Under More (then Organize if shown), choose Add to group or Move to group. Forks and agent-started threads join automatically. Subagents stay separate.",

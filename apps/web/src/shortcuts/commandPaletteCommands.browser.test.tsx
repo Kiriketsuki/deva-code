@@ -11,6 +11,7 @@ const keybindings = compileResolvedKeybindingsConfig([
   { key: "mod+k", command: "commandPalette.toggle" },
   { key: "mod+alt+shift+t", command: "themeEditor.toggle" },
   { key: "mod+u", command: "usage.open" },
+  { key: "mod+shift+g", command: "topology.open" },
 ]);
 
 function MountedPalette() {
@@ -49,5 +50,18 @@ describe("command palette shortcuts", () => {
 
     await screen.rerender(<div />);
     expect(useCommandPaletteStore.getState().open).toBe(false);
+  });
+
+  it("navigates to /topology on topology.open shortcut", async () => {
+    setup();
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    await using screen = await render(<MountedPalette />, { router: "/" });
+    using commands = new DisposableStack();
+    commands.defer(
+      installCommandPaletteCommands(screen.router!, { keybindings: () => keybindings }),
+    );
+
+    await userEvent.keyboard("{Control>}{Shift>}g{/Shift}{/Control}");
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/topology"));
   });
 });
