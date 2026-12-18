@@ -1,0 +1,771 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { assert, describe, it } from "@effect/vitest";
+import {
+  EventId,
+  IsoDateTime,
+  MessageId,
+  NodeId,
+  PositiveInt,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2Command,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2TurnItem,
+  type ThreadPullRequestLink,
+} from "@deva/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import {
+  makeMessage,
+  makeRun,
+  makeThread,
+  messageUpdatedEvent,
+  runEvent,
+  threadCreatedEvent,
+  turnItemUpdatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
+import * as EventSink from "./EventSink.ts";
+import * as EventStore from "./EventStore.ts";
+import * as OrchestrationEventBus from "./OrchestrationEventBus.ts";
+import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+
+type DispatchedMessageCommand = Extract<
+  OrchestrationV2Command,
+  { readonly type: "message.dispatch" }
+>;
+
+const baseTime = DateTime.makeUnsafe("2026-12-19T12:00:00.000Z");
+
+const makeRecordingOrchestrator = () => {
+  const dispatched: Array<DispatchedMessageCommand> = [];
+  const seenCommandIds = new Set<string>();
+  const service = {
+    dispatch: (command: OrchestrationV2Command) =>
+      Effect.sync(() => {
+        if (seenCommandIds.has(command.commandId)) {
+          return {
+            receipt: {
+              commandId: command.commandId,
+              threadId: "threadId" in command ? command.threadId : ThreadId.make("unknown"),
+              commandType: command.type,
+              status: "accepted" as const,
+              acceptedAt: baseTime,
+              error: null,
+            },
+            events: [],
+          };
+        }
+        seenCommandIds.add(command.commandId);
+        if (command.type === "message.dispatch") {
+          dispatched.push(command);
+        }
+        return {
+          receipt: {
+            commandId: command.commandId,
+            threadId: "threadId" in command ? command.threadId : ThreadId.make("unknown"),
+            commandType: command.type,
+            status: "accepted" as const,
+            acceptedAt: baseTime,
+            error: null,
+          },
+          events: [],
+        };
+      }),
+  } as unknown as Orchestrator.OrchestratorV2["Service"];
+
+  return {
+    dispatched,
+    layer: Layer.succeed(Orchestrator.OrchestratorV2, service),
+  };
+};
+
+const makeBaseInfra = () => {
+  const stores = Layer.merge(
+    EventStore.layer,
+    ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
+  );
+  return EventSink.layer.pipe(
+    Layer.provideMerge(stores),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
+  );
+};
+
+const settledEvent = (
+  id: string,
+  thread: OrchestrationV2AppThread,
+  settledAt: DateTime.Utc,
+): OrchestrationV2DomainEvent => ({
+  id: EventId.make(id),
+  type: "thread.settled",
+  threadId: thread.id,
+  occurredAt: settledAt,
+  payload: {
+    ...thread,
+    settledOverride: "settled",
+    settledAt,
+    updatedAt: settledAt,
+  },
+});
+
+describe("OrchestrationEventBus", () => {
+  it("resolveParentThreadId gives hierarchyParentThreadId precedence over lineage and ignores forks", () => {
+    const parentFromLineage = ThreadId.make("thread-lineage-parent");
+    const parentFromHierarchy = ThreadId.make("thread-hierarchy-parent");
+    const root = ThreadId.make("thread-root");
+
+    assert.strictEqual(
+      OrchestrationEventBus.resolveParentThreadId({
+        lineage: {
+          rootThreadId: root,
+          parentThreadId: parentFromLineage,
+          relationshipToParent: "subagent",
+        },
+        hierarchyParentThreadId: parentFromHierarchy,
+      }),
+      parentFromHierarchy,
+    );
+
+    assert.strictEqual(
+      OrchestrationEventBus.resolveParentThreadId({
+        lineage: {
+          rootThreadId: root,
+          parentThreadId: parentFromLineage,
+          relationshipToParent: "fork",
+        },
+        hierarchyParentThreadId: parentFromHierarchy,
+      }),
+      parentFromHierarchy,
+    );
+
+    assert.isNull(
+      OrchestrationEventBus.resolveParentThreadId({
+        lineage: {
+          rootThreadId: root,
+          parentThreadId: parentFromLineage,
+          relationshipToParent: "fork",
+        },
+      }),
+    );
+
+    assert.strictEqual(
+      OrchestrationEventBus.resolveParentThreadId({
+        lineage: {
+          rootThreadId: root,
+          parentThreadId: parentFromLineage,
+          relationshipToParent: "subagent",
+        },
+      }),
+      parentFromLineage,
+    );
+  });
+
+  it.effect("coalesces 5 simultaneous child completions into exactly 1 parent wake turn", () => {
+    const recorder = makeRecordingOrchestrator();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+      const sink = yield* EventSink.EventSinkV2;
+      const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+      yield* bus.start();
+
+      const parentId = ThreadId.make("thread-parent");
+      const parent = makeThread(parentId, baseTime);
+      const children = [1, 2, 3, 4, 5].map((index) => {
+        const childId = ThreadId.make(`thread-child-${index}`);
+        const thread: OrchestrationV2AppThread = {
+          ...makeThread(childId, baseTime),
+          title: `Worker ${index}`,
+          lineage: {
+            rootThreadId: parentId,
+            parentThreadId: parentId,
+            relationshipToParent: "subagent",
+          },
+        };
+        return thread;
+      });
+
+      yield* sink.write({
+        events: [
+          threadCreatedEvent("create-parent", parent),
+          ...children.map((child, idx) => threadCreatedEvent(`create-child-${idx}`, child)),
+        ],
+      });
+
+      const settledAt = DateTime.add(baseTime, { seconds: 1 });
+      yield* sink.write({
+        events: children.map((child, idx) => settledEvent(`settle-child-${idx}`, child, settledAt)),
+      });
+      yield* bus.drain;
+
+      // Before coalesce window expires, no wake has been dispatched yet.
+      assert.strictEqual(recorder.dispatched.length, 0);
+
+      // Advance past coalesce window -> all 5 child completions batch into 1 parent turn.
+      yield* TestClock.adjust(Duration.millis(300));
+      yield* bus.drain;
+
+      assert.strictEqual(recorder.dispatched.length, 1);
+      const wake = recorder.dispatched[0]!;
+      assert.strictEqual(wake.threadId, parentId);
+      assert.strictEqual(wake.createdBy, "agent");
+      assert.strictEqual(wake.creationSource, "server");
+      assert.strictEqual(wake.dispatchMode.type, "queue_after_active");
+      assert.strictEqual(wake.envelope?.origin, "system_event");
+      for (const child of children) {
+        assert.include(wake.text, child.id);
+      }
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        OrchestrationEventBus.layer.pipe(
+          Layer.provideMerge(makeBaseInfra()),
+          Layer.provideMerge(recorder.layer),
+          Layer.provide(
+            Layer.succeed(OrchestrationEventBus.OrchestrationEventBusConfig, {
+              coalesceWindowMs: 250,
+              maxCoalesceWaitMs: 2_000,
+              maxChainDepth: 5,
+              pingPongWindowMs: 60_000,
+              pingPongThreshold: 4,
+            }),
+          ),
+        ),
+      ),
+    );
+  });
+
+  it.effect(
+    "suppresses max wake-chain depth and ping-pong oscillation pre-dispatch and resets on human intervention",
+    () => {
+      const recorder = makeRecordingOrchestrator();
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+        const sql = yield* SqlClient.SqlClient;
+        const sink = yield* EventSink.EventSinkV2;
+        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+        yield* bus.start();
+
+        // 1. Chain depth test: T0 -> T1 -> T2 -> T3 -> T4 -> T5 -> T6 with maxChainDepth = 5.
+        const chainIds = [0, 1, 2, 3, 4, 5, 6].map((idx) => ThreadId.make(`thread-chain-${idx}`));
+        yield* sink.write({
+          events: chainIds.map((id, idx) =>
+            threadCreatedEvent(`c-${idx}`, makeThread(id, baseTime)),
+          ),
+        });
+        for (let idx = 0; idx < 6; idx += 1) {
+          yield* bus.subscribe({
+            subscriberThreadId: chainIds[idx + 1]!,
+            sourceThreadId: chainIds[idx]!,
+            eventTypes: ["thread.settled"],
+            coalesceWindowMs: 10,
+          });
+        }
+
+        for (let idx = 0; idx < 6; idx += 1) {
+          const at = DateTime.add(baseTime, { seconds: idx + 1 });
+          yield* bus.publish({
+            type: "thread.settled",
+            busEventId: `chain-ev-${idx}`,
+            occurredAt: IsoDateTime.make(DateTime.formatIso(at)),
+            sourceThreadId: chainIds[idx]!,
+            settledAt: IsoDateTime.make(DateTime.formatIso(at)),
+          });
+          yield* TestClock.adjust(Duration.millis(20));
+          yield* bus.drain;
+        }
+
+        // First 5 hops dispatched (depths 1..5); 6th hop suppressed at depth 6.
+        assert.strictEqual(recorder.dispatched.length, 5);
+        const suppressedChain = yield* sql<{
+          readonly suppression_reason: string | null;
+          readonly chain_depth: number;
+          readonly status: string;
+        }>`
+          SELECT suppression_reason, chain_depth, status
+          FROM orchestration_v2_event_deliveries
+          WHERE bus_event_id = 'chain-ev-5'
+        `;
+        assert.deepStrictEqual(suppressedChain, [
+          { status: "suppressed", suppression_reason: "max_chain_depth", chain_depth: 6 },
+        ]);
+
+        // Human message on T5 resets chain depth so the next hop T5 -> T6 dispatches at depth 1.
+        const humanAt = DateTime.add(baseTime, { seconds: 10 });
+        yield* sink.write({
+          events: [
+            messageUpdatedEvent(
+              "human-reset-t5",
+              makeMessage(chainIds[5]!, MessageId.make("msg-human-t5"), humanAt, {
+                role: "user",
+                text: "Keep going",
+              }),
+            ),
+          ],
+        });
+        yield* bus.drain;
+
+        yield* bus.publish({
+          type: "thread.settled",
+          busEventId: "chain-ev-after-human",
+          occurredAt: IsoDateTime.make(DateTime.formatIso(DateTime.add(humanAt, { seconds: 1 }))),
+          sourceThreadId: chainIds[5]!,
+          settledAt: IsoDateTime.make(DateTime.formatIso(DateTime.add(humanAt, { seconds: 1 }))),
+        });
+        yield* TestClock.adjust(Duration.millis(20));
+        yield* bus.drain;
+        assert.strictEqual(recorder.dispatched.length, 6);
+
+        // 2. Ping-pong oscillation test: A <-> B with threshold 4.
+        const threadA = ThreadId.make("thread-ping-a");
+        const threadB = ThreadId.make("thread-ping-b");
+        yield* sink.write({
+          events: [
+            threadCreatedEvent("create-ping-a", makeThread(threadA, baseTime)),
+            threadCreatedEvent("create-ping-b", makeThread(threadB, baseTime)),
+          ],
+        });
+        yield* bus.subscribe({
+          subscriberThreadId: threadB,
+          sourceThreadId: threadA,
+          eventTypes: ["thread.settled"],
+          coalesceWindowMs: 10,
+        });
+        yield* bus.subscribe({
+          subscriberThreadId: threadA,
+          sourceThreadId: threadB,
+          eventTypes: ["thread.settled"],
+          coalesceWindowMs: 10,
+        });
+
+        const beforePingPong = recorder.dispatched.length;
+        const hops = [threadA, threadB, threadA, threadB] as const;
+        for (const [idx, sourceThreadId] of hops.entries()) {
+          const at = DateTime.add(humanAt, { seconds: 20 + idx });
+          yield* bus.publish({
+            type: "thread.settled",
+            busEventId: `ping-${idx}`,
+            occurredAt: IsoDateTime.make(DateTime.formatIso(at)),
+            sourceThreadId,
+            settledAt: IsoDateTime.make(DateTime.formatIso(at)),
+          });
+          yield* TestClock.adjust(Duration.millis(20));
+          yield* bus.drain;
+        }
+
+        // Hops 0, 1, 2 dispatched; hop 3 (4th alternating hop) trips ping_pong_loop.
+        assert.strictEqual(recorder.dispatched.length, beforePingPong + 3);
+        const suppressedPing = yield* sql<{
+          readonly status: string;
+          readonly suppression_reason: string | null;
+        }>`
+          SELECT status, suppression_reason
+          FROM orchestration_v2_event_deliveries
+          WHERE bus_event_id = 'ping-3'
+        `;
+        assert.deepStrictEqual(suppressedPing, [
+          { status: "suppressed", suppression_reason: "ping_pong_loop" },
+        ]);
+
+        // Human intervention in A resets the oscillation breaker.
+        const resetAt = DateTime.add(humanAt, { seconds: 30 });
+        yield* sink.write({
+          events: [
+            messageUpdatedEvent(
+              "human-reset-ping-a",
+              makeMessage(threadA, MessageId.make("msg-human-ping-a"), resetAt, {
+                role: "user",
+                text: "Approved next cycle",
+              }),
+            ),
+          ],
+        });
+        yield* bus.drain;
+
+        yield* bus.publish({
+          type: "thread.settled",
+          busEventId: "ping-after-human",
+          occurredAt: IsoDateTime.make(DateTime.formatIso(DateTime.add(resetAt, { seconds: 1 }))),
+          sourceThreadId: threadB,
+          settledAt: IsoDateTime.make(DateTime.formatIso(DateTime.add(resetAt, { seconds: 1 }))),
+        });
+        yield* TestClock.adjust(Duration.millis(20));
+        yield* bus.drain;
+        assert.strictEqual(recorder.dispatched.length, beforePingPong + 4);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          OrchestrationEventBus.layer.pipe(
+            Layer.provideMerge(makeBaseInfra()),
+            Layer.provideMerge(recorder.layer),
+            Layer.provide(
+              Layer.succeed(OrchestrationEventBus.OrchestrationEventBusConfig, {
+                coalesceWindowMs: 10,
+                maxCoalesceWaitMs: 1_000,
+                maxChainDepth: 5,
+                pingPongWindowMs: 60_000,
+                pingPongThreshold: 4,
+              }),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect("survives SQLite restart resuming pending deliveries with zero duplicate wakes", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+      const sink = yield* EventSink.EventSinkV2;
+      const parentId = ThreadId.make("thread-restart-parent");
+      const childId = ThreadId.make("thread-restart-child");
+      const child: OrchestrationV2AppThread = {
+        ...makeThread(childId, baseTime),
+        lineage: {
+          rootThreadId: parentId,
+          parentThreadId: parentId,
+          relationshipToParent: "subagent",
+        },
+      };
+
+      yield* sink.write({
+        events: [
+          threadCreatedEvent("restart-parent", makeThread(parentId, baseTime)),
+          threadCreatedEvent("restart-child", child),
+        ],
+      });
+
+      const localRecorder = makeRecordingOrchestrator();
+      const busConfig = {
+        coalesceWindowMs: 250,
+        maxCoalesceWaitMs: 2_000,
+        maxChainDepth: 5,
+        pingPongWindowMs: 60_000,
+        pingPongThreshold: 4,
+      };
+
+      // Lifecycle 1: subscribe + enqueue pending delivery, then close scope BEFORE debounce fires.
+      yield* Effect.gen(function* () {
+        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+        yield* bus.start();
+
+        yield* bus.subscribe({
+          subscriberThreadId: parentId,
+          sourceThreadId: childId,
+          eventTypes: ["wait.resolved"],
+          coalesceWindowMs: 250,
+        });
+
+        yield* sink.write({
+          events: [settledEvent("restart-settle-1", child, DateTime.add(baseTime, { seconds: 1 }))],
+        });
+        yield* bus.drain;
+        assert.strictEqual(localRecorder.dispatched.length, 0);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          OrchestrationEventBus.layer.pipe(
+            Layer.provide(localRecorder.layer),
+            Layer.provide(
+              Layer.succeed(OrchestrationEventBus.OrchestrationEventBusConfig, busConfig),
+            ),
+          ),
+        ),
+      );
+
+      // Lifecycle 2 over the SAME SQLite DB: resumes pending delivery and keeps subscription alive.
+      yield* Effect.gen(function* () {
+        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+        yield* bus.start();
+
+        const subs = yield* bus.listSubscriptions({ subscriberThreadId: parentId });
+        assert.strictEqual(subs.length, 1);
+        assert.strictEqual(subs[0]!.status, "active");
+
+        yield* TestClock.adjust(Duration.millis(300));
+        yield* bus.drain;
+        assert.strictEqual(localRecorder.dispatched.length, 1);
+
+        // Re-publishing the exact same wait.resolved event twice produces only 1 wake total.
+        const waitEvent = {
+          type: "wait.resolved" as const,
+          busEventId: "wait-restart-dup",
+          occurredAt: IsoDateTime.make("2026-12-19T12:00:05.000Z"),
+          sourceThreadId: childId,
+          waitId: "wait-1",
+          resolution: "resolved" as const,
+          summary: "Done",
+        };
+        yield* bus.publish(waitEvent);
+        yield* bus.publish(waitEvent);
+        yield* TestClock.adjust(Duration.millis(300));
+        yield* bus.drain;
+        assert.strictEqual(localRecorder.dispatched.length, 2);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          OrchestrationEventBus.layer.pipe(
+            Layer.provide(localRecorder.layer),
+            Layer.provide(
+              Layer.succeed(OrchestrationEventBus.OrchestrationEventBusConfig, busConfig),
+            ),
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(makeBaseInfra())),
+  );
+
+  it.effect(
+    "wakes parent via hierarchy callback when a plan-mode child settles, blocks, or fails",
+    () => {
+      const recorder = makeRecordingOrchestrator();
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+        const sink = yield* EventSink.EventSinkV2;
+        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+        yield* bus.start();
+
+        const parentId = ThreadId.make("thread-plan-parent");
+        const childId = ThreadId.make("thread-plan-child");
+        const planChild: OrchestrationV2AppThread = {
+          ...makeThread(childId, baseTime),
+          interactionMode: "plan",
+          runtimeMode: "approval-required",
+          lineage: {
+            rootThreadId: parentId,
+            parentThreadId: parentId,
+            relationshipToParent: "subagent",
+          },
+        };
+
+        yield* sink.write({
+          events: [
+            threadCreatedEvent("plan-parent-create", makeThread(parentId, baseTime)),
+            threadCreatedEvent("plan-child-create", planChild),
+          ],
+        });
+
+        // 1. Child blocks on a secret_request turn item.
+        const secretItem: OrchestrationV2TurnItem = {
+          id: TurnItemId.make("item-secret-1"),
+          threadId: childId,
+          runId: RunId.make("run-plan-1"),
+          nodeId: NodeId.make("node-plan-1"),
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "waiting",
+          title: null,
+          startedAt: baseTime,
+          completedAt: null,
+          updatedAt: baseTime,
+          type: "secret_request",
+          label: "API Key",
+          reason: "Needed for build",
+          secretStatus: "pending",
+        };
+        yield* sink.write({ events: [turnItemUpdatedEvent("plan-secret-block", secretItem)] });
+        yield* bus.drain;
+        yield* TestClock.adjust(Duration.millis(50));
+        yield* bus.drain;
+        assert.strictEqual(recorder.dispatched.length, 1);
+        assert.strictEqual(recorder.dispatched[0]!.threadId, parentId);
+        assert.include(recorder.dispatched[0]!.text, "thread.blocked");
+
+        // 2. Child run fails before ever starting (startedAt === null, completedAt !== null).
+        const failedRun = makeRun(childId, RunId.make("run-plan-fail"), baseTime, {
+          ordinal: 1,
+          userMessageId: MessageId.make("msg-plan-1"),
+          status: "failed",
+          startedAt: null,
+          completedAt: DateTime.add(baseTime, { seconds: 2 }),
+        });
+        yield* sink.write({ events: [runEvent("plan-run-fail", "run.updated", failedRun)] });
+        yield* bus.drain;
+        yield* TestClock.adjust(Duration.millis(50));
+        yield* bus.drain;
+        assert.strictEqual(recorder.dispatched.length, 2);
+        assert.include(recorder.dispatched[1]!.text, "thread.failed");
+
+        // 3. Child settles.
+        yield* sink.write({
+          events: [
+            settledEvent("plan-child-settle", planChild, DateTime.add(baseTime, { seconds: 3 })),
+          ],
+        });
+        yield* bus.drain;
+        yield* TestClock.adjust(Duration.millis(50));
+        yield* bus.drain;
+        assert.strictEqual(recorder.dispatched.length, 3);
+        assert.include(recorder.dispatched[2]!.text, "thread.settled");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          OrchestrationEventBus.layer.pipe(
+            Layer.provideMerge(makeBaseInfra()),
+            Layer.provideMerge(recorder.layer),
+            Layer.provide(
+              Layer.succeed(OrchestrationEventBus.OrchestrationEventBusConfig, {
+                coalesceWindowMs: 25,
+                maxCoalesceWaitMs: 500,
+                maxChainDepth: 5,
+                pingPongWindowMs: 60_000,
+                pingPongThreshold: 4,
+              }),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "wakes subscribed thread on programmatic wait.resolved and deduplicates PR events",
+    () => {
+      const recorder = makeRecordingOrchestrator();
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+        const sink = yield* EventSink.EventSinkV2;
+        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+        yield* bus.start();
+
+        const waiterId = ThreadId.make("thread-waiter");
+        const workerId = ThreadId.make("thread-worker");
+        const projectId = ProjectId.make("project-default");
+        yield* sink.write({
+          events: [
+            threadCreatedEvent("create-waiter", makeThread(waiterId, baseTime)),
+            threadCreatedEvent("create-worker", makeThread(workerId, baseTime)),
+          ],
+        });
+
+        const sub = yield* bus.subscribe({
+          subscriberThreadId: waiterId,
+          eventTypes: ["wait.resolved"],
+          oneShot: true,
+          coalesceWindowMs: 20,
+        });
+        assert.strictEqual(sub.status, "active");
+
+        yield* bus.publish({
+          type: "wait.resolved",
+          busEventId: "bus-wait-29",
+          occurredAt: IsoDateTime.make("2026-12-19T12:00:01.000Z"),
+          sourceThreadId: workerId,
+          subscriberThreadId: waiterId,
+          projectId,
+          waitId: "wait-29",
+          resolution: "resolved",
+          summary: "Subagent checks passed",
+        });
+        yield* TestClock.adjust(Duration.millis(50));
+        yield* bus.drain;
+
+        assert.strictEqual(recorder.dispatched.length, 1);
+        assert.strictEqual(recorder.dispatched[0]!.threadId, waiterId);
+        assert.include(recorder.dispatched[0]!.text, "wait-29");
+        assert.include(recorder.dispatched[0]!.text, "Subagent checks passed");
+
+        const updatedSubs = yield* bus.listSubscriptions({ subscriberThreadId: waiterId });
+        assert.strictEqual(updatedSubs[0]!.status, "fired");
+
+        // Subscribe waiter to PR checks on worker and verify watch + snapshot update do not double-fire.
+        yield* bus.subscribe({
+          subscriberThreadId: waiterId,
+          sourceThreadId: workerId,
+          eventTypes: ["pr.checks_passed", "thread.pr_opened"],
+          coalesceWindowMs: 20,
+        });
+
+        const prLink: ThreadPullRequestLink = {
+          host: "github.com",
+          repository: "acme/repo",
+          number: PositiveInt.make(42),
+          url: "https://github.com/acme/repo/pull/42",
+          source: "created",
+          linkedAt: IsoDateTime.make("2026-12-19T12:00:02.000Z"),
+          snapshot: {
+            state: "open",
+            title: "Add bus",
+            headBranch: "feature/28",
+            baseBranch: "main",
+            isDraft: false,
+            updatedAt: IsoDateTime.make("2026-12-19T12:00:02.000Z"),
+            syncedAt: IsoDateTime.make("2026-12-19T12:00:02.000Z"),
+            checksState: "passing",
+          },
+          stack: null,
+          watch: {
+            startedAt: IsoDateTime.make("2026-12-19T12:00:02.000Z"),
+            headSha: "deadbeef1234",
+            failedChecks: [],
+            passed: true,
+            passedChecks: ["ci"],
+            remarksThrough: IsoDateTime.make("2026-12-19T12:00:02.000Z"),
+            remarkIds: [],
+            conflicting: false,
+            wakes: 0,
+            checksPending: false,
+          },
+        };
+
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("pr-link-pass-1"),
+              type: "thread.pull-request-link-updated",
+              threadId: workerId,
+              occurredAt: DateTime.add(baseTime, { seconds: 2 }),
+              payload: prLink,
+            },
+            {
+              id: EventId.make("pr-link-pass-2"),
+              type: "thread.pull-request-link-updated",
+              threadId: workerId,
+              occurredAt: DateTime.add(baseTime, { seconds: 3 }),
+              payload: {
+                ...prLink,
+                watch: undefined,
+                endedWatch: prLink.watch,
+              },
+            },
+          ],
+        });
+        yield* bus.drain;
+        yield* TestClock.adjust(Duration.millis(50));
+        yield* bus.drain;
+
+        // Only 1 pr.checks_passed wake emitted across both watch and snapshot updates for same headSha.
+        assert.strictEqual(recorder.dispatched.length, 2);
+        assert.include(recorder.dispatched[1]!.text, "pr.checks_passed");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          OrchestrationEventBus.layer.pipe(
+            Layer.provideMerge(makeBaseInfra()),
+            Layer.provideMerge(recorder.layer),
+            Layer.provide(
+              Layer.succeed(OrchestrationEventBus.OrchestrationEventBusConfig, {
+                coalesceWindowMs: 20,
+                maxCoalesceWaitMs: 500,
+                maxChainDepth: 5,
+                pingPongWindowMs: 60_000,
+                pingPongThreshold: 4,
+              }),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+});

@@ -114,6 +114,8 @@ import {
   type ServerLifecycleStreamEvent,
   type ServerProvider,
   type ServerSettings as ContractServerSettings,
+  IsoDateTime,
+  ServerSettingsError,
   compactProviderModelCapabilities,
   diffServerSettingsWire,
   encodeSparseServerSettings,
@@ -145,6 +147,7 @@ import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
+import * as HumanPresenceService from "./orchestration-v2/HumanPresenceService.ts";
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
@@ -1212,6 +1215,7 @@ const SERVER_CONFIG_WS_RPC_TAGS = [
   WS_METHODS.serverUpsertKeybinding,
   WS_METHODS.serverRemoveKeybinding,
   WS_METHODS.serverRefreshProviders,
+  WS_METHODS.serverSetHumanPresence,
 ] as const;
 export const ServerConfigWsRpcGroup = pickServerWsRpcGroup(SERVER_CONFIG_WS_RPC_TAGS);
 
@@ -2187,6 +2191,7 @@ export const layerServerConfigWsRpc = (options: {
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
       const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
       const hostResources = yield* HostResources.HostResources;
+      const humanPresenceOption = yield* Effect.serviceOption(HumanPresenceService.HumanPresence);
       const canManageProviders = currentSession.scopes.includes(AuthProvidersManageScope);
       const withMcpFailures = (
         providers: ReadonlyArray<ServerProvider>,
@@ -2392,6 +2397,39 @@ export const layerServerConfigWsRpc = (options: {
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* (rule) {
             return compactKeybindingsResult(yield* keybindings.removeKeybindingRule(rule), rule);
+          }),
+        [WS_METHODS.serverSetHumanPresence]:
+          /* Request instrumentation already owns the span; keep this helper in that context. */
+          Effect.fnUntraced(function* (input) {
+            if (Option.isSome(humanPresenceOption)) {
+              return yield* humanPresenceOption.value.setPresence(input).pipe(
+                Effect.catchTags({
+                  HumanPresenceError: (cause) =>
+                    Effect.fail(
+                      new ServerSettingsError({
+                        settingsPath: config.settingsPath,
+                        operation: "write-file",
+                        cause,
+                      }),
+                    ),
+                }),
+              );
+            }
+            const updated = yield* serverSettings.updateSettings({
+              ...(input.mode !== undefined ? { humanPresenceMode: input.mode } : {}),
+              ...(input.autoAwayMinutes !== undefined
+                ? { humanPresenceAutoAwayMinutes: input.autoAwayMinutes }
+                : {}),
+            });
+            const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+            return {
+              status:
+                updated.humanPresenceMode === "present" ? ("present" as const) : ("away" as const),
+              mode: updated.humanPresenceMode,
+              autoAwayMinutes: updated.humanPresenceAutoAwayMinutes,
+              lastHumanInteractionAt: null,
+              statusChangedAt: nowIso,
+            };
           }),
         [WS_METHODS.serverRefreshProviders]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
@@ -2644,6 +2682,19 @@ export const layerServerConfigWsRpc = (options: {
                       })),
                     )
                   : Stream.empty;
+              const humanPresenceUpdates =
+                input.humanPresence === true && Option.isSome(humanPresenceOption)
+                  ? Stream.concat(
+                      Stream.fromEffect(humanPresenceOption.value.getSnapshot),
+                      yield* humanPresenceOption.value.subscribeChanges,
+                    ).pipe(
+                      Stream.map((humanPresence) => ({
+                        version: 1 as const,
+                        type: "humanPresenceUpdated" as const,
+                        humanPresence,
+                      })),
+                    )
+                  : Stream.empty;
               const settingsUpdates = settingsChanges.pipe(
                 Stream.map((settings) =>
                   ServerSettings.redactServerSettingsForClient(settings, settingsClient),
@@ -2663,7 +2714,10 @@ export const layerServerConfigWsRpc = (options: {
                     settingsUpdates,
                     Stream.merge(
                       environmentThemeUpdates,
-                      Stream.merge(usageLimitSourceUpdates, hostPressureUpdates),
+                      Stream.merge(
+                        usageLimitSourceUpdates,
+                        Stream.merge(hostPressureUpdates, humanPresenceUpdates),
+                      ),
                     ),
                   ),
                 ),
