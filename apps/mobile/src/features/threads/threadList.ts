@@ -330,6 +330,8 @@ export function getThreadListOrderedSection(input: {
 
 export interface ThreadListItem {
   readonly outline?: ThreadGroupRow | undefined;
+  /** 0-based nesting depth of the row's thread group (absent when ungrouped). */
+  readonly groupDepth?: number | undefined;
   /** The last row its group's heading lists. */
   readonly groupEnd?: boolean;
   /** Its group holds the selected thread. */
@@ -445,6 +447,7 @@ export function threadListRowsAreEqual(
         previous.key === item.key &&
         previous.item.thread === item.item.thread &&
         groupRowsEqual(previous.item.outline, item.item.outline) &&
+        previous.item.groupDepth === item.item.groupDepth &&
         previous.item.groupEnd === item.item.groupEnd &&
         previous.item.groupActive === item.item.groupActive &&
         previous.item.variant === item.item.variant &&
@@ -845,10 +848,15 @@ export function buildThreadListItems(input: {
             selectedThreadKey,
           });
     groupHeadings.push(...grouped.headings);
+    const depthByGroupId = new Map(
+      grouped.headings.map(({ heading }) => [heading.group.id, heading.depth] as const),
+    );
     for (const thread of grouped.threads) {
+      const groupDepth = thread.group ? depthByGroupId.get(thread.group.id) : undefined;
       items.push({
         thread,
         outline: grouped.outlines?.get(thread),
+        ...(groupDepth !== undefined ? { groupDepth } : {}),
         ...(grouped.ends?.has(thread) ? { groupEnd: true } : {}),
         ...(thread.group && grouped.activeIds?.has(thread.group.id) ? { groupActive: true } : {}),
         ...shape,

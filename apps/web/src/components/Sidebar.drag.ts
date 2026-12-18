@@ -1,6 +1,7 @@
 import { closestCenter, type CollisionDetection, type Modifier } from "@dnd-kit/core";
 import type { SortingStrategy } from "@dnd-kit/sortable";
 import {
+  inGroupSubtree,
   resolveSidebarDropTarget,
   sidebarListItemId,
   sidebarMarkerId,
@@ -50,8 +51,9 @@ function groupDragOver(
   const start = items.indexOf(heading);
   let end = start + 1;
   let height = home.height;
-  for (let item = items[end]; item?.kind === "thread" && item.group === heading.group;) {
-    height = Math.max(height, (rects.get(item.key)?.bottom ?? home.bottom) - home.top);
+  for (let item = items[end]; item && inGroupSubtree(item, heading.group);) {
+    const itemRect = rects.get(sidebarListItemId(item));
+    height = Math.max(height, (itemRect?.bottom ?? home.bottom) - home.top);
     item = items[++end];
   }
   const up = collisionRect.top < home.top;
@@ -200,11 +202,11 @@ export function createSidebarSortingStrategy(input: {
     if (!active || active.kind === "marker" || !over || !rects[0]) return [];
     const target = resolveSidebarDropTarget(items, active.key, sidebarListItemId(over));
     if (!target) return [];
-    // A heading drags its members with it.
+    // A heading drags its entire subtree (direct members and nested sub-groups) with it.
     const block: Row[] = [active];
     if (active.kind === "group") {
       for (const item of items.slice(activeIndex + 1)) {
-        if (item.kind !== "thread" || item.group !== active.group) break;
+        if (item.kind === "marker" || !inGroupSubtree(item, active.group)) break;
         block.push(item);
       }
     }

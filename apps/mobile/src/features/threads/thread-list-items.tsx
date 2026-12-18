@@ -1,4 +1,5 @@
 import type { ThreadGroupRow } from "@deva/client-runtime/state/thread-groups";
+import { formatGroupBreadcrumb } from "@deva/client-runtime/state/thread-topology";
 import { useAtomValue } from "@effect/atom-react";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ThreadRowProviderInstance } from "./thread-provider-instance";
@@ -784,6 +785,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
     ...(props.sharedWakeLabelText ? [props.sharedWakeLabelText] : []),
     ...(heading.pullRequestCount > 0 ? [gt`Pull requests: ${{ count: pullRequestLabel }}`] : []),
   ].join(", ");
+  const depthIndent = Math.min(heading.depth, 3) * 14;
   return (
     <View
       className={cn(
@@ -791,7 +793,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
         !sidebarPane && THREAD_LIST_GROUP_INSETS.headingClassName,
       )}
       style={{
-        marginLeft: THREAD_LIST_GROUP_INSETS.marginLeft,
+        marginLeft: THREAD_LIST_GROUP_INSETS.marginLeft + depthIndent,
         ...(sidebarPane ? { paddingLeft: THREAD_LIST_SIDEBAR_ROW_STYLE.paddingHorizontal } : {}),
       }}
     >
@@ -1678,7 +1680,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
   const groupMenuItems = useMemo<MenuAction[]>(() => {
     if (props.canGroupThreads !== true) return [];
-    const joinable = (props.threadGroups ?? []).filter((group) => group.id !== thread.group?.id);
+    const allGroups = props.threadGroups ?? [];
+    const joinable = allGroups.filter((group) => group.id !== thread.group?.id);
+    const groupLabel = (group: ThreadGroup) =>
+      formatGroupBreadcrumb(group.id, allGroups) || group.name;
     const grouped = thread.group != null;
     // iOS menus hold three levels, so a grouped thread's moves and removal share one submenu.
     if (grouped && Platform.OS === "ios") {
@@ -1688,7 +1693,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           title: gt({ context: "submenu, a thread's group actions" })`Group`,
           image: "list.bullet.indent",
           subactions: [
-            ...joinable.map((group) => ({ id: `group:join:${group.id}`, title: group.name })),
+            ...joinable.map((group) => ({
+              id: `group:join:${group.id}`,
+              title: groupLabel(group),
+            })),
             { id: "group:new", title: gt`New group…`, image: "plus" },
             { id: "group:remove", title: gt`Remove from group`, image: "minus" },
           ],
@@ -1706,7 +1714,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             title,
             image: "list.bullet.indent",
             subactions: [
-              ...joinable.map((group) => ({ id: `group:join:${group.id}`, title: group.name })),
+              ...joinable.map((group) => ({
+                id: `group:join:${group.id}`,
+                title: groupLabel(group),
+              })),
               { id: "group:new", title: gt`New group…`, image: "plus" },
             ],
           },

@@ -869,6 +869,52 @@ describe("Working shelf (beta)", () => {
         // An ungrouped thread stays below every group.
         expect(resolveSidebarDropTarget(listed, "c", top)).toBeNull();
       });
+
+      it("carries a parent group's entire nested sub-group subtree atomically on drag", () => {
+        const nested: SidebarListItem[] = [
+          marker("pinned-header"),
+          marker("pinned-divider"),
+          {
+            kind: "group",
+            key: "heading:P",
+            section: "active",
+            group: "P",
+            depth: 0,
+            parentGroupId: null,
+          },
+          { kind: "thread", key: "p1", section: "active", group: "P", ancestorGroups: ["P"] },
+          {
+            kind: "group",
+            key: "heading:C",
+            section: "active",
+            group: "C",
+            depth: 1,
+            parentGroupId: "P",
+            ancestorGroups: ["P"],
+          },
+          { kind: "thread", key: "c1", section: "active", group: "C", ancestorGroups: ["P", "C"] },
+          {
+            kind: "group",
+            key: "heading:Q",
+            section: "active",
+            group: "Q",
+            depth: 0,
+            parentGroupId: null,
+          },
+          { kind: "thread", key: "q1", section: "active", group: "Q", ancestorGroups: ["Q"] },
+          marker("settled-header"),
+        ];
+
+        // Dragging P below Q moves heading:P, p1, heading:C, and c1 together past Q.
+        const movedDown = resolveSidebarDropTarget(nested, "heading:P", "q1")!;
+        expect(movedDown.rows).toEqual(["heading:Q", "q1", "heading:P", "p1", "heading:C", "c1"]);
+        expect(movedDown.activeOrder).toEqual(["q1", "p1", "c1"]);
+
+        // Dragging Q above P moves heading:Q and q1 before heading:P without splitting P/C.
+        const movedUp = resolveSidebarDropTarget(nested, "heading:Q", "c1")!;
+        expect(movedUp.rows).toEqual(["heading:Q", "q1", "heading:P", "p1", "heading:C", "c1"]);
+        expect(movedUp.activeOrder).toEqual(["q1", "p1", "c1"]);
+      });
     });
 
     describe("reordering with cached offline configuration", () => {

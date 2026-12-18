@@ -248,6 +248,8 @@ export interface EnvironmentThreadShell {
   readonly activeOrderKey: string | null;
   readonly activeOrderAt?: string | null;
   readonly group?: OrchestrationV2ThreadShell["group"];
+  readonly hierarchyParentThreadId?: OrchestrationV2ThreadShell["hierarchyParentThreadId"];
+  readonly hierarchyRole?: OrchestrationV2ThreadShell["hierarchyRole"];
   readonly pullRequests: ReadonlyArray<import("@deva/contracts").ThreadPullRequestLink>;
   readonly linkedPullRequest?: ThreadLinkedPullRequest | null;
   readonly branchPullRequest?: ThreadLinkedPullRequest | null;
@@ -437,6 +439,10 @@ export function presentThreadShell(
       ? {}
       : { activeOrderAt: nullableIso(thread.activeOrderAt) }),
     ...(thread.group ? { group: thread.group } : {}),
+    ...(thread.hierarchyParentThreadId === undefined
+      ? {}
+      : { hierarchyParentThreadId: thread.hierarchyParentThreadId }),
+    ...(thread.hierarchyRole === undefined ? {} : { hierarchyRole: thread.hierarchyRole }),
     ...(thread.lastVisitedAt === undefined
       ? {}
       : { lastVisitedAt: nullableIso(thread.lastVisitedAt) }),

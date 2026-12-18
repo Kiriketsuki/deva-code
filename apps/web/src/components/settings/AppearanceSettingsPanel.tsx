@@ -348,6 +348,20 @@ export function AppearanceSettingsPanel() {
         <ThreadDetailsItemsRow />
         <SidebarRowLayoutRow />
         <SettingsRow
+          {...searchableSetting("thread-group-tint")}
+          devicePreference
+          description={gt`Tint a thread group and its threads with the group's icon color.`}
+          control={
+            <Switch
+              checked={settings.sidebarThreadGroupTint}
+              onCheckedChange={(checked) =>
+                updateSettings({ sidebarThreadGroupTint: Boolean(checked) })
+              }
+              aria-label={gt`Group color background`}
+            />
+          }
+        />
+        <SettingsRow
           {...searchableSetting("effort-display")}
           description={gt`Show reasoning effort in the composer as its name, such as High, or as bars.`}
           resetAction={
