@@ -16539,9 +16539,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
             // so a steer naming one would sit unread until this turn ends. Declining runs it next.
-            if (hasClaudeSkillMention(turnInput.message.text)) {
+            const skillScanText =
+              turnInput.inlineContextLength === undefined
+                ? turnInput.message.text
+                : turnInput.message.text.slice(turnInput.inlineContextLength);
+            if (hasClaudeSkillMention(skillScanText)) {
               const skills = yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd);
-              if (planClaudeSkillDispatch(turnInput.message.text, skills) !== undefined) {
+              if (
+                planClaudeSkillDispatch(
+                  turnInput.message.text,
+                  skills,
+                  turnInput.inlineContextLength,
+                ) !== undefined
+              ) {
                 return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
                   driver: CLAUDE_PROVIDER,
                   providerThreadId: turnInput.providerThread.id,

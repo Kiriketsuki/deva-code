@@ -116,6 +116,7 @@ const make = Effect.gen(function* () {
   const serverSettingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const config = yield* HumanPresenceConfig;
   const changesPubSub = yield* PubSub.unbounded<HumanPresenceSnapshot>();
+  const stateLock = Semaphore.makeUnsafe(1);
   const flushLock = Semaphore.makeUnsafe(1);
 
   let mode: HumanPresenceMode = DEFAULT_HUMAN_PRESENCE_MODE;
@@ -157,48 +158,61 @@ const make = Effect.gen(function* () {
     yield* PubSub.publish(changesPubSub, buildSnapshot());
   });
 
-  // Runs inside timer/interaction transitions; outer operations own spans.
-  const armAutoAwayTimer: (nowMs: number) => Effect.Effect<void> = Effect.fnUntraced(function* (
-    nowMs: number,
-  ): Effect.fn.Return<void> {
-    timerGeneration += 1;
-    const generation = timerGeneration;
-    const previous = timerFiber;
-    timerFiber = null;
-    if (previous !== null) {
-      yield* Fiber.interrupt(previous);
-    }
-    if (serviceScope === null || mode !== "auto" || status !== "present" || lastGlobalMs === null) {
-      return;
-    }
-    const deadlineMs = lastGlobalMs + autoAwayMinutes * 60_000;
-    const remainingMs = Math.max(0, deadlineMs - nowMs);
-    const fiber = yield* Effect.sleep(Duration.millis(remainingMs)).pipe(
-      Effect.andThen(
-        Effect.gen(function* (): Effect.fn.Return<void> {
-          if (generation !== timerGeneration) return;
-          const wakeNowMs = yield* Clock.currentTimeMillis;
-          const prevStatus = status;
-          const prevMode = mode;
-          const prevAutoAwayMinutes = autoAwayMinutes;
-          const nextStatus = computeStatus(mode, autoAwayMinutes, lastGlobalMs, wakeNowMs);
-          if (nextStatus !== status) {
-            status = nextStatus;
-            statusChangedAtMs = wakeNowMs;
-            timerFiber = null;
-            yield* publishIfDiscreteChange(prevStatus, prevMode, prevAutoAwayMinutes);
-          } else if (nextStatus === "present") {
-            yield* armAutoAwayTimer(wakeNowMs);
-          }
-        }),
-      ),
-      Effect.forkIn(serviceScope, { startImmediately: true }),
-    );
-    timerFiber = fiber;
-  });
+  // Must be called under stateLock so timer generation, fiber interruption, and re-arming serialize.
+  const armAutoAwayTimerUnlocked: (nowMs: number) => Effect.Effect<void> = Effect.fnUntraced(
+    function* (nowMs: number): Effect.fn.Return<void> {
+      timerGeneration += 1;
+      const generation = timerGeneration;
+      const previous = timerFiber;
+      timerFiber = null;
+      if (previous !== null) {
+        yield* Fiber.interrupt(previous);
+      }
+      if (
+        generation !== timerGeneration ||
+        serviceScope === null ||
+        mode !== "auto" ||
+        status !== "present" ||
+        lastGlobalMs === null
+      ) {
+        return;
+      }
+      const deadlineMs = lastGlobalMs + autoAwayMinutes * 60_000;
+      const remainingMs = Math.max(0, deadlineMs - nowMs);
+      const fiber = yield* Effect.sleep(Duration.millis(remainingMs)).pipe(
+        Effect.andThen(
+          stateLock.withPermit(
+            Effect.gen(function* (): Effect.fn.Return<void> {
+              if (generation !== timerGeneration) return;
+              // Clear timerFiber before re-arming so an early wake never self-interrupts.
+              timerFiber = null;
+              const wakeNowMs = yield* Clock.currentTimeMillis;
+              const prevStatus = status;
+              const prevMode = mode;
+              const prevAutoAwayMinutes = autoAwayMinutes;
+              const nextStatus = computeStatus(mode, autoAwayMinutes, lastGlobalMs, wakeNowMs);
+              if (nextStatus !== status) {
+                status = nextStatus;
+                statusChangedAtMs = wakeNowMs;
+                yield* publishIfDiscreteChange(prevStatus, prevMode, prevAutoAwayMinutes);
+              } else if (nextStatus === "present") {
+                yield* armAutoAwayTimerUnlocked(wakeNowMs);
+              }
+            }),
+          ),
+        ),
+        Effect.forkIn(serviceScope, { startImmediately: true }),
+      );
+      if (generation === timerGeneration) {
+        timerFiber = fiber;
+      } else {
+        yield* Fiber.interrupt(fiber);
+      }
+    },
+  );
 
-  // Recomputes status against current clock before returning snapshots or mutating state.
-  const reconcileStatus = Effect.fnUntraced(function* (nowMs: number, rearmTimer: boolean) {
+  // Recomputes status against current clock before returning snapshots or mutating state (under stateLock).
+  const reconcileStatusUnlocked = Effect.fnUntraced(function* (nowMs: number, rearmTimer: boolean) {
     const prevStatus = status;
     const prevMode = mode;
     const prevAutoAwayMinutes = autoAwayMinutes;
@@ -208,7 +222,7 @@ const make = Effect.gen(function* () {
       statusChangedAtMs = nowMs;
     }
     if (rearmTimer) {
-      yield* armAutoAwayTimer(nowMs);
+      yield* armAutoAwayTimerUnlocked(nowMs);
     }
     yield* publishIfDiscreteChange(prevStatus, prevMode, prevAutoAwayMinutes);
   });
@@ -289,7 +303,7 @@ const make = Effect.gen(function* () {
     flushFiber = fiber;
   });
 
-  const applySettings = Effect.fnUntraced(function* (next: {
+  const applySettingsUnlocked = Effect.fnUntraced(function* (next: {
     readonly humanPresenceMode: HumanPresenceMode;
     readonly humanPresenceAutoAwayMinutes: HumanPresenceAutoAwayMinutes;
   }) {
@@ -304,65 +318,79 @@ const make = Effect.gen(function* () {
       status = nextStatus;
       statusChangedAtMs = nowMs;
     }
-    yield* armAutoAwayTimer(nowMs);
+    yield* armAutoAwayTimerUnlocked(nowMs);
     yield* publishIfDiscreteChange(prevStatus, prevMode, prevAutoAwayMinutes);
   });
 
-  const getSnapshot: HumanPresence["Service"]["getSnapshot"] = Effect.gen(function* () {
+  const applySettings = (next: {
+    readonly humanPresenceMode: HumanPresenceMode;
+    readonly humanPresenceAutoAwayMinutes: HumanPresenceAutoAwayMinutes;
+  }) => stateLock.withPermit(applySettingsUnlocked(next));
+
+  const getSnapshotUnlocked = Effect.fnUntraced(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
-    yield* reconcileStatus(nowMs, false);
+    yield* reconcileStatusUnlocked(nowMs, false);
     return buildSnapshot();
-  }).pipe(Effect.withSpan("HumanPresence.getSnapshot"));
+  });
+
+  const getSnapshot: HumanPresence["Service"]["getSnapshot"] = stateLock
+    .withPermit(getSnapshotUnlocked())
+    .pipe(Effect.withSpan("HumanPresence.getSnapshot"));
 
   const getThreadPresence: HumanPresence["Service"]["getThreadPresence"] = Effect.fn(
     "HumanPresence.getThreadPresence",
   )(function* (threadId) {
-    const snapshot = yield* getSnapshot;
-    const threadMs = threadWatermarks.get(threadId) ?? null;
-    return {
-      ...snapshot,
-      threadId,
-      lastThreadHumanInteractionAt: threadMs === null ? null : isoFromMillis(threadMs),
-    };
+    return yield* stateLock.withPermit(
+      Effect.gen(function* () {
+        const snapshot = yield* getSnapshotUnlocked();
+        const threadMs = threadWatermarks.get(threadId) ?? null;
+        return {
+          ...snapshot,
+          threadId,
+          lastThreadHumanInteractionAt: threadMs === null ? null : isoFromMillis(threadMs),
+        };
+      }),
+    );
   });
 
   const recordHumanInteraction: HumanPresence["Service"]["recordHumanInteraction"] = Effect.fn(
     "HumanPresence.recordHumanInteraction",
   )(function* (input) {
-    const nowMs = yield* Clock.currentTimeMillis;
-    const atMs = input?.at !== undefined ? DateTime.toEpochMillis(input.at) : nowMs;
-    const atIso = isoFromMillis(atMs);
-    const updatedIso = isoFromMillis(nowMs);
+    return yield* stateLock.withPermit(
+      Effect.gen(function* () {
+        const nowMs = yield* Clock.currentTimeMillis;
+        const atMs = input?.at !== undefined ? DateTime.toEpochMillis(input.at) : nowMs;
+        const atIso = isoFromMillis(atMs);
+        const updatedIso = isoFromMillis(nowMs);
 
-    if (lastGlobalMs === null || atMs > lastGlobalMs) {
-      lastGlobalMs = atMs;
-      pendingWrites.set(GLOBAL_SCOPE_KEY, {
-        lastHumanInteractionAt: atIso,
-        updatedAt: updatedIso,
-      });
-    }
-    if (input?.threadId !== undefined) {
-      const prevThreadMs = threadWatermarks.get(input.threadId);
-      if (prevThreadMs === undefined || atMs > prevThreadMs) {
-        threadWatermarks.set(input.threadId, atMs);
-        pendingWrites.set(`${THREAD_SCOPE_PREFIX}${input.threadId}`, {
-          lastHumanInteractionAt: atIso,
-          updatedAt: updatedIso,
-        });
-      }
-    }
+        if (lastGlobalMs === null || atMs > lastGlobalMs) {
+          lastGlobalMs = atMs;
+          pendingWrites.set(GLOBAL_SCOPE_KEY, {
+            lastHumanInteractionAt: atIso,
+            updatedAt: updatedIso,
+          });
+        }
+        if (input?.threadId !== undefined) {
+          const prevThreadMs = threadWatermarks.get(input.threadId);
+          if (prevThreadMs === undefined || atMs > prevThreadMs) {
+            threadWatermarks.set(input.threadId, atMs);
+            pendingWrites.set(`${THREAD_SCOPE_PREFIX}${input.threadId}`, {
+              lastHumanInteractionAt: atIso,
+              updatedAt: updatedIso,
+            });
+          }
+        }
 
-    yield* reconcileStatus(nowMs, true);
-    yield* scheduleFlush();
-    return buildSnapshot();
+        yield* reconcileStatusUnlocked(nowMs, true);
+        yield* scheduleFlush();
+        return buildSnapshot();
+      }),
+    );
   });
 
   const setPresence: HumanPresence["Service"]["setPresence"] = Effect.fn(
     "HumanPresence.setPresence",
   )(function* (input) {
-    const nextMode = input.mode ?? mode;
-    const nextAutoAwayMinutes = input.autoAwayMinutes ?? autoAwayMinutes;
-
     if (Option.isSome(serverSettingsOption)) {
       const updated = yield* serverSettingsOption.value.updateSettings({
         ...(input.mode !== undefined ? { humanPresenceMode: input.mode } : {}),
@@ -370,15 +398,23 @@ const make = Effect.gen(function* () {
           ? { humanPresenceAutoAwayMinutes: input.autoAwayMinutes }
           : {}),
       });
-      yield* applySettings(updated);
-      return buildSnapshot();
+      return yield* stateLock.withPermit(
+        Effect.gen(function* () {
+          yield* applySettingsUnlocked(updated);
+          return buildSnapshot();
+        }),
+      );
     }
 
-    yield* applySettings({
-      humanPresenceMode: nextMode,
-      humanPresenceAutoAwayMinutes: nextAutoAwayMinutes,
-    });
-    return buildSnapshot();
+    return yield* stateLock.withPermit(
+      Effect.gen(function* () {
+        yield* applySettingsUnlocked({
+          humanPresenceMode: input.mode ?? mode,
+          humanPresenceAutoAwayMinutes: input.autoAwayMinutes ?? autoAwayMinutes,
+        });
+        return buildSnapshot();
+      }),
+    );
   });
 
   const drain: HumanPresence["Service"]["drain"] = Effect.gen(function* () {
@@ -447,34 +483,42 @@ const make = Effect.gen(function* () {
       );
     }
 
-    const nowMs = yield* Clock.currentTimeMillis;
-    const restoredStatus = computeStatus(mode, autoAwayMinutes, lastGlobalMs, nowMs);
-    status = restoredStatus;
-    if (restoredStatus === "present" && lastGlobalMs !== null) {
-      statusChangedAtMs = lastGlobalMs;
-    } else if (restoredStatus === "away" && mode === "auto" && lastGlobalMs !== null) {
-      statusChangedAtMs = Math.min(nowMs, lastGlobalMs + autoAwayMinutes * 60_000);
-    } else {
-      statusChangedAtMs = nowMs;
-    }
+    yield* stateLock.withPermit(
+      Effect.gen(function* () {
+        const nowMs = yield* Clock.currentTimeMillis;
+        const restoredStatus = computeStatus(mode, autoAwayMinutes, lastGlobalMs, nowMs);
+        status = restoredStatus;
+        if (restoredStatus === "present" && lastGlobalMs !== null) {
+          statusChangedAtMs = lastGlobalMs;
+        } else if (restoredStatus === "away" && mode === "auto" && lastGlobalMs !== null) {
+          statusChangedAtMs = Math.min(nowMs, lastGlobalMs + autoAwayMinutes * 60_000);
+        } else {
+          statusChangedAtMs = nowMs;
+        }
 
-    yield* armAutoAwayTimer(nowMs);
-    yield* scheduleFlush();
+        yield* armAutoAwayTimerUnlocked(nowMs);
+        yield* scheduleFlush();
+      }),
+    );
 
     yield* Effect.addFinalizer(() =>
       Effect.gen(function* () {
-        timerGeneration += 1;
-        const activeTimer = timerFiber;
-        timerFiber = null;
-        if (activeTimer !== null) {
-          yield* Fiber.interrupt(activeTimer);
-        }
+        yield* stateLock.withPermit(
+          Effect.gen(function* () {
+            timerGeneration += 1;
+            const activeTimer = timerFiber;
+            timerFiber = null;
+            serviceScope = null;
+            if (activeTimer !== null) {
+              yield* Fiber.interrupt(activeTimer);
+            }
+          }),
+        );
         yield* drain.pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Failed to flush human presence watermarks on shutdown", { cause }),
           ),
         );
-        serviceScope = null;
       }),
     );
   });

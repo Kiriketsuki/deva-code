@@ -2,6 +2,7 @@ import {
   canonicalJsonDigest,
   CommandId,
   IsoDateTime,
+  isProviderNativeSubagentThread,
   MessageId,
   NonNegativeInt,
   OrchestrationBusEvent,
@@ -50,6 +51,11 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 
 const BUS_PROJECTION_NAME = "orchestration-event-bus";
 const BUS_PROJECTION_SCHEMA_VERSION = 1;
+const AUTO_HIERARCHY_EVENT_TYPES: ReadonlySet<OrchestrationBusEventType> = new Set([
+  "thread.settled",
+  "thread.blocked",
+  "thread.failed",
+]);
 
 export interface OrchestrationEventBusConfigValue {
   readonly coalesceWindowMs: number;
@@ -215,6 +221,8 @@ const eventSourceThreadId = (event: OrchestrationBusEvent): ThreadId | null =>
 
 const defaultEventDedupeKey = (event: OrchestrationBusEvent): string => {
   switch (event.type) {
+    case "thread.run_completed":
+      return `thread.run_completed:${event.sourceThreadId}:${event.runId}`;
     case "thread.settled":
       return `thread.settled:${event.sourceThreadId}:${event.settledAt}`;
     case "thread.blocked":
@@ -234,6 +242,8 @@ const defaultEventDedupeKey = (event: OrchestrationBusEvent): string => {
 
 const summarizeSingleEvent = (event: OrchestrationBusEvent): string => {
   switch (event.type) {
+    case "thread.run_completed":
+      return `Thread ${event.sourceThreadId} run ${event.runId} ended (${event.status}). [thread.run_completed]`;
     case "thread.settled":
       return `Child thread ${event.sourceThreadId}${event.title ? ` (${event.title})` : ""} settled at ${event.settledAt}. [thread.settled]`;
     case "thread.blocked":
@@ -408,13 +418,27 @@ const make = Effect.gen(function* () {
             ORDER BY dispatched_at ASC, rowid ASC
           `;
 
+    // Collapse consecutive same-direction hops so coalesced multi-event bursts cannot break streak detection.
+    const collapsedHops: Array<{ readonly from: string | null; readonly to: string }> = [];
+    for (const row of rows) {
+      const previous = collapsedHops[collapsedHops.length - 1];
+      if (
+        previous !== undefined &&
+        previous.from === row.source_thread_id &&
+        previous.to === row.subscriber_thread_id
+      ) {
+        continue;
+      }
+      collapsedHops.push({ from: row.source_thread_id, to: row.subscriber_thread_id });
+    }
+
     // Walk backwards from the prospective hop to count the current alternating streak.
     let alternatingStreak = 1;
     let expectedFrom: string = subscriberThreadId;
     let expectedTo: string = sourceThreadId;
-    for (let index = rows.length - 1; index >= 0; index -= 1) {
-      const row = rows[index]!;
-      if (row.source_thread_id === expectedFrom && row.subscriber_thread_id === expectedTo) {
+    for (let index = collapsedHops.length - 1; index >= 0; index -= 1) {
+      const hop = collapsedHops[index]!;
+      if (hop.from === expectedFrom && hop.to === expectedTo) {
         alternatingStreak += 1;
         const nextFrom = expectedTo;
         expectedTo = expectedFrom;
@@ -602,12 +626,13 @@ const make = Effect.gen(function* () {
     });
   });
 
-  // Checks if local delegate_task completion or question reactor already wakes this parent.
+  // Checks if local delegate_task completion, question reactor, or provider-native runtime already wakes this parent.
   const isAlreadyHandledByDelegateTask = Effect.fnUntraced(function* (
     parentThreadId: ThreadId,
     sourceThread: OrchestrationV2AppThread,
     event: OrchestrationBusEvent,
   ) {
+    if (isProviderNativeSubagentThread(sourceThread)) return true;
     if (sourceThread.lineage.relationshipToParent !== "subagent") return false;
     const parentRecords = yield* projections
       .getThreadRecords(parentThreadId, ["subagents"])
@@ -628,15 +653,13 @@ const make = Effect.gen(function* () {
     return false;
   });
 
-  // Enqueues matching explicit subscription + hierarchy callback deliveries atomically.
+  // Enqueues all translated events for a single sequence (plus cursor update) in one SQLite transaction.
   const enqueueEventDeliveries = Effect.fnUntraced(function* (
-    translated: TranslatedBusEvent,
+    items: ReadonlyArray<TranslatedBusEvent>,
     eventSequence: number | null,
   ) {
-    const { event, dedupeKey: eventDedupeKey } = translated;
     const nowMs = yield* Clock.currentTimeMillis;
     const nowIso = isoFromMillis(nowMs);
-    const sourceThreadId = eventSourceThreadId(event);
 
     const activeSubs = yield* sql<SubscriptionRow>`
       SELECT *
@@ -645,60 +668,13 @@ const make = Effect.gen(function* () {
     `;
 
     const expiredSubIds: Array<string> = [];
-    const matchedSubs: Array<EventSubscriptionRecord> = [];
-    const matchedSubscriberIds = new Set<ThreadId>();
-
+    const liveSubs: Array<EventSubscriptionRecord> = [];
     for (const row of activeSubs) {
       if (row.expires_at !== null && row.expires_at <= nowIso) {
         expiredSubIds.push(row.subscription_id);
         continue;
       }
-      const sub = toSubscriptionRecord(row);
-      if (!sub.eventTypes.includes(event.type)) continue;
-      if (sub.sourceThreadId !== null && sub.sourceThreadId !== sourceThreadId) continue;
-      if (sub.sourceProjectId !== null && sub.sourceProjectId !== event.projectId) continue;
-      if (
-        event.type === "wait.resolved" &&
-        event.subscriberThreadId !== undefined &&
-        sub.subscriberThreadId !== event.subscriberThreadId
-      ) {
-        continue;
-      }
-      if (event.type !== "wait.resolved" && sub.subscriberThreadId === sourceThreadId) {
-        continue;
-      }
-      matchedSubs.push(sub);
-      matchedSubscriberIds.add(sub.subscriberThreadId);
-    }
-
-    // Check hierarchy parent auto-callback when not already targeted by an explicit subscription.
-    let hierarchyParentId: ThreadId | null = null;
-    if (event.type !== "wait.resolved" && sourceThreadId !== null) {
-      const sourceThreadOption = yield* projections.getThread(sourceThreadId).pipe(Effect.option);
-      if (Option.isSome(sourceThreadOption)) {
-        const candidateParent = resolveParentThreadId(sourceThreadOption.value);
-        if (
-          candidateParent !== null &&
-          candidateParent !== sourceThreadId &&
-          !matchedSubscriberIds.has(candidateParent)
-        ) {
-          const parentOption = yield* projections.getThread(candidateParent).pipe(Effect.option);
-          if (
-            Option.isSome(parentOption) &&
-            parentOption.value.archivedAt === null &&
-            parentOption.value.deletedAt === null
-          ) {
-            const handledByDelegateTask = yield* isAlreadyHandledByDelegateTask(
-              candidateParent,
-              sourceThreadOption.value,
-              event,
-            );
-            if (!handledByDelegateTask) {
-              hierarchyParentId = candidateParent;
-            }
-          }
-        }
-      }
+      liveSubs.push(toSubscriptionRecord(row));
     }
 
     interface PlannedDelivery {
@@ -707,6 +683,9 @@ const make = Effect.gen(function* () {
       readonly subscriptionId: string | null;
       readonly subscriberThreadId: ThreadId;
       readonly sourceThreadId: ThreadId | null;
+      readonly eventType: OrchestrationBusEventType;
+      readonly busEventId: string;
+      readonly payloadJson: string;
       readonly status: "pending" | "suppressed";
       readonly suppressionReason: EventDeliverySuppressionReason | null;
       readonly chainDepth: number;
@@ -715,65 +694,125 @@ const make = Effect.gen(function* () {
     }
 
     const planned: Array<PlannedDelivery> = [];
-    const oneShotFiredSubIds: Array<string> = [];
-    const payloadJson = encodeBusEventJson(event);
+    const oneShotFiredSubIds = new Set<string>();
 
-    const planTarget = Effect.fnUntraced(function* (target: {
-      readonly subscriptionId: string | null;
-      readonly subscriberThreadId: ThreadId;
-      readonly dedupeKey: string;
-      readonly coalesceWindowMs: number;
-      readonly oneShot: boolean;
-    }) {
-      const chainDepth = yield* computeChainDepth(sourceThreadId);
-      let status: "pending" | "suppressed" = "pending";
-      let suppressionReason: EventDeliverySuppressionReason | null = null;
+    for (const translated of items) {
+      const { event, dedupeKey: eventDedupeKey } = translated;
+      const sourceThreadId = eventSourceThreadId(event);
+      const matchedSubs: Array<EventSubscriptionRecord> = [];
+      const matchedSubscriberIds = new Set<ThreadId>();
 
-      if (yield* exceedsPingPongThreshold(sourceThreadId, target.subscriberThreadId, nowMs)) {
-        status = "suppressed";
-        suppressionReason = "ping_pong_loop";
-      } else if (chainDepth > config.maxChainDepth) {
-        status = "suppressed";
-        suppressionReason = "max_chain_depth";
+      for (const sub of liveSubs) {
+        if (oneShotFiredSubIds.has(sub.subscriptionId)) continue;
+        if (!sub.eventTypes.includes(event.type)) continue;
+        if (sub.sourceThreadId !== null && sub.sourceThreadId !== sourceThreadId) continue;
+        if (sub.sourceProjectId !== null && sub.sourceProjectId !== event.projectId) continue;
+        if (
+          event.type === "wait.resolved" &&
+          event.subscriberThreadId !== undefined &&
+          sub.subscriberThreadId !== event.subscriberThreadId
+        ) {
+          continue;
+        }
+        if (event.type !== "wait.resolved" && sub.subscriberThreadId === sourceThreadId) {
+          continue;
+        }
+        matchedSubs.push(sub);
+        matchedSubscriberIds.add(sub.subscriberThreadId);
       }
 
-      const deliveryId = `dlv_${canonicalJsonDigest({ dedupeKey: target.dedupeKey })}`;
-      const availableAt = isoFromMillis(nowMs + Math.max(0, target.coalesceWindowMs));
-      planned.push({
-        deliveryId,
-        dedupeKey: target.dedupeKey,
-        subscriptionId: target.subscriptionId,
-        subscriberThreadId: target.subscriberThreadId,
-        sourceThreadId,
-        status,
-        suppressionReason,
-        chainDepth,
-        coalesceWindowMs: target.coalesceWindowMs,
-        availableAt,
-      });
-      if (target.oneShot && target.subscriptionId !== null) {
-        oneShotFiredSubIds.push(target.subscriptionId);
+      // Check hierarchy parent auto-callback when not already targeted by an explicit subscription.
+      let hierarchyParentId: ThreadId | null = null;
+      if (AUTO_HIERARCHY_EVENT_TYPES.has(event.type) && sourceThreadId !== null) {
+        const sourceThreadOption = yield* projections.getThread(sourceThreadId).pipe(Effect.option);
+        if (Option.isSome(sourceThreadOption)) {
+          const candidateParent = resolveParentThreadId(sourceThreadOption.value);
+          if (
+            candidateParent !== null &&
+            candidateParent !== sourceThreadId &&
+            !matchedSubscriberIds.has(candidateParent)
+          ) {
+            const parentOption = yield* projections.getThread(candidateParent).pipe(Effect.option);
+            if (
+              Option.isSome(parentOption) &&
+              parentOption.value.archivedAt === null &&
+              parentOption.value.deletedAt === null
+            ) {
+              const handledByDelegateTask = yield* isAlreadyHandledByDelegateTask(
+                candidateParent,
+                sourceThreadOption.value,
+                event,
+              );
+              if (!handledByDelegateTask) {
+                hierarchyParentId = candidateParent;
+              }
+            }
+          }
+        }
       }
-    });
 
-    for (const sub of matchedSubs) {
-      yield* planTarget({
-        subscriptionId: sub.subscriptionId,
-        subscriberThreadId: sub.subscriberThreadId,
-        dedupeKey: `sub:${sub.subscriptionId}:${eventDedupeKey}`,
-        coalesceWindowMs: sub.coalesceWindowMs,
-        oneShot: sub.oneShot,
-      });
-    }
+      const payloadJson = encodeBusEventJson(event);
 
-    if (hierarchyParentId !== null) {
-      yield* planTarget({
-        subscriptionId: null,
-        subscriberThreadId: hierarchyParentId,
-        dedupeKey: `hierarchy:${hierarchyParentId}:${eventDedupeKey}`,
-        coalesceWindowMs: config.coalesceWindowMs,
-        oneShot: false,
+      const planTarget = Effect.fnUntraced(function* (target: {
+        readonly subscriptionId: string | null;
+        readonly subscriberThreadId: ThreadId;
+        readonly dedupeKey: string;
+        readonly coalesceWindowMs: number;
+        readonly oneShot: boolean;
+      }) {
+        const chainDepth = yield* computeChainDepth(sourceThreadId);
+        let status: "pending" | "suppressed" = "pending";
+        let suppressionReason: EventDeliverySuppressionReason | null = null;
+
+        if (yield* exceedsPingPongThreshold(sourceThreadId, target.subscriberThreadId, nowMs)) {
+          status = "suppressed";
+          suppressionReason = "ping_pong_loop";
+        } else if (chainDepth > config.maxChainDepth) {
+          status = "suppressed";
+          suppressionReason = "max_chain_depth";
+        }
+
+        const deliveryId = `dlv_${canonicalJsonDigest({ dedupeKey: target.dedupeKey })}`;
+        const availableAt = isoFromMillis(nowMs + Math.max(0, target.coalesceWindowMs));
+        planned.push({
+          deliveryId,
+          dedupeKey: target.dedupeKey,
+          subscriptionId: target.subscriptionId,
+          subscriberThreadId: target.subscriberThreadId,
+          sourceThreadId,
+          eventType: event.type,
+          busEventId: event.busEventId,
+          payloadJson,
+          status,
+          suppressionReason,
+          chainDepth,
+          coalesceWindowMs: target.coalesceWindowMs,
+          availableAt,
+        });
+        if (target.oneShot && target.subscriptionId !== null) {
+          oneShotFiredSubIds.add(target.subscriptionId);
+        }
       });
+
+      for (const sub of matchedSubs) {
+        yield* planTarget({
+          subscriptionId: sub.subscriptionId,
+          subscriberThreadId: sub.subscriberThreadId,
+          dedupeKey: `sub:${sub.subscriptionId}:${eventDedupeKey}`,
+          coalesceWindowMs: sub.coalesceWindowMs,
+          oneShot: sub.oneShot,
+        });
+      }
+
+      if (hierarchyParentId !== null) {
+        yield* planTarget({
+          subscriptionId: null,
+          subscriberThreadId: hierarchyParentId,
+          dedupeKey: `hierarchy:${hierarchyParentId}:${eventDedupeKey}`,
+          coalesceWindowMs: config.coalesceWindowMs,
+          oneShot: false,
+        });
+      }
     }
 
     const toSchedule = new Map<ThreadId, number>();
@@ -821,10 +860,10 @@ const make = Effect.gen(function* () {
               ${item.subscriptionId},
               ${item.subscriberThreadId},
               ${item.sourceThreadId},
-              ${event.type},
-              ${event.busEventId},
+              ${item.eventType},
+              ${item.busEventId},
               ${eventSequence},
-              ${payloadJson},
+              ${item.payloadJson},
               ${item.status},
               NULL,
               ${item.suppressionReason},
@@ -958,18 +997,44 @@ const make = Effect.gen(function* () {
       }
 
       case "run.updated": {
-        if (event.payload.status !== "failed" || event.payload.completedAt === null) {
+        if (event.payload.completedAt === null) {
           return [];
         }
-        const busEvent: OrchestrationBusEvent = {
-          type: "thread.failed",
-          busEventId: `seq:${sequence}:failed:${event.payload.id}`,
-          occurredAt,
-          ...(projectId === undefined ? {} : { projectId }),
-          sourceThreadId: event.threadId,
-          runId: event.payload.id,
-        };
-        return [{ event: busEvent, dedupeKey: `${event.threadId}:${event.payload.id}` }];
+        if (event.payload.status === "failed") {
+          const busEvent: OrchestrationBusEvent = {
+            type: "thread.failed",
+            busEventId: `seq:${sequence}:failed:${event.payload.id}`,
+            occurredAt,
+            ...(projectId === undefined ? {} : { projectId }),
+            sourceThreadId: event.threadId,
+            runId: event.payload.id,
+          };
+          return [
+            { event: busEvent, dedupeKey: `thread.failed:${event.threadId}:${event.payload.id}` },
+          ];
+        }
+        if (
+          event.payload.status === "completed" ||
+          event.payload.status === "interrupted" ||
+          event.payload.status === "cancelled"
+        ) {
+          const busEvent: OrchestrationBusEvent = {
+            type: "thread.run_completed",
+            busEventId: `seq:${sequence}:run-completed:${event.payload.id}`,
+            occurredAt,
+            ...(projectId === undefined ? {} : { projectId }),
+            sourceThreadId: event.threadId,
+            runId: event.payload.id,
+            status: event.payload.status,
+          };
+          return [
+            {
+              event: busEvent,
+              dedupeKey: `thread.run_completed:${event.threadId}:${event.payload.id}`,
+            },
+          ];
+        }
+        return [];
       }
 
       case "thread.pull-request-synced": {
@@ -1121,6 +1186,12 @@ const make = Effect.gen(function* () {
     }
 
     if (event.type === "thread.deleted" || event.type === "thread.archived") {
+      const pendingTimer = subscriberTimers.get(event.threadId);
+      if (pendingTimer !== undefined) {
+        subscriberTimers.delete(event.threadId);
+        yield* Fiber.interrupt(pendingTimer.fiber);
+        Deferred.doneUnsafe(pendingTimer.settled, Exit.void);
+      }
       yield* sql.withTransaction(
         Effect.gen(function* () {
           yield* sql`
@@ -1183,9 +1254,7 @@ const make = Effect.gen(function* () {
           updated_at = excluded.updated_at
       `;
     } else {
-      for (const item of translated) {
-        yield* enqueueEventDeliveries(item, sequence);
-      }
+      yield* enqueueEventDeliveries(translated, sequence);
     }
 
     lastProcessedSequence = Math.max(lastProcessedSequence, sequence);
@@ -1334,10 +1403,12 @@ const make = Effect.gen(function* () {
     "OrchestrationEventBus.publish",
   )(function* (event) {
     yield* enqueueEventDeliveries(
-      {
-        event,
-        dedupeKey: defaultEventDedupeKey(event),
-      },
+      [
+        {
+          event,
+          dedupeKey: defaultEventDedupeKey(event),
+        },
+      ],
       null,
     ).pipe(
       Effect.mapError(
