@@ -417,7 +417,7 @@ export const newCommandId = Effect.fn("mcp.newCommandId")(function* () {
 
 const SENDER_ROLE_TITLE_PREFIX = /^([A-Za-z][A-Za-z0-9 _-]{0,24}):\s/u;
 
-export function deriveSenderRoleFromTitle(title: string | undefined): string | undefined {
+function deriveSenderRoleFromTitle(title: string | undefined): string | undefined {
   if (title === undefined) return undefined;
   const match = SENDER_ROLE_TITLE_PREFIX.exec(title.trim());
   const role = match?.[1]?.trim();

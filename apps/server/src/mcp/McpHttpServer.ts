@@ -925,7 +925,7 @@ const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, Workflow
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
-export const layerEventToolkit = servedToolkitRegistration(EventToolkit, EventHandlers.layer);
+const layerEventToolkit = servedToolkitRegistration(EventToolkit, EventHandlers.layer);
 
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeToolkit,

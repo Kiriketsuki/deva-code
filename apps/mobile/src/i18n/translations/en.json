@@ -4887,6 +4887,66 @@
       }
     ]
   ],
+  "cb6b5b0256739e0d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Subscribed to ", ["count"], " event"],
+        "other": ["Subscribed to ", ["count"], " events"]
+      }
+    ]
+  ],
+  "841791b2bdb37285": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to subscribe to ", ["count"], " event"],
+        "other": ["Tried to subscribe to ", ["count"], " events"]
+      }
+    ]
+  ],
+  "c78a87d072e53827": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Listed event subscriptions ", ["count"], " time"],
+        "other": ["Listed event subscriptions ", ["count"], " times"]
+      }
+    ]
+  ],
+  "6d3311c38bfb8134": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to list event subscriptions ", ["count"], " time"],
+        "other": ["Tried to list event subscriptions ", ["count"], " times"]
+      }
+    ]
+  ],
+  "f91afb0b97e3a06b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Unsubscribed from ", ["count"], " event"],
+        "other": ["Unsubscribed from ", ["count"], " events"]
+      }
+    ]
+  ],
+  "1dea4caa05ddaf2e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to unsubscribe from ", ["count"], " event"],
+        "other": ["Tried to unsubscribe from ", ["count"], " events"]
+      }
+    ]
+  ],
   "8c85bb136c1d108d": [
     [
       "count",

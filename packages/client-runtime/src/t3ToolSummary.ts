@@ -1159,6 +1159,75 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "event-subscribe": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Subscribed to ${{ count }} event`,
+                other: part`Subscribed to ${{ count }} events`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to subscribe to ${{ count }} event`,
+                other: part`Tried to subscribe to ${{ count }} events`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "event-list": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Listed event subscriptions ${{ count }} time`,
+                other: part`Listed event subscriptions ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to list event subscriptions ${{ count }} time`,
+                other: part`Tried to list event subscriptions ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "event-unsubscribe": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Unsubscribed from ${{ count }} event`,
+                other: part`Unsubscribed from ${{ count }} events`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to unsubscribe from ${{ count }} event`,
+                other: part`Tried to unsubscribe from ${{ count }} events`,
+              },
+            )}`,
+          );
+      break;
+    }
     // In on-request mode the user still decides whether to send, so this says "wrote", not "sent".
     case "feedback": {
       const count = selected.length;
