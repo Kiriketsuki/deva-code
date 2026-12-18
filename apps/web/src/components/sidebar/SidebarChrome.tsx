@@ -1,7 +1,13 @@
-import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ChartNoAxesColumnIcon,
+  InboxIcon,
+  SettingsIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
-import { memo } from "react";
+import { memo, useState } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
@@ -14,7 +20,10 @@ import {
   type HistoryDirection,
 } from "../../navigationHistory";
 import { hasMcpFailuresAtom } from "../../state/presentation";
+import { coordinatorQueuesGlobal } from "../../state/coordinatorQueues";
 import { primaryServerKeybindingsAtom } from "../../state/server";
+import { GlobalCoordinatorQueuesSheet } from "../queues/GlobalCoordinatorQueuesSheet";
+import { formatQueueBadgeCount } from "../queues/coordinatorQueues.logic";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
 import { T3Wordmark } from "../T3Wordmark";
@@ -236,6 +245,9 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     select: (location) => isSidebarUtilityPage(location.pathname),
   });
   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
+  const globalQueueCounts = useAtomValue(coordinatorQueuesGlobal.globalCountsAtom);
+  const queueBadge = formatQueueBadgeCount(globalQueueCounts.attentionTotal);
+  const [queuesOpen, setQueuesOpen] = useState(false);
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
@@ -265,6 +277,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       setOpenMobile(false);
     }
     void navigate({ to: "/usage" });
+  };
+
+  const handleQueuesClick = () => {
+    closeMobileSidebar();
+    setQueuesOpen(true);
   };
 
   const handleBackClick = () => {
@@ -322,11 +339,34 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleUsageClick}
             />
           ) : null}
+          <SidebarUtilityItem
+            icon={
+              <>
+                <InboxIcon />
+                {queueBadge !== null ? (
+                  <span
+                    aria-hidden
+                    data-slot="coordinator-queues-badge"
+                    className="absolute -right-0.5 -top-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-3xs font-semibold leading-4 text-white tabular-nums ring-2 ring-sidebar"
+                  >
+                    {queueBadge}
+                  </span>
+                ) : null}
+              </>
+            }
+            label={
+              queueBadge !== null
+                ? gt`Coordinator queues (${{ count: queueBadge }})`
+                : gt`Coordinator queues`
+            }
+            onClick={handleQueuesClick}
+          />
         </>
       )}
       <SidebarThreadUndoNotice />
       <SidebarUpdatePill />
       <SidebarHostPressureWarning />
+      <GlobalCoordinatorQueuesSheet open={queuesOpen} onOpenChange={setQueuesOpen} />
     </SidebarMenu>
   );
 });

@@ -1,0 +1,424 @@
+import { describe, expect, it } from "@effect/vitest";
+import {
+  AuthOrchestrationOperateScope,
+  CoordinatorNeedsYouId,
+  EnvironmentId,
+  ThreadId,
+  WS_METHODS,
+  type AuthEnvironmentScope,
+  type AuthSessionState,
+  type CoordinatorQueueSnapshot,
+  type ServerConfig,
+} from "@deva/contracts";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+
+import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  PrimaryConnectionTarget,
+  type PreparedConnection,
+  type SupervisorConnectionState,
+} from "../connection/model.ts";
+import * as EnvironmentRegistry from "../connection/registry.ts";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import * as RpcHttp from "../rpc/http.ts";
+import type { RpcSession } from "../rpc/session.ts";
+import type { EnvironmentCatalogState } from "./connections.ts";
+import {
+  createCoordinatorQueuesEnvironmentAtoms,
+  createCoordinatorQueuesGlobalAtoms,
+} from "./coordinatorQueues.ts";
+
+const ENV_PRIMARY = EnvironmentId.make("env-primary");
+const ENV_LAPTOP = EnvironmentId.make("env-laptop");
+const THREAD_A = ThreadId.make("thread-a");
+
+function makeSnapshot(
+  sequence: number,
+  counts: {
+    readonly openNeedsYou: number;
+    readonly openWaits: number;
+    readonly activeDecisions: number;
+  },
+): CoordinatorQueueSnapshot {
+  return {
+    sequence,
+    counts,
+    waits: [],
+    needsYou: [],
+    decisions: [],
+  };
+}
+
+function makeConnectionState(phase: SupervisorConnectionState["phase"]): SupervisorConnectionState {
+  return {
+    ...AVAILABLE_CONNECTION_STATE,
+    desired: true,
+    network: "online",
+    phase,
+  };
+}
+
+function makeCatalogEntry(environmentId: EnvironmentId, enabled = true): ConnectionCatalogEntry {
+  return {
+    target: new PrimaryConnectionTarget({
+      environmentId,
+      label: environmentId,
+      httpBaseUrl: `https://${environmentId}.example.test`,
+      wsBaseUrl: `wss://${environmentId}.example.test`,
+    }),
+    profile: Option.none(),
+    enabled,
+    pinned: false,
+  };
+}
+
+function makePrepared(environmentId: EnvironmentId): PreparedConnection {
+  const target = new PrimaryConnectionTarget({
+    environmentId,
+    label: environmentId,
+    httpBaseUrl: `https://${environmentId}.example.test`,
+    wsBaseUrl: `wss://${environmentId}.example.test`,
+  });
+  return {
+    environmentId,
+    label: environmentId,
+    httpBaseUrl: `https://${environmentId}.example.test`,
+    socketUrl: `wss://${environmentId}.example.test/ws`,
+    httpAuthorization: { _tag: "Bearer", token: "test-token" },
+    target,
+  };
+}
+
+function makeAuthSession(scopes: ReadonlyArray<AuthEnvironmentScope>): AuthSessionState {
+  return {
+    authenticated: true,
+    auth: {
+      policy: "remote-reachable",
+      bootstrapMethods: [],
+      sessionMethods: [],
+      sessionCookieName: "t3_session",
+    },
+    scopes,
+  };
+}
+
+function makeServerConfig(alwaysOn?: boolean): ServerConfig {
+  return {
+    environment: {
+      environmentId: ENV_LAPTOP,
+      label: "Laptop",
+      ...(alwaysOn === undefined ? {} : { alwaysOn }),
+    },
+  } as unknown as ServerConfig;
+}
+
+describe("coordinatorQueues client-runtime state", () => {
+  it.effect("subscribes per-environment and per-thread with a monotonic sequence guard", () =>
+    Effect.gen(function* () {
+      const globalPubSub = yield* PubSub.unbounded<CoordinatorQueueSnapshot>();
+      const threadPubSub = yield* PubSub.unbounded<CoordinatorQueueSnapshot>();
+      const subscribeInputs: Array<unknown> = [];
+
+      const makeSession = (): RpcSession =>
+        ({
+          closed: Effect.never,
+          client: {
+            [WS_METHODS.coordinatorQueuesSubscribe]: (input: { threadId?: ThreadId }) => {
+              subscribeInputs.push(input);
+              return input.threadId === undefined
+                ? Stream.fromPubSub(globalPubSub)
+                : Stream.fromPubSub(threadPubSub);
+            },
+          },
+        }) as unknown as RpcSession;
+
+      const sessionRef = yield* SubscriptionRef.make(Option.some(makeSession()));
+      const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+        target: makeCatalogEntry(ENV_PRIMARY).target,
+        state: yield* SubscriptionRef.make(makeConnectionState("connected")),
+        session: sessionRef,
+        prepared: yield* SubscriptionRef.make(Option.some(makePrepared(ENV_PRIMARY))),
+        connect: Effect.void,
+        disconnect: Effect.void,
+        retryNow: Effect.void,
+      } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+
+      const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+        _environmentId,
+        stream,
+      ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+      const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (
+        _environmentId,
+        effect,
+      ) => Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+      const envRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+        followStream,
+        run,
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+      const runtime = Atom.runtime(
+        Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, envRegistry),
+      );
+      const queues = createCoordinatorQueuesEnvironmentAtoms(runtime);
+      const atoms = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (reg) =>
+        Effect.sync(() => reg.dispose()),
+      );
+
+      const globalResults = yield* Queue.unbounded<CoordinatorQueueSnapshot>();
+      const globalAtom = queues.globalSnapshotAtom(ENV_PRIMARY);
+      const unsubGlobal = atoms.subscribe(
+        globalAtom,
+        (result) => {
+          if (AsyncResult.isSuccess(result)) Queue.offerUnsafe(globalResults, result.value);
+        },
+        { immediate: true },
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(unsubGlobal));
+
+      const threadResults = yield* Queue.unbounded<CoordinatorQueueSnapshot>();
+      const threadAtom = queues.threadSnapshotAtom(ENV_PRIMARY, THREAD_A);
+      const unsubThread = atoms.subscribe(
+        threadAtom,
+        (result) => {
+          if (AsyncResult.isSuccess(result)) Queue.offerUnsafe(threadResults, result.value);
+        },
+        { immediate: true },
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(unsubThread));
+
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+
+      expect(subscribeInputs).toEqual([{}, { threadId: THREAD_A }]);
+
+      // Emit sequence 2, then stale 1, then duplicate 2, then newer 3.
+      yield* PubSub.publish(
+        globalPubSub,
+        makeSnapshot(2, { openNeedsYou: 2, openWaits: 1, activeDecisions: 0 }),
+      );
+      expect((yield* Queue.take(globalResults)).sequence).toBe(2);
+
+      yield* PubSub.publish(
+        globalPubSub,
+        makeSnapshot(1, { openNeedsYou: 99, openWaits: 99, activeDecisions: 99 }),
+      );
+      yield* PubSub.publish(
+        globalPubSub,
+        makeSnapshot(2, { openNeedsYou: 88, openWaits: 88, activeDecisions: 88 }),
+      );
+      yield* PubSub.publish(
+        globalPubSub,
+        makeSnapshot(3, { openNeedsYou: 1, openWaits: 0, activeDecisions: 1 }),
+      );
+      const nextGlobal = yield* Queue.take(globalResults);
+      expect(nextGlobal.sequence).toBe(3);
+      expect(nextGlobal.counts).toEqual({ openNeedsYou: 1, openWaits: 0, activeDecisions: 1 });
+
+      // Thread stream also enforces monotonic sequence.
+      yield* PubSub.publish(
+        threadPubSub,
+        makeSnapshot(5, { openNeedsYou: 1, openWaits: 2, activeDecisions: 3 }),
+      );
+      expect((yield* Queue.take(threadResults)).sequence).toBe(5);
+
+      yield* PubSub.publish(
+        threadPubSub,
+        makeSnapshot(4, { openNeedsYou: 0, openWaits: 0, activeDecisions: 0 }),
+      );
+      yield* PubSub.publish(
+        threadPubSub,
+        makeSnapshot(6, { openNeedsYou: 0, openWaits: 1, activeDecisions: 4 }),
+      );
+      expect((yield* Queue.take(threadResults)).sequence).toBe(6);
+
+      // Reconnecting with a fresh session resets sequence tracking cleanly.
+      yield* SubscriptionRef.set(sessionRef, Option.some(makeSession()));
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      yield* PubSub.publish(
+        globalPubSub,
+        makeSnapshot(0, { openNeedsYou: 0, openWaits: 0, activeDecisions: 2 }),
+      );
+      const restarted = yield* Queue.take(globalResults);
+      expect(restarted.sequence).toBe(0);
+      expect(restarted.counts.activeDecisions).toBe(2);
+    }),
+  );
+
+  it.effect(
+    "aggregates global counts across enabled environments and skips offline alwaysOn: false hosts",
+    () =>
+      Effect.gen(function* () {
+        const subscribedEnvIds: Array<EnvironmentId> = [];
+        const primarySnapshotAtom = Atom.make<
+          AsyncResult.AsyncResult<CoordinatorQueueSnapshot, unknown>
+        >(
+          AsyncResult.success(
+            makeSnapshot(1, { openNeedsYou: 2, openWaits: 3, activeDecisions: 4 }),
+          ),
+        );
+        const laptopSnapshotAtom = Atom.make<
+          AsyncResult.AsyncResult<CoordinatorQueueSnapshot, unknown>
+        >(
+          AsyncResult.success(
+            makeSnapshot(1, { openNeedsYou: 5, openWaits: 1, activeDecisions: 2 }),
+          ),
+        );
+
+        const catalogAtom = Atom.make<EnvironmentCatalogState>({
+          isReady: true,
+          entries: new Map([
+            [ENV_PRIMARY, makeCatalogEntry(ENV_PRIMARY, true)],
+            [ENV_LAPTOP, makeCatalogEntry(ENV_LAPTOP, true)],
+          ]),
+        });
+        const primaryConnectionAtom = Atom.make<
+          AsyncResult.AsyncResult<SupervisorConnectionState, never>
+        >(AsyncResult.success(makeConnectionState("connected")));
+        const laptopConnectionAtom = Atom.make<
+          AsyncResult.AsyncResult<SupervisorConnectionState, never>
+        >(AsyncResult.success(makeConnectionState("backoff")));
+
+        const primaryConfigAtom = Atom.make<ServerConfig | null>(makeServerConfig(true));
+        const laptopConfigAtom = Atom.make<ServerConfig | null>(makeServerConfig(false));
+
+        const globalAtoms = createCoordinatorQueuesGlobalAtoms({
+          catalogValueAtom: catalogAtom,
+          connectionStateAtom: (id) =>
+            id === ENV_PRIMARY ? primaryConnectionAtom : laptopConnectionAtom,
+          serverConfigValueAtom: (id) =>
+            id === ENV_PRIMARY ? primaryConfigAtom : laptopConfigAtom,
+          globalSnapshotAtom: (id) => {
+            subscribedEnvIds.push(id);
+            return id === ENV_PRIMARY ? primarySnapshotAtom : laptopSnapshotAtom;
+          },
+        });
+
+        const atoms = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (reg) =>
+          Effect.sync(() => reg.dispose()),
+        );
+
+        const unmount = atoms.mount(globalAtoms.globalCountsAtom);
+        yield* Effect.addFinalizer(() => Effect.sync(unmount));
+
+        // Disconnected alwaysOn: false host is skipped completely.
+        expect(atoms.get(globalAtoms.globalCountsAtom)).toEqual({
+          openNeedsYou: 2,
+          openWaits: 3,
+          activeDecisions: 4,
+          attentionTotal: 5,
+        });
+        expect(subscribedEnvIds).toEqual([ENV_PRIMARY]);
+
+        // Once the alwaysOn: false host connects, its counts are included.
+        atoms.set(laptopConnectionAtom, AsyncResult.success(makeConnectionState("connected")));
+        expect(atoms.get(globalAtoms.globalCountsAtom)).toEqual({
+          openNeedsYou: 7,
+          openWaits: 4,
+          activeDecisions: 6,
+          attentionTotal: 11,
+        });
+        expect(subscribedEnvIds).toContain(ENV_LAPTOP);
+      }),
+  );
+
+  it.effect("gates mutating commands via permissionAtom using AuthOrchestrationOperateScope", () =>
+    Effect.gen(function* () {
+      let currentSession = makeAuthSession(["orchestration:read"]);
+      let resolveCalls = 0;
+
+      const rpcSession = {
+        closed: Effect.never,
+        client: {
+          [WS_METHODS.coordinatorQueuesResolveNeedsYou]: () => {
+            resolveCalls += 1;
+            return Effect.succeed({} as never);
+          },
+        },
+      } as unknown as RpcSession;
+
+      const sessionRef = yield* SubscriptionRef.make(Option.some(rpcSession));
+      const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+        target: makeCatalogEntry(ENV_PRIMARY).target,
+        state: yield* SubscriptionRef.make(makeConnectionState("connected")),
+        session: sessionRef,
+        prepared: yield* SubscriptionRef.make(Option.some(makePrepared(ENV_PRIMARY))),
+        connect: Effect.void,
+        disconnect: Effect.void,
+        retryNow: Effect.void,
+      } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+
+      const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+        _environmentId,
+        stream,
+      ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+      const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (
+        _environmentId,
+        effect,
+      ) => Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+      const envRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+        followStream,
+        run,
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+      const runtime = Atom.runtime(
+        Layer.mergeAll(
+          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, envRegistry),
+          RpcHttp.layerRemoteHttpClient(async () => Response.json(currentSession)),
+          Layer.succeed(Clock.Clock, yield* Clock.Clock),
+        ),
+      );
+
+      const queues = createCoordinatorQueuesEnvironmentAtoms(runtime);
+      const atoms = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (reg) =>
+        Effect.sync(() => reg.dispose()),
+      );
+
+      expect(queues.resolveNeedsYou.requiredScopes()).toEqual([AuthOrchestrationOperateScope]);
+      expect(queues.dismissNeedsYou.requiredScopes()).toEqual([AuthOrchestrationOperateScope]);
+      expect(queues.overrideDecision.requiredScopes()).toEqual([AuthOrchestrationOperateScope]);
+      expect(queues.resolveWait.requiredScopes()).toEqual([AuthOrchestrationOperateScope]);
+      expect(queues.retrySteer.requiredScopes()).toEqual([AuthOrchestrationOperateScope]);
+
+      const permAtom = queues.resolveNeedsYou.permissionAtom(ENV_PRIMARY);
+      const permQueue = yield* Queue.unbounded<boolean>();
+      const unsub = atoms.subscribe(permAtom, (allowed) => Queue.offerUnsafe(permQueue, allowed), {
+        immediate: true,
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(unsub));
+
+      // Initially false while read-only session is active.
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      expect(atoms.get(permAtom)).toBe(false);
+
+      // Executing command while denied fails without calling the RPC client.
+      const deniedExit = yield* queues.resolveNeedsYou
+        .run(atoms, {
+          environmentId: ENV_PRIMARY,
+          input: { id: CoordinatorNeedsYouId.make("ny-1") },
+        })
+        .pipe(Effect.exit);
+      expect(deniedExit._tag).toBe("Failure");
+      expect(resolveCalls).toBe(0);
+
+      // Granting orchestration:operate on reconnect flips permissionAtom to true.
+      currentSession = makeAuthSession(["orchestration:read", AuthOrchestrationOperateScope]);
+      yield* SubscriptionRef.set(sessionRef, Option.some(rpcSession));
+      let granted = false;
+      while (!granted) {
+        granted = yield* Queue.take(permQueue);
+      }
+      expect(atoms.get(permAtom)).toBe(true);
+    }),
+  );
+});

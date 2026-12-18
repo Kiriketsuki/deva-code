@@ -1,0 +1,230 @@
+import {
+  WS_METHODS,
+  type CoordinatorQueueSnapshot,
+  type CoordinatorQueuesQueryInput,
+  type EnvironmentId,
+  type ServerConfig,
+  type ThreadId,
+} from "@deva/contracts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+import { AsyncResult, Atom } from "effect/reactivity";
+
+import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "../connection/model.ts";
+import type { EnvironmentRegistry } from "../connection/registry.ts";
+import { subscribeDynamicWithSession } from "../rpc/client.ts";
+import type { RpcSession } from "../rpc/session.ts";
+import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
+import { createEnvironmentRpcCommand, createEnvironmentSubscriptionAtomFamily } from "./runtime.ts";
+
+export interface CoordinatorQueuesAggregateCounts {
+  readonly openNeedsYou: number;
+  readonly openWaits: number;
+  readonly activeDecisions: number;
+  readonly attentionTotal: number;
+}
+
+export interface CoordinatorQueuesEnvironmentSnapshot {
+  readonly environmentId: EnvironmentId;
+  readonly snapshot: CoordinatorQueueSnapshot;
+}
+
+const EMPTY_COORDINATOR_QUEUE_COUNTS: CoordinatorQueuesAggregateCounts = Object.freeze({
+  openNeedsYou: 0,
+  openWaits: 0,
+  activeDecisions: 0,
+  attentionTotal: 0,
+});
+
+interface MonotonicSnapshotAccumulator {
+  readonly session: RpcSession | null;
+  readonly snapshot: CoordinatorQueueSnapshot | null;
+}
+
+const INITIAL_ACCUMULATOR: MonotonicSnapshotAccumulator = {
+  session: null,
+  snapshot: null,
+};
+
+function accumulateMonotonicSnapshot(
+  current: MonotonicSnapshotAccumulator,
+  frame: readonly [RpcSession, CoordinatorQueueSnapshot],
+): readonly [MonotonicSnapshotAccumulator, ReadonlyArray<CoordinatorQueueSnapshot>] {
+  const [session, incoming] = frame;
+  if (
+    current.session === session &&
+    current.snapshot !== null &&
+    incoming.sequence <= current.snapshot.sequence
+  ) {
+    return [current, []];
+  }
+  return [{ session, snapshot: incoming }, [incoming]];
+}
+
+export function createCoordinatorQueuesEnvironmentAtoms<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
+) {
+  const snapshotFamily = createEnvironmentSubscriptionAtomFamily(runtime, {
+    label: "environment-data:coordinator-queues:snapshot",
+    idleTtlMs: 30_000,
+    subscribe: (input: CoordinatorQueuesQueryInput) =>
+      subscribeDynamicWithSession(WS_METHODS.coordinatorQueuesSubscribe, () =>
+        Effect.succeed(input),
+      ).pipe(Stream.mapAccum(() => INITIAL_ACCUMULATOR, accumulateMonotonicSnapshot)),
+  });
+
+  const globalSnapshotAtom = (
+    environmentId: EnvironmentId,
+    options?: { readonly includeResolved?: boolean },
+  ) =>
+    snapshotFamily({
+      environmentId,
+      input:
+        options?.includeResolved === undefined ? {} : { includeResolved: options.includeResolved },
+    });
+
+  const threadSnapshotAtom = (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    options?: { readonly includeResolved?: boolean },
+  ) =>
+    snapshotFamily({
+      environmentId,
+      input:
+        options?.includeResolved === undefined
+          ? { threadId }
+          : { threadId, includeResolved: options.includeResolved },
+    });
+
+  return {
+    globalSnapshotAtom,
+    threadSnapshotAtom,
+    resolveNeedsYou: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:coordinator-queues:resolve-needs-you",
+      tag: WS_METHODS.coordinatorQueuesResolveNeedsYou,
+    }),
+    dismissNeedsYou: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:coordinator-queues:dismiss-needs-you",
+      tag: WS_METHODS.coordinatorQueuesDismissNeedsYou,
+    }),
+    overrideDecision: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:coordinator-queues:override-decision",
+      tag: WS_METHODS.coordinatorQueuesOverrideDecision,
+    }),
+    resolveWait: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:coordinator-queues:resolve-wait",
+      tag: WS_METHODS.coordinatorQueuesResolveWait,
+    }),
+    retrySteer: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:coordinator-queues:retry-steer",
+      tag: WS_METHODS.coordinatorQueuesRetrySteer,
+    }),
+  };
+}
+
+const EMPTY_SNAPSHOTS: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot> = Object.freeze([]);
+
+function shouldSkipOfflineIntermittentHost(
+  alwaysOn: boolean | undefined,
+  connection: SupervisorConnectionState,
+): boolean {
+  return alwaysOn === false && connection.phase !== "connected";
+}
+
+export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
+  readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
+  readonly connectionStateAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<SupervisorConnectionState, EConn>>;
+  readonly serverConfigValueAtom: (environmentId: EnvironmentId) => Atom.Atom<ServerConfig | null>;
+  readonly globalSnapshotAtom: (
+    environmentId: EnvironmentId,
+    options?: { readonly includeResolved?: boolean },
+  ) => Atom.Atom<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, ESnap>>;
+}) {
+  const alwaysOnAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => get(input.serverConfigValueAtom(environmentId))?.environment.alwaysOn),
+  );
+
+  const snapshotsForOptions = (includeResolved: boolean) =>
+    Atom.make((get): ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot> => {
+      const next: Array<CoordinatorQueuesEnvironmentSnapshot> = [];
+      for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
+        const connection = AsyncResult.getOrElse(
+          get(input.connectionStateAtom(environmentId)),
+          () => AVAILABLE_CONNECTION_STATE,
+        );
+        if (shouldSkipOfflineIntermittentHost(get(alwaysOnAtom(environmentId)), connection)) {
+          continue;
+        }
+        const snapshot = AsyncResult.getOrElse(
+          get(
+            input.globalSnapshotAtom(
+              environmentId,
+              includeResolved ? { includeResolved: true } : undefined,
+            ),
+          ),
+          () => null,
+        );
+        if (snapshot !== null) {
+          next.push({ environmentId, snapshot });
+        }
+      }
+      if (next.length === 0) return EMPTY_SNAPSHOTS;
+      const previous = Option.getOrNull(
+        get.self<ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>>(),
+      );
+      if (
+        previous !== null &&
+        previous.length === next.length &&
+        next.every(
+          (entry, index) =>
+            previous[index]!.environmentId === entry.environmentId &&
+            previous[index]!.snapshot === entry.snapshot,
+        )
+      ) {
+        return previous;
+      }
+      return next;
+    }).pipe(
+      Atom.withLabel(
+        includeResolved
+          ? "coordinator-queues-global-snapshots:all"
+          : "coordinator-queues-global-snapshots:open",
+      ),
+    );
+
+  const globalSnapshotsAtom = snapshotsForOptions(false);
+  const globalSnapshotsWithResolvedAtom = snapshotsForOptions(true);
+
+  const globalCountsAtom = Atom.make((get): CoordinatorQueuesAggregateCounts => {
+    const snapshots = get(globalSnapshotsAtom);
+    let openNeedsYou = 0;
+    let openWaits = 0;
+    let activeDecisions = 0;
+    for (const { snapshot } of snapshots) {
+      openNeedsYou += snapshot.counts.openNeedsYou;
+      openWaits += snapshot.counts.openWaits;
+      activeDecisions += snapshot.counts.activeDecisions;
+    }
+    const attentionTotal = openNeedsYou + openWaits;
+    if (attentionTotal === 0 && activeDecisions === 0) return EMPTY_COORDINATOR_QUEUE_COUNTS;
+    const previous = Option.getOrNull(get.self<CoordinatorQueuesAggregateCounts>());
+    if (
+      previous !== null &&
+      previous.openNeedsYou === openNeedsYou &&
+      previous.openWaits === openWaits &&
+      previous.activeDecisions === activeDecisions
+    ) {
+      return previous;
+    }
+    return { openNeedsYou, openWaits, activeDecisions, attentionTotal };
+  }).pipe(Atom.withLabel("coordinator-queues-global-counts"));
+
+  return {
+    globalSnapshotsAtom,
+    globalSnapshotsWithResolvedAtom,
+    globalCountsAtom,
+  };
+}
