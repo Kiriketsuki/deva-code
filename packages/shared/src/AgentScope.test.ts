@@ -21,6 +21,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("agentScopeComm
         "$HOME",
       ],
     });
+    expect(launch.args[2]).toBe("deva-agent");
     const child = NodeChildProcess.spawnSync(launch.command, [...launch.args], {
       encoding: "utf8",
     });

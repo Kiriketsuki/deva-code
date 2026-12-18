@@ -108,6 +108,7 @@ it.effect.each([false, true])("shows a refusal after a crash (started: %s)", (st
         output: "Conflicting migration",
       });
       const html = yield* Queue.take(loaded);
+      expect(html).toContain("Deva Code could not start");
       expect(html).toContain("Conflicting migration");
       expect(html).not.toContain("tries again");
       yield* SubscriptionRef.set(state.primaryBackendStartup, { _tag: "Ready" });

@@ -273,7 +273,8 @@ describe("AgentScope service", () => {
         const memoryLimits = () =>
           calls
             .filter(
-              ([, verb, , slice]) => verb === "set-property" && slice === "app-t3code-agents.slice",
+              ([, verb, , slice]) =>
+                verb === "set-property" && slice === "app-devacode-agents.slice",
             )
             .map((args) => args.slice(4));
         yield* launch;
@@ -308,8 +309,15 @@ describe("AgentScope service", () => {
     withFakeSystemd(
       ({ scope, calls, stateDir }) =>
         Effect.gen(function* () {
+          expect(ownedAgentSlice(stateDir)).toMatch(/^app-devacode-agents-[0-9a-f]{12}\.slice$/);
+          expect(
+            calls.some(
+              ([, verb, , slice]) => verb === "set-property" && slice === "app-devacode.slice",
+            ),
+          ).toBe(true);
           expect(stopsOf(calls)).toEqual([["--user", "stop", ownedAgentSlice(stateDir)]]);
           const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+          expect(unitOf(agent)).toMatch(/^devacode-t-[0-9a-f]{8}\.scope$/);
           expect(sliceOf(agent)).toBe(ownedAgentSlice(stateDir));
           expect(agent.args).toContain("--property=TimeoutStopSec=10s");
           const terminal = yield* scope.wrap({
@@ -318,7 +326,7 @@ describe("AgentScope service", () => {
             name: "terminal",
             survivesRestart: true,
           });
-          expect(sliceOf(terminal)).toBe("app-t3code-agents.slice");
+          expect(sliceOf(terminal)).toBe("app-devacode-agents.slice");
           expect(terminal.args).toContain("--no-ask-password");
           expect(stopsOf(calls)).toHaveLength(1);
         }),
@@ -342,6 +350,8 @@ describe("AgentScope service", () => {
 
         yield* scope.stop("session-2.scope");
         expect(calls.some((args) => args.includes("session-2.scope"))).toBe(false);
+        yield* scope.stop("t3code-other-12345678.scope");
+        expect(calls.some((args) => args.includes("t3code-other-12345678.scope"))).toBe(false);
         yield* scope.stop(unit);
         exitedAgent(units, cgroupRoot, unit, { populated: false, oomKills: 0 });
         yield* scope.stop(unit);

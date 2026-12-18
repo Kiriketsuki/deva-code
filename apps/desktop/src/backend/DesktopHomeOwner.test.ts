@@ -197,19 +197,20 @@ describe("DesktopHomeOwner.awaitHomeAvailable", () => {
 });
 
 describe("DesktopHomeOwner.homeOwnedMessage", () => {
-  it("gives a background service owner a stop command that names the T3 home", () => {
+  it("gives a background service owner a stop command that names the Deva Code home", () => {
     const message = DesktopHomeOwner.homeOwnedMessage(
       Option.some({ pid: 24684, port: 3773, serviceManaged: true, serverVersion: "0.1.16" }),
-      "C:\\Users\\me\\.t3",
+      "C:\\Users\\me\\.deva-code",
     );
-    assert.match(message, /t3 service uninstall --base-dir \S+/);
-    assert.include(message, 't3 service uninstall --base-dir "C:\\Users\\me\\.t3"');
+    assert.include(message, "Deva Code");
+    assert.match(message, /deva service uninstall --base-dir \S+/);
+    assert.include(message, 'deva service uninstall --base-dir "C:\\Users\\me\\.deva-code"');
   });
 
   it("names a known home when no owner is recorded, and stays generic when the home is unknown", () => {
     assert.include(
-      DesktopHomeOwner.unknownHomeOwnerMessage("/home/me/.t3"),
-      '`--base-dir "/home/me/.t3"`',
+      DesktopHomeOwner.unknownHomeOwnerMessage("/home/me/.deva-code"),
+      '`--base-dir "/home/me/.deva-code"`',
     );
     assert.notInclude(DesktopHomeOwner.unknownHomeOwnerMessage(null), '--base-dir "');
   });

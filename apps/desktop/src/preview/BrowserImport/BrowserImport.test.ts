@@ -176,7 +176,7 @@ describe("BrowserImport.importCookies", () => {
         assert.deepEqual(
           yield* importer.importCookies({
             input,
-            scope: "persist:t3code-preview-test",
+            scope: "persist:devacode-preview-test",
             persistent: true,
           }),
           { imported: 1, skipped: 0, skippedDomains: [] },
@@ -220,7 +220,7 @@ describe("BrowserImport.importCookies", () => {
             sourceProfileDirectory: "../../../../secrets",
             targetProfileId: "default",
           },
-          scope: "persist:t3code-preview-test",
+          scope: "persist:devacode-preview-test",
           persistent: true,
         })
         .pipe(Effect.flip);
@@ -245,7 +245,7 @@ describe("BrowserImport.importCookies", () => {
               sourceProfileDirectory: "Default",
               targetProfileId: "default",
             },
-            scope: "persist:t3code-preview-test",
+            scope: "persist:devacode-preview-test",
             persistent: true,
           })
           .pipe(Effect.flip);

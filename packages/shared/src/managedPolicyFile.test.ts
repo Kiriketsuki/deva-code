@@ -116,6 +116,17 @@ const read = (
   );
 
 describe("readManagedPolicy", () => {
+  it("uses Deva Code paths and platform policy identifiers", () => {
+    assert.equal(managedPolicyPath("darwin"), "/Library/Application Support/DevaCode/policy.json");
+    assert.equal(managedPolicyPath("win32"), "C:\\Program Files\\DevaCode\\policy.json");
+    assert.equal(managedPolicyPath("linux"), "/etc/devacode/policy.json");
+    assert.equal(
+      MACOS_MANAGED_PREFERENCES_PATH,
+      "/Library/Managed Preferences/dev.kiriketsuki.devacode.plist",
+    );
+    assert.equal(WINDOWS_POLICY_KEY, "HKLM\\SOFTWARE\\Policies\\Kiriketsuki\\DevaCode");
+  });
+
   it.effect("reads a macOS configuration profile, and refuses one beside a policy file", () =>
     Effect.gen(function* () {
       const plutil = { "/usr/bin/plutil": { stdout: policy, exitCode: 0 } };
@@ -191,7 +202,7 @@ describe("readManagedPolicy", () => {
         }
         assert.include(
           yield* win32({}, new WindowsRegistryError({})),
-          "cannot load its registry reader; reinstall T3 Code",
+          "cannot load its registry reader; reinstall Deva Code",
         );
         assert.include(
           yield* win32({}, policyKey([{ name: "Policy", type: "other" }])),
@@ -298,14 +309,14 @@ describe("readManagedPolicy", () => {
       // Anything the template does not write fails closed rather than being ignored.
       for (const [registry, reason] of [
         [policyKey([organization, dword("Telemetry", 2)]), "DWORD of 0 or 1"],
-        [policyKey([organization, text("MaxMode", "auto")]), "not a T3 Code policy value"],
-        [policyKey([organization], { Other: { x: 1 } }), "Other is not a T3 Code policy key"],
+        [policyKey([organization, text("MaxMode", "auto")]), "not a Deva Code policy value"],
+        [policyKey([organization], { Other: { x: 1 } }), "Other is not a Deva Code policy key"],
         [
           {
             ...policyKey([organization, dword("Clients", 1)], { Clients: { desktop: 1 } }),
             Clients: { values: [dword("desktop", 1)], subkeys: ["Nested"] },
           },
-          "Clients\\Nested is not a T3 Code policy key",
+          "Clients\\Nested is not a Deva Code policy key",
         ],
         [policyKey([organization, text("Settings", "{")]), "not valid JSON"],
         [policyKey([organization, dword("Clients", 2)]), "DWORD of 0 or 1"],
@@ -322,7 +333,7 @@ describe("readManagedPolicy", () => {
         [policyKey([{ name: "Organization", type: "other" }]), "Organization must be a string"],
         [
           policyKey([text("MaxRuntimeMode", "auto-accept-edits")]),
-          "set the Organization policy whenever another T3 Code policy is set",
+          "set the Organization policy whenever another Deva Code policy is set",
         ],
       ] as const) {
         assert.include(yield* document(registry), reason);

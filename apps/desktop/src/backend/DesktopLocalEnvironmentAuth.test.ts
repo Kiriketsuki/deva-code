@@ -44,12 +44,16 @@ describe("DesktopLocalEnvironmentAuth", () => {
   it.effect("exchanges the desktop bootstrap credential only once", () =>
     Effect.gen(function* () {
       const requestCount = yield* Ref.make(0);
+      const clientLabel = yield* Ref.make<string | null>(null);
       const waiting = yield* Deferred.make<void>();
       const ready = yield* Deferred.make<boolean>();
       const layerHttpClient = Layer.succeed(
         HttpClient.HttpClient,
-        HttpClient.make((request) =>
-          Ref.update(requestCount, (count) => count + 1).pipe(
+        HttpClient.make((request) => {
+          const body =
+            request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+          return Ref.update(requestCount, (count) => count + 1).pipe(
+            Effect.andThen(Ref.set(clientLabel, new URLSearchParams(body).get("client_label"))),
             Effect.as(
               HttpClientResponse.fromWeb(
                 request,
@@ -65,8 +69,8 @@ describe("DesktopLocalEnvironmentAuth", () => {
                 ),
               ),
             ),
-          ),
-        ),
+          );
+        }),
       );
       const layerPool = Layer.succeed(DesktopBackendPool.DesktopBackendPool, {
         list: Effect.succeed([
@@ -101,6 +105,7 @@ describe("DesktopLocalEnvironmentAuth", () => {
       assert.strictEqual(first, "desktop-bearer-token");
       assert.strictEqual(second, "desktop-bearer-token");
       assert.strictEqual(yield* Ref.get(requestCount), 1);
+      assert.strictEqual(yield* Ref.get(clientLabel), "Deva Code Desktop");
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
