@@ -2014,7 +2014,7 @@
   "4453bd64f3953ed4": ["Config folder, e.g. ", ["path"]],
   "200b118f02777c45": "Add",
   "a7ddc2e3231f2462": "Refresh environments",
-  "b7a9f45c51f95881": ["Sign in to your T3 account to set up ", ["product"], "."],
+  "21be90f2eb6b7bc8": ["Sign in to your Deva account to set up ", ["product"], "."],
   "a560171b8d005e1d": "Helps the Deva Code team fix connection problems. Traces hold timings, error types, an ID for this app session, and the app version, never your threads, prompts, or code. You can change this in Settings > About Deva Code > Diagnostics.",
   "ec88a8212d95fe67": "Don't show this again",
   "f340e3b7ed882d90": [
@@ -2093,7 +2093,7 @@
   "8a8ff278f0e01f14": "Refresh cloud environments",
   "7f4410b72f4ab572": ["Beta: ", ["feature"]],
   "eaa192350a5a77de": "Fast worktree checkout",
-  "852caba091be79ab": "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
+  "00b639148c4a4727": "On a Mac, clone new worktrees from a checkout cached in the Deva home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
   "bfe8496c33b2169d": "Background compaction",
   "55e1dbf06069a49a": "Tab order",
   "2d1af586539c9b77": "Hidden",
@@ -2444,7 +2444,6 @@
   "ed2b58aa84b4ca1c": "Keep awake while agents work",
   "6422aaf10e826a7a": "Stop the computer from sleeping while agents work. Closing a laptop lid still sleeps it.",
   "b35682794f0edef1": "Connections",
-  "e629567149ce1724": "T3 Account",
   "d29aa6295b2ed960": "sign in",
   "15368ca423bc9cd5": "sign out",
   "d84e696bb1658803": "login",
@@ -2555,6 +2554,7 @@
   "7ad97e99a67c320a": "restore",
   "dbe4d4294fc7cffa": "unarchive",
   "851798a4c85015c2": "Checking",
+  "799f30471527503b": "Deva Account",
   "776b57ff6b80a04d": "Search settings",
   "a2e7c3bdcb180f43": ["No settings match “", ["query"], "”."],
   "92d06a062c5b5236": "Add Environment",
@@ -4859,6 +4859,26 @@
       }
     ]
   ],
+  "8c85bb136c1d108d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Wrote ", ["count"], " Deva feedback report"],
+        "other": ["Wrote ", ["count"], " Deva feedback reports"]
+      }
+    ]
+  ],
+  "4f1de52621fce140": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to write ", ["count"], " Deva feedback report"],
+        "other": ["Tried to write ", ["count"], " Deva feedback reports"]
+      }
+    ]
+  ],
   "8c1d2bab52241228": [
     [
       "count",
@@ -6806,20 +6826,20 @@
   "bc5b3e98befaf0e5": ["Environment ", ["environmentId"], " is offline."],
   "a73d2c3ed489108b": ["Environment ", ["environmentId"], " is blocked."],
   "c1600e511e771dce": ["Environment ", ["environmentId"], " is not connected."],
-  "90164b8a5bf68c9f": [
-    "Could not confirm that the server resumed on t3@",
+  "fc3464deeacc5560": [
+    "Could not confirm that the server resumed on deva@",
     ["version"],
     ". Reconnect to check the update outcome."
   ],
-  "0c081aa150cccda2": [
-    "The t3@",
+  "8eb1e2af7b59a491": [
+    "The deva@",
     ["version"],
     " update ended before the server accepted the restart."
   ],
   "a21dc78925a16ea3": "The desktop app resumed without installing the prepared update.",
-  "a39fc2719a7760d6": ["The t3@", ["version"], " update committed."],
-  "94a4108f41bb9fa7": ["The t3@", ["version"], " update rolled-back."],
-  "b0e78051d0f50f7d": ["The t3@", ["version"], " update failed."],
+  "8d2f4df7d4ae5c72": ["The deva@", ["version"], " update committed."],
+  "536e48e5364576fc": ["The deva@", ["version"], " update rolled-back."],
+  "72bf1c3fd2daaa46": ["The deva@", ["version"], " update failed."],
   "271334d88b8554f9": "Server update failed.",
   "65a0c52354e19a48": [
     "This ",
@@ -8928,6 +8948,20 @@
       }
     ]
   ],
+  "98e25e5e1bd375c6": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Wrote Deva feedback",
+        "declined": "Declined to write Deva feedback",
+        "failed": "Failed to write Deva feedback",
+        "inProgress": "Writing Deva feedback",
+        "other": "Writing Deva feedback",
+        "stopped": "Stopped writing Deva feedback"
+      }
+    ]
+  ],
   "e9425ec49c42b470": "Thought",
   "547f96861c267f10": "Read file",
   "7e2c9d593ebbeb07": [["path"], " +", ["count"], " more"],
@@ -9007,9 +9041,9 @@
   "db5c97ba37b447fc": "View relay",
   "ab1791be94df42b5": "Inspect managed relay connectivity.",
   "c4753af3e09f2b90": "Manage relay",
-  "33b60e0f1fb5dd0a": "Update relay preferences or unlink T3 Connect.",
+  "ddb2cfa9ded13a6d": "Update relay preferences or unlink Deva Connect.",
   "131302c65dab486f": "Configure relay (admin)",
-  "e1b7c11173f4c01a": "Set up or replace T3 Connect, including its trusted pairing credential issuer.",
+  "f2f3b6c260e29247": "Set up or replace Deva Connect, including its trusted pairing credential issuer.",
   "b71c623f6b725126": "Connect to this environment to view this session’s permissions.",
   "e15223b5e89cdd51": "This environment did not accept your session. Reconnect to try again.",
   "599f8a0035749616": "Could not verify your permissions. Retrying automatically.",
@@ -12698,26 +12732,6 @@
   "025dcc42eb22e58a": "Open threads at your last message",
   "3b2d9ef9d4799c03": "Opening threads",
   "a4b4399b75cd2179": "Show your last message at the top with the reply below it, instead of jumping to the end.",
-  "d181b3bad4079daa": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Wrote ", ["count"], " T3 feedback report"],
-        "other": ["Wrote ", ["count"], " T3 feedback reports"]
-      }
-    ]
-  ],
-  "e7c9da1231bedb7a": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Tried to write ", ["count"], " T3 feedback report"],
-        "other": ["Tried to write ", ["count"], " T3 feedback reports"]
-      }
-    ]
-  ],
   "a24d06c655577be5": [
     [
       "count",
@@ -12735,20 +12749,6 @@
       {
         "one": ["Tried to search Deva tools ", ["count"], " time"],
         "other": ["Tried to search Deva tools ", ["count"], " times"]
-      }
-    ]
-  ],
-  "99d5c1ebf7b55fa5": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Wrote T3 feedback",
-        "declined": "Declined to write T3 feedback",
-        "failed": "Failed to write T3 feedback",
-        "inProgress": "Writing T3 feedback",
-        "other": "Writing T3 feedback",
-        "stopped": "Stopped writing T3 feedback"
       }
     ]
   ],
