@@ -1,7 +1,7 @@
 # Maintainer: Kiriketsuki <kiriketsuki@gmail.com>
 
 pkgname=deva-code-bin
-pkgver=0.2.7_a
+pkgver=0.2.7_b
 _tagver="${pkgver//_/-}"
 pkgrel=1
 pkgdesc='Personal control plane and desktop app for coding agents'
