@@ -239,7 +239,7 @@ function LinkedEnvironmentRow({
                   })
                 }
               >
-                <T context="verb, imports threads from a linked machine">Import</T>
+                <T context="verb, migrates threads from a linked machine">Migrate</T>
               </Button>
             ) : null}
             {canUnlink ? (

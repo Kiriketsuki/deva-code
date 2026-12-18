@@ -960,10 +960,12 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "import-threads",
-    title: msg("Import threads"),
+    title: msg("Migrate threads"),
     to: "/settings/threads",
     searchTerms: [
-      msg("t3 code sqlite linked machine peer cli sessions claude codex pi antigravity"),
+      msg(
+        "migrate import local database deva code t3 code sqlite linked machine peer provider cli sessions claude codex pi antigravity",
+      ),
     ],
   },
   {

@@ -15,13 +15,14 @@ import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
 } from "../serverRuntimeState.ts";
-import { importCommand } from "./import.ts";
+import { importCommand, migrateCommand } from "./import.ts";
 import { ThreadToolSessionConnector } from "./thread.ts";
 
 const provideToolSession = (
   call: (tool: string, args: unknown) => Effect.Effect<{ readonly structuredContent: unknown }>,
 ) => Effect.provideService(ThreadToolSessionConnector, () => Effect.succeed({ call }));
 
+const runMigrate = Command.runWith(migrateCommand, { version: "test" });
 const runImport = Command.runWith(importCommand, { version: "test" });
 
 const setupBaseDir = Effect.fn("cli.import.test.setupBaseDir")(function* (prefix: string) {
@@ -361,9 +362,12 @@ it.effect("runs cli scan and cli run for a resolved project", () =>
   }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
 
-it.effect("rejects t3 run and peer pull without --all or --thread", () =>
+it.effect("rejects local/t3 run and peer pull without --all or --thread", () =>
   Effect.gen(function* () {
     const baseDir = yield* setupBaseDir("deva-import-usage-");
+    const localError = yield* Effect.flip(runMigrate(["local", "run", "--base-dir", baseDir]));
+    assert.strictEqual((localError as { readonly _tag?: string })._tag, "ThreadUsageError");
+
     const t3Error = yield* Effect.flip(runImport(["t3", "run", "--base-dir", baseDir]));
     assert.strictEqual((t3Error as { readonly _tag?: string })._tag, "ThreadUsageError");
 
@@ -371,5 +375,40 @@ it.effect("rejects t3 run and peer pull without --all or --thread", () =>
       runImport(["peer", "pull", "Laptop", "--base-dir", baseDir]),
     );
     assert.strictEqual((peerError as { readonly _tag?: string })._tag, "ThreadUsageError");
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.effect("exposes migrate local for custom Deva Code databases and keeps t3 alias", () =>
+  Effect.gen(function* () {
+    const baseDir = yield* setupBaseDir("deva-migrate-local-");
+    const customDb = "/tmp/other-deva/statev2.sqlite";
+    const calls: Array<unknown> = [];
+
+    for (const [runner, subcommand] of [
+      [runMigrate, "local"],
+      [runMigrate, "t3"],
+      [runImport, "local"],
+    ] as const) {
+      yield* runner([subcommand, "scan", "--db", customDb, "--json", "--base-dir", baseDir]).pipe(
+        provideToolSession((tool, args) => {
+          assert.strictEqual(tool, "deva_import_local_t3_scan");
+          calls.push(args);
+          return Effect.succeed({
+            structuredContent: {
+              databasePath: customDb,
+              available: true,
+              migrationHead: 160,
+              projects: [],
+            },
+          });
+        }),
+      );
+    }
+
+    assert.deepStrictEqual(calls, [
+      { databasePath: customDb },
+      { databasePath: customDb },
+      { databasePath: customDb },
+    ]);
   }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );

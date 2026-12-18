@@ -94,7 +94,7 @@ function ImportProjectsSection() {
   const gt = useGT();
   const { environment } = useSettingsScope();
   if (!environment) return null;
-  const title = gt`Import projects and their threads`;
+  const title = gt`Migrate projects and their threads`;
   return (
     <SettingsSection title={title} hideTitle>
       <SettingsRow
@@ -112,7 +112,7 @@ function ImportProjectsSection() {
                 })
               }
             >
-              <T>Import threads</T>
+              <T>Migrate threads</T>
             </Button>
             <Button
               size="sm"
