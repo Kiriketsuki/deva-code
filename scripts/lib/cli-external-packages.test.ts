@@ -44,6 +44,33 @@ describe("shouldBundleCliDependency", () => {
       assert.strictEqual(shouldBundleCliDependency(id), false, id);
     }
   });
+
+  it("keeps undici and its subpaths external without matching undici-types", () => {
+    assert.strictEqual(isRuntimeExternalCliDependency("undici"), true);
+    assert.strictEqual(isRuntimeExternalCliDependency("undici/lib/dispatcher"), true);
+    assert.strictEqual(shouldBundleCliDependency("undici"), false);
+    assert.strictEqual(shouldBundleCliDependency("undici/types"), false);
+
+    assert.strictEqual(isRuntimeExternalCliDependency("undici-types"), false);
+    assert.strictEqual(shouldBundleCliDependency("undici-types"), true);
+  });
+});
+
+describe("selectCliRuntimeExternalDependencies", () => {
+  it("stages undici for packaged builds without staging undici-types", () => {
+    assert.deepStrictEqual(
+      selectCliRuntimeExternalDependencies({
+        "node-pty": "^1.2.0-beta.15",
+        undici: "8.12.4",
+        "undici-types": "7.16.0",
+        yaml: "2.9.0",
+      }),
+      {
+        "node-pty": "^1.2.0-beta.15",
+        undici: "8.12.4",
+      },
+    );
+  });
 });
 
 it.layer(NodeServices.layer)("external package dependency closure", (it) => {
