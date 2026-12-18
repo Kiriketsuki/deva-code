@@ -1,4 +1,5 @@
 import {
+  LEGACY_T3_PROJECT_FILE_NAME,
   T3_PROJECT_FILE_NAME,
   type EnvironmentId,
   type T3ProjectFile,
@@ -21,10 +22,31 @@ export function useT3ProjectFileState(
   environmentId: EnvironmentId,
   cwd: string | null,
 ): T3ProjectFileState {
-  const query = useProjectFileQuery(environmentId, cwd ?? "", T3_PROJECT_FILE_NAME, cwd !== null);
-  const contents = query.data && !query.data.truncated ? query.data.contents : null;
-  const isPending = query.isPending;
-  const refresh = query.refresh;
+  const primaryQuery = useProjectFileQuery(
+    environmentId,
+    cwd ?? "",
+    T3_PROJECT_FILE_NAME,
+    cwd !== null,
+  );
+  const shouldFallback =
+    cwd !== null &&
+    !primaryQuery.isPending &&
+    primaryQuery.data === null &&
+    primaryQuery.readError === null;
+  const legacyQuery = useProjectFileQuery(
+    environmentId,
+    cwd ?? "",
+    LEGACY_T3_PROJECT_FILE_NAME,
+    shouldFallback,
+  );
+  const activeQuery = shouldFallback ? legacyQuery : primaryQuery;
+  const contents =
+    activeQuery.data && !activeQuery.data.truncated ? activeQuery.data.contents : null;
+  const isPending = primaryQuery.isPending || (shouldFallback && legacyQuery.isPending);
+  const refresh = () => {
+    primaryQuery.refresh();
+    if (shouldFallback) legacyQuery.refresh();
+  };
   if (contents === null) {
     return {
       status: isPending ? "loading" : "missing",

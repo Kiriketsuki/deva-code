@@ -56,7 +56,7 @@ export class CloudflareTunnelRuntime extends Context.Service<
     readonly start: (target: CloudflareTunnelTarget) => Effect.Effect<void>;
     readonly stop: Effect.Effect<void>;
   }
->()("t3/tunnel/CloudflareTunnelRuntime") {}
+>()("deva/tunnel/CloudflareTunnelRuntime") {}
 
 const QUICK_TUNNEL_URL_PATTERN =
   /\b(https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.trycloudflare\.com)\b/iu;

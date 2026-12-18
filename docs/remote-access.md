@@ -17,15 +17,15 @@ A remote connection passes through four stages:
 3. **The host's tunnel** forwards the request to the host.
 4. **Deva Code on the host** answers.
 
-Open **Settings -> Environments**, pick the environment, and check **Details** to see which stage failed. On the host, run `t3 connect status` or inspect **Settings -> Access**.
+Open **Settings -> Environments**, pick the environment, and check **Details** to see which stage failed. On the host, run `deva connect status` or inspect **Settings -> Access**.
 
 ### The host's tunnel is offline
 
 The relay could not reach the host's tunnel (the host is asleep/offline, Deva Code is stopped, or outbound port 7844 is blocked).
 
 1. Confirm the host is awake and running Deva Code.
-2. Run `t3 connect status` on the host.
-3. If the tunnel credentials expired or rotated, re-link the host (`t3 connect link`) and restart the server.
+2. Run `deva connect status` on the host.
+3. If the tunnel credentials expired or rotated, re-link the host (`deva connect link`) and restart the server.
 
 ### Port 7844 is blocked on the host
 
@@ -36,17 +36,17 @@ The relay could not reach the host's tunnel (the host is asleep/offline, Deva Co
 
 ### The tunnel works but Deva Code does not answer
 
-The tunnel is running, but the local Deva Code server did not respond on `127.0.0.1` (crashed, starting up, port changed, or `T3CODE_HOST` bound only a non-loopback IP).
+The tunnel is running, but the local Deva Code server did not respond on `127.0.0.1` (crashed, starting up, port changed, or `DEVA_HOST` bound only a non-loopback IP).
 
-Restart Deva Code on the host (`t3 service restart` for a background service) and run `t3 connect status`.
+Restart Deva Code on the host (`deva service restart` for a background service) and run `deva connect status`.
 
 ### The relay address does not resolve or answer
 
 The configured relay or tunnel address failed DNS, TLS, connection, or timed out.
 
-1. Confirm the host and relay are online and run `t3 connect status`.
+1. Confirm the host and relay are online and run `deva connect status`.
 2. Check DNS, VPN, or proxy settings (wait for stale DNS caches to expire).
-3. If the host link changed, toggle the relay connection off and on in **Settings -> Access**, or run `t3 connect link` and restart the server.
+3. If the host link changed, toggle the relay connection off and on in **Settings -> Access**, or run `deva connect link` and restart the server.
 
 ### This device can't reach the relay
 
@@ -59,10 +59,10 @@ The failure happens between the client device and the relay:
 ### Sign-in, account, or link problems
 
 - **Token or account mismatch:** Verify the bearer JWT minted for your user/email matches on both host and client.
-- **Relay disabled on host:** Enable relay access in **Settings -> Access** or run `t3 connect`.
-- **Link not yet applied:** Restart Deva Code on the host (`t3 service restart` or restart the desktop app).
+- **Relay disabled on host:** Enable relay access in **Settings -> Access** or run `deva connect`.
+- **Link not yet applied:** Restart Deva Code on the host (`deva service restart` or restart the desktop app).
 - **Expired session:** Reconnect with a fresh minted token or pair again.
-- **Waiting for device approval:** Approve the displayed code from an existing device or run `t3 auth connect-device approve <code>` on the host.
+- **Waiting for device approval:** Approve the displayed code from an existing device or run `deva auth connect-device approve <code>` on the host.
 
 ### The clock is off
 

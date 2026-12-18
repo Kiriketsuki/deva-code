@@ -2644,11 +2644,6 @@
   "0be7635ae6672c95": "This device can't reach Deva Connect",
   "8f820ec6dbabefd2": ["This device can't reach ", ["host"], "'s tunnel"],
   "ef7c2797800681e3": ["Deva Connect could not reach ", ["host"], "'s tunnel"],
-  "bb54c41bcdcd711b": [
-    "On ",
-    ["host"],
-    ", check Settings > Sharing & access or run `t3 connect status`."
-  ],
   "9daea059c22f25be": "Connect this device to the internet. Deva Code reconnects on its own.",
   "589cb50f258b6ba7": "Wait a moment. Deva Code retries on its own.",
   "1125d22f9aab7eeb": "If it keeps waiting, reload or restart Deva Code on this device.",
@@ -2664,7 +2659,13 @@
     ["host"],
     ", open Settings > Sharing & access and approve this device."
   ],
-  "f3e316ff9ac84c8f": ["Or run `t3 auth connect-device approve ", ["code"], "` on ", ["host"], "."],
+  "5e6af8c49c1374fd": [
+    "Or run `deva auth connect-device approve ",
+    ["code"],
+    "` on ",
+    ["host"],
+    "."
+  ],
   "2fa08289a04f71ec": ["Update Deva Code on ", ["host"], "."],
   "1bac9f2b328d0f1a": [
     "Turn on automatic date and time on this device and on ",
@@ -7112,7 +7113,7 @@
   "6e30afb274560bad": [["action"], " (", ["shortcut"], ")"],
   "f1dbe77128fab63a": ["Failed to import ", ["name"], "."],
   "4cd9e3c9e76dcc21": "Failed to import action.",
-  "3988622e7c9694b3": "Import",
+  "0689efe543c2e4b2": "Import",
   "3245c3d5a462059a": ["Edit ", ["name"]],
   "4c40c9be772c27e6": "Add project script",
   "f551cf1d56d50a62": "Add action",
@@ -8109,7 +8110,7 @@
   "f49a87f1d9610d58": "Runs when a worktree thread starts, and when its folder is restored",
   "98afc858aabb8604": "Runs when a thread's worktree is removed",
   "7e8476e7306acabe": "Let this project run its worktree commands?",
-  "eb50e9faa38ad9eb": [
+  "a8efd2efcd26f180": [
     {
       "i": 1,
       "v": "v"
@@ -8118,7 +8119,7 @@
     {
       "t": "code",
       "i": 2,
-      "c": "t3.json"
+      "c": "deva.json"
     },
     ". They run on this environment's machine with your permissions, outside any agent sandbox. You are asked again whenever their text changes."
   ],
@@ -11293,7 +11294,7 @@
   "c246e33dafd359cc": "Add",
   "6e9c8c936d00accd": "Authorization request",
   "574d77de110f6229": "This connect link is incomplete",
-  "44a4ac4b96c80f53": "The link is missing its authorization request. Re-run `t3 connect` in your terminal and open the freshly printed URL.",
+  "2d0fe6e739b050b6": "The link is missing its authorization request. Re-run `deva connect` in your terminal and open the freshly printed URL.",
   "07f8d431b51259fc": "Browser authorization",
   "4875506ed308b0d1": "Connecting your terminal",
   "6000adb1cd398ff4": "Redirecting to authorize Deva Connect for your CLI…",
@@ -14783,10 +14784,10 @@
   "5cfe84c84ebab779": ["Connect to ", ["environment"]],
   "92d06a062c5b5236": "Add Environment",
   "57523972fdd8efe5": "Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.",
-  "063bcb497a48e505": [
+  "3ef91bbdb5a7a593": [
     "Create a pairing code on ",
     ["environment"],
-    ", in its Settings → Sharing & access or with `t3 auth pairing create`, and enter it here."
+    ", in its Settings → Sharing & access or with `deva auth pairing create`, and enter it here."
   ],
   "b8202934a70c3f04": "Pair another environment to this client.",
   "6376c778fad07067": "Enter a backend host and pairing code.",
@@ -16650,12 +16651,12 @@
   "eafd7a8385a152ce": "Runs in each project's checkout or worktree, with an optional shortcut.",
   "fc15ae821dce55c3": "Runs in this checkout or its worktree, with an optional shortcut.",
   "35d8256c1b3e02ba": "Add",
+  "e82489e67dfe738c": "deva.json is invalid",
+  "27c00467ab71e14d": "A deva.json exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
   "ad1f1aefc728e522": "Different actions across checkouts",
   "05cca2c86b13b183": "Narrow the selection above to one checkout to edit its list. Adding an action here adds it to every selected checkout.",
-  "90e03ca401b2b7cc": "t3.json is invalid",
-  "29095c755b4a1320": "A t3.json exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
   "df4cf566c6d08a4b": "Import scripts",
-  "2aaeffe4fe3d29d7": "Import from t3.json",
+  "5fe91ea765944996": "Import from deva.json",
   "84f1752d64c3152e": "Add actions declared by this checkout without editing them first.",
   "7802c1a28d81ded4": "This provider is not available on this environment.",
   "ac497701853768ee": [["provider"], " is turned off."],
@@ -16671,7 +16672,7 @@
   "0f9de8001f153304": "Automatic (mixed)",
   "3ce0179b0a9e5c69": "No providers available",
   "aee9e20e0eff89be": "Where new threads in this project start.",
-  "fe36b9c792852ca1": "Where new threads start. Projects and their t3.json can override it.",
+  "02db0ed40bd6c386": "Where new threads start. Projects and their deva.json can override it.",
   "7e8a1d4610743a59": "Reset default workspace to default",
   "8a0d63098b57730b": "Default workspace",
   "8c7ad7f810c97e18": "Unavailable",
@@ -16702,7 +16703,7 @@
   "2d16a9e7dc76fa4f": "Default pull request merge method",
   "6654edf7c3238f59": "Last selected",
   "79f4de2e5f7f5a95": "How new worktrees in this project populate git submodules.",
-  "f57d3bd76279358a": "How new worktrees populate git submodules. Projects and their t3.json can override it.",
+  "21da56fe305e2862": "How new worktrees populate git submodules. Projects and their deva.json can override it.",
   "cd0d6666e9f8a577": "Reset worktree submodules to default",
   "c6cf90f7bf8cd51f": "Worktree submodules",
   "2c2b437431e4cd1d": "No providers available",
@@ -16814,12 +16815,12 @@
   "010aab97503c9cb2": "Could not revoke the approval",
   "4a9a62174b3b0632": ["Revoke approval of the ", ["kind"], " command"],
   "6bf1a44aeca7a170": ["Approve the ", ["kind"], " command"],
-  "f206891e124c77b0": [
+  "2c15f7753cf9c6d3": [
     "This project's ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3.json"
+      "c": "deva.json"
     },
     " sets up worktree threads with its own commands. They run on this environment's machine with your permissions, and only as approved here: a command whose text changes needs approval again."
   ],
@@ -17433,8 +17434,8 @@
   "f9a16792292cc3d0": "Deva Connect is on, but other devices cannot reach this environment.",
   "eae7683f1d584e37": "Deva Connect is on. Reachability has not been checked yet.",
   "8b7cfb4302c3d9b0": "Deva Connect is out of sync. This environment is linked only to publish agent activity, so other devices cannot connect. Turn Deva Connect on to repair it.",
-  "8814cbdbbce913e5": "This environment was removed from Deva Connect. Run `t3 connect link` on the host to link it again.",
-  "031fdbf923c1a89e": "Run `t3 connect link` on the host, then restart Deva Code there.",
+  "3c33afdbeaf20ae7": "This environment was removed from Deva Connect. Run `deva connect link` on the host to link it again.",
+  "aa713a24b9055018": "Run `deva connect link` on the host, then restart Deva Code there.",
   "6e2e0ba1e1976ebf": "Sign in to send activity to mobile notifications and Live Activities.",
   "9ef0107ddf299a66": "Send activity to mobile notifications and Live Activities without Deva Connect.",
   "d7034d415686736e": "Publish agent activity to mobile clients",
@@ -19414,7 +19415,7 @@
   "ef28651b439c7ef2": "Saved on this device. Select All projects to change it.",
   "4bec371d2bc40155": "Mixed across selected environments",
   "3e5dfaef8d5cc08a": "Overridden for this project",
-  "d8e7674da43f3186": "Inherited from the repository's t3.json",
+  "0623eceb05839506": "Inherited from the repository's deva.json",
   "c4477849dc0359c1": "Inherited from environment",
   "84fa83b8efce4497": ["Inherited from ", ["environment"]],
   "c57cf74f4032f4ac": "Set on the environment",
@@ -19523,7 +19524,7 @@
   "97da9f198299a802": "balanced performance battery saver advanced git fetch provider health refresh host power monitor idle policy",
   "2daed4667c7dad3b": "default workspace mode draft local worktree",
   "bc2c491bd598d957": "Submodules",
-  "8eebb69fcd317398": "git submodule init recursive top-level none worktree t3.json",
+  "3b2c19e7fa402edf": "git submodule init recursive top-level none worktree deva.json t3.json",
   "1e665270ce85b8a5": "Start from remote",
   "67470327cb21eb7f": "new worktrees start remote origin latest fetched branch local",
   "00c6864b8b2efc98": "Add project starts in",
@@ -19584,7 +19585,7 @@
   "6dcb9d27a381bc78": "pull request pr guided review guide tour beta experimental",
   "e8e2f9a0ecbe0493": "pull request pr guided review guide brief maintainer",
   "2188f8c4a49df39f": "pull request pr guided review guide preferences taste prompt custom",
-  "461a015c5a76d153": "commands scripts setup run dev server checkout worktree t3.json import",
+  "7e8f98ac3756adc9": "commands scripts setup run dev server checkout worktree deva.json t3.json import",
   "fa837fdbe5649031": "tracked folders multi repo workspace code-workspace rescan add folder",
   "56530cce23d87a06": "Environment icon",
   "1101a5eddb2993e3": "machine glyph sidebar mac mini studio laptop desktop server cloud vm",
@@ -21262,6 +21263,11 @@
   "99764ff16fb386f2": ["This device does not have permission to access ", ["host"]],
   "e6a8f9c62085b110": ["Deva Code on ", ["host"], " did not accept this device"],
   "40a925f97b8f5307": ["Deva Code on ", ["host"], " did not answer"],
+  "3206fc18168845f1": [
+    "On ",
+    ["host"],
+    ", check Settings > Sharing & access or run `deva connect status`."
+  ],
   "296de0abdaad2844": [
     "This device's session on ",
     ["host"],

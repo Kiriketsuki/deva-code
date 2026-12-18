@@ -1927,6 +1927,11 @@
   "85a52700c61c0ced": "Address",
   "0c883e0c85fa0dc2": "Code",
   "1beaf4a85c14844b": "Pairing code",
+  "3ef91bbdb5a7a593": [
+    "Create a pairing code on ",
+    ["environment"],
+    ", in its Settings → Sharing & access or with `deva auth pairing create`, and enter it here."
+  ],
   "db241d2806290873": "For machines on your local network or tailnet. The machine keeps its own provider credentials.",
   "52e33943213027a8": ["Sign in to ", ["product"]],
   "80015361e96c9fa9": "System",
@@ -2343,7 +2348,7 @@
   "643ce90b70e3e880": "Worktrees",
   "bc8eac5a8919c85d": "Maintenance",
   "e6535d88f90039cc": "Inherit",
-  "750644884d474a34": "Use the repository's t3.json, or the current checkout.",
+  "098c72bad89c1e75": "Use the repository's deva.json, or initialize recursively.",
   "5d846b3658d199c0": "Start new threads in the existing workspace.",
   "8026905e4e0749c4": "Give each new thread a separate checkout.",
   "112aa42155af0019": "Ask before commands and file changes.",
@@ -2354,13 +2359,13 @@
   "5289ecdc32c9f73d": "Show the answer when the agent finishes.",
   "edb858c509e59378": "Finished paragraphs",
   "4049cded13bd35e9": "Show each paragraph or code block as it completes.",
-  "daf7725a67ee91fe": "Use the repository's t3.json, or initialize recursively.",
   "4f2415e4e64f745b": "Recursive",
   "ce56f2b3158d3b23": "Initialize nested submodules too.",
   "6da640c1bb806b85": "Top level only",
   "8049865375899930": "Skip submodules declared inside other submodules.",
   "09df30a74c408235": "Skip",
   "e414418592c89ec9": "Leave submodules empty for a setup script.",
+  "d2ec796cd4d706ad": "Use the repository's deva.json, or the current checkout.",
   "f9808ed6776e5b04": "Static prefix",
   "6744cde782dac8f4": "Add your prefix to the generated branch name.",
   "902116e86a4329e5": "Semantic prefix",
@@ -6227,11 +6232,6 @@
   "0be7635ae6672c95": "This device can't reach Deva Connect",
   "8f820ec6dbabefd2": ["This device can't reach ", ["host"], "'s tunnel"],
   "ef7c2797800681e3": ["Deva Connect could not reach ", ["host"], "'s tunnel"],
-  "bb54c41bcdcd711b": [
-    "On ",
-    ["host"],
-    ", check Settings > Sharing & access or run `t3 connect status`."
-  ],
   "9daea059c22f25be": "Connect this device to the internet. Deva Code reconnects on its own.",
   "589cb50f258b6ba7": "Wait a moment. Deva Code retries on its own.",
   "1125d22f9aab7eeb": "If it keeps waiting, reload or restart Deva Code on this device.",
@@ -6247,7 +6247,13 @@
     ["host"],
     ", open Settings > Sharing & access and approve this device."
   ],
-  "f3e316ff9ac84c8f": ["Or run `t3 auth connect-device approve ", ["code"], "` on ", ["host"], "."],
+  "5e6af8c49c1374fd": [
+    "Or run `deva auth connect-device approve ",
+    ["code"],
+    "` on ",
+    ["host"],
+    "."
+  ],
   "2fa08289a04f71ec": ["Update Deva Code on ", ["host"], "."],
   "1bac9f2b328d0f1a": [
     "Turn on automatic date and time on this device and on ",
@@ -9910,11 +9916,6 @@
   "ce40c21be0818962": "Copies the trace ID",
   "c084c4ddc415080e": ["Copy trace ID ", ["traceId"]],
   "5cfe84c84ebab779": ["Connect to ", ["environment"]],
-  "063bcb497a48e505": [
-    "Create a pairing code on ",
-    ["environment"],
-    ", in its Settings → Sharing & access or with `t3 auth pairing create`, and enter it here."
-  ],
   "7faad0b047fe4aa9": "Scan QR code",
   "5aecefdf7630f733": "Tap to scan",
   "230a7de3117292db": "Or use the managed relay",
@@ -12252,6 +12253,11 @@
   "99764ff16fb386f2": ["This device does not have permission to access ", ["host"]],
   "e6a8f9c62085b110": ["Deva Code on ", ["host"], " did not accept this device"],
   "40a925f97b8f5307": ["Deva Code on ", ["host"], " did not answer"],
+  "3206fc18168845f1": [
+    "On ",
+    ["host"],
+    ", check Settings > Sharing & access or run `deva connect status`."
+  ],
   "296de0abdaad2844": [
     "This device's session on ",
     ["host"],

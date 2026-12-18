@@ -2,7 +2,11 @@ import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/files
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { ProjectReadFileResult } from "@t3tools/contracts";
-import { DEFAULT_SERVER_SETTINGS, T3_PROJECT_FILE_NAME } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  LEGACY_T3_PROJECT_FILE_NAME,
+  T3_PROJECT_FILE_NAME,
+} from "@t3tools/contracts";
 import { resolveNewThreadEnvMode, resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 
@@ -41,7 +45,7 @@ export function useNewTaskProjectDefaults(project: EnvironmentProject | null) {
     m,
   );
   const fileAccessPending = hasWorkspace && fileAccess.isPending;
-  const t3ProjectFileQuery = useEnvironmentQuery(
+  const primaryProjectFileQuery = useEnvironmentQuery(
     fileAccess.canReadFiles && hasWorkspace
       ? projectEnvironment.readFile({
           environmentId: project.environmentId,
@@ -53,7 +57,30 @@ export function useNewTaskProjectDefaults(project: EnvironmentProject | null) {
         })
       : null,
   );
-  const t3ProjectFileData = t3ProjectFileQuery.data as ProjectReadFileResult | null;
+  const primaryProjectFileData = primaryProjectFileQuery.data as ProjectReadFileResult | null;
+  const shouldFallbackToLegacy =
+    fileAccess.canReadFiles &&
+    hasWorkspace &&
+    !primaryProjectFileQuery.isPending &&
+    (primaryProjectFileData === null || primaryProjectFileData.exists === false);
+  const legacyProjectFileQuery = useEnvironmentQuery(
+    shouldFallbackToLegacy
+      ? projectEnvironment.readFile({
+          environmentId: project.environmentId,
+          input: {
+            cwd: project.workspaceRoot,
+            relativePath: LEGACY_T3_PROJECT_FILE_NAME,
+            allowMissing: true,
+          },
+        })
+      : null,
+  );
+  const t3ProjectFileData = shouldFallbackToLegacy
+    ? (legacyProjectFileQuery.data as ProjectReadFileResult | null)
+    : primaryProjectFileData;
+  const t3ProjectFilePending =
+    primaryProjectFileQuery.isPending ||
+    (shouldFallbackToLegacy && legacyProjectFileQuery.isPending);
   const t3ProjectFile =
     t3ProjectFileData === null || t3ProjectFileData.exists === false || t3ProjectFileData.truncated
       ? null
@@ -73,10 +100,10 @@ export function useNewTaskProjectDefaults(project: EnvironmentProject | null) {
         newProjectsRoot: serverConfig?.newProjectsRoot,
         projectHasThreads,
       });
-  // While t3.json loads, the environment default is provisional; t3.json may replace it.
+  // While deva.json (or legacy t3.json) loads, the environment default is provisional.
   const defaultWorkspaceModeSettled =
     projectSettings.sources.defaultThreadEnvMode !== "environment" ||
-    (!t3ProjectFileQuery.isPending && !fileAccessPending);
+    (!t3ProjectFilePending && !fileAccessPending);
   return {
     serverConfig,
     isScratch,

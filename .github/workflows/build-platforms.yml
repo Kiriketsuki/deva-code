@@ -137,7 +137,7 @@ jobs:
       - name: Setup Vite+ and dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
-          install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+          install-args: --filter=@t3tools/desktop... --filter=deva... --filter=@t3tools/scripts...
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -166,7 +166,7 @@ jobs:
           cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-unknown-linux-gnu
           target_dir="$RUNNER_TEMP/cli-resource-monitor/linux-x64"
           mkdir -p "$target_dir"
-          cp native/resource-monitor/target/x86_64-unknown-linux-gnu/release/t3-resource-monitor "$target_dir/t3-resource-monitor"
+          cp native/resource-monitor/target/x86_64-unknown-linux-gnu/release/deva-resource-monitor "$target_dir/deva-resource-monitor"
 
       - name: Build CLI single-executable and archive
         shell: bash
@@ -191,7 +191,7 @@ jobs:
       - name: Build Linux AppImage and deb
         shell: bash
         env:
-          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
+          DEVA_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
         run: |
           vp run dist:desktop:artifact \
             --platform linux \
@@ -228,7 +228,7 @@ jobs:
       - name: Setup Vite+ and dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
-          install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+          install-args: --filter=@t3tools/desktop... --filter=deva... --filter=@t3tools/scripts...
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -259,7 +259,7 @@ jobs:
           cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-pc-windows-msvc
           target_dir="$RUNNER_TEMP/cli-resource-monitor/win32-x64"
           mkdir -p "$target_dir"
-          cp native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe "$target_dir/t3-resource-monitor.exe"
+          cp native/resource-monitor/target/x86_64-pc-windows-msvc/release/deva-resource-monitor.exe "$target_dir/deva-resource-monitor.exe"
 
       - name: Seed tsdown Node.js SEA binary from host runtime
         shell: bash
@@ -306,7 +306,7 @@ jobs:
       - name: Build Windows NSIS installer
         shell: bash
         env:
-          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
+          DEVA_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
         run: |
           set -euo pipefail
           wsl_archive="$(echo wsl-runtime/deva-*-linux-x64.tar.gz)"
@@ -347,7 +347,7 @@ jobs:
       - name: Setup Vite+ and dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
-          install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+          install-args: --filter=@t3tools/desktop... --filter=deva... --filter=@t3tools/scripts...
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -372,7 +372,7 @@ jobs:
           cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target aarch64-apple-darwin
           target_dir="$RUNNER_TEMP/cli-resource-monitor/darwin-arm64"
           mkdir -p "$target_dir"
-          cp native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor "$target_dir/t3-resource-monitor"
+          cp native/resource-monitor/target/aarch64-apple-darwin/release/deva-resource-monitor "$target_dir/deva-resource-monitor"
 
       - name: Build CLI single-executable and archive
         shell: bash
@@ -397,7 +397,7 @@ jobs:
       - name: Build macOS DMG and ZIP
         shell: bash
         env:
-          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
+          DEVA_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
         run: |
           vp run dist:desktop:artifact \
             --platform mac \

@@ -1,5 +1,5 @@
 {
-  "name": "t3",
+  "name": "deva",
   "version": "0.2.7-b",
   "license": "MIT",
   "repository": {
@@ -8,8 +8,7 @@
     "directory": "apps/server"
   },
   "bin": {
-    "deva": "./dist/bin.mjs",
-    "t3": "./dist/bin.mjs"
+    "deva": "./dist/bin.mjs"
   },
   "files": [
     "dist"

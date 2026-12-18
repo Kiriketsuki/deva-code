@@ -17,12 +17,12 @@ import * as SchemaIssue from "effect/SchemaIssue";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { CLOUD_CONFIGURED_RELAY_URL_SECRET } from "./config.ts";
 
-declare const __T3CODE_BUILD_RELAY_URL__: string | undefined;
-declare const __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: string | undefined;
-declare const __T3CODE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__: string | undefined;
-declare const __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__: string | undefined;
-declare const __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_DATASET__: string | undefined;
-declare const __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_TOKEN__: string | undefined;
+declare const __DEVA_BUILD_RELAY_URL__: string | undefined;
+declare const __DEVA_BUILD_CLERK_PUBLISHABLE_KEY__: string | undefined;
+declare const __DEVA_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__: string | undefined;
+declare const __DEVA_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__: string | undefined;
+declare const __DEVA_BUILD_RELAY_CLIENT_OTLP_TRACES_DATASET__: string | undefined;
+declare const __DEVA_BUILD_RELAY_CLIENT_OTLP_TRACES_TOKEN__: string | undefined;
 
 const CLOUD_CLI_OAUTH_LOOPBACK_PORT = 34338;
 const CLOUD_CLI_OAUTH_SCOPES = CONNECT_OAUTH_SCOPES;
@@ -56,34 +56,34 @@ function normalizeSecureUrl(value: string): string | null {
 }
 
 const buildTimeRelayUrl =
-  typeof __T3CODE_BUILD_RELAY_URL__ === "undefined"
+  typeof __DEVA_BUILD_RELAY_URL__ === "undefined"
     ? ""
-    : (normalizeSecureRelayUrl(__T3CODE_BUILD_RELAY_URL__) ?? "");
+    : (normalizeSecureRelayUrl(__DEVA_BUILD_RELAY_URL__) ?? "");
 const buildTimeClerkPublishableKey = readBuildTimeValue(
-  typeof __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__ === "undefined"
+  typeof __DEVA_BUILD_CLERK_PUBLISHABLE_KEY__ === "undefined"
     ? undefined
-    : __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__,
+    : __DEVA_BUILD_CLERK_PUBLISHABLE_KEY__,
 );
 const buildTimeClerkCliOAuthClientId = readBuildTimeValue(
-  typeof __T3CODE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__ === "undefined"
+  typeof __DEVA_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__ === "undefined"
     ? undefined
-    : __T3CODE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__,
+    : __DEVA_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__,
 );
 const buildTimeRelayClientTracing = {
   tracesUrl: readBuildTimeValue(
-    typeof __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__ === "undefined"
+    typeof __DEVA_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__ === "undefined"
       ? undefined
-      : __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__,
+      : __DEVA_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__,
   ),
   tracesDataset: readBuildTimeValue(
-    typeof __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_DATASET__ === "undefined"
+    typeof __DEVA_BUILD_RELAY_CLIENT_OTLP_TRACES_DATASET__ === "undefined"
       ? undefined
-      : __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_DATASET__,
+      : __DEVA_BUILD_RELAY_CLIENT_OTLP_TRACES_DATASET__,
   ),
   tracesToken: readBuildTimeValue(
-    typeof __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_TOKEN__ === "undefined"
+    typeof __DEVA_BUILD_RELAY_CLIENT_OTLP_TRACES_TOKEN__ === "undefined"
       ? undefined
-      : __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_TOKEN__,
+      : __DEVA_BUILD_RELAY_CLIENT_OTLP_TRACES_TOKEN__,
   ),
 } as const;
 
@@ -95,10 +95,9 @@ export function resolveRelayClientTracingConfig(
     return null;
   }
 
-  const tracesUrl = env.T3CODE_RELAY_CLIENT_OTLP_TRACES_URL?.trim() || fallback.tracesUrl;
-  const tracesDataset =
-    env.T3CODE_RELAY_CLIENT_OTLP_TRACES_DATASET?.trim() || fallback.tracesDataset;
-  const tracesToken = env.T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN?.trim() || fallback.tracesToken;
+  const tracesUrl = env.DEVA_RELAY_CLIENT_OTLP_TRACES_URL?.trim() || fallback.tracesUrl;
+  const tracesDataset = env.DEVA_RELAY_CLIENT_OTLP_TRACES_DATASET?.trim() || fallback.tracesDataset;
+  const tracesToken = env.DEVA_RELAY_CLIENT_OTLP_TRACES_TOKEN?.trim() || fallback.tracesToken;
   const normalizedTracesUrl = normalizeSecureUrl(tracesUrl);
   return normalizedTracesUrl && tracesDataset && tracesToken
     ? { tracesUrl: normalizedTracesUrl, tracesDataset, tracesToken }
@@ -106,13 +105,9 @@ export function resolveRelayClientTracingConfig(
 }
 
 function makeRelayUrlConfig(fallback = buildTimeRelayUrl) {
-  return Config.all({
-    deva: Config.option(Config.NonEmptyString("DEVA_RELAY_URL")),
-    t3: Config.option(Config.NonEmptyString("T3CODE_RELAY_URL")),
-  }).pipe(
-    Config.mapEffect(({ deva, t3 }) => {
-      const value =
-        Option.getOrUndefined(deva)?.trim() || Option.getOrUndefined(t3)?.trim() || fallback;
+  return Config.option(Config.NonEmptyString("DEVA_RELAY_URL")).pipe(
+    Config.mapEffect((deva) => {
+      const value = Option.getOrUndefined(deva)?.trim() || fallback;
       return validateRelayUrl(value);
     }),
   );
@@ -144,12 +139,11 @@ export const optionalRelayTokenFromEnv = Config.option(Config.Redacted("DEVA_REL
   Effect.orElseSucceed(() => Option.none<string>()),
 );
 
-export const optionalHostedAppUrlConfig = Config.all({
-  deva: Config.option(Config.NonEmptyString("DEVA_HOSTED_APP_URL")),
-  t3: Config.option(Config.NonEmptyString("T3CODE_HOSTED_APP_URL")),
-}).pipe(
-  Config.mapEffect(({ deva, t3 }) => {
-    const value = Option.getOrUndefined(deva)?.trim() || Option.getOrUndefined(t3)?.trim();
+export const optionalHostedAppUrlConfig = Config.option(
+  Config.NonEmptyString("DEVA_HOSTED_APP_URL"),
+).pipe(
+  Config.mapEffect((deva) => {
+    const value = Option.getOrUndefined(deva)?.trim();
     if (!value) {
       return Effect.succeed(Option.none<string>());
     }
@@ -158,7 +152,7 @@ export const optionalHostedAppUrlConfig = Config.all({
 );
 
 export const hostedAppUrlConfig = makePublicValueConfig(
-  "T3CODE_HOSTED_APP_URL",
+  "DEVA_HOSTED_APP_URL",
   DEFAULT_HOSTED_APP_URL,
 ).pipe(Config.mapEffect(validateHostedAppUrl));
 
@@ -215,11 +209,11 @@ export function makeCloudCliOAuthConfig({
 } = {}) {
   return Config.all({
     clerkPublishableKey: makePublicValueConfig(
-      "T3CODE_CLERK_PUBLISHABLE_KEY",
+      "DEVA_CLERK_PUBLISHABLE_KEY",
       clerkPublishableKeyFallback,
     ),
     clientId: makePublicValueConfig(
-      "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID",
+      "DEVA_CLERK_CLI_OAUTH_CLIENT_ID",
       clerkCliOAuthClientIdFallback,
     ),
   }).pipe(
@@ -253,6 +247,5 @@ export function makeCloudCliOAuthConfig({
 export const cloudCliOAuthConfig = makeCloudCliOAuthConfig();
 
 export const hasCloudPublicConfig = Boolean(
-  normalizeSecureRelayUrl(process.env.DEVA_RELAY_URL ?? process.env.T3CODE_RELAY_URL ?? "") ??
-  buildTimeRelayUrl,
+  normalizeSecureRelayUrl(process.env.DEVA_RELAY_URL ?? "") ?? buildTimeRelayUrl,
 );

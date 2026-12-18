@@ -1,4 +1,9 @@
-import { type EnvironmentId, T3_PROJECT_FILE_NAME, type T3ProjectFile } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  LEGACY_T3_PROJECT_FILE_NAME,
+  T3_PROJECT_FILE_NAME,
+  type T3ProjectFile,
+} from "@t3tools/contracts";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -30,18 +35,32 @@ const memberProjectFilesAtom = Atom.family((membersKey: string) => {
   return Atom.make((get) => {
     const files = new Map<string, T3ProjectFile | null>();
     for (const [environmentId, workspaceRoot, physicalProjectKey] of members) {
-      const result = get(
+      const primaryResult = get(
         getProjectFileQueryAtom(environmentId, workspaceRoot, T3_PROJECT_FILE_NAME),
       );
-      if (result.waiting) continue;
-      const data =
+      if (primaryResult.waiting) continue;
+      const primaryData =
         get(optimisticFileAtom(environmentId, workspaceRoot, T3_PROJECT_FILE_NAME))?.data ??
-        AsyncResult.getOrElse(result, () => null);
+        AsyncResult.getOrElse(primaryResult, () => null);
+      if (primaryData !== null && primaryData.exists !== false) {
+        files.set(
+          physicalProjectKey,
+          primaryData.truncated ? null : parseT3ProjectFile(primaryData.contents),
+        );
+        continue;
+      }
+      const legacyResult = get(
+        getProjectFileQueryAtom(environmentId, workspaceRoot, LEGACY_T3_PROJECT_FILE_NAME),
+      );
+      if (legacyResult.waiting) continue;
+      const legacyData =
+        get(optimisticFileAtom(environmentId, workspaceRoot, LEGACY_T3_PROJECT_FILE_NAME))?.data ??
+        AsyncResult.getOrElse(legacyResult, () => null);
       files.set(
         physicalProjectKey,
-        data === null || data.exists === false || data.truncated
+        legacyData === null || legacyData.exists === false || legacyData.truncated
           ? null
-          : parseT3ProjectFile(data.contents),
+          : parseT3ProjectFile(legacyData.contents),
       );
     }
     return files;

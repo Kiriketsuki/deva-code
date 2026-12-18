@@ -7,10 +7,7 @@ function readConfiguredHostedOrigin(): string | null {
       : undefined;
   const metaEnv = (import.meta as { readonly env?: Readonly<Record<string, string | undefined>> })
     .env;
-  const raw =
-    processEnv?.DEVA_HOSTED_APP_URL?.trim() ||
-    processEnv?.T3CODE_HOSTED_APP_URL?.trim() ||
-    metaEnv?.VITE_HOSTED_APP_URL?.trim();
+  const raw = processEnv?.DEVA_HOSTED_APP_URL?.trim() || metaEnv?.VITE_HOSTED_APP_URL?.trim();
   if (!raw) return null;
   try {
     const parsed = new URL(raw);

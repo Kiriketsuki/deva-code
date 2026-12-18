@@ -9,10 +9,10 @@ import { SCRIPT_PUNCTUATION } from "@t3tools/shared/markdownLinks";
 
 export const PI_T3_MCP_EXTENSION_FILENAME = "pi-t3-mcp-extension.ts";
 
-export const T3_MCP_URL_ENV = "T3_MCP_URL";
-export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
-export const T3_PI_RUNTIME_MODE_ENV = "T3_PI_RUNTIME_MODE";
-export const T3_PI_MCP_EXTENSION_PATH_ENV = "T3_PI_MCP_EXTENSION_PATH";
+export const T3_MCP_URL_ENV = "DEVA_MCP_URL";
+export const T3_MCP_BEARER_ENV = "DEVA_MCP_BEARER_TOKEN";
+export const T3_PI_RUNTIME_MODE_ENV = "DEVA_PI_RUNTIME_MODE";
+export const T3_PI_MCP_EXTENSION_PATH_ENV = "DEVA_PI_MCP_EXTENSION_PATH";
 export const PI_T3_SERVICE_TIER_COMMAND = "t3-service-tier";
 export const PI_T3_PREPARED_COMPACTION_COMMAND = "t3-prepared-compaction";
 // Pi reports no compaction settings over RPC, so the extension reports its model's compaction
@@ -34,14 +34,14 @@ export const PI_FILE_CHANGE_TOOLS = ["edit", "write"] as const;
 
 // Pi serializes the first 2,000 characters of a tool result. Keep that prefix intact
 // and show a bounded continuation only to the summarizer on the copy.
-export const T3_PI_CACHE_SESSION_ID_ENV = "T3_PI_CACHE_SESSION_ID";
+export const T3_PI_CACHE_SESSION_ID_ENV = "DEVA_PI_CACHE_SESSION_ID";
 
 /**
  * Loaded into a prompt-suggestion copy of a session: nothing the prediction asks for may run,
  * and requests carry the live session's id, which providers like OpenAI key their cache on.
  */
 export const PI_T3_SUGGESTION_GUARD_EXTENSION_SOURCE = `\
-const LIVE_SESSION_ID = process.env[${JSON.stringify("T3_PI_CACHE_SESSION_ID")}];
+const LIVE_SESSION_ID = process.env[${JSON.stringify("DEVA_PI_CACHE_SESSION_ID")}];
 
 export default function t3SuggestionGuard(pi) {
   pi.on("tool_call", () => ({
@@ -691,7 +691,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   if (endpoint === undefined || token === undefined) {
     pi.on("session_start", async (_event, ctx) => {
       ctx.ui.notify(
-        "t3-code MCP unavailable: T3_MCP_URL or T3_MCP_BEARER_TOKEN is missing.",
+        "t3-code MCP unavailable: DEVA_MCP_URL or DEVA_MCP_BEARER_TOKEN is missing.",
         "warning",
       );
     });

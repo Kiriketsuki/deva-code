@@ -205,7 +205,7 @@ export class ExternalThreadImportService extends Context.Service<
       input: PeerImportThreadsInput,
     ) => Effect.Effect<ExternalThreadImportBatchResult, ExternalThreadImportError>;
   }
->()("t3/project/ExternalThreadImportService") {}
+>()("deva/project/ExternalThreadImportService") {}
 
 function toNonNegativeInt(value: number): number {
   return Math.max(0, Math.floor(value));

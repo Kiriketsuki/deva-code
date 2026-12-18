@@ -760,10 +760,10 @@ describe("PiAdapter", () => {
       assert.notInclude(args, "--offline");
       assert.isUndefined(env.PI_OFFLINE);
       assert.deepInclude(env, {
-        T3_MCP_URL: "http://127.0.0.1:43123/mcp",
-        T3_MCP_BEARER_TOKEN: "secret-pi-token",
-        T3_PI_RUNTIME_MODE: "full-access",
-        T3CODE_THREAD_ID: THREAD_ID,
+        DEVA_MCP_URL: "http://127.0.0.1:43123/mcp",
+        DEVA_MCP_BEARER_TOKEN: "secret-pi-token",
+        DEVA_PI_RUNTIME_MODE: "full-access",
+        DEVA_THREAD_ID: THREAD_ID,
       });
     }),
   );
@@ -3256,7 +3256,7 @@ describe("PiAdapter", () => {
       assert.lengthOf(extensions, 2);
       // OpenAI keys its cache on the session id, so the copy's requests carry the live one.
       assert.equal(
-        forkFake.lastSpawn().env["T3_PI_CACHE_SESSION_ID"],
+        forkFake.lastSpawn().env["DEVA_PI_CACHE_SESSION_ID"],
         "00000000-0000-4000-8000-000000000002",
       );
       assert.isTrue(extensions.some((arg) => arg.endsWith("suggestion-guard.ts")));

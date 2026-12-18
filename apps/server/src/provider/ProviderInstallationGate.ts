@@ -64,7 +64,7 @@ export class ProviderInstallationGate extends Context.Service<
       resolve: (instanceId: ProviderInstanceId) => Effect.Effect<Installation | null>,
     ) => Effect.Effect<void>;
   }
->()("t3/provider/ProviderInstallationGate") {}
+>()("deva/provider/ProviderInstallationGate") {}
 
 type MaintenanceIdentity = Pick<
   ProviderMaintenanceCapabilities,

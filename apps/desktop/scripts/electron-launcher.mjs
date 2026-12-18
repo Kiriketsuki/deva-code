@@ -109,14 +109,14 @@ function shellSingleQuote(value) {
 function makeDevelopmentEnvironmentScript(environment) {
   const envEntries = [
     ["VITE_DEV_SERVER_URL", environment.VITE_DEV_SERVER_URL],
-    ["T3CODE_PORT", environment.T3CODE_PORT],
-    ["T3CODE_HOME", environment.T3CODE_HOME],
-    ["T3CODE_COMMIT_HASH", environment.T3CODE_COMMIT_HASH],
-    ["T3CODE_OTLP_TRACES_URL", environment.T3CODE_OTLP_TRACES_URL],
-    ["T3CODE_OTLP_EXPORT_INTERVAL_MS", environment.T3CODE_OTLP_EXPORT_INTERVAL_MS],
-    ["T3CODE_OTLP_HEADERS", environment.T3CODE_OTLP_HEADERS],
-    ["T3CODE_OTLP_PROTOCOL", environment.T3CODE_OTLP_PROTOCOL],
-    ["T3CODE_DESKTOP_APP_USER_MODEL_ID", APP_BUNDLE_ID],
+    ["DEVA_PORT", environment.DEVA_PORT],
+    ["DEVA_HOME", environment.DEVA_HOME],
+    ["DEVA_COMMIT_HASH", environment.DEVA_COMMIT_HASH],
+    ["DEVA_OTLP_TRACES_URL", environment.DEVA_OTLP_TRACES_URL],
+    ["DEVA_OTLP_EXPORT_INTERVAL_MS", environment.DEVA_OTLP_EXPORT_INTERVAL_MS],
+    ["DEVA_OTLP_HEADERS", environment.DEVA_OTLP_HEADERS],
+    ["DEVA_OTLP_PROTOCOL", environment.DEVA_OTLP_PROTOCOL],
+    ["DEVA_DESKTOP_APP_USER_MODEL_ID", APP_BUNDLE_ID],
   ].filter((entry) => typeof entry[1] === "string" && entry[1].trim().length > 0);
   return [
     ...envEntries.map(
