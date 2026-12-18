@@ -54,6 +54,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGenerators from "../textGeneration/TextGenerators.ts";
+import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { ContextReseedRegistry, compileHandheldReseedPrompt } from "./ContextReseedRegistry.ts";
 import * as EventSink from "./EventSink.ts";
@@ -121,7 +122,7 @@ export class HandheldCompactionService extends Context.Service<
 >()("deva/orchestration-v2/HandheldCompactionService") {}
 
 const ACTIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
-const TERMINAL_FAILED_RUN_STATUSES = new Set(["failed", "interrupted", "cancelled"]);
+const TERMINAL_FAILED_RUN_STATUSES = new Set(["failed", "interrupted", "cancelled", "rolled_back"]);
 
 const ExtractedChecklistJsonSchema = Schema.Struct({
   items: Schema.Array(
@@ -369,6 +370,7 @@ const make = Effect.gen(function* () {
   const idAllocator = yield* Effect.serviceOption(IdAllocator.IdAllocatorV2);
   const customExtractor = yield* Effect.serviceOption(HandheldCompactionExtractor);
   const textGenerators = yield* Effect.serviceOption(TextGenerators.TextGenerators);
+  const backgroundCompactions = yield* Effect.serviceOption(BackgroundCompactions);
 
   const threadLocks = yield* KeyedLock.make<ThreadId>();
   const updates = yield* PubSub.unbounded<SessionUpdateEvent>();
@@ -376,6 +378,18 @@ const make = Effect.gen(function* () {
 
   const publish = (threadId: ThreadId, session: HandheldCompactionSession | null) =>
     PubSub.publish(updates, { threadId, session }).pipe(Effect.asVoid);
+
+  const clearPreparedBackgroundCompaction = Effect.fnUntraced(function* (threadId: ThreadId) {
+    if (Option.isNone(backgroundCompactions)) return;
+    const dropped = yield* backgroundCompactions.value.dropWhere(
+      (source) => source.appThreadId === threadId,
+    );
+    for (const entry of dropped) {
+      if (entry.state === "ready" && entry.owner.discardPreparedCompaction !== undefined) {
+        yield* entry.owner.discardPreparedCompaction(entry.prepared).pipe(Effect.ignore);
+      }
+    }
+  });
 
   const readSettings = settingsService.getSettings.pipe(
     Effect.orElseSucceed(() => ({
@@ -650,52 +664,74 @@ const make = Effect.gen(function* () {
         }),
       );
 
-      const now = nextUpdatedAt(extractingSession.updatedAt, yield* DateTime.now);
-      if (extractionExit._tag === "Failure") {
-        if (Cause.hasInterruptsOnly(extractionExit.cause)) {
-          return yield* Effect.interrupt;
-        }
-        const failedSession: HandheldCompactionSession = {
-          ...extractingSession,
-          status: "failed",
-          sections,
-          items: preserveManualItems,
-          userNotes: preserveUserNotes,
-          estimatedReseedTokens: estimateReseedSessionTokens(
-            preserveManualItems,
-            sections,
-            preserveUserNotes,
-          ),
-          extractionError: clampError("Checklist extraction failed. Retry extraction or cancel."),
-          updatedAt: now,
-        };
-        yield* store.upsert(failedSession);
-        yield* publish(failedSession.threadId, failedSession);
-        return failedSession;
+      if (extractionExit._tag === "Failure" && Cause.hasInterruptsOnly(extractionExit.cause)) {
+        return yield* Effect.interrupt;
       }
 
-      const mergedItems = [...extractionExit.value, ...preserveManualItems].slice(
-        0,
-        HANDHELD_COMPACTION_MAX_ITEMS,
+      return yield* threadLocks.withLock(
+        extractingSession.threadId,
+        Effect.gen(function* () {
+          const current = yield* store.get(extractingSession.threadId);
+          if (
+            current === null ||
+            current.id !== extractingSession.id ||
+            current.status !== "extracting"
+          ) {
+            return yield* new HandheldCompactionError({
+              code: "conflict",
+              threadId: extractingSession.threadId,
+              ...(current === null ? {} : { status: current.status }),
+              detail: "Handheld compaction session changed or was cancelled during extraction.",
+            });
+          }
+
+          const now = nextUpdatedAt(current.updatedAt, yield* DateTime.now);
+          if (extractionExit._tag === "Failure") {
+            const failedSession: HandheldCompactionSession = {
+              ...current,
+              status: "failed",
+              sections,
+              items: preserveManualItems,
+              userNotes: preserveUserNotes,
+              estimatedReseedTokens: estimateReseedSessionTokens(
+                preserveManualItems,
+                sections,
+                preserveUserNotes,
+              ),
+              extractionError: clampError(
+                "Checklist extraction failed. Retry extraction or cancel.",
+              ),
+              updatedAt: now,
+            };
+            yield* store.upsert(failedSession);
+            yield* publish(failedSession.threadId, failedSession);
+            return failedSession;
+          }
+
+          const mergedItems = [...extractionExit.value, ...preserveManualItems].slice(
+            0,
+            HANDHELD_COMPACTION_MAX_ITEMS,
+          );
+          const pausedSession: HandheldCompactionSession = {
+            ...current,
+            status: "paused_for_compaction",
+            items: mergedItems,
+            sections,
+            userNotes: preserveUserNotes,
+            estimatedReseedTokens: estimateReseedSessionTokens(
+              mergedItems,
+              sections,
+              preserveUserNotes,
+            ),
+            extractionError: null,
+            reseedError: null,
+            updatedAt: now,
+          };
+          yield* store.upsert(pausedSession);
+          yield* publish(pausedSession.threadId, pausedSession);
+          return pausedSession;
+        }),
       );
-      const pausedSession: HandheldCompactionSession = {
-        ...extractingSession,
-        status: "paused_for_compaction",
-        items: mergedItems,
-        sections,
-        userNotes: preserveUserNotes,
-        estimatedReseedTokens: estimateReseedSessionTokens(
-          mergedItems,
-          sections,
-          preserveUserNotes,
-        ),
-        extractionError: null,
-        reseedError: null,
-        updatedAt: now,
-      };
-      yield* store.upsert(pausedSession);
-      yield* publish(pausedSession.threadId, pausedSession);
-      return pausedSession;
     },
   );
 
@@ -705,7 +741,7 @@ const make = Effect.gen(function* () {
     readonly usageOverride?: HandheldCompactionUsageSnapshot | undefined;
     readonly providerThreadIdOverride?: ProviderThreadId | null | undefined;
   }): Effect.fn.Return<HandheldCompactionSession, HandheldCompactionError> {
-    return yield* threadLocks.withLock(
+    const prepared = yield* threadLocks.withLock(
       input.threadId,
       Effect.gen(function* () {
         const existing = yield* store.get(input.threadId);
@@ -718,7 +754,7 @@ const make = Effect.gen(function* () {
             });
           }
           if (existing.status === "paused_for_compaction" || existing.status === "extracting") {
-            return existing;
+            return { kind: "existing" as const, session: existing };
           }
         }
 
@@ -739,6 +775,8 @@ const make = Effect.gen(function* () {
           ));
         const now = nextUpdatedAt(existing?.updatedAt, yield* DateTime.now);
         const pauseId = existing?.id ?? HandheldCompactionId.make(`hc:${yield* random.uuidV4()}`);
+        const manualItems = existing?.items.filter((item) => item.source === "manual") ?? [];
+        const userNotes = existing?.userNotes ?? "";
         const extractingSession: HandheldCompactionSession = {
           id: pauseId,
           threadId: input.threadId,
@@ -748,11 +786,12 @@ const make = Effect.gen(function* () {
               : projection.thread.activeProviderThreadId,
           status: "extracting",
           triggerReason: input.triggerReason,
-          awayModePaused: !threadViewers.isViewed(input.threadId),
+          awayModePaused:
+            input.triggerReason === "threshold" && !threadViewers.isViewed(input.threadId),
           usage,
-          items: existing?.items.filter((item) => item.source === "manual") ?? [],
+          items: manualItems,
           sections: [],
-          userNotes: existing?.userNotes ?? "",
+          userNotes,
           estimatedReseedTokens: 0,
           extractionError: null,
           reseedRunId: null,
@@ -763,15 +802,28 @@ const make = Effect.gen(function* () {
 
         pendingThresholds.delete(input.threadId);
         yield* store.upsert(extractingSession);
+        yield* clearPreparedBackgroundCompaction(input.threadId);
         yield* publish(input.threadId, extractingSession);
 
-        return yield* runExtractionIntoSession(
+        return {
+          kind: "extract" as const,
           extractingSession,
           projection,
-          extractingSession.items,
-          extractingSession.userNotes,
-        );
+          preserveManualItems: manualItems,
+          preserveUserNotes: userNotes,
+        };
       }),
+    );
+
+    if (prepared.kind === "existing") {
+      return prepared.session;
+    }
+
+    return yield* runExtractionIntoSession(
+      prepared.extractingSession,
+      prepared.projection,
+      prepared.preserveManualItems,
+      prepared.preserveUserNotes,
     );
   });
 
@@ -804,7 +856,7 @@ const make = Effect.gen(function* () {
   const retryExtract = Effect.fn("HandheldCompactionService.retryExtract")(function* (
     input: HandheldCompactionRetryExtractInput,
   ) {
-    return yield* threadLocks.withLock(
+    const prepared = yield* threadLocks.withLock(
       input.threadId,
       Effect.gen(function* () {
         const existing = yield* store.get(input.threadId);
@@ -838,14 +890,22 @@ const make = Effect.gen(function* () {
           updatedAt: now,
         };
         yield* store.upsert(extractingSession);
+        yield* clearPreparedBackgroundCompaction(input.threadId);
         yield* publish(input.threadId, extractingSession);
-        return yield* runExtractionIntoSession(
+        return {
           extractingSession,
           projection,
-          manualItems,
-          existing.userNotes,
-        );
+          preserveManualItems: manualItems,
+          preserveUserNotes: existing.userNotes,
+        };
       }),
+    );
+
+    return yield* runExtractionIntoSession(
+      prepared.extractingSession,
+      prepared.projection,
+      prepared.preserveManualItems,
+      prepared.preserveUserNotes,
     );
   });
 
@@ -1016,6 +1076,42 @@ const make = Effect.gen(function* () {
         }
 
         const projection = yield* loadProjection(input.threadId);
+        if (projection.runs.some((run) => ACTIVE_RUN_STATUSES.has(run.status))) {
+          return yield* new HandheldCompactionError({
+            code: "invalid_state",
+            threadId: input.threadId,
+            status: existing.status,
+            detail: "Cannot clear and reseed while a run is active on this thread.",
+          });
+        }
+
+        const baseSession: HandheldCompactionSession =
+          input.userNotes !== undefined
+            ? {
+                ...existing,
+                userNotes: input.userNotes,
+                estimatedReseedTokens: estimateReseedSessionTokens(
+                  existing.items,
+                  existing.sections,
+                  input.userNotes,
+                ),
+              }
+            : existing;
+
+        const hasReseedContent =
+          baseSession.items.some((item) => item.checked) ||
+          baseSession.userNotes.trim().length > 0 ||
+          baseSession.sections.some((section) => section.included && section.required !== true) ||
+          (input.followUpPrompt?.trim().length ?? 0) > 0;
+        if (!hasReseedContent) {
+          return yield* new HandheldCompactionError({
+            code: "invalid_state",
+            threadId: input.threadId,
+            status: existing.status,
+            detail: "Select at least one checklist item or add handoff notes before reseeding.",
+          });
+        }
+
         const currentSettings = yield* readSettings;
         const driverKind = resolveDriverKind(projection, currentSettings.providerInstances);
         const bounded = turnItemsSinceContextBoundary({
@@ -1031,9 +1127,9 @@ const make = Effect.gen(function* () {
             ? ContextHandoffService.visibleDeltaRunOrdinals(projection, visibleItems)
             : undefined;
 
-        const reseedingAt = nextUpdatedAt(existing.updatedAt, yield* DateTime.now);
+        const reseedingAt = nextUpdatedAt(baseSession.updatedAt, yield* DateTime.now);
         const reseedingSession: HandheldCompactionSession = {
-          ...existing,
+          ...baseSession,
           status: "reseeding",
           reseedRunId: null,
           reseedError: null,
@@ -1078,7 +1174,7 @@ const make = Effect.gen(function* () {
           }
           const rollbackAt = nextUpdatedAt(reseedingSession.updatedAt, yield* DateTime.now);
           const reverted: HandheldCompactionSession = {
-            ...existing,
+            ...baseSession,
             status: "paused_for_compaction",
             reseedRunId: null,
             reseedError: clampError(
@@ -1185,6 +1281,12 @@ const make = Effect.gen(function* () {
       records === null ||
       records.thread.deletedAt !== null ||
       records.thread.archivedAt !== null
+    ) {
+      return;
+    }
+    if (
+      records.thread.activeProviderThreadId === null ||
+      input.providerThreadId !== records.thread.activeProviderThreadId
     ) {
       return;
     }
@@ -1333,6 +1435,9 @@ const make = Effect.gen(function* () {
               ),
             ),
           );
+        } else if (TERMINAL_FAILED_RUN_STATUSES.has(event.payload.status)) {
+          pendingThresholds.delete(event.threadId);
+          yield* store.clearPendingPause(event.threadId);
         }
         return;
       }
@@ -1388,8 +1493,12 @@ const make = Effect.gen(function* () {
             yield* resumeHeldQueue(session.threadId);
             continue;
           }
-          if (run === undefined || TERMINAL_FAILED_RUN_STATUSES.has(run.status)) {
-            if (run !== undefined) {
+          if (
+            run === undefined ||
+            run.status === "queued" ||
+            TERMINAL_FAILED_RUN_STATUSES.has(run.status)
+          ) {
+            if (run !== undefined && TERMINAL_FAILED_RUN_STATUSES.has(run.status)) {
               yield* stripFailedCompactionSummaries(session.threadId, run.id);
             }
             const reverted: HandheldCompactionSession = {

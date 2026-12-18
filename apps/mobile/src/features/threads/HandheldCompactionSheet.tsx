@@ -13,6 +13,8 @@ import {
 } from "@deva/client-runtime/state/runtime";
 import {
   HANDHELD_COMPACTION_CHECKLIST_CATEGORIES,
+  HANDHELD_COMPACTION_MAX_ITEM_TEXT_CHARS,
+  HANDHELD_COMPACTION_MAX_USER_NOTES_CHARS,
   type EnvironmentId,
   type HandheldCompactionChecklistCategory,
   type HandheldCompactionMutation,
@@ -71,13 +73,16 @@ export function HandheldCompactionSheet(props: {
   const [newNoteText, setNewNoteText] = useState("");
   const [notesDraft, setNotesDraft] = useState<{
     readonly sessionId: string;
+    readonly baseNotes: string;
     readonly value: string;
   } | null>(null);
 
   const canEdit =
     canOperate && session.status === "paused_for_compaction" && !isSubmitting && !isCancelling;
   const currentNotes =
-    notesDraft !== null && notesDraft.sessionId === session.id
+    notesDraft !== null &&
+    notesDraft.sessionId === session.id &&
+    notesDraft.baseNotes === session.userNotes
       ? notesDraft.value
       : session.userNotes;
   const effectiveSession =
@@ -107,23 +112,26 @@ export function HandheldCompactionSheet(props: {
     if (
       notesDraft === null ||
       notesDraft.sessionId !== session.id ||
+      notesDraft.baseNotes !== session.userNotes ||
       notesDraft.value === session.userNotes ||
       !canEdit
     ) {
       return;
     }
-    const nextNotes = notesDraft.value;
-    setNotesDraft(null);
-    void runMutate({ type: "setUserNotes", userNotes: nextNotes });
+    void runMutate({ type: "setUserNotes", userNotes: notesDraft.value });
   };
 
   const handleConfirmReseed = async () => {
     if (!canConfirm) return;
-    commitDirtyNotes();
+    const dirtyNotes = currentNotes !== session.userNotes ? currentNotes : undefined;
     setIsSubmitting(true);
     const result = await confirmReseed({
       environmentId,
-      input: { threadId, pauseId: session.id },
+      input: {
+        threadId,
+        pauseId: session.id,
+        ...(dirtyNotes === undefined ? {} : { userNotes: dirtyNotes }),
+      },
     });
     setIsSubmitting(false);
     if (result._tag === "Success") {
@@ -372,6 +380,7 @@ export function HandheldCompactionSheet(props: {
               <TextInput
                 value={newNoteText}
                 onChangeText={setNewNoteText}
+                maxLength={HANDHELD_COMPACTION_MAX_ITEM_TEXT_CHARS}
                 placeholder={gt`Add a decision, file, or constraint…`}
                 className="rounded-lg border border-border-subtle px-3 py-2 text-sm text-foreground"
               />
@@ -410,8 +419,11 @@ export function HandheldCompactionSheet(props: {
           <TextInput
             multiline
             editable={canEdit}
+            maxLength={HANDHELD_COMPACTION_MAX_USER_NOTES_CHARS}
             value={currentNotes}
-            onChangeText={(value) => setNotesDraft({ sessionId: session.id, value })}
+            onChangeText={(value) =>
+              setNotesDraft({ sessionId: session.id, baseNotes: session.userNotes, value })
+            }
             onBlur={commitDirtyNotes}
             placeholder={gt`Optional instructions for the fresh context window…`}
             className="min-h-20 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"

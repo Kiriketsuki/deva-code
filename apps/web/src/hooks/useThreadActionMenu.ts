@@ -49,6 +49,7 @@ import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHand
 import {
   handheldCompactionEnvironment,
   readCanRunHandheldCompaction,
+  readHandheldCompactionSession,
 } from "../state/handheldCompaction";
 import { useAtomCommand } from "../state/use-atom-command";
 import { environmentServerConfigsAtom } from "../state/server";
@@ -440,6 +441,14 @@ export function useThreadActionMenu(input: {
           markThreadUnread(threadRef);
           return;
         case "handheld-compact": {
+          const existingSession = readHandheldCompactionSession(
+            threadRef.environmentId,
+            threadRef.threadId,
+          );
+          if (existingSession !== null) {
+            openHandheldCompactionSheet(scopedThreadKey(threadRef));
+            return;
+          }
           const result = await startHandheldCompaction({
             environmentId: threadRef.environmentId,
             input: { threadId: threadRef.threadId, triggerReason: "manual" },

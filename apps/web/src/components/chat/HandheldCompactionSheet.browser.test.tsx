@@ -155,7 +155,7 @@ function StatefulHarness(props: {
   readonly initial: HandheldCompactionSession;
   readonly canOperate?: boolean;
   readonly onMutateSpy: (mutation: HandheldCompactionMutation) => void;
-  readonly onConfirmSpy: () => void;
+  readonly onConfirmSpy: (options?: { readonly userNotes?: string }) => void;
   readonly onCancelSpy: () => void;
   readonly onRetrySpy: () => void;
   readonly onOpenChangeSpy?: (open: boolean) => void;
@@ -322,5 +322,53 @@ describe("HandheldCompactionSheet", () => {
       .toBeDisabled();
     await expect.element(page.getByRole("button", { name: "Select none" })).toBeDisabled();
     await expect.element(page.getByRole("button", { name: "Add manual note" })).toBeDisabled();
+    await expect
+      .element(
+        page.getByText("This connection is read-only and cannot edit or reseed this thread."),
+      )
+      .toBeVisible();
+  });
+
+  it("passes edited userNotes atomically into onConfirmReseed without firing an unawaited setUserNotes race (F5 & F10)", async () => {
+    const onMutateSpy = vi.fn();
+    const onConfirmSpy = vi.fn();
+    const onCancelSpy = vi.fn();
+    const onRetrySpy = vi.fn();
+
+    await using _screen = await render(
+      <StatefulHarness
+        initial={makeSession()}
+        onMutateSpy={onMutateSpy}
+        onConfirmSpy={onConfirmSpy}
+        onCancelSpy={onCancelSpy}
+        onRetrySpy={onRetrySpy}
+      />,
+    );
+
+    // Uncheck all checklist items so only the edited userNotes enables Clear & Reseed.
+    await page.getByRole("button", { name: "Select none" }).click();
+    await expect.element(page.getByRole("button", { name: "Clear & Reseed" })).toBeDisabled();
+    onMutateSpy.mockClear();
+
+    const notesTextarea = page.getByLabelText("Extra handoff notes");
+    await expect.element(notesTextarea).toHaveAttribute("maxlength", "16000");
+    await userEvent.click(notesTextarea);
+    await userEvent.type(notesTextarea, "Preserve edited notes on reseed");
+
+    const confirmButton = page.getByRole("button", { name: "Clear & Reseed" });
+    await expect.element(confirmButton).toBeEnabled();
+    await confirmButton.click();
+
+    expect(onMutateSpy).not.toHaveBeenCalledWith(expect.objectContaining({ type: "setUserNotes" }));
+    expect(onConfirmSpy).toHaveBeenCalledTimes(1);
+    expect(onConfirmSpy).toHaveBeenCalledWith({
+      userNotes: "Preserve edited notes on reseed",
+    });
+
+    // Manual note input also enforces maxLength 2000.
+    await page.getByRole("button", { name: "Add manual note" }).click();
+    await expect
+      .element(page.getByRole("textbox", { name: "Manual checklist note" }))
+      .toHaveAttribute("maxlength", "2000");
   });
 });

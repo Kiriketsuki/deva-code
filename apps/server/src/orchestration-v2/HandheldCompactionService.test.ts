@@ -1,8 +1,13 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it } from "@effect/vitest";
 import {
+  CommandId,
   EnvironmentId,
   EventId,
+  HANDHELD_COMPACTION_MAX_ITEM_TEXT_CHARS,
+  HANDHELD_COMPACTION_MAX_SECTIONS,
+  HANDHELD_COMPACTION_MAX_SECTION_ITEMS,
+  HANDHELD_COMPACTION_MAX_SECTION_MARKDOWN_CHARS,
   HandheldCompactionError,
   HandheldCompactionId,
   MessageId,
@@ -10,6 +15,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
@@ -24,6 +30,7 @@ import {
   type ServerSettings as ServerSettingsValue,
 } from "@deva/contracts";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
+import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -36,10 +43,13 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as HandheldCompactionMcpService from "../mcp/HandheldCompactionMcpService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import {
   ContextReseedProviderError,
   ContextReseedRegistry,
@@ -51,6 +61,7 @@ import * as HandheldCompactionService from "./HandheldCompactionService.ts";
 import * as HandheldCompactionStore from "./HandheldCompactionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 
 const BASE_TIME = DateTime.makeUnsafe("2026-12-19T00:00:00.000Z");
@@ -334,10 +345,12 @@ interface TestHarness {
   readonly writtenEventsRef: Ref.Ref<ReadonlyArray<OrchestrationV2DomainEvent>>;
   readonly watcherReady: Deferred.Deferred<void>;
   readonly pendingPauseMarked: Deferred.Deferred<ThreadId>;
+  readonly pendingPauseCleared: Deferred.Deferred<ThreadId>;
   readonly publishDomainEvent: (event: OrchestrationV2DomainEvent) => Effect.Effect<void>;
   readonly layer: Layer.Layer<
     | HandheldCompactionService.HandheldCompactionService
     | HandheldCompactionStore.HandheldCompactionStore
+    | BackgroundCompactionService.BackgroundCompactions
     | ContextReseedRegistry
     | ThreadViewers.ThreadViewers
     | HandheldCompactionMcpService.HandheldCompactionMcpService
@@ -358,6 +371,7 @@ const makeHarness = Effect.fn("HandheldCompactionServiceTest.makeHarness")(funct
   const domainPubSub = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
   const watcherReady = yield* Deferred.make<void>();
   const pendingPauseMarked = yield* Deferred.make<ThreadId>();
+  const pendingPauseCleared = yield* Deferred.make<ThreadId>();
   let nextRunCounter = 10;
 
   const unsupported = () => Effect.die("Unexpected service call in HandheldCompactionService test");
@@ -568,10 +582,15 @@ const makeHarness = Effect.fn("HandheldCompactionServiceTest.makeHarness")(funct
           inner
             .markPendingPause(threadId)
             .pipe(Effect.tap(() => Deferred.succeed(pendingPauseMarked, threadId))),
+        clearPendingPause: (threadId) =>
+          inner
+            .clearPendingPause(threadId)
+            .pipe(Effect.tap(() => Deferred.succeed(pendingPauseCleared, threadId))),
       });
     }),
   ).pipe(Layer.provideMerge(rawStoreLayer));
-  const serviceLayer = HandheldCompactionService.layer.pipe(Layer.provideMerge(storeLayer));
+  const bgCompactionsLayer = BackgroundCompactionService.layer.pipe(Layer.provideMerge(storeLayer));
+  const serviceLayer = HandheldCompactionService.layer.pipe(Layer.provideMerge(bgCompactionsLayer));
   const mcpLayer = HandheldCompactionMcpService.layer.pipe(
     Layer.provideMerge(serviceLayer),
     Layer.orDie,
@@ -584,6 +603,7 @@ const makeHarness = Effect.fn("HandheldCompactionServiceTest.makeHarness")(funct
     writtenEventsRef,
     watcherReady,
     pendingPauseMarked,
+    pendingPauseCleared,
     publishDomainEvent: (event) => PubSub.publish(domainPubSub, event).pipe(Effect.asVoid),
     layer: mcpLayer,
   };
@@ -1379,5 +1399,650 @@ describe("HandheldCompactionService", () => {
           }).pipe(Effect.provide(harness.layer));
         }
       }),
+  );
+
+  it.effect(
+    "F1: rejects confirmReseed with invalid_state while an active run exists and reverts stranded queued/rolled_back reseeding sessions on startup",
+    () =>
+      Effect.gen(function* () {
+        const activeRun: OrchestrationV2Run = {
+          id: RunId.make("run-active-f1"),
+          threadId: THREAD_ID,
+          ordinal: 2,
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus-5-5",
+          },
+          providerThreadId: PROVIDER_THREAD_ID,
+          userMessageId: MessageId.make("msg-active-f1"),
+          rootNodeId: NodeId.make("node-active-f1"),
+          activeAttemptId: RunAttemptId.make("attempt-active-f1"),
+          status: "running",
+          requestedAt: BASE_TIME,
+          startedAt: BASE_TIME,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        };
+        const queuedReseedRun: OrchestrationV2Run = {
+          ...activeRun,
+          id: RunId.make("run-reseed-queued"),
+          threadId: ThreadId.make("thread-res-queued"),
+          status: "queued",
+          startedAt: null,
+        };
+        const rolledBackReseedRun: OrchestrationV2Run = {
+          ...activeRun,
+          id: RunId.make("run-reseed-rolled-back"),
+          threadId: ThreadId.make("thread-res-rolled-back"),
+          status: "rolled_back",
+          completedAt: BASE_TIME,
+        };
+        const base = makeProjection();
+        const harness = yield* makeHarness({
+          projection: { ...base, runs: [...base.runs, activeRun] },
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* HandheldCompactionService.HandheldCompactionService;
+          const store = yield* HandheldCompactionStore.HandheldCompactionStore;
+
+          const started = yield* service.start({ threadId: THREAD_ID });
+          expect(started.status).toBe("paused_for_compaction");
+
+          // Rejects cleanly without transitioning to reseeding or dispatching.
+          const exit = yield* Effect.exit(
+            service.confirmReseed({ threadId: THREAD_ID, pauseId: started.id }),
+          );
+          expect(Exit.isFailure(exit)).toBe(true);
+          if (Exit.isFailure(exit)) {
+            const err = Cause.squash(exit.cause) as HandheldCompactionError;
+            expect(err.code).toBe("invalid_state");
+            expect(err.message).toBe(
+              "Cannot clear and reseed while a run is active on this thread.",
+            );
+          }
+          expect((yield* service.get(THREAD_ID))?.status).toBe("paused_for_compaction");
+          expect(yield* Ref.get(harness.dispatchedCommands)).toEqual([]);
+
+          // Startup reconciliation reverts queued and rolled_back reseed runs cleanly.
+          for (const [reseedThread, run] of [
+            [queuedReseedRun.threadId, queuedReseedRun],
+            [rolledBackReseedRun.threadId, rolledBackReseedRun],
+          ] as const) {
+            yield* Ref.set(
+              harness.projectionRef,
+              makeProjection({ threadId: reseedThread, runs: [run] }),
+            );
+            yield* store.upsert({
+              ...started,
+              id: HandheldCompactionId.make(`hc:${run.id}`),
+              threadId: reseedThread,
+              status: "reseeding",
+              reseedRunId: run.id,
+              userNotes: "Keep across restart",
+            });
+            yield* service.reconcileOnStartup();
+            const reconciled = yield* store.get(reseedThread);
+            expect(reconciled?.status).toBe("paused_for_compaction");
+            expect(reconciled?.reseedRunId).toBeNull();
+            expect(reconciled?.reseedError).not.toBeNull();
+            expect(reconciled?.userNotes).toBe("Keep across restart");
+          }
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect.each(["failed", "interrupted", "cancelled", "rolled_back"] as const)(
+    "F2: clears pending pause when an active run crossing threshold ends %s",
+    (terminalStatus) =>
+      Effect.gen(function* () {
+        const activeRun: OrchestrationV2Run = {
+          id: RunId.make(`run-f2-${terminalStatus}`),
+          threadId: THREAD_ID,
+          ordinal: 1,
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus-5-5",
+          },
+          providerThreadId: PROVIDER_THREAD_ID,
+          userMessageId: MessageId.make("msg-1"),
+          rootNodeId: NodeId.make("node-1"),
+          activeAttemptId: RunAttemptId.make("attempt-1"),
+          status: "running",
+          requestedAt: BASE_TIME,
+          startedAt: BASE_TIME,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        };
+        const harness = yield* makeHarness({
+          projection: makeProjection({ runs: [activeRun] }),
+        });
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const service = yield* HandheldCompactionService.HandheldCompactionService;
+            const store = yield* HandheldCompactionStore.HandheldCompactionStore;
+
+            yield* service.startWatcher();
+            yield* Deferred.await(harness.watcherReady);
+
+            yield* harness.publishDomainEvent({
+              id: EventId.make("evt-f2-usage"),
+              type: "provider-turn.updated",
+              threadId: THREAD_ID,
+              occurredAt: BASE_TIME,
+              payload: {
+                id: ProviderTurnId.make("turn-f2"),
+                providerThreadId: PROVIDER_THREAD_ID,
+                nodeId: NodeId.make("node-1"),
+                runAttemptId: RunAttemptId.make("attempt-1"),
+                nativeTurnRef: null,
+                ordinal: 1,
+                status: "running",
+                startedAt: BASE_TIME,
+                completedAt: null,
+                tokenUsage: {
+                  usedTokens: 150_000,
+                  maxTokens: 200_000,
+                  autoCompactThreshold: 160_000,
+                  updatedAt: DateTime.formatIso(BASE_TIME),
+                },
+              },
+            });
+
+            expect(yield* Deferred.await(harness.pendingPauseMarked)).toBe(THREAD_ID);
+            expect(yield* store.isPaused(THREAD_ID)).toBe(true);
+
+            const endedRun: OrchestrationV2Run = {
+              ...activeRun,
+              status: terminalStatus,
+              completedAt: BASE_TIME,
+            };
+            yield* Ref.update(harness.projectionRef, (current) => ({
+              ...current,
+              runs: [endedRun],
+            }));
+            yield* harness.publishDomainEvent({
+              id: EventId.make("evt-f2-end"),
+              type: "run.updated",
+              threadId: THREAD_ID,
+              runId: activeRun.id,
+              occurredAt: BASE_TIME,
+              payload: endedRun,
+            });
+
+            expect(yield* Deferred.await(harness.pendingPauseCleared)).toBe(THREAD_ID);
+            expect(yield* store.hasPendingPause(THREAD_ID)).toBe(false);
+            expect(yield* store.isPaused(THREAD_ID)).toBe(false);
+            expect(yield* service.get(THREAD_ID)).toBeNull();
+          }),
+        ).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "F4: ignores usage observations from subagent or stale providerThreadId and when activeProviderThreadId is null",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const service = yield* HandheldCompactionService.HandheldCompactionService;
+            const store = yield* HandheldCompactionStore.HandheldCompactionStore;
+            yield* service.startWatcher();
+            yield* Deferred.await(harness.watcherReady);
+
+            // 1) Subagent / stale providerThreadId != activeProviderThreadId
+            yield* harness.publishDomainEvent({
+              id: EventId.make("evt-f4-subagent-turn"),
+              type: "provider-turn.updated",
+              threadId: THREAD_ID,
+              occurredAt: BASE_TIME,
+              payload: {
+                id: ProviderTurnId.make("turn-subagent"),
+                providerThreadId: ProviderThreadId.make("pt-subagent-other"),
+                nodeId: NodeId.make("node-subagent"),
+                runAttemptId: RunAttemptId.make("attempt-subagent"),
+                nativeTurnRef: null,
+                ordinal: 1,
+                status: "completed",
+                startedAt: BASE_TIME,
+                completedAt: BASE_TIME,
+                tokenUsage: {
+                  usedTokens: 195_000,
+                  maxTokens: 200_000,
+                  autoCompactThreshold: 160_000,
+                  updatedAt: DateTime.formatIso(BASE_TIME),
+                },
+              },
+            });
+
+            // 2) activeProviderThreadId === null on parent thread
+            yield* Ref.update(harness.projectionRef, (current) => ({
+              ...current,
+              thread: { ...current.thread, activeProviderThreadId: null },
+            }));
+            const projection = yield* Ref.get(harness.projectionRef);
+            yield* harness.publishDomainEvent({
+              id: EventId.make("evt-f4-null-active"),
+              type: "provider-thread.updated",
+              threadId: THREAD_ID,
+              occurredAt: BASE_TIME,
+              payload: {
+                ...projection.providerThreads[0]!,
+                contextUsage: {
+                  usedTokens: 195_000,
+                  maxTokens: 200_000,
+                },
+              },
+            });
+
+            // Flush watcher by sending a benign event on the same stream, then confirm no pause.
+            yield* harness.publishDomainEvent({
+              id: EventId.make("evt-f4-flush"),
+              type: "thread.deleted",
+              threadId: ThreadId.make("thread-other-flush"),
+              occurredAt: BASE_TIME,
+              payload: {
+                ...projection.thread,
+                id: ThreadId.make("thread-other-flush"),
+                deletedAt: BASE_TIME,
+              },
+            });
+            yield* Effect.yieldNow;
+            expect(yield* store.isPaused(THREAD_ID)).toBe(false);
+            expect(yield* service.get(THREAD_ID)).toBeNull();
+          }),
+        ).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "F5: atomically applies userNotes in confirmReseed before content validation, prompt compilation, and rollback",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+
+        yield* Effect.gen(function* () {
+          const service = yield* HandheldCompactionService.HandheldCompactionService;
+          const started = yield* service.start({ threadId: THREAD_ID });
+
+          // Uncheck everything so zero items remain checked.
+          for (const item of started.items) {
+            yield* service.mutate({
+              threadId: THREAD_ID,
+              pauseId: started.id,
+              mutation: { type: "toggleItem", itemId: item.id, checked: false },
+            });
+          }
+
+          // Rejects confirmReseed when nothing is selected and no notes/followUp are provided.
+          const emptyExit = yield* Effect.exit(
+            service.confirmReseed({ threadId: THREAD_ID, pauseId: started.id }),
+          );
+          expect(Exit.isFailure(emptyExit)).toBe(true);
+          if (Exit.isFailure(emptyExit)) {
+            const err = Cause.squash(emptyExit.cause) as HandheldCompactionError;
+            expect(err.code).toBe("invalid_state");
+          }
+
+          // Passing userNotes atomically on confirmReseed succeeds even on dispatch failure rollback,
+          // preserving the updated userNotes and recomputed estimatedReseedTokens.
+          yield* Ref.set(harness.failNextDispatchRef, true);
+          const failedExit = yield* Effect.exit(
+            service.confirmReseed({
+              threadId: THREAD_ID,
+              pauseId: started.id,
+              userNotes: "Atomic notes preserved on rollback",
+            }),
+          );
+          expect(Exit.isFailure(failedExit)).toBe(true);
+          const afterRollback = yield* service.get(THREAD_ID);
+          expect(afterRollback?.userNotes).toBe("Atomic notes preserved on rollback");
+          expect(afterRollback?.estimatedReseedTokens).toBeGreaterThan(0);
+
+          // Now confirmReseed succeeds and compiles the freshly supplied atomic userNotes into the prompt.
+          const reseeding = yield* service.confirmReseed({
+            threadId: THREAD_ID,
+            pauseId: started.id,
+            userNotes: "Final atomic handoff notes",
+          });
+          expect(reseeding.status).toBe("reseeding");
+          expect(reseeding.userNotes).toBe("Final atomic handoff notes");
+          expect(reseeding.estimatedReseedTokens).toBeGreaterThan(0);
+
+          const commands = yield* Ref.get(harness.dispatchedCommands);
+          const lastDispatch = commands.findLast((cmd) => cmd.type === "message.dispatch");
+          expect(lastDispatch?.type).toBe("message.dispatch");
+          if (lastDispatch?.type === "message.dispatch") {
+            expect(lastDispatch.text).toContain("Final atomic handoff notes");
+          }
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "F6: releases per-thread lock during extraction so cancel() completes immediately and extraction cannot resurrect cancelled session",
+    () =>
+      Effect.gen(function* () {
+        const extractionStarted = yield* Deferred.make<void>();
+        const releaseExtraction = yield* Deferred.make<void>();
+        const harness = yield* makeHarness({
+          extractor: {
+            extract: () =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(extractionStarted, undefined);
+                yield* Deferred.await(releaseExtraction);
+                return [{ category: "goal", text: "Late extracted item", pinned: true }];
+              }),
+          },
+        });
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const service = yield* HandheldCompactionService.HandheldCompactionService;
+            const store = yield* HandheldCompactionStore.HandheldCompactionStore;
+
+            const startFiber = yield* service
+              .start({ threadId: THREAD_ID, triggerReason: "manual" })
+              .pipe(Effect.forkScoped);
+
+            yield* Deferred.await(extractionStarted);
+            expect((yield* store.get(THREAD_ID))?.status).toBe("extracting");
+
+            // cancel() acquires the lock immediately without waiting for extraction to finish!
+            const cancelResult = yield* service.cancel({
+              threadId: THREAD_ID,
+              resumeQueuedRuns: false,
+            });
+            expect(cancelResult.cancelled).toBe(true);
+            expect(yield* store.get(THREAD_ID)).toBeNull();
+
+            // Release the blocked extraction; it must fail with conflict and NOT resurrect the session.
+            yield* Deferred.succeed(releaseExtraction, undefined);
+            const startExit = yield* Fiber.await(startFiber);
+            expect(Exit.isFailure(startExit)).toBe(true);
+            if (Exit.isFailure(startExit)) {
+              const err = Cause.squash(startExit.cause) as HandheldCompactionError;
+              expect(err.code).toBe("conflict");
+            }
+            expect(yield* store.get(THREAD_ID)).toBeNull();
+          }),
+        ).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "F8: ContextReseedRegistry.collectAll clamps oversized provider sections and caps total sections at 32",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+
+        yield* Effect.gen(function* () {
+          const registry = yield* ContextReseedRegistry;
+          const service = yield* HandheldCompactionService.HandheldCompactionService;
+
+          yield* registry.register({
+            key: "oversized-provider",
+            priority: 1,
+            collect: () =>
+              Effect.succeed({
+                providerKey: "oversized-provider",
+                title: "T".repeat(300),
+                priority: 1,
+                markdown: "M".repeat(HANDHELD_COMPACTION_MAX_SECTION_MARKDOWN_CHARS + 5_000),
+                items: Array.from(
+                  { length: HANDHELD_COMPACTION_MAX_SECTION_ITEMS + 10 },
+                  (_, i) => ({
+                    id: `oversized-item-${i}`,
+                    category: "decision" as const,
+                    text: `D${"x".repeat(HANDHELD_COMPACTION_MAX_ITEM_TEXT_CHARS + 500)}`,
+                    checked: true,
+                    source: "reseed_provider" as const,
+                    tokenEstimate: 999_999,
+                  }),
+                ),
+                included: true,
+                tokenEstimate: 999_999,
+              }),
+          });
+
+          for (let index = 0; index < HANDHELD_COMPACTION_MAX_SECTIONS + 4; index++) {
+            const key = `extra-provider-${String(index).padStart(2, "0")}`;
+            yield* registry.register({
+              key,
+              priority: 10 + index,
+              collect: () =>
+                Effect.succeed({
+                  providerKey: key,
+                  title: `Section ${index}`,
+                  priority: 10 + index,
+                  markdown: `Summary ${index}`,
+                  included: true,
+                  tokenEstimate: 5,
+                }),
+            });
+          }
+
+          // Persisting to SQLite via store.upsert must succeed with zero persistence_error!
+          const session = yield* service.start({ threadId: THREAD_ID });
+          expect(session.status).toBe("paused_for_compaction");
+          expect(session.sections).toHaveLength(HANDHELD_COMPACTION_MAX_SECTIONS);
+
+          const clamped = session.sections[0]!;
+          expect(clamped.providerKey).toBe("oversized-provider");
+          expect(clamped.title.length).toBeLessThanOrEqual(200);
+          expect(clamped.markdown.length).toBeLessThanOrEqual(
+            HANDHELD_COMPACTION_MAX_SECTION_MARKDOWN_CHARS,
+          );
+          expect(clamped.items).toHaveLength(HANDHELD_COMPACTION_MAX_SECTION_ITEMS);
+          expect(
+            clamped.items?.every(
+              (item) => item.text.length <= HANDHELD_COMPACTION_MAX_ITEM_TEXT_CHARS,
+            ),
+          ).toBe(true);
+          expect(clamped.tokenEstimate).toBeLessThan(999_999);
+          expect(clamped.tokenEstimate).toBeGreaterThan(0);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "F9 & F10: manual trigger sets awayModePaused=false with no viewer and clears prepared background compaction even when handheldCompactionEnabled=false",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          settings: { handheldCompactionEnabled: false },
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* HandheldCompactionService.HandheldCompactionService;
+          const bgCompactions = yield* BackgroundCompactionService.BackgroundCompactions;
+          let discarded = 0;
+
+          const bgStart = { appThreadId: THREAD_ID, providerThreadId: PROVIDER_THREAD_ID };
+          const bgSource = {
+            ...bgStart,
+            providerSessionId: ProviderSessionId.make("ps-bg-f10"),
+            providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+            sourceNativeThreadId: "native-1",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: "claude-opus-5-5",
+            },
+            requiresUnpinnedHead: false,
+            usedTokensAtCut: 100_000,
+          };
+          expect(yield* bgCompactions.reserve(bgStart)).toBe(true);
+          expect(yield* bgCompactions.begin(bgStart, bgSource)).toBe(true);
+          expect(
+            yield* bgCompactions.finish(
+              bgSource,
+              {
+                nativeThreadId: "native-copy",
+                sourceNativeThreadId: "native-1",
+                cutPoint: "cut-1",
+                afterTokenCount: 10_000,
+              },
+              {
+                discardPreparedCompaction: () =>
+                  Effect.sync(() => {
+                    discarded += 1;
+                  }),
+              },
+            ),
+          ).toBe(true);
+
+          const manual = yield* service.start({ threadId: THREAD_ID, triggerReason: "manual" });
+          expect(manual.triggerReason).toBe("manual");
+          expect(manual.awayModePaused).toBe(false);
+          expect(discarded).toBe(1);
+          expect(yield* bgCompactions.has(PROVIDER_THREAD_ID)).toBe(false);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+});
+
+describe("HandheldCompaction Orchestrator gates (F1, F3, F7)", () => {
+  const instanceId = ProviderInstanceId.make("codex");
+  const modelSelection = { instanceId, model: "gpt-5.1-codex" };
+  const adapter = {
+    instanceId,
+    driver: ProviderDriverKind.make("codex"),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+    openSession: () => Effect.die("No provider process needed for orchestrator gate test"),
+  } as ProviderAdapter.ProviderAdapter["Service"];
+
+  const makeOrchestratorTestLayer = () => {
+    const db = SqlitePersistence.layerMemory;
+    return Layer.mergeAll(
+      db,
+      ProviderReplayHarness.layerWithRegistry(
+        { name: "handheld-compaction-gates" },
+        ProviderAdapterRegistry.layerFromAdapters([adapter]),
+        {
+          databaseLayer: db,
+          runEffectWorker: false,
+        },
+      ),
+    );
+  };
+
+  it.effect(
+    "holds client-forged bypassCompactionPause (F3), rejects queue.resume/queued-run.start while paused (F7), and blocks server bypass behind active run (F1)",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const handheldStore = yield* HandheldCompactionStore.HandheldCompactionStore;
+        const threadId = ThreadId.make("thread-orch-gates");
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd-create"),
+          threadId,
+          projectId: ProjectId.make("project:orch-gates"),
+          title: "Handheld gates",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        // Pause thread for handheld compaction.
+        yield* handheldStore.markPendingPause(threadId);
+        expect(yield* handheldStore.isPaused(threadId)).toBe(true);
+
+        // F3: Client-originated message.dispatch with bypassCompactionPause: true MUST still be queued and held!
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd-forged-bypass"),
+          threadId,
+          messageId: MessageId.make("msg-forged-bypass"),
+          text: "Client trying to bypass compaction pause",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          bypassCompactionPause: true,
+          dispatchMode: { type: "start_immediately" },
+        });
+        const afterForged = yield* projections.getThreadProjection(threadId);
+        expect(afterForged.runs).toHaveLength(1);
+        const heldRun = afterForged.runs[0]!;
+        expect(heldRun.status).toBe("queued");
+        expect(heldRun.queueHeld).toBe(true);
+
+        // F7: queue.resume and queued-run.start MUST reject while paused and keep queueHeld: true!
+        const resumeExit = yield* Effect.exit(
+          orchestrator.dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make("cmd-queue-resume"),
+            threadId,
+          }),
+        );
+        expect(Exit.isFailure(resumeExit)).toBe(true);
+
+        const startQueuedExit = yield* Effect.exit(
+          orchestrator.dispatch({
+            type: "queued-run.start",
+            commandId: CommandId.make("cmd-queued-start"),
+            threadId,
+            runId: heldRun.id,
+          }),
+        );
+        expect(Exit.isFailure(startQueuedExit)).toBe(true);
+
+        const afterDeniedResume = yield* projections.getThreadProjection(threadId);
+        expect(afterDeniedResume.runs[0]?.status).toBe("queued");
+        expect(afterDeniedResume.runs[0]?.queueHeld).toBe(true);
+
+        // F3 + F1: Server-originated bypassCompactionPause starts immediately when no run is active...
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd-server-reseed"),
+          threadId,
+          messageId: MessageId.make("msg-server-reseed"),
+          text: "# Context Reseed",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "server",
+          freshContext: true,
+          bypassCompactionPause: true,
+          dispatchMode: { type: "start_immediately" },
+        });
+        const afterReseed = yield* projections.getThreadProjection(threadId);
+        const reseedRun = afterReseed.runs.find(
+          (run) => run.userMessageId === MessageId.make("msg-server-reseed"),
+        );
+        expect(reseedRun).toBeDefined();
+        expect(reseedRun?.status).not.toBe("queued");
+
+        // ...and rejects a second server bypass while that run is active (F1 deadlock guard).
+        const secondBypassExit = yield* Effect.exit(
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd-server-reseed-2"),
+            threadId,
+            messageId: MessageId.make("msg-server-reseed-2"),
+            text: "# Context Reseed 2",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "server",
+            freshContext: true,
+            bypassCompactionPause: true,
+            dispatchMode: { type: "start_immediately" },
+          }),
+        );
+        expect(Exit.isFailure(secondBypassExit)).toBe(true);
+      }).pipe(Effect.provide(makeOrchestratorTestLayer())),
   );
 });

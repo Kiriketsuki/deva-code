@@ -1,5 +1,10 @@
 import {
   HANDHELD_COMPACTION_CHECKLIST_CATEGORIES,
+  HANDHELD_COMPACTION_MAX_ITEM_TEXT_CHARS,
+  HANDHELD_COMPACTION_MAX_SECTIONS,
+  HANDHELD_COMPACTION_MAX_SECTION_ITEMS,
+  HANDHELD_COMPACTION_MAX_SECTION_MARKDOWN_CHARS,
+  estimateHandheldTokenCount,
   getHandheldCompactionProviderCapability,
   type ContextReseedSection,
   type HandheldCompactionChecklistCategory,
@@ -64,6 +69,121 @@ const compareByPriorityAndKey = (
   right: { readonly priority: number; readonly key: string },
 ): number => left.priority - right.priority || left.key.localeCompare(right.key);
 
+const MAX_PROVIDER_KEY_CHARS = 128;
+const MAX_SECTION_TITLE_CHARS = 200;
+const MAX_ITEM_ID_CHARS = 128;
+const MAX_ITEM_FILE_PATH_CHARS = 1_024;
+
+function clampString(
+  value: string,
+  maxChars: number,
+): { readonly text: string; readonly clamped: boolean } {
+  if (value.length <= maxChars) return { text: value, clamped: false };
+  return { text: value.slice(0, maxChars), clamped: true };
+}
+
+function clampSection(
+  section: ContextReseedSection,
+  fallbackProviderKey: string,
+): { readonly section: ContextReseedSection; readonly reasons: ReadonlyArray<string> } {
+  const reasons: Array<string> = [];
+
+  const rawProviderKey = section.providerKey.trim() || fallbackProviderKey.trim() || "reseed";
+  const clampedKey = clampString(rawProviderKey, MAX_PROVIDER_KEY_CHARS);
+  if (clampedKey.clamped) reasons.push("provider_key_truncated");
+
+  const rawTitle = section.title.trim() || clampedKey.text;
+  const clampedTitle = clampString(rawTitle, MAX_SECTION_TITLE_CHARS);
+  if (clampedTitle.clamped) reasons.push("title_truncated");
+
+  const priority = Number.isFinite(section.priority) ? Math.trunc(section.priority) : 0;
+  if (priority !== section.priority) reasons.push("priority_normalized");
+
+  const clampedMarkdown = clampString(
+    section.markdown,
+    HANDHELD_COMPACTION_MAX_SECTION_MARKDOWN_CHARS,
+  );
+  if (clampedMarkdown.clamped) reasons.push("markdown_truncated");
+
+  let itemsChanged = false;
+  let clampedItems: ReadonlyArray<HandheldCompactionChecklistItem> | undefined;
+  if (section.items !== undefined) {
+    if (section.items.length > HANDHELD_COMPACTION_MAX_SECTION_ITEMS) {
+      reasons.push("items_capped");
+      itemsChanged = true;
+    }
+    const nextItems: Array<HandheldCompactionChecklistItem> = [];
+    for (const item of section.items.slice(0, HANDHELD_COMPACTION_MAX_SECTION_ITEMS)) {
+      const trimmedText = item.text.trim();
+      if (trimmedText.length === 0) {
+        reasons.push("empty_item_dropped");
+        itemsChanged = true;
+        continue;
+      }
+      const clampedText = clampString(trimmedText, HANDHELD_COMPACTION_MAX_ITEM_TEXT_CHARS);
+      if (clampedText.clamped) {
+        reasons.push("item_text_truncated");
+        itemsChanged = true;
+      }
+      const rawId = item.id.trim() || `${clampedKey.text}-item-${nextItems.length + 1}`;
+      const clampedId = clampString(rawId, MAX_ITEM_ID_CHARS);
+      if (clampedId.clamped) itemsChanged = true;
+
+      const trimmedFilePath = item.filePath?.trim();
+      const clampedFilePath =
+        trimmedFilePath !== undefined && trimmedFilePath.length > 0
+          ? clampString(trimmedFilePath, MAX_ITEM_FILE_PATH_CHARS).text
+          : undefined;
+      const trimmedItemProviderKey = item.providerKey?.trim();
+      const clampedItemProviderKey =
+        trimmedItemProviderKey !== undefined && trimmedItemProviderKey.length > 0
+          ? clampString(trimmedItemProviderKey, MAX_PROVIDER_KEY_CHARS).text
+          : undefined;
+
+      const validItemTokens =
+        !clampedText.clamped && Number.isInteger(item.tokenEstimate) && item.tokenEstimate >= 0;
+      const itemTokenEstimate = validItemTokens
+        ? item.tokenEstimate
+        : estimateHandheldTokenCount(clampedText.text);
+
+      nextItems.push({
+        id: clampedId.text,
+        category: item.category,
+        text: clampedText.text,
+        checked: item.checked,
+        ...(item.pinned === undefined ? {} : { pinned: item.pinned }),
+        source: item.source,
+        ...(clampedItemProviderKey === undefined ? {} : { providerKey: clampedItemProviderKey }),
+        ...(clampedFilePath === undefined ? {} : { filePath: clampedFilePath }),
+        tokenEstimate: itemTokenEstimate,
+      });
+    }
+    clampedItems = nextItems;
+  }
+
+  const contentClamped = clampedMarkdown.clamped || itemsChanged;
+  const validSectionTokens =
+    !contentClamped && Number.isInteger(section.tokenEstimate) && section.tokenEstimate >= 0;
+  const tokenEstimate = validSectionTokens
+    ? section.tokenEstimate
+    : estimateHandheldTokenCount(clampedMarkdown.text) +
+      (clampedItems ?? []).reduce((sum, item) => sum + item.tokenEstimate, 0);
+
+  return {
+    section: {
+      providerKey: clampedKey.text,
+      title: clampedTitle.text,
+      priority,
+      markdown: clampedMarkdown.text,
+      ...(clampedItems === undefined ? {} : { items: clampedItems }),
+      included: section.included,
+      ...(section.required === undefined ? {} : { required: section.required }),
+      tokenEstimate,
+    },
+    reasons,
+  };
+}
+
 const make = Effect.gen(function* () {
   const providersRef = yield* Ref.make<ReadonlyMap<string, ContextReseedProvider>>(new Map());
 
@@ -88,6 +208,16 @@ const make = Effect.gen(function* () {
     const providers = yield* list();
     const collected = yield* Effect.forEach(providers, (provider) =>
       provider.collect(input).pipe(
+        Effect.flatMap((section) => {
+          if (section === null) return Effect.succeed(null);
+          const clamped = clampSection(section, provider.key);
+          if (clamped.reasons.length === 0) return Effect.succeed(clamped.section);
+          return Effect.logWarning("context reseed section exceeded schema limits; clamped", {
+            threadId: input.threadId,
+            providerKey: clamped.section.providerKey,
+            reasons: [...new Set(clamped.reasons)],
+          }).pipe(Effect.as(clamped.section));
+        }),
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
@@ -99,12 +229,21 @@ const make = Effect.gen(function* () {
         ),
       ),
     );
-    return collected
+    const sorted = collected
       .filter((section): section is ContextReseedSection => section !== null)
       .toSorted(
         (left, right) =>
           left.priority - right.priority || left.providerKey.localeCompare(right.providerKey),
       );
+    if (sorted.length > HANDHELD_COMPACTION_MAX_SECTIONS) {
+      yield* Effect.logWarning("context reseed sections exceeded limit; dropping excess sections", {
+        threadId: input.threadId,
+        totalSections: sorted.length,
+        maxSections: HANDHELD_COMPACTION_MAX_SECTIONS,
+      });
+      return sorted.slice(0, HANDHELD_COMPACTION_MAX_SECTIONS);
+    }
+    return sorted;
   });
 
   return ContextReseedRegistry.of({ register, list, collectAll });
