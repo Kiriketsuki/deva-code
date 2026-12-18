@@ -113,7 +113,11 @@ export function withCreationProvenance(
       } = command;
       return { ...rest, ...provenance };
     }
-    case "message.dispatch":
+    case "message.dispatch": {
+      // Only server-initiated handheld compaction reseed may bypass a compaction pause.
+      const { bypassCompactionPause: _bypassCompactionPause, ...rest } = command;
+      return { ...rest, ...provenance };
+    }
     case "runtime-request.respond":
     case "thread.fork":
     case "thread.merge_back":

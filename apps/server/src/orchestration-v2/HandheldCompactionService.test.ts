@@ -62,6 +62,7 @@ import * as HandheldCompactionStore from "./HandheldCompactionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 
 const BASE_TIME = DateTime.makeUnsafe("2026-12-19T00:00:00.000Z");
@@ -1585,6 +1586,95 @@ describe("HandheldCompactionService", () => {
   );
 
   it.effect(
+    "R2: cancelling a separate queued run while an active run is still running preserves the armed pending pause",
+    () =>
+      Effect.gen(function* () {
+        const activeRun: OrchestrationV2Run = {
+          id: RunId.make("run-r2-active"),
+          threadId: THREAD_ID,
+          ordinal: 1,
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus-5-5",
+          },
+          providerThreadId: PROVIDER_THREAD_ID,
+          userMessageId: MessageId.make("msg-r2-active"),
+          rootNodeId: NodeId.make("node-r2-active"),
+          activeAttemptId: RunAttemptId.make("attempt-r2-active"),
+          status: "running",
+          requestedAt: BASE_TIME,
+          startedAt: BASE_TIME,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        };
+        const cancelledQueuedRun: OrchestrationV2Run = {
+          ...activeRun,
+          id: RunId.make("run-r2-queued"),
+          ordinal: 2,
+          userMessageId: MessageId.make("msg-r2-queued"),
+          rootNodeId: NodeId.make("node-r2-queued"),
+          activeAttemptId: null,
+          status: "cancelled",
+          completedAt: BASE_TIME,
+        };
+        const harness = yield* makeHarness({
+          projection: makeProjection({ runs: [activeRun, cancelledQueuedRun] }),
+        });
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const service = yield* HandheldCompactionService.HandheldCompactionService;
+            const store = yield* HandheldCompactionStore.HandheldCompactionStore;
+            yield* service.startWatcher();
+            yield* Deferred.await(harness.watcherReady);
+
+            yield* harness.publishDomainEvent({
+              id: EventId.make("evt-r2-threshold"),
+              type: "provider-turn.updated",
+              threadId: THREAD_ID,
+              occurredAt: BASE_TIME,
+              payload: {
+                id: ProviderTurnId.make("turn-r2"),
+                providerThreadId: PROVIDER_THREAD_ID,
+                nodeId: NodeId.make("node-r2-active"),
+                runAttemptId: RunAttemptId.make("attempt-r2-active"),
+                nativeTurnRef: null,
+                ordinal: 1,
+                status: "running",
+                startedAt: BASE_TIME,
+                completedAt: null,
+                tokenUsage: {
+                  usedTokens: 150_000,
+                  maxTokens: 200_000,
+                  autoCompactThreshold: 160_000,
+                  updatedAt: DateTime.formatIso(BASE_TIME),
+                },
+              },
+            });
+
+            expect(yield* Deferred.await(harness.pendingPauseMarked)).toBe(THREAD_ID);
+            expect(yield* store.hasPendingPause(THREAD_ID)).toBe(true);
+
+            // Cancelling a separate queued run while activeRun is still running MUST NOT clear the pending pause.
+            yield* harness.publishDomainEvent({
+              id: EventId.make("evt-r2-cancel-queued"),
+              type: "run.updated",
+              threadId: THREAD_ID,
+              runId: cancelledQueuedRun.id,
+              occurredAt: BASE_TIME,
+              payload: cancelledQueuedRun,
+            });
+            yield* Effect.yieldNow;
+            expect(yield* store.hasPendingPause(THREAD_ID)).toBe(true);
+            expect(yield* store.isPaused(THREAD_ID)).toBe(true);
+          }),
+        ).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
     "F4: ignores usage observations from subagent or stale providerThreadId and when activeProviderThreadId is null",
     () =>
       Effect.gen(function* () {
@@ -1962,19 +2052,37 @@ describe("HandheldCompaction Orchestrator gates (F1, F3, F7)", () => {
         yield* handheldStore.markPendingPause(threadId);
         expect(yield* handheldStore.isPaused(threadId)).toBe(true);
 
-        // F3: Client-originated message.dispatch with bypassCompactionPause: true MUST still be queued and held!
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
+        // F3 / R1: Client-originated message.dispatch routed through WS provenance strips
+        // bypassCompactionPause and refuses client-spoofed creationSource: "server", so it
+        // MUST still be queued and held.
+        const rawForgedCommand = {
+          type: "message.dispatch" as const,
           commandId: CommandId.make("cmd-forged-bypass"),
           threadId,
           messageId: MessageId.make("msg-forged-bypass"),
           text: "Client trying to bypass compaction pause",
           attachments: [],
-          createdBy: "user",
-          creationSource: "web",
+          createdBy: "user" as const,
+          creationSource: "server" as const,
           bypassCompactionPause: true,
-          dispatchMode: { type: "start_immediately" },
-        });
+          dispatchMode: { type: "start_immediately" as const },
+        };
+        const sanitizedClientCommand = ThreadManagementService.withCreationProvenance(
+          rawForgedCommand,
+          {
+            createdBy: "user",
+            creationSource:
+              rawForgedCommand.creationSource !== "server"
+                ? rawForgedCommand.creationSource
+                : "web",
+          },
+        );
+        expect(sanitizedClientCommand.type).toBe("message.dispatch");
+        if (sanitizedClientCommand.type === "message.dispatch") {
+          expect(sanitizedClientCommand.bypassCompactionPause).toBeUndefined();
+          expect(sanitizedClientCommand.creationSource).toBe("web");
+        }
+        yield* orchestrator.dispatch(sanitizedClientCommand);
         const afterForged = yield* projections.getThreadProjection(threadId);
         expect(afterForged.runs).toHaveLength(1);
         const heldRun = afterForged.runs[0]!;
