@@ -22146,6 +22146,106 @@
       }
     ]
   ],
+  "c95d10041f4a5bba": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Checked handheld compaction status ", ["count"], " time"],
+        "other": ["Checked handheld compaction status ", ["count"], " times"]
+      }
+    ]
+  ],
+  "af512ec3f4a0699a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to check handheld compaction status ", ["count"], " time"],
+        "other": ["Tried to check handheld compaction status ", ["count"], " times"]
+      }
+    ]
+  ],
+  "c69ebc4b97dd04aa": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Started handheld compaction ", ["count"], " time"],
+        "other": ["Started handheld compaction ", ["count"], " times"]
+      }
+    ]
+  ],
+  "0f0cd5c61e92ef40": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to start handheld compaction ", ["count"], " time"],
+        "other": ["Tried to start handheld compaction ", ["count"], " times"]
+      }
+    ]
+  ],
+  "06679787e259123c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Updated the handheld compaction checklist ", ["count"], " time"],
+        "other": ["Updated the handheld compaction checklist ", ["count"], " times"]
+      }
+    ]
+  ],
+  "8129c742b2e3dcd3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to update the handheld compaction checklist ", ["count"], " time"],
+        "other": ["Tried to update the handheld compaction checklist ", ["count"], " times"]
+      }
+    ]
+  ],
+  "679aed90e4251621": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Confirmed handheld compaction reseed ", ["count"], " time"],
+        "other": ["Confirmed handheld compaction reseed ", ["count"], " times"]
+      }
+    ]
+  ],
+  "94492b997819201e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to confirm handheld compaction reseed ", ["count"], " time"],
+        "other": ["Tried to confirm handheld compaction reseed ", ["count"], " times"]
+      }
+    ]
+  ],
+  "9a676028a6c92ee1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Cancelled handheld compaction ", ["count"], " time"],
+        "other": ["Cancelled handheld compaction ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7a072cd65f47037a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to cancel handheld compaction ", ["count"], " time"],
+        "other": ["Tried to cancel handheld compaction ", ["count"], " times"]
+      }
+    ]
+  ],
   "c9dfe145a351c5d0": "Home Screen widget",
   "a789f67e42c92e5d": "Home Screen widgets aren't supported on this platform. The next version of the Deva Code phone app can add this widget.",
   "1d39176684bf17b3": "Couldn't insert skill instructions. Choose a complete, readable local skill file.",

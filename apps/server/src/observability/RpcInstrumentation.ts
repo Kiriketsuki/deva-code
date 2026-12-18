@@ -290,6 +290,13 @@ const RPC_AGGREGATES = {
   [WS_METHODS.subscribeAuthAccess]: "auth",
   [WS_METHODS.threadConstitutionGet]: "orchestration",
   [WS_METHODS.threadConstitutionUpdate]: "orchestration",
+  [WS_METHODS.handheldCompactionGet]: "handheldCompaction",
+  [WS_METHODS.handheldCompactionSubscribe]: "handheldCompaction",
+  [WS_METHODS.handheldCompactionStart]: "handheldCompaction",
+  [WS_METHODS.handheldCompactionRetryExtract]: "handheldCompaction",
+  [WS_METHODS.handheldCompactionMutate]: "handheldCompaction",
+  [WS_METHODS.handheldCompactionConfirmReseed]: "handheldCompaction",
+  [WS_METHODS.handheldCompactionCancel]: "handheldCompaction",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";
