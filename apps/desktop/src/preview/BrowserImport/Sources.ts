@@ -1,7 +1,7 @@
-import type { BrowserImportSourceId, BrowserImportSourceProfile } from "@t3tools/contracts";
-import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
+import type { BrowserImportSourceId, BrowserImportSourceProfile } from "@deva/contracts";
+import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
+import * as HostProcess from "@deva/shared/HostProcess";
+import { directoryCandidateNames } from "@deva/shared/directoryEntries";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

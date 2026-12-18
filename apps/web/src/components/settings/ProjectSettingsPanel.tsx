@@ -1,13 +1,13 @@
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { thrownErrorMessage } from "@deva/client-runtime/errors";
 import { useComposerMenuState } from "../chat/useComposerMenuState";
 
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@deva/contracts";
 import { useEnvironmentsWithScope } from "../../state/session";
-import { mapAtomCommandResult, settlePromise } from "@t3tools/client-runtime/state/runtime";
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
-import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
+import { mapAtomCommandResult, settlePromise } from "@deva/client-runtime/state/runtime";
+import { scopeProjectRef, scopeThreadRef } from "@deva/client-runtime/environment";
+import { planProjectRemoval } from "@deva/client-runtime/state/projects";
+import { type EnvironmentId, type SidebarProjectGroupingMode } from "@deva/contracts";
 import {
   checkProjectAccess,
   reportProjectFailure,
@@ -26,7 +26,7 @@ import { readLocalApi } from "../../localApi";
 import {
   derivePhysicalProjectKey,
   SCRATCH_PROJECT_TITLE,
-} from "@t3tools/client-runtime/state/project-grouping";
+} from "@deva/client-runtime/state/project-grouping";
 import {
   PROJECT_GROUPING_MODE_LABELS,
   withProjectGroupingOverride,
@@ -68,7 +68,7 @@ import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
 import { readUnloadedThreadCount } from "../../state/olderSettledShelf";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentShell } from "../../state/shell";
-import { shellSnapshotSequence } from "@t3tools/client-runtime/state/shell";
+import { shellSnapshotSequence } from "@deva/client-runtime/state/shell";
 import { settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { TooltipPath } from "../ui/tooltip";

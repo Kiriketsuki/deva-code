@@ -1,4 +1,4 @@
-import { AuthFilesystemWriteScope, EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { AuthFilesystemWriteScope, EnvironmentId, ProjectId } from "@deva/contracts";
 import { describe, it } from "@effect/vitest";
 
 import type { EnvironmentProject } from "../src/state/models.ts";

@@ -10,8 +10,8 @@ import * as NodeZlib from "node:zlib";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { mergeUsage } from "@t3tools/shared/usageMerge";
+import * as HostProcess from "@deva/shared/HostProcess";
+import { mergeUsage } from "@deva/shared/usageMerge";
 import {
   EnvironmentId,
   ProviderDriverKind,
@@ -20,7 +20,7 @@ import {
   UsageDay,
   type UsageSummary,
   type UsageSummaryInput,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as Duration from "effect/Duration";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -46,7 +46,7 @@ import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import * as AntigravityUsage from "../provider/Drivers/AntigravityUsage.ts";
 import * as ProviderHostLive from "../provider/ProviderHostLive.ts";
-import { totalTokens } from "@t3tools/provider-core/server/usage";
+import { totalTokens } from "@deva/provider-core/server/usage";
 import * as UsageService from "./UsageService.ts";
 import { SCAN_CACHE_FILE_NAME } from "./usageScanCache.ts";
 
@@ -2146,7 +2146,7 @@ describe("UsageService", () => {
       );
 
       let orphanedAt: number | undefined;
-      // oxlint-disable-next-line t3code/no-polling-loop-in-tests -- Fixed-count scheduler interruption matrix; each iteration exercises a different interruption point.
+      // oxlint-disable-next-line deva/no-polling-loop-in-tests -- Fixed-count scheduler interruption matrix; each iteration exercises a different interruption point.
       for (let interruptAt = 1; interruptAt <= 31; interruptAt += 1) {
         const tasks: Array<() => void> = [];
         const dispatcher: Scheduler.SchedulerDispatcher = {

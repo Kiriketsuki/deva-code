@@ -1,1 +1,1 @@
-export { createWorkspaceConnectionAtoms } from "@t3tools/client-runtime/state/workspace";
+export { createWorkspaceConnectionAtoms } from "@deva/client-runtime/state/workspace";

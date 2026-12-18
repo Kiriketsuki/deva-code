@@ -1,10 +1,10 @@
-import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
-import { MessageId, type TurnItemId } from "@t3tools/contracts";
-import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
+import { shouldPreserveAssistantLineBreaks } from "@deva/shared/assistantInsights";
+import { MessageId, type TurnItemId } from "@deva/contracts";
+import { canForkProjectedAssistantItem } from "@deva/client-runtime/state/thread-workflows";
 import {
   agentDelegateWorktrees,
   agentWorkingDirectories,
-} from "@t3tools/client-runtime/workspace-basename-lookup";
+} from "@deva/client-runtime/workspace-basename-lookup";
 import { T, useGT, useMessages } from "gt-react";
 import { use, useState } from "react";
 import { type ChatMessage } from "../../types";
@@ -45,7 +45,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
   return (
     <>
       <div className="relative min-w-0 px-1 py-0.5">
-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name */}
+        {/* oxlint-disable-next-line deva/no-untranslated-copy -- product name */}
         <MessageAuthorHeading>Deva Code</MessageAuthorHeading>
         <div data-thread-find-text="true">
           <AssistantCitationSource
@@ -144,7 +144,7 @@ export function SentMessageTimelineRow({
 
   return (
     <div className="min-w-0 px-1 py-0.5">
-      {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name */}
+      {/* oxlint-disable-next-line deva/no-untranslated-copy -- product name */}
       <MessageAuthorHeading>Deva Code</MessageAuthorHeading>
       {/* Sent messages have no message id; citations name their turn item instead. */}
       <AssistantCitationSource

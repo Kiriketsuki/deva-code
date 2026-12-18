@@ -1,8 +1,5 @@
-import {
-  t3ConnectTroubleshootingUrl,
-  type T3ConnectTroubleshootingSection,
-} from "@t3tools/contracts";
-import type { RelayEnvironmentStatusResponse } from "@t3tools/contracts/relay";
+import { t3ConnectTroubleshootingUrl, type T3ConnectTroubleshootingSection } from "@deva/contracts";
+import type { RelayEnvironmentStatusResponse } from "@deva/contracts/relay";
 import * as DateTime from "effect/DateTime";
 
 import type {

@@ -7,13 +7,13 @@ import {
   ProviderInstanceId,
   type RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
-} from "@t3tools/provider-core/server/subagentProjection";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+} from "@deva/provider-core/server/subagentProjection";
+import { resolveProjectSettings } from "@deva/shared/projectSettings";
+import { resolveNewThreadModelSelection } from "@deva/shared/usageLimits";
 import * as Digest from "effect/crypto/Digest";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -41,7 +41,7 @@ import {
 } from "./WorkflowAgents.ts";
 import { noteReference } from "./runReferences.ts";
 import { type IssueAddress, linkedPullRequestReferences, WorkflowForge } from "./WorkflowForge.ts";
-import { withoutRoutineSpans } from "@t3tools/shared/observability";
+import { withoutRoutineSpans } from "@deva/shared/observability";
 
 // A turn can run for hours. Each look is bounded so a wait that lost its event is asked again.
 const WAIT_SLICE = Duration.minutes(10);

@@ -76,7 +76,7 @@ export class RelayConfiguration extends Context.Service<
     readonly defaultMaxTunnels?: number;
     readonly t3Chat?: T3ChatSettings;
   }
->()("t3code-relay/Config/RelayConfiguration") {}
+>()("deva-relay/Config/RelayConfiguration") {}
 
 export const layer = (configuration: RelayConfiguration["Service"]) =>
   Layer.succeed(RelayConfiguration, RelayConfiguration.of(configuration));

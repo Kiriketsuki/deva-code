@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+} from "@deva/client-runtime/state/runtime";
 import {
   AgentSessionSource,
   AuthOrchestrationOperateScope,
@@ -10,8 +10,8 @@ import {
   type EnvironmentId,
   type ProjectId,
   type ThreadId,
-} from "@t3tools/contracts";
-import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
+} from "@deva/contracts";
+import { normalizeProjectPathForComparison } from "@deva/shared/path";
 import { Link } from "@tanstack/react-router";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";

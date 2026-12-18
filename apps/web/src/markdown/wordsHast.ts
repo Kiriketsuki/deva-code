@@ -7,21 +7,21 @@ import {
 import wordsWasm from "@pierre/words/wasm";
 import { decodeHTML, decodeHTMLAttribute } from "entities";
 import { find, html as htmlSchema, svg as svgSchema } from "property-information";
-import { resolveCodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
-import { resolveCodexFileCitationLink } from "@t3tools/shared/codexFileCitations";
-import type { ReferenceAutolink } from "@t3tools/client-runtime/source-control-clients";
-import { expandGithubEmojiAliases } from "@t3tools/client-runtime/pull-request-markdown";
-import { resolveChangeRequestMediaUrl } from "@t3tools/client-runtime/pull-request-references";
-import { expandIndentedCodeTabs } from "@t3tools/shared/markdownListIndentation";
-import { taskListMarkerOffset } from "@t3tools/shared/markdownTaskEdits";
-import { GITHUB_ALERT_MARKER } from "@t3tools/shared/markdownGithubAlerts";
-import { isWindowsDrivePath } from "@t3tools/shared/path";
-import { absoluteFilePathMatches, escapeFileLinkDollars } from "@t3tools/shared/markdownLinks";
+import { resolveCodexArtifactTemplate } from "@deva/shared/codexArtifactTemplates";
+import { resolveCodexFileCitationLink } from "@deva/shared/codexFileCitations";
+import type { ReferenceAutolink } from "@deva/client-runtime/source-control-clients";
+import { expandGithubEmojiAliases } from "@deva/client-runtime/pull-request-markdown";
+import { resolveChangeRequestMediaUrl } from "@deva/client-runtime/pull-request-references";
+import { expandIndentedCodeTabs } from "@deva/shared/markdownListIndentation";
+import { taskListMarkerOffset } from "@deva/shared/markdownTaskEdits";
+import { GITHUB_ALERT_MARKER } from "@deva/shared/markdownGithubAlerts";
+import { isWindowsDrivePath } from "@deva/shared/path";
+import { absoluteFilePathMatches, escapeFileLinkDollars } from "@deva/shared/markdownLinks";
 import {
   rehypeNormalizeLocalFileLinks,
   rehypePreserveImageSourceMeta,
   sanitizeChatHast,
-} from "@t3tools/shared/markdownHast";
+} from "@deva/shared/markdownHast";
 
 import { rehypeChipPunctuation } from "../components/chat/markdownChipPunctuation";
 import { rehypeHeadingIds } from "../components/chat/markdownFragments";

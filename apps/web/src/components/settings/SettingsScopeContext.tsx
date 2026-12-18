@@ -3,8 +3,8 @@ import {
   LEGACY_T3_PROJECT_FILE_NAME,
   T3_PROJECT_FILE_NAME,
   type T3ProjectFile,
-} from "@t3tools/contracts";
-import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
+} from "@deva/contracts";
+import { parseT3ProjectFile } from "@deva/shared/t3ProjectFile";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useMessages } from "gt-react";

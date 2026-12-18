@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { toggleThreadGroupCollapse } from "@t3tools/client-runtime/state/thread-groups";
-import type { ThreadListGroupHeading } from "@t3tools/client-runtime/state/thread-list";
+import { toggleThreadGroupCollapse } from "@deva/client-runtime/state/thread-groups";
+import type { ThreadListGroupHeading } from "@deva/client-runtime/state/thread-list";
 import { AsyncResult } from "effect/reactivity";
 import { useMemo } from "react";
 

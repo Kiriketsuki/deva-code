@@ -1,11 +1,11 @@
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@deva/client-runtime/environment";
 import {
   normalizeProviderAccentColor,
   resolveProviderInstanceDisplayName,
   shouldShowInstanceBadge,
-} from "@t3tools/client-runtime/state/provider-instance-display";
-import { resolveSubagentMetadata } from "@t3tools/client-runtime/state/subagent-display";
-import { formatSubagentEffort } from "@t3tools/client-runtime/state/thread-execution";
+} from "@deva/client-runtime/state/provider-instance-display";
+import { resolveSubagentMetadata } from "@deva/client-runtime/state/subagent-display";
+import { formatSubagentEffort } from "@deva/client-runtime/state/thread-execution";
 import type {
   EnvironmentId,
   OrchestrationProjectShell,
@@ -14,7 +14,7 @@ import type {
   ProjectId,
   ProviderInstanceId,
   ServerConfig,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import { msg, T, useMessages, Var } from "gt-react-native";
 import type { ComponentProps, ReactNode } from "react";
 import { View } from "react-native";

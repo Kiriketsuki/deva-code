@@ -37,7 +37,7 @@ export class IdentityProvider extends Context.Service<
       userId: string,
     ) => Effect.Effect<IdentityUserEmails, IdentityProviderError>;
   }
->()("t3code-relay/auth/IdentityProvider") {}
+>()("deva-relay/auth/IdentityProvider") {}
 
 const makeClerk = Effect.gen(function* () {
   const config = yield* RelayConfiguration.RelayConfiguration;

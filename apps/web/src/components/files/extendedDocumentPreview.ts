@@ -1,9 +1,9 @@
 import { pipe } from "effect/Function";
-import { IMAGE_DIMENSIONS_HEADER_BYTES } from "@t3tools/shared/imageDimensions";
-import { notebookOutputGroups, notebookStreamText } from "@t3tools/shared/notebookOutput";
+import { IMAGE_DIMENSIONS_HEADER_BYTES } from "@deva/shared/imageDimensions";
+import { notebookOutputGroups, notebookStreamText } from "@deva/shared/notebookOutput";
 import { decodeHTMLAttribute } from "entities";
 import type JSZip from "jszip";
-import { terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
+import { terminalOutputPlainText } from "@deva/shared/terminalOutput";
 
 import { base64Bytes } from "../../lib/base64";
 import { type OfficeWorkerResult, type NotebookCell } from "./officePreviewProtocol";
@@ -820,7 +820,7 @@ const RTF_CHARACTERS = new Map([
   ["-", "\u00ad"],
   ["tab", "\t"],
   ["endash", "–"],
-  // oxlint-disable-next-line t3code/no-em-dash-copy -- Preserve the RTF document's punctuation.
+  // oxlint-disable-next-line deva/no-em-dash-copy -- Preserve the RTF document's punctuation.
   ["emdash", "—"],
   ["bullet", "•"],
   ["lquote", "‘"],

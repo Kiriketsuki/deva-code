@@ -11,12 +11,12 @@ import {
   ProviderInstanceId,
   RuntimeRequestId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";

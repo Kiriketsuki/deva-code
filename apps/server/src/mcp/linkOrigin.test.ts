@@ -19,9 +19,9 @@ import {
   type ThreadGroup,
   TurnItemId,
   withMessageSenderNote,
-} from "@t3tools/contracts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { makeSubagentChildThread } from "@t3tools/provider-core/server/subagentProjection";
+} from "@deva/contracts";
+import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
+import { makeSubagentChildThread } from "@deva/provider-core/server/subagentProjection";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

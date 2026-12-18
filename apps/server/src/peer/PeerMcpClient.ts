@@ -5,7 +5,7 @@ import {
   type ProviderInteractionMode,
   type OrchestrationV2LinkedSender,
   type RuntimeMode,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -332,7 +332,7 @@ const make = Effect.gen(function* () {
       ).pipe(
         Effect.mapError(
           () =>
-            // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; the peer's malformed answer is not relayed to the agent
+            // oxlint-disable-next-line deva/require-error-cause -- MCP wire failure with no cause field; the peer's malformed answer is not relayed to the agent
             new OrchestratorMcpFailure({
               code: "orchestration_error",
               message: "The linked environment answered in an unexpected shape.",
@@ -371,7 +371,7 @@ const make = Effect.gen(function* () {
         Effect.map(Result.succeed),
         Effect.mapError(
           () =>
-            // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; the peer's malformed answer is not relayed to the agent
+            // oxlint-disable-next-line deva/require-error-cause -- MCP wire failure with no cause field; the peer's malformed answer is not relayed to the agent
             new OrchestratorMcpFailure({
               code: "orchestration_error",
               message:

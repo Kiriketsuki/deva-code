@@ -72,14 +72,14 @@ import {
   resolveProjectProviderInstanceEnabled,
   liveQuestionRequestIds,
   SECRET_REQUEST_UNSAVED_NOTE,
-} from "@t3tools/contracts";
-import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
-import { formatThreadLink } from "@t3tools/shared/threadLinks";
-import { threadPullRequestUpdatedAtMs } from "@t3tools/shared/threadPullRequests";
+} from "@deva/contracts";
+import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@deva/shared/model";
+import { backgroundWorkHoldsCompletion } from "@deva/shared/orchestrationV2PendingBackgroundWork";
+import { runRanAfter } from "@deva/shared/orchestrationV2ThreadError";
+import { resolveProjectSettings } from "@deva/shared/projectSettings";
+import { resolveModelFavoriteSlug } from "@deva/shared/serverSettings";
+import { formatThreadLink } from "@deva/shared/threadLinks";
+import { threadPullRequestUpdatedAtMs } from "@deva/shared/threadPullRequests";
 import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
@@ -105,7 +105,7 @@ import {
   delegatedTaskProgress,
   delegatedTaskReportRuns,
   monitorUpdateRunIds,
-} from "@t3tools/provider-core/server/subagentProjection";
+} from "@deva/provider-core/server/subagentProjection";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,

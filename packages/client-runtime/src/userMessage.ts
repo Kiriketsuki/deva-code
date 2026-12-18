@@ -9,17 +9,17 @@ import {
   type OrchestrationV2UserMessageInputIntent,
   type ReviewCommentContextRecord,
   ScheduledTaskId,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import {
   collectComposerContextReferences,
   isAttachmentOnlyBootstrapPrompt,
   replaceComposerContextReferences,
-} from "@t3tools/shared/composerContextReferences";
-import { filePreviewKind } from "@t3tools/shared/filePreview";
-import { imageMimeType } from "@t3tools/shared/image";
-import { isFileQuoteReviewComment } from "@t3tools/shared/reviewCommentFormat";
-import { voiceMessageDuration } from "@t3tools/shared/speech";
-import { videoMimeType } from "@t3tools/shared/video";
+} from "@deva/shared/composerContextReferences";
+import { filePreviewKind } from "@deva/shared/filePreview";
+import { imageMimeType } from "@deva/shared/image";
+import { isFileQuoteReviewComment } from "@deva/shared/reviewCommentFormat";
+import { voiceMessageDuration } from "@deva/shared/speech";
+import { videoMimeType } from "@deva/shared/video";
 import { msg } from "gt-i18n";
 
 /** The working row while T3 Code's own compaction runs. */

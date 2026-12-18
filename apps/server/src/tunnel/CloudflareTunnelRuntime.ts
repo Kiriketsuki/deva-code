@@ -1,7 +1,7 @@
-import type { CloudflareTunnelMode } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as RelayClient from "@t3tools/shared/relayClient";
-import { formatHostForUrl, isWildcardHost } from "@t3tools/shared/hostClassification";
+import type { CloudflareTunnelMode } from "@deva/contracts";
+import * as HostProcess from "@deva/shared/HostProcess";
+import * as RelayClient from "@deva/shared/relayClient";
+import { formatHostForUrl, isWildcardHost } from "@deva/shared/hostClassification";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";

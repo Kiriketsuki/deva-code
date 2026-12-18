@@ -10,7 +10,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as DateTime from "effect/DateTime";
 
 import {

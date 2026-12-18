@@ -1,4 +1,4 @@
-import { ProviderSetupError, TextGenerationError } from "@t3tools/contracts";
+import { ProviderSetupError, TextGenerationError } from "@deva/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -20,9 +20,9 @@ import {
   ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
   isAntigravitySignInRequiredError,
 } from "../provider/antigravityAuthSupport.ts";
-import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import { collectSessionConfigOptionValues } from "@t3tools/provider-acp/server/runtimeModel";
-import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
+import type * as AcpSessionRuntime from "@deva/provider-acp/server/AcpSessionRuntime";
+import { collectSessionConfigOptionValues } from "@deva/provider-acp/server/runtimeModel";
+import * as TextGenerationOperations from "@deva/provider-core/server/textGenerationOperations";
 
 import { isAntigravityTextGenerationAvailable } from "../provider/acp/AntigravityConfig.ts";
 export { isAntigravityTextGenerationAvailable };

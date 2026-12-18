@@ -1,13 +1,13 @@
-import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
-import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { ThreadStructureVisibleTurnItem } from "@deva/client-runtime/state/shell";
+import { turnItemDetailRevision } from "@deva/client-runtime/work-log/item-detail";
+import { scopedThreadKey } from "@deva/client-runtime/environment";
 import {
   trimAsciiWhitespace,
   type RunId,
   type ScopedThreadRef,
   type ThreadId,
   type TurnItemId,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -248,7 +248,7 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
         }),
     }),
     {
-      name: "t3code:diff-panel-state:v1",
+      name: "deva:diff-panel-state:v1",
       version: 2,
       storage: createJSONStorage(() =>
         resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),

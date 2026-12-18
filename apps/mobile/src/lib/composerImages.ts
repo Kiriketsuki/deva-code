@@ -1,8 +1,8 @@
 import {
   clampFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
-} from "@t3tools/client-runtime/state/attachments";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+} from "@deva/client-runtime/state/attachments";
+import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import {
   isProviderSendTurnSupportedImageMimeType,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -11,8 +11,8 @@ import {
   type EnvironmentId,
   type PastedTextAttachmentSource,
   type UploadChatImageAttachment,
-} from "@t3tools/contracts";
-import type { AttachmentUploadStatus } from "@t3tools/client-runtime/state/attachment-uploads";
+} from "@deva/contracts";
+import type { AttachmentUploadStatus } from "@deva/client-runtime/state/attachment-uploads";
 import type { ImagePickerResult } from "expo-image-picker";
 import type { DocumentPickerResult } from "expo-document-picker";
 import { getMessages, msg } from "gt-react-native";
@@ -23,9 +23,9 @@ import {
   resolveOwnedComposerAttachmentFileUri,
   isDocumentPickerCacheFile,
 } from "./composerAttachmentFiles";
-import { imageMimeType, imageMimeTypeFromBytes } from "@t3tools/shared/image";
-import { voiceMessageDuration } from "@t3tools/shared/speech";
-import { videoMimeType } from "@t3tools/shared/video";
+import { imageMimeType, imageMimeTypeFromBytes } from "@deva/shared/image";
+import { voiceMessageDuration } from "@deva/shared/speech";
+import { videoMimeType } from "@deva/shared/video";
 import {
   fitComposerImage,
   fitComposerImageFile,

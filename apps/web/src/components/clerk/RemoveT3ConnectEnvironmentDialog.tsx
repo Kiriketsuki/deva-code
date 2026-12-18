@@ -1,5 +1,5 @@
-import { Discovery } from "@t3tools/client-runtime/relay";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { Discovery } from "@deva/client-runtime/relay";
+import type { EnvironmentId } from "@deva/contracts";
 import { T, useGT, Var } from "gt-react";
 import { useState } from "react";
 

@@ -1,19 +1,16 @@
-import {
-  appendTrackedFolders,
-  suggestedTrackedFolders,
-} from "@t3tools/client-runtime/state/projects";
+import { appendTrackedFolders, suggestedTrackedFolders } from "@deva/client-runtime/state/projects";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+} from "@deva/client-runtime/state/runtime";
+import type { EnvironmentProject } from "@deva/client-runtime/state/shell";
 import {
   AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   PROJECT_TRACKED_FOLDERS_MAX,
   type ProjectTrackedFolder,
   type WorkspaceFolderState,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import { msg, T, useGT, useMessages, type Msg } from "gt-react-native";
 import { useState } from "react";
 import { Pressable } from "react-native";

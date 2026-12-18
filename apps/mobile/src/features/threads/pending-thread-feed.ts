@@ -1,11 +1,11 @@
-import { isCompactionCommandMessage } from "@t3tools/contracts";
+import { isCompactionCommandMessage } from "@deva/contracts";
 import {
   LIVE_ACTIVITY_ROW_ID,
   type ThreadFeedEntry,
-} from "@t3tools/client-runtime/work-log/thread-feed";
+} from "@deva/client-runtime/work-log/thread-feed";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { threadHasCaughtUpTo } from "@t3tools/client-runtime/state/threads";
-import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
+import { threadHasCaughtUpTo } from "@deva/client-runtime/state/threads";
+import { resolveUserMessageGrouping } from "@deva/client-runtime/user-message";
 import { mSource, msg } from "gt-react-native";
 
 import type { MessageResolver } from "../../i18n/messages";

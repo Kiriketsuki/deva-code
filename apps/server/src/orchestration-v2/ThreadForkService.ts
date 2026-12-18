@@ -11,7 +11,7 @@ import {
   OrchestrationV2ThreadProjection,
   ThreadGroup,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

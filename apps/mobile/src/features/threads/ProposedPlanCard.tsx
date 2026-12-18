@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
-import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@t3tools/shared/proposedPlanText";
+} from "@deva/client-runtime/state/runtime";
+import type { EnvironmentId } from "@deva/contracts";
+import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@deva/shared/proposedPlanText";
 import { useMessages, useGT } from "gt-react-native";
 
 import { useRef, useState, type ReactNode } from "react";

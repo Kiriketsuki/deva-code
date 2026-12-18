@@ -18,17 +18,17 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   OrchestrationV2UserInputQuestion,
-} from "@t3tools/contracts";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import { PROMPT_SUGGESTION_INSTRUCTION } from "@t3tools/provider-core/server/promptSuggestion";
-import { handoffBudget } from "@t3tools/provider-core/server/handoffBudget";
-import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
-import { AgentScope } from "@t3tools/shared/AgentScope";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { compactDynamicToolOutput, toolOutputImages } from "@t3tools/shared/toolOutput";
+} from "@deva/contracts";
+import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
+import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
+import type * as ProviderContinuationRequests from "@deva/provider-core/server/ProviderContinuationRequests";
+import * as ProviderHost from "@deva/provider-core/server/ProviderHost";
+import { PROMPT_SUGGESTION_INSTRUCTION } from "@deva/provider-core/server/promptSuggestion";
+import { handoffBudget } from "@deva/provider-core/server/handoffBudget";
+import * as AdapterHarness from "@deva/provider-testing/adapterHarness";
+import { AgentScope } from "@deva/shared/AgentScope";
+import * as HostProcess from "@deva/shared/HostProcess";
+import { compactDynamicToolOutput, toolOutputImages } from "@deva/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";

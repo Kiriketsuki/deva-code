@@ -1,18 +1,18 @@
-import { type AntigravitySettings, ProviderInstanceId, UsageReadError } from "@t3tools/contracts";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { type AntigravitySettings, ProviderInstanceId, UsageReadError } from "@deva/contracts";
+import { expandHomePath } from "@deva/provider-core/server/pathExpansion";
+import * as ProviderHost from "@deva/provider-core/server/ProviderHost";
 import type {
   ProviderUsageInstance,
   ProviderUsageReader,
   ProviderUsageScan,
-} from "@t3tools/provider-core/server/usage";
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+} from "@deva/provider-core/server/usage";
+import { writeFileStringAtomically } from "@deva/shared/atomicWrite";
+import * as HostProcess from "@deva/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
-import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
+import { directoryCandidateNames } from "@deva/shared/directoryEntries";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -180,7 +180,7 @@ const make = Effect.gen(function* () {
       readonly files: readonly {
         readonly root: string;
         readonly path: string;
-        readonly records: readonly import("@t3tools/provider-core/server/usage").UsageRecord[];
+        readonly records: readonly import("@deva/provider-core/server/usage").UsageRecord[];
       }[];
       readonly errors: readonly string[];
       readonly existingDirs: ReadonlySet<string>;

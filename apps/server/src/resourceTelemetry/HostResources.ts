@@ -8,16 +8,16 @@ import type {
   HostPressureLevel,
   HostPressureSevereSince,
   HostResourcesSnapshot,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import {
   CALM_HOST_PRESSURE,
   HOST_PRESSURE_KINDS,
   hostPressureRanking,
   ThreadId,
-} from "@t3tools/contracts";
-import * as AgentScope from "@t3tools/shared/AgentScope";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
+} from "@deva/contracts";
+import * as AgentScope from "@deva/shared/AgentScope";
+import * as HostProcess from "@deva/shared/HostProcess";
+import { windowsPowerShellPath } from "@deva/shared/windowsSystem";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

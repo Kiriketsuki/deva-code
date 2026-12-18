@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@deva/contracts";
 import { expect, it } from "vite-plus/test";
 
 import "~/index.css";

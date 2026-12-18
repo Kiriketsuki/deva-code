@@ -12,7 +12,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2ProviderSession,
   type ProviderAuthState,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -24,8 +24,8 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { AcpProviderCapabilities } from "@t3tools/provider-acp/server/adapter";
-import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import { AcpProviderCapabilities } from "@deva/provider-acp/server/adapter";
+import type { ProviderInstance } from "@deva/provider-core/server/driver";
 import * as ProviderAuthService from "./ProviderAuthService.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 

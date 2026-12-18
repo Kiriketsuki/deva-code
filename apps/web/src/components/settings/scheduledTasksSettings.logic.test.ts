@@ -5,7 +5,7 @@ import {
   ScheduledTaskId,
   ThreadId,
   type ScheduledTask,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type {

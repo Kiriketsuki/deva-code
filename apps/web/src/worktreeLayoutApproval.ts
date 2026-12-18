@@ -1,12 +1,12 @@
-import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
-import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { managedCapabilityDenial } from "@deva/client-runtime/contract-labels";
+import { runAtomCommand, squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
 import {
   AuthFilesystemReadScope,
   AuthTerminalOperateScope,
   type EnvironmentId,
   type ProjectId,
   type WorktreeLayoutCommand,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import { getMessages, msg } from "gt-react";
 
 import { appAtomRegistry } from "./rpc/atomRegistry";

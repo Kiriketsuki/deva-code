@@ -1,11 +1,11 @@
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import { useMessages, T, useGT } from "gt-react-native";
 
 import { Button } from "./ui/Button";
-import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { settlePromise, squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import * as Dialog from "./ui/Dialog";
-import type { ComposerContextRecord, EnvironmentId } from "@t3tools/contracts";
+import type { ComposerContextRecord, EnvironmentId } from "@deva/contracts";
 import { Pressable, View } from "react-native";
 import { Image } from "expo-image";
 import { use, useEffect, useId, useRef, useState } from "react";
@@ -50,7 +50,7 @@ export function ComposerContextAttachment(props: {
   const [previewOpen, setPreviewOpen] = useState(false);
   const sheetOpen = use(SheetOpenContext);
   const shareRequest = useRef<AbortController | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- aborts the in-flight share once its sheet starts closing or unmounts
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- aborts the in-flight share once its sheet starts closing or unmounts
   useEffect(() => {
     if (!sheetOpen) shareRequest.current?.abort();
     return () => shareRequest.current?.abort();

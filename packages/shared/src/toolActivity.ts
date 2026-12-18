@@ -1,4 +1,4 @@
-import type { OrchestrationV2Notification, ToolLifecycleItemType } from "@t3tools/contracts";
+import type { OrchestrationV2Notification, ToolLifecycleItemType } from "@deva/contracts";
 
 // The single-command summary written by backgroundWorkNotification, including optional exit code.
 export function commandNotificationLabel(

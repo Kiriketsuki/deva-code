@@ -9,8 +9,8 @@ import {
   type PeerLinkSummary,
   resolveEnvironmentMachineKind,
   type ServerConfig,
-} from "@t3tools/contracts";
-import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
+} from "@deva/contracts";
+import { isLocalLoopbackHost } from "@deva/shared/hostClassification";
 import * as Option from "effect/Option";
 
 import {

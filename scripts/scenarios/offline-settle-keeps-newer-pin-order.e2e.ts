@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-import { CommandId, ThreadId } from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@deva/contracts";
 import { expect } from "e2e";
 import * as Effect from "effect/Effect";
 
@@ -35,7 +35,7 @@ test(
     );
 
     await browser.addInitScript(() => {
-      localStorage.setItem("t3code:sidebar:settled-expanded", "true");
+      localStorage.setItem("deva:sidebar:settled-expanded", "true");
       const sockets = new Set<WebSocket>();
       let offline = false;
       Object.defineProperty(navigator, "onLine", { get: () => !offline });

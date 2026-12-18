@@ -15,8 +15,8 @@ import {
   UsageLimitSourceConfig,
   UsageLimitSourceId,
   type SettingsSecretValue,
-} from "@t3tools/contracts";
-import { createModelSelection } from "@t3tools/shared/model";
+} from "@deva/contracts";
+import { createModelSelection } from "@deva/shared/model";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -34,13 +34,13 @@ import {
   defineSecretProvider,
   makeSecretProviderDefinitionRegistry,
   type SecretProviderDefinitionRegistry,
-} from "@t3tools/secret-provider-core/shared/definition";
+} from "@deva/secret-provider-core/shared/definition";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import { sourceControlHostSecretName } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as ServerConfig from "./config.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
+import { writeFileStringAtomically } from "@deva/shared/atomicWrite";
+import { redactConfiguredUrl } from "@deva/shared/httpObservability";
 import * as ServerSettingsModule from "./serverSettings.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";

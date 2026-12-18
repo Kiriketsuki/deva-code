@@ -1,8 +1,8 @@
 import {
   worktreeRepositoryChoices,
   type WorktreeRepositoryChoice,
-} from "@t3tools/client-runtime/state/thread-repositories";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+} from "@deva/client-runtime/state/thread-repositories";
+import type { EnvironmentProject } from "@deva/client-runtime/state/shell";
 
 import { filesystemEnvironment } from "./filesystem";
 import { useEnvironmentQuery } from "./query";

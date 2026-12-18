@@ -33,11 +33,8 @@ import {
   type WorkflowRunsAboutInput,
   type WorkflowRunsSnapshot,
   WS_METHODS,
-} from "@t3tools/contracts";
-import {
-  KEYBINDINGS_DEFAULTS_DIGEST,
-  mergeWithDefaultKeybindings,
-} from "@t3tools/shared/keybindings";
+} from "@deva/contracts";
+import { KEYBINDINGS_DEFAULTS_DIGEST, mergeWithDefaultKeybindings } from "@deva/shared/keybindings";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";

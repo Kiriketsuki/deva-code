@@ -16,12 +16,12 @@ import {
   type ProviderUserInputAnswers,
   type RuntimeMode,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import {
   ACP_EMPTY_OPTION_VALUE,
   ACP_LITERAL_EMPTY_OPTION_VALUE,
-} from "@t3tools/provider-acp/server/sessionConfig";
-import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
+} from "@deva/provider-acp/server/sessionConfig";
+import type * as AcpSessionRuntime from "@deva/provider-acp/server/AcpSessionRuntime";
 import {
   AcpProviderCapabilities,
   type AcpAdapterExtensionContext,
@@ -33,7 +33,7 @@ import {
   acpScopedNativeId,
   acpToolCallDiffPatch,
   makeAcpAdapter,
-} from "@t3tools/provider-acp/server/adapter";
+} from "@deva/provider-acp/server/adapter";
 import {
   acpRequestError,
   acpTransportError,
@@ -42,7 +42,7 @@ import {
   type FakeAcpRuntimeAttachment,
   type FakeAcpRuntimeController,
   type FakeAcpRuntimeOptions,
-} from "@t3tools/provider-acp/testing";
+} from "@deva/provider-acp/testing";
 import {
   acpRegistryPromptFailure,
   extractCopilotSubagentUpdate,
@@ -51,14 +51,14 @@ import {
   normalizeDevinSessionUpdate,
   normalizeDevinToolCall,
   registerMistralVibeAcpExtensions,
-} from "@t3tools/provider-acp-registry/testing";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
-import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
+} from "@deva/provider-acp-registry/testing";
+import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
+import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
+import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
+import type * as ProviderContinuationRequests from "@deva/provider-core/server/ProviderContinuationRequests";
+import * as ProviderHost from "@deva/provider-core/server/ProviderHost";
+import * as AdapterHarness from "@deva/provider-testing/adapterHarness";
+import { resolveSelfInvocation } from "@deva/shared/nodeRuntime";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";

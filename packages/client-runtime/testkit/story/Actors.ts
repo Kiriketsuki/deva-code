@@ -2,7 +2,7 @@ import {
   EnvironmentId,
   type ExecutionEnvironmentDescriptor,
   type ServerConfigStreamEvent,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

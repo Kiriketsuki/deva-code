@@ -1,7 +1,7 @@
 import "vite-plus/test/config";
 import * as NodeOS from "node:os";
 
-import type { DesktopBridge } from "@t3tools/contracts";
+import type { DesktopBridge } from "@deva/contracts";
 import { defaultInclude, defineConfig } from "vite-plus";
 import { Rolldown } from "vite-plus/pack";
 
@@ -18,7 +18,7 @@ const shouldLaunchElectronAfterPack = process.env.DEVA_DESKTOP_DEV === "1";
 // tsdown runs onSuccess through a shell. dash forks instead of exec'ing the last command, which
 // would leave an `sh` between `vp pack` and the supervisor and hide `vp pack` dying from it.
 const devElectronCommand =
-  // oxlint-disable-next-line t3code/no-global-process-runtime -- Build config has no Effect runtime.
+  // oxlint-disable-next-line deva/no-global-process-runtime -- Build config has no Effect runtime.
   NodeOS.platform() === "win32"
     ? "node scripts/dev-electron.mjs"
     : "exec node scripts/dev-electron.mjs";
@@ -42,7 +42,7 @@ const PAGE_WORLD_MODULE = /[\\/]src[\\/]preview[\\/]PageWorld\.ts$/;
  * that text is complete on its own.
  */
 const pageWorldFunction = (): Rolldown.Plugin => ({
-  name: "t3code:preview-page-world",
+  name: "deva:preview-page-world",
   async load(id) {
     if (!PAGE_WORLD_MODULE.test(id)) return null;
     const bundle = await Rolldown.rolldown({ input: id, platform: "browser" });
@@ -172,7 +172,7 @@ export default defineConfig({
       entry: ["src/preview-pick-preload.ts"],
       plugins: [pageWorldFunction()],
       deps: {
-        alwaysBundle: (id) => id === "@t3tools/shared/keybindingMatching",
+        alwaysBundle: (id) => id === "@deva/shared/keybindingMatching",
       },
     },
     {

@@ -7,7 +7,7 @@ import {
   sameThreadGroup,
   type ThreadGroup,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

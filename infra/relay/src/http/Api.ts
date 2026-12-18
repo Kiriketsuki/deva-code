@@ -19,8 +19,8 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpTraceContext from "effect/http/HttpTraceContext";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpApiError from "effect/http-api/HttpApiError";
-import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
-import * as HttpObservability from "@t3tools/shared/httpObservability";
+import { encodeOAuthScope } from "@deva/shared/oauthScope";
+import * as HttpObservability from "@deva/shared/httpObservability";
 
 import {
   RelayApi,
@@ -57,12 +57,12 @@ import {
   RelayHostRequestNotFoundError,
   RelayHostRequestRateLimitedError,
   RelayMobileDeviceNotRegisteredError,
-} from "@t3tools/contracts/relay";
+} from "@deva/contracts/relay";
 import {
   normalizeRelayIssuer,
   RELAY_MANAGED_TUNNEL_RECOVERY_TYP,
   verifyRelayJwt,
-} from "@t3tools/shared/relayJwt";
+} from "@deva/shared/relayJwt";
 
 import * as DeliveryAttempts from "../agentActivity/DeliveryAttempts.ts";
 import * as AgentActivityRows from "../agentActivity/AgentActivityRows.ts";
@@ -597,7 +597,7 @@ export const verifyEnvironmentTunnelRecoveryProof = Effect.fn(
     issuer: `t3-env:${input.environmentId}`,
     audience: normalizeRelayIssuer(config.relayIssuer),
   }).pipe(
-    // oxlint-disable-next-line t3code/require-error-cause -- auth failure; the response must not say why the proof was rejected
+    // oxlint-disable-next-line deva/require-error-cause -- auth failure; the response must not say why the proof was rejected
     Effect.mapError(() => new HttpApiError.Unauthorized({})),
   );
 

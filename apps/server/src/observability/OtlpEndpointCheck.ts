@@ -1,10 +1,6 @@
-import type {
-  OtlpEndpointCheckInput,
-  OtlpEndpointCheckResult,
-  OtlpSignal,
-} from "@t3tools/contracts";
-import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
-import { layerOtlpSerialization } from "@t3tools/shared/observability";
+import type { OtlpEndpointCheckInput, OtlpEndpointCheckResult, OtlpSignal } from "@deva/contracts";
+import { redactConfiguredUrl } from "@deva/shared/httpObservability";
+import { layerOtlpSerialization } from "@deva/shared/observability";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

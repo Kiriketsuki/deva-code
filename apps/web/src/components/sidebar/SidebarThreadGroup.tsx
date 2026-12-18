@@ -1,16 +1,16 @@
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { scopedThreadKey, scopeThreadRef } from "@deva/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@deva/client-runtime/state/models";
 import {
   threadGroupPullRequestCount,
   threadGroups,
-} from "@t3tools/client-runtime/state/thread-groups";
-import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
+} from "@deva/client-runtime/state/thread-groups";
+import { canSnooze } from "@deva/client-runtime/state/thread-settled";
 import {
   hasUnseenCompletion,
   resolveThreadListRowStatus,
   type ThreadListStatus,
-} from "@t3tools/client-runtime/state/thread-status";
-import type { TimestampFormat } from "@t3tools/contracts/settings";
+} from "@deva/client-runtime/state/thread-status";
+import type { TimestampFormat } from "@deva/contracts/settings";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import * as Schema from "effect/Schema";
@@ -25,7 +25,7 @@ import {
   type SnoozePreset,
 } from "../Sidebar.snooze";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
-import type { ProjectIconColor, ScopedProjectRef, ThreadGroup } from "@t3tools/contracts";
+import type { ProjectIconColor, ScopedProjectRef, ThreadGroup } from "@deva/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import {
   AlarmClockOffIcon,
@@ -179,7 +179,7 @@ function sidebarOutlines(
   return result;
 }
 
-const COLLAPSED_GROUPS_KEY = "t3code:sidebar:collapsed-groups";
+const COLLAPSED_GROUPS_KEY = "deva:sidebar:collapsed-groups";
 const CollapsedGroupIds = Schema.Array(Schema.String);
 const MAX_COLLAPSED_GROUPS = 200;
 const NO_COLLAPSED_GROUPS: ReadonlyArray<string> = [];
@@ -301,7 +301,7 @@ export function SidebarThreadGroup(props: {
   const [cutOffName, setCutOffName] = useState<string | null>(null);
   const dragging = isDragging && !props.contextDrag;
   const offset = dragging ? (transform?.y ?? 0) : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the lifted heading's offset to its member rows, so they move in the same frame
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- publishes the lifted heading's offset to its member rows, so they move in the same frame
   useLayoutEffect(() => {
     const keys = new Set(
       members.map((t) => scopedThreadKey(scopeThreadRef(t.environmentId, t.id))),

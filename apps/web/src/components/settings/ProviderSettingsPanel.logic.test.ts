@@ -4,7 +4,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   type ServerSettings,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

@@ -36,16 +36,16 @@ import {
   isRuntimeModeAbove,
   parseGoalCommand,
   type TurnTokenUsage,
-} from "@t3tools/contracts";
-import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
-import { AgentScope, AgentScopeThreadId } from "@t3tools/shared/AgentScope";
-import { parseGrepOutput } from "@t3tools/shared/grepOutput";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
-import { modelSelectionsEqual, trimMessageText } from "@t3tools/shared/model";
-import { looksLikeInterimNarration } from "@t3tools/shared/orchestrationV2Timeline";
-import { type SelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
-import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+} from "@deva/contracts";
+import { imageMimeTypeFromBytes } from "@deva/shared/image";
+import { AgentScope, AgentScopeThreadId } from "@deva/shared/AgentScope";
+import { parseGrepOutput } from "@deva/shared/grepOutput";
+import * as HostProcess from "@deva/shared/HostProcess";
+import { HTML_RENDER_TOOL_NAME } from "@deva/shared/htmlRender";
+import { modelSelectionsEqual, trimMessageText } from "@deva/shared/model";
+import { looksLikeInterimNarration } from "@deva/shared/orchestrationV2Timeline";
+import { type SelfInvocation, selfInvocationArgs } from "@deva/shared/nodeRuntime";
+import { resolveT3McpToolId } from "@deva/shared/t3McpToolPresentation";
 import {
   compactDynamicToolOutput,
   compactT3McpToolOutput,
@@ -53,8 +53,8 @@ import {
   mcpToolResultOutput,
   omitToolOutputImageData,
   toolOutputImages,
-} from "@t3tools/shared/toolOutput";
-import { SpawnExecutableResolution } from "@t3tools/shared/shell";
+} from "@deva/shared/toolOutput";
+import { SpawnExecutableResolution } from "@deva/shared/shell";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -86,14 +86,14 @@ import {
   formatReadToolLabel,
   formatSearchToolLabel,
   searchToolLabelParts,
-} from "@t3tools/shared/toolActivity";
-import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
-import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import { offerablePromptSuggestion } from "@t3tools/provider-core/server/promptSuggestion";
+} from "@deva/shared/toolActivity";
+import { viewedImagePreviewPath } from "@deva/shared/mediaPreview";
+import * as ProviderHost from "@deva/provider-core/server/ProviderHost";
+import { offerablePromptSuggestion } from "@deva/provider-core/server/promptSuggestion";
 import { makeAcpMcpOverAcpBridge, type AcpMcpOverAcpBridge } from "./mcpOverAcpBridge.ts";
-import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+import { mcpToolPresentation } from "@deva/provider-core/server/mcpToolPresentation";
+import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
+import * as McpProviderSession from "@deva/provider-core/server/mcpSession";
 import {
   applyAcpAgentTerminalUpdate,
   MAX_AGENT_TERMINAL_OUTPUT_CHARS,
@@ -148,31 +148,28 @@ import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
   t3AcpPromptWithInstructions,
   type T3AcpInstructionState,
-} from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+} from "@deva/provider-core/server/orchestrationInstructions";
+import { buildRuntimeInstructions } from "@deva/provider-core/server/runtimeInstructions";
+import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
+import type * as ProviderContinuationRequests from "@deva/provider-core/server/ProviderContinuationRequests";
 import {
   type BackgroundWork,
   type BackgroundWorkReport,
   backgroundWorkNotification,
-} from "@t3tools/provider-core/server/notification";
-import {
-  makeProviderFailure,
-  makeProviderRetryTurnItem,
-} from "@t3tools/provider-core/server/failure";
-import { acpSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
+} from "@deva/provider-core/server/notification";
+import { makeProviderFailure, makeProviderRetryTurnItem } from "@deva/provider-core/server/failure";
+import { acpSelectionTransition } from "@deva/provider-core/server/selectionTransition";
 import {
   hasWavHeader,
   isProviderNativeImageAttachment,
   providerMessageTextWithAttachmentPaths,
-} from "@t3tools/provider-core/server/attachmentPrompt";
+} from "@deva/provider-core/server/attachmentPrompt";
 import {
   makeSubagentChildThread,
   makeSubagentConversationArtifacts,
   subagentThreadTitle,
-} from "@t3tools/provider-core/server/subagentProjection";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+} from "@deva/provider-core/server/subagentProjection";
+import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 
 export const ACP_PROTOCOL = "acp.ndjson-jsonrpc" as const;
 

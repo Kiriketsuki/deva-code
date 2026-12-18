@@ -1,5 +1,5 @@
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import { scopedThreadKey, scopeThreadRef } from "@deva/client-runtime/environment";
+import type { ScopedThreadRef, ThreadId } from "@deva/contracts";
 import { create } from "zustand";
 
 export interface PreviewMiniPlayerPosition {

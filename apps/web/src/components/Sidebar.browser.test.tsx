@@ -6,15 +6,11 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
-import {
-  scopedThreadKey,
-  scopeProjectRef,
-  scopeThreadRef,
-} from "@t3tools/client-runtime/environment";
-import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
+import type { EnvironmentServerConfig } from "@deva/client-runtime/connection";
+import { scopedThreadKey, scopeProjectRef, scopeThreadRef } from "@deva/client-runtime/environment";
+import * as ThreadUndo from "@deva/client-runtime/state/thread-undo";
 import * as shelfHooks from "../state/olderSettledShelf";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
 import {
   DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
@@ -25,9 +21,9 @@ import {
   RunId,
   ThreadId,
   type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
-import { isMacPlatform } from "@t3tools/shared/keybindings";
+import { isMacPlatform } from "@deva/shared/keybindings";
 import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -80,7 +76,7 @@ vi.mock("../localApi", { spy: true });
 vi.mock("../state/terminalSessions", { spy: true });
 vi.mock(import("../state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
-  const { compileResolvedKeybindingsConfig } = await import("@t3tools/shared/keybindings");
+  const { compileResolvedKeybindingsConfig } = await import("@deva/shared/keybindings");
   // The desktop defaults: holding Mod alone already matches a thread jump.
   const keybindings = compileResolvedKeybindingsConfig([
     { key: "mod+1", command: "thread.jump.1" },
@@ -1394,7 +1390,7 @@ describe("sidebar thread group collapse", () => {
   // regression: #51884 toggling a group in Snoozed collapsed the same group in Active above it
   it("expands a group in Snoozed without collapsing it in Active", async () => {
     using stack = new DisposableStack();
-    for (const key of ["t3code:sidebar:collapsed-groups", "t3code:sidebar:snoozed-expanded"]) {
+    for (const key of ["deva:sidebar:collapsed-groups", "deva:sidebar:snoozed-expanded"]) {
       const previous = window.localStorage.getItem(key);
       stack.defer(() =>
         previous === null
@@ -1402,8 +1398,8 @@ describe("sidebar thread group collapse", () => {
           : window.localStorage.setItem(key, previous),
       );
     }
-    window.localStorage.removeItem("t3code:sidebar:collapsed-groups");
-    window.localStorage.setItem("t3code:sidebar:snoozed-expanded", "true");
+    window.localStorage.removeItem("deva:sidebar:collapsed-groups");
+    window.localStorage.setItem("deva:sidebar:snoozed-expanded", "true");
 
     const proj = project("t3code");
     const group = { id: "shared-group", name: "Shared Group" };

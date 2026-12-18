@@ -6,8 +6,8 @@ import {
   type ProjectScript,
   type ThreadId,
   VcsProcessSpawnError,
-} from "@t3tools/contracts";
-import { foldLatinDiacritics, newProjectFolderName } from "@t3tools/shared/path";
+} from "@deva/contracts";
+import { foldLatinDiacritics, newProjectFolderName } from "@deva/shared/path";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -311,7 +311,7 @@ const make = Effect.gen(function* () {
       : Effect.succeedNone;
   const scratchRoot = scratchProbe.pipe(Effect.flatMap(rootFromProbe));
   const settledScratchRoot = probe.pipe(
-    // oxlint-disable-next-line t3code/no-unbounded-retry -- the scratch folder can appear at any time; backs off to a minute until the scope closes
+    // oxlint-disable-next-line deva/no-unbounded-retry -- the scratch folder can appear at any time; backs off to a minute until the scope closes
     Effect.retry({ schedule: settledProbeRetry }),
     Effect.orElseSucceed(() =>
       Result.fail(new ScratchUnavailableError({ baseDir: config.baseDir })),

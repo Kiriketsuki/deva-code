@@ -7,10 +7,10 @@ import {
   threadGroups,
   threadGroupPullRequestCount,
 } from "./threadGroups.ts";
-import type { EnvironmentId, ProjectId, ScopedProjectRef, ThreadGroup } from "@t3tools/contracts";
-import { isListedThreadLineage, isProviderNativeSubagentThread } from "@t3tools/contracts";
-import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
-import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
+import type { EnvironmentId, ProjectId, ScopedProjectRef, ThreadGroup } from "@deva/contracts";
+import { isListedThreadLineage, isProviderNativeSubagentThread } from "@deva/contracts";
+import type { SnoozePresetSetting } from "@deva/contracts/settings";
+import { foldSearchQuery } from "@deva/shared/paletteSearch";
 import * as Schema from "effect/Schema";
 import { mSource, msg, type M } from "gt-i18n";
 

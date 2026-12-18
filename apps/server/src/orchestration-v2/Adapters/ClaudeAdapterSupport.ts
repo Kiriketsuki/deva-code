@@ -16,14 +16,14 @@ import {
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderSession,
   type ThreadId,
-} from "@t3tools/contracts";
-import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import type * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import { parseCliArgs } from "@t3tools/shared/cliArgs";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { fromLenientJson } from "@t3tools/shared/schemaJson";
+} from "@deva/contracts";
+import type * as IdAllocator from "@deva/provider-core/server/IdAllocator";
+import type * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
+import { expandHomePath } from "@deva/provider-core/server/pathExpansion";
+import * as ProviderEventLoggers from "@deva/provider-core/server/ProviderEventLoggers";
+import { parseCliArgs } from "@deva/shared/cliArgs";
+import * as HostProcess from "@deva/shared/HostProcess";
+import { fromLenientJson } from "@deva/shared/schemaJson";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import type * as SecureRandom from "effect/crypto/SecureRandom";

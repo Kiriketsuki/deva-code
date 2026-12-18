@@ -17,8 +17,8 @@ import {
   type SourceControlCloneRepositoryInput,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
-import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+} from "@deva/contracts";
+import * as ProviderContinuationRequests from "@deva/provider-core/server/ProviderContinuationRequests";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

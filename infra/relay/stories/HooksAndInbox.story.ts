@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
-import { RelayHookDeliveryProofPayload } from "@t3tools/contracts/relay";
-import { RELAY_HOOK_DELIVERY_TYP, verifyRelayJwt } from "@t3tools/shared/relayJwt";
+import { RelayHookDeliveryProofPayload } from "@deva/contracts/relay";
+import { RELAY_HOOK_DELIVERY_TYP, verifyRelayJwt } from "@deva/shared/relayJwt";
 import * as Effect from "effect/Effect";
 
 import * as HookForwarder from "../src/hooks/HookForwarder.ts";

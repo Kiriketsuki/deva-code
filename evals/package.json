@@ -1,5 +1,5 @@
 {
-  "name": "@t3tools/evals",
+  "name": "@deva/evals",
   "private": true,
   "type": "module",
   "scripts": {
@@ -14,10 +14,10 @@
     "test": "vp test run --config ../vite.config.ts --dir ."
   },
   "dependencies": {
+    "@deva/contracts": "workspace:*",
+    "@deva/provider-core": "workspace:*",
+    "@deva/shared": "workspace:*",
     "@effect/platform-node": "catalog:",
-    "@t3tools/contracts": "workspace:*",
-    "@t3tools/provider-core": "workspace:*",
-    "@t3tools/shared": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {

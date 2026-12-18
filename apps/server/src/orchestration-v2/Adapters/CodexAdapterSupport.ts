@@ -6,12 +6,12 @@ import {
   type OrchestrationV2ProviderSession,
   type ProviderInstanceId,
   type ThreadId,
-} from "@t3tools/contracts";
-import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import type * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import { AgentScope } from "@t3tools/shared/AgentScope";
+} from "@deva/contracts";
+import type * as IdAllocator from "@deva/provider-core/server/IdAllocator";
+import type * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
+import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
+import * as ProviderEventLoggers from "@deva/provider-core/server/ProviderEventLoggers";
+import { AgentScope } from "@deva/shared/AgentScope";
 import type * as CodexClient from "effect-codex-app-server/client";
 import * as Context from "effect/Context";
 import type * as Digest from "effect/crypto/Digest";

@@ -7,7 +7,7 @@ import {
   pullRequestRoutingConnectionKey,
   pullRequestRoutingPermissionFor,
   type PullRequestRoutingPermission,
-} from "@t3tools/client-runtime/connection";
+} from "@deva/client-runtime/connection";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 
@@ -73,7 +73,7 @@ export function PullRequestRoutingSettings() {
                     {entry.target.label}
                   </Text>
                   <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                    {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name */}
+                    {/* oxlint-disable-next-line deva/no-untranslated-copy -- product name */}
                     {connectionCatalogDisplayUrl(entry) ?? "Deva Connect"}
                   </Text>
                 </View>

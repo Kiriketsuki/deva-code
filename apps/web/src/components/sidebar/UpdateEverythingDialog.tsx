@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@deva/contracts";
 import { Atom } from "effect/reactivity";
 import { ChevronRightIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, plural, part, Var } from "gt-react";
@@ -166,7 +166,7 @@ function UpdateEverythingDialogContent({
               </T>
             ) : (
               <>
-                {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name */}
+                {/* oxlint-disable-next-line deva/no-untranslated-copy -- product name */}
                 {"Deva Code"} <span className="font-mono text-xs">{version}</span>
               </>
             )}
@@ -207,7 +207,7 @@ function UpdateEverythingDialogContent({
                   <span role="columnheader">
                     <T>Machine</T>
                   </span>
-                  {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name */}
+                  {/* oxlint-disable-next-line deva/no-untranslated-copy -- product name */}
                   <span role="columnheader">Deva Code</span>
                   <span role="columnheader">
                     <T>Providers</T>

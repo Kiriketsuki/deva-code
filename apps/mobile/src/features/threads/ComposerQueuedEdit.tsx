@@ -1,6 +1,6 @@
 import { Button } from "../../components/ui/Button";
-import type { ChatAttachment, EnvironmentId } from "@t3tools/contracts";
-import { voiceMessageDuration } from "@t3tools/shared/speech";
+import type { ChatAttachment, EnvironmentId } from "@deva/contracts";
+import { voiceMessageDuration } from "@deva/shared/speech";
 import { ThreadInlineFilePreview } from "./ThreadInlineFilePreview";
 import { Image } from "expo-image";
 import { T, useGT } from "gt-react-native";

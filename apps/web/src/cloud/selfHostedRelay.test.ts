@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+import { managedRelaySessionAtom } from "@deva/client-runtime/relay";
 import * as Effect from "effect/Effect";
 import { afterEach, vi } from "vite-plus/test";
 

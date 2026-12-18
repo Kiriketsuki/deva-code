@@ -59,10 +59,10 @@ import {
   type VcsStatusRemoteResult,
   type VcsStatusStreamEvent,
   type WsSubscribeServerConfigRpc,
-} from "@t3tools/contracts";
-import { KEYBINDINGS_DEFAULTS_DIGEST } from "@t3tools/shared/keybindings";
-import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
-import { SpawnExecutableResolution } from "@t3tools/shared/shell";
+} from "@deva/contracts";
+import { KEYBINDINGS_DEFAULTS_DIGEST } from "@deva/shared/keybindings";
+import * as PtyAdapter from "@deva/shared/PtyAdapter";
+import { SpawnExecutableResolution } from "@deva/shared/shell";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";

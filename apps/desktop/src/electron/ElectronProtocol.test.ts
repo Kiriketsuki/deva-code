@@ -9,7 +9,7 @@ import {
   DESKTOP_FRONTEND_PROOF,
   DESKTOP_FRONTEND_WATCH_PATH,
   frontendProof,
-} from "@t3tools/shared/devProxy";
+} from "@deva/shared/devProxy";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";

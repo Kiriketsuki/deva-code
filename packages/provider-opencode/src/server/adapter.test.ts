@@ -18,18 +18,18 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type ProviderOptionSelection,
-} from "@t3tools/contracts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+} from "@deva/contracts";
+import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
+import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
 import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
   type McpProviderSessionTools,
-} from "@t3tools/provider-core/server/mcpSession";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
-import { toolOutputImages } from "@t3tools/shared/toolOutput";
+} from "@deva/provider-core/server/mcpSession";
+import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
+import * as ProviderContinuationRequests from "@deva/provider-core/server/ProviderContinuationRequests";
+import * as ProviderHost from "@deva/provider-core/server/ProviderHost";
+import * as AdapterHarness from "@deva/provider-testing/adapterHarness";
+import { toolOutputImages } from "@deva/shared/toolOutput";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

@@ -23,7 +23,7 @@ import {
   ThreadId,
   WsRpcGroup,
   type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 
 const { values } = NodeUtil.parseArgs({
   options: {

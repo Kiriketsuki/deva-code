@@ -1,4 +1,4 @@
-import { createExternalThreadImportEnvironmentAtoms } from "@t3tools/client-runtime/state/externalThreadImport";
+import { createExternalThreadImportEnvironmentAtoms } from "@deva/client-runtime/state/externalThreadImport";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 

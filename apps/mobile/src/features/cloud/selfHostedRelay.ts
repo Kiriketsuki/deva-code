@@ -1,5 +1,5 @@
-import { decodeRelayJwt } from "@t3tools/shared/relayJwt";
-import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
+import { decodeRelayJwt } from "@deva/shared/relayJwt";
+import { normalizeSecureRelayUrl } from "@deva/shared/relayUrl";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

@@ -4,10 +4,10 @@ import {
   WS_METHODS,
   sessionGrantsScope,
   type SessionGrantInput,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import { request } from "../rpc/client.ts";
-import { scoreQueryMatch } from "@t3tools/shared/searchRanking";
-import { graphemeCutIndex } from "@t3tools/shared/String";
+import { scoreQueryMatch } from "@deva/shared/searchRanking";
+import { graphemeCutIndex } from "@deva/shared/String";
 import { Atom } from "effect/reactivity";
 
 import { mSource, msg } from "gt-i18n";

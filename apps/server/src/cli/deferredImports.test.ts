@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@deva/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -31,7 +31,7 @@ NodeModule.registerHooks({
 const [NodeServices, NetService, Effect, Layer, FetchHttpClient, { Command }, { cli }] =
   await Promise.all([
     import("@effect/platform-node/NodeServices"),
-    import("@t3tools/shared/Net"),
+    import("@deva/shared/Net"),
     import("effect/Effect"),
     import("effect/Layer"),
     import("effect/http/FetchHttpClient"),

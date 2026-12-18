@@ -1,16 +1,13 @@
 import {
   AcpRegistryDriver,
   type AcpRegistryDriverEnv,
-} from "@t3tools/provider-acp-registry/server/driver";
+} from "@deva/provider-acp-registry/server/driver";
 import { AntigravityDriver, type AntigravityDriverEnv } from "./Drivers/AntigravityDriver.ts";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
-import { OpenCodeDriver, type OpenCodeDriverEnv } from "@t3tools/provider-opencode/server/driver";
-import { PiDriver, type PiDriverEnv } from "@t3tools/provider-pi/server/driver";
-import type {
-  AnyProviderDriver,
-  ProviderUsageReaderEnv,
-} from "@t3tools/provider-core/server/driver";
+import { OpenCodeDriver, type OpenCodeDriverEnv } from "@deva/provider-opencode/server/driver";
+import { PiDriver, type PiDriverEnv } from "@deva/provider-pi/server/driver";
+import type { AnyProviderDriver, ProviderUsageReaderEnv } from "@deva/provider-core/server/driver";
 
 export type BuiltInDriversEnv =
   | AcpRegistryDriverEnv

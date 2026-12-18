@@ -1,5 +1,5 @@
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { serverUpdateFailureText } from "@t3tools/client-runtime/state/server";
+import { errorDisplayMessage } from "@deva/client-runtime/errors";
+import { serverUpdateFailureText } from "@deva/client-runtime/state/server";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtom, useAtomValue } from "@effect/atom-react";
@@ -9,10 +9,10 @@ import {
   AuthOrchestrationReadScope,
   type EnvironmentId,
   type ServerProvider,
-} from "@t3tools/contracts";
-import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
-import { sessionPermissionsUnavailableMessage } from "@t3tools/shared/authScopeOptions";
+} from "@deva/contracts";
+import { settlePromise, squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
+import { managedUpdatesDenial } from "@deva/client-runtime/contract-labels";
+import { sessionPermissionsUnavailableMessage } from "@deva/shared/authScopeOptions";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import { AsyncResult } from "effect/reactivity";
@@ -280,7 +280,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
             {notice ? <Text className="px-2 text-sm text-foreground-muted">{notice}</Text> : null}
             {config && !outdated ? (
               <>
-                {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name */}
+                {/* oxlint-disable-next-line deva/no-untranslated-copy -- product name */}
                 <SettingsSection title="Deva Code">
                   <View className="gap-1 p-4">
                     <Text className="text-base text-foreground">

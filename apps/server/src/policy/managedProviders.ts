@@ -14,11 +14,11 @@ import {
   resolveProviderInstanceEnabled,
   type RuntimeMode,
   type ServerSettings,
-} from "@t3tools/contracts";
-import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
-import { openCodeClient } from "@t3tools/provider-opencode/client";
-import { piClient } from "@t3tools/provider-pi/client";
-import type { ProviderClientDefinition } from "@t3tools/provider-core/client";
+} from "@deva/contracts";
+import { acpRegistryClient } from "@deva/provider-acp-registry/client";
+import { openCodeClient } from "@deva/provider-opencode/client";
+import { piClient } from "@deva/provider-pi/client";
+import type { ProviderClientDefinition } from "@deva/provider-core/client";
 
 interface KnownDriver {
   readonly label: string;

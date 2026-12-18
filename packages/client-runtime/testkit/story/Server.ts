@@ -19,7 +19,7 @@ import {
   type ServerLifecycleStreamReadyEvent,
   type ServerSelfUpdateOutcome,
   type UsageSource,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import { expect } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";

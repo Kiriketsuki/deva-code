@@ -17,14 +17,14 @@ import {
   ProviderInstanceId,
   type ServerProvider,
   ThreadId,
-} from "@t3tools/contracts";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+} from "@deva/contracts";
+import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
+import * as ProviderContinuationRequests from "@deva/provider-core/server/ProviderContinuationRequests";
 import {
   decodeProviderReplayNdjson,
   materializeReplayTranscriptWorkspace,
-} from "@t3tools/provider-testing/replayTranscript";
-import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+} from "@deva/provider-testing/replayTranscript";
+import { checkpointWorkspace } from "@deva/provider-testing/replayWorkspace";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";

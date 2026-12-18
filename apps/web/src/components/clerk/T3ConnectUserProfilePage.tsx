@@ -1,10 +1,10 @@
-import { findErrorTraceId, thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { findErrorTraceId, thrownErrorMessage } from "@deva/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
-import type { RelayClientEnvironmentRecord } from "@t3tools/contracts/relay";
+} from "@deva/client-runtime/state/runtime";
+import type { EnvironmentId } from "@deva/contracts";
+import type { RelayClientEnvironmentRecord } from "@deva/contracts/relay";
 import { ServerIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { useRef, useState } from "react";
@@ -246,7 +246,7 @@ export function T3ConnectUserProfilePage() {
 
   return (
     <ClerkUserProfilePage
-      // oxlint-disable-next-line t3code/no-untranslated-copy -- product name
+      // oxlint-disable-next-line deva/no-untranslated-copy -- product name
       title="Deva Connect"
       description={gt`Environments registered to your account. Connections on this device are managed in Settings.`}
       action={

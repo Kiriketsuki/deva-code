@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@deva/contracts";
 import { mSource, msg } from "gt-react";
 
 import type {

@@ -3,7 +3,7 @@ import {
   AuthPreviewOperateScope,
   type PreviewAnnotationPayload,
   type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 
 import type { ComposerImageAttachment } from "~/composerDraftStore";
 import { isPreviewAvailableFor } from "~/browser/previewRuntime";

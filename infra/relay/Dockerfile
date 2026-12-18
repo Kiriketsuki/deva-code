@@ -10,7 +10,7 @@ COPY packages/shared/package.json packages/shared/package.json
 COPY packages/client-runtime/package.json packages/client-runtime/package.json
 COPY infra/relay/package.json infra/relay/package.json
 
-RUN pnpm install --frozen-lockfile --filter t3code-relay...
+RUN pnpm install --frozen-lockfile --filter deva-relay...
 
 COPY packages/contracts packages/contracts
 COPY packages/shared packages/shared

@@ -35,7 +35,7 @@ export function useVoiceSource(
   const source = file ?? src;
   const stream = typeof source === "string" && (cached !== undefined || (duration ?? 0) > 60);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the local playback URL and aborts history reads on unmount
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- owns the local playback URL and aborts history reads on unmount
   useEffect(() => {
     if (duration == null || !source || stream) return;
     const controller = new AbortController();

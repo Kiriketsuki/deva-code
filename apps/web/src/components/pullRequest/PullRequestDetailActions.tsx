@@ -4,8 +4,8 @@ import type {
   PullRequestMergeMethod,
   PullRequestRef,
   PullRequestUpdateMethod,
-} from "@t3tools/contracts";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+} from "@deva/contracts";
+import { squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
 import {
   CheckIcon,
   ChevronDownIcon,

@@ -4,7 +4,7 @@ import type {
   PullRequestFilterOptions,
   PullRequestReferenceCandidate,
   PullRequestReferenceSigil,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 
 import { replaceTextRange } from "./composerTrigger.ts";
 import { foldSearchText } from "./path.ts";

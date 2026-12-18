@@ -4,10 +4,10 @@ import {
   ProviderInstanceId,
   RuntimeRequestId,
   ScheduledTaskId,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as Effect from "effect/Effect";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 
 describe("Spec: Steering & Completion Races", () => {

@@ -14,7 +14,7 @@ import {
   PeerImportListThreadsInput,
   PeerImportListThreadsResult,
   PeerImportThreadsInput,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import { Tool, Toolkit } from "effect/ai";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";

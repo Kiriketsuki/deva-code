@@ -1,6 +1,6 @@
-import type { OrchestrationV2MessageMediaSizes } from "@t3tools/contracts";
-import { classifyMarkdownImageSource, markdownImageSizeKey } from "@t3tools/shared/markdownLinks";
-import { chatMarkdownImageSources } from "@t3tools/shared/markdownPipeline";
+import type { OrchestrationV2MessageMediaSizes } from "@deva/contracts";
+import { classifyMarkdownImageSource, markdownImageSizeKey } from "@deva/shared/markdownLinks";
+import { chatMarkdownImageSources } from "@deva/shared/markdownPipeline";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

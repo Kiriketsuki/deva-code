@@ -3,7 +3,7 @@ import {
   AgentSessionImportProjectNotFoundError,
   ExternalThreadImportError,
   OrchestratorMcpFailure,
-} from "@t3tools/contracts";
+} from "@deva/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

@@ -1,12 +1,9 @@
 import {
   normalizeMarkdownLinkDestination,
   splitMarkdownLinkSearchAndHash,
-} from "@t3tools/shared/markdownLinks";
+} from "@deva/shared/markdownLinks";
 
-export {
-  classifyMarkdownImageSource,
-  type MarkdownImageSource,
-} from "@t3tools/shared/markdownLinks";
+export { classifyMarkdownImageSource, type MarkdownImageSource } from "@deva/shared/markdownLinks";
 
 export function markdownImageSourceFragment(source: string): string {
   return splitMarkdownLinkSearchAndHash(normalizeMarkdownLinkDestination(source)).hash;
