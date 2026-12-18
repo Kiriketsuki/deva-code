@@ -52,6 +52,7 @@ import {
   FileDiff,
   Files,
   Globe2,
+  Inbox,
   MessagesSquare,
   Plus,
   TerminalSquare,
@@ -121,6 +122,10 @@ import { previewBridge } from "./preview/previewBridge";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { preventThumbButtonFocus, takeThumbButtonNavigation } from "./preview/thumbButtons";
 import { PierreEntryIcon } from "./chat/PierreEntryIcon";
+import {
+  formatQueueBadgeCount,
+  type CoordinatorQueuesTabStatus,
+} from "./queues/coordinatorQueues.logic";
 import { resolvePullRequestState } from "./pullRequest/pullRequestPresentation";
 import { resolvePullRequestReferenceHost } from "./pullRequest/pullRequestDetail.logic";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
@@ -180,6 +185,8 @@ export interface RightPanelTabsProps {
   onAddPullRequests: () => void;
   /** Absent where subagents are not offered (e.g. non-thread pages). */
   onAddSubagents?: (() => void) | undefined;
+  /** Absent where coordinator queues are not offered (e.g. non-thread pages). */
+  onAddCoordinatorQueues?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
@@ -190,6 +197,9 @@ export interface RightPanelTabsProps {
   pullRequestsAvailable: boolean;
   subagentsAvailable?: boolean;
   subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
+  coordinatorQueuesAvailable?: boolean;
+  coordinatorQueuesStatus?: CoordinatorQueuesTabStatus | undefined;
+  coordinatorQueuesAttentionCount?: number | undefined;
   sideChatAvailable?: boolean;
   /** Overrides the default reason while side chats are available but cannot start. */
   sideChatDisabledReason?: string | null;
@@ -219,6 +229,7 @@ const SURFACE_DISABLED_REASONS = {
   pullRequest: msg("This thread's branch has no pull request yet."),
   pullRequests: msg("This thread has no linked items."),
   subagents: msg("This thread has no subagents yet."),
+  coordinatorQueues: msg("Coordinator queues are only available for server threads."),
   sideChat: msg("Side chats start after the first message."),
 } as const;
 
@@ -245,6 +256,7 @@ const SURFACE_UNAVAILABLE_HINTS = {
   pullRequest: msg("No pull request on this branch yet."),
   pullRequests: msg("No linked items available."),
   subagents: msg("No subagents in this thread yet."),
+  coordinatorQueues: msg("Available for server threads."),
   sideChat: msg("Available after the first message."),
 } as const;
 
@@ -369,6 +381,8 @@ function RightPanelEmptyState(props: {
   onAddPullRequests: () => void;
   /** Absent where subagents are not offered. */
   onAddSubagents?: (() => void) | undefined;
+  /** Absent where coordinator queues are not offered. */
+  onAddCoordinatorQueues?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
@@ -378,6 +392,7 @@ function RightPanelEmptyState(props: {
   pullRequestAvailable: boolean;
   pullRequestsAvailable: boolean;
   subagentsAvailable: boolean;
+  coordinatorQueuesAvailable: boolean;
   sideChatAvailable: boolean;
   sideChatDisabledReason: string | null;
 }) {
@@ -446,6 +461,19 @@ function RightPanelEmptyState(props: {
             available: props.subagentsAvailable,
             disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.subagents),
             onClick: props.onAddSubagents,
+          },
+        ]
+      : []),
+    ...(props.onAddCoordinatorQueues
+      ? [
+          {
+            label: msg("Queues"),
+            description: msg("Review needs-you decisions, active waits, and made decisions."),
+            icon: Inbox,
+            shortcut: "Q",
+            available: props.coordinatorQueuesAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.coordinatorQueues),
+            onClick: props.onAddCoordinatorQueues,
           },
         ]
       : []),
@@ -661,6 +689,8 @@ function surfaceTitle(
       return resolve(msg("Linked items"));
     case "subagents":
       return resolve(msg("Subagents"));
+    case "coordinator-queues":
+      return resolve(msg("Queues"));
     case "issue":
       // A git host numbers its issues; a tracker with keys of its own, such as Linear, names them.
       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
@@ -724,6 +754,7 @@ function SurfaceIcon({
   environmentId,
   pullRequestStatusSeed,
   subagentsStatus,
+  coordinatorQueuesStatus,
 }: {
   surface: RightPanelSurface;
   previewUrl: string | null;
@@ -732,6 +763,7 @@ function SurfaceIcon({
   environmentId: EnvironmentId | null;
   pullRequestStatusSeed: PullRequestTabStatusSeed | undefined;
   subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
+  coordinatorQueuesStatus?: CoordinatorQueuesTabStatus | undefined;
 }) {
   switch (surface.kind) {
     case "preview":
@@ -770,6 +802,21 @@ function SurfaceIcon({
               className={cn(
                 "absolute -top-0.5 -right-0.5 size-1.5 rounded-full",
                 subagentsStatus === "running" ? "bg-muted-foreground" : "bg-info",
+              )}
+              aria-hidden
+            />
+          ) : null}
+        </>
+      );
+    case "coordinator-queues":
+      return (
+        <>
+          <Inbox className="size-3 shrink-0" />
+          {coordinatorQueuesStatus ? (
+            <span
+              className={cn(
+                "absolute -top-0.5 -right-0.5 size-1.5 rounded-full",
+                coordinatorQueuesStatus === "needs_you" ? "bg-destructive" : "bg-warning",
               )}
               aria-hidden
             />
@@ -1043,6 +1090,8 @@ function RightPanelTab(
     environmentId: EnvironmentId | null;
     pullRequestStatusSeed: PullRequestTabStatusSeed | undefined;
     subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
+    coordinatorQueuesStatus?: CoordinatorQueuesTabStatus | undefined;
+    coordinatorQueuesAttentionCount?: number | undefined;
     ownsDesktopTitleBar: boolean;
   },
 ) {
@@ -1084,7 +1133,12 @@ function RightPanelTab(
         )
       : NO_THREAD_SHELL;
   const sideChatTitle = useAtomValue(sideChatShellAtom, selectSideChatTabTitle);
-  const title = sideChatTitle ?? props.title;
+  const queueBadge =
+    surface.kind === "coordinator-queues" && props.coordinatorQueuesAttentionCount !== undefined
+      ? formatQueueBadgeCount(props.coordinatorQueuesAttentionCount)
+      : null;
+  const title =
+    sideChatTitle ?? (queueBadge !== null ? `${props.title} (${queueBadge})` : props.title);
   const sideChatState = useAtomValue(sideChatShellAtom, sideChatTabState);
   const subagentsTabState =
     surface.kind !== "subagents" ||
@@ -1108,6 +1162,7 @@ function RightPanelTab(
           environmentId={props.environmentId}
           pullRequestStatusSeed={props.pullRequestStatusSeed}
           subagentsStatus={props.subagentsStatus}
+          coordinatorQueuesStatus={props.coordinatorQueuesStatus}
         />
         {props.pending ? (
           <span
@@ -1343,6 +1398,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             available: props.subagentsAvailable === true,
             disabledReason: messages(SURFACE_DISABLED_REASONS.subagents),
             onClick: props.onAddSubagents,
+          },
+        ]
+      : []),
+    ...(props.onAddCoordinatorQueues
+      ? [
+          {
+            label: msg("Queues"),
+            icon: Inbox,
+            shortcut: "Q",
+            available: props.coordinatorQueuesAvailable === true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.coordinatorQueues),
+            onClick: props.onAddCoordinatorQueues,
           },
         ]
       : []),
@@ -1713,6 +1780,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       environmentId={props.environmentId}
                       pullRequestStatusSeed={props.pullRequestStatusSeeds?.[surface.id]}
                       subagentsStatus={props.subagentsStatus}
+                      coordinatorQueuesStatus={props.coordinatorQueuesStatus}
+                      coordinatorQueuesAttentionCount={props.coordinatorQueuesAttentionCount}
                       ownsDesktopTitleBar={ownsDesktopTitleBar}
                       onActivate={onActivateTab}
                       onKeepFile={onKeepFileTab}
@@ -1889,6 +1958,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddPullRequest={props.onAddPullRequest}
             onAddPullRequests={props.onAddPullRequests}
             onAddSubagents={props.onAddSubagents}
+            onAddCoordinatorQueues={props.onAddCoordinatorQueues}
             onAddSideChat={props.onAddSideChat}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
@@ -1897,6 +1967,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             pullRequestAvailable={props.pullRequestAvailable}
             pullRequestsAvailable={props.pullRequestsAvailable}
             subagentsAvailable={props.subagentsAvailable === true}
+            coordinatorQueuesAvailable={props.coordinatorQueuesAvailable === true}
             sideChatAvailable={props.sideChatAvailable === true}
             sideChatDisabledReason={props.sideChatDisabledReason ?? null}
           />

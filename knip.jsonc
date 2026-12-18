@@ -100,7 +100,14 @@
     },
     "apps/mobile": {
       // Expo loads plugins and the fingerprint config by string.
-      "entry": ["index.ts!", "fingerprint.config.js", "plugins/*.cjs"],
+      // `src/state/coordinatorQueues.ts` is the shared client-runtime binding ready for mobile queue UI.
+      "entry": [
+        "index.ts!",
+        "fingerprint.config.js",
+        "plugins/*.cjs",
+        "src/state/coordinatorQueues.ts",
+      ],
+      "ignoreIssues": { "src/state/coordinatorQueues.ts": ["exports"] },
       // Fonts are configured as asset paths; Expo autolinks the native packages.
       "ignoreDependencies": [
         "@expo-google-fonts/dm-sans",
