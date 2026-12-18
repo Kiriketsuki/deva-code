@@ -1,0 +1,1536 @@
+import {
+  canonicalJsonDigest,
+  CommandId,
+  IsoDateTime,
+  MessageId,
+  NonNegativeInt,
+  OrchestrationBusEvent,
+  OrchestrationBusEventType,
+  PositiveInt,
+  ProjectId,
+  resolveMessageEnvelope,
+  ThreadId,
+  type EventDeliverySuppressionReason,
+  type EventListInput,
+  type EventSubscribeInput,
+  type EventSubscriptionRecord,
+  type EventSubscriptionStatus,
+  type EventUnsubscribeInput,
+  type MessageEnvelope,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2StoredEvent,
+  type ThreadPullRequestLink,
+} from "@deva/contracts";
+import * as KeyedLock from "@deva/shared/KeyedLock";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+
+import { forkParked } from "../serverActivation.ts";
+import {
+  threadPullRequestKeyOf,
+  visibleThreadPullRequests,
+} from "../sourceControl/threadPullRequests.ts";
+import * as EventSink from "./EventSink.ts";
+import * as HumanPresenceService from "./HumanPresenceService.ts";
+import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+
+const BUS_PROJECTION_NAME = "orchestration-event-bus";
+const BUS_PROJECTION_SCHEMA_VERSION = 1;
+
+export interface OrchestrationEventBusConfigValue {
+  readonly coalesceWindowMs: number;
+  readonly maxCoalesceWaitMs: number;
+  readonly maxChainDepth: number;
+  readonly pingPongWindowMs: number;
+  readonly pingPongThreshold: number;
+}
+
+export const OrchestrationEventBusConfig = Context.Reference<OrchestrationEventBusConfigValue>(
+  "deva/orchestration-v2/OrchestrationEventBusConfig",
+  {
+    defaultValue: () => ({
+      coalesceWindowMs: 250,
+      maxCoalesceWaitMs: 2_000,
+      maxChainDepth: 5,
+      pingPongWindowMs: 60_000,
+      pingPongThreshold: 4,
+    }),
+  },
+);
+
+export class OrchestrationEventBusError extends Schema.TaggedError<OrchestrationEventBusError>()(
+  "OrchestrationEventBusError",
+  {
+    operation: Schema.Literals([
+      "subscribe",
+      "list-subscriptions",
+      "unsubscribe",
+      "publish",
+      "start",
+      "drain",
+      "ingest",
+      "dispatch",
+    ]),
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Orchestration event bus ${this.operation} failed.`;
+  }
+}
+
+/**
+ * Resolves the owning parent thread for hierarchy callbacks, preferring sibling #27's
+ * explicit `hierarchyParentThreadId` over immutable `lineage.parentThreadId` (ignoring forks).
+ */
+export function resolveParentThreadId(
+  thread: Pick<OrchestrationV2AppThread, "lineage"> & {
+    readonly hierarchyParentThreadId?: ThreadId | null | undefined;
+  },
+): ThreadId | null {
+  return (
+    thread.hierarchyParentThreadId ??
+    (thread.lineage.relationshipToParent !== "fork" ? thread.lineage.parentThreadId : null)
+  );
+}
+
+export class OrchestrationEventBus extends Context.Service<
+  OrchestrationEventBus,
+  {
+    readonly subscribe: (
+      input: EventSubscribeInput,
+    ) => Effect.Effect<EventSubscriptionRecord, OrchestrationEventBusError>;
+    readonly listSubscriptions: (
+      input?: EventListInput,
+    ) => Effect.Effect<ReadonlyArray<EventSubscriptionRecord>, OrchestrationEventBusError>;
+    readonly unsubscribe: (
+      input: EventUnsubscribeInput,
+    ) => Effect.Effect<boolean, OrchestrationEventBusError>;
+    readonly publish: (
+      event: OrchestrationBusEvent,
+    ) => Effect.Effect<void, OrchestrationEventBusError>;
+    readonly start: () => Effect.Effect<void, OrchestrationEventBusError, Scope.Scope>;
+    readonly drain: Effect.Effect<void, OrchestrationEventBusError>;
+  }
+>()("deva/orchestration-v2/OrchestrationEventBus") {}
+
+interface SubscriptionRow {
+  readonly subscription_id: string;
+  readonly subscriber_thread_id: string;
+  readonly source_thread_id: string | null;
+  readonly source_project_id: string | null;
+  readonly event_types_json: string;
+  readonly one_shot: number;
+  readonly coalesce_window_ms: number;
+  readonly status: string;
+  readonly created_by: string;
+  readonly created_at: string;
+  readonly updated_at: string;
+  readonly expires_at: string | null;
+}
+
+interface DeliveryRow {
+  readonly delivery_id: string;
+  readonly dedupe_key: string;
+  readonly subscription_id: string | null;
+  readonly subscriber_thread_id: string;
+  readonly source_thread_id: string | null;
+  readonly event_type: string;
+  readonly bus_event_id: string;
+  readonly event_sequence: number | null;
+  readonly payload_json: string;
+  readonly status: string;
+  readonly batch_command_id: string | null;
+  readonly suppression_reason: string | null;
+  readonly chain_depth: number;
+  readonly available_at: string;
+  readonly created_at: string;
+  readonly dispatched_at: string | null;
+}
+
+interface TranslatedBusEvent {
+  readonly event: OrchestrationBusEvent;
+  readonly dedupeKey: string;
+}
+
+interface PendingDispatchTimer {
+  readonly generation: number;
+  readonly fiber: Fiber.Fiber<void, never>;
+  readonly batchOpenedAtMs: number;
+  readonly dispatchAtMs: number;
+  readonly settled: Deferred.Deferred<void>;
+}
+
+const EventTypesJson = Schema.fromJsonString(Schema.Array(OrchestrationBusEventType));
+const decodeEventTypes = Schema.decodeUnknownSync(EventTypesJson);
+const encodeEventTypes = Schema.encodeSync(EventTypesJson);
+const encodeBusEventJson = Schema.encodeSync(Schema.fromJsonString(OrchestrationBusEvent));
+const decodeBusEventJson = Schema.decodeUnknownSync(Schema.fromJsonString(OrchestrationBusEvent));
+
+const isoFromMillis = (ms: number): IsoDateTime =>
+  IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(ms)));
+
+const parseMillis = (value: string, fallback: number): number => {
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+};
+
+const maxIso = (left: string | null, right: string | null): string | null => {
+  if (left === null) return right;
+  if (right === null) return left;
+  return left >= right ? left : right;
+};
+
+const toSubscriptionRecord = (row: SubscriptionRow): EventSubscriptionRecord => ({
+  subscriptionId: row.subscription_id,
+  subscriberThreadId: ThreadId.make(row.subscriber_thread_id),
+  sourceThreadId: row.source_thread_id === null ? null : ThreadId.make(row.source_thread_id),
+  sourceProjectId: row.source_project_id === null ? null : ProjectId.make(row.source_project_id),
+  eventTypes: decodeEventTypes(row.event_types_json),
+  oneShot: row.one_shot !== 0,
+  coalesceWindowMs: NonNegativeInt.make(Math.max(0, row.coalesce_window_ms)),
+  status: row.status as EventSubscriptionStatus,
+  createdBy: row.created_by,
+  createdAt: IsoDateTime.make(row.created_at),
+  updatedAt: IsoDateTime.make(row.updated_at),
+  expiresAt: row.expires_at === null ? null : IsoDateTime.make(row.expires_at),
+});
+
+const eventSourceThreadId = (event: OrchestrationBusEvent): ThreadId | null =>
+  event.sourceThreadId ?? null;
+
+const defaultEventDedupeKey = (event: OrchestrationBusEvent): string => {
+  switch (event.type) {
+    case "thread.settled":
+      return `thread.settled:${event.sourceThreadId}:${event.settledAt}`;
+    case "thread.blocked":
+      return `thread.blocked:${event.sourceThreadId}:${event.requestId}`;
+    case "thread.failed":
+      return `thread.failed:${event.sourceThreadId}:${event.runId}`;
+    case "thread.pr_opened":
+      return `thread.pr_opened:${event.sourceThreadId}:${event.prKey}`;
+    case "pr.checks_passed":
+      return `pr.checks_passed:${event.sourceThreadId}:${event.prKey}:${event.headSha ?? "unknown"}`;
+    case "pr.checks_failed":
+      return `pr.checks_failed:${event.sourceThreadId}:${event.prKey}:${event.headSha ?? "unknown"}`;
+    case "wait.resolved":
+      return `wait.resolved:${event.busEventId}`;
+  }
+};
+
+const summarizeSingleEvent = (event: OrchestrationBusEvent): string => {
+  switch (event.type) {
+    case "thread.settled":
+      return `Child thread ${event.sourceThreadId}${event.title ? ` (${event.title})` : ""} settled at ${event.settledAt}. [thread.settled]`;
+    case "thread.blocked":
+      return `Thread ${event.sourceThreadId} is blocked on ${event.requestKind} request ${event.requestId}${event.summary ? `: ${event.summary}` : ""}. [thread.blocked]`;
+    case "thread.failed":
+      return `Thread ${event.sourceThreadId} run ${event.runId} failed${event.reason ? `: ${event.reason}` : ""}. [thread.failed]`;
+    case "thread.pr_opened":
+      return `Thread ${event.sourceThreadId} opened pull request #${event.number} (${event.url}). [thread.pr_opened]`;
+    case "pr.checks_passed":
+      return `Pull request #${event.number} (${event.url}) checks passed${event.headSha ? ` on ${event.headSha}` : ""}. [pr.checks_passed]`;
+    case "pr.checks_failed":
+      return `Pull request #${event.number} (${event.url}) checks failed${event.failedChecks.length > 0 ? `: ${event.failedChecks.join(", ")}` : ""}. [pr.checks_failed]`;
+    case "wait.resolved":
+      return `Wait ${event.waitId} ${event.resolution}${event.summary ? `: ${event.summary}` : ""}. [wait.resolved]`;
+  }
+};
+
+const formatBatchWakeText = (events: ReadonlyArray<OrchestrationBusEvent>): string => {
+  if (events.length === 1) {
+    return summarizeSingleEvent(events[0]!);
+  }
+  const lines = [
+    `${events.length} orchestration bus events arrived:`,
+    ...events.map((event) => `- ${summarizeSingleEvent(event)}`),
+  ];
+  return lines.join("\n");
+};
+
+const buildBatchEnvelope = (
+  subscriberThreadId: ThreadId,
+  events: ReadonlyArray<OrchestrationBusEvent>,
+): MessageEnvelope => {
+  if (events.length === 1) {
+    const only = events[0]!;
+    return {
+      origin: "system_event",
+      eventType: only.type,
+      sourceId: only.sourceThreadId ?? only.busEventId,
+      summary: summarizeSingleEvent(only),
+    };
+  }
+  return {
+    origin: "system_event",
+    eventType: "event_bus.batch",
+    sourceId: subscriberThreadId,
+    summary: `${events.length} coalesced orchestration events`,
+  };
+};
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const eventSink = yield* EventSink.EventSinkV2;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const humanPresenceOption = yield* Effect.serviceOption(HumanPresenceService.HumanPresence);
+  const config = yield* OrchestrationEventBusConfig;
+  const dispatchLocks = yield* KeyedLock.makeRunner<ThreadId>();
+
+  let serviceScope: Scope.Scope | null = null;
+  let streamActive = false;
+  let lastProcessedSequence = 0;
+  let nextSubscriptionSeq = 0;
+  let timerSeq = 0;
+  let inFlightDispatches = 0;
+
+  const sequenceWaiters: Array<{
+    readonly target: number;
+    readonly deferred: Deferred.Deferred<void>;
+  }> = [];
+  const idleWaiters: Array<Deferred.Deferred<void>> = [];
+  const subscriberTimers = new Map<ThreadId, PendingDispatchTimer>();
+  const humanResetAtByThread = new Map<ThreadId, string>();
+  const lastPrChecksStateByKey = new Map<string, string>();
+
+  const notifySequenceWaiters = (seq: number) => {
+    for (let index = sequenceWaiters.length - 1; index >= 0; index -= 1) {
+      const waiter = sequenceWaiters[index]!;
+      if (seq >= waiter.target) {
+        sequenceWaiters.splice(index, 1);
+        Deferred.doneUnsafe(waiter.deferred, Exit.void);
+      }
+    }
+  };
+
+  const notifyIdleWaiters = () => {
+    if (inFlightDispatches > 0) return;
+    while (idleWaiters.length > 0) {
+      const deferred = idleWaiters.pop()!;
+      Deferred.doneUnsafe(deferred, Exit.void);
+    }
+  };
+
+  // Reads the most recent human interaction timestamp on a thread from in-memory + presence store.
+  const latestHumanInterventionIso = Effect.fnUntraced(function* (threadId: ThreadId) {
+    let latest = humanResetAtByThread.get(threadId) ?? null;
+    if (Option.isSome(humanPresenceOption)) {
+      const presence = yield* humanPresenceOption.value.getThreadPresence(threadId);
+      latest = maxIso(latest, presence.lastThreadHumanInteractionAt);
+    }
+    return latest;
+  });
+
+  // Computes prospective chain depth for a wake from source -> subscriber, resetting after human input.
+  const computeChainDepth = Effect.fnUntraced(function* (sourceThreadId: ThreadId | null) {
+    if (sourceThreadId === null) return PositiveInt.make(1);
+    const humanCutoff = yield* latestHumanInterventionIso(sourceThreadId);
+    const rows =
+      humanCutoff === null
+        ? yield* sql<{ readonly chain_depth: number }>`
+            SELECT chain_depth
+            FROM orchestration_v2_event_deliveries
+            WHERE subscriber_thread_id = ${sourceThreadId}
+              AND status = 'dispatched'
+            ORDER BY dispatched_at DESC, rowid DESC
+            LIMIT 1
+          `
+        : yield* sql<{ readonly chain_depth: number }>`
+            SELECT chain_depth
+            FROM orchestration_v2_event_deliveries
+            WHERE subscriber_thread_id = ${sourceThreadId}
+              AND status = 'dispatched'
+              AND dispatched_at > ${humanCutoff}
+            ORDER BY dispatched_at DESC, rowid DESC
+            LIMIT 1
+          `;
+    const previousDepth = rows[0]?.chain_depth ?? 0;
+    return PositiveInt.make(previousDepth + 1);
+  });
+
+  // Checks consecutive alternating A <-> B hops within pingPongWindowMs after human intervention.
+  const exceedsPingPongThreshold = Effect.fnUntraced(function* (
+    sourceThreadId: ThreadId | null,
+    subscriberThreadId: ThreadId,
+    nowMs: number,
+  ) {
+    if (sourceThreadId === null || sourceThreadId === subscriberThreadId) return false;
+    const windowCutoff = isoFromMillis(nowMs - config.pingPongWindowMs);
+    const sourceHuman = yield* latestHumanInterventionIso(sourceThreadId);
+    const targetHuman = yield* latestHumanInterventionIso(subscriberThreadId);
+    const humanCutoff = maxIso(sourceHuman, targetHuman);
+    const rows =
+      humanCutoff === null
+        ? yield* sql<{
+            readonly source_thread_id: string | null;
+            readonly subscriber_thread_id: string;
+          }>`
+            SELECT source_thread_id, subscriber_thread_id
+            FROM orchestration_v2_event_deliveries
+            WHERE status = 'dispatched'
+              AND dispatched_at >= ${windowCutoff}
+              AND (
+                (source_thread_id = ${sourceThreadId} AND subscriber_thread_id = ${subscriberThreadId})
+                OR
+                (source_thread_id = ${subscriberThreadId} AND subscriber_thread_id = ${sourceThreadId})
+              )
+            ORDER BY dispatched_at ASC, rowid ASC
+          `
+        : yield* sql<{
+            readonly source_thread_id: string | null;
+            readonly subscriber_thread_id: string;
+          }>`
+            SELECT source_thread_id, subscriber_thread_id
+            FROM orchestration_v2_event_deliveries
+            WHERE status = 'dispatched'
+              AND dispatched_at >= ${windowCutoff}
+              AND dispatched_at > ${humanCutoff}
+              AND (
+                (source_thread_id = ${sourceThreadId} AND subscriber_thread_id = ${subscriberThreadId})
+                OR
+                (source_thread_id = ${subscriberThreadId} AND subscriber_thread_id = ${sourceThreadId})
+              )
+            ORDER BY dispatched_at ASC, rowid ASC
+          `;
+
+    // Walk backwards from the prospective hop to count the current alternating streak.
+    let alternatingStreak = 1;
+    let expectedFrom: string = subscriberThreadId;
+    let expectedTo: string = sourceThreadId;
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      const row = rows[index]!;
+      if (row.source_thread_id === expectedFrom && row.subscriber_thread_id === expectedTo) {
+        alternatingStreak += 1;
+        const nextFrom = expectedTo;
+        expectedTo = expectedFrom;
+        expectedFrom = nextFrom;
+      } else {
+        break;
+      }
+    }
+    return alternatingStreak >= config.pingPongThreshold;
+  });
+
+  // Flushes all currently pending deliveries for one subscriber as a single coalesced wake turn.
+  const flushSubscriber = Effect.fn("OrchestrationEventBus.flushSubscriber")(function* (
+    subscriberThreadId: ThreadId,
+  ) {
+    yield* dispatchLocks.run(
+      subscriberThreadId,
+      Effect.gen(function* () {
+        const pendingRows = yield* sql<DeliveryRow>`
+          SELECT *
+          FROM orchestration_v2_event_deliveries
+          WHERE subscriber_thread_id = ${subscriberThreadId}
+            AND status = 'pending'
+          ORDER BY created_at ASC, delivery_id ASC
+        `;
+        if (pendingRows.length === 0) return;
+
+        const nowMs = yield* Clock.currentTimeMillis;
+        const nowIso = isoFromMillis(nowMs);
+        const deliveryIds = pendingRows.map((row) => row.delivery_id);
+
+        const targetThread = yield* projections.getThread(subscriberThreadId).pipe(Effect.option);
+        if (
+          Option.isNone(targetThread) ||
+          targetThread.value.archivedAt !== null ||
+          targetThread.value.deletedAt !== null
+        ) {
+          yield* sql.withTransaction(
+            Effect.forEach(
+              deliveryIds,
+              (deliveryId) => sql`
+                UPDATE orchestration_v2_event_deliveries
+                SET status = 'suppressed',
+                    suppression_reason = 'subscriber_unavailable'
+                WHERE delivery_id = ${deliveryId} AND status = 'pending'
+              `,
+              { discard: true },
+            ),
+          );
+          return;
+        }
+
+        const events = pendingRows.map((row) => decodeBusEventJson(row.payload_json));
+        const digest = canonicalJsonDigest({ subscriberThreadId, deliveryIds });
+        const batchCommandId = CommandId.make(`server:event-bus:${digest}`);
+        const batchMessageId = MessageId.make(`message:event-bus:${digest}`);
+        const text = formatBatchWakeText(events);
+        const envelope = buildBatchEnvelope(subscriberThreadId, events);
+
+        const dispatchResult = yield* orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: batchCommandId,
+            threadId: subscriberThreadId,
+            messageId: batchMessageId,
+            text,
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent",
+            creationSource: "server",
+            envelope,
+          })
+          .pipe(Effect.result);
+
+        if (Result.isFailure(dispatchResult)) {
+          yield* Effect.logWarning("Orchestration event bus wake dispatch failed", {
+            subscriberThreadId,
+            deliveryCount: deliveryIds.length,
+            cause: dispatchResult.failure,
+          });
+          yield* sql.withTransaction(
+            Effect.forEach(
+              deliveryIds,
+              (deliveryId) => sql`
+                UPDATE orchestration_v2_event_deliveries
+                SET status = 'failed',
+                    batch_command_id = ${batchCommandId}
+                WHERE delivery_id = ${deliveryId} AND status = 'pending'
+              `,
+              { discard: true },
+            ),
+          );
+          return;
+        }
+
+        yield* sql.withTransaction(
+          Effect.forEach(
+            deliveryIds,
+            (deliveryId) => sql`
+              UPDATE orchestration_v2_event_deliveries
+              SET status = 'dispatched',
+                  batch_command_id = ${batchCommandId},
+                  dispatched_at = ${nowIso}
+              WHERE delivery_id = ${deliveryId} AND status = 'pending'
+            `,
+            { discard: true },
+          ),
+        );
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Orchestration event bus flush failed", {
+            subscriberThreadId,
+            cause,
+          }),
+        ),
+      ),
+    );
+  });
+
+  // Schedules or reschedules the debounced wake timer for one subscriber, capped by maxCoalesceWaitMs.
+  const scheduleSubscriberFlush = Effect.fnUntraced(function* (
+    subscriberThreadId: ThreadId,
+    coalesceWindowMs: number,
+  ) {
+    if (serviceScope === null) return;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const existing = subscriberTimers.get(subscriberThreadId);
+
+    let batchOpenedAtMs = existing?.batchOpenedAtMs;
+    if (batchOpenedAtMs === undefined) {
+      const oldestRows = yield* sql<{ readonly min_created_at: string | null }>`
+        SELECT MIN(created_at) AS min_created_at
+        FROM orchestration_v2_event_deliveries
+        WHERE subscriber_thread_id = ${subscriberThreadId}
+          AND status = 'pending'
+      `.pipe(Effect.orElseSucceed(() => []));
+      const minCreated = oldestRows[0]?.min_created_at ?? null;
+      batchOpenedAtMs = minCreated === null ? nowMs : parseMillis(minCreated, nowMs);
+    }
+
+    const desiredAtMs = nowMs + Math.max(0, coalesceWindowMs);
+    const hardCapAtMs = batchOpenedAtMs + config.maxCoalesceWaitMs;
+    const dispatchAtMs = Math.min(desiredAtMs, hardCapAtMs);
+    const delayMs = Math.max(0, dispatchAtMs - nowMs);
+
+    if (existing !== undefined) {
+      subscriberTimers.delete(subscriberThreadId);
+      yield* Fiber.interrupt(existing.fiber);
+      Deferred.doneUnsafe(existing.settled, Exit.void);
+    }
+
+    timerSeq += 1;
+    const generation = timerSeq;
+    const settled = Deferred.makeUnsafe<void>();
+    const fiber = yield* Effect.sleep(Duration.millis(delayMs)).pipe(
+      Effect.andThen(
+        Effect.gen(function* () {
+          const current = subscriberTimers.get(subscriberThreadId);
+          if (current?.generation !== generation) return;
+          subscriberTimers.delete(subscriberThreadId);
+          inFlightDispatches += 1;
+          yield* flushSubscriber(subscriberThreadId).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                inFlightDispatches -= 1;
+                notifyIdleWaiters();
+              }),
+            ),
+          );
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          Deferred.doneUnsafe(settled, Exit.void);
+        }),
+      ),
+      Effect.forkIn(serviceScope, { startImmediately: true }),
+    );
+    subscriberTimers.set(subscriberThreadId, {
+      generation,
+      fiber,
+      batchOpenedAtMs,
+      dispatchAtMs,
+      settled,
+    });
+  });
+
+  // Checks if local delegate_task completion or question reactor already wakes this parent.
+  const isAlreadyHandledByDelegateTask = Effect.fnUntraced(function* (
+    parentThreadId: ThreadId,
+    sourceThread: OrchestrationV2AppThread,
+    event: OrchestrationBusEvent,
+  ) {
+    if (sourceThread.lineage.relationshipToParent !== "subagent") return false;
+    const parentRecords = yield* projections
+      .getThreadRecords(parentThreadId, ["subagents"])
+      .pipe(Effect.option);
+    if (Option.isNone(parentRecords)) return false;
+
+    const appOwnedTask = parentRecords.value.subagents.find(
+      (task) => task.origin === "app_owned" && task.childThreadId === sourceThread.id,
+    );
+    if (appOwnedTask === undefined) return false;
+
+    if (event.type === "thread.settled" || event.type === "thread.failed") {
+      return appOwnedTask.completionDelivery?.state !== "disposed";
+    }
+    if (event.type === "thread.blocked" && event.requestKind === "user_input") {
+      return true;
+    }
+    return false;
+  });
+
+  // Enqueues matching explicit subscription + hierarchy callback deliveries atomically.
+  const enqueueEventDeliveries = Effect.fnUntraced(function* (
+    translated: TranslatedBusEvent,
+    eventSequence: number | null,
+  ) {
+    const { event, dedupeKey: eventDedupeKey } = translated;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const nowIso = isoFromMillis(nowMs);
+    const sourceThreadId = eventSourceThreadId(event);
+
+    const activeSubs = yield* sql<SubscriptionRow>`
+      SELECT *
+      FROM orchestration_v2_event_subscriptions
+      WHERE status = 'active'
+    `;
+
+    const expiredSubIds: Array<string> = [];
+    const matchedSubs: Array<EventSubscriptionRecord> = [];
+    const matchedSubscriberIds = new Set<ThreadId>();
+
+    for (const row of activeSubs) {
+      if (row.expires_at !== null && row.expires_at <= nowIso) {
+        expiredSubIds.push(row.subscription_id);
+        continue;
+      }
+      const sub = toSubscriptionRecord(row);
+      if (!sub.eventTypes.includes(event.type)) continue;
+      if (sub.sourceThreadId !== null && sub.sourceThreadId !== sourceThreadId) continue;
+      if (sub.sourceProjectId !== null && sub.sourceProjectId !== event.projectId) continue;
+      if (
+        event.type === "wait.resolved" &&
+        event.subscriberThreadId !== undefined &&
+        sub.subscriberThreadId !== event.subscriberThreadId
+      ) {
+        continue;
+      }
+      if (event.type !== "wait.resolved" && sub.subscriberThreadId === sourceThreadId) {
+        continue;
+      }
+      matchedSubs.push(sub);
+      matchedSubscriberIds.add(sub.subscriberThreadId);
+    }
+
+    // Check hierarchy parent auto-callback when not already targeted by an explicit subscription.
+    let hierarchyParentId: ThreadId | null = null;
+    if (event.type !== "wait.resolved" && sourceThreadId !== null) {
+      const sourceThreadOption = yield* projections.getThread(sourceThreadId).pipe(Effect.option);
+      if (Option.isSome(sourceThreadOption)) {
+        const candidateParent = resolveParentThreadId(sourceThreadOption.value);
+        if (
+          candidateParent !== null &&
+          candidateParent !== sourceThreadId &&
+          !matchedSubscriberIds.has(candidateParent)
+        ) {
+          const parentOption = yield* projections.getThread(candidateParent).pipe(Effect.option);
+          if (
+            Option.isSome(parentOption) &&
+            parentOption.value.archivedAt === null &&
+            parentOption.value.deletedAt === null
+          ) {
+            const handledByDelegateTask = yield* isAlreadyHandledByDelegateTask(
+              candidateParent,
+              sourceThreadOption.value,
+              event,
+            );
+            if (!handledByDelegateTask) {
+              hierarchyParentId = candidateParent;
+            }
+          }
+        }
+      }
+    }
+
+    interface PlannedDelivery {
+      readonly deliveryId: string;
+      readonly dedupeKey: string;
+      readonly subscriptionId: string | null;
+      readonly subscriberThreadId: ThreadId;
+      readonly sourceThreadId: ThreadId | null;
+      readonly status: "pending" | "suppressed";
+      readonly suppressionReason: EventDeliverySuppressionReason | null;
+      readonly chainDepth: number;
+      readonly coalesceWindowMs: number;
+      readonly availableAt: string;
+    }
+
+    const planned: Array<PlannedDelivery> = [];
+    const oneShotFiredSubIds: Array<string> = [];
+    const payloadJson = encodeBusEventJson(event);
+
+    const planTarget = Effect.fnUntraced(function* (target: {
+      readonly subscriptionId: string | null;
+      readonly subscriberThreadId: ThreadId;
+      readonly dedupeKey: string;
+      readonly coalesceWindowMs: number;
+      readonly oneShot: boolean;
+    }) {
+      const chainDepth = yield* computeChainDepth(sourceThreadId);
+      let status: "pending" | "suppressed" = "pending";
+      let suppressionReason: EventDeliverySuppressionReason | null = null;
+
+      if (yield* exceedsPingPongThreshold(sourceThreadId, target.subscriberThreadId, nowMs)) {
+        status = "suppressed";
+        suppressionReason = "ping_pong_loop";
+      } else if (chainDepth > config.maxChainDepth) {
+        status = "suppressed";
+        suppressionReason = "max_chain_depth";
+      }
+
+      const deliveryId = `dlv_${canonicalJsonDigest({ dedupeKey: target.dedupeKey })}`;
+      const availableAt = isoFromMillis(nowMs + Math.max(0, target.coalesceWindowMs));
+      planned.push({
+        deliveryId,
+        dedupeKey: target.dedupeKey,
+        subscriptionId: target.subscriptionId,
+        subscriberThreadId: target.subscriberThreadId,
+        sourceThreadId,
+        status,
+        suppressionReason,
+        chainDepth,
+        coalesceWindowMs: target.coalesceWindowMs,
+        availableAt,
+      });
+      if (target.oneShot && target.subscriptionId !== null) {
+        oneShotFiredSubIds.push(target.subscriptionId);
+      }
+    });
+
+    for (const sub of matchedSubs) {
+      yield* planTarget({
+        subscriptionId: sub.subscriptionId,
+        subscriberThreadId: sub.subscriberThreadId,
+        dedupeKey: `sub:${sub.subscriptionId}:${eventDedupeKey}`,
+        coalesceWindowMs: sub.coalesceWindowMs,
+        oneShot: sub.oneShot,
+      });
+    }
+
+    if (hierarchyParentId !== null) {
+      yield* planTarget({
+        subscriptionId: null,
+        subscriberThreadId: hierarchyParentId,
+        dedupeKey: `hierarchy:${hierarchyParentId}:${eventDedupeKey}`,
+        coalesceWindowMs: config.coalesceWindowMs,
+        oneShot: false,
+      });
+    }
+
+    const toSchedule = new Map<ThreadId, number>();
+
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        for (const expiredId of expiredSubIds) {
+          yield* sql`
+            UPDATE orchestration_v2_event_subscriptions
+            SET status = 'expired', updated_at = ${nowIso}
+            WHERE subscription_id = ${expiredId} AND status = 'active'
+          `;
+        }
+        for (const item of planned) {
+          const existing = yield* sql<{ readonly delivery_id: string }>`
+            SELECT delivery_id
+            FROM orchestration_v2_event_deliveries
+            WHERE dedupe_key = ${item.dedupeKey}
+            LIMIT 1
+          `;
+          if (existing.length > 0) continue;
+
+          yield* sql`
+            INSERT OR IGNORE INTO orchestration_v2_event_deliveries (
+              delivery_id,
+              dedupe_key,
+              subscription_id,
+              subscriber_thread_id,
+              source_thread_id,
+              event_type,
+              bus_event_id,
+              event_sequence,
+              payload_json,
+              status,
+              batch_command_id,
+              suppression_reason,
+              chain_depth,
+              available_at,
+              created_at,
+              dispatched_at
+            )
+            VALUES (
+              ${item.deliveryId},
+              ${item.dedupeKey},
+              ${item.subscriptionId},
+              ${item.subscriberThreadId},
+              ${item.sourceThreadId},
+              ${event.type},
+              ${event.busEventId},
+              ${eventSequence},
+              ${payloadJson},
+              ${item.status},
+              NULL,
+              ${item.suppressionReason},
+              ${item.chainDepth},
+              ${item.availableAt},
+              ${nowIso},
+              NULL
+            )
+          `;
+          if (item.status === "pending") {
+            const currentWindow = toSchedule.get(item.subscriberThreadId);
+            toSchedule.set(
+              item.subscriberThreadId,
+              currentWindow === undefined
+                ? item.coalesceWindowMs
+                : Math.min(currentWindow, item.coalesceWindowMs),
+            );
+          }
+        }
+        for (const subId of oneShotFiredSubIds) {
+          yield* sql`
+            UPDATE orchestration_v2_event_subscriptions
+            SET status = 'fired', updated_at = ${nowIso}
+            WHERE subscription_id = ${subId} AND status = 'active'
+          `;
+        }
+        if (eventSequence !== null) {
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_metadata (
+              projection_name,
+              schema_version,
+              last_sequence,
+              updated_at
+            )
+            VALUES (
+              ${BUS_PROJECTION_NAME},
+              ${BUS_PROJECTION_SCHEMA_VERSION},
+              ${eventSequence},
+              ${nowIso}
+            )
+            ON CONFLICT(projection_name) DO UPDATE SET
+              last_sequence = MAX(orchestration_v2_projection_metadata.last_sequence, excluded.last_sequence),
+              updated_at = excluded.updated_at
+          `;
+        }
+      }),
+    );
+
+    for (const [subscriberThreadId, windowMs] of toSchedule) {
+      yield* scheduleSubscriberFlush(subscriberThreadId, windowMs);
+    }
+  });
+
+  // Translates one stored domain event into zero or more typed OrchestrationBusEvents.
+  const translateStoredEvent = (
+    stored: OrchestrationV2StoredEvent,
+    projectId: ProjectId | undefined,
+  ): ReadonlyArray<TranslatedBusEvent> => {
+    const { event, sequence } = stored;
+    const occurredAt = IsoDateTime.make(DateTime.formatIso(event.occurredAt));
+
+    switch (event.type) {
+      case "thread.settled": {
+        if (event.payload.settledOverride !== "settled" || event.payload.settledAt === null) {
+          return [];
+        }
+        const settledAt = IsoDateTime.make(DateTime.formatIso(event.payload.settledAt));
+        const busEvent: OrchestrationBusEvent = {
+          type: "thread.settled",
+          busEventId: `seq:${sequence}:settled`,
+          occurredAt,
+          projectId: event.payload.projectId,
+          sourceThreadId: event.threadId,
+          title: event.payload.title,
+          settledAt,
+        };
+        return [{ event: busEvent, dedupeKey: `${event.threadId}:${settledAt}` }];
+      }
+
+      case "runtime-request.updated": {
+        if (event.payload.status !== "pending") return [];
+        const busEvent: OrchestrationBusEvent = {
+          type: "thread.blocked",
+          busEventId: `seq:${sequence}:blocked:${event.payload.id}`,
+          occurredAt,
+          ...(projectId === undefined ? {} : { projectId }),
+          sourceThreadId: event.threadId,
+          requestId: event.payload.id,
+          requestKind: event.payload.kind,
+        };
+        return [{ event: busEvent, dedupeKey: `${event.threadId}:${event.payload.id}` }];
+      }
+
+      case "turn-item.updated": {
+        const item = event.payload;
+        if (
+          item.type === "secret_request" &&
+          item.status === "waiting" &&
+          item.secretStatus === "pending"
+        ) {
+          const busEvent: OrchestrationBusEvent = {
+            type: "thread.blocked",
+            busEventId: `seq:${sequence}:blocked:${item.id}`,
+            occurredAt,
+            ...(projectId === undefined ? {} : { projectId }),
+            sourceThreadId: event.threadId,
+            requestId: item.id,
+            requestKind: "secret_request",
+            summary: item.label,
+          };
+          return [{ event: busEvent, dedupeKey: `${event.threadId}:${item.id}` }];
+        }
+        if (
+          item.type === "link_request" &&
+          item.status === "waiting" &&
+          item.linkStatus === "pending"
+        ) {
+          const busEvent: OrchestrationBusEvent = {
+            type: "thread.blocked",
+            busEventId: `seq:${sequence}:blocked:${item.id}`,
+            occurredAt,
+            ...(projectId === undefined ? {} : { projectId }),
+            sourceThreadId: event.threadId,
+            requestId: item.id,
+            requestKind: "link_request",
+            summary: item.reason,
+          };
+          return [{ event: busEvent, dedupeKey: `${event.threadId}:${item.id}` }];
+        }
+        return [];
+      }
+
+      case "run.updated": {
+        if (event.payload.status !== "failed" || event.payload.completedAt === null) {
+          return [];
+        }
+        const busEvent: OrchestrationBusEvent = {
+          type: "thread.failed",
+          busEventId: `seq:${sequence}:failed:${event.payload.id}`,
+          occurredAt,
+          ...(projectId === undefined ? {} : { projectId }),
+          sourceThreadId: event.threadId,
+          runId: event.payload.id,
+        };
+        return [{ event: busEvent, dedupeKey: `${event.threadId}:${event.payload.id}` }];
+      }
+
+      case "thread.pull-request-synced": {
+        const links = visibleThreadPullRequests(event.payload.pullRequests ?? []);
+        const results: Array<TranslatedBusEvent> = [];
+        for (const link of links) {
+          if (link.source !== "created") continue;
+          const prKey = threadPullRequestKeyOf(link);
+          const busEvent: OrchestrationBusEvent = {
+            type: "thread.pr_opened",
+            busEventId: `seq:${sequence}:pr-opened:${prKey}`,
+            occurredAt,
+            projectId: event.payload.projectId,
+            sourceThreadId: event.threadId,
+            prKey,
+            number: link.number,
+            url: link.url,
+            repository: link.repository,
+          };
+          results.push({ event: busEvent, dedupeKey: `${event.threadId}:${prKey}` });
+        }
+        return results;
+      }
+
+      case "thread.pull-request-link-updated": {
+        const link: ThreadPullRequestLink = event.payload;
+        const prKey = threadPullRequestKeyOf(link);
+        const stateKey = `${event.threadId}:${prKey}`;
+
+        if (link.watch !== undefined) {
+          const headSha = link.watch.headSha;
+          const shaKey = headSha ?? link.snapshot?.headBranch ?? "unknown";
+          if (
+            link.watch.failedChecks.length > 0 &&
+            link.watch.awaitingBaseline !== "all" &&
+            link.watch.awaitingBaseline !== "checks"
+          ) {
+            lastPrChecksStateByKey.set(stateKey, "failing");
+            const busEvent: OrchestrationBusEvent = {
+              type: "pr.checks_failed",
+              busEventId: `seq:${sequence}:pr-checks-failed:${prKey}:${shaKey}`,
+              occurredAt,
+              ...(projectId === undefined ? {} : { projectId }),
+              sourceThreadId: event.threadId,
+              prKey,
+              number: link.number,
+              url: link.url,
+              headSha,
+              failedChecks: link.watch.failedChecks,
+            };
+            return [
+              {
+                event: busEvent,
+                dedupeKey: `pr-checks:${event.threadId}:${prKey}:${shaKey}:failed`,
+              },
+            ];
+          }
+          if (link.watch.passed && link.watch.checksPending !== true) {
+            lastPrChecksStateByKey.set(stateKey, "passing");
+            const busEvent: OrchestrationBusEvent = {
+              type: "pr.checks_passed",
+              busEventId: `seq:${sequence}:pr-checks-passed:${prKey}:${shaKey}`,
+              occurredAt,
+              ...(projectId === undefined ? {} : { projectId }),
+              sourceThreadId: event.threadId,
+              prKey,
+              number: link.number,
+              url: link.url,
+              headSha,
+            };
+            return [
+              {
+                event: busEvent,
+                dedupeKey: `pr-checks:${event.threadId}:${prKey}:${shaKey}:passed`,
+              },
+            ];
+          }
+          return [];
+        }
+
+        const checksState = link.snapshot?.checksState ?? null;
+        if (checksState === null) return [];
+        const previousState = lastPrChecksStateByKey.get(stateKey);
+        lastPrChecksStateByKey.set(stateKey, checksState);
+        if (previousState === checksState) return [];
+
+        const headSha = link.endedWatch?.headSha ?? null;
+        const shaKey = headSha ?? link.snapshot?.headBranch ?? "unknown";
+        if (checksState === "passing") {
+          const busEvent: OrchestrationBusEvent = {
+            type: "pr.checks_passed",
+            busEventId: `seq:${sequence}:pr-checks-passed:${prKey}:${shaKey}`,
+            occurredAt,
+            ...(projectId === undefined ? {} : { projectId }),
+            sourceThreadId: event.threadId,
+            prKey,
+            number: link.number,
+            url: link.url,
+            headSha,
+          };
+          return [
+            {
+              event: busEvent,
+              dedupeKey: `pr-checks:${event.threadId}:${prKey}:${shaKey}:passed`,
+            },
+          ];
+        }
+        if (checksState === "failing") {
+          const busEvent: OrchestrationBusEvent = {
+            type: "pr.checks_failed",
+            busEventId: `seq:${sequence}:pr-checks-failed:${prKey}:${shaKey}`,
+            occurredAt,
+            ...(projectId === undefined ? {} : { projectId }),
+            sourceThreadId: event.threadId,
+            prKey,
+            number: link.number,
+            url: link.url,
+            headSha,
+            failedChecks: [],
+          };
+          return [
+            {
+              event: busEvent,
+              dedupeKey: `pr-checks:${event.threadId}:${prKey}:${shaKey}:failed`,
+            },
+          ];
+        }
+        return [];
+      }
+
+      default:
+        return [];
+    }
+  };
+
+  // Processes each stored orchestration event sequentially along the EventSink stream.
+  const handleStoredEvent = Effect.fnUntraced(function* (stored: OrchestrationV2StoredEvent) {
+    const { event, sequence } = stored;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const nowIso = isoFromMillis(nowMs);
+
+    if (event.type === "message.updated") {
+      const envelope = resolveMessageEnvelope(event.payload);
+      if (envelope.origin === "human") {
+        const messageIso = DateTime.formatIso(event.payload.createdAt);
+        const existing = humanResetAtByThread.get(event.threadId) ?? null;
+        humanResetAtByThread.set(event.threadId, maxIso(existing, messageIso) ?? messageIso);
+      }
+    }
+
+    if (event.type === "thread.deleted" || event.type === "thread.archived") {
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`
+            UPDATE orchestration_v2_event_subscriptions
+            SET status = 'cancelled', updated_at = ${nowIso}
+            WHERE status = 'active'
+              AND (subscriber_thread_id = ${event.threadId} OR source_thread_id = ${event.threadId})
+          `;
+          yield* sql`
+            UPDATE orchestration_v2_event_deliveries
+            SET status = 'suppressed',
+                suppression_reason = 'subscriber_unavailable'
+            WHERE status = 'pending'
+              AND subscriber_thread_id = ${event.threadId}
+          `;
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_metadata (
+              projection_name,
+              schema_version,
+              last_sequence,
+              updated_at
+            )
+            VALUES (
+              ${BUS_PROJECTION_NAME},
+              ${BUS_PROJECTION_SCHEMA_VERSION},
+              ${sequence},
+              ${nowIso}
+            )
+            ON CONFLICT(projection_name) DO UPDATE SET
+              last_sequence = MAX(orchestration_v2_projection_metadata.last_sequence, excluded.last_sequence),
+              updated_at = excluded.updated_at
+          `;
+        }),
+      );
+      lastProcessedSequence = Math.max(lastProcessedSequence, sequence);
+      notifySequenceWaiters(lastProcessedSequence);
+      return;
+    }
+
+    const threadOption = yield* projections.getThread(event.threadId).pipe(Effect.option);
+    const projectId = Option.isSome(threadOption) ? threadOption.value.projectId : undefined;
+    const translated = translateStoredEvent(stored, projectId);
+
+    if (translated.length === 0) {
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_metadata (
+          projection_name,
+          schema_version,
+          last_sequence,
+          updated_at
+        )
+        VALUES (
+          ${BUS_PROJECTION_NAME},
+          ${BUS_PROJECTION_SCHEMA_VERSION},
+          ${sequence},
+          ${nowIso}
+        )
+        ON CONFLICT(projection_name) DO UPDATE SET
+          last_sequence = MAX(orchestration_v2_projection_metadata.last_sequence, excluded.last_sequence),
+          updated_at = excluded.updated_at
+      `;
+    } else {
+      for (const item of translated) {
+        yield* enqueueEventDeliveries(item, sequence);
+      }
+    }
+
+    lastProcessedSequence = Math.max(lastProcessedSequence, sequence);
+    notifySequenceWaiters(lastProcessedSequence);
+  });
+
+  const subscribe: OrchestrationEventBus["Service"]["subscribe"] = Effect.fn(
+    "OrchestrationEventBus.subscribe",
+  )(function* (input) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const nowIso = isoFromMillis(nowMs);
+    nextSubscriptionSeq += 1;
+    const subscriptionId = `sub_${canonicalJsonDigest({
+      subscriberThreadId: input.subscriberThreadId,
+      sourceThreadId: input.sourceThreadId ?? null,
+      sourceProjectId: input.sourceProjectId ?? null,
+      eventTypes: input.eventTypes,
+      nowMs,
+      seq: nextSubscriptionSeq,
+    })}`;
+    const oneShot = input.oneShot ?? false;
+    const coalesceWindowMs = NonNegativeInt.make(input.coalesceWindowMs ?? config.coalesceWindowMs);
+    const createdBy = input.createdBy ?? "agent";
+    const sourceThreadId = input.sourceThreadId ?? null;
+    const sourceProjectId = input.sourceProjectId ?? null;
+    const expiresAt = input.expiresAt ?? null;
+    const eventTypesJson = encodeEventTypes(input.eventTypes);
+
+    yield* sql`
+      INSERT INTO orchestration_v2_event_subscriptions (
+        subscription_id,
+        subscriber_thread_id,
+        source_thread_id,
+        source_project_id,
+        event_types_json,
+        one_shot,
+        coalesce_window_ms,
+        status,
+        created_by,
+        created_at,
+        updated_at,
+        expires_at
+      )
+      VALUES (
+        ${subscriptionId},
+        ${input.subscriberThreadId},
+        ${sourceThreadId},
+        ${sourceProjectId},
+        ${eventTypesJson},
+        ${oneShot ? 1 : 0},
+        ${coalesceWindowMs},
+        'active',
+        ${createdBy},
+        ${nowIso},
+        ${nowIso},
+        ${expiresAt}
+      )
+    `.pipe(
+      Effect.mapError(
+        (cause) =>
+          new OrchestrationEventBusError({
+            operation: "subscribe",
+            cause,
+          }),
+      ),
+    );
+
+    return {
+      subscriptionId,
+      subscriberThreadId: input.subscriberThreadId,
+      sourceThreadId,
+      sourceProjectId,
+      eventTypes: input.eventTypes,
+      oneShot,
+      coalesceWindowMs,
+      status: "active" as const,
+      createdBy,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      expiresAt,
+    };
+  });
+
+  const listSubscriptions: OrchestrationEventBus["Service"]["listSubscriptions"] = Effect.fn(
+    "OrchestrationEventBus.listSubscriptions",
+  )(function* (input) {
+    const rows = yield* sql<SubscriptionRow>`
+      SELECT *
+      FROM orchestration_v2_event_subscriptions
+      ORDER BY created_at ASC, subscription_id ASC
+    `.pipe(
+      Effect.mapError(
+        (cause) =>
+          new OrchestrationEventBusError({
+            operation: "list-subscriptions",
+            cause,
+          }),
+      ),
+    );
+    return rows
+      .map(toSubscriptionRecord)
+      .filter(
+        (sub) =>
+          (input?.subscriberThreadId === undefined ||
+            sub.subscriberThreadId === input.subscriberThreadId) &&
+          (input?.sourceThreadId === undefined || sub.sourceThreadId === input.sourceThreadId) &&
+          (input?.sourceProjectId === undefined || sub.sourceProjectId === input.sourceProjectId) &&
+          (input?.status === undefined || sub.status === input.status),
+      );
+  });
+
+  const unsubscribe: OrchestrationEventBus["Service"]["unsubscribe"] = Effect.fn(
+    "OrchestrationEventBus.unsubscribe",
+  )(function* (input) {
+    const nowIso = isoFromMillis(yield* Clock.currentTimeMillis);
+    const updated = yield* (
+      input.subscriberThreadId === undefined
+        ? sql<{ readonly subscription_id: string }>`
+            UPDATE orchestration_v2_event_subscriptions
+            SET status = 'cancelled', updated_at = ${nowIso}
+            WHERE subscription_id = ${input.subscriptionId}
+              AND status = 'active'
+            RETURNING subscription_id
+          `
+        : sql<{ readonly subscription_id: string }>`
+            UPDATE orchestration_v2_event_subscriptions
+            SET status = 'cancelled', updated_at = ${nowIso}
+            WHERE subscription_id = ${input.subscriptionId}
+              AND subscriber_thread_id = ${input.subscriberThreadId}
+              AND status = 'active'
+            RETURNING subscription_id
+          `
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new OrchestrationEventBusError({
+            operation: "unsubscribe",
+            cause,
+          }),
+      ),
+    );
+    return updated.length > 0;
+  });
+
+  const publish: OrchestrationEventBus["Service"]["publish"] = Effect.fn(
+    "OrchestrationEventBus.publish",
+  )(function* (event) {
+    yield* enqueueEventDeliveries(
+      {
+        event,
+        dedupeKey: defaultEventDedupeKey(event),
+      },
+      null,
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new OrchestrationEventBusError({
+            operation: "publish",
+            cause,
+          }),
+      ),
+    );
+  });
+
+  const start: OrchestrationEventBus["Service"]["start"] = Effect.fn("OrchestrationEventBus.start")(
+    function* () {
+      const scope = yield* Scope.Scope;
+      serviceScope = scope;
+
+      const nowIso = isoFromMillis(yield* Clock.currentTimeMillis);
+      const cursorRows = yield* sql<{ readonly last_sequence: number }>`
+        SELECT last_sequence
+        FROM orchestration_v2_projection_metadata
+        WHERE projection_name = ${BUS_PROJECTION_NAME}
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new OrchestrationEventBusError({
+              operation: "start",
+              cause,
+            }),
+        ),
+      );
+
+      let afterSequence: number;
+      if (cursorRows.length === 0) {
+        afterSequence = yield* eventSink.latestSequence().pipe(
+          Effect.mapError(
+            (cause) =>
+              new OrchestrationEventBusError({
+                operation: "start",
+                cause,
+              }),
+          ),
+        );
+        yield* sql`
+          INSERT OR IGNORE INTO orchestration_v2_projection_metadata (
+            projection_name,
+            schema_version,
+            last_sequence,
+            updated_at
+          )
+          VALUES (
+            ${BUS_PROJECTION_NAME},
+            ${BUS_PROJECTION_SCHEMA_VERSION},
+            ${afterSequence},
+            ${nowIso}
+          )
+        `.pipe(
+          Effect.mapError(
+            (cause) =>
+              new OrchestrationEventBusError({
+                operation: "start",
+                cause,
+              }),
+          ),
+        );
+      } else {
+        afterSequence = cursorRows[0]!.last_sequence;
+      }
+
+      lastProcessedSequence = afterSequence;
+      streamActive = true;
+
+      // Resume any pending SQLite deliveries left over from before a server restart.
+      const pendingSubscribers = yield* sql<{
+        readonly subscriber_thread_id: string;
+        readonly min_available_at: string;
+      }>`
+        SELECT subscriber_thread_id, MIN(available_at) AS min_available_at
+        FROM orchestration_v2_event_deliveries
+        WHERE status = 'pending'
+        GROUP BY subscriber_thread_id
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new OrchestrationEventBusError({
+              operation: "start",
+              cause,
+            }),
+        ),
+      );
+      const nowMs = yield* Clock.currentTimeMillis;
+      for (const row of pendingSubscribers) {
+        const availableMs = parseMillis(row.min_available_at, nowMs);
+        yield* scheduleSubscriberFlush(
+          ThreadId.make(row.subscriber_thread_id),
+          Math.max(0, availableMs - nowMs),
+        );
+      }
+
+      yield* forkParked(
+        Stream.runForEach(eventSink.stream({ afterSequence, bounded: false }), (stored) =>
+          handleStoredEvent(stored).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Orchestration event bus failed to process domain event", {
+                sequence: stored.sequence,
+                eventType: stored.event.type,
+                cause,
+              }),
+            ),
+            Effect.ensuring(
+              Effect.sync(() => {
+                lastProcessedSequence = Math.max(lastProcessedSequence, stored.sequence);
+                notifySequenceWaiters(lastProcessedSequence);
+              }),
+            ),
+          ),
+        ).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Orchestration event bus stream terminated", { cause }),
+          ),
+        ),
+      );
+
+      yield* Effect.addFinalizer(() =>
+        Effect.gen(function* () {
+          streamActive = false;
+          const activeTimers = Array.from(subscriberTimers.values());
+          subscriberTimers.clear();
+          for (const timer of activeTimers) {
+            yield* Fiber.interrupt(timer.fiber);
+            Deferred.doneUnsafe(timer.settled, Exit.void);
+          }
+          serviceScope = null;
+        }),
+      );
+    },
+  );
+
+  const drain: OrchestrationEventBus["Service"]["drain"] = Effect.gen(function* () {
+    if (streamActive) {
+      const latest = yield* eventSink.latestSequence().pipe(
+        Effect.mapError(
+          (cause) =>
+            new OrchestrationEventBusError({
+              operation: "drain",
+              cause,
+            }),
+        ),
+      );
+      if (lastProcessedSequence < latest) {
+        const deferred = yield* Deferred.make<void>();
+        sequenceWaiters.push({ target: latest, deferred });
+        if (lastProcessedSequence >= latest) {
+          notifySequenceWaiters(lastProcessedSequence);
+        }
+        yield* Deferred.await(deferred);
+      }
+    }
+
+    // Await any coalesced timers whose deadline has already passed on the current clock.
+    let dueSettled = true;
+    while (dueSettled) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      const dueTimers = Array.from(subscriberTimers.values()).filter(
+        (timer) => timer.dispatchAtMs <= nowMs,
+      );
+      if (dueTimers.length === 0) {
+        dueSettled = false;
+      } else {
+        yield* Effect.forEach(dueTimers, (timer) => Deferred.await(timer.settled), {
+          discard: true,
+        });
+      }
+    }
+
+    if (inFlightDispatches > 0) {
+      const deferred = yield* Deferred.make<void>();
+      idleWaiters.push(deferred);
+      if (inFlightDispatches === 0) {
+        notifyIdleWaiters();
+      }
+      yield* Deferred.await(deferred);
+    }
+  }).pipe(Effect.withSpan("OrchestrationEventBus.drain"));
+
+  return OrchestrationEventBus.of({
+    subscribe,
+    listSubscriptions,
+    unsubscribe,
+    publish,
+    start,
+    drain,
+  });
+});
+
+export const layer = Layer.effect(OrchestrationEventBus, make);
