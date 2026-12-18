@@ -83,9 +83,11 @@ import {
   materializePiT3McpExtension,
   resolvePiLaunchArgs,
 } from "./mcpInjection.ts";
+import { wrapThreadConstitutionBlock } from "@deva/provider-core/server/orchestrationInstructions";
 import {
   PI_FILE_CHANGE_TOOLS,
   PI_T3_COMPACTION_EXTENSION_SOURCE,
+  PI_T3_CONSTITUTION_COMMAND,
   PI_T3_SUGGESTION_GUARD_EXTENSION_SOURCE,
   T3_PI_CACHE_SESSION_ID_ENV,
   PI_T3_COMPACTION_POINT_COMMAND,
@@ -675,6 +677,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
       // is resent every turn; Standard sends a clear only when an earlier tier may still be set.
       let serviceTierMayBeSet = false;
       let appliedSessionName: string | null = null;
+      let appliedConstitutionRevision: number | undefined;
+      let appliedConstitutionViaExtension = false;
       const outOfTurnExtensionErrors: Array<PiRpcRecord> = [];
       let lastKnownLeaf: string | null = null;
       // Failed get_entries leaves an untrustworthy turn boundary; re-sync the cursor on next capture.
@@ -2686,6 +2690,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             const summary = recordString(result, "summary");
             const beforeTokenCount = nonNegativeInteger(result, "tokensBefore");
             const afterTokenCount = nonNegativeInteger(result, "estimatedTokensAfter");
+            appliedConstitutionRevision = undefined;
             yield* emitCompaction(turn, compaction, "completed", {
               ...(summary === undefined ? {} : { summary }),
               ...(beforeTokenCount === undefined ? {} : { beforeTokenCount }),
@@ -4060,6 +4065,55 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         );
       });
 
+      const syncThreadConstitution = Effect.fnUntraced(function* (
+        constitution: ProviderAdapter.ProviderThreadConstitutionInput | undefined,
+      ): Effect.fn.Return<{
+        readonly fallbackPromptPrefix: string | undefined;
+        readonly fallbackRevision: number | undefined;
+      }> {
+        if (constitution === undefined) {
+          if (appliedConstitutionRevision !== undefined && appliedConstitutionViaExtension) {
+            yield* request({
+              type: "prompt",
+              message: `/${PI_T3_CONSTITUTION_COMMAND}`,
+            }).pipe(Effect.ignore);
+          }
+          appliedConstitutionRevision = undefined;
+          return { fallbackPromptPrefix: undefined, fallbackRevision: undefined };
+        }
+        if (appliedConstitutionRevision === constitution.revision) {
+          return { fallbackPromptPrefix: undefined, fallbackRevision: undefined };
+        }
+        const text = constitution.cleared === true ? "" : constitution.renderedText.trim();
+        const encoded = text.length > 0 ? Buffer.from(text, "utf8").toString("base64") : "";
+        const extensionSynced = yield* request({
+          type: "prompt",
+          message: `/${PI_T3_CONSTITUTION_COMMAND} ${encoded}`.trimEnd(),
+        }).pipe(
+          Effect.map((result) => {
+            const disposition = recordString(result, "disposition");
+            return disposition === undefined || disposition === "handled";
+          }),
+          Effect.orElseSucceed(() => false),
+        );
+        if (extensionSynced) {
+          appliedConstitutionRevision = constitution.revision;
+          appliedConstitutionViaExtension = true;
+          return { fallbackPromptPrefix: undefined, fallbackRevision: undefined };
+        }
+        appliedConstitutionViaExtension = false;
+        const hadPriorConstitution = appliedConstitutionRevision !== undefined;
+        if (constitution.cleared === true && !hadPriorConstitution) {
+          appliedConstitutionRevision = constitution.revision;
+          return { fallbackPromptPrefix: undefined, fallbackRevision: undefined };
+        }
+        const block = wrapThreadConstitutionBlock(constitution);
+        return {
+          fallbackPromptPrefix: block.length > 0 ? block : undefined,
+          fallbackRevision: constitution.revision,
+        };
+      });
+
       const resolvePromptPayload = Effect.fnUntraced(function* (
         text: string,
         attachments: ReadonlyArray<ChatAttachment>,
@@ -4209,6 +4263,9 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               turnInput.message.creationSource === "provider";
             if (!continuation) yield* applySelection(turnInput.modelSelection);
             yield* syncBackgroundCompaction(continuation);
+            const constitutionSync = continuation
+              ? { fallbackPromptPrefix: undefined, fallbackRevision: undefined }
+              : yield* syncThreadConstitution(turnInput.threadConstitution);
             if (turnInput.appThread.title !== appliedSessionName) {
               yield* request({
                 type: "set_session_name",
@@ -4225,10 +4282,26 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             const compactCommand = continuation
               ? null
               : parsePiCompactCommand(turnInput.message.text);
-            const payload =
+            const resolvedPayload =
               !continuation && compactCommand === null
                 ? yield* resolvePromptPayload(turnInput.message.text, turnInput.message.attachments)
                 : null;
+            const applyFallbackConstitution =
+              resolvedPayload !== null &&
+              constitutionSync.fallbackPromptPrefix !== undefined &&
+              !resolvedPayload.message.trimStart().startsWith("/");
+            const payload =
+              resolvedPayload === null
+                ? null
+                : applyFallbackConstitution
+                  ? {
+                      ...resolvedPayload,
+                      message: `${constitutionSync.fallbackPromptPrefix}\n\n<user_request>\n${resolvedPayload.message}\n</user_request>`,
+                    }
+                  : resolvedPayload;
+            if (applyFallbackConstitution && constitutionSync.fallbackRevision !== undefined) {
+              appliedConstitutionRevision = constitutionSync.fallbackRevision;
+            }
             const startedAt = yield* DateTime.now;
             const syntheticNativeTurnId = `${state.providerThread.id}:attempt:${turnInput.attemptId}`;
             const providerTurn: OrchestrationV2ProviderTurn = {

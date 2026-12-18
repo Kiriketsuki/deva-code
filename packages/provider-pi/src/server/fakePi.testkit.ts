@@ -16,6 +16,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { makePiAdapter, PI_PROVIDER, PiAdapterDriver, type PiAdapterOptions } from "./adapter.ts";
 import {
   PI_T3_COMPACTION_POINT_COMMAND,
+  PI_T3_CONSTITUTION_COMMAND,
   PI_T3_PREPARED_COMPACTION_COMMAND,
   PI_T3_SERVICE_TIER_COMMAND,
 } from "./mcpExtensionSource.ts";
@@ -209,11 +210,14 @@ export interface FakePiOptions {
   readonly onSteer?: (record: PiRpcRecord, emit: EmitFn) => Effect.Effect<void>;
   readonly onAbort?: (emit: EmitFn) => Effect.Effect<void>;
   readonly onExtensionUiResponse?: (record: PiRpcRecord, emit: EmitFn) => Effect.Effect<void>;
+  readonly rejectConstitutionCommand?: boolean;
 }
 
 const SERVICE_TIER_CMD = `/${PI_T3_SERVICE_TIER_COMMAND}`;
+const CONSTITUTION_CMD = `/${PI_T3_CONSTITUTION_COMMAND}`;
 const EXTENSION_CMDS = [
   SERVICE_TIER_CMD,
+  CONSTITUTION_CMD,
   `/${PI_T3_PREPARED_COMPACTION_COMMAND}`,
   `/${PI_T3_COMPACTION_POINT_COMMAND}`,
 ];
@@ -330,6 +334,9 @@ export const makeFakePi = Effect.fn("FakePi.make")(function* (options: FakePiOpt
         if (msg.startsWith(SERVICE_TIER_CMD)) {
           s.serviceTier = msg.slice(SERVICE_TIER_CMD.length).trim() || null;
           return s.promptDisposition ? { ...base, data: { disposition: "handled" } } : base;
+        }
+        if (msg.startsWith(CONSTITUTION_CMD) && options.rejectConstitutionCommand === true) {
+          return { ...base, data: { disposition: "unhandled" } };
         }
         if (isExtCmd(msg) || (scripted && msg.startsWith("/")))
           return { ...base, data: { disposition: "handled" } };

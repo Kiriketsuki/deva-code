@@ -147,6 +147,7 @@ import {
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
   devaAcpPromptWithInstructions,
+  wrapThreadConstitutionBlock,
   type DevaAcpInstructionState,
 } from "@deva/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@deva/provider-core/server/runtimeInstructions";
@@ -12113,11 +12114,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         ) {
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
+          const constitution = turnInput.threadConstitution;
+          const constitutionRevision = constitution?.revision;
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
             hasDevaMcp: mcpSession !== undefined,
             nativeSubagents: flavor.capabilities.subagents.supportsSubagents,
             ...(toolExposure === undefined ? {} : { toolExposure }),
+            ...(constitutionRevision === undefined ? {} : { constitutionRevision }),
           } satisfies DevaAcpInstructionState;
           const userText =
             flavor.rewriteUserText === undefined
@@ -12151,12 +12155,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             deliveredContext,
             isNativeSlashCommand,
           );
+          const hadPriorConstitution =
+            previousInstructionState !== undefined &&
+            compactionMarker === undefined &&
+            previousInstructionState.constitutionRevision !== undefined;
+          const constitutionBlock =
+            constitution === undefined || (constitution.cleared === true && !hadPriorConstitution)
+              ? undefined
+              : wrapThreadConstitutionBlock(constitution);
           const text = devaAcpPromptWithInstructions({
             prompt: messageText,
             state: instructionState,
             ...(previousInstructionState === undefined || compactionMarker !== undefined
               ? {}
               : { previousState: previousInstructionState }),
+            ...(constitutionBlock === undefined ? {} : { constitutionBlock }),
           });
           const sessionSetup = yield* Ref.get(activeSessionSetup);
           const runtimeInstructions = buildRuntimeInstructions({

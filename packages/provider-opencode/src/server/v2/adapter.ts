@@ -320,6 +320,7 @@ interface ThreadState {
   /** The user's MCP servers OpenCode may hold for this thread, kept until a removal succeeds. */
   userMcp: Array<{ readonly name: string; readonly directory: string }>;
   instructions: string | undefined;
+  constitutionInstructions: string | undefined;
 }
 
 type TurnTerminal =
@@ -613,6 +614,7 @@ const isUsageLimit = (error: {
 
 const INTERRUPT_TIMEOUT = 10_000;
 const INSTRUCTIONS_KEY = "deva-code";
+const CONSTITUTION_INSTRUCTIONS_KEY = "deva-code-constitution";
 const RECONNECT_ATTEMPTS = 5;
 const RECONNECT_DELAY = "2 seconds";
 const RECONCILE_TIMEOUT = "15 seconds";
@@ -1017,6 +1019,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       mcp: undefined,
       userMcp: [],
       instructions: undefined,
+      constitutionInstructions: undefined,
     });
 
     const rootOf = (state: ThreadState): ThreadState => {
@@ -3223,6 +3226,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           };
           return yield* emitCompaction(state, turn, "running");
         case "session.compaction.ended":
+          state.instructions = undefined;
+          state.constitutionInstructions = undefined;
           return yield* emitCompaction(state, turn, "completed", event.data.text);
         case "session.compaction.failed":
           return yield* emitCompaction(state, turn, "failed");
@@ -4962,6 +4967,21 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           value: instructions,
         });
         state.instructions = instructions;
+      }
+      const constitutionText =
+        turnInput.threadConstitution === undefined || turnInput.threadConstitution.cleared === true
+          ? ""
+          : turnInput.threadConstitution.renderedText.trim();
+      if (
+        constitutionText !== state.constitutionInstructions &&
+        (constitutionText.length > 0 || state.constitutionInstructions !== undefined)
+      ) {
+        yield* client.session.instructions.entry.put({
+          sessionID: Session.ID.make(sessionId),
+          key: CONSTITUTION_INSTRUCTIONS_KEY,
+          value: constitutionText,
+        });
+        state.constitutionInstructions = constitutionText;
       }
     });
 

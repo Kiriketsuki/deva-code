@@ -368,6 +368,7 @@ interface ActiveOpenCodeTurn {
   readonly appThread: OrchestrationV2AppThread;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
+  readonly threadConstitution?: ProviderAdapter.ProviderThreadConstitutionInput;
   readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
   readonly providerThreadId: OrchestrationV2ProviderTurn["providerThreadId"];
   readonly runOrdinal: number;
@@ -3760,6 +3761,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 model: turn.modelSelection.model,
                 runtimePolicy: turn.runtimePolicy,
               }),
+              turn.threadConstitution &&
+              turn.threadConstitution.cleared !== true &&
+              turn.threadConstitution.renderedText.trim().length > 0
+                ? turn.threadConstitution.renderedText.trim()
+                : undefined,
             ]
               .filter(Boolean)
               .join("\n\n"),
@@ -4684,6 +4690,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 appThread: turnInput.appThread,
                 modelSelection: turnInput.modelSelection,
                 runtimePolicy: turnInput.runtimePolicy,
+                ...(turnInput.threadConstitution === undefined
+                  ? {}
+                  : { threadConstitution: turnInput.threadConstitution }),
                 providerTurnId,
                 providerThreadId: turnInput.providerThread.id,
                 runOrdinal: turnInput.runOrdinal,

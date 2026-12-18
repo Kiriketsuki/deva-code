@@ -34,6 +34,7 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
+  type ThreadRoleId,
   TurnItemId,
 } from "@deva/contracts";
 import * as Context from "effect/Context";
@@ -596,6 +597,15 @@ export interface ProviderAdapterEnsureThreadInput {
   readonly forceNewNativeThread?: boolean;
 }
 
+export interface ProviderThreadConstitutionInput {
+  readonly role: ThreadRoleId;
+  readonly revision: number;
+  readonly renderedText: string;
+  readonly sections: ReadonlyArray<string>;
+  readonly truncated: boolean;
+  readonly cleared?: boolean;
+}
+
 export interface ProviderAdapterTurnInput {
   readonly appThread: OrchestrationV2AppThread;
   readonly threadId: ThreadId;
@@ -613,6 +623,8 @@ export interface ProviderAdapterTurnInput {
   readonly inlineContextLength?: number;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterRuntimePolicy;
+  /** Trusted per-thread role and persistent constitution; completely separate from untrusted appContext. */
+  readonly threadConstitution?: ProviderThreadConstitutionInput;
   readonly appContext?: ReadonlyArray<{
     readonly key: string;
     readonly text: string;

@@ -1,6 +1,8 @@
 import {
   type CommandId,
+  NonNegativeInt,
   type ProviderUserInputAnswers,
+  renderThreadConstitutionPrompt,
   type RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadProjection,
@@ -30,6 +32,7 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
+import * as ThreadConstitutionService from "../../../orchestration-v2/ThreadConstitutionService.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
@@ -610,6 +613,56 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         )
         .pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
+    }),
+  ),
+  deva_thread_constitution_read: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { projection } = yield* readThread(input.threadId);
+      const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
+      const constitution = yield* constitutions
+        .get(projection.thread.id)
+        .pipe(Effect.mapError(unavailable));
+      const rendered = renderThreadConstitutionPrompt(constitution);
+      return {
+        constitution,
+        renderedText: rendered.text,
+        byteLength: NonNegativeInt.make(rendered.byteLength),
+        truncated: rendered.truncated,
+        overSoftLimit: rendered.overSoftLimit,
+      };
+    }),
+  ),
+  deva_thread_constitution_update: writesThread((input) =>
+    Effect.gen(function* () {
+      const { projection } = yield* readThread(input.threadId);
+      const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
+      const constitution = yield* constitutions
+        .update({
+          threadId: projection.thread.id,
+          ...(input.role === undefined ? {} : { role: input.role }),
+          ...(input.rolePresetOverrides === undefined
+            ? {}
+            : { rolePresetOverrides: input.rolePresetOverrides }),
+          ...(input.threadDoc === undefined ? {} : { threadDoc: input.threadDoc }),
+          ...(input.expectedRevision === undefined
+            ? {}
+            : { expectedRevision: input.expectedRevision }),
+        })
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "ThreadConstitutionRevisionConflictError" ||
+            error._tag === "ThreadConstitutionValidationError"
+              ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
+              : unavailable(),
+          ),
+        );
+      const rendered = renderThreadConstitutionPrompt(constitution);
+      return {
+        constitution,
+        byteLength: NonNegativeInt.make(rendered.byteLength),
+        truncated: rendered.truncated,
+        overSoftLimit: rendered.overSoftLimit,
+      };
     }),
   ),
 });

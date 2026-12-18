@@ -167,6 +167,7 @@ import Migration0148 from "./Migrations/148_HomeWidgets.ts";
 import Migration0149 from "./Migrations/149_HomeWidgetInlineWorkOutput.ts";
 import Migration0150 from "./Migrations/150_CoordinatorQueues.ts";
 import Migration0151 from "./Migrations/151_ThreadTopologyIndexes.ts";
+import Migration0152 from "./Migrations/152_ThreadConstitutions.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -321,6 +322,7 @@ const migrationEntries = [
   [149, "HomeWidgetInlineWorkOutput", Migration0149],
   [150, "CoordinatorQueues", Migration0150],
   [151, "ThreadTopologyIndexes", Migration0151],
+  [152, "ThreadConstitutions", Migration0152],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

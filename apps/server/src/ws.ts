@@ -152,6 +152,7 @@ import * as CoordinatorQueueService from "./orchestration-v2/CoordinatorQueueSer
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
+import * as ThreadConstitutionService from "./orchestration-v2/ThreadConstitutionService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
@@ -3217,6 +3218,7 @@ const layerWsRpc = (
         const currentSessionId = currentSession.sessionId;
         const sql = yield* SqlClient.SqlClient;
         const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+        const threadConstitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
         const intakeContext = yield* Effect.context<
           | ThreadManagementService.ThreadManagementService
           | ThreadLaunchService.ThreadLaunchService
@@ -3656,6 +3658,9 @@ const layerWsRpc = (
                         ...(input.hierarchyRole === undefined
                           ? {}
                           : { hierarchyRole: input.hierarchyRole }),
+                        ...(input.constitution === undefined
+                          ? {}
+                          : { constitution: input.constitution }),
                         ...(input.initialMessage === undefined
                           ? {}
                           : {
@@ -3846,6 +3851,16 @@ const layerWsRpc = (
               "coordinator_retry.kind": input.targetKind,
               "coordinator_retry.id": input.id,
             }).pipe(Effect.andThen(coordinatorQueues.retrySteer(input))),
+          [WS_METHODS.threadConstitutionGet]: (input) =>
+            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+              Effect.andThen(threadConstitutions.get(input.threadId)),
+              Effect.map((constitution) => ({ constitution })),
+            ),
+          [WS_METHODS.threadConstitutionUpdate]: (input) =>
+            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+              Effect.andThen(threadConstitutions.update(input)),
+              Effect.map((constitution) => ({ constitution })),
+            ),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.delete(input)),
