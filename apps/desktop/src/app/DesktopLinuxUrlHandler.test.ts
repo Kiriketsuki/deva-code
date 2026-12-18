@@ -317,6 +317,7 @@ describe("DesktopLinuxUrlHandler", () => {
       );
       assert.equal(xdgMimeFailed.files.length, 1);
       assert.deepEqual(writeFailed.commands, []);
+      assert.include(CURRENT_HANDLER, "# Written by Deva Code:");
     });
   });
 });

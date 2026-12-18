@@ -99,4 +99,12 @@ describe("diagnoseLaunchFailure", () => {
       expect(error?.message).toContain("Run `sudo t3 browser setup` on the host");
     }),
   );
+
+  it("uses Deva Code AppArmor profile path and name", () => {
+    expect(PreviewBrowserHost.APPARMOR_PROFILE_PATH).toBe(
+      "/etc/apparmor.d/devacode-chrome-headless-shell",
+    );
+    expect(PreviewBrowserHost.APPARMOR_PROFILE).toContain("profile devacode-chrome-headless-shell");
+    expect(PreviewBrowserHost.APPARMOR_PROFILE).toContain("Deva Code");
+  });
 });

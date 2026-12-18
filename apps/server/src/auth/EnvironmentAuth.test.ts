@@ -875,10 +875,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           origin: "https://box.tail1234.ts.net",
           "x-forwarded-host": "box.tail1234.ts.net",
         });
-        yield* upgrade({ origin: "t3code://app" });
+        yield* upgrade({ origin: "devacode://app" });
+        yield* upgrade({ origin: "devacode-dev://app" });
         yield* upgrade({ origin: "http://localhost:5733" });
         yield* upgrade({});
 
+        const legacyDesktop = yield* Effect.flip(upgrade({ origin: "t3code://app" }));
+        expect(legacyDesktop._tag).toBe("ServerAuthInvalidCredentialError");
+        const legacyDevDesktop = yield* Effect.flip(upgrade({ origin: "t3code-dev://app" }));
+        expect(legacyDevDesktop._tag).toBe("ServerAuthInvalidCredentialError");
         const otherPort = yield* Effect.flip(upgrade({ origin: "http://192.168.1.50:8080" }));
         expect(otherPort._tag).toBe("ServerAuthInvalidCredentialError");
         const opaque = yield* Effect.flip(upgrade({ origin: "null" }));
@@ -1093,5 +1098,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         Effect.provide(layerEnvironmentAuth({ desktopBootstrapToken: "desktop-bootstrap-token" })),
       ),
     );
+
+    it("falls back to Deva Code client for unlabeled client sessions", () => {
+      expect(EnvironmentAuth.clientSessionLabel(undefined)).toBe("Deva Code client");
+    });
   },
 );

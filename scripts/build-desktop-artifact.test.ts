@@ -407,6 +407,57 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect("uses Deva Code Linux metainfo, copyright path, and macOS usage descriptions", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const repoRoot = path.join(import.meta.dirname, "..");
+      const linuxConfig = yield* createBuildConfig(
+        "linux",
+        "AppImage",
+        "0.2.7",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const deb = linuxConfig.deb as { readonly fpm: ReadonlyArray<string> };
+      const expectedMetainfoSource = path.join(
+        repoRoot,
+        "apps/desktop/resources/linux/dev.kiriketsuki.devacode.metainfo.xml",
+      );
+      assert.include(
+        deb.fpm,
+        `${expectedMetainfoSource}=/usr/share/metainfo/dev.kiriketsuki.devacode.metainfo.xml`,
+      );
+      assert.include(
+        deb.fpm,
+        `${path.join(repoRoot, "LICENSE")}=/usr/share/doc/deva-code/copyright`,
+      );
+      assert.isTrue(yield* fs.exists(expectedMetainfoSource));
+      const metainfoXml = yield* fs.readFileString(expectedMetainfoSource);
+      assert.include(metainfoXml, "<id>dev.kiriketsuki.devacode</id>");
+
+      const macConfig = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.2.7",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const extendInfo = (macConfig.mac as { readonly extendInfo: Record<string, unknown> })
+        .extendInfo;
+      for (const value of Object.values(extendInfo)) {
+        if (typeof value === "string") {
+          assert.notInclude(value, "T3 Code");
+        }
+      }
+      assert.include(String(extendInfo.NSLocalNetworkUsageDescription), "Deva Code");
+    }),
+  );
+
   // pnpm writes "set this to true or false" placeholders into allowBuilds when a
   // tarball changes. pnpm ignores them, but the release build decode rejects them.
   it.effect("decodes the repo allowBuilds and every file: tarball it names exists", () =>
