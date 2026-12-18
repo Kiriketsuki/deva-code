@@ -1,5 +1,12 @@
 import { useGT } from "gt-react";
-import { HistoryIcon, SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
+import {
+  HistoryIcon,
+  ListTreeIcon,
+  NetworkIcon,
+  SearchIcon,
+  SquarePenIcon,
+  XIcon,
+} from "lucide-react";
 import {
   type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -19,6 +26,9 @@ import { useSearchQueryHistoryStore } from "../../searchQueryHistoryStore";
 export interface SidebarThreadHeaderProps {
   hasProjects: boolean;
   projectScope: ReactNode;
+  isTopologyView?: boolean | undefined;
+  onToggleTopologyView?: (() => void) | undefined;
+  topologyShortcutLabel?: string | null | undefined;
   onNewThread: (event: ReactMouseEvent) => void;
   newThreadDisabled: boolean;
   newThreadShortcutLabel: string | null | undefined;
@@ -37,6 +47,9 @@ export interface SidebarThreadHeaderProps {
 export function SidebarThreadHeader({
   hasProjects,
   projectScope,
+  isTopologyView = false,
+  onToggleTopologyView,
+  topologyShortcutLabel,
   onNewThread,
   newThreadDisabled,
   newThreadShortcutLabel,
@@ -59,6 +72,12 @@ export function SidebarThreadHeader({
   const newThreadLabel = newThreadShortcutLabel
     ? gt`New thread (${{ shortcut: newThreadShortcutLabel }})`
     : gt`New thread`;
+  const topologyToggleLabel = isTopologyView ? gt`Switch to thread list` : gt`Open thread graph`;
+  const topologyToggleTooltip = topologyShortcutLabel
+    ? isTopologyView
+      ? gt`Switch to thread list (${{ shortcut: topologyShortcutLabel }})`
+      : gt`Open thread graph (${{ shortcut: topologyShortcutLabel }})`
+    : topologyToggleLabel;
 
   return (
     <div className="isolate flex items-center gap-1">
@@ -129,6 +148,17 @@ export function SidebarThreadHeader({
         ) : null}
       </div>
       <div className="flex shrink-0 items-center">
+        {onToggleTopologyView ? (
+          <SidebarHeaderIconButton
+            data-testid="sidebar-topology-toggle"
+            label={topologyToggleLabel}
+            tooltip={topologyToggleTooltip}
+            aria-pressed={isTopologyView}
+            onClick={onToggleTopologyView}
+          >
+            {isTopologyView ? <ListTreeIcon /> : <NetworkIcon />}
+          </SidebarHeaderIconButton>
+        ) : null}
         {hasProjects ? projectScope : null}
         <SidebarHeaderIconButton
           label={gt`New thread`}

@@ -7,6 +7,7 @@ import type { MessageResolver } from "../i18n/messages";
 export type ThreadActionMenuId =
   | "find"
   | "popout"
+  | "reveal-in-graph"
   | "new-thread-on-branch"
   | "turn-into-project"
   | "project-settings"
@@ -173,6 +174,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "organize",
     "hand-off",
     "popout",
+    "reveal-in-graph",
     "new-thread-on-branch",
     "project-settings",
     "mark-unread",
@@ -513,6 +515,7 @@ export function buildSidebarThreadMenuItems(
             },
           ]
         : []),
+      { id: "reveal-in-graph" as const, label: resolve(msg("Reveal in graph")) },
       ...submenuOrSingle(
         {
           id: "hand-off",
@@ -573,6 +576,11 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
+    {
+      id: "reveal-in-graph" as const,
+      label: resolve(msg("Reveal in graph")),
+      icon: "network",
+    },
     ...(state.branch
       ? [
           {

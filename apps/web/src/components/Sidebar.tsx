@@ -276,7 +276,7 @@ import {
   useSidebarOutlines,
 } from "./sidebar/SidebarThreadGroup";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
-import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
+import { isSidebarUtilityPage, useNavigateToMainApp } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
@@ -1134,6 +1134,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     select: (matches) =>
       matches.find((match) => isSidebarUtilityPage(match.pathname))?.pathname ?? null,
   });
+  const navigateToMainApp = useNavigateToMainApp();
+  const isTopologyView =
+    routeUtilityPathname !== null && /^\/topology\/?$/.test(routeUtilityPathname);
   const routeDraftThread = useComposerDraftStore((store) =>
     routeTarget?.kind === "draft" ? store.getDraftSession(routeTarget.draftId) : null,
   );
@@ -3522,6 +3525,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             if (wasPoppedOut) closeThreadPopout(threadRef);
             else popOutThread(threadRef, messages);
             return;
+          case "reveal-in-graph": {
+            if (isMobile) setOpenMobile(false);
+            const revealScope = isSettled || isSnoozed ? ("all" as const) : undefined;
+            void router.navigate({
+              to: "/topology",
+              search: {
+                focus: scopedThreadKey(threadRef),
+                ...(revealScope ? { scope: revealScope } : {}),
+              },
+            });
+            return;
+          }
           case "settle":
             attemptSettle(threadRef);
             return;
@@ -3791,6 +3806,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ? shortcutLabelForCommand(keybindings, "chat.newLocal")
       : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
+  const topologyShortcutLabel = shortcutLabelForCommand(keybindings, "topology.open");
+  const handleToggleTopologyView = () => {
+    if (isMobile) setOpenMobile(false);
+    if (isTopologyView) {
+      void navigateToMainApp();
+    } else {
+      void router.navigate({ to: "/topology" });
+    }
+  };
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
@@ -3810,6 +3834,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           <SidebarGroup className="z-[1]">
             <SidebarThreadHeader
               hasProjects={projectGroups.length > 0}
+              isTopologyView={isTopologyView}
+              onToggleTopologyView={handleToggleTopologyView}
+              topologyShortcutLabel={topologyShortcutLabel}
               projectScope={
                 <SidebarProjectScopeMenu
                   scopeGroups={scopeGroups}
@@ -4290,6 +4317,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                       },
                                     }
                                   : {}),
+                              });
+                            }}
+                            onViewInGraph={() => {
+                              if (isMobile) setOpenMobile(false);
+                              void router.navigate({
+                                to: "/topology",
+                                search: {
+                                  group: outline.group.id,
+                                  ...(outline.section === "settled" || outline.section === "snoozed"
+                                    ? { scope: "all" as const }
+                                    : {}),
+                                },
                               });
                             }}
                             onEdit={(kind) => {

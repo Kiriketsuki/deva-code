@@ -40,6 +40,7 @@ import {
   CircleCheckIcon,
   EllipsisIcon,
   FolderPlusIcon,
+  NetworkIcon,
   PencilIcon,
   PinIcon,
   PinOffIcon,
@@ -306,6 +307,8 @@ export function SidebarThreadGroup(props: {
   onEdit: (action: "rename" | "dissolve") => void;
   /** Opens the dialog to create a nested sub-group under this group. */
   onNewSubgroup?: (() => void) | undefined;
+  /** Opens the topology graph filtered to this group. */
+  onViewInGraph?: (() => void) | undefined;
   /** True when a dragged ancestor heading carries this nested heading along with it. */
   followsGroupDrag?: boolean | undefined;
   /** Read when the menu opens: the projects and machines a new thread in the group can start in. */
@@ -593,6 +596,12 @@ export function SidebarThreadGroup(props: {
             <MenuItem disabled={!canCreateSubgroup} onClick={props.onNewSubgroup}>
               <FolderPlusIcon />
               <T>New sub-group…</T>
+            </MenuItem>
+          ) : null}
+          {props.onViewInGraph ? (
+            <MenuItem onClick={props.onViewInGraph}>
+              <NetworkIcon />
+              <T>View in graph</T>
             </MenuItem>
           ) : null}
           <MenuSeparator />

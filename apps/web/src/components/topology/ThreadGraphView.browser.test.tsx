@@ -1,0 +1,234 @@
+import type { EnvironmentProject, EnvironmentThreadShell } from "@deva/client-runtime/state/models";
+import { scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environment";
+import {
+  EnvironmentId,
+  ProjectId,
+  ThreadGroupId,
+  ThreadId,
+  type ThreadGroup,
+} from "@deva/contracts";
+import { useState } from "react";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
+
+import "~/index.css";
+import { render } from "../../../test/render";
+import { makeThreadFixture, type ThreadFixtureOverrides } from "../../test-fixtures";
+import { ThreadGraphView, type TopologySearch } from "./ThreadGraphView";
+
+const ENV_ID = EnvironmentId.make("env-local");
+const PROJECT_ID = ProjectId.make("project-alpha");
+
+const PROJECT: EnvironmentProject = {
+  id: PROJECT_ID,
+  environmentId: ENV_ID,
+  title: "Deva Code",
+  workspaceRoot: "/workspace/deva-code",
+  defaultModelSelection: null,
+  scripts: [],
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+};
+
+const ROOT_GROUP: ThreadGroup = {
+  id: ThreadGroupId.make("group-release"),
+  name: "Release v1",
+};
+
+const CHILD_GROUP: ThreadGroup = {
+  id: ThreadGroupId.make("group-ui"),
+  name: "Graph UI",
+  parentGroupId: ROOT_GROUP.id,
+};
+
+function makeShell(id: string, overrides: ThreadFixtureOverrides = {}): EnvironmentThreadShell {
+  return makeThreadFixture({
+    environmentId: ENV_ID,
+    projectId: PROJECT_ID,
+    id: ThreadId.make(id),
+    title: id,
+    ...overrides,
+  });
+}
+
+function StatefulGraphHarness(props: {
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly initialSearch?: TopologySearch;
+  readonly onOpenThread?: (thread: EnvironmentThreadShell) => void;
+}) {
+  const [search, setSearch] = useState<TopologySearch>(props.initialSearch ?? {});
+  return (
+    <div style={{ width: 960, height: 640, display: "flex", flexDirection: "column" }}>
+      <ThreadGraphView
+        threads={props.threads}
+        projects={[PROJECT]}
+        environments={[{ environmentId: ENV_ID, label: "Local" }]}
+        search={search}
+        onSearchChange={setSearch}
+        onOpenThread={props.onOpenThread}
+        now="2026-06-01T12:00:00.000Z"
+      />
+    </div>
+  );
+}
+
+describe("ThreadGraphView", () => {
+  it("renders nested group clusters, parent-child edges, disconnected roots, and lineage highlights", async () => {
+    const parentThread = makeShell("thread-orch", {
+      title: "Orch: topology",
+      group: ROOT_GROUP,
+      hierarchyRole: "orch",
+      createdAt: "2026-01-01T00:01:00.000Z",
+    });
+    const childThread = makeShell("thread-build", {
+      title: "Build: graph view",
+      group: CHILD_GROUP,
+      hierarchyParentThreadId: parentThread.id,
+      hierarchyRole: "build",
+      createdAt: "2026-01-01T00:02:00.000Z",
+    });
+    const singletonThread = makeShell("thread-solo", {
+      title: "Standalone scratch",
+      createdAt: "2026-01-01T00:03:00.000Z",
+    });
+
+    await using screen = await render(
+      <StatefulGraphHarness threads={[parentThread, childThread, singletonThread]} />,
+    );
+
+    const outerGroup = screen.container.querySelector<SVGGElement>(
+      `[data-topology-group="${ROOT_GROUP.id}"]`,
+    );
+    const innerGroup = screen.container.querySelector<SVGGElement>(
+      `[data-topology-group="${CHILD_GROUP.id}"]`,
+    );
+    expect(outerGroup).not.toBeNull();
+    expect(innerGroup).not.toBeNull();
+    expect(outerGroup?.dataset.groupDepth).toBe("0");
+    expect(innerGroup?.dataset.groupDepth).toBe("1");
+
+    const outerRect = outerGroup!.querySelector("rect")!;
+    const innerRect = innerGroup!.querySelector("rect")!;
+    expect(Number(innerRect.getAttribute("x"))).toBeGreaterThanOrEqual(
+      Number(outerRect.getAttribute("x")),
+    );
+    expect(Number(innerRect.getAttribute("y"))).toBeGreaterThanOrEqual(
+      Number(outerRect.getAttribute("y")),
+    );
+
+    const parentKey = scopedThreadKey(scopeThreadRef(ENV_ID, parentThread.id));
+    const childKey = scopedThreadKey(scopeThreadRef(ENV_ID, childThread.id));
+    const soloKey = scopedThreadKey(scopeThreadRef(ENV_ID, singletonThread.id));
+
+    const edge = screen.container.querySelector<SVGPathElement>(
+      `[data-topology-edge="${parentKey}->${childKey}"]`,
+    );
+    expect(edge).not.toBeNull();
+    expect(edge?.dataset.edgeKind).toBe("child");
+
+    expect(screen.container.querySelector(`[data-topology-node="${soloKey}"]`)).not.toBeNull();
+    expect(screen.getByTestId("topology-counts").element().textContent).toContain("3 threads");
+    expect(screen.getByTestId("topology-counts").element().textContent).toContain("2 groups");
+
+    const childButton = screen.container.querySelector<HTMLButtonElement>(
+      `[data-topology-node="${childKey}"]`,
+    )!;
+    await userEvent.hover(childButton);
+    await vi.waitFor(() => {
+      expect(
+        screen.container.querySelector<HTMLButtonElement>(`[data-topology-node="${parentKey}"]`)
+          ?.dataset.lineageHighlighted,
+      ).toBe("true");
+      expect(edge?.dataset.edgeHighlighted).toBe("true");
+      expect(
+        screen.container.querySelector<HTMLButtonElement>(`[data-topology-node="${soloKey}"]`)
+          ?.dataset.lineageHighlighted,
+      ).toBe("false");
+    });
+  });
+
+  it("toggles direction (LR/TB), scope (Active/All), zoom/fit controls, and clicks to navigate", async () => {
+    const activeParent = makeShell("thread-parent", {
+      title: "Active parent",
+      createdAt: "2026-01-01T00:01:00.000Z",
+    });
+    const activeChild = makeShell("thread-child", {
+      title: "Active child",
+      hierarchyParentThreadId: activeParent.id,
+      createdAt: "2026-01-01T00:02:00.000Z",
+    });
+    const settledThread = makeShell("thread-settled", {
+      title: "Settled thread",
+      settledOverride: "settled",
+      createdAt: "2026-01-01T00:03:00.000Z",
+    });
+
+    const onOpenThread = vi.fn<(thread: EnvironmentThreadShell) => void>();
+
+    await using screen = await render(
+      <StatefulGraphHarness
+        threads={[activeParent, activeChild, settledThread]}
+        onOpenThread={onOpenThread}
+      />,
+    );
+
+    const canvas = screen.getByTestId("topology-canvas").element();
+    expect(canvas.getAttribute("data-direction")).toBe("LR");
+    expect(canvas.getAttribute("data-scope")).toBe("active");
+
+    const settledKey = scopedThreadKey(scopeThreadRef(ENV_ID, settledThread.id));
+    const parentKey = scopedThreadKey(scopeThreadRef(ENV_ID, activeParent.id));
+    const childKey = scopedThreadKey(scopeThreadRef(ENV_ID, activeChild.id));
+
+    expect(screen.container.querySelector(`[data-topology-node="${settledKey}"]`)).toBeNull();
+
+    // Switch scope to All -> settled thread appears.
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
+    await vi.waitFor(() => {
+      expect(canvas.getAttribute("data-scope")).toBe("all");
+      expect(screen.container.querySelector(`[data-topology-node="${settledKey}"]`)).not.toBeNull();
+    });
+
+    // Switch direction to TB -> child moves below parent instead of to its right.
+    const parentBefore = screen.container.querySelector<HTMLButtonElement>(
+      `[data-topology-node="${parentKey}"]`,
+    )!.style.transform;
+    const childBefore = screen.container.querySelector<HTMLButtonElement>(
+      `[data-topology-node="${childKey}"]`,
+    )!.style.transform;
+    expect(parentBefore).not.toBe(childBefore);
+
+    await userEvent.click(screen.getByRole("button", { name: "Top to bottom layout" }));
+    await vi.waitFor(() => {
+      expect(canvas.getAttribute("data-direction")).toBe("TB");
+      const childAfter = screen.container.querySelector<HTMLButtonElement>(
+        `[data-topology-node="${childKey}"]`,
+      )!.style.transform;
+      expect(childAfter).not.toBe(childBefore);
+    });
+
+    // Zoom in, zoom out, and fit to view.
+    const zoomEl = screen.getByTestId("topology-zoom-percent").element();
+    const initialZoom = zoomEl.textContent;
+    await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    await vi.waitFor(() => {
+      expect(zoomEl.textContent).not.toBe(initialZoom);
+    });
+    const zoomedIn = zoomEl.textContent;
+    await userEvent.click(screen.getByRole("button", { name: "Zoom out" }));
+    await vi.waitFor(() => {
+      expect(zoomEl.textContent).not.toBe(zoomedIn);
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Fit graph to view" }));
+    await vi.waitFor(() => {
+      expect(zoomEl.textContent).toBe(initialZoom);
+    });
+
+    // Single click navigates to the thread.
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>(`[data-topology-node="${parentKey}"]`)!,
+    );
+    expect(onOpenThread).toHaveBeenCalledTimes(1);
+    expect(onOpenThread.mock.calls[0]?.[0].id).toBe(activeParent.id);
+  });
+});

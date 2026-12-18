@@ -87,7 +87,7 @@ export function ungrouped(threads: readonly Thread[]): GroupChange[] {
  * Builds the changes to dissolve `group`: direct members become ungrouped and direct child
  * sub-groups are promoted to `group.parentGroupId ?? null`.
  */
-export function dissolveThreadGroupChanges(
+function dissolveThreadGroupChanges(
   allThreads: readonly Thread[],
   group: ThreadGroup,
 ): { readonly changes: GroupChange[]; readonly promotedChildCount: number } {

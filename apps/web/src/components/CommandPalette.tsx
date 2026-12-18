@@ -76,6 +76,7 @@ import {
   RotateCcwIcon,
   SettingsIcon,
   MonitorIcon,
+  NetworkIcon,
   PinIcon,
   PinOffIcon,
   PlugIcon,
@@ -1964,6 +1965,18 @@ function OpenCommandPaletteDialog(props: {
       },
     });
   }
+
+  actionItems.push({
+    kind: "action",
+    value: "action:topology",
+    searchTerms: ["topology", "graph", "dag", "hierarchy", "tree", "threads", "map"],
+    title: gt`Open thread graph`,
+    icon: <NetworkIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "topology.open",
+    run: async () => {
+      await navigate({ to: "/topology" });
+    },
+  });
 
   actionItems.push({
     kind: "action",
