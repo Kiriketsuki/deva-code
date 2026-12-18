@@ -1,15 +1,16 @@
 import { projectComposerContextForProvider } from "@deva/shared/composerContextReferences";
 import { Quiescence } from "@deva/shared/Quiescence";
 import {
+  formatTurnMessageWithEnvelopeDetails,
   MessageId,
   type ModelSelection,
   type NodeId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
+  resolveMessageEnvelope,
   RunAttemptId,
   ThreadId,
-  withMessageSenderNote,
 } from "@deva/contracts";
 import type * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
@@ -23,6 +24,7 @@ import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "./EventSink.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
+import * as HumanPresenceService from "./HumanPresenceService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
@@ -118,6 +120,7 @@ export const layer: Layer.Layer<
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const humanPresenceOption = yield* Effect.serviceOption(HumanPresenceService.HumanPresence);
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
       readonly threadId: ThreadId;
@@ -436,6 +439,18 @@ export const layer: Layer.Layer<
             mcpAppModelContext,
             input.threadId,
           );
+          const presence = Option.isSome(humanPresenceOption)
+            ? yield* humanPresenceOption.value.getThreadPresence(input.threadId)
+            : null;
+          const steerText = formatTurnMessageWithEnvelopeDetails({
+            text: projectComposerContextForProvider({
+              text: message.text,
+              records: message.context?.records ?? [],
+            }),
+            envelope: resolveMessageEnvelope(message),
+            presence,
+            messageId: message.id,
+          }).promptText;
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
@@ -448,13 +463,7 @@ export const layer: Layer.Layer<
               ...(appContext.length === 0 ? {} : { appContext }),
               message: {
                 messageId: message.id,
-                text: withMessageSenderNote(
-                  message,
-                  projectComposerContextForProvider({
-                    text: message.text,
-                    records: message.context?.records ?? [],
-                  }),
-                ),
+                text: steerText,
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,
@@ -464,6 +473,7 @@ export const layer: Layer.Layer<
                 ...(message.senderThreadId === undefined
                   ? {}
                   : { senderThreadId: message.senderThreadId }),
+                ...(message.envelope === undefined ? {} : { envelope: message.envelope }),
               },
             })
             .pipe(

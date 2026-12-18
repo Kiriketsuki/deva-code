@@ -17,6 +17,7 @@ import {
   isDelegatedAppThread,
   isListedThreadLineage,
   isOrchestrationV2WorkActive,
+  type MessageEnvelope,
   MessageId,
   type OrchestrationV2ProjectedTurnItem,
   OrchestrationV2StopWorkflowError,
@@ -96,12 +97,17 @@ export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
 export interface ThreadManagementProvenance {
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
+  readonly envelope?: MessageEnvelope | undefined;
 }
 
 export function withCreationProvenance(
   command: OrchestrationV2Command,
   provenance: ThreadManagementProvenance,
 ): OrchestrationV2Command {
+  const actorProvenance = {
+    createdBy: provenance.createdBy,
+    creationSource: provenance.creationSource,
+  };
   switch (command.type) {
     case "thread.create": {
       // Only the server can supply these fields when launching a thread.
@@ -113,14 +119,32 @@ export function withCreationProvenance(
         workflowRun: _workflowRun,
         ...rest
       } = command;
-      return { ...rest, ...provenance };
+      return { ...rest, ...actorProvenance };
     }
-    case "message.dispatch":
+    case "message.dispatch": {
+      // Strip server-owned provenance fields so WebSocket callers cannot spoof them.
+      const {
+        envelope: _envelope,
+        senderThreadId: _senderThreadId,
+        linkedSender: _linkedSender,
+        scheduledTaskId: _scheduledTaskId,
+        notification: _notification,
+        delegatedCompletion: _delegatedCompletion,
+        idleCompaction: _idleCompaction,
+        ...rest
+      } = command;
+      return {
+        ...rest,
+        ...actorProvenance,
+        ...(provenance.envelope === undefined ? {} : { envelope: provenance.envelope }),
+      };
+    }
+    case "queued-run.edit":
     case "runtime-request.respond":
     case "thread.fork":
     case "thread.merge_back":
     case "delegated_task.request":
-      return { ...command, ...provenance };
+      return { ...command, ...actorProvenance };
     default:
       return command;
   }
@@ -176,6 +200,7 @@ export interface ThreadManagementSendInput {
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
+  readonly envelope?: MessageEnvelope;
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
@@ -1066,6 +1091,7 @@ const make = Effect.gen(function* () {
       ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
       ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
       ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
+      ...(input.envelope === undefined ? {} : { envelope: input.envelope }),
       text: input.text,
       attachments: input.attachments,
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),

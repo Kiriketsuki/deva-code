@@ -104,6 +104,8 @@ import * as SkillsHandlers from "./toolkits/skills/handlers.ts";
 import * as SkillsResources from "./toolkits/skills/resources.ts";
 import { MemoryToolkit } from "./toolkits/memory/tools.ts";
 import * as MemoryHandlers from "./toolkits/memory/handlers.ts";
+import { EventToolkit } from "./toolkits/events/tools.ts";
+import * as EventHandlers from "./toolkits/events/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -1064,6 +1066,7 @@ export const layerSkillsResources = Layer.effectDiscard(
   }),
 );
 export const layerMemoryToolkit = servedToolkitRegistration(MemoryToolkit, MemoryHandlers.layer);
+export const layerEventToolkit = servedToolkitRegistration(EventToolkit, EventHandlers.layer);
 
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeToolkit,
@@ -1163,6 +1166,7 @@ export const layerTools = Layer.mergeAll(
   layerMessageToolkit,
   layerSkillsToolkit,
   layerMemoryToolkit,
+  layerEventToolkit,
 );
 
 const enabledWhenFallbackClient = {
