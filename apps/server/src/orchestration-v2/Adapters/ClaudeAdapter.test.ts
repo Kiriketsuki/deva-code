@@ -341,6 +341,7 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
       readonly attachments?: ProviderAdapter.ProviderAdapterTurnMessage["attachments"];
       readonly modelSelection?: ModelSelection;
       readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
+      readonly inlineContextLength?: number;
     } = {},
   ) =>
     harness.session.steerTurn({
@@ -351,6 +352,9 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
         driver: ClaudeAdapter.CLAUDE_PROVIDER,
         nativeTurnId: `turn:${turn.attemptId}`,
       }),
+      ...(opts.inlineContextLength === undefined
+        ? {}
+        : { inlineContextLength: opts.inlineContextLength }),
       message: {
         createdBy: "user",
         creationSource: "web",
@@ -3569,6 +3573,15 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
 
         yield* h.steerTurn(turn, "also check $HOME/cache and $unknown-skill");
         assert.equal(h.claude.offers()[1]?.priority, "next");
+
+        // Mentions of $full-send inside the server envelope header must not cause steerTurn to decline.
+        const envelopePrefix =
+          '<deva_envelope id="deadbeef">\norigin: inter_thread (sender_title=Build $full-send)\n</deva_envelope>\n<deva_body id="deadbeef">\n';
+        const envelopedSteer = `${envelopePrefix}Plain follow-up\n</deva_body>`;
+        yield* h.steerTurn(turn, envelopedSteer, {
+          inlineContextLength: envelopePrefix.length,
+        });
+        assert.equal(h.claude.offers()[2]?.priority, "next");
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 

@@ -59,8 +59,14 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             .toSorted((a, b) => a.ordinal - b.ordinal)
         : [];
     const promptMessages = [...carriedSteers, providerMessage];
-    // Provider control commands (/compact, /logout, /goal) are parsed verbatim by adapters.
-    if (promptMessages.length === 1 && isProviderCommand(providerMessage)) {
+    const providerMessageEnvelope = resolveMessageEnvelope(providerMessage);
+    // Provider control commands (/compact, /logout, /goal) are parsed verbatim by adapters only for
+    // human turns or server-initiated idle compaction so non-human text cannot bypass envelope escaping.
+    if (
+      promptMessages.length === 1 &&
+      isProviderCommand(providerMessage) &&
+      (providerMessageEnvelope.origin === "human" || providerMessage.idleCompaction !== undefined)
+    ) {
       return {
         promptText: projectComposerContextForProvider({
           text: providerMessage.text,

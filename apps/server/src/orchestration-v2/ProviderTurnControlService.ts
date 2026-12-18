@@ -440,7 +440,7 @@ export const layer: Layer.Layer<
           const presence = Option.isSome(humanPresenceOption)
             ? yield* humanPresenceOption.value.getThreadPresence(input.threadId)
             : null;
-          const steerText = formatTurnMessageWithEnvelopeDetails({
+          const formattedSteer = formatTurnMessageWithEnvelopeDetails({
             text: projectComposerContextForProvider({
               text: message.text,
               records: message.context?.records ?? [],
@@ -448,20 +448,23 @@ export const layer: Layer.Layer<
             envelope: resolveMessageEnvelope(message),
             presence,
             messageId: message.id,
-          }).promptText;
+          });
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
               runId: run.id,
               providerThread: loaded.providerThread,
               providerTurnId: loaded.providerTurn.id,
+              ...(formattedSteer.prefixLength > 0
+                ? { inlineContextLength: formattedSteer.prefixLength }
+                : {}),
               ...(input.modelSelection === undefined
                 ? {}
                 : { modelSelection: input.modelSelection }),
               ...(appContext.length === 0 ? {} : { appContext }),
               message: {
                 messageId: message.id,
-                text: steerText,
+                text: formattedSteer.promptText,
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,

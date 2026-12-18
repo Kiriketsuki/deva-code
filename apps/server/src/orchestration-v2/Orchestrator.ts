@@ -14327,14 +14327,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "Automatic completion deliveries cannot be edited.",
       });
     }
+    const queuedOrigin = resolveMessageEnvelope(queuedMessage).origin;
     if (
       (command.createdBy === "agent" || command.creationSource === "mcp") &&
-      resolveMessageEnvelope(queuedMessage).origin === "human"
+      queuedOrigin !== "inter_thread"
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
-        cause: "Agents cannot edit queued messages authored by a human.",
+        cause:
+          queuedOrigin === "human"
+            ? "Agents cannot edit queued messages authored by a human."
+            : "Agents cannot edit queued system_event messages.",
       });
     }
     const modelSelection = command.modelSelection ?? queuedRunModelSelection(projection, queuedRun);

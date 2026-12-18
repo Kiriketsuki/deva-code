@@ -762,6 +762,7 @@ const makeLaunchesThread = (
           const alreadySubscribed = existing.some(
             (sub) =>
               sub.oneShot &&
+              sub.eventTypes.includes("thread.run_completed") &&
               sub.eventTypes.includes("thread.settled") &&
               sub.eventTypes.includes("thread.failed"),
           );
@@ -770,7 +771,7 @@ const makeLaunchesThread = (
               .subscribe({
                 subscriberThreadId: caller.id,
                 sourceThreadId: thread.id,
-                eventTypes: ["thread.settled", "thread.failed"],
+                eventTypes: ["thread.run_completed", "thread.settled", "thread.failed"],
                 oneShot: true,
                 createdBy: `notify_on_completion:${caller.id}`,
               })

@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { ThreadId, type HumanPresenceSnapshot } from "@deva/contracts";
 import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -208,5 +209,114 @@ describe("HumanPresenceService", () => {
         yield* Fiber.interrupt(watcher);
       }).pipe(Effect.scoped, Effect.provide(HumanPresenceService.layer));
     }).pipe(Effect.provide(makeDbLayer())),
+  );
+
+  it.effect(
+    "re-arms auto-away timer without self-interruption when the timer wakes early (NTP skew)",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(startTime));
+        yield* runMigrations();
+
+        const underlyingClock = yield* Clock.Clock;
+        let wallClockOffsetMs = 0;
+        const skewedClock: Clock.Clock = {
+          ...underlyingClock,
+          currentTimeMillis: Effect.sync(
+            () => underlyingClock.currentTimeMillisUnsafe() + wallClockOffsetMs,
+          ),
+          currentTimeMillisUnsafe: () =>
+            underlyingClock.currentTimeMillisUnsafe() + wallClockOffsetMs,
+          currentTimeNanos: Effect.sync(
+            () => underlyingClock.currentTimeNanosUnsafe() + BigInt(wallClockOffsetMs) * 1_000_000n,
+          ),
+          currentTimeNanosUnsafe: () =>
+            underlyingClock.currentTimeNanosUnsafe() + BigInt(wallClockOffsetMs) * 1_000_000n,
+        };
+        const skewedClockLayer = Layer.succeed(Clock.Clock, skewedClock);
+
+        yield* Effect.gen(function* () {
+          const presence = yield* HumanPresenceService.HumanPresence;
+          yield* presence.start();
+
+          const events = yield* Queue.unbounded<HumanPresenceSnapshot>();
+          const changesStream = yield* presence.subscribeChanges;
+          const watcher = yield* Effect.forkScoped(
+            Stream.runForEach(changesStream, (snapshot) => Queue.offer(events, snapshot)),
+            { startImmediately: true },
+          );
+
+          // Interact at 10:00 -> arms 20-minute sleep (wakes at monotonic 10:20).
+          yield* presence.recordHumanInteraction({ threadId: ThreadId.make("thread-skew") });
+          assert.strictEqual((yield* Queue.take(events)).status, "present");
+
+          // Simulate wall-clock stepping backward 5 minutes before the sleep fires at 10:20.
+          wallClockOffsetMs = -5 * 60_000;
+          yield* TestClock.adjust(Duration.minutes(20));
+          // Wall clock reads 10:15 (5m remaining), so status is still present and timer MUST re-arm for 5m.
+          assert.strictEqual((yield* presence.getSnapshot).status, "present");
+
+          // Advance the remaining 5 minutes -> re-armed timer MUST transition status to away.
+          yield* TestClock.adjust(Duration.minutes(5));
+          const away = yield* Queue.take(events);
+          assert.strictEqual(away.status, "away");
+          assert.strictEqual((yield* presence.getSnapshot).status, "away");
+          yield* Fiber.interrupt(watcher);
+        }).pipe(
+          Effect.scoped,
+          Effect.provideService(Clock.Clock, skewedClock),
+          Effect.provide(HumanPresenceService.layer.pipe(Layer.provide(skewedClockLayer))),
+        );
+      }).pipe(Effect.provide(makeDbLayer())),
+  );
+
+  it.effect(
+    "serializes concurrent setPresence and recordHumanInteraction without leaking timers",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(startTime));
+        yield* runMigrations();
+
+        const presence = yield* HumanPresenceService.HumanPresence;
+        yield* presence.start();
+
+        const events = yield* Queue.unbounded<HumanPresenceSnapshot>();
+        const changesStream = yield* presence.subscribeChanges;
+        const watcher = yield* Effect.forkScoped(
+          Stream.runForEach(changesStream, (snapshot) => Queue.offer(events, snapshot)),
+          { startImmediately: true },
+        );
+
+        const threadId = ThreadId.make("thread-concurrent");
+        yield* presence.recordHumanInteraction({ threadId });
+        assert.strictEqual((yield* Queue.take(events)).status, "present");
+
+        // Race concurrent presence mode/timeout updates and human interactions.
+        yield* Effect.all(
+          [
+            presence.setPresence({ mode: "auto", autoAwayMinutes: 5 }),
+            presence.recordHumanInteraction({ threadId }),
+            presence.setPresence({ mode: "auto", autoAwayMinutes: 10 }),
+            presence.recordHumanInteraction({ threadId }),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        // Enforce final state deterministically so autoAwayMinutes = 10 and no stale 5m timer leaked.
+        yield* presence.setPresence({ mode: "auto", autoAwayMinutes: 10 });
+        yield* presence.recordHumanInteraction({ threadId });
+
+        // At +6 minutes, a leaked 5-minute timer would have flipped status to away prematurely.
+        yield* TestClock.adjust(Duration.minutes(6));
+        assert.strictEqual((yield* presence.getSnapshot).status, "present");
+
+        // At +10 minutes total, the single active 10-minute timer transitions status to away.
+        yield* TestClock.adjust(Duration.minutes(4));
+        assert.strictEqual((yield* presence.getSnapshot).status, "away");
+        yield* Fiber.interrupt(watcher);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(HumanPresenceService.layer.pipe(Layer.provideMerge(makeDbLayer()))),
+      ),
   );
 });
