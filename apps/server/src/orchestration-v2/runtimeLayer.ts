@@ -179,10 +179,14 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
   ),
 );
 
+const layerBackgroundCompactionsProvided = BackgroundCompactionService.layer.pipe(
+  Layer.provide(HandheldCompactionStore.layer),
+);
+
 const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
-      BackgroundCompactionService.layer,
+      layerBackgroundCompactionsProvided,
       layerContextHandoffServiceProvided,
       layerEventSink,
       IdAllocator.layer,
@@ -232,7 +236,7 @@ const layerRunFinalizationServiceProvided = RunFinalizationService.layer.pipe(
 const layerOrchestratorProvided = Orchestrator.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
-      BackgroundCompactionService.layer,
+      layerBackgroundCompactionsProvided,
       HandheldCompactionStore.layer,
       layerCheckpointServiceProvided,
       CommandPolicy.layer,
@@ -397,6 +401,7 @@ const layerHandheldCompactionProvided = HandheldCompactionService.layer.pipe(
   Layer.provideMerge(Layer.mergeAll(HandheldCompactionStore.layer, ContextReseedRegistry.layer)),
   Layer.provide(
     Layer.mergeAll(
+      layerBackgroundCompactionsProvided,
       layerOrchestratorProvided,
       layerProviderSessionManagerProvided,
       layerEventSink,
@@ -413,7 +418,7 @@ const layerHandheldCompactionProvided = HandheldCompactionService.layer.pipe(
  * Production provides them with `layerLeaves`; tests provide their own, so both run this graph.
  */
 export const layerCore = Layer.mergeAll(
-  BackgroundCompactionService.layer,
+  layerBackgroundCompactionsProvided,
   ThreadConstitutionService.layer,
   layerHandheldCompactionProvided,
   layerOrchestratorProvided,

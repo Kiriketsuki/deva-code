@@ -86,88 +86,105 @@ export class BackgroundCompactions extends Context.Service<
 const sourceOf = (entry: Entry): BackgroundCompactionSource | BackgroundCompactionStart =>
   entry.state === "starting" || entry.state === "preparing" ? entry.source : entry;
 
-export const layer = Layer.sync(BackgroundCompactions, () => {
-  // Each transition is synchronous. The previous object identifies its attempt.
-  const entries = new Map<ProviderThreadId, Entry>();
-  const current = (id: ProviderThreadId) => {
-    const entry = entries.get(id);
-    if (entry?.state === "ready" && entry.prepared.isInstalled?.() === false) {
-      entries.delete(id);
-      return undefined;
-    }
-    return entry;
-  };
-  return BackgroundCompactions.of({
-    ready: Effect.fn("BackgroundCompactions.ready")((id) =>
-      Effect.sync(() => {
+export const layer = Layer.effect(
+  BackgroundCompactions,
+  Effect.gen(function* () {
+    const handheldCompactionStore = yield* Effect.serviceOption(
+      HandheldCompactionStore.HandheldCompactionStore,
+    );
+    // Each transition is synchronous. The previous object identifies its attempt.
+    const entries = new Map<ProviderThreadId, Entry>();
+    const current = (id: ProviderThreadId) => {
+      const entry = entries.get(id);
+      if (entry?.state === "ready" && entry.prepared.isInstalled?.() === false) {
+        entries.delete(id);
+        return undefined;
+      }
+      return entry;
+    };
+    return BackgroundCompactions.of({
+      ready: Effect.fn("BackgroundCompactions.ready")(function* (id) {
         const entry = current(id);
-        return entry?.state === "ready" ? entry : undefined;
-      }),
-    ),
-    take: Effect.fn("BackgroundCompactions.take")((copy) =>
-      Effect.sync(() => {
-        const entry = entries.get(copy.providerThreadId);
-        if (entry?.state !== "ready" || entry !== copy) return false;
-        entries.set(copy.providerThreadId, { ...entry, state: "applying" });
-        return true;
-      }),
-    ),
-    release: Effect.fn("BackgroundCompactions.release")((copy) =>
-      Effect.sync(() => {
-        const entry = entries.get(copy.providerThreadId);
-        return (
-          entry?.state === "applying" &&
-          entry.prepared === copy.prepared &&
-          entries.delete(copy.providerThreadId)
-        );
-      }),
-    ),
-    reserve: Effect.fn("BackgroundCompactions.reserve")((source) =>
-      Effect.sync(() => {
-        if (current(source.providerThreadId) !== undefined) return false;
-        entries.set(source.providerThreadId, { state: "starting", source });
-        return true;
-      }),
-    ),
-    begin: Effect.fn("BackgroundCompactions.begin")((start, source) =>
-      Effect.sync(() => {
-        const entry = entries.get(start.providerThreadId);
-        if (entry?.state !== "starting" || entry.source !== start) return false;
-        entries.set(source.providerThreadId, { state: "preparing", source });
-        return true;
-      }),
-    ),
-    finish: Effect.fn("BackgroundCompactions.finish")((source, prepared, owner) =>
-      Effect.sync(() => {
-        const entry = entries.get(source.providerThreadId);
-        if (entry?.state !== "preparing" || entry.source !== source) return false;
-        entries.set(source.providerThreadId, { state: "ready", ...source, prepared, owner });
-        return true;
-      }),
-    ),
-    forFollowUp: Effect.fn("BackgroundCompactions.forFollowUp")((sessionId, id) =>
-      Effect.sync(() => {
-        const entry = id === null ? undefined : current(id);
-        if (entry?.state === "preparing") return entry.source.providerSessionId === sessionId;
-        return entry?.state === "ready" && entry.providerSessionId === sessionId;
-      }),
-    ),
-    has: Effect.fn("BackgroundCompactions.has")((id) =>
-      Effect.sync(() => current(id) !== undefined),
-    ),
-    dropWhere: Effect.fnUntraced(function* (predicate) {
-      return yield* Effect.sync(() => {
-        const dropped: Entry[] = [];
-        for (const [id, entry] of entries) {
-          if (!predicate(sourceOf(entry))) continue;
+        if (entry?.state !== "ready") return undefined;
+        if (
+          Option.isSome(handheldCompactionStore) &&
+          (yield* handheldCompactionStore.value
+            .isPaused(entry.appThreadId)
+            .pipe(Effect.orElseSucceed(() => false)))
+        ) {
           entries.delete(id);
-          dropped.push(entry);
+          if (entry.owner.discardPreparedCompaction !== undefined) {
+            yield* entry.owner.discardPreparedCompaction(entry.prepared).pipe(Effect.ignore);
+          }
+          return undefined;
         }
-        return dropped;
-      });
-    }),
-  });
-});
+        return entry;
+      }),
+      take: Effect.fn("BackgroundCompactions.take")((copy) =>
+        Effect.sync(() => {
+          const entry = entries.get(copy.providerThreadId);
+          if (entry?.state !== "ready" || entry !== copy) return false;
+          entries.set(copy.providerThreadId, { ...entry, state: "applying" });
+          return true;
+        }),
+      ),
+      release: Effect.fn("BackgroundCompactions.release")((copy) =>
+        Effect.sync(() => {
+          const entry = entries.get(copy.providerThreadId);
+          return (
+            entry?.state === "applying" &&
+            entry.prepared === copy.prepared &&
+            entries.delete(copy.providerThreadId)
+          );
+        }),
+      ),
+      reserve: Effect.fn("BackgroundCompactions.reserve")((source) =>
+        Effect.sync(() => {
+          if (current(source.providerThreadId) !== undefined) return false;
+          entries.set(source.providerThreadId, { state: "starting", source });
+          return true;
+        }),
+      ),
+      begin: Effect.fn("BackgroundCompactions.begin")((start, source) =>
+        Effect.sync(() => {
+          const entry = entries.get(start.providerThreadId);
+          if (entry?.state !== "starting" || entry.source !== start) return false;
+          entries.set(source.providerThreadId, { state: "preparing", source });
+          return true;
+        }),
+      ),
+      finish: Effect.fn("BackgroundCompactions.finish")((source, prepared, owner) =>
+        Effect.sync(() => {
+          const entry = entries.get(source.providerThreadId);
+          if (entry?.state !== "preparing" || entry.source !== source) return false;
+          entries.set(source.providerThreadId, { state: "ready", ...source, prepared, owner });
+          return true;
+        }),
+      ),
+      forFollowUp: Effect.fn("BackgroundCompactions.forFollowUp")((sessionId, id) =>
+        Effect.sync(() => {
+          const entry = id === null ? undefined : current(id);
+          if (entry?.state === "preparing") return entry.source.providerSessionId === sessionId;
+          return entry?.state === "ready" && entry.providerSessionId === sessionId;
+        }),
+      ),
+      has: Effect.fn("BackgroundCompactions.has")((id) =>
+        Effect.sync(() => current(id) !== undefined),
+      ),
+      dropWhere: Effect.fnUntraced(function* (predicate) {
+        return yield* Effect.sync(() => {
+          const dropped: Entry[] = [];
+          for (const [id, entry] of entries) {
+            if (!predicate(sourceOf(entry))) continue;
+            entries.delete(id);
+            dropped.push(entry);
+          }
+          return dropped;
+        });
+      }),
+    });
+  }),
+);
 
 /**
  * Prepares a provider's native compaction on a copy of a session while its turn keeps working,
@@ -289,12 +306,16 @@ export const make = Effect.gen(function* () {
             }
             return;
           }
-          if (yield* compactions.finish(source, result.value, owner)) {
+          if (
+            !(yield* hasActiveHandheldCompaction(input.threadId)) &&
+            (yield* compactions.finish(source, result.value, owner))
+          ) {
             yield* Effect.logInfo("background compaction ready", {
               threadId: input.threadId,
               providerThreadId: providerThread.id,
             });
           } else {
+            yield* compactions.dropWhere((candidate) => candidate === source);
             yield* owner.discardPreparedCompaction?.(result.value) ?? Effect.void;
           }
         }),
@@ -401,6 +422,13 @@ export const make = Effect.gen(function* () {
     });
     const onEvent = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
       yield* drop((source) => invalidatesBackgroundCompaction(source, event), event.type, event);
+      if (yield* hasActiveHandheldCompaction(event.threadId)) {
+        yield* drop(
+          (source) => source.appThreadId === event.threadId,
+          "handheld compaction paused",
+          event,
+        );
+      }
       if (
         event.type === "provider-session.attached" ||
         event.type === "provider-session.updated" ||

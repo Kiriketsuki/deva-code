@@ -6,7 +6,10 @@ import {
   DEFAULT_HANDHELD_COMPACTION_THRESHOLD_RATIO,
   DEFAULT_SERVER_SETTINGS,
   HANDHELD_COMPACTION_MAX_ITEM_TEXT_CHARS,
+  HANDHELD_COMPACTION_MAX_USER_NOTES_CHARS,
   HANDHELD_COMPACTION_PROVIDER_CAPABILITIES,
+  HandheldCompactionConfirmReseedInput,
+  HandheldCompactionError,
   HandheldCompactionId,
   HandheldCompactionMutateInput,
   HandheldCompactionSession,
@@ -23,6 +26,7 @@ import {
 
 const decodeSession = Schema.decodeSync(HandheldCompactionSession);
 const decodeMutateInput = Schema.decodeSync(HandheldCompactionMutateInput);
+const decodeConfirmReseedInput = Schema.decodeSync(HandheldCompactionConfirmReseedInput);
 const decodeServerSettings = Schema.decodeSync(ServerSettings);
 const decodeServerSettingsPatch = Schema.decodeSync(ServerSettingsPatch);
 const decodeKeybindingCommand = Schema.decodeSync(KeybindingCommand);
@@ -194,5 +198,27 @@ describe("handheldCompaction contracts", () => {
     expect(() => decodeServerSettingsPatch({ handheldCompactionThresholdRatio: 0.96 })).toThrow();
 
     expect(decodeKeybindingCommand("thread.handheldCompact")).toBe("thread.handheldCompact");
+
+    const confirmWithNotes = decodeConfirmReseedInput({
+      threadId: "thread-1",
+      userNotes: "Keep the migration script.",
+    });
+    expect(confirmWithNotes.userNotes).toBe("Keep the migration script.");
+    expect(() =>
+      decodeConfirmReseedInput({
+        threadId: "thread-1",
+        userNotes: "x".repeat(HANDHELD_COMPACTION_MAX_USER_NOTES_CHARS + 1),
+      }),
+    ).toThrow();
+
+    const detailedError = new HandheldCompactionError({
+      code: "invalid_state",
+      threadId: ThreadId.make("thread-1"),
+      status: "paused_for_compaction",
+      detail: "Cannot clear and reseed while a run is active on this thread.",
+    });
+    expect(detailedError.message).toBe(
+      "Cannot clear and reseed while a run is active on this thread.",
+    );
   });
 });

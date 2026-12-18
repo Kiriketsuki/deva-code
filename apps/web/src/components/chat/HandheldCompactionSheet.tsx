@@ -9,13 +9,15 @@ import {
 } from "@deva/client-runtime/state/handheld-compaction";
 import {
   HANDHELD_COMPACTION_CHECKLIST_CATEGORIES,
+  HANDHELD_COMPACTION_MAX_ITEM_TEXT_CHARS,
+  HANDHELD_COMPACTION_MAX_USER_NOTES_CHARS,
   type HandheldCompactionChecklistCategory,
   type HandheldCompactionChecklistItem,
   type HandheldCompactionMutation,
   type HandheldCompactionSession,
   type HandheldCompactionStatus,
 } from "@deva/contracts";
-import { T, Var, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -30,7 +32,7 @@ import { useEffect, useEffectEvent, useState } from "react";
 
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
-import { useOwnerWindow } from "../../lib/ownerWindow";
+import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -59,7 +61,7 @@ export interface HandheldCompactionSheetProps {
   readonly isRetrying?: boolean;
   readonly onMutate: (mutation: HandheldCompactionMutation) => Promise<void> | void;
   readonly onRetryExtract: () => Promise<void> | void;
-  readonly onConfirmReseed: () => Promise<void> | void;
+  readonly onConfirmReseed: (options?: { readonly userNotes?: string }) => Promise<void> | void;
   readonly onCancel: () => Promise<void> | void;
 }
 
@@ -106,6 +108,7 @@ export function HandheldCompactionSheet(props: HandheldCompactionSheetProps) {
   const [newNoteText, setNewNoteText] = useState("");
   const [notesDraft, setNotesDraft] = useState<{
     readonly sessionId: string;
+    readonly baseNotes: string;
     readonly value: string;
   } | null>(null);
 
@@ -125,7 +128,9 @@ export function HandheldCompactionSheet(props: HandheldCompactionSheetProps) {
   const currentNotesValue =
     session === null
       ? ""
-      : notesDraft !== null && notesDraft.sessionId === session.id
+      : notesDraft !== null &&
+          notesDraft.sessionId === session.id &&
+          notesDraft.baseNotes === session.userNotes
         ? notesDraft.value
         : session.userNotes;
 
@@ -150,14 +155,13 @@ export function HandheldCompactionSheet(props: HandheldCompactionSheetProps) {
       session === null ||
       notesDraft === null ||
       notesDraft.sessionId !== session.id ||
+      notesDraft.baseNotes !== session.userNotes ||
       notesDraft.value === session.userNotes ||
       !canEdit
     ) {
       return;
     }
-    const nextNotes = notesDraft.value;
-    setNotesDraft(null);
-    void onMutate({ type: "setUserNotes", userNotes: nextNotes });
+    void onMutate({ type: "setUserNotes", userNotes: notesDraft.value });
   };
 
   const startEditingItem = (item: HandheldCompactionChecklistItem) => {
@@ -201,9 +205,9 @@ export function HandheldCompactionSheet(props: HandheldCompactionSheetProps) {
   };
 
   const handleConfirmClick = () => {
-    if (!canConfirm) return;
-    commitDirtyNotes();
-    void onConfirmReseed();
+    if (!canConfirm || session === null) return;
+    const dirtyNotes = currentNotesValue !== session.userNotes ? currentNotesValue : undefined;
+    void onConfirmReseed(dirtyNotes !== undefined ? { userNotes: dirtyNotes } : undefined);
   };
 
   const toggleCategoryCollapsed = (
@@ -295,13 +299,13 @@ export function HandheldCompactionSheet(props: HandheldCompactionSheetProps) {
 
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- attaches pop-out-safe keyboard navigation listener to ownerWindow while the sheet is open
   useEffect(() => {
-    if (!open || session === null) return;
+    if (!open) return;
     const listener = (event: KeyboardEvent) => handleWindowKeyDown(event);
     ownerWindow.addEventListener("keydown", listener, true);
     return () => {
       ownerWindow.removeEventListener("keydown", listener, true);
     };
-  }, [open, ownerWindow, session]);
+  }, [open, ownerWindow]);
 
   if (session === null) {
     return null;
@@ -515,6 +519,7 @@ export function HandheldCompactionSheet(props: HandheldCompactionSheetProps) {
                                         <Input
                                           size="compact"
                                           aria-label={gt`Edit checklist item`}
+                                          maxLength={HANDHELD_COMPACTION_MAX_ITEM_TEXT_CHARS}
                                           value={editingText}
                                           autoFocus
                                           onChange={(event) => setEditingText(event.target.value)}
@@ -691,6 +696,7 @@ export function HandheldCompactionSheet(props: HandheldCompactionSheetProps) {
                           size="sm"
                           aria-label={gt`Manual checklist note`}
                           placeholder={gt`Add a decision, file, or constraint…`}
+                          maxLength={HANDHELD_COMPACTION_MAX_ITEM_TEXT_CHARS}
                           value={newNoteText}
                           autoFocus
                           onChange={(event) => setNewNoteText(event.target.value)}
@@ -756,12 +762,25 @@ export function HandheldCompactionSheet(props: HandheldCompactionSheetProps) {
                   size="sm"
                   rows={3}
                   disabled={!canEdit}
+                  maxLength={HANDHELD_COMPACTION_MAX_USER_NOTES_CHARS}
                   placeholder={gt`Optional instructions for the fresh context window…`}
                   value={currentNotesValue}
                   onChange={(event) =>
-                    setNotesDraft({ sessionId: session.id, value: event.target.value })
+                    setNotesDraft({
+                      sessionId: session.id,
+                      baseNotes: session.userNotes,
+                      value: event.target.value,
+                    })
                   }
-                  onBlur={commitDirtyNotes}
+                  onBlur={(event) => {
+                    if (
+                      isElementOfAnyWindow(event.relatedTarget) &&
+                      event.relatedTarget.closest("[data-handheld-confirm-reseed]") !== null
+                    ) {
+                      return;
+                    }
+                    commitDirtyNotes();
+                  }}
                 />
               </div>
             </div>
@@ -781,16 +800,20 @@ export function HandheldCompactionSheet(props: HandheldCompactionSheetProps) {
             {isCancelling ? <Spinner size="xs" /> : null}
             <T>Resume without compacting</T>
           </Button>
-          <Button variant="default" size="sm" disabled={!canConfirm} onClick={handleConfirmClick}>
+          <Button
+            variant="default"
+            size="sm"
+            data-handheld-confirm-reseed="true"
+            disabled={!canConfirm}
+            onClick={handleConfirmClick}
+          >
             {isSubmitting || session.status === "reseeding" ? <Spinner size="xs" /> : null}
             <T>Clear &amp; Reseed</T>
           </Button>
         </div>
         {!canOperate ? (
           <div className="border-t border-border/50 px-6 py-2 text-xs text-muted-foreground">
-            <T>
-              <Var>{gt`This connection is read-only and cannot edit or reseed this thread.`}</Var>
-            </T>
+            <T>This connection is read-only and cannot edit or reseed this thread.</T>
           </div>
         ) : null}
       </SheetPopup>

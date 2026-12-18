@@ -9592,7 +9592,6 @@
   "c16f76fd4c52b761": "Manual checklist note",
   "fb9ee62b2e92a6eb": "Add a decision, file, or constraint…",
   "2dd3c6701bae6882": "Optional instructions for the fresh context window…",
-  "6c8f1809d81e05fa": "This connection is read-only and cannot edit or reseed this thread.",
   "42534477590b1faa": "Pre-compaction handoff",
   "ac42870d52567d34": "Paused while away",
   "e1de857f77d6a9b5": "Curate the checklist that carries into a fresh context window.",
@@ -17115,10 +17114,7 @@
   "e8f0f4d92b8a6efb": "Extra handoff notes",
   "7ebd2da0acc04def": "Resume without compacting",
   "76451fb457c8898e": "Clear & Reseed",
-  "92a109e51e23881d": {
-    "i": 1,
-    "v": "v"
-  },
+  "aae9d6f980ea8cd0": "This connection is read-only and cannot edit or reseed this thread.",
   "7e4d1ce9725c2327": "Track a repository or folder anywhere on this project's machine.",
   "477d4252dc7c3df4": "Folder path",
   "d00aa47a947923ee": "Loading folders…",

@@ -9313,10 +9313,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.steerFollowUpOfRunId === undefined
         ? undefined
         : projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
+    const serverBypassCompactionPause =
+      command.bypassCompactionPause === true && command.creationSource === "server";
     const pausedForHandheldCompaction =
-      command.bypassCompactionPause !== true &&
-      (yield* isPausedForHandheldCompaction(command.threadId));
+      !serverBypassCompactionPause && (yield* isPausedForHandheldCompaction(command.threadId));
     const queueBehindRun = activeRun ?? worktreeMissingRun ?? steerFollowUpSource;
+    if (serverBypassCompactionPause && queueBehindRun !== undefined) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Cannot start a compaction reseed run while another run is active on this thread.",
+      });
+    }
     const pendingMergeBackTransfers = pendingMergeBackTransfersForThread(projection);
     const startsOrQueuesRun =
       dispatchMode.type === "defer_start" ||
@@ -18736,6 +18744,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             commandId: command.commandId,
             commandType: command.type,
             cause: `Thread ${command.threadId} is not active.`,
+          });
+        }
+        if (yield* isPausedForHandheldCompaction(command.threadId)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Complete or cancel pre-compaction review before resuming the queue.",
           });
         }
         const queued = runs.filter((run) => run.status === "queued");

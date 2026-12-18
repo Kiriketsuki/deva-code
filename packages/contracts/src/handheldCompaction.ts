@@ -8,11 +8,11 @@ import {
 } from "./baseSchemas.ts";
 
 export const HANDHELD_COMPACTION_MAX_ITEMS = 128;
-const HANDHELD_COMPACTION_MAX_SECTIONS = 32;
-const HANDHELD_COMPACTION_MAX_SECTION_ITEMS = 64;
+export const HANDHELD_COMPACTION_MAX_SECTIONS = 32;
+export const HANDHELD_COMPACTION_MAX_SECTION_ITEMS = 64;
 export const HANDHELD_COMPACTION_MAX_ITEM_TEXT_CHARS = 2_000;
 export const HANDHELD_COMPACTION_MAX_USER_NOTES_CHARS = 16_000;
-const HANDHELD_COMPACTION_MAX_SECTION_MARKDOWN_CHARS = 32_000;
+export const HANDHELD_COMPACTION_MAX_SECTION_MARKDOWN_CHARS = 32_000;
 export const HANDHELD_COMPACTION_MAX_ERROR_CHARS = 2_000;
 export const HANDHELD_COMPACTION_MIN_THRESHOLD_RATIO = 0.5;
 export const HANDHELD_COMPACTION_MAX_THRESHOLD_RATIO = 0.95;
@@ -146,10 +146,14 @@ export class HandheldCompactionError extends Schema.TaggedError<HandheldCompacti
     code: HandheldCompactionErrorCode,
     threadId: ThreadId,
     status: Schema.optionalKey(HandheldCompactionStatus),
+    detail: Schema.optionalKey(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
+    if (this.detail !== undefined && this.detail.length > 0) {
+      return this.detail;
+    }
     switch (this.code) {
       case "thread_not_found":
         return `Thread ${this.threadId} was not found or is not active.`;
@@ -255,6 +259,9 @@ export const HandheldCompactionConfirmReseedInput = Schema.Struct({
   threadId: ThreadId,
   pauseId: Schema.optionalKey(HandheldCompactionId),
   followUpPrompt: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(HANDHELD_COMPACTION_MAX_USER_NOTES_CHARS)),
+  ),
+  userNotes: Schema.optional(
     Schema.String.check(Schema.isMaxLength(HANDHELD_COMPACTION_MAX_USER_NOTES_CHARS)),
   ),
 });

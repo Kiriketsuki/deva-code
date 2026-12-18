@@ -1,6 +1,6 @@
 import { createHandheldCompactionEnvironmentAtoms } from "@deva/client-runtime/state/handheld-compaction";
 import type { EnvironmentId, HandheldCompactionSession, ThreadId } from "@deva/contracts";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -18,6 +18,21 @@ export const canRunHandheldCompactionAtom = Atom.family((environmentId: Environm
 
 export function readCanRunHandheldCompaction(environmentId: EnvironmentId): boolean {
   return appAtomRegistry.get(canRunHandheldCompactionAtom(environmentId));
+}
+
+export function readHandheldCompactionSession(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+): HandheldCompactionSession | null {
+  return AsyncResult.getOrElse(
+    appAtomRegistry.get(
+      handheldCompactionEnvironment.session({
+        environmentId,
+        input: { threadId },
+      }),
+    ),
+    () => null,
+  );
 }
 
 export function useHandheldCompactionSession(

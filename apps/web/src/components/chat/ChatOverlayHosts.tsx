@@ -145,11 +145,15 @@ export function HandheldCompactionSheetHost(props: {
     }
   };
 
-  const handleConfirmReseed = async () => {
+  const handleConfirmReseed = async (options?: { readonly userNotes?: string }) => {
     setIsSubmitting(true);
     const result = await confirmReseed({
       environmentId: props.environmentId,
-      input: { threadId: props.threadId, pauseId: session.id },
+      input: {
+        threadId: props.threadId,
+        pauseId: session.id,
+        ...(options?.userNotes === undefined ? {} : { userNotes: options.userNotes }),
+      },
     });
     setIsSubmitting(false);
     if (result._tag === "Success") {
