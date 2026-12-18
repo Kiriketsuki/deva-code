@@ -29,9 +29,9 @@ import { connectPairingUrl as connectPairingUrlCommand } from "../connection/onb
 import { openAccount as openAccountSheet } from "../features/layout/account-presentation";
 
 const RELAY_REMOVAL_ACCOUNT_NOTE: Record<Discovery.RelayEnvironmentRegistration, string | Msg> = {
-  registered: msg`It stays on your ${{ connect: "T3 Connect" }} account and keeps its host space. Deregister it under ${{ account: "T3 Account" }} → ${{ connect: "T3 Connect" }} to free it.`,
-  unregistered: msg`It's no longer on your ${{ connect: "T3 Connect" }} account.`,
-  unknown: msg`This doesn't change your ${{ connect: "T3 Connect" }} account. To deregister it there, use ${{ account: "T3 Account" }} → ${{ connect: "T3 Connect" }}.`,
+  registered: msg`It stays on your ${{ connect: "Deva Connect" }} account and keeps its host space. Deregister it under ${{ account: "T3 Account" }} → ${{ connect: "Deva Connect" }} to free it.`,
+  unregistered: msg`It's no longer on your ${{ connect: "Deva Connect" }} account.`,
+  unknown: msg`This doesn't change your ${{ connect: "Deva Connect" }} account. To deregister it there, use ${{ account: "T3 Account" }} → ${{ connect: "Deva Connect" }}.`,
 };
 
 const connectionPairingUrlAtom = Atom.make("").pipe(

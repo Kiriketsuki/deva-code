@@ -172,7 +172,8 @@ export function useStartSideChat() {
       threadTitle: titleSeed || sideChat.title,
       projectTitle:
         appAtomRegistry.get(environmentServerConfigsAtom).get(source.environmentId)?.environment
-          .label ?? "T3 Code",
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- product name
+          .label ?? "Deva Code",
     });
     openLinkedThread({ environmentId: source.environmentId, threadId: targetThreadId });
     return true;
