@@ -120,7 +120,6 @@ export function withCreationProvenance(
       return { ...rest, ...actorProvenance };
     }
     case "message.dispatch": {
-    case "message.dispatch": {
       // Strip server-owned provenance fields and handheld compaction bypass so WebSocket callers cannot spoof them.
       const {
         bypassCompactionPause: _bypassCompactionPause,

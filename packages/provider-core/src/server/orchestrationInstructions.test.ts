@@ -53,7 +53,7 @@ describe("Deva orchestration instructions", () => {
         });
         assert.deepEqual(
           sections.map((section) => section.id),
-          ["delegation", "threads", "visuals"],
+          ["delegation", "threads", "visuals", "provenance"],
         );
         for (const section of sections) {
           const bytes = Buffer.byteLength(section.content, "utf8");
