@@ -112,6 +112,7 @@ export const layer = Layer.effect(
             .isPaused(entry.appThreadId)
             .pipe(Effect.orElseSucceed(() => false)))
         ) {
+          if (entries.get(id) !== entry) return undefined;
           entries.delete(id);
           if (entry.owner.discardPreparedCompaction !== undefined) {
             yield* entry.owner.discardPreparedCompaction(entry.prepared).pipe(Effect.ignore);

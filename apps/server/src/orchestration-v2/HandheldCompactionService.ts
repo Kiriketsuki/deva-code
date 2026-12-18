@@ -1436,8 +1436,17 @@ const make = Effect.gen(function* () {
             ),
           );
         } else if (TERMINAL_FAILED_RUN_STATUSES.has(event.payload.status)) {
-          pendingThresholds.delete(event.threadId);
-          yield* store.clearPendingPause(event.threadId);
+          const activeRecords = yield* projections
+            .getThreadRecords(event.threadId, ["runs"], {
+              runStatuses: ["preparing", "starting", "running", "waiting"],
+            })
+            .pipe(Effect.orElseSucceed(() => null));
+          const hasActiveRun =
+            activeRecords?.runs.some((run) => ACTIVE_RUN_STATUSES.has(run.status)) ?? false;
+          if (!hasActiveRun) {
+            pendingThresholds.delete(event.threadId);
+            yield* store.clearPendingPause(event.threadId);
+          }
         }
         return;
       }
