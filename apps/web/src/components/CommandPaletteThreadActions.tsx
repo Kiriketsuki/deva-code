@@ -10,6 +10,7 @@ import {
   GitBranchIcon,
   HashIcon,
   type LucideIcon,
+  ListChecksIcon,
   ListTreeIcon,
   UngroupIcon,
   MailOpenIcon,
@@ -36,6 +37,7 @@ import {
 import { THREAD_ACTION_SHORTCUTS, type ThreadActionMenuId } from "./threadActionMenu.logic";
 
 const ICONS: Record<string, LucideIcon> = {
+  "list-checks": ListChecksIcon,
   "list-tree": ListTreeIcon,
   ungroup: UngroupIcon,
   archive: ArchiveIcon,
@@ -70,6 +72,7 @@ const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set([
 const SEARCH_TERMS: Partial<Record<ThreadActionMenuId, ReadonlyArray<string>>> = {
   popout: ["popout", "pop out", "detach", "window", "new window", "main window"],
   "reveal-in-graph": ["topology", "graph", "dag", "hierarchy", "map", "reveal"],
+  "handheld-compact": ["handheld", "compact", "reseed", "handoff", "checklist", "context", "clear"],
 };
 
 /** The open thread's menu actions (settle, pin, snooze, archive...) as palette rows. */

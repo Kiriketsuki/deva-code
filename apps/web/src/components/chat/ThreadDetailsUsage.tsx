@@ -1,5 +1,6 @@
 import {
   AuthProvidersManageScope,
+  DEFAULT_HANDHELD_COMPACTION_THRESHOLD_RATIO,
   type EnvironmentId,
   type ProviderInstanceId,
   type ServerProvider,
@@ -40,6 +41,7 @@ import { UsageAccessDialog } from "../usage/UsageAccessDialog";
 import { AccountChip, accountInitials } from "../usage/UsageLimitsPooled";
 import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
 import { formatContextWindowCompactionMessage } from "./compaction.logic";
+import { computeHandheldThresholdTickPercent } from "./handheldCompaction.logic";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { THREAD_DETAILS_PANEL_CHEVRON_CLASS } from "./threadDetailsPanelStyles";
@@ -336,8 +338,22 @@ function UsageAccessRow({
   );
 }
 
+export interface ThreadDetailsHandheldCompactionProps {
+  readonly enabled: boolean;
+  readonly thresholdRatio: number;
+  readonly active: boolean;
+  readonly available: boolean;
+  readonly onTrigger: () => void;
+}
+
 /** The thread's context window. The bar fills as context is used; the tick marks auto-compaction. */
-export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowSnapshot }) {
+export function ThreadDetailsContext({
+  usage,
+  handheldCompaction,
+}: {
+  readonly usage: ContextWindowSnapshot;
+  readonly handheldCompaction?: ThreadDetailsHandheldCompactionProps | undefined;
+}) {
   const maxTokens = usage.maxTokens != null && usage.maxTokens > 0 ? usage.maxTokens : null;
   const used =
     maxTokens !== null && usage.usedPercentage !== null
@@ -349,10 +365,18 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
     maxTokens !== null && threshold !== null && threshold > 0 && threshold < maxTokens
       ? (threshold / maxTokens) * 100
       : null;
+  const handheldTick = computeHandheldThresholdTickPercent({
+    enabled: handheldCompaction?.enabled === true,
+    ratio: handheldCompaction?.thresholdRatio ?? DEFAULT_HANDHELD_COMPACTION_THRESHOLD_RATIO,
+    maxTokens,
+    autoCompactThreshold: threshold,
+  });
   const gt = useGT();
   const m = useMessages();
   const locale = useFormattingLocale();
   const usedTokens = formatContextWindowTokens(usage.usedTokens, locale);
+  const showHandheldAction =
+    handheldCompaction !== undefined && (handheldCompaction.available || handheldCompaction.active);
   return (
     <ThreadDetailsSection
       headingId="thread-details-context-heading"
@@ -366,6 +390,7 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
           fill={used}
           tone={used === null ? null : used >= 90 ? "error" : used >= 80 ? "warning" : null}
           tick={tick}
+          secondaryTick={handheldTick?.tickPercent ?? null}
           muted
           value={
             maxTokens !== null
@@ -397,14 +422,26 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
                   {gt`Output: ${{ tokens: outputTokens.toLocaleString(locale) }}`}
                 </span>
               ) : null}
-              {threshold !== null && threshold > 0 ? (
+              {(threshold !== null && threshold > 0) || handheldTick !== null ? (
                 <span className="text-muted-foreground">
-                  {formatContextWindowCompactionMessage(threshold, m, locale)}
+                  {formatContextWindowCompactionMessage(
+                    threshold,
+                    m,
+                    locale,
+                    handheldTick?.thresholdTokens,
+                  )}
                 </span>
               ) : null}
             </>
           }
         />
+        {showHandheldAction ? (
+          <div className="col-span-3 flex items-center justify-end px-2.5 pt-0.5">
+            <Button size="micro" variant="outline" onClick={handheldCompaction.onTrigger}>
+              {handheldCompaction.active ? gt`Review…` : gt`Handheld compact`}
+            </Button>
+          </div>
+        ) : null}
       </div>
     </ThreadDetailsSection>
   );
@@ -585,6 +622,7 @@ export function UsageRow({
   fill,
   tone,
   tick = null,
+  secondaryTick = null,
   value,
   ariaValue = value,
   description = [],
@@ -598,6 +636,8 @@ export function UsageRow({
   readonly tone: UsageTone;
   /** A marker on the bar, from 0 to 100. */
   readonly tick?: number | null;
+  /** Optional pre-compaction marker on the bar, from 0 to 100. */
+  readonly secondaryTick?: number | null;
   readonly value: string;
   readonly ariaValue?: string;
   /** Tooltip details a screen reader reads after the value, as part of the row's name. */
@@ -647,6 +687,14 @@ export function UsageRow({
                         : "bg-foreground/80",
                 )}
                 style={{ width: `max(${fill}%, 6px)` }}
+              />
+            ) : null}
+            {secondaryTick !== null ? (
+              <span
+                aria-hidden
+                data-handheld-threshold-tick="true"
+                className="absolute -top-[3px] h-[9px] w-[2px] -translate-x-1/2 rounded-full bg-warning"
+                style={{ left: `clamp(1px, ${secondaryTick}%, calc(100% - 1px))` }}
               />
             ) : null}
             {tick !== null ? (

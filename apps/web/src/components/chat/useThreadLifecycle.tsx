@@ -146,6 +146,7 @@ interface ThreadLifecycleInput {
   readonly setOptimisticUserMessages: Dispatch<SetStateAction<ChatMessage[]>>;
   readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
   readonly clearUsageLimitsFor: (threadKey: string) => void;
+  readonly onHandheldCompaction?: (() => void) | undefined;
   readonly beginLocalDispatch: LocalDispatchState["beginLocalDispatch"];
   readonly resetLocalDispatch: LocalDispatchState["resetLocalDispatch"];
   readonly scrollToEnd: (animated?: boolean) => void;
@@ -197,6 +198,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     setOptimisticUserMessages,
     setThreadError,
     clearUsageLimitsFor,
+    onHandheldCompaction,
     beginLocalDispatch,
     resetLocalDispatch,
     scrollToEnd,
@@ -829,6 +831,15 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         const toast = titleRegenerationToast([result], messages);
         if (toast) toastManager.add(toast);
       });
+    },
+    "thread.handheldCompact": ({ event }) => {
+      if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+        return false;
+      if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return false;
+      if (event.repeat || !activeThreadShell || !activeThreadRef || !onHandheldCompaction) {
+        return false;
+      }
+      onHandheldCompaction();
     },
   } satisfies ChatShortcutCommands;
   return {

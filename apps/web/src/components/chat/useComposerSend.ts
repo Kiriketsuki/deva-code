@@ -2,7 +2,11 @@ import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@deva/client-runtime/errors";
 
-import { isClearComposerCommand, parseSideChatCommand } from "@deva/shared/composerTrigger";
+import {
+  isClearComposerCommand,
+  isReseedComposerCommand,
+  parseSideChatCommand,
+} from "@deva/shared/composerTrigger";
 import { readWorktreeBaseBranch } from "../../worktreeRepositoryChoiceStore";
 import { armFreshSession, disarmFreshSession, readFreshSessionArm } from "./freshSessionArms";
 import {
@@ -271,6 +275,9 @@ interface ComposerSendInput {
   readonly keepFullHistory: boolean;
   /** `/clear` can arm a fresh session on this thread. */
   readonly freshSessionAvailable: boolean;
+  /** `/reseed` can start handheld pre-compaction on this thread. */
+  readonly handheldCompactionAvailable?: boolean;
+  readonly onHandheldCompaction?: (() => void) | undefined;
   readonly resumeCompactionTokens: number | null;
   readonly usageLimitsKey: string | null;
   readonly usageLimitsOffered: boolean;
@@ -371,6 +378,8 @@ export function useComposerSend(input: ComposerSendInput) {
     panelAnimationDurationMs,
     keepFullHistory,
     freshSessionAvailable,
+    handheldCompactionAvailable,
+    onHandheldCompaction,
     resumeCompactionTokens,
     usageLimitsKey,
     usageLimitsOffered,
@@ -989,6 +998,20 @@ export function useComposerSend(input: ComposerSendInput) {
         promptRef.current = "";
         composerRef.current?.resetCursorState();
       }
+      return;
+    }
+    if (
+      handheldCompactionAvailable &&
+      onHandheldCompaction !== undefined &&
+      composerHoldsOnlyText &&
+      isReseedComposerCommand(trimmed)
+    ) {
+      clearComposerDraftContent(composerDraftTarget);
+      if (currentRouteThreadKeyRef.current === routeThreadKey) {
+        promptRef.current = "";
+        composerRef.current?.resetCursorState();
+      }
+      onHandheldCompaction();
       return;
     }
     // Read once: an arm made while this send is in flight belongs to the next message.
