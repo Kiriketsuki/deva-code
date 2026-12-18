@@ -204,7 +204,7 @@ function mountUpdateButton(
           : undefined;
     run?.then(
       (result) => render(result.state),
-      (error: unknown) => console.warn("Could not update T3 Code.", error),
+      (error: unknown) => console.warn("Could not update Deva Code.", error),
     );
   });
   // A pushed state is newer than the initial read, so the read must not overwrite it.
