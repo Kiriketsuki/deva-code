@@ -51,7 +51,7 @@ const hostFlag = Flag.String("host").pipe(
 );
 export const baseDirFlag = Flag.String("base-dir").pipe(
   Flag.withDescription(
-    "Explicit T3 Code data directory; runtime state is stored under userdata (equivalent to T3CODE_HOME).",
+    "Explicit T3 Code data directory; runtime state is stored under userdata (equivalent to DEVA_HOME).",
   ),
   Flag.optional,
 );
@@ -77,7 +77,7 @@ const autoBootstrapProjectFromCwdFlag = Flag.Boolean("auto-bootstrap-project-fro
 );
 const logWebSocketEventsFlag = Flag.Boolean("log-websocket-events").pipe(
   Flag.withDescription(
-    "Emit server-side logs for outbound WebSocket push traffic (equivalent to T3CODE_LOG_WS_EVENTS).",
+    "Emit server-side logs for outbound WebSocket push traffic (equivalent to DEVA_LOG_WS_EVENTS).",
   ),
   Flag.withAlias("log-ws-events"),
   Flag.optional,
@@ -95,7 +95,7 @@ const tailscaleServePortFlag = Flag.Int("tailscale-serve-port").pipe(
 );
 const lanFlag = Flag.Boolean("lan").pipe(
   Flag.withDescription(
-    "Accept connections from your local network and tailnet, not only this machine (equivalent to T3CODE_LAN).",
+    "Accept connections from your local network and tailnet, not only this machine (equivalent to DEVA_LAN).",
   ),
   Flag.optional,
 );
@@ -119,53 +119,49 @@ const cloudflareTunnelUrlFlag = Flag.String("cloudflare-tunnel-url").pipe(
   Flag.optional,
 );
 
-export const traceFileConfig = Config.String("T3CODE_TRACE_FILE").pipe(
+export const traceFileConfig = Config.String("DEVA_TRACE_FILE").pipe(
   Config.option,
   Config.map(Option.getOrUndefined),
 );
-export const traceMaxFilesConfig = Config.Int("T3CODE_TRACE_MAX_FILES").pipe(
-  Config.withDefault(10),
-);
+export const traceMaxFilesConfig = Config.Int("DEVA_TRACE_MAX_FILES").pipe(Config.withDefault(10));
 
 const EnvServerConfig = Config.all({
-  logLevel: Config.LogLevel("T3CODE_LOG_LEVEL").pipe(Config.withDefault("Info")),
-  traceMinLevel: Config.LogLevel("T3CODE_TRACE_MIN_LEVEL").pipe(Config.withDefault("Info")),
-  traceTimingEnabled: Config.Boolean("T3CODE_TRACE_TIMING_ENABLED").pipe(Config.withDefault(true)),
+  logLevel: Config.LogLevel("DEVA_LOG_LEVEL").pipe(Config.withDefault("Info")),
+  traceMinLevel: Config.LogLevel("DEVA_TRACE_MIN_LEVEL").pipe(Config.withDefault("Info")),
+  traceTimingEnabled: Config.Boolean("DEVA_TRACE_TIMING_ENABLED").pipe(Config.withDefault(true)),
   traceFile: traceFileConfig,
-  traceMaxBytes: Config.Int("T3CODE_TRACE_MAX_BYTES").pipe(Config.withDefault(10 * 1024 * 1024)),
+  traceMaxBytes: Config.Int("DEVA_TRACE_MAX_BYTES").pipe(Config.withDefault(10 * 1024 * 1024)),
   traceMaxFiles: traceMaxFilesConfig,
-  traceBatchWindowMs: Config.Int("T3CODE_TRACE_BATCH_WINDOW_MS").pipe(Config.withDefault(1_000)),
-  otlpTracesUrl: Config.String("T3CODE_OTLP_TRACES_URL").pipe(
+  traceBatchWindowMs: Config.Int("DEVA_TRACE_BATCH_WINDOW_MS").pipe(Config.withDefault(1_000)),
+  otlpTracesUrl: Config.String("DEVA_OTLP_TRACES_URL").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
-  otlpMetricsUrl: Config.String("T3CODE_OTLP_METRICS_URL").pipe(
+  otlpMetricsUrl: Config.String("DEVA_OTLP_METRICS_URL").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
-  otlpLogsUrl: Config.String("T3CODE_OTLP_LOGS_URL").pipe(
+  otlpLogsUrl: Config.String("DEVA_OTLP_LOGS_URL").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
-  otlpExportIntervalMs: Config.Int("T3CODE_OTLP_EXPORT_INTERVAL_MS").pipe(
-    Config.withDefault(10_000),
-  ),
-  otlpHeaders: Config.schema(OtlpHeadersFromString, "T3CODE_OTLP_HEADERS").pipe(
+  otlpExportIntervalMs: Config.Int("DEVA_OTLP_EXPORT_INTERVAL_MS").pipe(Config.withDefault(10_000)),
+  otlpHeaders: Config.schema(OtlpHeadersFromString, "DEVA_OTLP_HEADERS").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
-  otlpProtocol: Config.schema(OtlpProtocol, "T3CODE_OTLP_PROTOCOL").pipe(
+  otlpProtocol: Config.schema(OtlpProtocol, "DEVA_OTLP_PROTOCOL").pipe(
     Config.withDefault("http/json"),
   ),
-  mode: Config.schema(ServerConfig.RuntimeMode, "T3CODE_MODE").pipe(
+  mode: Config.schema(ServerConfig.RuntimeMode, "DEVA_MODE").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
-  port: Config.Port("T3CODE_PORT").pipe(Config.option, Config.map(Option.getOrUndefined)),
-  host: Config.String("T3CODE_HOST").pipe(Config.option, Config.map(Option.getOrUndefined)),
-  t3Home: Config.String("T3CODE_HOME").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  port: Config.Port("DEVA_PORT").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  host: Config.String("DEVA_HOST").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  t3Home: Config.String("DEVA_HOME").pipe(Config.option, Config.map(Option.getOrUndefined)),
   devUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option, Config.map(Option.getOrUndefined)),
-  devAllowedOrigins: Config.String("T3CODE_DEV_ALLOWED_ORIGINS").pipe(
+  devAllowedOrigins: Config.String("DEVA_DEV_ALLOWED_ORIGINS").pipe(
     Config.withDefault(""),
     Config.map((value) =>
       value
@@ -174,58 +170,46 @@ const EnvServerConfig = Config.all({
         .filter((entry) => entry.length > 0),
     ),
   ),
-  noBrowser: Config.Boolean("T3CODE_NO_BROWSER").pipe(
+  noBrowser: Config.Boolean("DEVA_NO_BROWSER").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
-  bootstrapFd: Config.Int("T3CODE_BOOTSTRAP_FD").pipe(
+  bootstrapFd: Config.Int("DEVA_BOOTSTRAP_FD").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
-  autoBootstrapProjectFromCwd: Config.Boolean("T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD").pipe(
+  autoBootstrapProjectFromCwd: Config.Boolean("DEVA_AUTO_BOOTSTRAP_PROJECT_FROM_CWD").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
-  logWebSocketEvents: Config.Boolean("T3CODE_LOG_WS_EVENTS").pipe(
+  logWebSocketEvents: Config.Boolean("DEVA_LOG_WS_EVENTS").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
-  tailscaleServeEnabled: Config.Boolean("T3CODE_TAILSCALE_SERVE").pipe(
+  tailscaleServeEnabled: Config.Boolean("DEVA_TAILSCALE_SERVE").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
-  tailscaleServePort: Config.Port("T3CODE_TAILSCALE_SERVE_PORT").pipe(
+  tailscaleServePort: Config.Port("DEVA_TAILSCALE_SERVE_PORT").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
-  lan: Config.Boolean("T3CODE_LAN").pipe(Config.option, Config.map(Option.getOrUndefined)),
-  devaCloudflareTunnelMode: Config.schema(
-    CloudflareTunnelModeSchema,
-    "DEVA_CLOUDFLARE_TUNNEL",
-  ).pipe(Config.option, Config.map(Option.getOrUndefined)),
-  t3CloudflareTunnelMode: Config.schema(
-    CloudflareTunnelModeSchema,
-    "T3CODE_CLOUDFLARE_TUNNEL",
-  ).pipe(Config.option, Config.map(Option.getOrUndefined)),
-  devaCloudflareTunnelToken: Config.Redacted("DEVA_CLOUDFLARE_TUNNEL_TOKEN").pipe(
+  lan: Config.Boolean("DEVA_LAN").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  cloudflareTunnelMode: Config.schema(CloudflareTunnelModeSchema, "DEVA_CLOUDFLARE_TUNNEL").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
-  t3CloudflareTunnelToken: Config.Redacted("T3CODE_CLOUDFLARE_TUNNEL_TOKEN").pipe(
+  cloudflareTunnelToken: Config.Redacted("DEVA_CLOUDFLARE_TUNNEL_TOKEN").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
-  devaCloudflareTunnelUrl: Config.String("DEVA_CLOUDFLARE_TUNNEL_URL").pipe(
-    Config.option,
-    Config.map(Option.getOrUndefined),
-  ),
-  t3CloudflareTunnelUrl: Config.String("T3CODE_CLOUDFLARE_TUNNEL_URL").pipe(
+  cloudflareTunnelUrl: Config.String("DEVA_CLOUDFLARE_TUNNEL_URL").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
 });
 
-const DevAuthTokenConfig = Config.Redacted("T3CODE_DEV_AUTH_TOKEN").pipe(
+const DevAuthTokenConfig = Config.Redacted("DEVA_DEV_AUTH_TOKEN").pipe(
   Config.map((token) => Redacted.make(Redacted.value(token).trim())),
   Config.mapEffect((token) =>
     Redacted.value(token).length === 0 || Redacted.value(token).length >= 32
@@ -234,7 +218,7 @@ const DevAuthTokenConfig = Config.Redacted("T3CODE_DEV_AUTH_TOKEN").pipe(
           new Config.ConfigError(
             new Schema.SchemaError(
               new SchemaIssue.InvalidValue({
-                message: "T3CODE_DEV_AUTH_TOKEN must contain at least 32 characters.",
+                message: "DEVA_DEV_AUTH_TOKEN must contain at least 32 characters.",
               }),
             ),
           ),
@@ -425,7 +409,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
       (runtime.value.ownerId === undefined ||
         isServerOwnershipHeld(derivedPaths.serverRuntimeStatePath))
     ) {
-      // Bare `t3 pair` prefers a linked worktree's `.t3`, so always name this home.
+      // Bare `deva pair` prefers a linked worktree's `.t3`, so always name this home.
       const { command: pairCommand } = yield* resolveHostCliCommand("pair", [
         "--base-dir",
         baseDir,
@@ -498,8 +482,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   const cloudflareTunnelMode = Option.getOrElse(
     resolveOptionPrecedence(
       normalizedFlags.cloudflareTunnelMode,
-      Option.fromUndefinedOr(env.devaCloudflareTunnelMode),
-      Option.fromUndefinedOr(env.t3CloudflareTunnelMode),
+      Option.fromUndefinedOr(env.cloudflareTunnelMode),
       Option.fromUndefinedOr(bootstrap?.cloudflareTunnelMode),
     ),
     () => "off" as const,
@@ -509,8 +492,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
       normalizedFlags.cloudflareTunnelToken.pipe(
         Option.map((value) => Redacted.make(value.trim())),
       ),
-      Option.fromUndefinedOr(env.devaCloudflareTunnelToken),
-      Option.fromUndefinedOr(env.t3CloudflareTunnelToken),
+      Option.fromUndefinedOr(env.cloudflareTunnelToken),
       Option.fromUndefinedOr(bootstrap?.cloudflareTunnelToken).pipe(
         Option.map((value) => Redacted.make(value.trim())),
       ),
@@ -519,8 +501,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   const cloudflareTunnelUrl = Option.getOrUndefined(
     resolveOptionPrecedence(
       normalizedFlags.cloudflareTunnelUrl,
-      Option.fromUndefinedOr(env.devaCloudflareTunnelUrl),
-      Option.fromUndefinedOr(env.t3CloudflareTunnelUrl),
+      Option.fromUndefinedOr(env.cloudflareTunnelUrl),
       Option.fromUndefinedOr(bootstrap?.cloudflareTunnelUrl),
     ).pipe(
       Option.map((value) => value.trim()),
@@ -541,8 +522,8 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     }),
   );
   // Private networks only, so clients learn a LAN address and prefer it over
-  // T3 Connect. `t3 service install` writes T3CODE_LAN=false for a new
-  // service; one installed before T3CODE_LAN existed keeps listening.
+  // T3 Connect. `deva service install` writes DEVA_LAN=false for a new
+  // service; one installed before DEVA_LAN existed keeps listening.
   const lan = resolveOptionPrecedence(normalizedFlags.lan, Option.fromUndefinedOr(env.lan));
   const privateNetworkOnly =
     Option.isNone(explicitHost) &&

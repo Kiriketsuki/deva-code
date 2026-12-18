@@ -42,8 +42,8 @@ describe("AcpMcpStdioBridge", () => {
     };
     process.env = {
       ...originalEnvironment,
-      T3_ACP_MCP_ENDPOINT: "http://127.0.0.1:1/mcp",
-      T3_ACP_MCP_AUTHORIZATION: "Bearer bridge-test",
+      DEVA_ACP_MCP_ENDPOINT: "http://127.0.0.1:1/mcp",
+      DEVA_ACP_MCP_AUTHORIZATION: "Bearer bridge-test",
     };
     const structuredContent = { taskId: "task-1", status: "failed" };
     const explanation = { type: "text", text: "The command failed." };
@@ -90,8 +90,8 @@ describe("AcpMcpStdioBridge", () => {
     };
     process.env = {
       ...originalEnvironment,
-      T3_ACP_MCP_ENDPOINT: "http://127.0.0.1:1/mcp",
-      T3_ACP_MCP_AUTHORIZATION: "Bearer bridge-test",
+      DEVA_ACP_MCP_ENDPOINT: "http://127.0.0.1:1/mcp",
+      DEVA_ACP_MCP_AUTHORIZATION: "Bearer bridge-test",
     };
     const calls: Array<unknown> = [];
     using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
@@ -137,8 +137,8 @@ describe("AcpMcpStdioBridge", () => {
     };
     process.env = {
       ...originalEnvironment,
-      T3_ACP_MCP_ENDPOINT: "http://127.0.0.1:1/mcp",
-      T3_ACP_MCP_AUTHORIZATION: "Bearer bridge-test",
+      DEVA_ACP_MCP_ENDPOINT: "http://127.0.0.1:1/mcp",
+      DEVA_ACP_MCP_AUTHORIZATION: "Bearer bridge-test",
     };
     using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
       if (init?.method === "DELETE") return new Response(null, { status: 204 });

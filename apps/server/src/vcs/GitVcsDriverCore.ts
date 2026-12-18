@@ -31,6 +31,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import {
   GitCommandError,
   type GitCommandFailureReason,
+  LEGACY_T3_PROJECT_FILE_NAME,
   T3_PROJECT_FILE_NAME,
   type ReviewBranchCommitsInput,
   type ReviewDiffChangeType,
@@ -1706,7 +1707,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           });
         // cmd wrappers truncate multiline commits; leave git.cmd handling to Node lookup.
         const executable = resolved.shell ? "git" : resolved.command;
-        // Git would otherwise inherit the server's own score, which `t3 service protect` lowers.
+        // Git would otherwise inherit the server's own score, which `deva service protect` lowers.
         const [spawnCommand, spawnCommandArgs] =
           input.raisesOomScore && hostPlatform === "linux"
             ? [
@@ -8936,12 +8937,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   ) {
     // `git show` does not read a lone - as the previous checkout either.
     const ref = refName === "-" ? "@{-1}" : refName;
-    const projectFile = yield* executeGit(
+    const primaryProjectFile = yield* executeGit(
       "GitVcsDriver.createWorktree.readProjectFile",
       cwd,
       ["show", `${ref}:${T3_PROJECT_FILE_NAME}`],
       { allowNonZeroExit: true },
     );
+    const projectFile =
+      primaryProjectFile.exitCode === 0
+        ? primaryProjectFile
+        : yield* executeGit(
+            "GitVcsDriver.createWorktree.readProjectFile",
+            cwd,
+            ["show", `${ref}:${LEGACY_T3_PROJECT_FILE_NAME}`],
+            { allowNonZeroExit: true },
+          );
     if (projectFile.exitCode !== 0) return null;
     const file = parseT3ProjectFile(projectFile.stdout);
     if (file === null) {
@@ -9127,20 +9137,33 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           options?.submodules ?? null,
           options?.submodules != null
             ? null
-            : // Read HEAD for the same reason: sparse patterns can leave t3.json out too.
+            : // Read HEAD for the same reason: sparse patterns can leave deva.json out too.
               yield* executeGit(
                 "GitVcsDriver.createWorktree.readProjectFile",
                 worktreePath,
                 ["show", `HEAD:${T3_PROJECT_FILE_NAME}`],
                 { allowNonZeroExit: true },
               ).pipe(
+                Effect.filterOrElse(
+                  (primary) => primary.exitCode === 0,
+                  () =>
+                    executeGit(
+                      "GitVcsDriver.createWorktree.readProjectFile",
+                      worktreePath,
+                      ["show", `HEAD:${LEGACY_T3_PROJECT_FILE_NAME}`],
+                      { allowNonZeroExit: true },
+                    ),
+                ),
                 Effect.flatMap((result) => {
                   if (result.exitCode !== 0) return Effect.succeed(null);
                   const file = parseT3ProjectFile(result.stdout);
                   return file === null
-                    ? Effect.logWarning("t3.json is invalid; initializing submodules recursively", {
-                        worktreePath,
-                      }).pipe(Effect.as(null))
+                    ? Effect.logWarning(
+                        "project config is invalid; initializing submodules recursively",
+                        {
+                          worktreePath,
+                        },
+                      ).pipe(Effect.as(null))
                     : Effect.succeed(file);
                 }),
                 Effect.orElseSucceed(() => null),

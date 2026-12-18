@@ -363,7 +363,7 @@ describe("CodexAdapter native protocol logging", () => {
             payload: {
               id: requestId,
               method: "thread/start",
-              params: { config: { "shell_environment_policy.set.T3CODE_THREAD_ID": appThreadId } },
+              params: { config: { "shell_environment_policy.set.DEVA_THREAD_ID": appThreadId } },
             },
           });
           yield* protocolLogger({
@@ -608,7 +608,7 @@ const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterRuntimePolicy.m
   interactionMode: "default",
   cwd: "/workspace",
 });
-const T3_THREAD_ENV_KEY = "shell_environment_policy.set.T3CODE_THREAD_ID";
+const T3_THREAD_ENV_KEY = "shell_environment_policy.set.DEVA_THREAD_ID";
 const threadEnvOf = (params: unknown) =>
   Predicate.hasProperty(params, "config") && Predicate.hasProperty(params.config, T3_THREAD_ENV_KEY)
     ? params.config[T3_THREAD_ENV_KEY]
@@ -1732,7 +1732,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                 args: ["shared.js"],
                 env: [
                   { name: "SOURCE", value: "pilot", sensitive: false },
-                  { name: "T3CODE_THREAD_ID", value: "stale", sensitive: false },
+                  { name: "DEVA_THREAD_ID", value: "stale", sensitive: false },
                 ],
               },
             },
@@ -1794,17 +1794,17 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         ?.params as { readonly config?: Record<string, unknown> };
       const config = startParams?.config ?? {};
       assert.equal(config[T3_THREAD_ENV_KEY], `thread-${scenario}`);
-      assert.equal(config["mcp_servers.envprobe.env.T3CODE_THREAD_ID"], `thread-${scenario}`);
-      assert.equal(config["mcp_servers.envprobe.env.T3CODE_MCP_SERVER"], "1");
+      assert.equal(config["mcp_servers.envprobe.env.DEVA_THREAD_ID"], `thread-${scenario}`);
+      assert.equal(config["mcp_servers.envprobe.env.DEVA_MCP_SERVER"], "1");
       assert.deepEqual(config["mcp_servers.shared"], {
         command: "node",
         args: ["shared.js"],
-        env: { SOURCE: "pilot", T3CODE_THREAD_ID: `thread-${scenario}`, T3CODE_MCP_SERVER: "1" },
+        env: { SOURCE: "pilot", DEVA_THREAD_ID: `thread-${scenario}`, DEVA_MCP_SERVER: "1" },
       });
       assert.deepEqual(config["mcp_servers.managed"], {
         command: "node",
         args: [],
-        env: { T3CODE_THREAD_ID: `thread-${scenario}`, T3CODE_MCP_SERVER: "1" },
+        env: { DEVA_THREAD_ID: `thread-${scenario}`, DEVA_MCP_SERVER: "1" },
       });
       assert.deepEqual(config["mcp_servers.switched"], {
         url: "https://example.com/mcp",

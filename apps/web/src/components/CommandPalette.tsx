@@ -2050,6 +2050,7 @@ function OpenCommandPaletteDialog(props: {
         "grouping",
         "checkout",
         "remove",
+        "deva.json",
         "t3.json",
       ],
       title: gt`Project settings`,

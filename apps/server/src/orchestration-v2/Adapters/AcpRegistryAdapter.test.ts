@@ -1028,9 +1028,9 @@ describe("AcpRegistryAdapter", () => {
           args: [...selfInvocationArgs(selfInvocation, ["acp-mcp-bridge"])],
           env: [
             { name: "ELECTRON_RUN_AS_NODE", value: "1" },
-            { name: "T3_ACP_MCP_ENDPOINT", value: endpoint },
-            { name: "T3_ACP_MCP_AUTHORIZATION", value: authorization },
-            ...(proxy ? [{ name: "T3_ACP_MCP_TOOL_EXPOSURE", value: "deferred-proxy" }] : []),
+            { name: "DEVA_ACP_MCP_ENDPOINT", value: endpoint },
+            { name: "DEVA_ACP_MCP_AUTHORIZATION", value: authorization },
+            ...(proxy ? [{ name: "DEVA_ACP_MCP_TOOL_EXPOSURE", value: "deferred-proxy" }] : []),
           ],
         },
       ];
@@ -1047,12 +1047,12 @@ describe("AcpRegistryAdapter", () => {
       );
       assert.deepEqual(copilot.loadActivation?.mcpServers, stdio("Bearer rotated-token", false));
       assert.equal(
-        copilot.initial.processEnvironment?.T3CODE_THREAD_ID,
+        copilot.initial.processEnvironment?.DEVA_THREAD_ID,
         "thread-acp-registry-mcp-transport",
       );
-      assert.equal(copilot.initial.processEnvironment?.T3_ACP_MCP_ENDPOINT, endpoint);
+      assert.equal(copilot.initial.processEnvironment?.DEVA_ACP_MCP_ENDPOINT, endpoint);
       assert.equal(
-        copilot.initial.processEnvironment?.T3_ACP_MCP_AUTHORIZATION,
+        copilot.initial.processEnvironment?.DEVA_ACP_MCP_AUTHORIZATION,
         "Bearer opened-token",
       );
 

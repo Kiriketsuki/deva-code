@@ -43,7 +43,7 @@ An environment is a Deva Code server running as an OS user. It intentionally run
 - `access-control-allow-origin: *` on environment APIs carries no cookie risk because authentication uses bearer headers.
 - External images/media inside rendered Markdown and preview tabs load directly from their referenced host, so use only trusted hosts when confidentiality matters. Requests must never attach environment credentials or leak environment identity.
 - A compromised relay signing key can mint for linked environments; enable device approval to mitigate relay-side key exposure.
-- `T3CODE_DEV_AUTH_TOKEN` and dev startup URLs apply only to local development servers and are ignored in production builds.
+- `DEVA_DEV_AUTH_TOKEN` and dev startup URLs apply only to local development servers and are ignored in production builds.
 - Local user configuration (launch args, provider env vars, binaries, custom desktop frontend builds explicitly chosen in the menu) belongs to the OS user account and is trusted as user intent.
 
 ## Where Enforcement Lives

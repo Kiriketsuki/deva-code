@@ -13,6 +13,7 @@ import {
   type Project as ProjectRecord,
   type RunId,
   type ServerProvider,
+  LEGACY_T3_PROJECT_FILE_NAME,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
 import type { Tool } from "effect/ai";
@@ -146,7 +147,13 @@ const projectFileThreadEnvMode = Effect.fn("mcp.projectFileThreadEnvMode")(funct
   const fileSystem = yield* FileSystem.FileSystem;
   const contents = yield* fileSystem
     .readFileString(`${workspaceRoot}/${T3_PROJECT_FILE_NAME}`)
-    .pipe(Effect.orElseSucceed(() => null));
+    .pipe(
+      Effect.catchIf(
+        (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
+        () => fileSystem.readFileString(`${workspaceRoot}/${LEGACY_T3_PROJECT_FILE_NAME}`),
+      ),
+      Effect.orElseSucceed(() => null),
+    );
   return resolveProjectFileBackedSetting(
     "defaultThreadEnvMode",
     null,

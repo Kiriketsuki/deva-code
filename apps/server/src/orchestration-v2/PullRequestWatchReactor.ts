@@ -282,7 +282,7 @@ export class PullRequestWatchReactor extends Context.Service<
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
     readonly sweep: Effect.Effect<void>;
   }
->()("t3/orchestration-v2/PullRequestWatchReactor") {}
+>()("deva/orchestration-v2/PullRequestWatchReactor") {}
 
 export class PullRequestWatchSource extends Context.Service<
   PullRequestWatchSource,
@@ -290,7 +290,7 @@ export class PullRequestWatchSource extends Context.Service<
     PullRequestService.PullRequestService["Service"],
     "detail" | "activity" | "threadComments" | "watchFingerprint" | "invalidate" | "changes"
   >
->()("t3/orchestration-v2/PullRequestWatchReactor/PullRequestWatchSource") {}
+>()("deva/orchestration-v2/PullRequestWatchReactor/PullRequestWatchSource") {}
 
 /** @public */
 export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource")(function* (

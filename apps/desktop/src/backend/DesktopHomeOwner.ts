@@ -222,17 +222,17 @@ export const awaitHomeAvailable = Effect.fn("DesktopHomeOwner.awaitHomeAvailable
 
 /**
  * For a home whose owner is unknown. `baseDir` is the T3 home itself (not its `userdata`), or null
- * when the backend's home is not known here, as for a WSL distro without an absolute T3CODE_HOME.
+ * when the backend's home is not known here, as for a WSL distro without an absolute DEVA_HOME.
  */
 export const unknownHomeOwnerMessage = (baseDir: string | null): string =>
   baseDir === null
     ? m(
         msg(
-          "Another Deva Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `deva update`. If the older launcher cannot update, run `deva service uninstall` and optionally reinstall with `deva service install` from a current CLI, passing `--base-dir` with the service's Deva Code home to each command. Then reopen Deva Code. You can also set a separate T3CODE_HOME and pair with the running server.",
+          "Another Deva Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `deva update`. If the older launcher cannot update, run `deva service uninstall` and optionally reinstall with `deva service install` from a current CLI, passing `--base-dir` with the service's Deva Code home to each command. Then reopen Deva Code. You can also set a separate DEVA_HOME and pair with the running server.",
         ),
       )
     : m(
-        msg`Another Deva Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try \`deva update\`. If the older launcher cannot update, run \`deva service uninstall\` and optionally reinstall with \`deva service install\` from a current CLI, passing \`${{ flag: `--base-dir "${baseDir}"` }}\` to each command. Then reopen Deva Code. You can also set a separate T3CODE_HOME and pair with the running server.`,
+        msg`Another Deva Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try \`deva update\`. If the older launcher cannot update, run \`deva service uninstall\` and optionally reinstall with \`deva service install\` from a current CLI, passing \`${{ flag: `--base-dir "${baseDir}"` }}\` to each command. Then reopen Deva Code. You can also set a separate DEVA_HOME and pair with the running server.`,
       );
 
 /** `baseDir` is the Deva Code home itself, not its `userdata` state directory. */
@@ -249,18 +249,18 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>, baseDir: strin
       if (owner.serviceManaged) {
         return owner.serverVersion
           ? m(
-              msg`The Deva Code background service is using this Deva Code home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}, version ${{ version: variables.version }}). Stop it with \`${{ command: uninstallCommand }}\` and reopen Deva Code. You can also set a separate T3CODE_HOME and pair with the running server.`,
+              msg`The Deva Code background service is using this Deva Code home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}, version ${{ version: variables.version }}). Stop it with \`${{ command: uninstallCommand }}\` and reopen Deva Code. You can also set a separate DEVA_HOME and pair with the running server.`,
             )
           : m(
-              msg`The Deva Code background service is using this Deva Code home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}). Stop it with \`${{ command: uninstallCommand }}\` and reopen Deva Code. You can also set a separate T3CODE_HOME and pair with the running server.`,
+              msg`The Deva Code background service is using this Deva Code home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}). Stop it with \`${{ command: uninstallCommand }}\` and reopen Deva Code. You can also set a separate DEVA_HOME and pair with the running server.`,
             );
       }
       return owner.serverVersion
         ? m(
-            msg`Another Deva Code server (for example \`deva serve\`, or one started over SSH) is using this Deva Code home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}, version ${{ version: variables.version }}). If a Deva Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Deva Code. You can also set a separate T3CODE_HOME and pair with the running server.`,
+            msg`Another Deva Code server (for example \`deva serve\`, or one started over SSH) is using this Deva Code home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}, version ${{ version: variables.version }}). If a Deva Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Deva Code. You can also set a separate DEVA_HOME and pair with the running server.`,
           )
         : m(
-            msg`Another Deva Code server (for example \`deva serve\`, or one started over SSH) is using this Deva Code home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}). If a Deva Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Deva Code. You can also set a separate T3CODE_HOME and pair with the running server.`,
+            msg`Another Deva Code server (for example \`deva serve\`, or one started over SSH) is using this Deva Code home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}). If a Deva Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Deva Code. You can also set a separate DEVA_HOME and pair with the running server.`,
           );
     },
   });

@@ -1,5 +1,6 @@
 import {
   MAX_HANDOFF_SUBAGENT_BRANCHES,
+  LEGACY_T3_PROJECT_FILE_NAME,
   T3_PROJECT_FILE_NAME,
   VcsProcessTimeoutError,
   type WorktreeSubmodules,
@@ -203,7 +204,7 @@ export class HandoffGit extends Context.Service<
       HandoffGitError
     >;
   }
->()("t3/peer/handoff/HandoffGit") {}
+>()("deva/peer/handoff/HandoffGit") {}
 
 const IDENTITY = {
   GIT_AUTHOR_NAME: "T3 Code",
@@ -1561,6 +1562,13 @@ const make = Effect.gen(function* () {
             yield* git(repoRoot, ["show", `HEAD:${T3_PROJECT_FILE_NAME}`], {
               allowNonZeroExit: true,
             }).pipe(
+              Effect.filterOrElse(
+                (primary) => primary.exitCode === 0,
+                () =>
+                  git(repoRoot, ["show", `HEAD:${LEGACY_T3_PROJECT_FILE_NAME}`], {
+                    allowNonZeroExit: true,
+                  }),
+              ),
               Effect.map((result) =>
                 result.exitCode === 0 && !result.stdoutTruncated
                   ? parseT3ProjectFile(result.stdout)

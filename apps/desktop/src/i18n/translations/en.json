@@ -44,13 +44,13 @@
   "1545672e2c604033": "Deva Code will use the Windows backend for this launch and retry WSL the next time the app starts.",
   "1d2cdba7f33a334f": "WSL backend couldn't start",
   "78fa67a681adeb75": "Falling back to the Windows backend so Deva Code can open. Re-enable the WSL backend from Settings > Sharing & access once the WSL distro is fixed.",
-  "dcc3a761d7b18de4": "Another Deva Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `deva update`. If the older launcher cannot update, run `deva service uninstall` and optionally reinstall with `deva service install` from a current CLI, passing `--base-dir` with the service's Deva Code home to each command. Then reopen Deva Code. You can also set a separate T3CODE_HOME and pair with the running server.",
-  "8a0d170206dd97da": [
+  "c4d6cb1ec02ffff4": "Another Deva Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `deva update`. If the older launcher cannot update, run `deva service uninstall` and optionally reinstall with `deva service install` from a current CLI, passing `--base-dir` with the service's Deva Code home to each command. Then reopen Deva Code. You can also set a separate DEVA_HOME and pair with the running server.",
+  "f50d916ff0b82cb8": [
     "Another Deva Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `deva update`. If the older launcher cannot update, run `deva service uninstall` and optionally reinstall with `deva service install` from a current CLI, passing `",
     ["flag"],
-    "` to each command. Then reopen Deva Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    "` to each command. Then reopen Deva Code. You can also set a separate DEVA_HOME and pair with the running server."
   ],
-  "fd244ba766143b7d": [
+  "29047e1dce677e4d": [
     "The Deva Code background service is using this Deva Code home (PID ",
     ["pid"],
     ", port ",
@@ -59,32 +59,32 @@
     ["version"],
     "). Stop it with `",
     ["command"],
-    "` and reopen Deva Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    "` and reopen Deva Code. You can also set a separate DEVA_HOME and pair with the running server."
   ],
-  "4e7664c8147f2f55": [
+  "f144fd20902efcdc": [
     "The Deva Code background service is using this Deva Code home (PID ",
     ["pid"],
     ", port ",
     ["port"],
     "). Stop it with `",
     ["command"],
-    "` and reopen Deva Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    "` and reopen Deva Code. You can also set a separate DEVA_HOME and pair with the running server."
   ],
-  "c2214c619efe55cb": [
+  "2c93fdb2e0ad3394": [
     "Another Deva Code server (for example `deva serve`, or one started over SSH) is using this Deva Code home (PID ",
     ["pid"],
     ", port ",
     ["port"],
     ", version ",
     ["version"],
-    "). If a Deva Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Deva Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    "). If a Deva Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Deva Code. You can also set a separate DEVA_HOME and pair with the running server."
   ],
-  "cebdf140f716ad5d": [
+  "1604fca39ea9f393": [
     "Another Deva Code server (for example `deva serve`, or one started over SSH) is using this Deva Code home (PID ",
     ["pid"],
     ", port ",
     ["port"],
-    "). If a Deva Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Deva Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    "). If a Deva Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Deva Code. You can also set a separate DEVA_HOME and pair with the running server."
   ],
   "8d0e24a49eef1cd1": "Check the dev server, then try again.",
   "84da4a267b180590": "Build the web app into this folder. The window reloads when index.html appears.",

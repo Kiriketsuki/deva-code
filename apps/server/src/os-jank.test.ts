@@ -17,7 +17,7 @@ it.effect("hydrates PATH when the desktop handoff is absent", () =>
       Effect.provideService(HostProcess.Environment, env),
       Effect.provideService(PosixShellProbeExecFile, () => {
         calls += 1;
-        return "__T3CODE_ENV_PATH_START__\n/opt/tools/bin\n__T3CODE_ENV_PATH_END__\n";
+        return "__DEVA_ENV_PATH_START__\n/opt/tools/bin\n__DEVA_ENV_PATH_END__\n";
       }),
       Effect.provide(NodeServices.layer),
     );
@@ -50,7 +50,7 @@ it.effect("falls back to existing CLI dirs when probes return no PATH", () =>
       {
         localBin: true,
         inherited: () => "/usr/bin",
-        probe: "__T3CODE_ENV_PATH_START__\n/opt/tools/bin\n__T3CODE_ENV_PATH_END__\n",
+        probe: "__DEVA_ENV_PATH_START__\n/opt/tools/bin\n__DEVA_ENV_PATH_END__\n",
         expected: () => "/opt/tools/bin:/usr/bin",
       },
     ];
@@ -89,7 +89,7 @@ it.effect("waits longer for a login shell that times out at startup", () =>
         if (options.timeout < 8_000) {
           throw Object.assign(new Error(`spawnSync ${file} ETIMEDOUT`), { code: "ETIMEDOUT" });
         }
-        return "__T3CODE_ENV_PATH_START__\n/opt/tools/bin\n__T3CODE_ENV_PATH_END__\n";
+        return "__DEVA_ENV_PATH_START__\n/opt/tools/bin\n__DEVA_ENV_PATH_END__\n";
       }),
       Effect.provide(NodeServices.layer),
     );

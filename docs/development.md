@@ -29,7 +29,7 @@ Open the pairing URL printed by the dev runner (the bare origin does not authent
 - `vp run dev` (server + web), `vp run dev:desktop` (Electron), `vp run dev:server`, `vp run dev:web`. See [apps/mobile/README.md](../apps/mobile/README.md) for mobile.
 - To load a trusted worktree frontend inside an already open desktop app, run `vp run dev:web` in that worktree and paste its local URL into **View -> Use Custom Frontend...**.
 - Pass flags directly after the task name (for example `vp run dev --home-dir /tmp/deva-dev`).
-- **State and ports:** Linked worktrees default to `<worktree>/.t3/userdata` (outranking `T3CODE_HOME`) and seed from a read-only snapshot when present (`--no-seed` or `T3CODE_DEV_SEED=0` skips; `vp run migrate-dev-db` refreshes manually). Main checkouts default to `~/.deva-code/dev` (or `~/.t3/dev`). Never start a dev server against live user data. Read ports from `[dev-runner]` output (`T3CODE_PORT_OFFSET` / `T3CODE_DEV_INSTANCE` override).
+- **State and ports:** Linked worktrees default to `<worktree>/.t3/userdata` (outranking `DEVA_HOME`) and seed from a read-only snapshot when present (`--no-seed` or `DEVA_DEV_SEED=0` skips; `vp run migrate-dev-db` refreshes manually). Main checkouts default to `~/.deva-code/dev` (or `~/.t3/dev`). Never start a dev server against live user data. Read ports from `[dev-runner]` output (`DEVA_PORT_OFFSET` / `DEVA_DEV_INSTANCE` override).
 - **Resource monitor:** First start builds `native/resource-monitor` via Cargo when missing; without Rust, dev runs without process telemetry.
 - **Sharing:** `vp run dev --share` exposes the web port over Tailscale and prints a pairing URL. Add `--built` to serve `apps/web/dist` via `vp build --watch`. Never set `VITE_HTTP_URL` or `VITE_WS_URL` in dev; Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known` single-origin.
 
@@ -43,7 +43,7 @@ Only use this on a hostname where you trust every service (browsers share cookie
 
 ```sh
 openssl rand -hex 32
-# Add to .env: T3CODE_DEV_AUTH_TOKEN=<value>
+# Add to .env: DEVA_DEV_AUTH_TOKEN=<value>
 ```
 
 Restart `vp run dev --share` and open its printed pairing URL once per browser profile. Never commit or publish the token or startup URLs. Desktop and non-dev servers ignore it; see [environment auth](./internals/04_environment-auth.md#reusable-dev-credential).

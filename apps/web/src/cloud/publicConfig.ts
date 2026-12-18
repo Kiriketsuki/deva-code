@@ -11,7 +11,7 @@ import { readSelfHostedRelayConfig } from "./selfHostedRelay";
 export class CloudPublicConfigMissingError extends Schema.TaggedError<CloudPublicConfigMissingError>()(
   "CloudPublicConfigMissingError",
   {
-    key: Schema.Literal("T3CODE_CLERK_JWT_TEMPLATE"),
+    key: Schema.Literal("DEVA_CLERK_JWT_TEMPLATE"),
   },
 ) {
   override get message(): string {
@@ -48,7 +48,7 @@ function resolveConnectConfig() {
   const clerkJwtTemplate = trimNonEmpty(import.meta.env.VITE_CLERK_JWT_TEMPLATE);
   const relayUrl =
     trimNonEmpty(import.meta.env.VITE_DEVA_RELAY_URL) ??
-    trimNonEmpty(import.meta.env.VITE_T3CODE_RELAY_URL);
+    trimNonEmpty(import.meta.env.VITE_DEVA_RELAY_URL);
 
   // Keep each deployment's Clerk identity and relay together, even with a partial override.
   if (!clerkPublishableKey && !clerkJwtTemplate && !relayUrl && typeof window !== "undefined") {
@@ -146,7 +146,7 @@ export function hasSelfHostedRelayConfig(): boolean {
 export function resolveRelayClerkTokenOptions() {
   const { clerkJwtTemplate } = resolveCloudPublicConfig();
   if (!clerkJwtTemplate) {
-    throw new CloudPublicConfigMissingError({ key: "T3CODE_CLERK_JWT_TEMPLATE" });
+    throw new CloudPublicConfigMissingError({ key: "DEVA_CLERK_JWT_TEMPLATE" });
   }
   return relayClerkTokenOptions(clerkJwtTemplate);
 }
