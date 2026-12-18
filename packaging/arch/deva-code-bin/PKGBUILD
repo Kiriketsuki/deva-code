@@ -1,7 +1,8 @@
 # Maintainer: Kiriketsuki <kiriketsuki@gmail.com>
 
 pkgname=deva-code-bin
-pkgver=0.2.7
+pkgver=0.2.7_a
+_tagver="${pkgver//_/-}"
 pkgrel=1
 pkgdesc='Personal control plane and desktop app for coding agents'
 arch=('x86_64' 'aarch64')
@@ -44,11 +45,11 @@ conflicts=('deva-code')
 options=('!debug' '!strip')
 
 _appimage="Deva-Code-${pkgver}-${CARCH/aarch64/arm64}.AppImage"
-source=("${pkgname}-${pkgver}-LICENSE::https://raw.githubusercontent.com/Kiriketsuki/deva-code/v${pkgver}/LICENSE")
+source=("${pkgname}-${pkgver}-LICENSE::https://raw.githubusercontent.com/Kiriketsuki/deva-code/v${_tagver}/LICENSE")
 sha256sums=('SKIP')
-source_x86_64=("Deva-Code-${pkgver}-x86_64.AppImage::https://github.com/Kiriketsuki/deva-code/releases/download/v${pkgver}/Deva-Code-x86_64.AppImage")
+source_x86_64=("Deva-Code-${pkgver}-x86_64.AppImage::https://github.com/Kiriketsuki/deva-code/releases/download/v${_tagver}/Deva-Code-x86_64.AppImage")
 sha256sums_x86_64=('SKIP')
-source_aarch64=("Deva-Code-${pkgver}-arm64.AppImage::https://github.com/Kiriketsuki/deva-code/releases/download/v${pkgver}/Deva-Code-arm64.AppImage")
+source_aarch64=("Deva-Code-${pkgver}-arm64.AppImage::https://github.com/Kiriketsuki/deva-code/releases/download/v${_tagver}/Deva-Code-arm64.AppImage")
 sha256sums_aarch64=('SKIP')
 
 prepare() {
