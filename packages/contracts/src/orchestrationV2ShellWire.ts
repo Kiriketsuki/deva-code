@@ -118,6 +118,8 @@ export const THREAD_SHELL_WIRE_POLICY = {
   activeOrderAt: "keep",
   tags: "keep",
   group: "keep",
+  hierarchyParentThreadId: "keep",
+  hierarchyRole: "keep",
   toolOverrides: "keep",
   lastVisitedAt: "null",
   opens: "null",

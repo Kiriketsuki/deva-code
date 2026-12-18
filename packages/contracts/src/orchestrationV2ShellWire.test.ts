@@ -606,4 +606,36 @@ describe("compact shell wire codec", () => {
       expect(decodedUpdated.thread.pullRequests).toBeUndefined();
     }
   });
+
+  it("keeps hierarchyParentThreadId and hierarchyRole omitted when unset and preserves them when set", () => {
+    const parentId = ThreadId.make("thread:topology-parent");
+    const plain = makeFullThreadShell("thread:topology-plain");
+    const child = makeFullThreadShell("thread:topology-child", {
+      hierarchyParentThreadId: parentId,
+      hierarchyRole: "build",
+      group: { id: "sub-group", name: "Sub", parentGroupId: "root-group" },
+    });
+    const snapshot: OrchestrationV2ShellHttpSnapshot = {
+      schemaVersion: 1,
+      snapshotSequence: 15,
+      projects: [makeProjectShell(projectA)],
+      threads: [plain, child],
+      archivedThreads: [],
+    };
+    const wire = JSON.parse(
+      JSON.stringify(encodeHttp({ ...snapshot, compactShell: true, idTable: true })),
+    ) as { readonly threads: ReadonlyArray<Record<string, unknown>> };
+
+    expect("hierarchyParentThreadId" in wire.threads[0]!).toBe(false);
+    expect("hierarchyRole" in wire.threads[0]!).toBe(false);
+    expect(wire.threads[1]?.hierarchyParentThreadId).toBe(parentId);
+    expect(wire.threads[1]?.hierarchyRole).toBe("build");
+
+    const decoded = decodeHttp(wire);
+    expect(decoded).toEqual(snapshot);
+    expect(decodePatch({ hierarchyParentThreadId: parentId, hierarchyRole: "orch" })).toEqual({
+      hierarchyParentThreadId: parentId,
+      hierarchyRole: "orch",
+    });
+  });
 });

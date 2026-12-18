@@ -20,6 +20,7 @@ import {
   type ProviderDriverKind,
   type ProviderInteractionMode,
   type ThreadGroup,
+  type ThreadHierarchyRole,
   type ThreadToolOverrides,
   ProjectId,
   type RunId,
@@ -122,6 +123,8 @@ export interface ThreadLaunchInput {
   readonly toolOverrides?: ThreadToolOverrides;
   /** The group a new thread starts in. */
   readonly group?: ThreadGroup;
+  readonly hierarchyParentThreadId?: ThreadId | null;
+  readonly hierarchyRole?: ThreadHierarchyRole | null;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
   readonly initialMessage?: ThreadLaunchInitialMessage;
   readonly importedNativeThread?: {
@@ -1683,6 +1686,10 @@ const make = Effect.gen(function* () {
               worktreePath: initialWorktreePath,
               ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
               ...(input.group === undefined ? {} : { group: input.group }),
+              ...(input.hierarchyParentThreadId === undefined
+                ? {}
+                : { hierarchyParentThreadId: input.hierarchyParentThreadId }),
+              ...(input.hierarchyRole === undefined ? {} : { hierarchyRole: input.hierarchyRole }),
               ...(input.importedNativeThread === undefined
                 ? {}
                 : { importedNativeThread: input.importedNativeThread }),
