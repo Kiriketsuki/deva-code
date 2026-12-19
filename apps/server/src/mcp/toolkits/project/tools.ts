@@ -211,6 +211,9 @@ const ThreadLaunchTool = Tool.make("deva_thread_launch", {
     hierarchyRole: Schema.optional(ThreadHierarchyRole).annotate({
       description: "Optional organizational role for the launched thread.",
     }),
+    groupPinned: Schema.optional(Schema.Boolean).annotate({
+      description: "Pin the launched thread to the top of its group.",
+    }),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */

@@ -11670,6 +11670,10 @@
     ]
   ],
   "44cce1ae2a0c6181": "Arrange threads…",
+  "e30618ccf42d52db": "Unpin from sub-group",
+  "0f3cec8d9482007d": "Unpin from group",
+  "0568f26c95684e09": "Pin to top of sub-group",
+  "f5f6032ce156a07b": "Pin to top of group",
   "76381aba1fa60acd": "Try copying this thread again.",
   "3f2c947ba5cd21d9": "Opens the thread. Swipe left to archive.",
   "efa198520bc8e843": "Opens the thread. Swipe left for archive and snooze actions.",
@@ -12245,6 +12249,8 @@
   "24f4b84c739c460f": ["Ungroup ", ["name"], "?"],
   "eed7341e97019d2f": "Threads stay in their current lists. Direct sub-groups will be promoted one level.",
   "3399ff8d8652ca56": "Threads stay in their current lists.",
+  "c90bd09493af2694": "Could not pin thread to group",
+  "ee283f879919832b": "Could not unpin thread from group",
   "9f93cd2411723c4a": "Long-press a thread. Choose More → Add to group, or More → Group if already grouped. Forks and agent-started threads join automatically. Subagents stay separate.",
   "3842b7c563d94e76": "Long-press a thread. Under More (then Organize if shown), choose Add to group or Move to group. Forks and agent-started threads join automatically. Subagents stay separate.",
   "47cd1f3aafc890ef": [
@@ -12270,6 +12276,8 @@
   "0b27c2ea7684e0ce": [["project"], ", failed"],
   "14f5d6a341385b4b": [["project"], ", done"],
   "330909a8f9f827e3": [["project"], ", working"],
+  "3ace0c2837c15f95": "Unpin sub-group from top",
+  "5a7a03d014f74abb": "Pin sub-group to top",
   "58781dc210c29b9b": "Pin",
   "7e5ae6b7615b70f6": "Pinned environments come first in environment pickers.",
   "5ad6230195833b32": ["Unpin ", ["environment"]],

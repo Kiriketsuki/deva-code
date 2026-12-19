@@ -70,6 +70,8 @@ const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set([
 const SEARCH_TERMS: Partial<Record<ThreadActionMenuId, ReadonlyArray<string>>> = {
   popout: ["popout", "pop out", "detach", "window", "new window", "main window"],
   "reveal-in-graph": ["topology", "graph", "dag", "hierarchy", "map", "reveal"],
+  "pin-in-group": ["pin", "group", "subgroup", "sub-group", "top", "anchor"],
+  "unpin-in-group": ["unpin", "group", "subgroup", "sub-group", "top"],
 };
 
 /** The open thread's menu actions (settle, pin, snooze, archive...) as palette rows. */

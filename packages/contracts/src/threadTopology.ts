@@ -27,6 +27,7 @@ export const ThreadGroup = Schema.Struct({
   name: ThreadGroupName,
   icon: Schema.optional(ProjectIconOverride),
   parentGroupId: Schema.optional(Schema.NullOr(ThreadGroupId)),
+  pinned: Schema.optional(Schema.Boolean),
 });
 export type ThreadGroup = typeof ThreadGroup.Type;
 
@@ -62,7 +63,8 @@ export const sameThreadGroup = (
   a?.id === b?.id &&
   a?.name === b?.name &&
   iconKey(a?.icon) === iconKey(b?.icon) &&
-  (a?.parentGroupId ?? null) === (b?.parentGroupId ?? null);
+  (a?.parentGroupId ?? null) === (b?.parentGroupId ?? null) &&
+  Boolean(a?.pinned) === Boolean(b?.pinned);
 
 export type ThreadGroupParentMap =
   | ReadonlyMap<ThreadGroupId, ThreadGroupId | null>

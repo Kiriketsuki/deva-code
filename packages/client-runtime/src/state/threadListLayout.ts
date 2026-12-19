@@ -521,6 +521,7 @@ export function threadGroupHeadingsEqual(a: ThreadListGroupHeading, b: ThreadLis
   return (
     a.key === b.key &&
     a.group.name === b.group.name &&
+    Boolean(a.group.pinned) === Boolean(b.group.pinned) &&
     a.depth === b.depth &&
     a.parentGroupId === b.parentGroupId &&
     a.count === b.count &&

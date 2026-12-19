@@ -115,6 +115,9 @@ export function useThreadActionMenu(input: {
     turnThreadIntoProject,
   } = useThreadActions();
   const setThreadGroups = useSetThreadGroups();
+  const setThreadGroupPinned = useOrchestrationCommand(threadEnvironment.setGroupPinned, {
+    reportFailure: false,
+  });
   const setThreadHierarchy = useOrchestrationCommand(threadEnvironment.setHierarchy, {
     reportFailure: false,
   });
@@ -199,6 +202,8 @@ export function useThreadActionMenu(input: {
         isPoppedOut: wasPoppedOut,
         canRename: onStartRename !== undefined,
         ...(groups ? { grouped: !!thread.group, groups } : {}),
+        isGroupPinned: thread.groupPinnedAt != null,
+        isInSubgroup: thread.group?.parentGroupId != null,
         supportsTopology,
         hasHierarchyParent: thread.hierarchyParentThreadId != null,
         parentCandidates,
@@ -384,6 +389,21 @@ export function useThreadActionMenu(input: {
         case "unpin": {
           await reportFailure(m(msg("Failed to unpin thread")), () =>
             confirmAndUnpinThread(threadRef),
+          );
+          return;
+        }
+        case "pin-in-group":
+        case "unpin-in-group": {
+          const pinned = action === "pin-in-group";
+          await reportFailure(
+            pinned
+              ? m(msg("Failed to pin thread to group"))
+              : m(msg("Failed to unpin thread from group")),
+            () =>
+              setThreadGroupPinned({
+                environmentId: threadRef.environmentId,
+                input: { threadId: threadRef.threadId, pinned },
+              }),
           );
           return;
         }

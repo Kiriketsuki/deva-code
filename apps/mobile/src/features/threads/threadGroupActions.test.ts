@@ -9,7 +9,11 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadShellFixture } from "../../test-fixtures";
-import { planRenameThreadGroup, planUngroupThreadGroup } from "./threadGroupActions.logic";
+import {
+  planRenameThreadGroup,
+  planToggleSubgroupPin,
+  planUngroupThreadGroup,
+} from "./threadGroupActions.logic";
 import { buildThreadListItems } from "./threadList";
 
 const ENV_ID = EnvironmentId.make("environment-1");
@@ -30,7 +34,11 @@ function makeThread(id: string, title: string, group?: ThreadGroup, createdAt?: 
 function makeGroup(
   id: string,
   name: string,
-  options?: { readonly parentGroupId?: string | null; readonly icon?: ThreadGroup["icon"] },
+  options?: {
+    readonly parentGroupId?: string | null;
+    readonly icon?: ThreadGroup["icon"];
+    readonly pinned?: boolean;
+  },
 ): ThreadGroup {
   return {
     id: ThreadGroupId.make(id),
@@ -42,6 +50,7 @@ function makeGroup(
             options.parentGroupId === null ? null : ThreadGroupId.make(options.parentGroupId),
         }
       : {}),
+    ...(options?.pinned !== undefined ? { pinned: options.pinned } : {}),
   };
 }
 
@@ -183,5 +192,103 @@ describe("mobile threadGroupActions nested sub-groups", () => {
       "sub",
     ]);
     expect(collapsed.items.map((item) => item.thread.id)).toEqual(["t-sub"]);
+  });
+
+  it("preserves pinned on rename and child promotion, toggles subgroup pin, and anchors group-pinned rows", () => {
+    const root = makeGroup("root", "Root");
+    const pinnedSub = makeGroup("sub-pinned", "Pinned Sub", {
+      parentGroupId: "root",
+      icon: { kind: "emoji", emoji: "📌" },
+      pinned: true,
+    });
+    const otherSub = makeGroup("sub-other", "Other Sub", { parentGroupId: "root" });
+
+    const tRootWorker = makeThreadShellFixture({
+      environmentId: ENV_ID,
+      id: ThreadId.make("t-root-worker"),
+      title: "Root worker",
+      modelSelection: MODEL,
+      group: root,
+      createdAt: "2026-06-01T12:00:00.000Z",
+      updatedAt: "2026-06-01T12:00:00.000Z",
+    });
+    const tRootOwner = makeThreadShellFixture({
+      environmentId: ENV_ID,
+      id: ThreadId.make("t-root-owner"),
+      title: "Root owner",
+      modelSelection: MODEL,
+      group: root,
+      groupPinnedAt: "2026-06-01T13:00:00.000Z",
+      createdAt: "2026-06-01T08:00:00.000Z",
+      updatedAt: "2026-06-01T08:00:00.000Z",
+    });
+    const tOtherSub = makeThread("t-other-sub", "Other sub", otherSub, "2026-06-01T11:30:00.000Z");
+    const tPinnedSub = makeThread(
+      "t-pinned-sub",
+      "Pinned sub",
+      pinnedSub,
+      "2026-06-01T09:00:00.000Z",
+    );
+
+    const threads = [tRootWorker, tRootOwner, tOtherSub, tPinnedSub];
+
+    // Rename preserves pinned: true.
+    const renamed = planRenameThreadGroup(threads, pinnedSub, "Renamed Pinned Sub");
+    expect(renamed).toHaveLength(1);
+    expect(renamed[0]!.group).toEqual({
+      id: ThreadGroupId.make("sub-pinned"),
+      name: "Renamed Pinned Sub",
+      icon: { kind: "emoji", emoji: "📌" },
+      parentGroupId: ThreadGroupId.make("root"),
+      pinned: true,
+    });
+
+    // Toggle subgroup pin unpins when currently pinned, and pins when unpinned.
+    const unpinChanges = planToggleSubgroupPin(threads, pinnedSub);
+    expect(unpinChanges).toHaveLength(1);
+    expect(unpinChanges[0]!.group).toEqual({
+      id: ThreadGroupId.make("sub-pinned"),
+      name: "Pinned Sub",
+      icon: { kind: "emoji", emoji: "📌" },
+      parentGroupId: ThreadGroupId.make("root"),
+    });
+    const pinChanges = planToggleSubgroupPin(threads, otherSub);
+    expect(pinChanges).toHaveLength(1);
+    expect(pinChanges[0]!.group).toEqual({
+      id: ThreadGroupId.make("sub-other"),
+      name: "Other Sub",
+      parentGroupId: ThreadGroupId.make("root"),
+      pinned: true,
+    });
+
+    // Ungrouping root preserves pinned: true on promoted child sub-group.
+    const ungroupedRoot = planUngroupThreadGroup(threads, root);
+    const promotedPinned = ungroupedRoot.changes.find((c) => c.thread.id === tPinnedSub.id);
+    expect(promotedPinned?.group).toEqual({
+      id: ThreadGroupId.make("sub-pinned"),
+      name: "Pinned Sub",
+      icon: { kind: "emoji", emoji: "📌" },
+      parentGroupId: null,
+      pinned: true,
+    });
+
+    // buildThreadListItems anchors group-pinned owner above worker AND pinned sub-group above other sub-group.
+    const layout = buildThreadListItems({
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+    });
+    expect(layout.items.map((item) => item.thread.id)).toEqual([
+      "t-root-owner",
+      "t-root-worker",
+      "t-pinned-sub",
+      "t-other-sub",
+    ]);
+    expect(layout.groupHeadings?.map(({ heading }) => heading.group.id)).toEqual([
+      "root",
+      "sub-pinned",
+      "sub-other",
+    ]);
   });
 });

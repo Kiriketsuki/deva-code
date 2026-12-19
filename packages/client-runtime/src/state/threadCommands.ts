@@ -54,6 +54,7 @@ import {
   setThreadInteractionMode,
   setThreadRuntimeMode,
   setThreadGroup,
+  setThreadGroupPinned,
   setThreadHierarchy,
   setThreadToolOverrides,
   pinThread,
@@ -429,6 +430,12 @@ export function createThreadEnvironmentAtoms<R, E>(
       scheduler,
       concurrency,
     }),
+    setGroupPinned: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:set-group-pinned",
+      execute: withShellReceipt(setThreadGroupPinned),
+      scheduler,
+      concurrency,
+    }),
     setHierarchy: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-hierarchy",
       execute: setThreadHierarchy,
@@ -596,6 +603,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     unsnooze: rowAction(sent.unsnooze),
     pin: rowAction(sent.pin),
     unpin: rowAction(sent.unpin),
+    setGroupPinned: rowAction(sent.setGroupPinned),
   };
   const triage = createThreadTriageOutbox({
     runtime,
@@ -724,6 +732,10 @@ export function createThreadEnvironmentAtoms<R, E>(
       ...thread,
       pinnedAt: null,
       pinOrderKey: null,
+    })),
+    setGroupPinned: optimistic.wrap(commands.setGroupPinned, (thread, input, now) => ({
+      ...thread,
+      groupPinnedAt: input.pinned ? (thread.groupPinnedAt ?? now) : null,
     })),
     reorderPin: optimistic.wrap(commands.reorderPin, (thread, input) => ({
       ...thread,

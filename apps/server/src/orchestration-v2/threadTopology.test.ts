@@ -39,12 +39,18 @@ const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
   openSession: () => Effect.die("No provider process needed for topology tests"),
 };
 
-const makeTopologyLayer = () => {
+const makeTopologyLayer = (options?: { readonly threadGroupsEnabled?: boolean }) => {
   const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-topology" },
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
-    { databaseLayer: layerDatabase, runEffectWorker: false },
+    {
+      databaseLayer: layerDatabase,
+      runEffectWorker: false,
+      ...(options?.threadGroupsEnabled === undefined
+        ? {}
+        : { threadGroupsEnabled: options.threadGroupsEnabled }),
+    },
   );
   return Layer.mergeAll(layerDatabase, layerOrchestrator);
 };
@@ -57,6 +63,7 @@ const createThread = (
   id: string,
   extra?: {
     readonly group?: ThreadGroup;
+    readonly groupPinned?: boolean;
     readonly hierarchyParentThreadId?: ThreadId | null;
     readonly hierarchyRole?:
       | "owner"
@@ -603,4 +610,161 @@ it.effect("uses migration 151 partial covering indexes for all four topology que
       /SEARCH orchestration_v2_projection_threads USING (?:COVERING )?INDEX orchestration_v2_projection_threads_hierarchy_parent_idx/,
     );
   }).pipe(Effect.provide(makeTopologyLayer())),
+);
+
+it.effect(
+  "supports thread.group-pin.set pin/unpin, idempotency, guards, group-change clearing, and thread.create groupPinned",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const rootGroup: ThreadGroup = { id: "gp-root", name: "Root" };
+      const otherGroup: ThreadGroup = { id: "gp-other", name: "Other" };
+      const tOwner = ThreadId.make("gp-owner");
+      const tLoose = ThreadId.make("gp-loose");
+      const tPrePinned = ThreadId.make("gp-pre-pinned");
+
+      // thread.create with groupPinned: true requires a group.
+      assert.instanceOf(
+        yield* createThread(orchestrator, "gp-no-group", { groupPinned: true }).pipe(Effect.flip),
+        Orchestrator.OrchestratorDispatchError,
+      );
+
+      // thread.create with group + groupPinned: true sets groupPinnedAt.
+      yield* createThread(orchestrator, tPrePinned, { group: rootGroup, groupPinned: true });
+      const prePinnedShell = yield* projectionStore.getThreadShell(tPrePinned);
+      assert.isDefined(prePinnedShell?.groupPinnedAt);
+      assert.isNotNull(prePinnedShell?.groupPinnedAt);
+
+      yield* createThread(orchestrator, tOwner, { group: rootGroup });
+      yield* createThread(orchestrator, tLoose);
+
+      // Unpinned shell omits groupPinnedAt.
+      const beforeShell = yield* projectionStore.getThreadShell(tOwner);
+      assert.isFalse("groupPinnedAt" in beforeShell!);
+
+      // Refuses pinning an ungrouped thread.
+      assert.instanceOf(
+        yield* orchestrator
+          .dispatch({
+            type: "thread.group-pin.set",
+            commandId: nextCommandId("gp-loose-fail"),
+            threadId: tLoose,
+            pinned: true,
+          })
+          .pipe(Effect.flip),
+        Orchestrator.OrchestratorDispatchError,
+      );
+
+      // Pinning sets groupPinnedAt without bumping updatedAt.
+      const beforeUpdatedAt = (yield* orchestrator.getThreadProjection(tOwner)).thread.updatedAt;
+      const pinRes = yield* orchestrator.dispatch({
+        type: "thread.group-pin.set",
+        commandId: nextCommandId("gp-pin"),
+        threadId: tOwner,
+        pinned: true,
+      });
+      const pinnedProj = (yield* orchestrator.getThreadProjection(tOwner)).thread;
+      assert.isNotNull(pinnedProj.groupPinnedAt);
+      assert.strictEqual(
+        DateTime.formatIso(pinnedProj.updatedAt),
+        DateTime.formatIso(beforeUpdatedAt),
+      );
+      const pinnedShell = yield* projectionStore.getThreadShell(tOwner);
+      assert.isNotNull(pinnedShell?.groupPinnedAt);
+
+      // Re-pinning is an idempotent 0-event no-op (sequence does not advance).
+      const pinNoopRes = yield* orchestrator.dispatch({
+        type: "thread.group-pin.set",
+        commandId: nextCommandId("gp-pin-noop"),
+        threadId: tOwner,
+        pinned: true,
+      });
+      assert.strictEqual(pinNoopRes.sequence, pinRes.sequence);
+
+      // Same-group rename / icon / pinned flag update preserves groupPinnedAt.
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: nextCommandId("gp-same-group-edit"),
+        threadId: tOwner,
+        group: { id: rootGroup.id, name: "Root Renamed", pinned: true },
+      });
+      const afterSameGroup = (yield* orchestrator.getThreadProjection(tOwner)).thread;
+      assert.isNotNull(afterSameGroup.groupPinnedAt);
+      assert.strictEqual(afterSameGroup.group?.pinned, true);
+
+      // Moving to a different group clears groupPinnedAt.
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: nextCommandId("gp-move-group"),
+        threadId: tOwner,
+        group: otherGroup,
+      });
+      const afterMove = (yield* orchestrator.getThreadProjection(tOwner)).thread;
+      assert.isNull(afterMove.groupPinnedAt);
+      const afterMoveShell = yield* projectionStore.getThreadShell(tOwner);
+      assert.isFalse("groupPinnedAt" in afterMoveShell!);
+
+      // Re-pin then ungroup clears groupPinnedAt.
+      yield* orchestrator.dispatch({
+        type: "thread.group-pin.set",
+        commandId: nextCommandId("gp-repin"),
+        threadId: tOwner,
+        pinned: true,
+      });
+      assert.isNotNull((yield* orchestrator.getThreadProjection(tOwner)).thread.groupPinnedAt);
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: nextCommandId("gp-ungroup"),
+        threadId: tOwner,
+        group: null,
+      });
+      assert.isNull((yield* orchestrator.getThreadProjection(tOwner)).thread.groupPinnedAt);
+
+      // Explicit unpin + idempotent unpin no-op.
+      const unpinRes = yield* orchestrator.dispatch({
+        type: "thread.group-pin.set",
+        commandId: nextCommandId("gp-unpin"),
+        threadId: tPrePinned,
+        pinned: false,
+      });
+      assert.isNull((yield* orchestrator.getThreadProjection(tPrePinned)).thread.groupPinnedAt);
+      const unpinNoopRes = yield* orchestrator.dispatch({
+        type: "thread.group-pin.set",
+        commandId: nextCommandId("gp-unpin-noop"),
+        threadId: tPrePinned,
+        pinned: false,
+      });
+      assert.strictEqual(unpinNoopRes.sequence, unpinRes.sequence);
+    }).pipe(Effect.provide(makeTopologyLayer())),
+);
+
+it.effect(
+  "refuses thread.group-pin.set and thread.create groupPinned when thread groups is off",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const rootGroup: ThreadGroup = { id: "gp-off-root", name: "Root" };
+      const tExisting = ThreadId.make("gp-off-existing");
+      yield* createThread(orchestrator, tExisting);
+
+      assert.instanceOf(
+        yield* orchestrator
+          .dispatch({
+            type: "thread.group-pin.set",
+            commandId: nextCommandId("gp-disabled"),
+            threadId: tExisting,
+            pinned: true,
+          })
+          .pipe(Effect.flip),
+        Orchestrator.OrchestratorDispatchError,
+      );
+      assert.instanceOf(
+        yield* createThread(orchestrator, "gp-disabled-create", {
+          group: rootGroup,
+          groupPinned: true,
+        }).pipe(Effect.flip),
+        Orchestrator.OrchestratorDispatchError,
+      );
+    }).pipe(Effect.provide(makeTopologyLayer({ threadGroupsEnabled: false }))),
 );

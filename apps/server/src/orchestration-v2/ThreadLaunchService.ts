@@ -123,6 +123,8 @@ export interface ThreadLaunchInput {
   readonly toolOverrides?: ThreadToolOverrides;
   /** The group a new thread starts in. */
   readonly group?: ThreadGroup;
+  /** Pin the new thread to the top of its group. */
+  readonly groupPinned?: boolean;
   readonly hierarchyParentThreadId?: ThreadId | null;
   readonly hierarchyRole?: ThreadHierarchyRole | null;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
@@ -1686,6 +1688,7 @@ const make = Effect.gen(function* () {
               worktreePath: initialWorktreePath,
               ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
               ...(input.group === undefined ? {} : { group: input.group }),
+              ...(input.groupPinned === undefined ? {} : { groupPinned: input.groupPinned }),
               ...(input.hierarchyParentThreadId === undefined
                 ? {}
                 : { hierarchyParentThreadId: input.hierarchyParentThreadId }),

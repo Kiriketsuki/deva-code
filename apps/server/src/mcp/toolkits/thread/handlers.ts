@@ -537,6 +537,15 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           command = { ...common, type: "thread.pin", ...(orderKey ? { orderKey } : {}) };
           break;
         }
+        case "pin_in_group": {
+          yield* threadGroupsOn;
+          command = { ...common, type: "thread.group-pin.set", pinned: true };
+          break;
+        }
+        case "unpin_in_group": {
+          command = { ...common, type: "thread.group-pin.set", pinned: false };
+          break;
+        }
         case "set_hierarchy": {
           if (input.parentThreadId === undefined && input.hierarchyRole === undefined) {
             return yield* new OrchestratorMcpFailure({
@@ -586,14 +595,21 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           : sameExistingGroup
             ? current?.parentGroupId
             : undefined;
+      const pinned =
+        input.group?.pinned !== undefined
+          ? input.group.pinned
+          : sameExistingGroup
+            ? current?.pinned
+            : undefined;
       const nextGroup =
         input.action === "group" && input.group
           ? (() => {
-              const { parentGroupId: _ignored, ...baseGroup } = input.group;
+              const { parentGroupId: _ignored, pinned: _ignoredPinned, ...baseGroup } = input.group;
               return {
                 ...baseGroup,
                 ...(icon ? { icon } : {}),
                 ...(parentGroupId == null ? {} : { parentGroupId }),
+                ...(pinned === true ? { pinned: true } : {}),
               };
             })()
           : null;

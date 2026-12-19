@@ -272,11 +272,13 @@ export function listedThreadGroups(threads: readonly Listed[]): ThreadGroup[] {
       const parentGroupId =
         members.find((thread) => thread.group?.parentGroupId != null)?.group?.parentGroupId ??
         base.parentGroupId;
+      const pinned = members.some((thread) => thread.group?.pinned === true);
       return {
         id: base.id,
         name: base.name,
         ...(icon ? { icon } : {}),
         ...(parentGroupId !== undefined ? { parentGroupId } : {}),
+        ...(pinned ? { pinned: true } : {}),
       };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -294,7 +296,7 @@ export function createListedThreadGroupsCache() {
     const key = groups
       .map(
         (group) =>
-          `${group.id}\u0000${group.name}\u0000${group.parentGroupId ?? ""}\u0000${JSON.stringify(group.icon ?? null)}`,
+          `${group.id}\u0000${group.name}\u0000${group.parentGroupId ?? ""}\u0000${group.pinned === true ? "1" : "0"}\u0000${JSON.stringify(group.icon ?? null)}`,
       )
       .join("\n");
     if (key !== previousKey) {

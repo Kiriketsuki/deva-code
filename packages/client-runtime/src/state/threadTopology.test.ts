@@ -25,13 +25,19 @@ import {
 const ENV_A = EnvironmentId.make("env-a");
 const ENV_B = EnvironmentId.make("env-b");
 
-function makeGroup(id: string, name: string, parentGroupId?: string | null): ThreadGroup {
+function makeGroup(
+  id: string,
+  name: string,
+  parentGroupId?: string | null,
+  pinned?: boolean,
+): ThreadGroup {
   return {
     id: ThreadGroupId.make(id),
     name: ThreadGroupName.make(name),
     ...(parentGroupId !== undefined
       ? { parentGroupId: parentGroupId === null ? null : ThreadGroupId.make(parentGroupId) }
       : {}),
+    ...(pinned !== undefined ? { pinned } : {}),
   };
 }
 
@@ -164,6 +170,111 @@ describe("threadTopology", () => {
 
       // Cycle rejected by canNestThreadGroup.
       expect(canNestThreadGroup("g1", "g2", all)).toBe(false);
+    });
+
+    it("anchors group-pinned threads at the top of root groups and nested sub-groups at depths 1-4", () => {
+      const g1 = makeGroup("g1", "Root");
+      const g2 = makeGroup("g2", "Depth 2", "g1");
+      const g3 = makeGroup("g3", "Depth 3", "g2");
+      const g4 = makeGroup("g4", "Depth 4", "g3");
+
+      const threads = [
+        makeThread("r-unpinned", { group: g1 }),
+        makeThread("r-owner", { group: g1, groupPinnedAt: "2026-06-01T10:00:00.000Z" }),
+        makeThread("d2-unpinned", { group: g2 }),
+        makeThread("d2-owner", { group: g2, groupPinnedAt: "2026-06-01T10:00:00.000Z" }),
+        makeThread("d3-unpinned", { group: g3 }),
+        makeThread("d3-owner", { group: g3, groupPinnedAt: "2026-06-01T10:00:00.000Z" }),
+        makeThread("d4-unpinned", { group: g4 }),
+        makeThread("d4-owner", { group: g4, groupPinnedAt: "2026-06-01T10:00:00.000Z" }),
+      ];
+
+      const tree = buildThreadGroupTree(threads);
+      expect(tree.nodesById.get("g1")!.directMembers.map((t) => t.id)).toEqual([
+        "r-owner",
+        "r-unpinned",
+      ]);
+      expect(tree.nodesById.get("g2")!.directMembers.map((t) => t.id)).toEqual([
+        "d2-owner",
+        "d2-unpinned",
+      ]);
+      expect(tree.nodesById.get("g3")!.directMembers.map((t) => t.id)).toEqual([
+        "d3-owner",
+        "d3-unpinned",
+      ]);
+      expect(tree.nodesById.get("g4")!.directMembers.map((t) => t.id)).toEqual([
+        "d4-owner",
+        "d4-unpinned",
+      ]);
+      expect(tree.nodesById.get("g1")!.pinnedMemberCount).toBe(1);
+      expect(tree.nodesById.get("g4")!.pinnedMemberCount).toBe(1);
+
+      // Unpinning restores original shelf/input order.
+      const unpinnedThreads = threads.map((t) =>
+        t.id === "r-owner" ? { ...t, groupPinnedAt: null } : t,
+      );
+      const unpinnedTree = buildThreadGroupTree(unpinnedThreads);
+      expect(unpinnedTree.nodesById.get("g1")!.directMembers.map((t) => t.id)).toEqual([
+        "r-unpinned",
+        "r-owner",
+      ]);
+      expect(unpinnedTree.nodesById.get("g1")!.pinnedMemberCount).toBe(0);
+    });
+
+    it("orders multiple group-pinned threads by pinOrderKey then groupPinnedAt desc, and floats global pinnedAt above unpinned", () => {
+      const g = makeGroup("g", "Workstream");
+      const threads = [
+        makeThread("unpinned-1", { group: g }),
+        makeThread("global-pin", { group: g, pinnedAt: "2026-06-01T09:00:00.000Z" }),
+        makeThread("unpinned-2", { group: g }),
+        makeThread("gp-older", { group: g, groupPinnedAt: "2026-06-01T10:00:00.000Z" }),
+        makeThread("gp-newer", { group: g, groupPinnedAt: "2026-06-01T12:00:00.000Z" }),
+        makeThread("gp-key-b", {
+          group: g,
+          groupPinnedAt: "2026-06-01T08:00:00.000Z",
+          pinOrderKey: "b",
+        }),
+        makeThread("gp-key-a", {
+          group: g,
+          groupPinnedAt: "2026-06-01T07:00:00.000Z",
+          pinOrderKey: "a",
+        }),
+      ];
+
+      const tree = buildThreadGroupTree(threads);
+      expect(tree.nodesById.get("g")!.directMembers.map((t) => t.id)).toEqual([
+        "gp-key-a",
+        "gp-key-b",
+        "gp-newer",
+        "gp-older",
+        "global-pin",
+        "unpinned-1",
+        "unpinned-2",
+      ]);
+      expect(tree.nodesById.get("g")!.pinnedMemberCount).toBe(4);
+    });
+
+    it("anchors pinned sub-groups above unpinned sibling sub-groups and canonicalizes group.pinned", () => {
+      const root = makeGroup("root", "Root");
+      const subA = makeGroup("sub-a", "Alpha", "root");
+      const subBUnpinnedCopy = makeGroup("sub-b", "Beta", "root");
+      const subBPinned = makeGroup("sub-b", "Beta", "root", true);
+      const subC = makeGroup("sub-c", "Gamma", "root");
+
+      const threads = [
+        makeThread("t-root", { group: root }),
+        makeThread("t-a", { group: subA }),
+        makeThread("t-c", { group: subC }),
+        makeThread("t-b1", { group: subBUnpinnedCopy }),
+        makeThread("t-b2", { group: subBPinned }),
+      ];
+
+      const tree = buildThreadGroupTree(threads);
+      const rootNode = tree.nodesById.get("root")!;
+      expect(rootNode.childGroupIds).toEqual(["sub-b", "sub-a", "sub-c"]);
+      expect(tree.nodesById.get("sub-b")!.pinned).toBe(true);
+      expect(tree.nodesById.get("sub-b")!.group.pinned).toBe(true);
+      expect(tree.nodesById.get("sub-a")!.pinned).toBe(false);
     });
   });
 

@@ -294,6 +294,8 @@ export function SidebarThreadGroup(props: {
   canPin: boolean;
   /** Pins the threads under the heading, or in Pinned unpins every pinned thread of the group. */
   onPin: (outlineId: string) => void;
+  /** Toggles pinning a nested sub-group to the top of its parent group. */
+  onPinInParent?: ((groupId: string) => void) | undefined;
   /** Dragging the heading moves the group. */
   draggable: boolean;
   /** The drag left the list, so the heading stays in place. */
@@ -485,6 +487,22 @@ export function SidebarThreadGroup(props: {
         >
           {group.name}
         </SharedTooltipTrigger>
+        {group.pinned === true ? (
+          <SharedTooltipTrigger
+            render={
+              <span
+                data-testid="sidebar-group-pinned-indicator"
+                className="inline-flex shrink-0 items-center text-muted-foreground/70"
+              />
+            }
+            label={depth > 0 ? <T>Pinned to top of parent group</T> : <T>Pinned to top</T>}
+          >
+            <PinIcon aria-hidden className="size-3" />
+            <span className="sr-only">
+              {depth > 0 ? gt`Pinned to top of parent group` : gt`Pinned to top`}
+            </span>
+          </SharedTooltipTrigger>
+        ) : null}
         {sharedWake ? (
           <span className="flex shrink-0 items-center gap-1 text-xs font-normal text-info-foreground">
             <ClockIcon className="size-3" />
@@ -605,6 +623,16 @@ export function SidebarThreadGroup(props: {
             </MenuItem>
           ) : null}
           <MenuSeparator />
+          {depth > 0 && props.onPinInParent ? (
+            <MenuItem disabled={!props.canEdit} onClick={() => props.onPinInParent?.(group.id)}>
+              {group.pinned === true ? <PinOffIcon /> : <PinIcon />}
+              {group.pinned === true ? (
+                <T>Unpin sub-group from top</T>
+              ) : (
+                <T>Pin sub-group to top</T>
+              )}
+            </MenuItem>
+          ) : null}
           {pinnable ? (
             <MenuItem disabled={!props.canPin} onClick={() => props.onPin(id)}>
               {section === "pinned" ? <PinOffIcon /> : <PinIcon />}

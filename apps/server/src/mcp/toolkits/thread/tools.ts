@@ -37,13 +37,15 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
   description:
-    "Pin, snooze, settle, archive, mark unread, or set organizational hierarchy for a thread. Omit `threadId` for this thread, `snoozedUntil` to never wake. Settling this thread applies at turn end. A failed turn or queued message leaves it active. With `set_hierarchy`, pass `parentThreadId` (null detaches) and/or `hierarchyRole` (null clears).",
+    "Pin, group-pin, snooze, settle, archive, mark unread, or set organizational hierarchy for a thread. Omit `threadId` for this thread, `snoozedUntil` to never wake. Settling this thread applies at turn end. A failed turn or queued message leaves it active. `pin_in_group`/`unpin_in_group` anchor a grouped thread at the top of its group or sub-group. With `set_hierarchy`, pass `parentThreadId` (null detaches) and/or `hierarchyRole` (null clears).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     action: Schema.Literals([
       "pin",
       "unpin",
+      "pin_in_group",
+      "unpin_in_group",
       "snooze",
       "unsnooze",
       "settle",

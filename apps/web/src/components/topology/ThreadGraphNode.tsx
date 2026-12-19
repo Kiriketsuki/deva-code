@@ -8,13 +8,14 @@ import type { TopologyGraphNode } from "@deva/client-runtime/state/thread-topolo
 import type { ThreadHierarchyRole } from "@deva/contracts";
 import { visibleThreadPullRequests } from "@deva/shared/threadPullRequests";
 import { msg, useGT, useMessages, type Msg } from "gt-react";
-import { FolderCodeIcon } from "lucide-react";
+import { FolderCodeIcon, PinIcon } from "lucide-react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const HIERARCHY_ROLE_LABELS: Record<ThreadHierarchyRole, string | Msg> = {
   owner: msg({ context: "thread hierarchy role badge" })`Owner`,
@@ -226,6 +227,28 @@ export function ThreadGraphNode({
         >
           {title}
         </span>
+        {thread.groupPinnedAt != null || thread.pinnedAt != null ? (
+          <SharedTooltipTrigger
+            render={
+              <span
+                data-testid="topology-node-pinned"
+                className="inline-flex shrink-0 items-center text-muted-foreground"
+              />
+            }
+            label={
+              thread.groupPinnedAt != null && thread.group
+                ? gt`Pinned to top of ${{ name: thread.group.name }}`
+                : gt`Pinned`
+            }
+          >
+            <PinIcon aria-hidden className="size-3" />
+            <span className="sr-only">
+              {thread.groupPinnedAt != null && thread.group
+                ? gt`Pinned to top of ${{ name: thread.group.name }}`
+                : gt`Pinned`}
+            </span>
+          </SharedTooltipTrigger>
+        ) : null}
       </div>
       <div className="flex min-w-0 items-center gap-1.5">
         <span

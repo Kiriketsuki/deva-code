@@ -500,22 +500,19 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
           Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
         );
 
-      // Off: no offered tool names groups, a direct call finds no tool, and a launch groups nothing.
+      // Off: deva_thread_group is hidden, group-pin actions are refused, and a launch groups nothing.
       const whileOff = yield* offered(agent(false));
       assert.isTrue(whileOff.some((tool) => tool.name === "deva_thread_organize"));
-      assert.deepEqual(
-        whileOff
-          .filter((tool) =>
-            /group/i.test(JSON.stringify([tool.name, tool.description, tool.inputSchema])),
-          )
-          .map((tool) => tool.name),
-        [],
-      );
+      assert.isFalse(whileOff.some((tool) => tool.name === "deva_thread_group"));
       const direct = yield* call(agent(false), "deva_thread_group", {
         action: "group",
         group: { id: "sneaky", name: "Sneaky" },
       }).pipe(Effect.flip);
       assert.include(String(direct), "not found");
+      const pinWhileOff = yield* call(agent(false), "deva_thread_organize", {
+        action: "pin_in_group",
+      });
+      assert.equal(pinWhileOff.isError, true);
       const offRetry = { clientRequestId: "launched-while-off" };
       const ungrouped = yield* launch(agent(false), "Launched while off", offRetry);
       assert.equal(yield* groupOf(ungrouped), null);
@@ -577,6 +574,68 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         group: { id: moved.id, name: "Shipped", parentGroupId: null },
       });
       assert.deepEqual(yield* groupOf(parent), { id: moved.id, name: "Shipped", icon });
+      // Setting group.pinned persists across same-group renames that omit pinned, and explicit false clears it.
+      yield* call(agent(true), "deva_thread_group", {
+        action: "group",
+        group: { id: moved.id, name: "Shipped", pinned: true },
+      });
+      assert.deepEqual(yield* groupOf(parent), {
+        id: moved.id,
+        name: "Shipped",
+        icon,
+        pinned: true,
+      });
+      yield* call(agent(true), "deva_thread_group", {
+        action: "group",
+        group: { id: moved.id, name: "Shipped v2" },
+      });
+      assert.deepEqual(yield* groupOf(parent), {
+        id: moved.id,
+        name: "Shipped v2",
+        icon,
+        pinned: true,
+      });
+      yield* call(agent(true), "deva_thread_group", {
+        action: "group",
+        group: { id: moved.id, name: "Shipped v2", pinned: false },
+      });
+      assert.deepEqual(yield* groupOf(parent), { id: moved.id, name: "Shipped v2", icon });
+
+      // deva_thread_organize pin_in_group / unpin_in_group expose groupPinnedAt on list & detail.
+      const pinInGroupRes = yield* call(agent(true), "deva_thread_organize", {
+        action: "pin_in_group",
+      });
+      assert.equal(pinInGroupRes.isError, false, JSON.stringify(pinInGroupRes.content));
+      const groupPinnedDetail = (yield* call(agent(true), "deva_thread_read", {
+        threadId: parent,
+      })).structuredContent as { thread: { groupPinnedAt?: string } };
+      assert.isString(groupPinnedDetail.thread.groupPinnedAt);
+      const groupPinnedList = (yield* call(agent(true), "deva_thread_list", { limit: 50 }))
+        .structuredContent as {
+        threads: ReadonlyArray<{ threadId: ThreadId; groupPinnedAt?: string }>;
+      };
+      assert.isString(
+        groupPinnedList.threads.find((entry) => entry.threadId === parent)?.groupPinnedAt,
+      );
+      const unpinInGroupRes = yield* call(agent(true), "deva_thread_organize", {
+        action: "unpin_in_group",
+      });
+      assert.equal(unpinInGroupRes.isError, false, JSON.stringify(unpinInGroupRes.content));
+      const unpinnedDetail = (yield* call(agent(true), "deva_thread_read", {
+        threadId: parent,
+      })).structuredContent as { thread: { groupPinnedAt?: string } };
+      assert.isUndefined(unpinnedDetail.thread.groupPinnedAt);
+
+      // deva_thread_launch with groupPinned: true attaches to caller's group and sets groupPinnedAt.
+      const launchedGroupPinned = yield* launch(agent(true), "Group-pinned owner", {
+        groupPinned: true,
+      });
+      const launchedGroupPinnedDetail = (yield* call(agent(true), "deva_thread_read", {
+        threadId: launchedGroupPinned,
+      })).structuredContent as { thread: { group?: { id: string }; groupPinnedAt?: string } };
+      assert.equal(launchedGroupPinnedDetail.thread.group?.id, moved.id);
+      assert.isString(launchedGroupPinnedDetail.thread.groupPinnedAt);
+
       yield* setGroup(first, null);
 
       // Local launch from a listed caller defaults hierarchyParentThreadId to caller.id; parentThreadId: null opts out.

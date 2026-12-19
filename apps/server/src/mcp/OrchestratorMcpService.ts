@@ -1134,6 +1134,9 @@ function listItemFromShell(
     ...threadSettlement(shell),
     ...threadSnooze(shell, nowMs),
     pinned: shell.pinnedAt != null,
+    ...(scope.threadGroups === true && shell.groupPinnedAt != null
+      ? { groupPinnedAt: DateTime.formatIso(shell.groupPinnedAt) }
+      : {}),
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
     ...(shell.hierarchyParentThreadId == null
       ? {}
@@ -1242,6 +1245,9 @@ function threadDetail(
     ...threadSettlement(projection.thread),
     ...threadSnooze(shell, nowMs),
     ...(shell.pinnedAt != null ? { pinned: true } : {}),
+    ...(scope.threadGroups === true && projection.thread.groupPinnedAt != null
+      ? { groupPinnedAt: DateTime.formatIso(projection.thread.groupPinnedAt) }
+      : {}),
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
     ...(projection.thread.hierarchyParentThreadId == null
       ? {}

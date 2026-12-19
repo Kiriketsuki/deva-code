@@ -231,4 +231,40 @@ describe("ThreadGraphView", () => {
     expect(onOpenThread).toHaveBeenCalledTimes(1);
     expect(onOpenThread.mock.calls[0]?.[0].id).toBe(activeParent.id);
   });
+
+  it("renders a subtle pin badge on group-pinned threads and omits it on unpinned threads", async () => {
+    const ownerThread = makeShell("thread-owner", {
+      title: "Owner: release",
+      group: ROOT_GROUP,
+      groupPinnedAt: "2026-06-01T10:00:00.000Z",
+      hierarchyRole: "owner",
+      createdAt: "2026-01-01T00:01:00.000Z",
+    });
+    const workerThread = makeShell("thread-worker", {
+      title: "Build: task",
+      group: CHILD_GROUP,
+      hierarchyParentThreadId: ownerThread.id,
+      hierarchyRole: "build",
+      createdAt: "2026-01-01T00:02:00.000Z",
+    });
+
+    await using screen = await render(
+      <StatefulGraphHarness threads={[ownerThread, workerThread]} />,
+    );
+
+    const ownerKey = scopedThreadKey(scopeThreadRef(ENV_ID, ownerThread.id));
+    const workerKey = scopedThreadKey(scopeThreadRef(ENV_ID, workerThread.id));
+
+    const ownerNode = screen.container.querySelector<HTMLButtonElement>(
+      `[data-topology-node="${ownerKey}"]`,
+    )!;
+    const workerNode = screen.container.querySelector<HTMLButtonElement>(
+      `[data-topology-node="${workerKey}"]`,
+    )!;
+
+    const pinBadge = ownerNode.querySelector('[data-testid="topology-node-pinned"]');
+    expect(pinBadge).not.toBeNull();
+    expect(pinBadge?.textContent).toBe("Pinned to top of Release v1");
+    expect(workerNode.querySelector('[data-testid="topology-node-pinned"]')).toBeNull();
+  });
 });

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 
-import { ThreadId } from "./baseSchemas.ts";
+import { CommandId, ThreadId } from "./baseSchemas.ts";
+import { OrchestrationV2Command } from "./orchestrationV2.ts";
 import {
   THREAD_GROUP_MAX_DEPTH,
   THREAD_HIERARCHY_MAX_DEPTH,
@@ -59,6 +60,35 @@ describe("threadTopology", () => {
     expect(sameThreadGroup(child, childOtherParent)).toBe(false);
     expect(sameThreadGroup(child, { id: "g2", name: "Child" })).toBe(false);
     expect(sameThreadGroup(child, { id: "g2", name: "Child", parentGroupId: "g1" })).toBe(true);
+
+    const pinnedChild = decodeThreadGroup({
+      id: "g2",
+      name: "Child",
+      parentGroupId: "g1",
+      pinned: true,
+    });
+    const unpinnedExplicit = decodeThreadGroup({
+      id: "g2",
+      name: "Child",
+      parentGroupId: "g1",
+      pinned: false,
+    });
+    expect(pinnedChild.pinned).toBe(true);
+    expect(sameThreadGroup(child, unpinnedExplicit)).toBe(true);
+    expect(sameThreadGroup(child, pinnedChild)).toBe(false);
+    expect(sameThreadGroup(pinnedChild, { ...child, pinned: true })).toBe(true);
+
+    const codec = Schema.toCodecJson(OrchestrationV2Command);
+    const cmd = {
+      type: "thread.group-pin.set" as const,
+      commandId: CommandId.make("cmd-group-pin-1"),
+      threadId: ThreadId.make("thread-1"),
+      pinned: true,
+    };
+    const roundTripped = Schema.decodeUnknownSync(codec)(
+      JSON.parse(JSON.stringify(Schema.encodeSync(codec)(cmd))),
+    );
+    expect(roundTripped).toEqual(cmd);
   });
 
   it("collects unique thread groups and computes ancestors, depth, and subtree height", () => {

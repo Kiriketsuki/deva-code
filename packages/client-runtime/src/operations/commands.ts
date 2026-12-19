@@ -185,6 +185,10 @@ export interface SetThreadGroupInput extends ThreadCommandInput {
   readonly expectedGroup?: ThreadGroup | null;
 }
 
+export interface SetThreadGroupPinnedInput extends ThreadCommandInput {
+  readonly pinned: boolean;
+}
+
 export interface SetThreadHierarchyInput extends ThreadCommandInput {
   readonly parentThreadId?: ThreadId | null;
   readonly role?: ThreadHierarchyRole | null;
@@ -833,6 +837,17 @@ export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(fu
     ...(input.expectedGroup === undefined ? {} : { expectedGroup: input.expectedGroup }),
   });
 });
+
+export const setThreadGroupPinned = Effect.fn("EnvironmentCommands.setThreadGroupPinned")(
+  function* (input: SetThreadGroupPinnedInput) {
+    return yield* dispatch({
+      type: "thread.group-pin.set",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      pinned: input.pinned,
+    });
+  },
+);
 
 export const setThreadHierarchy = Effect.fn("EnvironmentCommands.setThreadHierarchy")(function* (
   input: SetThreadHierarchyInput,

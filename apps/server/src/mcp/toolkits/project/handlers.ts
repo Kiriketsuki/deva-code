@@ -646,6 +646,14 @@ const launchesThread = McpToolAccess.startsThreads(
               input.workflowRun === undefined
             ? caller.id
             : undefined;
+      const inheritedGroup =
+        input.groupPinned === true &&
+        caller?.group != null &&
+        scope.threadGroups === true &&
+        input.delegatedFrom === undefined &&
+        input.workflowRun === undefined
+          ? caller.group
+          : undefined;
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
@@ -658,6 +666,8 @@ const launchesThread = McpToolAccess.startsThreads(
         interactionMode,
         // A worker gets its caller's tools as they are now; later changes stay with the caller.
         ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
+        ...(inheritedGroup === undefined ? {} : { group: inheritedGroup }),
+        ...(input.groupPinned === undefined ? {} : { groupPinned: input.groupPinned }),
         ...(hierarchyParentThreadId === undefined ? {} : { hierarchyParentThreadId }),
         ...(input.hierarchyRole === undefined ? {} : { hierarchyRole: input.hierarchyRole }),
         workspaceStrategy: strategy ?? { type: "root" },
@@ -725,7 +735,7 @@ const launchesThread = McpToolAccess.startsThreads(
       const run = result.projection.runs.find((run) => run.userMessageId === messageId);
       // A retry leaves the thread's group to the user. One that raced the first call only
       // shows as resumed.
-      if (caller !== undefined && !replaying && !result.resumed)
+      if (caller !== undefined && !replaying && !result.resumed && thread.group == null)
         yield* SpawnGroup.groupSpawnedThread(scope, context.threads, caller.id, (group) =>
           SpawnGroup.joinSpawnGroup(context.threads, thread.id, group),
         );

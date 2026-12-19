@@ -3650,6 +3650,9 @@ const layerWsRpc = (
                         interactionMode: input.interactionMode,
                         workspaceStrategy,
                         ...(input.group === undefined ? {} : { group: input.group }),
+                        ...(input.groupPinned === undefined
+                          ? {}
+                          : { groupPinned: input.groupPinned }),
                         ...(input.hierarchyParentThreadId === undefined
                           ? {}
                           : { hierarchyParentThreadId: input.hierarchyParentThreadId }),

@@ -13,6 +13,8 @@ export type ThreadActionMenuId =
   | "project-settings"
   | "pin"
   | "unpin"
+  | "pin-in-group"
+  | "unpin-in-group"
   | "settle"
   | "unsettle"
   | "auto-settle"
@@ -115,6 +117,10 @@ export interface ThreadActionMenuState {
   /** False where no inline title editor is rendered, such as sidebar search results. */
   readonly canRename?: boolean;
   readonly grouped?: boolean;
+  /** True when the thread is pinned to the top of its current group or sub-group. */
+  readonly isGroupPinned?: boolean;
+  /** True when the thread's current group is a nested sub-group (`parentGroupId != null`). */
+  readonly isInSubgroup?: boolean;
   /** The groups this thread can join. */
   readonly groups?: ReadonlyArray<ThreadGroup>;
   /** Server supports thread hierarchy & topology actions. */
@@ -385,6 +391,25 @@ export function buildSidebarThreadMenuItems(
             : { id: "pin" as const, label: resolve(msg({ context: "verb, pin the thread" })`Pin`) },
         ]
       : []),
+    ...(state.grouped === true
+      ? [
+          state.isGroupPinned === true
+            ? {
+                id: "unpin-in-group" as const,
+                label:
+                  state.isInSubgroup === true
+                    ? resolve(msg("Unpin from sub-group"))
+                    : resolve(msg("Unpin from group")),
+              }
+            : {
+                id: "pin-in-group" as const,
+                label:
+                  state.isInSubgroup === true
+                    ? resolve(msg("Pin to top of sub-group"))
+                    : resolve(msg("Pin to top of group")),
+              },
+        ]
+      : []),
     ...(state.supports.snooze
       ? [
           state.isSnoozed
@@ -595,6 +620,27 @@ export function buildThreadActionMenuItems(
           state.isPinned
             ? { id: "unpin" as const, label: resolve(msg("Unpin thread")), icon: "pin-off" }
             : { id: "pin" as const, label: resolve(msg("Pin thread")), icon: "pin" },
+        ]
+      : []),
+    ...(state.grouped === true
+      ? [
+          state.isGroupPinned === true
+            ? {
+                id: "unpin-in-group" as const,
+                label:
+                  state.isInSubgroup === true
+                    ? resolve(msg("Unpin from sub-group"))
+                    : resolve(msg("Unpin from group")),
+                icon: "pin-off",
+              }
+            : {
+                id: "pin-in-group" as const,
+                label:
+                  state.isInSubgroup === true
+                    ? resolve(msg("Pin to top of sub-group"))
+                    : resolve(msg("Pin to top of group")),
+                icon: "pin",
+              },
         ]
       : []),
     ...(state.supports.settlement

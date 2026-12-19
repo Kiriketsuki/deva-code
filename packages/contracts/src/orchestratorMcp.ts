@@ -474,6 +474,7 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   snoozedUntil: Schema.NullOr(IsoDateTime),
   /** Absent from linked environments that predate it. */
   pinned: Schema.optional(Schema.Boolean),
+  groupPinnedAt: Schema.optional(IsoDateTime),
   group: Schema.optional(ThreadGroup),
   hierarchyParentThreadId: Schema.optional(ThreadId),
   hierarchyRole: Schema.optional(ThreadHierarchyRole),
@@ -562,6 +563,7 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   snoozedUntil: Schema.NullOr(IsoDateTime),
   /** Absent from linked environments that predate it. */
   pinned: Schema.optional(Schema.Boolean),
+  groupPinnedAt: Schema.optional(IsoDateTime),
   group: Schema.optional(ThreadGroup),
   hierarchyParentThreadId: Schema.optional(ThreadId),
   hierarchyRole: Schema.optional(ThreadHierarchyRole),

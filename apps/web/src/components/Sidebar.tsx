@@ -1489,6 +1489,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
 
   const setThreadGroups = useSetThreadGroups();
+  const setThreadGroupPinned = useOrchestrationCommand(threadEnvironment.setGroupPinned, {
+    reportFailure: false,
+  });
   const {
     outlines,
     groupOutlines,
@@ -2319,6 +2322,49 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       // Each pin goes to the top of Pinned, so pin the last thread first.
       for (const ref of refs.toReversed()) attemptPin(ref);
     }
+  });
+  const toggleSubgroupPin = useStableCallback((groupId: string) => {
+    const members = threads.filter((t) => t.group?.id === groupId && t.archivedAt === null);
+    if (members.length === 0 || !checkThreadOperations(members, undefined, messages)) return;
+    const base = members[0]!.group!;
+    const icon = members.find((t) => t.group?.icon)?.group?.icon ?? base.icon;
+    const parentGroupId =
+      members.find((t) => t.group?.parentGroupId != null)?.group?.parentGroupId ??
+      base.parentGroupId;
+    const nextPinned = !members.some((t) => t.group?.pinned === true);
+    const nextGroup: ThreadGroup = {
+      id: base.id,
+      name: base.name,
+      ...(icon ? { icon } : {}),
+      ...(parentGroupId !== undefined ? { parentGroupId } : {}),
+      ...(nextPinned ? { pinned: true } : {}),
+    };
+    void setThreadGroups(members.map((thread) => ({ thread, group: nextGroup })));
+  });
+  const setGroupPinForThread = useStableCallback((threadRef: ScopedThreadRef, pinned: boolean) => {
+    const thread = readThreadShell(threadRef);
+    if (!thread || !checkThreadOperations([thread], undefined, messages)) return;
+    void setThreadGroupPinned({
+      environmentId: threadRef.environmentId,
+      input: { threadId: threadRef.threadId, pinned },
+    }).then((result) => {
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: pinned
+              ? gt`Failed to pin thread to group`
+              : gt`Failed to unpin thread from group`,
+            description:
+              thrownErrorMessage(squashAtomCommandFailure(result), messages) ??
+              gt`An error occurred.`,
+          }),
+        );
+      }
+    });
+  });
+  const unpinThreadInGroup = useStableCallback((threadRef: ScopedThreadRef) => {
+    setGroupPinForThread(threadRef, false);
   });
 
   const handleThreadDragStart = (event: DragStartEvent) => {
@@ -3411,6 +3457,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
                   ? { grouped: !!thread.group }
                   : {}),
+                isGroupPinned: thread.groupPinnedAt != null,
+                isInSubgroup: thread.group?.parentGroupId != null,
                 supportsTopology,
                 hasHierarchyParent: thread.hierarchyParentThreadId != null,
                 parentCandidates,
@@ -3551,6 +3599,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "unpin":
             attemptUnpin(threadRef);
+            return;
+          case "pin-in-group":
+            setGroupPinForThread(threadRef, true);
+            return;
+          case "unpin-in-group":
+            setGroupPinForThread(threadRef, false);
             return;
           case "turn-into-project": {
             const result = await turnThreadIntoProject(threadRef);
@@ -4136,6 +4190,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           pinningSupported={serverConfigs.has(thread.environmentId)}
                           multiplePullRequestsSupported={serverConfigs.has(thread.environmentId)}
                           isPinned={thread.pinnedAt != null}
+                          groupPinned={thread.groupPinnedAt != null}
+                          groupName={outline?.group.name ?? thread.group?.name}
                           dropVerb={
                             dragState?.activeKey === threadKey
                               ? resolveSidebarDropVerb(dragState.activeSection, dragTargetSection)
@@ -4197,6 +4253,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           onSnooze={attemptSnooze}
                           onUnsnooze={attemptUnsnooze}
                           onUnpin={attemptUnpin}
+                          onUnpinInGroup={unpinThreadInGroup}
                           onAcknowledgeWoke={acknowledgeWoke}
                           onFileDropThreads={handleFileDrop}
                         />
@@ -4272,6 +4329,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               canOperateThreads(pinTargets)
                             }
                             onPin={pinThreadGroup}
+                            onPinInParent={toggleSubgroupPin}
                             contextDrag={isContextDrag}
                             followsGroupDrag={headingFollowsGroupDrag}
                             draggable={

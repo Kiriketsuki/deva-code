@@ -119,6 +119,8 @@ import {
   joinThreadGroup,
   removeThreadFromGroup,
   renameThreadGroup,
+  setThreadGroupPinned,
+  toggleSubgroupPin,
   ungroupThreadGroup,
 } from "./threadGroupActions";
 import {
@@ -727,7 +729,11 @@ function ThreadGroupRail(props: {
   );
 }
 
-const GROUP_MENU_ACTION_IDS = { rename: "group:rename", ungroup: "group:ungroup" } as const;
+const GROUP_MENU_ACTION_IDS = {
+  pinSubgroup: "group:toggle-pin",
+  rename: "group:rename",
+  ungroup: "group:ungroup",
+} as const;
 
 /** A thread group's heading: toggles its rows, and long press or ⋯ renames or ungroups it. */
 export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: {
@@ -756,6 +762,19 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
   const countLabel = `${heading.count}${heading.partial ? "+" : ""}`;
   const pullRequestLabel = `${heading.pullRequestCount}${heading.partial ? "+" : ""}`;
   const menuActions: MenuAction[] = [
+    ...(heading.depth > 0
+      ? [
+          {
+            id: GROUP_MENU_ACTION_IDS.pinSubgroup,
+            title:
+              heading.group.pinned === true
+                ? gt`Unpin sub-group from top`
+                : gt`Pin sub-group to top`,
+            image: heading.group.pinned === true ? "pin.slash" : "pin",
+            attributes: { disabled: !props.canEdit },
+          } satisfies MenuAction,
+        ]
+      : []),
     {
       id: GROUP_MENU_ACTION_IDS.rename,
       title: gt`Rename group`,
@@ -770,6 +789,9 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
     },
   ];
   const onMenuAction = ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
+    if (nativeEvent.event === GROUP_MENU_ACTION_IDS.pinSubgroup) {
+      toggleSubgroupPin(heading.group, m);
+    }
     if (nativeEvent.event === GROUP_MENU_ACTION_IDS.rename) renameThreadGroup(heading.group, m);
     if (nativeEvent.event === GROUP_MENU_ACTION_IDS.ungroup) ungroupThreadGroup(heading.group, m);
   };
@@ -835,6 +857,9 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
           >
             {heading.group.name}
           </Text>
+          {heading.group.pinned === true ? (
+            <SymbolView name="pin" size={11} tintColorClassName={mutedTint} type="monochrome" />
+          ) : null}
           {heading.dot ? (
             <View className={cn("h-1.5 w-1.5 rounded-full", FOLDER_DOT_CLASS_NAME[heading.dot])} />
           ) : null}
@@ -1375,6 +1400,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   } = props;
   const snoozedRow = props.snoozed === true;
   const pinnedRow = props.pinned === true;
+  const showPinIndicator = pinnedRow || thread.groupPinnedAt != null;
   const selectionMode = props.selectionMode === true;
   const multiSelected = selectionMode && props.multiSelected === true;
   const inFolder = variant === "folder";
@@ -1637,21 +1663,44 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           : [],
     [gt, props.canMoveDown, props.canMoveUp, props.pinningSupported, props.reorderSupported],
   );
-  const pinMenuItems = useMemo<MenuAction[]>(
-    () =>
-      props.pinningSupported
-        ? [
-            thread.pinnedAt != null
-              ? {
-                  id: "unpin",
-                  title: gt({ context: "verb, thread action" })`Unpin`,
-                  image: "pin.slash",
-                }
-              : { id: "pin", title: gt({ context: "verb, thread action" })`Pin`, image: "pin" },
-          ]
-        : [],
-    [gt, props.pinningSupported, thread.pinnedAt],
-  );
+  const pinMenuItems = useMemo<MenuAction[]>(() => {
+    const items: MenuAction[] = [];
+    if (props.pinningSupported) {
+      items.push(
+        thread.pinnedAt != null
+          ? {
+              id: "unpin",
+              title: gt({ context: "verb, thread action" })`Unpin`,
+              image: "pin.slash",
+            }
+          : { id: "pin", title: gt({ context: "verb, thread action" })`Pin`, image: "pin" },
+      );
+    }
+    if (props.canGroupThreads === true && thread.group != null) {
+      const inSubgroup = thread.group.parentGroupId != null;
+      items.push(
+        thread.groupPinnedAt != null
+          ? {
+              id: "unpin-in-group",
+              title: inSubgroup ? gt`Unpin from sub-group` : gt`Unpin from group`,
+              image: "pin.slash",
+            }
+          : {
+              id: "pin-in-group",
+              title: inSubgroup ? gt`Pin to top of sub-group` : gt`Pin to top of group`,
+              image: "pin",
+            },
+      );
+    }
+    return items;
+  }, [
+    gt,
+    props.canGroupThreads,
+    props.pinningSupported,
+    thread.group,
+    thread.groupPinnedAt,
+    thread.pinnedAt,
+  ]);
   const autoSettleMenuItems = useMemo<MenuAction[]>(
     () =>
       props.autoSettleOptOutSupported
@@ -1927,6 +1976,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       if (nativeEvent.event === "unsnooze") handleUnsnooze();
       if (nativeEvent.event === "pin") handlePin();
       if (nativeEvent.event === "unpin") handleUnpin();
+      if (nativeEvent.event === "pin-in-group") setThreadGroupPinned(thread, true, m);
+      if (nativeEvent.event === "unpin-in-group") setThreadGroupPinned(thread, false, m);
       if (nativeEvent.event === "auto-settle:enabled") handleSetAutoSettle(true);
       if (nativeEvent.event === "auto-settle:disabled") handleSetAutoSettle(false);
       if (nativeEvent.event === "arrange") appAtomRegistry.set(threadArrangementOpenAtom, true);
@@ -2192,7 +2243,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   };
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
-  const hasTopTrailing = Boolean(props.hasQueuedMessages || pinnedRow || hostPressure);
+  const hasTopTrailing = Boolean(props.hasQueuedMessages || showPinIndicator || hostPressure);
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
   ) : showsWoke ? (
@@ -2282,7 +2333,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         hasTopTrailing ? (
           <>
             {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
-            {pinnedRow ? (
+            {showPinIndicator ? (
               <SymbolView
                 name="pin"
                 size={11}
@@ -2553,7 +2604,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
               />
             ) : null}
           </View>
-          {pinnedRow ? (
+          {showPinIndicator ? (
             <SymbolView
               name="pin"
               size={11}

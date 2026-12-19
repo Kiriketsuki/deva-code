@@ -918,6 +918,8 @@ type SidebarThreadRowProps = {
   pinningSupported: boolean;
   multiplePullRequestsSupported: boolean;
   isPinned: boolean;
+  groupPinned?: boolean | undefined;
+  groupName?: string | undefined;
   sortable?: SortableThreadRowBag | undefined;
   dropVerb: SidebarDropVerb | null;
   dragOverPinned: boolean;
@@ -964,6 +966,7 @@ type SidebarThreadRowProps = {
   onSnooze: (threadRef: ScopedThreadRef, preset: Pick<SnoozePreset, "snoozedUntil">) => void;
   onUnsnooze: (threadRef: ScopedThreadRef) => void;
   onUnpin: (threadRef: ScopedThreadRef) => void;
+  onUnpinInGroup?: ((threadRef: ScopedThreadRef) => void) | undefined;
   onAcknowledgeWoke: (threadRef: ScopedThreadRef, visitedAt: string) => void;
   onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
   /** A sample row in the layout editor: no live git, pull request or issue lookups, no hover card. */
@@ -1053,6 +1056,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     onUnsettle,
     onUnsnooze,
     onUnpin,
+    onUnpinInGroup,
     onAcknowledgeWoke,
     readOpensPullRequestsInRightPanel,
     renamingTitle,
@@ -1269,6 +1273,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     event.preventDefault();
     event.stopPropagation();
     onUnpin(threadRef);
+  };
+  const handleUnpinInGroupClick = (event: ReactMouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onUnpinInGroup?.(threadRef);
   };
   const handleSnoozePreset = (preset: Pick<SnoozePreset, "snoozedUntil">) => {
     onSnooze(threadRef, preset);
@@ -1584,24 +1593,26 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <SquarePenIcon aria-hidden className={draftPenClassName} />
     </SharedTooltipTrigger>
   ) : null;
-  const showPin =
+  const isGroupPinned = props.groupPinned === true;
+  const resolvedGroupName = props.groupName ?? thread.group?.name;
+  const groupPinnedLabel = resolvedGroupName
+    ? gt`Pinned to top of ${{ name: resolvedGroupName }}`
+    : gt`Pinned to top of group`;
+  const showGlobalPin =
     props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
-  const pinIndicator = showPin ? (
+  const showGroupPin = isGroupPinned && !showGlobalPin && !sortable?.isDragging;
+  const pinIndicator = showGlobalPin ? (
     props.pinningSupported && canOperateThread && !sortable?.isDragging ? (
       <SharedTooltipTrigger
         render={
           <button
             type="button"
-            aria-label={gt`Unpin thread`}
+            aria-label={isGroupPinned ? groupPinnedLabel : gt`Unpin thread`}
             onClick={handleUnpinClick}
             className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           />
         }
-        label={
-          <>
-            <T>Unpin thread</T>
-          </>
-        }
+        label={isGroupPinned ? groupPinnedLabel : <T>Unpin thread</T>}
       >
         <PinIcon
           aria-hidden
@@ -1614,10 +1625,46 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       </SharedTooltipTrigger>
     ) : (
       <PinIcon
-        aria-label={gt`Pinned`}
+        aria-label={isGroupPinned ? groupPinnedLabel : gt`Pinned`}
         role="img"
         className="size-3 shrink-0 text-muted-foreground/65"
       />
+    )
+  ) : showGroupPin ? (
+    canOperateThread && onUnpinInGroup !== undefined ? (
+      <SharedTooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-label={groupPinnedLabel}
+            onClick={handleUnpinInGroupClick}
+            className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          />
+        }
+        label={groupPinnedLabel}
+      >
+        <PinIcon
+          aria-hidden
+          className="size-3 shrink-0 group-hover/unpin:hidden group-focus-visible/unpin:hidden"
+        />
+        <PinOffIcon
+          aria-hidden
+          className="hidden size-3 shrink-0 group-hover/unpin:block group-focus-visible/unpin:block"
+        />
+      </SharedTooltipTrigger>
+    ) : (
+      <SharedTooltipTrigger
+        render={
+          <span
+            aria-label={groupPinnedLabel}
+            role="img"
+            className="inline-flex items-center text-muted-foreground/65"
+          />
+        }
+        label={groupPinnedLabel}
+      >
+        <PinIcon aria-hidden className="size-3 shrink-0" />
+      </SharedTooltipTrigger>
     )
   ) : null;
 

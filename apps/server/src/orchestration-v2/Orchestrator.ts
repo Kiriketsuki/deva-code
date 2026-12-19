@@ -782,8 +782,12 @@ function withCanonicalParentGroupId(
   group: ThreadGroup,
   parentGroupId: ThreadGroupId | null | undefined,
 ): ThreadGroup {
-  const { parentGroupId: _prev, ...rest } = group;
-  return parentGroupId == null ? rest : { ...rest, parentGroupId };
+  const { parentGroupId: _prev, pinned, ...rest } = group;
+  return {
+    ...rest,
+    ...(parentGroupId == null ? {} : { parentGroupId }),
+    ...(pinned === true ? { pinned: true } : {}),
+  };
 }
 
 function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
@@ -804,6 +808,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.active.reorder":
     case "thread.tag.set":
     case "thread.group.set":
+    case "thread.group-pin.set":
     case "thread.hierarchy.set":
     case "thread.tool-overrides.set":
     case "thread.visit":
@@ -4617,15 +4622,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     // Clients hide groups while the setting is off. A thread one still asks to group starts ungrouped.
-    const rawGroup =
-      command.group !== undefined &&
-      (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled
-        ? command.group
-        : undefined;
+    const threadGroupsEnabled = (yield* serverSettings.getSettings.pipe(Effect.orDie))
+      .threadGroupsEnabled;
+    const rawGroup = command.group !== undefined && threadGroupsEnabled ? command.group : undefined;
     const group =
       rawGroup === undefined
         ? undefined
         : withCanonicalParentGroupId(rawGroup, rawGroup.parentGroupId);
+    if (command.groupPinned === true) {
+      if (!threadGroupsEnabled) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Thread groups is off on this machine. Turn it on in its Settings.",
+        });
+      }
+      if (group === undefined) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Cannot pin a thread to its group without assigning a group.",
+        });
+      }
+    }
     if (group !== undefined && group.parentGroupId != null) {
       const groupTopology = yield* projectionStore
         .listLiveThreadGroupTopology()
@@ -4653,6 +4672,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       rootThreadId: command.threadId,
       ...(command.workflowRun === undefined ? {} : { workflowStep: true }),
     };
+    if (command.groupPinned === true && !isListedThreadLineage(lineage)) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Only listed threads can be pinned in a group.",
+      });
+    }
     const hierarchyParentThreadId = command.hierarchyParentThreadId ?? null;
     const hierarchyRole = command.hierarchyRole ?? null;
     if (
@@ -4735,6 +4761,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       worktreePath: command.worktreePath,
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
       ...(group === undefined ? {} : { group }),
+      ...(command.groupPinned === true ? { groupPinnedAt: now } : {}),
       ...(hierarchyParentThreadId === null ? {} : { hierarchyParentThreadId }),
       ...(hierarchyRole === null ? {} : { hierarchyRole }),
       activeProviderThreadId: null,
@@ -5000,6 +5027,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.pin.reorder"
           | "thread.tag.set"
           | "thread.group.set"
+          | "thread.group-pin.set"
           | "thread.hierarchy.set"
           | "thread.tool-overrides.set"
           | "thread.active.reorder"
@@ -5186,6 +5214,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           promotedParentGroupId: promotedParentForOldGroup,
         };
       }
+    }
+    if (command.type === "thread.group-pin.set") {
+      if (command.pinned) {
+        if (!isListedThreadLineage(thread.lineage)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Only listed threads can be pinned in a group.",
+          });
+        }
+        if (!(yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Thread groups is off on this machine. Turn it on in its Settings.",
+          });
+        }
+        if (thread.group == null) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Cannot pin an ungrouped thread to a group.",
+          });
+        }
+      }
+      if ((thread.groupPinnedAt != null) === command.pinned) return;
     }
     if (command.type === "thread.hierarchy.set") {
       if (!isListedThreadLineage(thread.lineage)) {
@@ -6000,11 +6054,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return { ...thread, toolOverrides: command.toolOverrides };
         case "thread.group.set": {
           const nextGroup = resolvedNextGroup === undefined ? command.group : resolvedNextGroup;
+          const groupChanged = nextGroup === null || thread.group?.id !== nextGroup.id;
+          const nextGroupPinnedAt = groupChanged ? { groupPinnedAt: null } : {};
           return groupSnoozedUntil === null
-            ? { ...thread, group: nextGroup }
+            ? { ...thread, group: nextGroup, ...nextGroupPinnedAt }
             : {
                 ...thread,
                 group: nextGroup,
+                ...nextGroupPinnedAt,
                 snoozedUntil: groupSnoozedUntil,
                 limitRecovery: thread.limitRecovery
                   ? { ...thread.limitRecovery, snooze: false }
@@ -6012,6 +6069,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 snoozedAt: now,
                 updatedAt: now,
               };
+        }
+        case "thread.group-pin.set": {
+          return {
+            ...thread,
+            groupPinnedAt: command.pinned ? now : null,
+          };
         }
         case "thread.hierarchy.set": {
           const nextParent =
@@ -6575,6 +6638,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.tags-updated" as const;
         // Like a tag, group and hierarchy changes are organization and not activity. Older clients decode this event.
         case "thread.group.set":
+        case "thread.group-pin.set":
         case "thread.hierarchy.set":
           return "thread.tags-updated" as const;
         case "thread.tool-overrides.set":
@@ -18555,6 +18619,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.active.reorder":
       case "thread.tag.set":
       case "thread.group.set":
+      case "thread.group-pin.set":
       case "thread.hierarchy.set":
       case "thread.tool-overrides.set":
       case "thread.mark-unread":
@@ -19038,6 +19103,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "queued-run.reorder" ||
           // A group or hierarchy state the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
+          command.type === "thread.group-pin.set" ||
           command.type === "thread.hierarchy.set" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>

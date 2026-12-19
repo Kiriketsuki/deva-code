@@ -12,6 +12,7 @@ import {
   resolveThreadListStatus,
   shouldRecedeThreadListRow,
 } from "@deva/client-runtime/state/thread-status";
+import { buildSidebarThreadMenuItems, type SidebarThreadMenuState } from "./threadActionMenu.logic";
 import {
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
@@ -1197,5 +1198,75 @@ describe("applySidebarThreadDrop", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["b1", "a2"]);
+  });
+});
+
+describe("group-level and sub-group-level pinning in sidebar logic", () => {
+  it("anchors group-pinned threads at the top of groups/sub-groups and pinned sub-groups above unpinned siblings", () => {
+    const root = { id: "root", name: "Root" };
+    const subA = { id: "sub-a", name: "Sub A", parentGroupId: "root" };
+    const subBPinned = { id: "sub-b", name: "Sub B", parentGroupId: "root", pinned: true };
+    const threads = [
+      makeThreadFixture({ id: ThreadId.make("root-worker"), group: root }),
+      makeThreadFixture({
+        id: ThreadId.make("root-owner"),
+        group: root,
+        groupPinnedAt: "2026-06-01T12:00:00.000Z",
+      }),
+      makeThreadFixture({ id: ThreadId.make("sub-a-worker"), group: subA }),
+      makeThreadFixture({ id: ThreadId.make("sub-b-worker"), group: subBPinned }),
+      makeThreadFixture({
+        id: ThreadId.make("sub-b-owner"),
+        group: subBPinned,
+        groupPinnedAt: "2026-06-01T13:00:00.000Z",
+      }),
+    ];
+
+    expect(adjacentGroupMembers(threads, true).map((t) => t.id)).toEqual([
+      "root-owner",
+      "root-worker",
+      "sub-b-owner",
+      "sub-b-worker",
+      "sub-a-worker",
+    ]);
+  });
+
+  it("offers pin-in-group and unpin-in-group sidebar menu actions with group vs sub-group labels", () => {
+    const base: SidebarThreadMenuState = {
+      canOperate: true,
+      grouped: true,
+      branch: null,
+      isPinned: false,
+      isSettled: false,
+      isSnoozed: false,
+      canSnoozeNow: true,
+      isRegeneratingTitle: false,
+      isRunning: false,
+      hasCompletedRun: false,
+      supports: { settlement: true, snooze: true, pinning: true, titleRegeneration: true },
+      snoozePresets: [],
+      confirmsDelete: false,
+    };
+
+    const rootItems = buildSidebarThreadMenuItems({
+      ...base,
+      isGroupPinned: false,
+      isInSubgroup: false,
+    });
+    expect(rootItems.find((item) => item.id === "pin-in-group")?.label).toBe("Pin to top of group");
+
+    const subPinnedItems = buildSidebarThreadMenuItems({
+      ...base,
+      isGroupPinned: true,
+      isInSubgroup: true,
+    });
+    expect(subPinnedItems.find((item) => item.id === "unpin-in-group")?.label).toBe(
+      "Unpin from sub-group",
+    );
+
+    const ungroupedItems = buildSidebarThreadMenuItems({ ...base, grouped: false });
+    expect(
+      ungroupedItems.some((item) => item.id === "pin-in-group" || item.id === "unpin-in-group"),
+    ).toBe(false);
   });
 });

@@ -21,6 +21,13 @@ const state = vi.hoisted(() => ({
   granted: new Set<string>(),
   effects: [] as string[],
   latestRun: null as { readonly status: string; readonly completedAt: string | null } | null,
+  threadGroup: null as {
+    readonly id: string;
+    readonly name: string;
+    readonly parentGroupId?: string | null;
+  } | null,
+  groupPinnedAt: null as string | null,
+  commandPayloads: [] as Array<unknown>,
   completed: deferred<void>(),
   show: vi.fn<
     (
@@ -79,6 +86,8 @@ vi.mock("../state/entities", () => ({
     lineage: { relationshipToParent: null },
     runtime: null,
     latestRun: state.latestRun,
+    group: state.threadGroup,
+    groupPinnedAt: state.groupPinnedAt,
   }),
   useProjects: () => [{ id: "project", environmentId: "secondary" }],
 }));
@@ -91,10 +100,18 @@ vi.mock("../state/threadHandoff", () => ({
   readCanMoveThreads: () => false,
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
-vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: "metadata" } }));
+vi.mock("../state/threads", () => ({
+  threadEnvironment: {
+    updateMetadata: "metadata",
+    setGroupPinned: "set-group-pinned",
+    setHierarchy: "set-hierarchy",
+    regenerateTitle: "regenerate-title",
+  },
+}));
 vi.mock("../state/use-atom-command", () => ({
-  useAtomCommand: () => async () => {
-    recordEffect("metadata");
+  useAtomCommand: (command: unknown) => async (payload: unknown) => {
+    state.commandPayloads.push({ command, payload });
+    recordEffect(typeof command === "string" ? command : "metadata");
     return AsyncResult.success(undefined);
   },
 }));
@@ -193,6 +210,9 @@ beforeEach(() => {
   state.granted = new Set(["primary"]);
   state.effects = [];
   state.latestRun = null;
+  state.threadGroup = null;
+  state.groupPinnedAt = null;
+  state.commandPayloads = [];
   state.completed = deferred<void>();
   state.show.mockReset().mockResolvedValue(null);
 });
@@ -272,5 +292,49 @@ describe("thread menu topology", () => {
     createMenu().openMenu(position);
     await state.completed.promise;
     expect(state.effects).toEqual(["reveal-in-graph"]);
+  });
+
+  it("offers pin-in-group for root groups and unpin-in-group for sub-groups and dispatches setGroupPinned", async () => {
+    state.granted.add("secondary");
+
+    // Ungrouped thread omits group pin actions.
+    const ungroupedMenu = createMenu().readMenu();
+    expect(
+      ungroupedMenu?.items.some(
+        (item) => item.id === "pin-in-group" || item.id === "unpin-in-group",
+      ),
+    ).toBe(false);
+
+    // Grouped thread offers "Pin to top of group" and dispatches pinned: true.
+    state.threadGroup = { id: "g1", name: "Alpha" };
+    state.groupPinnedAt = null;
+    const groupedMenu = createMenu().readMenu()!;
+    expect(groupedMenu.items.find((item) => item.id === "pin-in-group")?.label).toBe(
+      "Pin to top of group",
+    );
+    await groupedMenu.run("pin-in-group");
+    expect(state.commandPayloads.at(-1)).toEqual({
+      command: "set-group-pinned",
+      payload: {
+        environmentId: target.environmentId,
+        input: { threadId: target.threadId, pinned: true },
+      },
+    });
+
+    // Sub-group pinned thread offers "Unpin from sub-group" and dispatches pinned: false.
+    state.threadGroup = { id: "g2", name: "Sub", parentGroupId: "g1" };
+    state.groupPinnedAt = "2026-06-01T12:00:00.000Z";
+    const subPinnedMenu = createMenu().readMenu()!;
+    expect(subPinnedMenu.items.find((item) => item.id === "unpin-in-group")?.label).toBe(
+      "Unpin from sub-group",
+    );
+    await subPinnedMenu.run("unpin-in-group");
+    expect(state.commandPayloads.at(-1)).toEqual({
+      command: "set-group-pinned",
+      payload: {
+        environmentId: target.environmentId,
+        input: { threadId: target.threadId, pinned: false },
+      },
+    });
   });
 });
