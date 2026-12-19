@@ -117,6 +117,8 @@ export const EnvironmentTemplateDefaultProviderModel = Schema.Struct({
 export type EnvironmentTemplateDefaultProviderModel =
   typeof EnvironmentTemplateDefaultProviderModel.Type;
 
+export const ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS = 2_000;
+
 /**
  * Default-deny capability profile for a session's MCP servers, Deva toolkits,
  * skills, native provider config suppression, and child-template spawning.
@@ -144,6 +146,10 @@ export const EnvironmentTemplate = Schema.Struct({
   ),
   defaultRole: Schema.optionalKey(EnvironmentTemplateRole),
   defaultProviderModel: Schema.optionalKey(EnvironmentTemplateDefaultProviderModel),
+  /** Advisory text sent once with the first turn. It never grants tools, skills, or permissions. */
+  starterPrompt: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS)),
+  ),
 });
 export type EnvironmentTemplate = typeof EnvironmentTemplate.Type;
 

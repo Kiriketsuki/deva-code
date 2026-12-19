@@ -70,6 +70,7 @@ export function TemplatePickerMenuItems({
   readonly disabledReason?: string | undefined;
   readonly onSelectTemplate: (templateId: EnvironmentTemplateId) => void;
 }) {
+  const gt = useGT();
   const m = useMessages();
   const options = buildTemplatePickerOptions({
     templates,
@@ -104,6 +105,11 @@ export function TemplatePickerMenuItems({
                   {template.description ? (
                     <span className="block truncate text-2xs text-muted-foreground">
                       {template.description}
+                    </span>
+                  ) : null}
+                  {template.starterPrompt?.trim() ? (
+                    <span className="block truncate text-2xs text-muted-foreground/80 italic">
+                      {gt`Starter: ${{ prompt: template.starterPrompt.trim() }}`}
                     </span>
                   ) : null}
                 </span>

@@ -5,7 +5,11 @@ import {
 } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@deva/shared/model";
 import { projectComposerContextForProvider } from "@deva/shared/composerContextReferences";
-import { extractHumanJitSkillMentions } from "@deva/shared/environmentTemplates";
+import {
+  composeTemplateStarterPrompt,
+  extractHumanJitSkillMentions,
+  resolveEffectiveEnvironmentTemplate,
+} from "@deva/shared/environmentTemplates";
 import { expandAssistantCitationsForProvider } from "@deva/shared/assistantCitations";
 import {
   CommandId,
@@ -209,6 +213,36 @@ function nextProviderTurnOrdinal(
     started.length - 1 - started.findLastIndex((attempt) => storedAttemptIds.has(attempt.id));
   return Math.max(0, ...turns.map((turn) => turn.ordinal)) + 1 + unstored;
 }
+
+/**
+ * True for the first non-command turn on a provider thread, or a fresh-context turn before delivery.
+ * Earlier slash, goal, and provider commands do not count, so the starter waits for a real turn.
+ */
+export const isStarterPromptTurn = (input: {
+  readonly commandTurn: boolean;
+  readonly providerThreadId: OrchestrationV2ProviderThread["id"];
+  readonly run: Pick<OrchestrationV2Run, "id" | "freshContext">;
+  readonly followUp: Pick<OrchestrationV2Run, "id" | "ordinal">;
+  readonly runs: ReadonlyArray<
+    Pick<OrchestrationV2Run, "id" | "ordinal" | "status" | "providerThreadId" | "userMessageId">
+  >;
+  readonly commandMessageIds: () => ReadonlySet<MessageId>;
+  readonly deliveredRunIds: () => ReadonlySet<RunId>;
+}): boolean => {
+  if (input.commandTurn) return false;
+  const delivered = input.deliveredRunIds();
+  if (delivered.has(input.run.id) || delivered.has(input.followUp.id)) return false;
+  if (input.run.freshContext === true) return true;
+  const commandMessages = input.commandMessageIds();
+  return !input.runs.some(
+    (source) =>
+      source.providerThreadId === input.providerThreadId &&
+      source.ordinal < input.followUp.ordinal &&
+      source.status !== "rolled_back" &&
+      !commandMessages.has(source.userMessageId) &&
+      (source.status === "completed" || delivered.has(source.id)),
+  );
+};
 
 /**
  * The run whose ready end checkpoint is still the baseline before `run`: the last run, when every
@@ -1846,12 +1880,49 @@ export const layer: Layer.Layer<
               Effect.provideService(HumanPresenceService.HumanPresence, humanPresenceOption.value),
             )
           : restartPromptEffect;
+      let commandMessageIdSet: ReadonlySet<MessageId> | undefined;
+      const commandMessageIds = () =>
+        (commandMessageIdSet ??= new Set(
+          projection.messages
+            .filter((candidate) => isSlashCommandMessage(candidate) || isProviderCommand(candidate))
+            .map((candidate) => candidate.id),
+        ));
+      // The JIT skill scan above reads the raw message, and routing starter text via turnContext
+      // also places it inside inlineContextLength so adapters never dispatch skills from it.
+      const starterPrompt = isStarterPromptTurn({
+        commandTurn: slashCommand || goalCommand || isProviderCommand(providerMessage),
+        providerThreadId: providerThread.id,
+        run,
+        followUp,
+        runs: projection.runs,
+        commandMessageIds,
+        deliveredRunIds,
+      })
+        ? yield* serverSettings.getSettings.pipe(
+            Effect.map(
+              (settings) =>
+                resolveEffectiveEnvironmentTemplate(
+                  settings,
+                  projection.thread.projectId,
+                  projection.thread.toolOverrides,
+                ).starterPrompt,
+            ),
+            Effect.tapError((error) =>
+              Effect.logWarning("Failed to read server settings for template starter prompt", {
+                runId: run.id,
+                threadId,
+                error: String(error),
+              }),
+            ),
+            Effect.orElseSucceed(() => undefined),
+          )
+        : undefined;
+      const starterPromptContext = composeTemplateStarterPrompt(starterPrompt, "");
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const userText =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? promptText
           : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
-      // A scheduled side session can leave the last visible answer outside the conversation we resume.
       // An undelivered send stays in the retry handoff until a prompt reaches the provider.
       const earlierRuns = projection.runs.filter((source) => source.ordinal < followUp.ordinal);
       let firstSend = followUp;
@@ -1962,6 +2033,7 @@ export const layer: Layer.Layer<
             compactionMessageIds: compactionMessageIds(),
           });
       const turnContext = [
+        starterPromptContext,
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
           ? SERVER_FAILURE_INTERRUPT_NOTE

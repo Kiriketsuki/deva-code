@@ -346,6 +346,7 @@ function TemplateListRow({
     knownSkillCount,
   });
   const toolkits = summarizeTemplateToolkits(template);
+  const starterPrompt = template.starterPrompt?.trim();
 
   return (
     <SettingsRow
@@ -370,11 +371,21 @@ function TemplateListRow({
         </span>
       }
       description={
-        template.description ? (
-          <span>{template.description}</span>
-        ) : (
-          <T>Custom capability profile.</T>
-        )
+        <>
+          {template.description ? (
+            <span>{template.description}</span>
+          ) : (
+            <T>Custom capability profile.</T>
+          )}
+          {starterPrompt ? (
+            <span className="mt-1 flex min-w-0 items-center gap-1.5">
+              <Badge variant="outline" size="sm">
+                <T>Starter prompt</T>
+              </Badge>
+              <span className="min-w-0 truncate">{starterPrompt}</span>
+            </span>
+          ) : null}
+        </>
       }
       status={
         <TemplateBudgetDescription

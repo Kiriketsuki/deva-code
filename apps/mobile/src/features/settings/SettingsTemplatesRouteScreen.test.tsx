@@ -3,6 +3,7 @@ import {
   BUILTIN_ENVIRONMENT_TEMPLATES,
   DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   DEFAULT_SERVER_SETTINGS,
+  ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS,
   PROVIDER_TEMPLATE_SUPPRESSION_MATRIX,
   type EnvironmentId,
   type EnvironmentTemplate,
@@ -356,6 +357,89 @@ describe("SettingsTemplatesRouteScreen logic", () => {
       canWriteDefaultTemplate: false,
       canWriteCustomTemplates: true,
     });
+  });
+
+  it("round-trips starterPrompt through clone, edit, and preview drafts", () => {
+    const existing: EnvironmentTemplate = {
+      ...BUILTIN_ENVIRONMENT_TEMPLATES.coder,
+      id: "prompted",
+      name: "Prompted",
+      builtIn: false,
+      starterPrompt: "Review the diff first.",
+    };
+
+    expect(createEmptyCustomTemplateDraft(new Set()).starterPrompt).toBe("");
+    expect(createEditTemplateDraft(existing, []).starterPrompt).toBe("Review the diff first.");
+    expect(createCloneTemplateDraft(existing, new Set(), []).starterPrompt).toBe(
+      "Review the diff first.",
+    );
+    expect(createEditTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder, []).starterPrompt).toBe("");
+
+    const draft = createEditTemplateDraft(existing, []);
+    expect(draftToPreviewTemplate({ ...draft, starterPrompt: "  Trim me.  " }).starterPrompt).toBe(
+      "Trim me.",
+    );
+  });
+
+  it("omits an empty starterPrompt so the saved template stays sparse", () => {
+    const base = createEmptyCustomTemplateDraft(new Set(BUILTIN_ENVIRONMENT_TEMPLATE_IDS));
+    const draft = { ...base, id: "sparse", name: "Sparse", starterPrompt: "   \n  " };
+
+    expect("starterPrompt" in draftToPreviewTemplate(draft)).toBe(false);
+    const validated = validateCustomTemplateDraft(draft, new Set());
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    expect("starterPrompt" in validated.template).toBe(false);
+    expect(
+      "starterPrompt" in
+        planCustomTemplateSavePatch(validated.template).environmentTemplates!.sparse!,
+    ).toBe(false);
+  });
+
+  it("accepts a 2_000 character starterPrompt and rejects 2_001", () => {
+    const base = createEmptyCustomTemplateDraft(new Set(BUILTIN_ENVIRONMENT_TEMPLATE_IDS));
+    const named = { ...base, id: "long-prompt", name: "Long prompt" };
+
+    const atLimit = validateCustomTemplateDraft(
+      { ...named, starterPrompt: "a".repeat(ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS) },
+      new Set(),
+    );
+    expect(atLimit.ok).toBe(true);
+
+    const overLimit = validateCustomTemplateDraft(
+      { ...named, starterPrompt: "a".repeat(ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS + 1) },
+      new Set(),
+    );
+    expect(overLimit.ok).toBe(false);
+    if (overLimit.ok) return;
+    expect(overLimit.error).toContain("2,000");
+
+    // Surrounding whitespace does not count toward the limit.
+    const padded = validateCustomTemplateDraft(
+      {
+        ...named,
+        starterPrompt: `  ${"a".repeat(ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS)}  `,
+      },
+      new Set(),
+    );
+    expect(padded.ok).toBe(true);
+  });
+
+  it("counts the starterPrompt in the startup budget estimate", () => {
+    const base = createEmptyCustomTemplateDraft(new Set(BUILTIN_ENVIRONMENT_TEMPLATE_IDS));
+    const without = estimateTemplateStartupBudget({
+      template: draftToPreviewTemplate(base),
+      configuredMcpServerNames: [],
+    });
+    const withPrompt = estimateTemplateStartupBudget({
+      template: draftToPreviewTemplate({ ...base, starterPrompt: "x".repeat(400) }),
+      configuredMcpServerNames: [],
+    });
+
+    expect(without.starterPromptBytes).toBe(0);
+    expect(withPrompt.starterPromptBytes).toBe(400);
+    expect(withPrompt.totalBytes).toBe(without.totalBytes + 400);
+    expect(withPrompt.totalTokens).toBeGreaterThan(without.totalTokens);
   });
 
   it("pins a JIT-unlocked skill for the thread without mutating the base template", () => {
