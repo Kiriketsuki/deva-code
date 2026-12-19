@@ -43,6 +43,7 @@ const IMAGE_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
 
 const INVALID_HTML_ERRORS = new Set([
   "HtmlRenderFileError",
+  "HtmlRenderFileNotFoundError",
   "HtmlRenderFileTooLargeError",
   "HtmlRenderImagesNotFoundError",
   "HtmlRenderImageTooLargeError",
@@ -72,6 +73,16 @@ const toHtmlFailure = (error: { readonly _tag: string; readonly message: string 
           : "orchestration_error",
     message: error.message,
   });
+
+const required = <A>(value: A | undefined, name: string, action: string) =>
+  value === undefined
+    ? Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `Action ${action} needs \`${name}\`.`,
+        }),
+      )
+    : Effect.succeed(value);
 
 const resolveTargetThreadId = (caller: Caller, threadId: ThreadId | undefined) => {
   if (threadId !== undefined) return Effect.succeed(threadId);
@@ -324,181 +335,186 @@ const ingestVisualArtifact = Effect.fn("CoordinatorQueuesToolkit.ingestVisualArt
 });
 
 export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
-  deva_wait_add: McpToolAccess.writesThreads(
-    (input) => [input.threadId],
-    (input) =>
-      Effect.gen(function* () {
-        const caller = yield* loadCaller();
-        const threadId = yield* resolveTargetThreadId(caller, input.threadId);
-        const service = yield* CoordinatorQueueService.CoordinatorQueueService;
-        const wait = yield* service
-          .addWait({
-            threadId,
-            label: input.label,
-            kind: input.kind,
-            targetKey: input.targetKey,
-            targetThreadId: input.targetThreadId,
-            targetUrl: input.targetUrl,
-            summary: input.summary,
-            wakeOnResolve: input.wakeOnResolve,
-          })
-          .pipe(Effect.mapError(toQueueFailure));
-        return { wait };
-      }),
-  ),
-  deva_wait_resolve: McpToolAccess.writesThreads(
-    () => [],
-    (input) =>
+  deva_wait: McpToolAccess.either(
+    (input) => input.action === "list",
+    McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         const service = yield* CoordinatorQueueService.CoordinatorQueueService;
-        return yield* service
-          .resolveWait({
-            id: input.id,
+        const waits = yield* service
+          .listWaits({
+            ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
             ...(input.status === undefined ? {} : { status: input.status }),
-            ...(input.resolutionSummary === undefined
-              ? {}
-              : { resolutionSummary: input.resolutionSummary }),
-            ...(input.wakeOwner === undefined ? {} : { wakeOwner: input.wakeOwner }),
           })
           .pipe(Effect.mapError(toQueueFailure));
+        return { waits };
       }),
-  ),
-  deva_wait_list: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const service = yield* CoordinatorQueueService.CoordinatorQueueService;
-      const waits = yield* service
-        .listWaits({
-          ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
-          ...(input.status === undefined ? {} : { status: input.status }),
-        })
-        .pipe(Effect.mapError(toQueueFailure));
-      return { waits };
-    }),
-  ),
-  deva_needs_you_add: McpToolAccess.writesThreads(
-    (input) => [input.threadId],
-    (input) =>
-      Effect.gen(function* () {
-        const caller = yield* loadCaller();
-        const threadId = yield* resolveTargetThreadId(caller, input.threadId);
-        const visualArtifact = yield* ingestVisualArtifact(
-          threadId,
-          input.visualArtifact,
-          caller.limits.runtimeMode === "full-access",
-        );
-        const service = yield* CoordinatorQueueService.CoordinatorQueueService;
-        const item = yield* service
-          .addNeedsYou({
-            threadId,
-            title: input.title,
-            summary: input.summary,
-            category: input.category,
-            priority: input.priority,
-            options: input.options,
-            allowCustomAnswer: input.allowCustomAnswer,
-            defaultTaken: input.defaultTaken,
-            visualArtifact,
-          })
-          .pipe(Effect.mapError(toQueueFailure));
-        return { item };
-      }),
-  ),
-  deva_needs_you_resolve: McpToolAccess.writesThreads(
-    () => [],
-    (input) =>
-      Effect.gen(function* () {
-        const service = yield* CoordinatorQueueService.CoordinatorQueueService;
-        if (input.status === "dismissed") {
-          const result = yield* service
-            .dismissNeedsYou({
-              id: input.id,
-              ...(input.humanNote === undefined ? {} : { humanNote: input.humanNote }),
+    ),
+    McpToolAccess.writesThreads(
+      (input) => (input.action === "add" ? [input.threadId] : []),
+      (input) =>
+        Effect.gen(function* () {
+          const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+          if (input.action === "resolve") {
+            const id = yield* required(input.id, "id", input.action);
+            if (input.status === "open") {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "Action resolve takes `status` resolved or cancelled.",
+              });
+            }
+            return yield* service
+              .resolveWait({
+                id,
+                ...(input.status === undefined ? {} : { status: input.status }),
+                ...(input.resolutionSummary === undefined
+                  ? {}
+                  : { resolutionSummary: input.resolutionSummary }),
+                ...(input.wakeOwner === undefined ? {} : { wakeOwner: input.wakeOwner }),
+              })
+              .pipe(Effect.mapError(toQueueFailure));
+          }
+          const label = yield* required(input.label, "label", input.action);
+          const kind = yield* required(input.kind, "kind", input.action);
+          const targetKey = yield* required(input.targetKey, "targetKey", input.action);
+          const caller = yield* loadCaller();
+          const threadId = yield* resolveTargetThreadId(caller, input.threadId);
+          const wait = yield* service
+            .addWait({
+              threadId,
+              label,
+              kind,
+              targetKey,
+              targetThreadId: input.targetThreadId,
+              targetUrl: input.targetUrl,
+              summary: input.summary,
+              wakeOnResolve: input.wakeOnResolve,
             })
             .pipe(Effect.mapError(toQueueFailure));
-          return { item: result.item };
-        }
-        const chosenOptionId = input.chosenOptionId ?? input.optionId;
-        const result = yield* service
-          .resolveNeedsYou({
-            id: input.id,
-            ...(chosenOptionId === undefined ? {} : { chosenOptionId }),
-            ...(input.humanNote === undefined ? {} : { humanNote: input.humanNote }),
-            ...(input.steerThread === undefined ? {} : { steerThread: input.steerThread }),
+          return { wait };
+        }),
+    ),
+  ),
+  deva_needs_you: McpToolAccess.either(
+    (input) => input.action === "list",
+    McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+        const items = yield* service
+          .listNeedsYou({
+            ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+            ...(input.status === undefined ? {} : { status: input.status }),
+            ...(input.category === undefined ? {} : { category: input.category }),
           })
           .pipe(Effect.mapError(toQueueFailure));
-        return { item: result.item, decision: result.decision };
+        return { items };
       }),
-  ),
-  deva_needs_you_list: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const service = yield* CoordinatorQueueService.CoordinatorQueueService;
-      const items = yield* service
-        .listNeedsYou({
-          ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
-          ...(input.status === undefined ? {} : { status: input.status }),
-          ...(input.category === undefined ? {} : { category: input.category }),
-        })
-        .pipe(Effect.mapError(toQueueFailure));
-      return { items };
-    }),
-  ),
-  deva_decision_record: McpToolAccess.writesThreads(
-    (input) => [input.threadId],
-    (input) =>
-      Effect.gen(function* () {
-        const caller = yield* loadCaller();
-        const threadId = yield* resolveTargetThreadId(caller, input.threadId);
-        const visualArtifact = yield* ingestVisualArtifact(
-          threadId,
-          input.visualArtifact,
-          caller.limits.runtimeMode === "full-access",
-        );
-        const service = yield* CoordinatorQueueService.CoordinatorQueueService;
-        const decision = yield* service
-          .recordDecision({
+    ),
+    McpToolAccess.writesThreads(
+      (input) => (input.action === "add" ? [input.threadId] : []),
+      (input) =>
+        Effect.gen(function* () {
+          const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+          if (input.action === "dismiss") {
+            const id = yield* required(input.id, "id", input.action);
+            const result = yield* service
+              .dismissNeedsYou({
+                id,
+                ...(input.humanNote === undefined ? {} : { humanNote: input.humanNote }),
+              })
+              .pipe(Effect.mapError(toQueueFailure));
+            return { item: result.item };
+          }
+          const title = yield* required(input.title, "title", input.action);
+          const summary = yield* required(input.summary, "summary", input.action);
+          const category = yield* required(input.category, "category", input.action);
+          const caller = yield* loadCaller();
+          const threadId = yield* resolveTargetThreadId(caller, input.threadId);
+          const visualArtifact = yield* ingestVisualArtifact(
             threadId,
-            actor: input.actor,
-            category: input.category,
-            title: input.title,
-            chosenOption: input.chosenOption,
-            rationale: input.rationale,
-            alternatives: input.alternatives,
-            reversible: input.reversible,
-            visualArtifact,
-          })
-          .pipe(Effect.mapError(toQueueFailure));
-        return { decision };
-      }),
+            input.visualArtifact,
+            caller.limits.runtimeMode === "full-access",
+          );
+          const item = yield* service
+            .addNeedsYou({
+              threadId,
+              title,
+              summary,
+              category,
+              priority: input.priority,
+              options: input.options,
+              allowCustomAnswer: input.allowCustomAnswer,
+              defaultTaken: input.defaultTaken,
+              visualArtifact,
+            })
+            .pipe(Effect.mapError(toQueueFailure));
+          return { item };
+        }),
+    ),
   ),
-  deva_decision_override: McpToolAccess.writesThreads(
-    () => [],
-    (input) =>
+  deva_decision: McpToolAccess.either(
+    (input) => input.action === "list",
+    McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         const service = yield* CoordinatorQueueService.CoordinatorQueueService;
-        return yield* service
-          .overrideDecision({
-            id: input.id,
-            ...(input.expectedVersion === undefined
-              ? {}
-              : { expectedVersion: input.expectedVersion }),
-            overrideChoice: input.overrideChoice,
-            ...(input.overrideNote === undefined ? {} : { overrideNote: input.overrideNote }),
-            ...(input.steerThread === undefined ? {} : { steerThread: input.steerThread }),
+        const decisions = yield* service
+          .listDecisions({
+            ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+            ...(input.status === undefined ? {} : { status: input.status }),
+            ...(input.category === undefined ? {} : { category: input.category }),
           })
           .pipe(Effect.mapError(toQueueFailure));
+        return { decisions };
       }),
-  ),
-  deva_decision_list: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const service = yield* CoordinatorQueueService.CoordinatorQueueService;
-      const decisions = yield* service
-        .listDecisions({
-          ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
-          ...(input.status === undefined ? {} : { status: input.status }),
-          ...(input.category === undefined ? {} : { category: input.category }),
-        })
-        .pipe(Effect.mapError(toQueueFailure));
-      return { decisions };
-    }),
+    ),
+    McpToolAccess.writesThreads(
+      (input) => (input.action === "log" ? [input.threadId] : []),
+      (input) =>
+        Effect.gen(function* () {
+          const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+          if (input.action === "override") {
+            const id = yield* required(input.id, "id", input.action);
+            const overrideChoice = yield* required(
+              input.overrideChoice,
+              "overrideChoice",
+              input.action,
+            );
+            return yield* service
+              .overrideDecision({
+                id,
+                ...(input.expectedVersion === undefined
+                  ? {}
+                  : { expectedVersion: input.expectedVersion }),
+                overrideChoice,
+                ...(input.overrideNote === undefined ? {} : { overrideNote: input.overrideNote }),
+                ...(input.steerThread === undefined ? {} : { steerThread: input.steerThread }),
+              })
+              .pipe(Effect.mapError(toQueueFailure));
+          }
+          const title = yield* required(input.title, "title", input.action);
+          const chosenOption = yield* required(input.chosenOption, "chosenOption", input.action);
+          const rationale = yield* required(input.rationale, "rationale", input.action);
+          const caller = yield* loadCaller();
+          const threadId = yield* resolveTargetThreadId(caller, input.threadId);
+          const visualArtifact = yield* ingestVisualArtifact(
+            threadId,
+            input.visualArtifact,
+            caller.limits.runtimeMode === "full-access",
+          );
+          const decision = yield* service
+            .recordDecision({
+              threadId,
+              actor: input.actor,
+              category: input.category,
+              title,
+              chosenOption,
+              rationale,
+              alternatives: input.alternatives,
+              reversible: input.reversible,
+              visualArtifact,
+            })
+            .pipe(Effect.mapError(toQueueFailure));
+          return { decision };
+        }),
+    ),
   ),
 });

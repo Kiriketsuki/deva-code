@@ -174,17 +174,25 @@ const callTool = <Name extends keyof typeof CoordinatorQueuesToolkit.tools>(
     };
   }).pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
 
-it.effect("refuses read-only outside clients on all mutating tools while allowing list reads", () =>
+it.effect("refuses read-only outside clients on every write action while allowing list reads", () =>
   Effect.gen(function* () {
     const writeCalls = yield* Effect.all([
       callTool(
-        "deva_wait_add",
-        { threadId: fullAccessThreadId, label: "PR", kind: "pr", targetKey: "o/r#1" },
+        "deva_wait",
+        {
+          action: "add",
+          threadId: fullAccessThreadId,
+          label: "PR",
+          kind: "pr",
+          targetKey: "o/r#1",
+        },
         readOnlyClientScope,
       ),
+      callTool("deva_wait", { action: "resolve", id: "wait:x" as never }, readOnlyClientScope),
       callTool(
-        "deva_needs_you_add",
+        "deva_needs_you",
         {
+          action: "add",
           threadId: fullAccessThreadId,
           title: "Decide",
           summary: "Pick one",
@@ -192,14 +200,21 @@ it.effect("refuses read-only outside clients on all mutating tools while allowin
         },
         readOnlyClientScope,
       ),
+      callTool("deva_needs_you", { action: "dismiss", id: "ny:x" as never }, readOnlyClientScope),
       callTool(
-        "deva_decision_record",
+        "deva_decision",
         {
+          action: "log",
           threadId: fullAccessThreadId,
           title: "Choice",
           chosenOption: "A",
           rationale: "Because",
         },
+        readOnlyClientScope,
+      ),
+      callTool(
+        "deva_decision",
+        { action: "override", id: "dec:x" as never, overrideChoice: "B" },
         readOnlyClientScope,
       ),
     ]);
@@ -208,9 +223,49 @@ it.effect("refuses read-only outside clients on all mutating tools while allowin
       expect(outcome.result).toMatchObject({ code: "capability_denied" });
     }
 
-    const listOutcome = yield* callTool("deva_wait_list", {}, readOnlyClientScope);
-    assert.isFalse(listOutcome.isFailure);
-    expect(listOutcome.result).toEqual({ waits: [] });
+    const lists = yield* Effect.all([
+      callTool("deva_wait", { action: "list" }, readOnlyClientScope),
+      callTool("deva_needs_you", { action: "list" }, readOnlyClientScope),
+      callTool("deva_decision", { action: "list" }, readOnlyClientScope),
+    ]);
+    for (const outcome of lists) assert.isFalse(outcome.isFailure);
+    expect(lists.map((outcome) => outcome.result)).toEqual([
+      { waits: [] },
+      { items: [] },
+      { decisions: [] },
+    ]);
+  }).pipe(Effect.provide(makeTestLayer())),
+);
+
+it.effect("rejects a write action that omits its required fields", () =>
+  Effect.gen(function* () {
+    const scope = threadScope(fullAccessThreadId);
+    const outcomes = yield* Effect.all([
+      callTool("deva_wait", { action: "add", label: "CI" }, scope),
+      callTool("deva_wait", { action: "resolve" }, scope),
+      callTool("deva_needs_you", { action: "add", title: "Pick" }, scope),
+      callTool("deva_needs_you", { action: "dismiss" }, scope),
+      callTool("deva_decision", { action: "log", title: "Choice" }, scope),
+      callTool("deva_decision", { action: "override", id: "dec:x" as never }, scope),
+    ]);
+    for (const outcome of outcomes) {
+      assert.isTrue(outcome.isFailure);
+      expect(outcome.result).toMatchObject({ code: "invalid_request" });
+    }
+
+    const added = yield* callTool(
+      "deva_wait",
+      { action: "add", label: "CI", kind: "pr", targetKey: "o/r#2" },
+      scope,
+    );
+    const waitId = (added.result as { readonly wait: { readonly id: string } }).wait.id;
+    const reopened = yield* callTool(
+      "deva_wait",
+      { action: "resolve", id: waitId as never, status: "open" },
+      scope,
+    );
+    assert.isTrue(reopened.isFailure);
+    expect(reopened.result).toMatchObject({ code: "invalid_request" });
   }).pipe(Effect.provide(makeTestLayer())),
 );
 
@@ -218,8 +273,9 @@ it.effect("refuses local HTML and image file paths from non-full-access threads"
   Effect.gen(function* () {
     const scope = threadScope(autoModeThreadId);
     const htmlPathOutcome = yield* callTool(
-      "deva_needs_you_add",
+      "deva_needs_you",
       {
+        action: "add",
         title: "UI mockup",
         summary: "Pick variant",
         category: "ui",
@@ -236,8 +292,9 @@ it.effect("refuses local HTML and image file paths from non-full-access threads"
     expect(htmlPathOutcome.result).toMatchObject({ code: "capability_denied" });
 
     const imagePathOutcome = yield* callTool(
-      "deva_needs_you_add",
+      "deva_needs_you",
       {
+        action: "add",
         title: "UI screenshot",
         summary: "Pick variant",
         category: "ui",
@@ -271,8 +328,9 @@ it.effect(
       });
 
       const missingVisual = yield* callTool(
-        "deva_needs_you_add",
+        "deva_needs_you",
         {
+          action: "add",
           title: "Button alignment",
           summary: "Left or right?",
           category: "ui",
@@ -284,8 +342,9 @@ it.effect(
 
       const html = "<!doctype html><html><body><p>Option A vs Option B</p></body></html>";
       const created = yield* callTool(
-        "deva_needs_you_add",
+        "deva_needs_you",
         {
+          action: "add",
           title: "Button alignment",
           summary: "Left or right?",
           category: "ui",
@@ -327,7 +386,7 @@ it.effect(
 );
 
 it.effect(
-  "completes full CRUD round-trips for waits, needs_you, decisions, and local image ingestion",
+  "completes round-trips for waits, needs-you items, decisions, and local image ingestion",
   () =>
     Effect.gen(function* () {
       const scope = threadScope(fullAccessThreadId);
@@ -335,16 +394,21 @@ it.effect(
       const path = yield* Path.Path;
       const config = yield* ServerConfig.ServerConfig;
 
-      // Waits round-trip
       const addedWait = yield* callTool(
-        "deva_wait_add",
-        { label: "CI build", kind: "pr", targetKey: "deva/repo#29", wakeOnResolve: false },
+        "deva_wait",
+        {
+          action: "add",
+          label: "CI build",
+          kind: "pr",
+          targetKey: "deva/repo#29",
+          wakeOnResolve: false,
+        },
         scope,
       );
       assert.isFalse(addedWait.isFailure);
       const waitId = (addedWait.result as { readonly wait: { readonly id: string } }).wait.id;
 
-      const listedWaits = yield* callTool("deva_wait_list", { status: "open" }, scope);
+      const listedWaits = yield* callTool("deva_wait", { action: "list", status: "open" }, scope);
       assert.isFalse(listedWaits.isFailure);
       assert.strictEqual(
         (listedWaits.result as { readonly waits: ReadonlyArray<unknown> }).waits.length,
@@ -352,17 +416,17 @@ it.effect(
       );
 
       const resolvedWait = yield* callTool(
-        "deva_wait_resolve",
-        { id: waitId as never, resolutionSummary: "Green" },
+        "deva_wait",
+        { action: "resolve", id: waitId as never, resolutionSummary: "Green" },
         scope,
       );
       assert.isFalse(resolvedWait.isFailure);
       expect(resolvedWait.result).toMatchObject({ wait: { id: waitId, status: "resolved" } });
 
-      // Needs-you resolve + dismiss round-trip
-      const ny1 = yield* callTool(
-        "deva_needs_you_add",
+      const ny = yield* callTool(
+        "deva_needs_you",
         {
+          action: "add",
           title: "API shape",
           summary: "REST or RPC?",
           category: "architecture",
@@ -373,43 +437,34 @@ it.effect(
         },
         scope,
       );
-      const ny1Id = (ny1.result as { readonly item: { readonly id: string } }).item.id;
-      const ny1Resolved = yield* callTool(
-        "deva_needs_you_resolve",
-        { id: ny1Id as never, optionId: "rpc", humanNote: "Consistent with app" },
+      assert.isFalse(ny.isFailure);
+      const nyId = (ny.result as { readonly item: { readonly id: string } }).item.id;
+      const openItems = yield* callTool(
+        "deva_needs_you",
+        { action: "list", status: "open" },
         scope,
       );
-      assert.isFalse(ny1Resolved.isFailure);
-      expect(ny1Resolved.result).toMatchObject({
-        item: { id: ny1Id, status: "resolved", chosenOptionId: "rpc", steerStatus: "sent" },
-        decision: { sourceNeedsYouId: ny1Id, chosenOption: "WS RPC" },
-      });
+      expect(openItems.result).toMatchObject({ items: [{ id: nyId }] });
 
-      const ny2 = yield* callTool(
-        "deva_needs_you_add",
-        { title: "Optional polish", summary: "Skip?", category: "other" },
+      const nyDismissed = yield* callTool(
+        "deva_needs_you",
+        { action: "dismiss", id: nyId as never, humanNote: "Handled already" },
         scope,
       );
-      const ny2Id = (ny2.result as { readonly item: { readonly id: string } }).item.id;
-      const ny2Dismissed = yield* callTool(
-        "deva_needs_you_resolve",
-        { id: ny2Id as never, status: "dismissed", humanNote: "Handled already" },
-        scope,
-      );
-      assert.isFalse(ny2Dismissed.isFailure);
-      expect(ny2Dismissed.result).toMatchObject({ item: { id: ny2Id, status: "dismissed" } });
+      assert.isFalse(nyDismissed.isFailure);
+      expect(nyDismissed.result).toMatchObject({ item: { id: nyId, status: "dismissed" } });
 
-      const nyList = yield* callTool("deva_needs_you_list", { status: "open" }, scope);
+      const nyList = yield* callTool("deva_needs_you", { action: "list", status: "open" }, scope);
       expect(nyList.result).toEqual({ items: [] });
 
-      // Decision record with local image ingestion + override round-trip
       const tempDir = yield* fs.makeTempDirectory({ prefix: "t3-coord-img-" });
       const imgPath = path.join(tempDir, "preview.png");
       yield* fs.writeFile(imgPath, TINY_PNG);
 
-      const recordedDecision = yield* callTool(
-        "deva_decision_record",
+      const loggedDecision = yield* callTool(
+        "deva_decision",
         {
+          action: "log",
           title: "Card density",
           chosenOption: "Compact",
           rationale: "Fits 3 columns",
@@ -418,9 +473,9 @@ it.effect(
         },
         scope,
       );
-      assert.isFalse(recordedDecision.isFailure);
+      assert.isFalse(loggedDecision.isFailure);
       const decision = (
-        recordedDecision.result as {
+        loggedDecision.result as {
           readonly decision: {
             readonly id: string;
             readonly version: number;
@@ -446,8 +501,9 @@ it.effect(
       );
 
       const overridden = yield* callTool(
-        "deva_decision_override",
+        "deva_decision",
         {
+          action: "override",
           id: decision.id as never,
           expectedVersion: decision.version,
           overrideChoice: "Comfortable",
@@ -467,25 +523,29 @@ it.effect(
       });
 
       const decisionsList = yield* callTool(
-        "deva_decision_list",
-        { threadId: fullAccessThreadId },
+        "deva_decision",
+        { action: "list", threadId: fullAccessThreadId },
         scope,
       );
       assert.isFalse(decisionsList.isFailure);
-      assert.strictEqual(
-        (decisionsList.result as { readonly decisions: ReadonlyArray<unknown> }).decisions.length,
-        2,
-      );
+      expect(decisionsList.result).toMatchObject({
+        decisions: [{ id: decision.id, status: "overridden" }],
+      });
     }).pipe(Effect.provide(makeTestLayer())),
 );
 
-it.effect("keeps all 9 coordinator queue tools deferred and discoverable via tool_search", () =>
+it.effect("keeps the three coordinator queue tools deferred and discoverable by search", () =>
   Effect.gen(function* () {
     const searchable = Object.values(CoordinatorQueuesToolkit.tools).map((tool) => ({
       name: tool.name,
       description: tool.description ?? "",
       inputSchema: advertisedJsonSchema(tool),
     }));
+    expect(searchable.map((tool) => tool.name)).toEqual([
+      "deva_wait",
+      "deva_needs_you",
+      "deva_decision",
+    ]);
     const exposure = McpToolExposure.make(
       () => searchable,
       () => Effect.void,
@@ -497,17 +557,15 @@ it.effect("keeps all 9 coordinator queue tools deferred and discoverable via too
       assert.isFalse(exposure.isListed(sessionId, tool.name, "deferred-proxy"));
     }
 
-    for (const [query, expectedPrefix] of [
-      ["wait", "deva_wait_"],
-      ["needs_you", "deva_needs_you_"],
-      ["decision", "deva_decision_"],
-      ["coordinator", "deva_"],
-      ["queue", "deva_"],
+    for (const [query, expected] of [
+      ["wait", "deva_wait"],
+      ["needs_you", "deva_needs_you"],
+      ["decision", "deva_decision"],
     ] as const) {
       const results = yield* exposure.search(sessionId, query, { mode: "deferred-proxy" });
       assert.isTrue(
-        results.some((tool) => tool.name.startsWith(expectedPrefix)),
-        `Expected query "${query}" to find tools starting with "${expectedPrefix}"`,
+        results.some((tool) => tool.name === expected),
+        `Expected query "${query}" to find "${expected}"`,
       );
     }
   }),

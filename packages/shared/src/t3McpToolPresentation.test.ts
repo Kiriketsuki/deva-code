@@ -54,6 +54,11 @@ describe("resolveT3McpSummaryAction", () => {
     expect(resolveT3McpSummaryAction("deva_thread_transfer", { action: "status" })).toBe(
       "thread-transfers",
     );
+    expect(resolveT3McpSummaryAction("deva_wait", { action: "list" })).toBe("queue-list");
+    expect(resolveT3McpSummaryAction("deva_needs_you", { action: "list" })).toBe("question-list");
+    expect(resolveT3McpToolPresentation("deva_decision", { action: "log" })?.displayName).toBe(
+      "Log a coordinator decision",
+    );
     expect(resolveT3McpSummaryAction("deva_thread_configure", {})).toBe("thread-configuration");
     expect(resolveT3McpSummaryAction("schedule_task", { scheduledTaskId: "task-1" })).toBe(
       "schedule-update",
