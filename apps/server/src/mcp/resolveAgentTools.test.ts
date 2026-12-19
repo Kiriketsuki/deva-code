@@ -1,4 +1,5 @@
 import {
+  type CentralSkillSummary,
   DEFAULT_SERVER_SETTINGS,
   ProjectId,
   ProviderInstanceId,
@@ -90,6 +91,89 @@ describe("listAgentTools", () => {
     expect(
       resolveAgentTools(settings, projectId, overrides).servers.map((server) => server.name),
     ).toEqual(["github", "tracker"]);
+  });
+
+  it("merges registry and native skills under project > central > native with zero duplicates", () => {
+    const registrySkills: ReadonlyArray<CentralSkillSummary> = [
+      {
+        id: "shared-skill",
+        name: "shared-skill",
+        description: "Central version",
+        tags: [],
+        triggers: [],
+        source: "central",
+        skillPath: "/central/shared-skill/SKILL.md",
+        companionFiles: [],
+        shadowedSources: [],
+        settingsEnabled: true,
+        enabled: true,
+        providers: [],
+      },
+      {
+        id: "project-wins",
+        name: "Project-Wins",
+        description: "Project version",
+        tags: [],
+        triggers: [],
+        source: "project",
+        skillPath: "/repo/.agents/skills/project-wins/SKILL.md",
+        companionFiles: [],
+        shadowedSources: ["central"],
+        settingsEnabled: true,
+        enabled: true,
+        providers: [],
+      },
+      {
+        id: "project-wins-central",
+        name: "project-wins",
+        description: "Central version shadowed by project",
+        tags: [],
+        triggers: [],
+        source: "central",
+        skillPath: "/central/project-wins/SKILL.md",
+        companionFiles: [],
+        shadowedSources: [],
+        settingsEnabled: true,
+        enabled: true,
+        providers: [],
+      },
+    ];
+
+    const listed = listAgentTools({
+      settings,
+      projectId,
+      overrides: undefined,
+      providers: [
+        provider(claude, [skill("shared-skill"), skill("project-wins"), skill("native-only")]),
+      ],
+      registrySkills,
+    });
+
+    expect(listed.skills).toEqual([
+      {
+        name: "native-only",
+        source: "native",
+        providers: [claude],
+        settingsEnabled: true,
+        enabled: true,
+      },
+      {
+        name: "Project-Wins",
+        description: "Project version",
+        source: "project",
+        providers: [claude],
+        settingsEnabled: true,
+        enabled: true,
+      },
+      {
+        name: "shared-skill",
+        description: "Central version",
+        source: "central",
+        providers: [claude],
+        settingsEnabled: true,
+        enabled: true,
+      },
+    ]);
   });
 });
 

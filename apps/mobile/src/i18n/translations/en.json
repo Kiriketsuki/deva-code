@@ -2515,6 +2515,9 @@
   "d1b6ae22b856c2b1": "schedule",
   "2a2660f4ff5ab85f": "recurring",
   "ce60d0ef054940d7": "webhook",
+  "6f6018edd7df132a": "skills",
+  "0f6d9753898352af": "central",
+  "d74468dc471a3d67": "roots",
   "6eefc4a4a2fea182": "Code",
   "ecba5df38e97ffdd": "Projects",
   "820956969bef9b61": "project",
@@ -6152,6 +6155,86 @@
       {
         "one": ["Tried to review ", ["count"], " pull request"],
         "other": ["Tried to review ", ["count"], " pull requests"]
+      }
+    ]
+  ],
+  "1d03623f00caa2ad": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Listed skills ", ["count"], " time"],
+        "other": ["Listed skills ", ["count"], " times"]
+      }
+    ]
+  ],
+  "8d3e3501a562661d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to list skills ", ["count"], " time"],
+        "other": ["Tried to list skills ", ["count"], " times"]
+      }
+    ]
+  ],
+  "d0a1afcc67bc57a3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Searched skills ", ["count"], " time"],
+        "other": ["Searched skills ", ["count"], " times"]
+      }
+    ]
+  ],
+  "3b4e93015b50b490": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to search skills ", ["count"], " time"],
+        "other": ["Tried to search skills ", ["count"], " times"]
+      }
+    ]
+  ],
+  "f0da123dcfec9a07": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read ", ["count"], " skill"],
+        "other": ["Read ", ["count"], " skills"]
+      }
+    ]
+  ],
+  "114ab0548727a566": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read ", ["count"], " skill"],
+        "other": ["Tried to read ", ["count"], " skills"]
+      }
+    ]
+  ],
+  "964e71a31511321d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read ", ["count"], " skill file"],
+        "other": ["Read ", ["count"], " skill files"]
+      }
+    ]
+  ],
+  "29387023f3284eb9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read ", ["count"], " skill file"],
+        "other": ["Tried to read ", ["count"], " skill files"]
       }
     ]
   ],
@@ -10947,6 +11030,54 @@
     },
     " and cannot be changed here."
   ],
+  "0e40afc9b250553b": "Project",
+  "73bb066a20687bc5": "Central",
+  "e65e83ed3946d018": "Native",
+  "19a96f970a3c7b8c": "All",
+  "1c234c173c90aebb": "Could not reload skills",
+  "977c9d6442169bf5": "Could not update skill roots",
+  "84e299aa653313a5": "That skill root is already configured",
+  "e4fe892d11047351": "Could not update skill status",
+  "b1ed921e6a6f88a4": "Could not read skill file.",
+  "99a7e769ad6a0185": "Central skill roots",
+  "13e36948195afca6": [
+    "Project skills override central skills, which override native provider skills on ",
+    ["environment"],
+    "."
+  ],
+  "db556cb69d841941": "Skill root path",
+  "a5a93f30d803ba21": "/path/to/skills",
+  "810628e99551d796": "Skill root label",
+  "79c09237e8933bda": "Optional label",
+  "29ac0d4be8c92d0c": "Add root",
+  "cc423ba542c74378": "Reload",
+  "589be0a73d43002e": "Loaded skills",
+  "56b74515b80d312a": "Search skills",
+  "b83fcc5d3e939c8a": "Clear skill search",
+  "0635b2d5968758f7": "Inspect",
+  "4fbefb1c7c9b4642": [["count"], " skills"],
+  "9bbb87340c2eac18": "Directory not found",
+  "bfb32da66c45e613": "Permission required",
+  "b2697680e8dd5519": "This session lacks permission to read the skills registry.",
+  "974fd38e55653f12": "No skill roots reported yet.",
+  "48c9f7a8987e8cc2": "Loading skills…",
+  "5089c2a8c00f5151": "Could not load skills from this environment.",
+  "16d2f0c5a8c262a3": "No matching skills.",
+  "aca4a0b9d8978264": [
+    "Overrides ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "394dc29864121e0f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " companion files"
+  ],
+  "d3d9829ec9b5cff4": "Reading skill file…",
   "ce2136b36f87b655": "Connect this environment to change its settings.",
   "982f001ae8ae0e6c": "Add dynamic workflows to mobile",
   "1b3952af39e1aec8": "Layout",
@@ -12546,6 +12677,11 @@
   "140118abcfb24271": "Recording video",
   "551ac50634a4b00e": "Record video",
   "3191668c53a48a74": "Stop recording video",
+  "8f8e68974908693e": "App",
+  "5dbdd54325665f31": "Repo",
+  "fafab0bfb3ad9d97": "Personal",
+  "73c7d011dc4a1460": "System",
+  "4cf90ccc4f8b70f1": "Unlock on send",
   "b3e9819921187846": "Could not open the camera.",
   "9cbfb8fc9be6b579": ["Watching pull requests ", ["references"]],
   "8aa9ad39cfb09049": "Relay is limiting agent activity updates from this environment.",
@@ -12763,6 +12899,62 @@
         "inProgress": "Searching Deva tools",
         "other": "Searching Deva tools",
         "stopped": "Stopped searching Deva tools"
+      }
+    ]
+  ],
+  "bdcbdfc558fe00ed": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Listed skills",
+        "declined": "Declined to list skills",
+        "failed": "Failed to list skills",
+        "inProgress": "Listing skills",
+        "other": "Listing skills",
+        "stopped": "Stopped listing skills"
+      }
+    ]
+  ],
+  "a30a6f3baa9e02a1": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Searched skills",
+        "declined": "Declined to search skills",
+        "failed": "Failed to search skills",
+        "inProgress": "Searching skills",
+        "other": "Searching skills",
+        "stopped": "Stopped searching skills"
+      }
+    ]
+  ],
+  "b3c99034b4459f6c": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Read a skill",
+        "declined": "Declined to read a skill",
+        "failed": "Failed to read a skill",
+        "inProgress": "Reading a skill",
+        "other": "Reading a skill",
+        "stopped": "Stopped reading a skill"
+      }
+    ]
+  ],
+  "6ed6fa6ff21eb2bd": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Read a skill file",
+        "declined": "Declined to read a skill file",
+        "failed": "Failed to read a skill file",
+        "inProgress": "Reading a skill file",
+        "other": "Reading a skill file",
+        "stopped": "Stopped reading a skill file"
       }
     ]
   ],

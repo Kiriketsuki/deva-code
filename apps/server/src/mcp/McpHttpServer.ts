@@ -91,6 +91,9 @@ import { ExternalImportToolkit } from "./toolkits/externalImport/tools.ts";
 import * as ExternalImportHandlers from "./toolkits/externalImport/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
+import { SkillsToolkit } from "./toolkits/skills/tools.ts";
+import * as SkillsHandlers from "./toolkits/skills/handlers.ts";
+import * as SkillsResources from "./toolkits/skills/resources.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -918,6 +921,49 @@ const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, Workflow
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
+export const layerSkillsToolkit = servedToolkitRegistration(SkillsToolkit, SkillsHandlers.layer);
+
+export const layerSkillsResources = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const { skills, readDocument, readCompanionFile } =
+      yield* SkillsResources.makeSkillResourceHandlers();
+
+    yield* server.addResourceTemplate({
+      template: {
+        uriTemplate: "skill://{id}/SKILL.md",
+        name: "skill-document",
+        description: "Primary SKILL.md document for a skill.",
+        mimeType: "text/markdown",
+      },
+      annotations: Context.empty(),
+      routerPath: "skill::/:0/SKILL.md",
+      completions: {},
+      handle: (uri) => readDocument(uri),
+    });
+
+    yield* server.addResourceTemplate({
+      template: {
+        uriTemplate: "skill://{id}/{+relpath}",
+        name: "skill-companion-file",
+        description: "Companion file inside a skill directory.",
+      },
+      annotations: Context.empty(),
+      routerPath: "skill::/:0/*",
+      completions: {},
+      handle: (uri) => readCompanionFile(uri),
+    });
+
+    const skillChanges = yield* skills.subscribeChanges;
+    yield* skillChanges.pipe(
+      Stream.runForEach(() =>
+        server.notifications["notifications/resources/list_changed"]({}).pipe(Effect.ignore),
+      ),
+      Effect.forkScoped,
+    );
+  }),
+);
+
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeToolkit,
   WorktreeHandlers.layer,
@@ -1008,6 +1054,7 @@ export const layerTools = Layer.mergeAll(
   layerExternalImportToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
+  layerSkillsToolkit,
 );
 
 const enabledWhenFallbackClient = {
@@ -1296,5 +1343,5 @@ export const layerMilestoneEvents = Layer.effectDiscard(
 );
 
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents),
+  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents, layerSkillsResources),
 );

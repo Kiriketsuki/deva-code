@@ -26,6 +26,8 @@ import {
   useQuestionAttachmentPreparation,
 } from "../../questionAttachments";
 import type {
+  CentralSkillSummary,
+  SkillsRegistryListResult,
   KeybindingCommand,
   AssistantCitation,
   ComposerContextId,
@@ -60,6 +62,7 @@ import {
 import type { EnvironmentConnectionPresentation } from "@deva/client-runtime/connection";
 import {
   executeAtomQuery,
+  runAtomCommand,
   settlePromise,
   squashAtomCommandFailure,
 } from "@deva/client-runtime/state/runtime";
@@ -303,10 +306,14 @@ import {
 } from "@deva/client-runtime/state/composer-dispatch";
 import { parseCodexFeedbackCommand } from "@deva/client-runtime/state/threads";
 import {
+  mergeRegistryAndProviderSkills,
   providerSkillInstructions,
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
 } from "@deva/client-runtime/providerSkills";
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { serverEnvironment } from "../../state/server";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { Kbd } from "../ui/kbd";
 import {
@@ -613,6 +620,10 @@ const LazyComposerAddProviderDialog = lazy(() =>
 );
 
 const NO_PROVIDER_SKILLS: ServerProvider["skills"] = [];
+const NO_CENTRAL_SKILLS: ReadonlyArray<CentralSkillSummary> = [];
+const IDLE_SKILLS_REGISTRY_ATOM: Atom.Atom<
+  AsyncResult.AsyncResult<SkillsRegistryListResult, never>
+> = Atom.make(AsyncResult.initial<SkillsRegistryListResult, never>());
 const NO_PROVIDER_SLASH_COMMANDS: ServerProvider["slashCommands"] = [];
 
 // Component-local cursor clamp cache: avoids re-tokenizing unchanged prompts on caret moves
@@ -1166,9 +1177,30 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         (multipleModelSelections === null ? providerSendBlockReason : null)));
   const isSendDisabled = sendDisabledReason !== null;
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
-  const selectedProviderSkills = selectedProviderStatus
+  const nativeProviderSkills = selectedProviderStatus
     ? resolveProviderSkillsForCwd(selectedProviderStatus, gitCwd)
     : NO_PROVIDER_SKILLS;
+  const canReadSkillsRegistry = useAtomValue(
+    serverEnvironment.skillsRegistryList.permissionAtom(environmentId),
+  );
+  const centralSkillsResult = useAtomValue(
+    canReadSkillsRegistry
+      ? serverEnvironment.skillsRegistryCatalog({
+          environmentId,
+          input: {
+            ...(gitCwd ? { cwd: gitCwd } : {}),
+            ...(activeProjectId ? { projectId: activeProjectId } : {}),
+            ...(activeThreadId ? { threadId: activeThreadId } : {}),
+          },
+        })
+      : IDLE_SKILLS_REGISTRY_ATOM,
+  );
+  const centralRegistrySkills =
+    centralSkillsResult._tag === "Success" ? centralSkillsResult.value.skills : NO_CENTRAL_SKILLS;
+  const selectedProviderSkills = mergeRegistryAndProviderSkills(
+    centralRegistrySkills,
+    nativeProviderSkills,
+  );
   const selectedProviderSlashCommands = selectedProviderStatus
     ? resolveProviderSlashCommandsForCwd(selectedProviderStatus, gitCwd)
     : NO_PROVIDER_SLASH_COMMANDS;
@@ -2315,25 +2347,49 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
     if (item.type === "skill") {
       if (snapshot.value[trigger.rangeStart] === ":") {
-        if (!environmentId || !gitCwd) return;
+        const useCentralRead = item.skill.source === "central" || item.skill.source === "project";
+        if (!environmentId || (!useCentralRead && !gitCwd)) return;
         const workKey = attachmentTargetKey;
         if (pendingDraftWork.has(workKey)) return;
         void pendingDraftWork.readSkillText(workKey, async () => {
-          const result = await executeAtomQuery(
-            appAtomRegistry,
-            projectEnvironment.readFile({
-              environmentId,
-              input: { cwd: gitCwd, relativePath: item.skill.path },
-            }),
-            { refresh: true, signal: AbortSignal.timeout(15_000) },
-          );
+          const instructions = useCentralRead
+            ? await runAtomCommand(
+                appAtomRegistry,
+                serverEnvironment.skillsRead,
+                {
+                  environmentId,
+                  input: {
+                    id: item.skill.name,
+                    ...(gitCwd ? { cwd: gitCwd } : {}),
+                    ...(activeProjectId ? { projectId: activeProjectId } : {}),
+                  },
+                },
+                { reportFailure: false },
+              ).then((result) =>
+                result._tag === "Success"
+                  ? providerSkillInstructions({
+                      contents: result.value.content,
+                      exists: true,
+                      truncated: result.value.truncated,
+                    })
+                  : null,
+              )
+            : await executeAtomQuery(
+                appAtomRegistry,
+                projectEnvironment.readFile({
+                  environmentId,
+                  input: { cwd: gitCwd!, relativePath: item.skill.path },
+                }),
+                { refresh: true, signal: AbortSignal.timeout(15_000) },
+              ).then((result) =>
+                result._tag === "Success" ? providerSkillInstructions(result.value) : null,
+              );
           insertSkillText({
-            sessionKey: `${environmentId}:${gitCwd}:${composerSessionKey}`,
+            sessionKey: `${environmentId}:${gitCwd ?? ""}:${composerSessionKey}`,
             targetKey: workKey,
             prompt: snapshot.value,
             trigger,
-            instructions:
-              result._tag === "Success" ? providerSkillInstructions(result.value) : null,
+            instructions,
           });
         });
         return;

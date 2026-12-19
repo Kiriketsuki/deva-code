@@ -12,7 +12,7 @@ import type {
 } from "@deva/contracts";
 import type { ComposerTriggerKind } from "@deva/shared/composerTrigger";
 import { formatProviderSkillDisplayName } from "@deva/shared/inlineSkills";
-import { type M, msg, useMessages } from "gt-react-native";
+import { type M, type Msg, msg, useMessages } from "gt-react-native";
 import { memo } from "react";
 import { Pressable, ScrollView, StyleSheet, View, type ViewStyle } from "react-native";
 
@@ -116,10 +116,25 @@ const SKILL_SOURCE_SYMBOL_BY_KIND: Record<ProviderSkillSourceKind, AppSymbolName
   app: "square.grid.2x2",
   repo: "folder",
   project: "folder",
+  central: "doc.text",
   personal: "person.crop.circle",
   system: "gearshape",
   other: "cube",
 };
+
+const SKILL_SOURCE_LABEL_BY_KIND: Record<ProviderSkillSourceKind, string | Msg> = {
+  app: msg({ context: "skill source badge" })`App`,
+  repo: msg({ context: "skill source badge" })`Repo`,
+  project: msg({ context: "skill source badge" })`Project`,
+  central: msg({ context: "skill source badge" })`Central`,
+  personal: msg({ context: "skill source badge" })`Personal`,
+  system: msg({ context: "skill source badge" })`System`,
+  other: msg({ context: "skill source badge" })`Native`,
+};
+
+const SKILL_UNLOCK_ON_SEND_LABEL = msg({
+  context: "skill composer badge",
+})`Unlock on send`;
 
 function itemIcon(item: ComposerCommandItem, m: M): AppSymbolName | null {
   switch (item.type) {
@@ -239,6 +254,22 @@ const CommandRow = memo(function CommandRow(props: {
         <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
           {props.item.description}
         </Text>
+      ) : null}
+      {props.item.type === "skill" ? (
+        <View className="ms-auto flex-row items-center gap-1.5">
+          {props.item.skill.templateLocked === true ? (
+            <View className="rounded-sm border border-border px-1.5 py-0.5">
+              <Text className="text-3xs font-t3-medium text-foreground-muted">
+                {m(SKILL_UNLOCK_ON_SEND_LABEL)}
+              </Text>
+            </View>
+          ) : null}
+          <View className="rounded-sm bg-secondary px-1.5 py-0.5">
+            <Text className="text-3xs font-t3-medium text-secondary-foreground">
+              {m(SKILL_SOURCE_LABEL_BY_KIND[resolveProviderSkillSourceKind(props.item.skill)])}
+            </Text>
+          </View>
+        </View>
       ) : null}
     </Pressable>
   );

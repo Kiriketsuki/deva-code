@@ -2716,6 +2716,106 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "skill-list": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Listed skills ${{ count }} time`,
+                other: part`Listed skills ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to list skills ${{ count }} time`,
+                other: part`Tried to list skills ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "skill-search": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Searched skills ${{ count }} time`,
+                other: part`Searched skills ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to search skills ${{ count }} time`,
+                other: part`Tried to search skills ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "skill-read": {
+      const count = countEntities(entityIds("id"));
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Read ${{ count }} skill`,
+                other: part`Read ${{ count }} skills`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to read ${{ count }} skill`,
+                other: part`Tried to read ${{ count }} skills`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "skill-read-file": {
+      const count = countEntities(
+        selected.map((call) => {
+          const skillId = id(call.input?.id);
+          const rel = id(call.input?.relativePath);
+          return skillId === undefined && rel === undefined
+            ? undefined
+            : `${skillId ?? ""}\n${rel ?? ""}`;
+        }),
+      );
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Read ${{ count }} skill file`,
+                other: part`Read ${{ count }} skill files`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to read ${{ count }} skill file`,
+                other: part`Tried to read ${{ count }} skill files`,
+              },
+            )}`,
+          );
+      break;
+    }
   }
   return { label, failedCount };
 }

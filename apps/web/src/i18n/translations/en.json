@@ -2563,6 +2563,86 @@
       }
     ]
   ],
+  "1d03623f00caa2ad": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Listed skills ", ["count"], " time"],
+        "other": ["Listed skills ", ["count"], " times"]
+      }
+    ]
+  ],
+  "8d3e3501a562661d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to list skills ", ["count"], " time"],
+        "other": ["Tried to list skills ", ["count"], " times"]
+      }
+    ]
+  ],
+  "d0a1afcc67bc57a3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Searched skills ", ["count"], " time"],
+        "other": ["Searched skills ", ["count"], " times"]
+      }
+    ]
+  ],
+  "3b4e93015b50b490": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to search skills ", ["count"], " time"],
+        "other": ["Tried to search skills ", ["count"], " times"]
+      }
+    ]
+  ],
+  "f0da123dcfec9a07": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read ", ["count"], " skill"],
+        "other": ["Read ", ["count"], " skills"]
+      }
+    ]
+  ],
+  "114ab0548727a566": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read ", ["count"], " skill"],
+        "other": ["Tried to read ", ["count"], " skills"]
+      }
+    ]
+  ],
+  "964e71a31511321d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read ", ["count"], " skill file"],
+        "other": ["Read ", ["count"], " skill files"]
+      }
+    ]
+  ],
+  "29387023f3284eb9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read ", ["count"], " skill file"],
+        "other": ["Tried to read ", ["count"], " skill files"]
+      }
+    ]
+  ],
   "5887433c45d03e78": "Thread copied",
   "f8dd92a3549f906f": "Failed to copy thread",
   "86dc00963b0c0848": "PR link copied",
@@ -9260,12 +9340,15 @@
   "03932b8b4db32023": "Repo Skill",
   "0e40afc9b250553b": "Project",
   "e77138751ebb3336": "Project Skill",
+  "73bb066a20687bc5": "Central",
+  "1e88ba2107c9f823": "Central Skill",
   "fafab0bfb3ad9d97": "Personal",
   "d97769037cd3f5c1": "Personal Skill",
   "73c7d011dc4a1460": "System",
   "aa1023c0da042671": "System Skill",
   "6f176bfd1cc995af": "Provider",
   "a0723eefb9a880c7": "Provider Skill",
+  "4cf90ccc4f8b70f1": "Unlock on send",
   "cd358c393d027b01": "No skills found. Try / to browse provider commands.",
   "9b58ae686ab3c847": "No matching files or folders.",
   "c073826b4a985c97": "No matching command.",
@@ -18333,6 +18416,67 @@
   "fa7abddc6635a0c7": "Preview",
   "25432b92f63341de": "Randomize",
   "819b8358f449c6c2": "Row height",
+  "e65e83ed3946d018": "Native",
+  "8ae0b0ba0a2ec654": "All sources",
+  "99a7e769ad6a0185": "Central skill roots",
+  "9e872ae6db1e5525": "Select an environment",
+  "2c205338c24ed775": "Connect an environment to manage its central skill roots and loaded skills.",
+  "1c234c173c90aebb": "Could not reload skills",
+  "977c9d6442169bf5": "Could not update skill roots",
+  "84e299aa653313a5": "That skill root is already configured",
+  "e4fe892d11047351": "Could not update skill status",
+  "b1ed921e6a6f88a4": "Could not read skill file.",
+  "f5275f6eea44f80c": "Directories scanned for shared SKILL.md files. Project skills override central skills, which override native provider skills.",
+  "023e15e42057458e": "Permission required",
+  "7973199d13cda106": "This connection lacks permission to read the skills registry on the selected environment.",
+  "f2caa73febca8c9d": "No skill roots reported",
+  "e7020f4ca67fa28f": "Reload the registry or add a custom root directory below.",
+  "015f978e7a71bf0c": "Add skill root",
+  "503f5dd708aae842": "Register an additional directory containing skill subfolders with SKILL.md files.",
+  "db556cb69d841941": "Skill root path",
+  "a5a93f30d803ba21": "/path/to/skills",
+  "810628e99551d796": "Skill root label",
+  "79c09237e8933bda": "Optional label",
+  "589be0a73d43002e": "Loaded skills",
+  "2c7eddb267e9559d": "Skills discovered across project directories, central roots, and native provider catalogs.",
+  "b093ffe5d41c1019": "Filter skills",
+  "56b74515b80d312a": "Search skills",
+  "f66fc92df602b7d6": "Filter by source",
+  "8e448534ea8837d0": "Could not load skills",
+  "feb33d29676d0ff9": "Check the connection to this environment and try reloading.",
+  "8c8283a5cd8c1d79": "No matching skills",
+  "7fab7b76f4ed2254": "Adjust your search or source filter, or add a central skill root above.",
+  "bf38f9268b8008e2": ["Enable root ", ["path"]],
+  "e6a897f9b9ef0061": ["Remove root ", ["path"]],
+  "e9a97fc59998c36e": "Add root",
+  "48c9f7a8987e8cc2": "Loading skills…",
+  "aca4a0b9d8978264": [
+    "Overrides ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "394dc29864121e0f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " companion files"
+  ],
+  "5f6f945bcbdb9943": "Inspect",
+  "d3d9829ec9b5cff4": "Reading skill file…",
+  "62e0aa6ce003dcf8": "Truncated preview",
+  "e69e34d4f44d4136": "Built-in",
+  "cd212c9950bba81d": "Found",
+  "f9ab32870fe2bf3a": "Missing",
+  "121a086b662fe8db": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " skills"
+  ],
   "1da20f6040c60f86": [
     [
       "count",
@@ -19591,6 +19735,7 @@
   "17705d2a5c2f4986": "refresh availability versions auth state models background probes seconds off",
   "d0a704131bf21945": "tools mcp server add edit remove sign in sign out oauth gateway connector token revoke",
   "152ac21fae301582": "import mcp servers claude codex grok cursor kiro antigravity config",
+  "5cb0b2304f951ba3": "central skill roots SKILL.md reload inspect override project native",
   "57f4ae0cbcf14d19": "Browser profiles",
   "dde823a184dc8596": "Default browser profile",
   "a271d28a9b70a68d": "preview size width height device desktop mobile rotate",
@@ -21642,6 +21787,62 @@
         "inProgress": "Searching Deva tools",
         "other": "Searching Deva tools",
         "stopped": "Stopped searching Deva tools"
+      }
+    ]
+  ],
+  "bdcbdfc558fe00ed": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Listed skills",
+        "declined": "Declined to list skills",
+        "failed": "Failed to list skills",
+        "inProgress": "Listing skills",
+        "other": "Listing skills",
+        "stopped": "Stopped listing skills"
+      }
+    ]
+  ],
+  "a30a6f3baa9e02a1": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Searched skills",
+        "declined": "Declined to search skills",
+        "failed": "Failed to search skills",
+        "inProgress": "Searching skills",
+        "other": "Searching skills",
+        "stopped": "Stopped searching skills"
+      }
+    ]
+  ],
+  "b3c99034b4459f6c": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Read a skill",
+        "declined": "Declined to read a skill",
+        "failed": "Failed to read a skill",
+        "inProgress": "Reading a skill",
+        "other": "Reading a skill",
+        "stopped": "Stopped reading a skill"
+      }
+    ]
+  ],
+  "6ed6fa6ff21eb2bd": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Read a skill file",
+        "declined": "Declined to read a skill file",
+        "failed": "Failed to read a skill file",
+        "inProgress": "Reading a skill file",
+        "other": "Reading a skill file",
+        "stopped": "Stopped reading a skill file"
       }
     ]
   ],

@@ -38,4 +38,33 @@ describe("searchProviderSkills", () => {
     expect(searchProviderSkills([korean, french], "café")).toEqual([french]);
     expect(searchProviderSkills([composed], "café".normalize("NFD"))).toEqual([composed]);
   });
+
+  it("searches merged central, project, and native skills with zero duplicates", () => {
+    const skills = [
+      makeSkill({
+        name: "deploy",
+        source: "project",
+        scope: "project",
+        description: "Repo deploy",
+      }),
+      makeSkill({
+        name: "Deploy",
+        source: "central",
+        scope: "central",
+        description: "Central deploy",
+      }),
+      makeSkill({
+        name: "triage",
+        source: "central",
+        scope: "central",
+        description: "Issue triage",
+      }),
+      makeSkill({ name: "native-help", source: "native", description: "Built-in help" }),
+    ];
+
+    expect(
+      searchProviderSkills(skills, "").map((skill) => `${skill.name}:${skill.source}`),
+    ).toEqual(["deploy:project", "triage:central", "native-help:native"]);
+    expect(searchProviderSkills(skills, "central").map((skill) => skill.name)).toEqual(["triage"]);
+  });
 });

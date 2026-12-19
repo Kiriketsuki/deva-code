@@ -17,6 +17,7 @@ import {
 } from "@deva/contracts";
 import {
   BlocksIcon,
+  BookOpenIcon,
   FolderIcon,
   MessagesSquareIcon,
   PackageIcon,
@@ -401,10 +402,15 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
           <TooltipPopup>{props.item.description}</TooltipPopup>
         </Tooltip>
         {skillSourceKind ? (
-          <SkillSourceBadge
-            kind={skillSourceKind}
-            showSkillSuffix={props.triggerKind === "skill"}
-          />
+          <span className="ms-auto flex shrink-0 items-center gap-1.5">
+            {props.item.type === "skill" && props.item.skill.templateLocked === true ? (
+              <Badge variant="outline">{m(SKILL_UNLOCK_ON_SEND_LABEL)}</Badge>
+            ) : null}
+            <SkillSourceBadge
+              kind={skillSourceKind}
+              showSkillSuffix={props.triggerKind === "skill"}
+            />
+          </span>
         ) : null}
       </span>
     </CommandItem>
@@ -427,6 +433,7 @@ const SKILL_SOURCE_ICON_BY_KIND: Record<ProviderSkillSourceKind, LucideIcon> = {
   app: BlocksIcon,
   repo: FolderIcon,
   project: FolderIcon,
+  central: BookOpenIcon,
   personal: UserRoundIcon,
   system: SettingsIcon,
   other: PackageIcon,
@@ -448,6 +455,10 @@ const SKILL_SOURCE_LABEL_BY_KIND: Record<
     label: msg({ context: "skill source badge" })`Project`,
     skillLabel: msg("Project Skill"),
   },
+  central: {
+    label: msg({ context: "skill source badge" })`Central`,
+    skillLabel: msg("Central Skill"),
+  },
   personal: {
     label: msg({ context: "skill source badge" })`Personal`,
     skillLabel: msg("Personal Skill"),
@@ -462,12 +473,16 @@ const SKILL_SOURCE_LABEL_BY_KIND: Record<
   },
 };
 
+const SKILL_UNLOCK_ON_SEND_LABEL = msg({
+  context: "skill composer badge",
+})`Unlock on send`;
+
 function SkillSourceBadge(props: { kind: ProviderSkillSourceKind; showSkillSuffix: boolean }) {
   const m = useMessages();
   const Icon = SKILL_SOURCE_ICON_BY_KIND[props.kind];
   const labels = SKILL_SOURCE_LABEL_BY_KIND[props.kind];
   return (
-    <Badge className="ms-auto" variant="secondary">
+    <Badge variant="secondary">
       <Icon aria-hidden="true" className="text-current" />
       {m(props.showSkillSuffix ? labels.skillLabel : labels.label)}
     </Badge>

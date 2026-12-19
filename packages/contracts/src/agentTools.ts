@@ -8,6 +8,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
+import { SkillSourceKind } from "./skills.ts";
 
 /**
  * MCP servers and skill switches that T3 applies to every provider session.
@@ -206,6 +207,8 @@ export type AgentToolsMcpServer = typeof AgentToolsMcpServer.Type;
 export const AgentToolsSkill = Schema.Struct({
   name: Schema.String,
   description: Schema.optionalKey(Schema.String),
+  /** Resolution tier when merged with the Central Skills Server. */
+  source: Schema.optionalKey(SkillSourceKind),
   /** The provider instances whose agents can load it. */
   providers: Schema.Array(ProviderInstanceId),
   settingsEnabled: Schema.Boolean,
