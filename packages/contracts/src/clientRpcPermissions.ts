@@ -19,6 +19,18 @@ import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
+/** Scopes for the governance RPCs. Deciding approvals and the kill switch need settings write. */
+const GOVERNANCE_RPC_SCOPES = {
+  [WS_METHODS.governanceMergeAuthorize]: AuthOrchestrationOperateScope,
+  [WS_METHODS.governanceMergeExecute]: AuthOrchestrationOperateScope,
+  [WS_METHODS.governanceMergeRevert]: AuthOrchestrationOperateScope,
+  [WS_METHODS.governanceApprovalsList]: AuthOrchestrationReadScope,
+  // Deciding an approval releases a merge into a protected branch, a settings-level authority.
+  [WS_METHODS.governanceApprovalsDecide]: AuthSettingsWriteScope,
+  [WS_METHODS.governanceBranchProtectionCheck]: AuthOrchestrationReadScope,
+  [WS_METHODS.governanceKillSwitchSet]: AuthSettingsWriteScope,
+} as const satisfies Readonly<Record<string, AuthEnvironmentScope>>;
+
 export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
@@ -71,6 +83,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadConstitutionGet]: AuthOrchestrationReadScope,
   [WS_METHODS.threadConstitutionUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.threadConstitutionSyncDefault]: AuthOrchestrationOperateScope,
+  ...GOVERNANCE_RPC_SCOPES,
   [WS_METHODS.sourceControlCloneRepository]: AuthSourceControlWriteScope,
   [WS_METHODS.sourceControlPublishRepository]: AuthSourceControlWriteScope,
   [WS_METHODS.sourceControlStar]: AuthSourceControlWriteScope,
@@ -143,20 +156,6 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.memorySirkeEscalate]: AuthOrchestrationOperateScope,
   [WS_METHODS.memoryGitSync]: AuthSourceControlWriteScope,
 } as const;
-/**
- * Scopes for the governance RPCs. `CLIENT_GUARDED_RPC_SCOPES` takes these entries when the server
- * registers the handlers, because the server scope map must match `WsRpcGroup` exactly.
- */
-export const GOVERNANCE_RPC_SCOPES = {
-  [WS_METHODS.governanceMergeAuthorize]: AuthOrchestrationOperateScope,
-  [WS_METHODS.governanceMergeExecute]: AuthOrchestrationOperateScope,
-  [WS_METHODS.governanceMergeRevert]: AuthOrchestrationOperateScope,
-  [WS_METHODS.governanceApprovalsList]: AuthOrchestrationReadScope,
-  // Deciding an approval releases a merge into a protected branch, a settings-level authority.
-  [WS_METHODS.governanceApprovalsDecide]: AuthSettingsWriteScope,
-  [WS_METHODS.governanceBranchProtectionCheck]: AuthOrchestrationReadScope,
-  [WS_METHODS.governanceKillSwitchSet]: AuthSettingsWriteScope,
-} as const satisfies Readonly<Record<string, AuthEnvironmentScope>>;
 
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

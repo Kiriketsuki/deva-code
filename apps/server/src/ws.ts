@@ -164,6 +164,7 @@ import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadConstitutionService from "./orchestration-v2/ThreadConstitutionService.ts";
+import * as ThreadGovernanceService from "./orchestration-v2/ThreadGovernanceService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
@@ -3503,6 +3504,9 @@ const layerWsRpc = (
         const sql = yield* SqlClient.SqlClient;
         const threadManagement = yield* ThreadManagementService.ThreadManagementService;
         const threadConstitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
+        const governance = yield* ThreadGovernanceService.ThreadGovernanceService;
+        // Every WebSocket call comes from the signed-in user, so it carries the user actor.
+        const userActor = { kind: "user" } as const;
         const intakeContext = yield* Effect.context<
           | ThreadManagementService.ThreadManagementService
           | ThreadLaunchService.ThreadLaunchService
@@ -4181,7 +4185,7 @@ const layerWsRpc = (
             ),
           [WS_METHODS.threadConstitutionUpdate]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(threadConstitutions.update(input)),
+              Effect.andThen(threadConstitutions.update(input, { kind: "user" })),
               Effect.tap((constitution) =>
                 serverCommandId("constitution-summary").pipe(
                   Effect.flatMap((commandId) =>
@@ -4197,7 +4201,7 @@ const layerWsRpc = (
             ),
           [WS_METHODS.threadConstitutionSyncDefault]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(threadConstitutions.syncDefault(input)),
+              Effect.andThen(threadConstitutions.syncDefault(input, { kind: "user" })),
               Effect.tap((constitution) =>
                 serverCommandId("constitution-summary").pipe(
                   Effect.flatMap((commandId) =>
@@ -4211,6 +4215,28 @@ const layerWsRpc = (
               ),
               Effect.map((constitution) => ({ constitution })),
             ),
+          [WS_METHODS.governanceMergeAuthorize]: (input) =>
+            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+              Effect.andThen(governance.authorizeMerge(userActor, input)),
+            ),
+          [WS_METHODS.governanceMergeExecute]: (input) =>
+            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+              Effect.andThen(governance.executeMerge(userActor, input)),
+            ),
+          [WS_METHODS.governanceMergeRevert]: (input) =>
+            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+              Effect.andThen(governance.revertMerge(userActor, input)),
+            ),
+          [WS_METHODS.governanceApprovalsList]: (input) =>
+            governance.listApprovals(input).pipe(Effect.map((approvals) => ({ approvals }))),
+          [WS_METHODS.governanceApprovalsDecide]: (input) =>
+            governance
+              .decideApproval(userActor, input)
+              .pipe(Effect.map((approval) => ({ approval }))),
+          [WS_METHODS.governanceBranchProtectionCheck]: (input) =>
+            governance.checkBranchProtection(input.threadId, input.baseRef),
+          [WS_METHODS.governanceKillSwitchSet]: (input) =>
+            governance.setKillSwitch(userActor, input),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.delete(input)),

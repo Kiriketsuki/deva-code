@@ -98,8 +98,8 @@ export const PersistedGovernanceRoleId = Schema.String.pipe(
 export const RoleDenyCapability = Schema.Literals(["write", "merge", "spawn"]);
 export type RoleDenyCapability = typeof RoleDenyCapability.Type;
 
-export const ROLE_DEFINITION_NAME_MAX_LENGTH = 80;
-export const ROLE_DEFINITION_PROMPT_MAX_LENGTH = 8_000;
+const ROLE_DEFINITION_NAME_MAX_LENGTH = 80;
+const ROLE_DEFINITION_PROMPT_MAX_LENGTH = 8_000;
 
 export const RoleDefinitionId = TrimmedNonEmptyString.check(
   Schema.isMaxLength(64),
@@ -123,9 +123,7 @@ export interface GovernanceAuthority {
   readonly canSpawn: boolean;
 }
 
-export const GOVERNANCE_ROLE_BASE_AUTHORITY: Readonly<
-  Record<GovernanceRoleId, GovernanceAuthority>
-> = {
+const GOVERNANCE_ROLE_BASE_AUTHORITY: Readonly<Record<GovernanceRoleId, GovernanceAuthority>> = {
   none: { canWrite: true, canMerge: false, canSpawn: true },
   owner: { canWrite: true, canMerge: true, canSpawn: true },
   orch: { canWrite: true, canMerge: true, canSpawn: true },

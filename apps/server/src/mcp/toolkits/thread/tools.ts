@@ -19,6 +19,8 @@ import {
   ThreadGroup,
   ThreadConstitution,
   GovernanceRoleId,
+  GovernanceMergeAuthorizeResult,
+  GovernanceMergeExecuteResult,
   ThreadId,
   RunId,
   NonNegativeInt,
@@ -35,6 +37,7 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadConstitutionService from "../../../orchestration-v2/ThreadConstitutionService.ts";
+import * as ThreadGovernanceService from "../../../orchestration-v2/ThreadGovernanceService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
@@ -325,6 +328,40 @@ const ThreadConstitutionUpdateTool = Tool.make("deva_thread_constitution_update"
   .annotate(Tool.Title, "Update thread constitution")
   .annotate(Tool.Destructive, true);
 
+const governanceTool = {
+  ...commandTool,
+  dependencies: [...commandTool.dependencies, ThreadGovernanceService.ThreadGovernanceService],
+};
+
+const GovernanceMergeAuthorizeTool = Tool.make("deva_governance_merge_authorize", {
+  ...governanceTool,
+  description:
+    "Ask the governance gate whether this thread may merge a pull request at one head SHA. The server reads the base branch itself. A main merge runs the anti-gaming gate. An Orch merge may open an approval for capping Owners.",
+  parameters: Schema.Struct({
+    prUrl: TrimmedNonEmptyString,
+    headSha: TrimmedNonEmptyString,
+  }),
+  success: GovernanceMergeAuthorizeResult,
+})
+  .annotate(Tool.Title, "Authorize governed merge")
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GovernanceMergeExecuteTool = Tool.make("deva_governance_merge_execute", {
+  ...governanceTool,
+  description:
+    "Merge a pull request pinned to `headSha` after the governance gate allows it. Pass `approvalId` once a capping Owner approved the merge.",
+  parameters: Schema.Struct({
+    prUrl: TrimmedNonEmptyString,
+    headSha: TrimmedNonEmptyString,
+    approvalId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: GovernanceMergeExecuteResult,
+})
+  .annotate(Tool.Title, "Execute governed merge")
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -334,6 +371,8 @@ export const ThreadToolkit = Toolkit.make(
   ThreadGroupTool,
   ThreadConstitutionReadTool,
   ThreadConstitutionUpdateTool,
+  GovernanceMergeAuthorizeTool,
+  GovernanceMergeExecuteTool,
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,

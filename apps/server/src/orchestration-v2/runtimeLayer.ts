@@ -62,6 +62,11 @@ import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ThreadConstitutionService from "./ThreadConstitutionService.ts";
+import * as GateReviewRunner from "./GateReviewRunner.ts";
+import * as GovernanceEventSink from "./GovernanceEventSink.ts";
+import * as GovernanceForgeGateway from "./GovernanceForgeGateway.ts";
+import * as MainMergeGateService from "./MainMergeGateService.ts";
+import * as ThreadGovernanceService from "./ThreadGovernanceService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -407,6 +412,19 @@ const layerOrchestrationEventBusProvided = OrchestrationEventBus.layer.pipe(
   Layer.provide(Layer.mergeAll(layerEventSink, layerOrchestratorProvided)),
 );
 
+const layerGovernanceInfra = Layer.mergeAll(
+  GovernanceForgeGateway.layerGitHubCli.pipe(Layer.provide(ProcessRunner.layer)),
+  GateReviewRunner.layerTextGenerators,
+  GovernanceEventSink.layer,
+  ThreadGovernanceService.layerThreadDirectory,
+  ThreadConstitutionService.layer,
+);
+
+const layerThreadGovernanceProvided = ThreadGovernanceService.layer.pipe(
+  Layer.provideMerge(MainMergeGateService.layer),
+  Layer.provideMerge(layerGovernanceInfra),
+);
+
 /**
  * The orchestration graph over the services it reads and drives but does not own: provider
  * adapters and their continuation queue, runtime policy, projections, command output, text
@@ -417,6 +435,7 @@ export const layerCore = Layer.mergeAll(
   DelegateLaunches.layer,
   BackgroundCompactionService.layer,
   ThreadConstitutionService.layer,
+  layerThreadGovernanceProvided,
   layerOrchestratorProvided,
   layerOrchestrationEventBusProvided,
   PullRequestWatchStateStore.layer,

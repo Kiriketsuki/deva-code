@@ -125,6 +125,8 @@ import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts
 import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 
+const USER_ACTOR = { kind: "user" } as const;
+
 const layerProjectSetupScriptRunnerNoScript = Layer.succeed(
   ProjectSetupScriptRunner.ProjectSetupScriptRunner,
   {
@@ -5477,12 +5479,15 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
         assert.equal(snapshotFrame.kind, "snapshot");
 
         // Update 1: set role + custom role + secret threadDoc -> live thread.patched delta with summary only
-        const rev1 = yield* constitutions.update({
-          threadId,
-          threadRole: "worker",
-          customRoleId: "security-auditor",
-          threadDoc: "Secret constitution body that must never leak to shell.",
-        });
+        const rev1 = yield* constitutions.update(
+          {
+            threadId,
+            threadRole: "worker",
+            customRoleId: "security-auditor",
+            threadDoc: "Secret constitution body that must never leak to shell.",
+          },
+          USER_ACTOR,
+        );
         yield* ThreadConstitutionService.publishThreadConstitutionSummary({
           dispatch: orchestrator.dispatch,
           commandId: CommandId.make("runtime-layer-constitution-publish-1"),
@@ -5509,13 +5514,16 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
         }
 
         // Update 2: clear constitution -> live thread.patched delta with cleared summary rev 2
-        const rev2 = yield* constitutions.update({
-          threadId,
-          threadRole: "none",
-          customRoleId: null,
-          threadDoc: "",
-          expectedRevision: rev1.revision,
-        });
+        const rev2 = yield* constitutions.update(
+          {
+            threadId,
+            threadRole: "none",
+            customRoleId: null,
+            threadDoc: "",
+            expectedRevision: rev1.revision,
+          },
+          USER_ACTOR,
+        );
         yield* ThreadConstitutionService.publishThreadConstitutionSummary({
           dispatch: orchestrator.dispatch,
           commandId: CommandId.make("runtime-layer-constitution-publish-2"),

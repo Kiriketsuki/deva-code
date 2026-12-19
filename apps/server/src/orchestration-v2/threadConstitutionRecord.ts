@@ -22,7 +22,7 @@ import type { ProviderThreadConstitutionInput } from "@deva/provider-core/server
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-export const DEFAULT_CONSTITUTION_UPDATED_AT = IsoDateTime.make("1970-01-01T00:00:00.000Z");
+const DEFAULT_CONSTITUTION_UPDATED_AT = IsoDateTime.make("1970-01-01T00:00:00.000Z");
 
 export interface ThreadConstitutionRow {
   readonly thread_id: string;
@@ -137,7 +137,7 @@ export function findCustomRole(
 }
 
 /** The prompt a role or custom role starts from: custom role prompt, settings override, default. */
-export function resolveRolePromptSource(
+function resolveRolePromptSource(
   threadRole: GovernanceRoleId,
   customRoleId: string | undefined,
   sources: ThreadRolePromptSources,

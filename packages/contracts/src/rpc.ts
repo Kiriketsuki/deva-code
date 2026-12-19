@@ -963,11 +963,8 @@ const GovernanceRpcError = Schema.Union([
   EnvironmentAuthorizationError,
 ]);
 
-/**
- * Governance RPC contracts. The server registers them with their handlers, so they stay out of
- * `WsRpcGroup` until the governance services land.
- */
-export const GovernanceRpcs = [
+/** Governance RPC contracts. The server sets the actor from the transport, never the payload. */
+const GovernanceRpcs = [
   Rpc.make(WS_METHODS.governanceMergeAuthorize, {
     payload: GovernanceMergeAuthorizeInput,
     success: GovernanceMergeAuthorizeResult,
@@ -3267,6 +3264,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadConstitutionGetRpc,
   WsThreadConstitutionUpdateRpc,
   WsThreadConstitutionSyncDefaultRpc,
+  ...GovernanceRpcs,
   WsProjectsWriteFileRpc,
   WsProjectsMutateRpc,
   WsShellOpenInEditorRpc,
