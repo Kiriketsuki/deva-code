@@ -95,6 +95,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { resolveKiokuRepoIdentity } from "../memory/kiokuScope.ts";
 import * as SirkeEngineService from "../memory/SirkeEngineService.ts";
 import { type GitManagerFailureReason, GitManagerServiceError } from "@deva/contracts";
 import { graphemePrefix } from "../utils/graphemePrefix.ts";
@@ -980,19 +981,24 @@ export const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => false),
       );
       if (!enabled) return;
-      yield* sirkeEngine.value.assertBranchAllowedForPush(branch).pipe(
+      const repo = yield* resolveKiokuRepoIdentity(cwd).pipe(
+        Effect.map((identity) => identity ?? undefined),
+        Effect.orElseSucceed(() => undefined),
+      );
+      // Fail closed: a storage or lock error must not let a non-winner spoke branch through.
+      yield* sirkeEngine.value.assertBranchAllowedForPush(branch, repo).pipe(
         Effect.catchTags({
           KiokuMemoryError: (error) =>
-            error.code === "sirke_invariant"
-              ? Effect.fail(
+            error.code === "not_configured"
+              ? Effect.void
+              : Effect.fail(
                   new GitManagerError({
                     operation,
                     cwd,
                     detail: error.message,
                     cause: error,
                   }),
-                )
-              : Effect.void,
+                ),
         }),
       );
     },

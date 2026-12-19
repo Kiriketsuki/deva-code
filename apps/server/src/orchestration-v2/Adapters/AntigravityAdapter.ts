@@ -170,14 +170,21 @@ export function makeAntigravityAcpAdapterFlavor(
     AcpSessionRuntime.AcpSessionRuntimeStartResult["initializeResult"],
     boolean
   >();
-  const disableNativeProviderMemory = options.host.settings.get.pipe(
-    Effect.map((settings) => settings.kiokuMemoryEnabled && settings.disableNativeProviderMemory),
-    Effect.orElseSucceed(() => false),
+  // Tests build this flavor without a host, so read the settings lazily inside makeRuntime.
+  const disableNativeProviderMemory = Effect.suspend(() =>
+    options.host === undefined
+      ? Effect.succeed(false)
+      : options.host.settings.get.pipe(
+          Effect.map(
+            (settings) => settings.kiokuMemoryEnabled && settings.disableNativeProviderMemory,
+          ),
+          Effect.orElseSucceed(() => false),
+        ),
   );
   const antigravityClientFileRoots = (cwd: string | null, extraRoots: ReadonlyArray<string>) => [
     ...(cwd === null ? [] : [cwd]),
     ...extraRoots,
-    options.host.paths.attachmentsDir,
+    ...(options.host === undefined ? [] : [options.host.paths.attachmentsDir]),
   ];
   const makeRuntime = Effect.fn("AntigravityAdapter.makeRuntime")(
     function* (input: AcpAdapterRuntimeInput) {

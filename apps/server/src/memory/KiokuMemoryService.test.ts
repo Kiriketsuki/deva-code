@@ -14,12 +14,8 @@ import * as Layer from "effect/Layer";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as KiokuMemoryService from "./KiokuMemoryService.ts";
-import {
-  KIOKU_DB_NAME,
-  KIOKU_LOG_LOCK_NAME,
-  KIOKU_STATE_VERSION,
-  withKiokuLock,
-} from "./kiokuStorage.ts";
+import { KIOKU_DB_NAME, KIOKU_STATE_VERSION } from "./kiokuIndexDb.ts";
+import { KIOKU_LOG_LOCK_NAME, withKiokuLock } from "./kiokuLock.ts";
 
 function makeTempDir(prefix: string): string {
   return NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), prefix));
@@ -131,6 +127,7 @@ it.effect(
 
           expect(factA.id).toMatch(/^[a-z0-9][a-z0-9-]*\.F-[0-9A-HJKMNP-TV-Z]{16}$/);
           expect(factA.status).toBe("active");
+          expect(factA.type).toBe("decision");
 
           // Verify sorted-key JSONL format on disk.
           const rawLog = NodeFS.readFileSync(NodePath.join(repoDir, "events.jsonl"), "utf8");
@@ -140,6 +137,8 @@ it.effect(
           expect(Object.keys(firstEvent)).toEqual(Object.keys(firstEvent).toSorted());
           expect(firstEvent.v).toBe(1);
           expect(firstEvent.op).toBe("fact.put");
+          // The Python schema has no decision type, so the log holds a project fact.
+          expect(firstEvent.type).toBe("project");
 
           // Verify SQLite v5 metadata and all 22 required tables.
           const db = new NodeSqlite.DatabaseSync(NodePath.join(repoDir, KIOKU_DB_NAME), {
@@ -490,10 +489,15 @@ it.effect(
         execGitSync(cloneA, ["config", "user.email", "kioku-test@example.com"]);
         NodeFS.writeFileSync(
           NodePath.join(cloneA, ".gitignore"),
-          "kioku.db\nkioku.db-*\n.kioku.lock\n",
+          "kioku.db\nkioku.db-*\n.kioku.lock\ndeva-meta.jsonl\n",
           "utf8",
         );
-        execGitSync(cloneA, ["add", ".gitignore"]);
+        NodeFS.writeFileSync(
+          NodePath.join(cloneA, ".gitattributes"),
+          "events*.jsonl merge=union\n",
+          "utf8",
+        );
+        execGitSync(cloneA, ["add", ".gitignore", ".gitattributes"]);
         execGitSync(cloneA, ["commit", "-m", "init kioku repo"]);
         execGitSync(cloneA, ["push", "-u", "origin", "main"]);
 

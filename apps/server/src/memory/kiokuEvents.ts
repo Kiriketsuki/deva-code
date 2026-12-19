@@ -1,29 +1,17 @@
 import {
-  SIRKE_AXIS_LABELS,
-  type KiokuAttempt,
-  type KiokuAttemptObservation,
-  type KiokuFact,
   type KiokuFactEdgeType,
-  type KiokuFactLink,
   type KiokuFactType,
-  type KiokuProblem,
   type KiokuSourceRef,
-  type SirkeAxis,
   type SirkeAxisOrEmpty,
   type SirkeCompareStatus,
   type SirkeDecideStatus,
   type SirkeDepth,
   type SirkeEscalateStatus,
-  type SirkeLoop,
-  type SirkeRecord,
   type SirkeSpokeKind,
   type SirkeSpokeStatus,
-  type SirkeSpokeSummary,
-  type SirkeStatus,
   type SirkeVerdictStatus,
 } from "@deva/contracts";
 
-import { cleanText, observationRefusal } from "./kiokuGate.ts";
 import {
   ACCOUNT_PATTERN,
   HOST_PATTERN,
@@ -32,7 +20,6 @@ import {
   kiokuIdPattern,
   newKiokuId,
   nowKiokuTs,
-  slugifyKiokuName,
 } from "./kiokuIds.ts";
 
 const KIOKU_EVENT_OPS = [
@@ -67,10 +54,13 @@ export interface KiokuEventEnvelope {
   readonly repo: string;
 }
 
+/** The Python kioku `fact.put` schema has no `decision` type. Deva keeps that distinction in `deva-meta.jsonl`. */
+export type KiokuEventFactType = Exclude<KiokuFactType, "decision">;
+
 export interface FactPutEvent extends KiokuEventEnvelope {
   readonly op: "fact.put";
   readonly id: string;
-  readonly type: KiokuFactType;
+  readonly type: KiokuEventFactType;
   readonly name: string;
   readonly description?: string;
   readonly body: string;
@@ -174,7 +164,6 @@ export interface SirkeOpenEvent extends KiokuEventEnvelope {
   readonly max_depth?: SirkeDepth;
   readonly budget?: number;
   readonly legacy_id?: string;
-  readonly thread_id?: string;
 }
 
 export interface SirkeVerdictEvent extends KiokuEventEnvelope {
@@ -211,8 +200,6 @@ export interface SirkeSpokeEvent extends KiokuEventEnvelope {
   readonly findings?: ReadonlyArray<string>;
   readonly evidence?: ReadonlyArray<string>;
   readonly legacy_id?: string;
-  readonly branch?: string;
-  readonly thread_id?: string;
 }
 
 export interface SirkeCompareEvent extends KiokuEventEnvelope {
@@ -294,9 +281,11 @@ const PID_RE = kiokuIdPattern("P");
 const AID_RE = kiokuIdPattern("A");
 const SID_RE = kiokuIdPattern("S");
 const RID_RE = kiokuIdPattern("R");
+const NODE_ID_RE = /^[a-z0-9][a-z0-9-]*\.[FP]-[0-9A-HJKMNP-TV-Z]{16}$/;
+const PARENT_RECORD_RE = /^[a-z0-9][a-z0-9-]*\.[SR]-[0-9A-HJKMNP-TV-Z]{16}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
-const FACT_TYPES = new Set<string>(["user", "project", "reference", "decision"]);
+const FACT_TYPES = new Set<string>(["user", "project", "reference"]);
 const FACT_EDGE_TYPES = new Set<string>(["relates_to", "supersedes", "contradicts", "belongs_to"]);
 const AXES_OR_EMPTY = new Set<string>(["A", "B", "C", "D", "E", "F", ""]);
 const VERDICT_STATUSES = new Set<string>(["go", "no-go"]);
@@ -381,6 +370,27 @@ function rejectUnknownKeys(
   return null;
 }
 
+/** Python kioku schemas pin the shape of every reference ID and the string-only legacy fields. */
+function invalidReference(raw: Record<string, unknown>): string | null {
+  const checks: ReadonlyArray<readonly [string, RegExp | null]> = [
+    ["problem_id", PID_RE],
+    ["attempt_id", AID_RE],
+    ["parent_record_id", PARENT_RECORD_RE],
+    ["winner_record_id", RID_RE],
+    ["best_record_id", RID_RE],
+    ["legacy_id", null],
+    ["assumption", null],
+  ];
+  for (const [key, pattern] of checks) {
+    const value = raw[key];
+    if (value === undefined) continue;
+    if (typeof value !== "string" || (pattern !== null && !pattern.test(value))) {
+      return `$.${key}: invalid value`;
+    }
+  }
+  return null;
+}
+
 export type KiokuEventValidationResult =
   | { readonly ok: true; readonly event: KiokuEvent }
   | { readonly ok: false; readonly error: string };
@@ -407,6 +417,9 @@ export function validateKiokuEvent(raw: unknown): KiokuEventValidationResult {
   if (typeof raw.op !== "string") return { ok: false, error: "$.op: required string" };
 
   const fail = (error: string): KiokuEventValidationResult => ({ ok: false, error });
+
+  const referenceError = invalidReference(raw);
+  if (referenceError !== null) return fail(referenceError);
 
   switch (raw.op) {
     case "fact.put": {
@@ -444,11 +457,11 @@ export function validateKiokuEvent(raw: unknown): KiokuEventValidationResult {
         new Set(["from_id", "to_id", "edge_type", "note", "weight"]),
       );
       if (unknown) return fail(unknown);
-      if (typeof raw.from_id !== "string" || !FID_RE.test(raw.from_id)) {
-        return fail("$.from_id: invalid fact ID");
+      if (typeof raw.from_id !== "string" || !NODE_ID_RE.test(raw.from_id)) {
+        return fail("$.from_id: invalid fact or problem ID");
       }
-      if (typeof raw.to_id !== "string" || !FID_RE.test(raw.to_id)) {
-        return fail("$.to_id: invalid fact ID");
+      if (typeof raw.to_id !== "string" || !NODE_ID_RE.test(raw.to_id)) {
+        return fail("$.to_id: invalid fact or problem ID");
       }
       if (typeof raw.edge_type !== "string" || !FACT_EDGE_TYPES.has(raw.edge_type)) {
         return fail("$.edge_type: invalid edge type");
@@ -468,11 +481,11 @@ export function validateKiokuEvent(raw: unknown): KiokuEventValidationResult {
     case "fact.unlink": {
       const unknown = rejectUnknownKeys(raw, new Set(["from_id", "to_id", "edge_type", "reason"]));
       if (unknown) return fail(unknown);
-      if (typeof raw.from_id !== "string" || !FID_RE.test(raw.from_id)) {
-        return fail("$.from_id: invalid fact ID");
+      if (typeof raw.from_id !== "string" || !NODE_ID_RE.test(raw.from_id)) {
+        return fail("$.from_id: invalid fact or problem ID");
       }
-      if (typeof raw.to_id !== "string" || !FID_RE.test(raw.to_id)) {
-        return fail("$.to_id: invalid fact ID");
+      if (typeof raw.to_id !== "string" || !NODE_ID_RE.test(raw.to_id)) {
+        return fail("$.to_id: invalid fact or problem ID");
       }
       if (typeof raw.edge_type !== "string" || !FACT_EDGE_TYPES.has(raw.edge_type)) {
         return fail("$.edge_type: invalid edge type");
@@ -623,16 +636,15 @@ export function validateKiokuEvent(raw: unknown): KiokuEventValidationResult {
           "max_depth",
           "budget",
           "legacy_id",
-          "thread_id",
         ]),
       );
       if (unknown) return fail(unknown);
       if (typeof raw.sirke_id !== "string" || !SID_RE.test(raw.sirke_id)) {
         return fail("$.sirke_id: invalid Sirke ID");
       }
-      if (!isNonEmptyString(raw.title)) return fail("$.title: required string");
+      if (!isNonBlankString(raw.title)) return fail("$.title: nonblank string");
       if (!isNonBlankString(raw.author)) return fail("$.author: nonblank string");
-      if (typeof raw.summary !== "string") return fail("$.summary: expected string");
+      if (!isNonBlankString(raw.summary)) return fail("$.summary: nonblank string");
       if (raw.slug !== undefined && typeof raw.slug !== "string") return fail("$.slug: string");
       if (raw.problem_id !== undefined && !isNonEmptyString(raw.problem_id)) {
         return fail("$.problem_id: expected string");
@@ -645,10 +657,10 @@ export function validateKiokuEvent(raw: unknown): KiokuEventValidationResult {
       if (raw.assumption !== undefined && typeof raw.assumption !== "string") {
         return fail("$.assumption: string");
       }
-      if (raw.findings !== undefined && !isStringArray(raw.findings)) {
+      if (raw.findings !== undefined && !isStringArray(raw.findings, true)) {
         return fail("$.findings: string[]");
       }
-      if (raw.evidence !== undefined && !isStringArray(raw.evidence)) {
+      if (raw.evidence !== undefined && !isStringArray(raw.evidence, true)) {
         return fail("$.evidence: string[]");
       }
       if (raw.max_depth !== undefined && !isDepth(raw.max_depth)) {
@@ -662,9 +674,6 @@ export function validateKiokuEvent(raw: unknown): KiokuEventValidationResult {
       }
       if (raw.legacy_id !== undefined && typeof raw.legacy_id !== "string") {
         return fail("$.legacy_id: string");
-      }
-      if (raw.thread_id !== undefined && !isNonEmptyString(raw.thread_id)) {
-        return fail("$.thread_id: string");
       }
       return { ok: true, event: raw as unknown as SirkeOpenEvent };
     }
@@ -700,8 +709,8 @@ export function validateKiokuEvent(raw: unknown): KiokuEventValidationResult {
       }
       if (!isDepth(raw.depth)) return fail("$.depth: integer 0..3");
       if (!isNonBlankString(raw.author)) return fail("$.author: nonblank string");
-      if (typeof raw.summary !== "string") return fail("$.summary: string");
-      if (!isStringArray(raw.findings)) return fail("$.findings: string[]");
+      if (!isNonBlankString(raw.summary)) return fail("$.summary: nonblank string");
+      if (!isStringArray(raw.findings, true)) return fail("$.findings: string[]");
       if (!isNonBlankStringArray(raw.evidence) || raw.evidence.length === 0) {
         return fail("$.evidence: non-empty nonblank string[]");
       }
@@ -727,8 +736,6 @@ export function validateKiokuEvent(raw: unknown): KiokuEventValidationResult {
           "findings",
           "evidence",
           "legacy_id",
-          "branch",
-          "thread_id",
         ]),
       );
       if (unknown) return fail(unknown);
@@ -746,21 +753,15 @@ export function validateKiokuEvent(raw: unknown): KiokuEventValidationResult {
         return fail("$.status: invalid spoke status");
       }
       if (!isNonBlankString(raw.author)) return fail("$.author: nonblank string");
-      if (typeof raw.summary !== "string") return fail("$.summary: string");
+      if (!isNonBlankString(raw.summary)) return fail("$.summary: nonblank string");
       if (raw.kind !== undefined && (typeof raw.kind !== "string" || !SPOKE_KINDS.has(raw.kind))) {
         return fail("$.kind: invalid spoke kind");
       }
-      if (raw.findings !== undefined && !isStringArray(raw.findings)) {
+      if (raw.findings !== undefined && !isStringArray(raw.findings, true)) {
         return fail("$.findings: string[]");
       }
-      if (raw.evidence !== undefined && !isStringArray(raw.evidence)) {
+      if (raw.evidence !== undefined && !isStringArray(raw.evidence, true)) {
         return fail("$.evidence: string[]");
-      }
-      if (raw.branch !== undefined && typeof raw.branch !== "string") {
-        return fail("$.branch: string");
-      }
-      if (raw.thread_id !== undefined && typeof raw.thread_id !== "string") {
-        return fail("$.thread_id: string");
       }
       return { ok: true, event: raw as unknown as SirkeSpokeEvent };
     }
@@ -794,7 +795,7 @@ export function validateKiokuEvent(raw: unknown): KiokuEventValidationResult {
       }
       if (!isDepth(raw.depth)) return fail("$.depth: integer 0..3");
       if (!isNonBlankString(raw.author)) return fail("$.author: nonblank string");
-      if (typeof raw.summary !== "string") return fail("$.summary: string");
+      if (!isNonBlankString(raw.summary)) return fail("$.summary: nonblank string");
       if (!isNonBlankStringArray(raw.evidence) || raw.evidence.length === 0) {
         return fail("$.evidence: non-empty nonblank string[]");
       }
@@ -805,7 +806,7 @@ export function validateKiokuEvent(raw: unknown): KiokuEventValidationResult {
       ) {
         return fail("$.status: invalid compare status");
       }
-      if (raw.findings !== undefined && !isStringArray(raw.findings)) {
+      if (raw.findings !== undefined && !isStringArray(raw.findings, true)) {
         return fail("$.findings: string[]");
       }
       return { ok: true, event: raw as unknown as SirkeCompareEvent };
@@ -844,14 +845,14 @@ export function validateKiokuEvent(raw: unknown): KiokuEventValidationResult {
         return fail("$.status: invalid decide status");
       }
       if (!isNonBlankString(raw.author)) return fail("$.author: nonblank string");
-      if (typeof raw.summary !== "string") return fail("$.summary: string");
+      if (!isNonBlankString(raw.summary)) return fail("$.summary: nonblank string");
       if (!isNonBlankStringArray(raw.evidence) || raw.evidence.length === 0) {
         return fail("$.evidence: non-empty nonblank string[]");
       }
       if (raw.scores !== undefined && !isPlainObject(raw.scores)) {
         return fail("$.scores: expected object");
       }
-      if (raw.findings !== undefined && !isStringArray(raw.findings)) {
+      if (raw.findings !== undefined && !isStringArray(raw.findings, true)) {
         return fail("$.findings: string[]");
       }
       return { ok: true, event: raw as unknown as SirkeDecideEvent };
@@ -886,7 +887,7 @@ export function validateKiokuEvent(raw: unknown): KiokuEventValidationResult {
       }
       if (!isDepth(raw.depth)) return fail("$.depth: integer 0..3");
       if (!isNonBlankString(raw.author)) return fail("$.author: nonblank string");
-      if (typeof raw.summary !== "string") return fail("$.summary: string");
+      if (!isNonBlankString(raw.summary)) return fail("$.summary: nonblank string");
       if (!isNonBlankStringArray(raw.evidence) || raw.evidence.length === 0) {
         return fail("$.evidence: non-empty nonblank string[]");
       }
@@ -896,7 +897,7 @@ export function validateKiokuEvent(raw: unknown): KiokuEventValidationResult {
       ) {
         return fail("$.status: invalid escalate status");
       }
-      if (raw.findings !== undefined && !isStringArray(raw.findings)) {
+      if (raw.findings !== undefined && !isStringArray(raw.findings, true)) {
         return fail("$.findings: string[]");
       }
       return { ok: true, event: raw as unknown as SirkeEscalateEvent };
@@ -936,696 +937,4 @@ export function makeKiokuEvent<T extends KiokuEvent>(
     }
   }
   return base as unknown as T;
-}
-
-function eventSortKey(event: Pick<KiokuEventEnvelope, "ts" | "eid">): string {
-  return `${event.ts} ${event.eid}`;
-}
-
-export function factLinkKey(fromId: string, toId: string, edgeType: KiokuFactEdgeType): string {
-  return `${fromId}|${toId}|${edgeType}`;
-}
-
-export function resolveProblemAlias(
-  aliases: ReadonlyMap<string, string>,
-  problemId: string,
-): string {
-  const visited = new Set<string>();
-  let current = problemId;
-  while (aliases.has(current) && !visited.has(current)) {
-    visited.add(current);
-    current = aliases.get(current)!;
-  }
-  return current;
-}
-
-function formatSirkeStatusLine(
-  loop: Pick<
-    SirkeLoop,
-    | "sirkeId"
-    | "status"
-    | "depth"
-    | "maxDepth"
-    | "budget"
-    | "spokes"
-    | "axesUsedByDepth"
-    | "winnerRecordId"
-    | "escalated"
-  >,
-): string {
-  const currentAxes = loop.axesUsedByDepth[String(loop.depth)] ?? [];
-  const axisSummary =
-    currentAxes.length > 0
-      ? ` axes=${currentAxes.map((axis) => `${axis}:${SIRKE_AXIS_LABELS[axis]}`).join(",")}`
-      : "";
-  const winnerSummary = loop.winnerRecordId ? ` winner=${loop.winnerRecordId}` : "";
-  const escalatedSummary = loop.escalated ? " escalated" : "";
-  return `Sirke ${loop.sirkeId} [${loop.status}] d=${loop.depth}/${loop.maxDepth} spokes=${loop.spokes.length}/${loop.budget}${axisSummary}${winnerSummary}${escalatedSummary}`;
-}
-
-export interface FoldedKiokuState {
-  readonly facts: Map<string, KiokuFact>;
-  readonly factLinks: Map<string, KiokuFactLink>;
-  readonly problems: Map<string, KiokuProblem>;
-  readonly attempts: Map<string, KiokuAttempt>;
-  readonly sirkeLoops: Map<string, SirkeLoop>;
-  readonly sirkeRecords: Map<string, SirkeRecord>;
-  readonly aliases: Map<string, string>;
-  readonly anomalies: Array<string>;
-  readonly orphans: Map<string, Array<KiokuEvent>>;
-  readonly seen: Set<string>;
-  readonly broken: Array<string>;
-  lastKey: string;
-}
-
-function createEmptyFoldedState(broken: ReadonlyArray<string> = []): FoldedKiokuState {
-  return {
-    facts: new Map(),
-    factLinks: new Map(),
-    problems: new Map(),
-    attempts: new Map(),
-    sirkeLoops: new Map(),
-    sirkeRecords: new Map(),
-    aliases: new Map(),
-    anomalies: [],
-    orphans: new Map(),
-    seen: new Set(),
-    broken: [...broken],
-    lastKey: "",
-  };
-}
-
-function addOrphan(state: FoldedKiokuState, missing: string, event: KiokuEvent): void {
-  const existing = state.orphans.get(missing);
-  if (existing) {
-    existing.push(event);
-  } else {
-    state.orphans.set(missing, [event]);
-  }
-}
-
-function popOrphans(state: FoldedKiokuState, ident: string): Array<KiokuEvent> {
-  const list = state.orphans.get(ident);
-  if (!list) return [];
-  state.orphans.delete(ident);
-  return list.toSorted((a, b) => eventSortKey(a).localeCompare(eventSortKey(b)));
-}
-
-function maxDepthValue(a: SirkeDepth, b: SirkeDepth): SirkeDepth {
-  return (a >= b ? a : b) as SirkeDepth;
-}
-
-function updateLoop(state: FoldedKiokuState, nextLoop: SirkeLoop): void {
-  const withStatusLine: SirkeLoop = {
-    ...nextLoop,
-    statusLine: formatSirkeStatusLine(nextLoop),
-  };
-  state.sirkeLoops.set(withStatusLine.sirkeId, withStatusLine);
-}
-
-function applySingleEvent(state: FoldedKiokuState, event: KiokuEvent): string | null {
-  switch (event.op) {
-    case "fact.put": {
-      const old = state.facts.get(event.id);
-      const fact: KiokuFact = {
-        id: event.id,
-        type: event.type,
-        name: event.name,
-        description: event.description ?? "",
-        body: event.body,
-        account: event.account,
-        repo: event.repo,
-        status: "active",
-        retired: null,
-        actor: event.actor,
-        created: old ? old.created : event.ts,
-        updated: event.ts,
-        ...(event.source !== undefined ? { source: event.source } : {}),
-      };
-      state.facts.set(event.id, fact);
-      return null;
-    }
-
-    case "fact.retire": {
-      const fact = state.facts.get(event.id);
-      if (!fact) return event.id;
-      state.facts.set(event.id, {
-        ...fact,
-        status: "retired",
-        retired: event.reason,
-        updated: event.ts,
-      });
-      return null;
-    }
-
-    case "fact.link": {
-      if (!state.facts.has(event.from_id)) return event.from_id;
-      if (!state.facts.has(event.to_id)) return event.to_id;
-      const key = factLinkKey(event.from_id, event.to_id, event.edge_type);
-      const old = state.factLinks.get(key);
-      const link: KiokuFactLink = {
-        fromId: event.from_id,
-        toId: event.to_id,
-        edgeType: event.edge_type,
-        note: event.note ?? "",
-        weight: event.weight ?? 1.0,
-        account: event.account,
-        repo: event.repo,
-        actor: event.actor,
-        created: old ? old.created : event.ts,
-        updated: event.ts,
-      };
-      state.factLinks.set(key, link);
-      return null;
-    }
-
-    case "fact.unlink": {
-      const key = factLinkKey(event.from_id, event.to_id, event.edge_type);
-      state.factLinks.delete(key);
-      return null;
-    }
-
-    case "problem.open": {
-      if (state.problems.has(event.id)) {
-        state.anomalies.push(`${event.eid}: problem ${event.id} opened twice`);
-        return null;
-      }
-      const problem: KiokuProblem = {
-        id: event.id,
-        name: event.name,
-        slug: event.slug ?? "",
-        notes: event.notes ?? "",
-        domain: event.domain ?? "",
-        openedRound: event.opened_round,
-        account: event.account,
-        repo: event.repo,
-        status: "open",
-        statusReason: "",
-        cites: 0,
-        actor: event.actor,
-        created: event.ts,
-        updated: event.ts,
-        ...(event.source !== undefined ? { source: event.source } : {}),
-      };
-      state.problems.set(event.id, problem);
-      return null;
-    }
-
-    case "problem.cite": {
-      const resolvedId = resolveProblemAlias(state.aliases, event.problem);
-      const problem = state.problems.get(resolvedId);
-      if (!problem) return event.problem;
-      state.problems.set(resolvedId, {
-        ...problem,
-        cites: problem.cites + 1,
-      });
-      return null;
-    }
-
-    case "problem.close": {
-      const resolvedId = resolveProblemAlias(state.aliases, event.problem);
-      const problem = state.problems.get(resolvedId);
-      if (!problem) return event.problem;
-      state.problems.set(resolvedId, {
-        ...problem,
-        status: "closed",
-        statusReason: event.reason,
-        updated: event.ts,
-      });
-      return null;
-    }
-
-    case "problem.merge": {
-      const resolvedFrom = resolveProblemAlias(state.aliases, event.from);
-      if (!state.problems.has(resolvedFrom)) return event.from;
-      const resolvedInto = resolveProblemAlias(state.aliases, event.into);
-      if (!state.problems.has(resolvedInto)) return event.into;
-      if (resolvedFrom === resolvedInto) {
-        state.anomalies.push(`${event.eid}: merge of ${event.from} into itself`);
-        return null;
-      }
-      state.aliases.set(resolvedFrom, resolvedInto);
-      const sourceProblem = state.problems.get(resolvedFrom)!;
-      state.problems.set(resolvedFrom, {
-        ...sourceProblem,
-        status: "merged",
-        statusReason: resolvedInto,
-        updated: event.ts,
-      });
-      // Re-point folded attempts from merged source to target problem.
-      for (const [aid, attempt] of state.attempts.entries()) {
-        const nextProblem = resolveProblemAlias(state.aliases, attempt.problem);
-        if (nextProblem !== attempt.problem) {
-          state.attempts.set(aid, { ...attempt, problem: nextProblem });
-        }
-      }
-      return null;
-    }
-
-    case "attempt.add": {
-      const resolvedProblem = resolveProblemAlias(state.aliases, event.problem);
-      if (!state.problems.has(resolvedProblem)) return event.problem;
-      if (state.attempts.has(event.id)) {
-        state.anomalies.push(`${event.eid}: attempt ${event.id} added twice`);
-        return null;
-      }
-      const attempt: KiokuAttempt = {
-        id: event.id,
-        problem: resolvedProblem,
-        author: event.author,
-        round: event.round,
-        sample: event.sample ?? "",
-        accepted: event.accepted,
-        backfilled: event.backfilled,
-        what: event.what,
-        files: [...event.files],
-        predicted: [...event.predicted],
-        domain: event.domain,
-        axis: event.axis ?? "",
-        assumption: event.assumption ?? "",
-        account: event.account,
-        repo: event.repo,
-        status: event.backfilled ? "backfilled" : "pending",
-        created: event.ts,
-        observation: null,
-      };
-      state.attempts.set(event.id, attempt);
-      return null;
-    }
-
-    case "attempt.observe": {
-      const attempt = state.attempts.get(event.attempt);
-      if (!attempt) return event.attempt;
-      const refused = observationRefusal(attempt.author, event.judge, event.evidence);
-      if (refused !== null) {
-        state.anomalies.push(`${event.eid}: observation of ${event.attempt} refused, ${refused}`);
-        return null;
-      }
-      if (attempt.observation !== null) {
-        const oldKey = `${attempt.observation.ts} ${attempt.observation.eid}`;
-        const newKey = eventSortKey(event);
-        const loser = oldKey > newKey ? attempt.observation.eid : event.eid;
-        state.anomalies.push(`${loser}: second observation of ${event.attempt}, ignored`);
-        if (oldKey < newKey) {
-          return null;
-        }
-      }
-      const observation: KiokuAttemptObservation = {
-        judge: event.judge,
-        evidence: event.evidence,
-        fixed: [...event.fixed],
-        missed: [...event.missed],
-        passed: event.passed,
-        total: event.total,
-        ts: event.ts,
-        eid: event.eid,
-      };
-      state.attempts.set(event.attempt, {
-        ...attempt,
-        status: attempt.backfilled ? "backfilled" : "observed",
-        observation,
-      });
-      return null;
-    }
-
-    case "sirke.open": {
-      if (state.sirkeLoops.has(event.sirke_id)) {
-        state.anomalies.push(`${event.eid}: sirke loop ${event.sirke_id} opened twice`);
-        return null;
-      }
-      const depth: SirkeDepth = event.depth ?? 0;
-      const maxDepth: SirkeDepth = event.max_depth ?? 3;
-      const budget = event.budget ?? 6;
-      const status: SirkeStatus = event.status ?? "open";
-      const rootRecord: SirkeRecord = {
-        id: event.sirke_id,
-        sirkeId: event.sirke_id,
-        parentRecordId: null,
-        kind: "open",
-        depth,
-        axis: "",
-        status,
-        author: event.author,
-        summary: event.summary,
-        findings: [...(event.findings ?? [])],
-        evidence: [...(event.evidence ?? [])],
-        assumption: event.assumption ?? null,
-        scores: null,
-        problemId: event.problem_id ?? null,
-        attemptId: event.attempt_id ?? null,
-        legacyId: event.legacy_id ?? null,
-        account: event.account,
-        repo: event.repo,
-        at: event.ts,
-        eid: event.eid,
-        branch: null,
-        threadId: event.thread_id ?? null,
-      };
-      state.sirkeRecords.set(rootRecord.id, rootRecord);
-      const loop: SirkeLoop = {
-        sirkeId: event.sirke_id,
-        title: event.title,
-        slug: event.slug ?? slugifyKiokuName(event.title),
-        status,
-        depth,
-        maxDepth,
-        budget,
-        author: event.author,
-        summary: event.summary,
-        account: event.account,
-        repo: event.repo,
-        problemId: event.problem_id ?? null,
-        attemptId: event.attempt_id ?? null,
-        winnerRecordId: null,
-        bestRecordId: null,
-        openFindings: [...(event.findings ?? [])],
-        axesUsedByDepth: {},
-        spokes: [],
-        statusLine: "",
-        escalated: false,
-        created: event.ts,
-        updated: event.ts,
-        threadId: event.thread_id ?? null,
-      };
-      updateLoop(state, loop);
-      return null;
-    }
-
-    case "sirke.verdict": {
-      const loop = state.sirkeLoops.get(event.sirke_id);
-      if (!loop) return event.sirke_id;
-      if (
-        event.evidence.length === 0 ||
-        !event.evidence.every((item) => cleanText(item).length > 0)
-      ) {
-        state.anomalies.push(`${event.eid}: sirke.verdict ${event.id} has blank evidence`);
-        return null;
-      }
-      const record: SirkeRecord = {
-        id: event.id,
-        sirkeId: event.sirke_id,
-        parentRecordId: event.parent_record_id ?? null,
-        kind: "verdict",
-        depth: event.depth,
-        axis: "",
-        status: event.status,
-        author: event.author,
-        summary: event.summary,
-        findings: [...event.findings],
-        evidence: [...event.evidence],
-        assumption: event.assumption ?? null,
-        scores: null,
-        problemId: event.problem_id ?? loop.problemId,
-        attemptId: event.attempt_id ?? loop.attemptId,
-        legacyId: event.legacy_id ?? null,
-        account: event.account,
-        repo: event.repo,
-        at: event.ts,
-        eid: event.eid,
-        branch: null,
-        threadId: loop.threadId ?? null,
-      };
-      state.sirkeRecords.set(record.id, record);
-      updateLoop(state, {
-        ...loop,
-        status: event.status,
-        depth: maxDepthValue(loop.depth, event.depth),
-        openFindings: event.status === "go" ? [] : [...event.findings],
-        updated: event.ts,
-      });
-      return null;
-    }
-
-    case "sirke.spoke": {
-      const loop = state.sirkeLoops.get(event.sirke_id);
-      if (!loop) return event.sirke_id;
-      const kind = event.kind ?? "spoke";
-      const record: SirkeRecord = {
-        id: event.id,
-        sirkeId: event.sirke_id,
-        parentRecordId: event.parent_record_id ?? null,
-        kind,
-        depth: event.depth,
-        axis: event.axis,
-        status: event.status,
-        author: event.author,
-        summary: event.summary,
-        findings: [...(event.findings ?? [])],
-        evidence: [...(event.evidence ?? [])],
-        assumption: event.assumption ?? null,
-        scores: null,
-        problemId: event.problem_id ?? loop.problemId,
-        attemptId: event.attempt_id ?? loop.attemptId,
-        legacyId: event.legacy_id ?? null,
-        account: event.account,
-        repo: event.repo,
-        at: event.ts,
-        eid: event.eid,
-        branch: event.branch ?? null,
-        threadId: event.thread_id ?? null,
-      };
-      state.sirkeRecords.set(record.id, record);
-
-      const axesUsedByDepth: Record<string, Array<SirkeAxis>> = {};
-      for (const [depthKey, axes] of Object.entries(loop.axesUsedByDepth)) {
-        axesUsedByDepth[depthKey] = [...axes];
-      }
-      if (event.axis !== "") {
-        const depthKey = String(event.depth);
-        const existingAxes = axesUsedByDepth[depthKey] ?? [];
-        if (!existingAxes.includes(event.axis)) {
-          axesUsedByDepth[depthKey] = [...existingAxes, event.axis].toSorted();
-        }
-      }
-
-      let spokes: ReadonlyArray<SirkeSpokeSummary> = loop.spokes;
-      if (kind === "spoke") {
-        const summary: SirkeSpokeSummary = {
-          id: event.id,
-          depth: event.depth,
-          axis: event.axis,
-          status: event.status,
-          author: event.author,
-          summary: event.summary,
-          branch: event.branch ?? null,
-          threadId: event.thread_id ?? null,
-        };
-        const existingIndex = loop.spokes.findIndex((item) => item.id === event.id);
-        spokes =
-          existingIndex === -1
-            ? [...loop.spokes, summary]
-            : loop.spokes.map((item, idx) => (idx === existingIndex ? summary : item));
-      }
-
-      updateLoop(state, {
-        ...loop,
-        depth: maxDepthValue(loop.depth, event.depth),
-        axesUsedByDepth,
-        spokes,
-        winnerRecordId: event.status === "winner" ? event.id : loop.winnerRecordId,
-        updated: event.ts,
-      });
-      return null;
-    }
-
-    case "sirke.compare": {
-      const loop = state.sirkeLoops.get(event.sirke_id);
-      if (!loop) return event.sirke_id;
-      const status: SirkeStatus = event.status ?? "open";
-      const record: SirkeRecord = {
-        id: event.id,
-        sirkeId: event.sirke_id,
-        parentRecordId: event.parent_record_id ?? null,
-        kind: "comparison",
-        depth: event.depth,
-        axis: "",
-        status,
-        author: event.author,
-        summary: event.summary,
-        findings: [...(event.findings ?? [])],
-        evidence: [...event.evidence],
-        assumption: event.assumption ?? null,
-        scores: { ...event.scores },
-        problemId: event.problem_id ?? loop.problemId,
-        attemptId: event.attempt_id ?? loop.attemptId,
-        legacyId: event.legacy_id ?? null,
-        account: event.account,
-        repo: event.repo,
-        at: event.ts,
-        eid: event.eid,
-        branch: null,
-        threadId: loop.threadId ?? null,
-      };
-      state.sirkeRecords.set(record.id, record);
-      updateLoop(state, {
-        ...loop,
-        depth: maxDepthValue(loop.depth, event.depth),
-        updated: event.ts,
-      });
-      return null;
-    }
-
-    case "sirke.decide": {
-      const loop = state.sirkeLoops.get(event.sirke_id);
-      if (!loop) return event.sirke_id;
-      const record: SirkeRecord = {
-        id: event.id,
-        sirkeId: event.sirke_id,
-        parentRecordId: event.parent_record_id ?? null,
-        kind: "decision",
-        depth: event.depth,
-        axis: "",
-        status: event.status,
-        author: event.author,
-        summary: event.summary,
-        findings: [...(event.findings ?? [])],
-        evidence: [...event.evidence],
-        assumption: event.assumption ?? null,
-        scores: event.scores ? { ...event.scores } : null,
-        problemId: event.problem_id ?? loop.problemId,
-        attemptId: event.attempt_id ?? loop.attemptId,
-        legacyId: event.legacy_id ?? null,
-        account: event.account,
-        repo: event.repo,
-        at: event.ts,
-        eid: event.eid,
-        branch: null,
-        threadId: loop.threadId ?? null,
-      };
-      state.sirkeRecords.set(record.id, record);
-
-      const winnerId = event.winner_record_id ?? loop.winnerRecordId;
-      const updatedSpokes =
-        winnerId !== null
-          ? loop.spokes.map((spoke) =>
-              spoke.id === winnerId ? { ...spoke, status: "winner" as const } : spoke,
-            )
-          : loop.spokes;
-
-      updateLoop(state, {
-        ...loop,
-        status: event.status,
-        depth: maxDepthValue(loop.depth, event.depth),
-        winnerRecordId: winnerId,
-        spokes: updatedSpokes,
-        openFindings: event.status === "go" || event.status === "closed" ? [] : loop.openFindings,
-        updated: event.ts,
-      });
-      return null;
-    }
-
-    case "sirke.escalate": {
-      const loop = state.sirkeLoops.get(event.sirke_id);
-      if (!loop) return event.sirke_id;
-      const status: SirkeStatus = event.status ?? "escalated";
-      const record: SirkeRecord = {
-        id: event.id,
-        sirkeId: event.sirke_id,
-        parentRecordId: event.parent_record_id ?? null,
-        kind: "escalation",
-        depth: event.depth,
-        axis: "",
-        status,
-        author: event.author,
-        summary: event.summary,
-        findings: [...(event.findings ?? [])],
-        evidence: [...event.evidence],
-        assumption: event.assumption ?? null,
-        scores: null,
-        problemId: event.problem_id ?? loop.problemId,
-        attemptId: event.attempt_id ?? loop.attemptId,
-        legacyId: event.legacy_id ?? null,
-        account: event.account,
-        repo: event.repo,
-        at: event.ts,
-        eid: event.eid,
-        branch: null,
-        threadId: loop.threadId ?? null,
-      };
-      state.sirkeRecords.set(record.id, record);
-      updateLoop(state, {
-        ...loop,
-        status,
-        depth: maxDepthValue(loop.depth, event.depth),
-        bestRecordId: event.best_record_id ?? loop.bestRecordId,
-        escalated: true,
-        updated: event.ts,
-      });
-      return null;
-    }
-  }
-}
-
-function createdRecordId(event: KiokuEvent): string | null {
-  switch (event.op) {
-    case "fact.put":
-    case "problem.open":
-    case "attempt.add":
-      return event.id;
-    case "sirke.open":
-      return event.sirke_id;
-    default:
-      return null;
-  }
-}
-
-function runEventWithOrphans(state: FoldedKiokuState, event: KiokuEvent): void {
-  const missing = applySingleEvent(state, event);
-  if (missing !== null) {
-    addOrphan(state, missing, event);
-    return;
-  }
-
-  const releaseIds: Array<string> = [];
-  const created = createdRecordId(event);
-  if (created !== null) {
-    releaseIds.push(created);
-  }
-  if (event.op === "problem.merge") {
-    for (const waitingId of state.orphans.keys()) {
-      const resolved = resolveProblemAlias(state.aliases, waitingId);
-      if (state.aliases.has(waitingId) && state.problems.has(resolved)) {
-        releaseIds.push(waitingId);
-      }
-    }
-  }
-
-  for (const ident of releaseIds) {
-    for (const orphan of popOrphans(state, ident)) {
-      runEventWithOrphans(state, orphan);
-    }
-  }
-}
-
-function applyKiokuEvent(state: FoldedKiokuState, event: KiokuEvent): void {
-  if (state.seen.has(event.eid)) return;
-  state.seen.add(event.eid);
-  const sortKey = eventSortKey(event);
-  if (sortKey > state.lastKey) {
-    state.lastKey = sortKey;
-  }
-  runEventWithOrphans(state, event);
-}
-
-export function foldKiokuEvents(
-  events: ReadonlyArray<KiokuEvent>,
-  broken: ReadonlyArray<string> = [],
-  existingState?: FoldedKiokuState,
-): FoldedKiokuState {
-  const state = existingState ?? createEmptyFoldedState(broken);
-  const sorted = events.toSorted((a, b) => eventSortKey(a).localeCompare(eventSortKey(b)));
-  for (const event of sorted) {
-    applyKiokuEvent(state, event);
-  }
-  return state;
-}
-
-export function collectAllAnomalies(state: FoldedKiokuState): ReadonlyArray<string> {
-  const waiting: Array<string> = [];
-  for (const [missing, events] of state.orphans.entries()) {
-    for (const event of events) {
-      waiting.push(`${event.eid}: ${event.op} names unknown record ${missing}`);
-    }
-  }
-  return [...state.anomalies, ...waiting].toSorted();
 }
