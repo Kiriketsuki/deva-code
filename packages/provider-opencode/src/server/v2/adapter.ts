@@ -4970,6 +4970,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         }
       }
       yield* prepareUserMcp(state, turnInput.threadId, directory, mcpSession);
+      const kiokuMemoryContext =
+        host.getKiokuMemoryContext === undefined
+          ? undefined
+          : yield* host
+              .getKiokuMemoryContext({
+                cwd: turnInput.runtimePolicy.cwd ?? directory,
+                providerInstanceId: instanceId,
+              })
+              .pipe(Effect.orElseSucceed(() => undefined));
       const instructions = [
         buildRuntimeInstructions({
           harness: "OpenCode",
@@ -4980,6 +4989,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         mcpAvailable
           ? 'To wait for a background shell you started (tests, a build), call `deva_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. If it ends only after the user acts, such as approving a sign-in link you sent, also pass `needsUserAction: true`. Do not mark work you leave running, or PRs.'
           : undefined,
+        kiokuMemoryContext?.trim() || undefined,
       ]
         .filter((part) => part !== undefined && part.length > 0)
         .join("\n\n");

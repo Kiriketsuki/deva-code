@@ -127,6 +127,8 @@ import * as ProcessRunner from "./processRunner.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
+import * as KiokuMemoryService from "./memory/KiokuMemoryService.ts";
+import * as SirkeEngineService from "./memory/SirkeEngineService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
@@ -333,6 +335,11 @@ const layerDesktopAppUpdate = DesktopAppUpdate.layer.pipe(
 const layerBackground = BackgroundPolicy.layer.pipe(
   Layer.provide(layerHostPowerMonitor),
   Layer.provideMerge(layerServerSettings),
+);
+
+const layerKiokuMemory = SirkeEngineService.layer.pipe(
+  Layer.provideMerge(KiokuMemoryService.layer),
+  Layer.provide(layerServerSettings),
 );
 
 const layerUsage = UsageService.layer.pipe(
@@ -747,6 +754,26 @@ const layerProviderInstallationRefresh = Layer.effectDiscard(
   }),
 );
 
+// An escalated Sirke loop waits for a human, so the server logs each one with its ids.
+const layerSirkeEscalationLog = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const sirke = yield* SirkeEngineService.SirkeEngineService;
+    yield* sirke.escalationEvents.pipe(
+      Stream.runForEach((record) =>
+        Effect.logWarning("Sirke loop escalated", {
+          sirkeId: record.sirkeId,
+          recordId: record.id,
+          depth: record.depth,
+          account: record.account,
+          repo: record.repo,
+          summary: record.summary,
+        }),
+      ),
+      Effect.forkScoped,
+    );
+  }),
+);
+
 // The desktop app and the background service start the server again after it exits.
 const layerServerRestart = Layer.effect(
   DatabaseStorage.ServerRestart,
@@ -807,6 +834,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(ProjectionStoreV2.layer)),
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
+  layerSirkeEscalationLog,
   ProviderInstallation.layer,
   ReplayMarkers.layer,
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
@@ -929,6 +957,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
 const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provideMerge(layerUsage),
   Layer.provideMerge(layerBackground),
+  Layer.provideMerge(layerKiokuMemory),
   // The same layer the event sink uses; memoized, subscriptions and batch ranking share it.
   Layer.provideMerge(ThreadViewers.layer),
   Layer.provideMerge(layerResourceDiagnostics),
@@ -991,7 +1020,8 @@ const layerMakeRoutes = Layer.mergeAll(
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
-    Layer.provide(ProjectionStoreV2.layer),
+    // The Kioku session scope reads a thread's project root from it.
+    Layer.provide(Layer.merge(ProjectionStoreV2.layer, ProjectStore.layer)),
   ),
   // Follows delegated tasks running in linked environments, including after a restart.
   Layer.effectDiscard(

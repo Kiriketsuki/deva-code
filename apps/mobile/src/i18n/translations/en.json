@@ -1920,6 +1920,49 @@
   "f0f10661820bdfea": "Copied",
   "b2f86b4d505ef0ab": "Copy crash report",
   "3ec5fb24a1d31358": "Clear",
+  "63ce7f4971a6ebd4": "Use Kioku exclusively",
+  "5a1971dc518b7b1b": "Suppress native provider auto-memory when Kioku Memory is enabled.",
+  "bdf4e0ef50487658": "Provider memory enforcement",
+  "48cb03bb0732bf97": "Active",
+  "7ad8ae91d75113c7": "Inactive",
+  "ee23a2cb321e137b": "Committed and pushed Kioku memory changes.",
+  "c4a1bf0497d8cf73": "Committed Kioku memory changes locally.",
+  "b4ff8d0ab4d71c38": "Pulled latest Kioku memory changes.",
+  "ef649e23adcaf1f4": "Kioku memory repository is already up to date.",
+  "a3f08b2c03435cd6": "Kioku sync complete",
+  "63e9e9588cfbe3a4": "Could not sync the Kioku repository.",
+  "e51bab335b2006eb": "Kioku sync failed",
+  "2b69ce46011c2faa": "Git sync",
+  "4e585c2cfe740316": "Checking Kioku repository status…",
+  "524c6c5a66a44cdc": "Set a Kioku repository directory above to enable Git sync.",
+  "c073e90a94cfa3cd": "The configured directory is not a Git repository.",
+  "84a36b0a2104a1ac": "Git repository connected with remote sync available.",
+  "52fbf96a5496dd0d": "Local Git repository without a configured remote.",
+  "8483ca204e3aeb25": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " uncommitted change"],
+        "other": [["count"], " uncommitted changes"]
+      }
+    ]
+  ],
+  "649911404d867f60": "Clean",
+  "f988eec402403dc1": [["count"], " ahead"],
+  "b3a15e5437e5f323": [["count"], " behind"],
+  "ea9332c4741b2afe": "Sync now",
+  "2c58828764f13576": "Kioku repository directory",
+  "ef3524aba0fdc137": "Local path to your private Kioku git repository on this environment.",
+  "41f6bcccbab1fa73": [
+    "Repository status (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "80da531fdaf52670": "This connection lacks source control write permission to sync.",
   "8250168b4848d840": "Camera access needed",
   "48a6fa34da982072": "Allow microphone access in Settings to record video with sound.",
   "9d66c6d090b00f0d": "Camera access was denied for this app. Open Settings to enable it.",
@@ -2095,6 +2138,7 @@
   "048f1619c9b7a71d": "Update failed",
   "7c822139370cacc2": "Update unchanged",
   "c77fb2068a5a56ec": "Providers",
+  "9a7160012020a576": "Memory",
   "034a77be6f19e5b8": "Refresh providers",
   "43958d41c4759e96": "Version unknown",
   "bae722e02c33e562": [["version"], " · Latest ", ["latest"]],
@@ -2515,6 +2559,11 @@
   "c9fdb65e43b1029c": "Voice",
   "c2e01983b55f8e79": "provider accounts",
   "7575ab5ac39016f6": "auth",
+  "9e09d40ef2078af9": "memory",
+  "daf0ddaae1e3def2": "repository directory",
+  "8c6729339adb98ec": "git sync",
+  "56ac99c2b9d6548c": "auto-memory",
+  "ee4712f47751d853": "enforcement",
   "c51b91f33e09ec5c": "default workspace",
   "732ee0e54c1a3a7a": "default permissions",
   "be92b27f88d00bca": "response streaming",
@@ -2572,6 +2621,16 @@
   "7fb67bd2033ffe8f": "Scheduled task",
   "91f39260b17d267c": "License notice",
   "49cdf81a7cacba8c": "Legal",
+  "af7f5249f9dc28cc": "Hard-enforced",
+  "c3ad2191512946b7": "MCP-controlled",
+  "20a820cd560e3d12": "Advisory",
+  "a38f0f9a88e3b947": "No connected environment",
+  "4048bbc6f9e7f299": "Connect to an environment to configure Kioku Memory settings.",
+  "64601e74a01936b1": "Kioku Memory",
+  "589b514e15621e31": "Enable Kioku Memory",
+  "2bac2bdd96d1cada": "Enable Deva Code's native Kioku memory store and Sirke loop tracking across agents.",
+  "8be859f246080586": "Kioku repository directory",
+  "ef75dabc442f7990": "/path/to/kioku-memory",
   "7ab6ee084822c3f4": ["Set up ", ["product"]],
   "4167f1bf8f061fad": "The settings could not be saved.",
   "3de25d9875977472": "Source control providers",
@@ -12873,6 +12932,86 @@
       {
         "one": ["Tried to search Deva tools ", ["count"], " time"],
         "other": ["Tried to search Deva tools ", ["count"], " times"]
+      }
+    ]
+  ],
+  "d686c0a9e34cdc40": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Queried Kioku memory ", ["count"], " time"],
+        "other": ["Queried Kioku memory ", ["count"], " times"]
+      }
+    ]
+  ],
+  "cd603a5d2e7964ba": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to query Kioku memory ", ["count"], " time"],
+        "other": ["Tried to query Kioku memory ", ["count"], " times"]
+      }
+    ]
+  ],
+  "2c6a99a502e6170b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Updated Kioku memory ", ["count"], " time"],
+        "other": ["Updated Kioku memory ", ["count"], " times"]
+      }
+    ]
+  ],
+  "e2f47ecd5656f689": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to update Kioku memory ", ["count"], " time"],
+        "other": ["Tried to update Kioku memory ", ["count"], " times"]
+      }
+    ]
+  ],
+  "4bc3ba794b961d0c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Checked Sirke loop ", ["count"], " time"],
+        "other": ["Checked Sirke loop ", ["count"], " times"]
+      }
+    ]
+  ],
+  "4db9e097b134cbd3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to check Sirke loop ", ["count"], " time"],
+        "other": ["Tried to check Sirke loop ", ["count"], " times"]
+      }
+    ]
+  ],
+  "c592f1cb1ffae04f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Recorded ", ["count"], " Sirke update"],
+        "other": ["Recorded ", ["count"], " Sirke updates"]
+      }
+    ]
+  ],
+  "4999a3d5041f17ce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to record ", ["count"], " Sirke update"],
+        "other": ["Tried to record ", ["count"], " Sirke updates"]
       }
     ]
   ],

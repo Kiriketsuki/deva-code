@@ -63,6 +63,9 @@ ${t3CodeOrchestrationSections(true, options).join("\n\n")}
 
 export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = t3CodeOrchestrationInstructions();
 
+export const KIOKU_NATIVE_MEMORY_DIRECTIVE =
+  "Use deva_fact_* / deva_sim_* / deva_sirke_* exclusively for memory and Sirke records; never write native provider memory files.";
+
 const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
   "Deferred Deva tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any Deva tool not declared directly (including `delegate_task` if omitted, or optional tools like `html_preview`, `html_render`, `deva_thread_*`, `deva_project_*`, `deva_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
 
@@ -82,6 +85,7 @@ export interface T3AcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
   readonly hasT3Mcp: boolean;
   readonly toolExposure?: McpToolExposureMode | undefined;
+  readonly kiokuMemoryContext?: string | undefined;
 }
 
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
@@ -92,10 +96,13 @@ export function t3AcpPromptWithInstructions(input: {
 }): string {
   // Native slash commands must remain at the start of the prompt.
   if (input.prompt.trimStart().startsWith("/")) return input.prompt;
+  const kiokuMemoryContext = input.state.kiokuMemoryContext?.trim() || undefined;
+  const previousKiokuMemoryContext = input.previousState?.kiokuMemoryContext?.trim() || undefined;
   if (
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
-    input.previousState.toolExposure === input.state.toolExposure
+    input.previousState.toolExposure === input.state.toolExposure &&
+    previousKiokuMemoryContext === kiokuMemoryContext
   ) {
     return input.prompt;
   }
@@ -112,6 +119,7 @@ export function t3AcpPromptWithInstructions(input: {
           T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
         ]
       : []),
+    ...(kiokuMemoryContext === undefined ? [] : [kiokuMemoryContext]),
   ];
   return `<deva_code_instructions>\n${instructions.join("\n\n")}\n</deva_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }

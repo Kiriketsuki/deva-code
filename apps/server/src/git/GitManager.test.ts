@@ -79,6 +79,8 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as KiokuMemoryService from "../memory/KiokuMemoryService.ts";
+import * as SirkeEngineService from "../memory/SirkeEngineService.ts";
 import * as GitManager from "./GitManager.ts";
 
 /** A change request the fake host reports. Omitted fields read as an open, undated request. */
@@ -697,6 +699,7 @@ function makeManager(input?: {
   textGeneration?: Partial<FakeGitTextGeneration>;
   providers?: ReadonlyArray<ServerProvider>;
   serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
+  sirkeEngine?: SirkeEngineService.SirkeEngineService["Service"];
   setupScriptRunner?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"];
   defaultBranchRead?: Deferred.Deferred<void>;
   gitCommands?: string[];
@@ -830,6 +833,9 @@ function makeManager(input?: {
       },
     ),
     layerServerSettings,
+    ...(input?.sirkeEngine !== undefined
+      ? [Layer.succeed(SirkeEngineService.SirkeEngineService, input.sirkeEngine)]
+      : []),
   ).pipe(
     Layer.provideMerge(layerSourceControlRegistry),
     Layer.provideMerge(layerVcsDriver),
@@ -5991,6 +5997,166 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           label: "Creating pull request...",
         }),
       ]);
+    }),
+  );
+
+  it.effect("blocks pushing a non-winner Sirke spoke branch when Kioku memory is enabled", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-sirke-");
+      const remoteDir = yield* createBareRemote();
+      const kiokuRepoDir = yield* makeTempDir("t3code-git-manager-kioku-");
+      yield* initRepo(repoDir);
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "sirke/spoke-loser"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "spoke.txt"), "candidate fix\n");
+      yield* runGit(repoDir, ["add", "spoke.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "Spoke attempt"]);
+
+      const sirkeLayer = SirkeEngineService.layer.pipe(
+        Layer.provideMerge(KiokuMemoryService.layer),
+        Layer.provide(
+          ServerSettings.layerTest({
+            kiokuMemoryEnabled: true,
+            kiokuRepoDir,
+          }),
+        ),
+      );
+      const sirke = yield* SirkeEngineService.SirkeEngineService.pipe(Effect.provide(sirkeLayer));
+      const loop = yield* sirke.open({
+        title: "Test Sirke push guard",
+        author: "orch@host",
+        summary: "Guard non-winner spoke branches",
+      });
+      yield* sirke.spoke({
+        sirkeId: loop.sirkeId,
+        depth: 1,
+        axis: "A",
+        status: "failed",
+        author: "worker@host",
+        summary: "Failed spoke",
+        branch: "sirke/spoke-loser",
+      });
+
+      const { manager: enabledManager } = yield* makeManager({
+        serverSettings: { kiokuMemoryEnabled: true, kiokuRepoDir },
+        sirkeEngine: sirke,
+      });
+      const blocked = yield* runStackedAction(enabledManager, {
+        cwd: repoDir,
+        action: "push",
+      }).pipe(Effect.result);
+      expect(Result.isFailure(blocked)).toBe(true);
+      if (Result.isFailure(blocked)) {
+        expect(blocked.failure.message).toContain("non-winner Sirke spoke");
+      }
+
+      // When Kioku memory is off, the push guard is inactive.
+      const { manager: disabledManager } = yield* makeManager({
+        serverSettings: { kiokuMemoryEnabled: false, kiokuRepoDir },
+        sirkeEngine: sirke,
+      });
+      const allowed = yield* runStackedAction(disabledManager, {
+        cwd: repoDir,
+        action: "push",
+      });
+      expect(allowed.push.status).toBe("pushed");
+    }),
+  );
+
+  it.effect("fails closed on a Kioku storage error for a Sirke spoke branch push", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-sirke-closed-");
+      const remoteDir = yield* createBareRemote();
+      const kiokuRepoDir = yield* makeTempDir("t3code-git-manager-kioku-broken-");
+      yield* initRepo(repoDir);
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      // A bad complete line in the local metadata file makes every state load fail with a storage error.
+      NodeFS.writeFileSync(NodePath.join(kiokuRepoDir, "deva-meta.jsonl"), "garbage\n{}\n");
+
+      const sirkeLayer = SirkeEngineService.layer.pipe(
+        Layer.provideMerge(KiokuMemoryService.layer),
+        Layer.provide(ServerSettings.layerTest({ kiokuMemoryEnabled: true, kiokuRepoDir })),
+      );
+      const sirke = yield* SirkeEngineService.SirkeEngineService.pipe(Effect.provide(sirkeLayer));
+      const { manager } = yield* makeManager({
+        serverSettings: { kiokuMemoryEnabled: true, kiokuRepoDir },
+        sirkeEngine: sirke,
+      });
+      const blocked = yield* runStackedAction(manager, { cwd: repoDir, action: "push" }).pipe(
+        Effect.result,
+      );
+      expect(Result.isFailure(blocked)).toBe(true);
+    }),
+  );
+
+  it.effect("allows a Sirke spoke branch push when Kioku has no directory configured", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-sirke-unset-");
+      const remoteDir = yield* createBareRemote();
+      yield* initRepo(repoDir);
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/unset"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "unset.txt"), "change\n");
+      yield* runGit(repoDir, ["add", "unset.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "Change"]);
+
+      const sirkeLayer = SirkeEngineService.layer.pipe(
+        Layer.provideMerge(KiokuMemoryService.layer),
+        Layer.provide(ServerSettings.layerTest({ kiokuMemoryEnabled: true, kiokuRepoDir: null })),
+      );
+      const sirke = yield* SirkeEngineService.SirkeEngineService.pipe(Effect.provide(sirkeLayer));
+      const { manager } = yield* makeManager({
+        serverSettings: { kiokuMemoryEnabled: true, kiokuRepoDir: null },
+        sirkeEngine: sirke,
+      });
+      const pushed = yield* runStackedAction(manager, { cwd: repoDir, action: "push" });
+      expect(pushed.push.status).toBe("pushed");
+    }),
+  );
+
+  it.effect("passes the repo to the Sirke spoke branch guard so other repos stay unblocked", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-sirke-repo-");
+      const remoteDir = yield* createBareRemote();
+      const kiokuRepoDir = yield* makeTempDir("t3code-git-manager-kioku-repo-");
+      yield* initRepo(repoDir);
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "sirke/other-repo-loser"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "other.txt"), "candidate\n");
+      yield* runGit(repoDir, ["add", "other.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "Candidate"]);
+
+      const sirkeLayer = SirkeEngineService.layer.pipe(
+        Layer.provideMerge(KiokuMemoryService.layer),
+        Layer.provide(ServerSettings.layerTest({ kiokuMemoryEnabled: true, kiokuRepoDir })),
+      );
+      const sirke = yield* SirkeEngineService.SirkeEngineService.pipe(Effect.provide(sirkeLayer));
+      // The loser spoke belongs to a different repo, so this checkout may push the same branch name.
+      const loop = yield* sirke.open({
+        title: "Other repo loop",
+        author: "orch@host",
+        summary: "Guard by repo",
+        repo: "some-other-repo",
+      });
+      yield* sirke.spoke({
+        sirkeId: loop.sirkeId,
+        depth: 1,
+        axis: "A",
+        status: "failed",
+        author: "worker@host",
+        summary: "Failed spoke",
+        branch: "sirke/other-repo-loser",
+      });
+      const { manager } = yield* makeManager({
+        serverSettings: { kiokuMemoryEnabled: true, kiokuRepoDir },
+        sirkeEngine: sirke,
+      });
+      const pushed = yield* runStackedAction(manager, { cwd: repoDir, action: "push" });
+      expect(pushed.push.status).toBe("pushed");
     }),
   );
 });

@@ -27,6 +27,7 @@ export type SettingsPath =
   | "/settings/keybindings"
   | "/settings/providers"
   | "/settings/tools"
+  | "/settings/memory"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/scheduled-tasks"
@@ -105,6 +106,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/diffs": msg("Diffs & pull requests"),
   "/settings/keybindings": msg("Keybindings"),
   "/settings/providers": msg("Providers"),
+  "/settings/memory": msg("Memory"),
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
@@ -151,6 +153,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     paths: [
       "/settings/providers",
       "/settings/tools",
+      "/settings/memory",
       "/settings/threads",
       "/settings/browser",
       "/settings/scheduled-tasks",
@@ -661,6 +664,38 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     scope: "environment-defaults",
     searchTerms: [msg("beta mcp server gateway sign in oauth token claude codex connector proxy")],
+  },
+  {
+    id: "kioku-memory-enabled",
+    title: msg("Enable Kioku Memory"),
+    to: "/settings/memory",
+    scope: "environment-defaults",
+    searchTerms: [msg("kioku memory sirke loop knowledge graph facts problems attempts sim")],
+  },
+  {
+    id: "kioku-repo-dir",
+    title: msg("Kioku repository directory"),
+    to: "/settings/memory",
+    scope: "environment-defaults",
+    searchTerms: [msg("kioku repo path directory folder git memory store")],
+  },
+  {
+    id: "disable-native-provider-memory",
+    title: msg("Use Kioku exclusively"),
+    to: "/settings/memory",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg(
+        "disable native provider auto memory claude codex opencode pi acp antigravity enforcement",
+      ),
+    ],
+  },
+  {
+    id: "kioku-git-sync",
+    title: msg("Git sync"),
+    to: "/settings/memory",
+    scope: "environment",
+    searchTerms: [msg("kioku git sync commit push pull branch dirty repository status")],
   },
   {
     id: "worktree-fast-checkout",
@@ -1525,6 +1560,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/diffs": null,
   "/settings/keybindings": null,
   "/settings/providers": null,
+  "/settings/memory": null,
   "/settings/threads": null,
   "/settings/browser": null,
   "/settings/source-control": "environment-defaults",

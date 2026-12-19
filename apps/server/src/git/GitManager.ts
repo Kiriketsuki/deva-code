@@ -95,6 +95,8 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { resolveKiokuRepoIdentity } from "../memory/kiokuScope.ts";
+import * as SirkeEngineService from "../memory/SirkeEngineService.ts";
 import { type GitManagerFailureReason, GitManagerServiceError } from "@deva/contracts";
 import { graphemePrefix } from "../utils/graphemePrefix.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -970,6 +972,37 @@ export const make = Effect.gen(function* () {
     );
   });
   const serverSettingsService = yield* ServerSettings.ServerSettingsService;
+  const sirkeEngine = yield* Effect.serviceOption(SirkeEngineService.SirkeEngineService);
+  const assertSirkeBranchAllowedForPush = Effect.fn("GitManager.assertSirkeBranchAllowedForPush")(
+    function* (cwd: string, branch: string | null, operation: string) {
+      if (branch === null || Option.isNone(sirkeEngine)) return;
+      const enabled = yield* serverSettingsService.getSettings.pipe(
+        Effect.map((settings) => settings.kiokuMemoryEnabled),
+        Effect.orElseSucceed(() => false),
+      );
+      if (!enabled) return;
+      const repo = yield* resolveKiokuRepoIdentity(cwd).pipe(
+        Effect.map((identity) => identity ?? undefined),
+        Effect.orElseSucceed(() => undefined),
+      );
+      // Fail closed: a storage or lock error must not let a non-winner spoke branch through.
+      yield* sirkeEngine.value.assertBranchAllowedForPush(branch, repo).pipe(
+        Effect.catchTags({
+          KiokuMemoryError: (error) =>
+            error.code === "not_configured"
+              ? Effect.void
+              : Effect.fail(
+                  new GitManagerError({
+                    operation,
+                    cwd,
+                    detail: error.message,
+                    cause: error,
+                  }),
+                ),
+        }),
+      );
+    },
+  );
   const pullRequests = yield* PullRequestService.PullRequestService;
   const threads = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
@@ -3418,6 +3451,7 @@ export const make = Effect.gen(function* () {
     if (!branch) {
       return yield* fail("detached-head", "Cannot create a pull request from detached HEAD.");
     }
+    yield* assertSirkeBranchAllowedForPush(cwd, branch, "createPullRequest");
     const resolved = yield* resolvePrBase(cwd, branch, status.upstreamRef, {
       isCrossRepository: false,
       remoteName: publishedRemoteName(
@@ -3563,6 +3597,7 @@ export const make = Effect.gen(function* () {
   ) {
     const status = yield* gitCore.statusDetails(input.cwd, { includeNumstat: false });
     yield* requireHeadBranch(input, status.branch);
+    yield* assertSirkeBranchAllowedForPush(input.cwd, status.branch, "createPullRequest");
     const needsPush = yield* createPrNeedsPush(input.cwd, status);
     if (needsPush && status.branch) {
       yield* ensurePrHeadIsNotBase(
@@ -5006,6 +5041,9 @@ export const make = Effect.gen(function* () {
         }
 
         const currentBranch = branchStep.name ?? initialStatus.branch;
+        if ((wantsPush || wantsPr) && currentBranch) {
+          yield* assertSirkeBranchAllowedForPush(input.cwd, currentBranch, "runStackedAction");
+        }
         const commitAction = isCommitAction(input.action) ? input.action : null;
         const changeRequestTerms = wantsPr ? yield* changeRequestTermsFor(input.cwd) : null;
         // A stale or missing origin/HEAD hides the default branch from status, so check here

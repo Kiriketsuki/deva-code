@@ -152,6 +152,19 @@ export const withRuntimeModeCeiling = (
   };
 };
 
+/**
+ * What identifies the calling thread's account and repo for Kioku memory.
+ * These are raw signals. The memory service resolves them, so no git command runs per request.
+ */
+export interface McpKiokuSession {
+  /** The thread's checkout: its worktree, else its project root. `null` when neither is known. */
+  readonly cwd: string | null;
+  /** The explicit config directory of the thread's provider instance. */
+  readonly configDir: string | null;
+  /** The `KIOKU_ACCOUNT`, else `SIM_ACCOUNT`, of the thread's provider instance. */
+  readonly envAccount: string | null;
+}
+
 /** Thread callers default to their own thread; client callers need thread for tools that act as the caller. */
 export interface McpInvocationScope {
   readonly questionCursor?: string | undefined;
@@ -169,6 +182,10 @@ export interface McpInvocationScope {
   readonly workflows?: boolean;
   /** True while Labs → Thread groups is on here; `/mcp` reads it per request. Unset is off. */
   readonly threadGroups?: boolean;
+  /** True while Kioku memory/SIM/Sirke is on here; `/mcp` reads it per request. Unset is off. */
+  readonly kiokuMemoryEnabled?: boolean;
+  /** Set for a thread caller while Kioku memory is on. Unset means no session scope, so reads are empty. */
+  readonly kiokuSession?: McpKiokuSession | undefined;
   /**
    * The origin this `/mcp` request reached, e.g. a T3 Connect tunnel. Hosted clients cannot
    * see the URL they were configured with, so links they must fetch carry it. Unset in-process.
@@ -264,6 +281,13 @@ export const hiddenWhileThreadGroupsOff = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.threadGroups === true;
+};
+
+/** `McpSchema.EnabledWhen` for Kioku memory/SIM/Sirke tools. Discovery only: the handler refuses the call too. */
+export const hiddenWhileKiokuMemoryOff = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.kiokuMemoryEnabled === true;
 };
 
 /** `McpSchema.EnabledWhen` for workflow event types: outside clients only, while Workflows is on. */

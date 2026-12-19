@@ -57,6 +57,7 @@ import {
   type ClaudeLedgerUsage,
   type ClaudeModelLedger,
 } from "../../provider/ClaudeTurnTokenUsage.ts";
+import { kiokuEnvAccount } from "../../memory/kiokuScope.ts";
 import { toMcpElicitationResponse } from "../../provider/CodexMcpElicitation.ts";
 import {
   type CanUseTool,
@@ -226,6 +227,7 @@ import { NativeTelemetryClient } from "../../resourceTelemetry/NativeTelemetryCl
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as ProviderHost from "@deva/provider-core/server/ProviderHost";
 import { expandHomePath } from "@deva/provider-core/server/pathExpansion";
 import { spawnAndCollect } from "@deva/provider-core/server/snapshotProbe";
 import { signalProcessGroup } from "@deva/provider-core/server/processGroup";
@@ -2724,6 +2726,10 @@ export function makeClaudeQueryOptions(input: {
    * CLAUDE_CODE_ENABLE_CFC=1. Claude Code still lets user and managed settings turn it off.
    */
   readonly claudeInChrome?: boolean;
+  /** When true, suppresses Claude Code's native auto-memory via env + settings.env. */
+  readonly disableNativeProviderMemory?: boolean;
+  /** Compact scoped `[Kioku Memory Index]` context appended to systemPrompt when non-empty. */
+  readonly kiokuMemoryContext?: string | undefined;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
   const {
@@ -2792,11 +2798,13 @@ export function makeClaudeQueryOptions(input: {
           [`ANTHROPIC_DEFAULT_${compiledSelection.pinnedAlias.toUpperCase()}_MODEL`]:
             compiledSelection.pinnedAlias,
         };
+  const disableNativeProviderMemory = input.disableNativeProviderMemory === true;
   // A settings file path cannot take extra keys, so it goes through unchanged.
   const effectiveQuerySettings =
     (input.toolSearchOverride === undefined &&
       aliasOverrideEnv === undefined &&
-      autoCompactWindow === undefined) ||
+      autoCompactWindow === undefined &&
+      !disableNativeProviderMemory) ||
     typeof compactQuerySettings === "string"
       ? compactQuerySettings
       : ({
@@ -2811,15 +2819,23 @@ export function makeClaudeQueryOptions(input: {
             ...(input.toolSearchOverride === undefined
               ? {}
               : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
+            ...(disableNativeProviderMemory ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {}),
           },
         } as ClaudeSdkSettings);
-  const environment =
+  const baseEnvironment =
     input.claudeInChrome === true &&
     input.mcpServers !== undefined &&
     input.browserToolsAvailable === true &&
     input.environment !== undefined
       ? { ...input.environment, CLAUDE_CODE_ENABLE_CFC: "1" }
       : input.environment;
+  const environment = disableNativeProviderMemory
+    ? { ...baseEnvironment, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }
+    : baseEnvironment;
+  const kiokuMemoryContext =
+    typeof input.kiokuMemoryContext === "string" && input.kiokuMemoryContext.trim().length > 0
+      ? input.kiokuMemoryContext.trim()
+      : undefined;
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     // T3 names threads; a supplied title skips Claude's redundant naming request.
@@ -2884,6 +2900,7 @@ export function makeClaudeQueryOptions(input: {
               }) +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
               CLAUDE_SEND_TO_USER_INSTRUCTIONS),
+        ...(kiokuMemoryContext === undefined ? [] : [kiokuMemoryContext]),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
@@ -6490,6 +6507,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const providerHost = yield* Effect.serviceOption(ProviderHost.ProviderHost);
   const { attachmentsDir, fileSystem, path, random, idAllocator, queryRunner } = adapterOptions;
   const loadModelCatalog = (
     adapterOptions.modelCatalog ?? Effect.succeed(BUNDLED_CLAUDE_MODEL_CATALOG)
@@ -15416,23 +15434,50 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
 
           // Read before closing the live process so a bad path leaves it running.
-          const [appendSystemPromptFileText, toolSearchOverride, claudeInChrome] =
-            yield* Effect.all(
-              [
-                readClaudeAppendSystemPromptFile({
-                  settings: adapterOptions.settings,
-                  cwd: turnInput.runtimePolicy.cwd,
-                  fileSystem,
-                  path,
-                }),
-                resolveToolSearchOverride(turnInput.runtimePolicy.cwd, launchArgSettings),
-                resolveClaudeInChrome(
-                  mcpSession?.browserToolsAvailable === true,
-                  turnInput.runtimePolicy.cwd,
-                ),
-              ],
-              { concurrency: "unbounded" },
-            );
+          const [
+            appendSystemPromptFileText,
+            toolSearchOverride,
+            claudeInChrome,
+            disableNativeProviderMemory,
+            kiokuMemoryContext,
+          ] = yield* Effect.all(
+            [
+              readClaudeAppendSystemPromptFile({
+                settings: adapterOptions.settings,
+                cwd: turnInput.runtimePolicy.cwd,
+                fileSystem,
+                path,
+              }),
+              resolveToolSearchOverride(turnInput.runtimePolicy.cwd, launchArgSettings),
+              resolveClaudeInChrome(
+                mcpSession?.browserToolsAvailable === true,
+                turnInput.runtimePolicy.cwd,
+              ),
+              Option.isSome(serverSettings)
+                ? serverSettings.value.getSettings.pipe(
+                    Effect.map(
+                      (settings) =>
+                        settings.kiokuMemoryEnabled && settings.disableNativeProviderMemory,
+                    ),
+                    Effect.orElseSucceed(() => false),
+                  )
+                : Effect.succeed(false),
+              Option.isSome(providerHost) && providerHost.value.getKiokuMemoryContext !== undefined
+                ? providerHost.value
+                    .getKiokuMemoryContext({
+                      cwd: turnInput.runtimePolicy.cwd,
+                      providerInstanceId: adapterOptions.instanceId,
+                      configDir:
+                        adapterOptions.settings.homePath.trim() ||
+                        adapterOptions.environment.CLAUDE_CONFIG_DIR?.trim() ||
+                        null,
+                      envAccount: kiokuEnvAccount(adapterOptions.environment),
+                    })
+                    .pipe(Effect.orElseSucceed(() => undefined))
+                : Effect.undefined,
+            ],
+            { concurrency: "unbounded" },
+          );
           const closingExisting =
             existing !== null && (yield* Ref.get(queryContext)) === existing ? existing : null;
           const closedExistingNativeThreadId =
@@ -15528,6 +15573,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
             claudeInChrome,
+            ...(disableNativeProviderMemory ? { disableNativeProviderMemory } : {}),
+            ...(kiokuMemoryContext === undefined ? {} : { kiokuMemoryContext }),
           });
           if (shouldResume) {
             yield* adoptClaudeSessionTaskList({

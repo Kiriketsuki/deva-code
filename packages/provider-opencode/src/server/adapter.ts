@@ -3747,9 +3747,19 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           };
         });
 
+        const readKiokuMemoryContext = (turnCwd: string | null) =>
+          host.getKiokuMemoryContext === undefined
+            ? Effect.undefined
+            : host
+                .getKiokuMemoryContext({ cwd: turnCwd, providerInstanceId: options.instanceId })
+                .pipe(Effect.orElseSucceed(() => undefined));
+
         // OpenCode runs each step with the agent and system prompt of the latest
         // user message, so every prompt in a turn, steers included, repeats them.
-        const turnPromptOptions = (turn: ActiveOpenCodeTurn) => {
+        const turnPromptOptions = (
+          turn: ActiveOpenCodeTurn,
+          kiokuMemoryContext?: string | undefined,
+        ) => {
           const agent =
             getModelSelectionStringOptionValue(turn.modelSelection, "agent") ??
             (turn.runtimePolicy.interactionMode === "plan" ? "plan" : undefined);
@@ -3764,6 +3774,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 model: turn.modelSelection.model,
                 runtimePolicy: turn.runtimePolicy,
               }),
+              kiokuMemoryContext?.trim() || undefined,
             ]
               .filter(Boolean)
               .join("\n\n"),
@@ -4851,6 +4862,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 );
                 return;
               }
+              const kiokuMemoryContext = yield* readKiokuMemoryContext(
+                turn.runtimePolicy.cwd ?? cwd,
+              );
               yield* submitPrompt(
                 state,
                 turn,
@@ -4858,7 +4872,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   sessionID: sessionId,
                   messageID: turn.admissionMessageId!,
                   model: parsedModel,
-                  ...turnPromptOptions(turn),
+                  ...turnPromptOptions(turn, kiokuMemoryContext),
                   parts,
                 },
                 admissionAbortController!,
@@ -5000,6 +5014,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   ? reconcilePromptAdmission(state, turn)
                   : Effect.void,
               );
+              const kiokuMemoryContext = yield* readKiokuMemoryContext(
+                turn.runtimePolicy.cwd ?? cwd,
+              );
               yield* submitPrompt(
                 state,
                 turn,
@@ -5007,7 +5024,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   sessionID: sessionId,
                   messageID: turn.admissionMessageId,
                   model: parsedModel,
-                  ...turnPromptOptions(turn),
+                  ...turnPromptOptions(turn, kiokuMemoryContext),
                   parts,
                 },
                 admissionAbortController!,
