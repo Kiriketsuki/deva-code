@@ -2,14 +2,15 @@ import { EnvironmentId, ThreadId } from "@deva/contracts";
 import { splitMarkdown } from "@deva/shared/markdownChunks";
 import { AsyncResult } from "effect/reactivity";
 import { type ReactElement } from "react";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { createPortal } from "react-dom";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
 import "../index.css";
 
 import { filesystemEnvironment } from "../state/filesystem";
-import { useRightPanelStore } from "../rightPanelStore";
+import { hostRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { setMarkdownTaskChecked } from "@deva/shared/markdownTaskEdits";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
 import { markdownTree } from "../markdown/wordsHast";
@@ -183,7 +184,7 @@ import { ChunkedMarkdown } from "./files/ChunkedMarkdown";
 import {
   chatMarkdownClipboardPayload,
   serializeRenderedMarkdownFragment,
-} from "../markdown-clipboard";
+} from "@deva/shared/markdownClipboard";
 
 function setup() {
   appearance.value = "light";
@@ -503,6 +504,25 @@ describe("ChatMarkdown workspace file opens", () => {
         undefined,
       ),
     );
+  });
+
+  // regression: #59716, a side chat's panel is its parent's, which reads relative paths elsewhere
+  it("opens a side chat's own file under the side chat's folder in the parent's panel", async () => {
+    setup();
+    const parentThread = { ...threadRef, threadId: ThreadId.make("parent-thread") };
+    const sideThread = { ...threadRef, threadId: ThreadId.make("side-thread") };
+    threadWorktrees.set(parentThread.threadId, "/repo-parent");
+    threadWorktrees.set(sideThread.threadId, "/scratch/side");
+    using _hosted = { [Symbol.dispose]: hostRightPanel(sideThread, parentThread) };
+    using openFile = vi.spyOn(useRightPanelStore.getState(), "openFile");
+    await using screen = await renderText("[example](/scratch/side/example.txt:10)", {
+      cwd: "/scratch/side",
+      threadRef: sideThread,
+    });
+    await act(async () => screen.container.querySelector("a")!.click());
+
+    await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
+    expect(openFile.mock.lastCall?.slice(1)).toEqual(["/scratch/side/example.txt", 10]);
   });
 
   // regression: a reply cites a file its delegate wrote with a leading `./`
@@ -1488,4 +1508,47 @@ describe("ChatMarkdown copy of a triple-clicked paragraph", () => {
 
     expect(chatMarkdownClipboardPayload(window.getSelection()!)?.text).toBe("Intro words here");
   });
+});
+
+describe("ChatMarkdown copy of a details block", () => {
+  it("keeps raised and lowered numbers in its summary", async () => {
+    setup();
+    await using screen = await renderText(
+      "<details><summary>Rate 10<sup>6</sup> of H<sub>2</sub>O</summary>\n\nHidden body\n\n</details>",
+    );
+    const range = document.createRange();
+    range.selectNodeContents(screen.container);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+
+    expect(chatMarkdownClipboardPayload(window.getSelection()!)?.text).toContain(
+      "<summary>Rate 10⁶ of H₂O</summary>",
+    );
+  });
+});
+
+it("follows a link to a heading in a separate reply in the same pop-out", async () => {
+  setup();
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  onTestFinished(() => frame.remove());
+  const doc = frame.contentDocument!;
+  const mainScroll = vi.fn();
+  const popoutScroll = vi.fn();
+  await using _screen = await render(
+    <>
+      <ChatMarkdown cwd={undefined} text="## Details" />
+      {createPortal(
+        <>
+          <ChatMarkdown cwd={undefined} text="[Go to details](#details)" />
+          <ChatMarkdown cwd={undefined} text="## Details" />
+        </>,
+        doc.body,
+      )}
+    </>,
+  );
+  document.querySelector("h2")!.scrollIntoView = mainScroll;
+  doc.querySelector("h2")!.scrollIntoView = popoutScroll;
+  doc.querySelector("a")!.click();
+  expect(popoutScroll).toHaveBeenCalledOnce();
+  expect(mainScroll).not.toHaveBeenCalled();
 });

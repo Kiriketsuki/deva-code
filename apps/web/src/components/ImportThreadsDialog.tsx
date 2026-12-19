@@ -446,9 +446,11 @@ function LocalT3ImportTab({
           }),
         );
       }
-    } finally {
+    } catch (error) {
       setIsImporting(false);
+      throw error;
     }
+    setIsImporting(false);
   };
 
   return (
@@ -757,9 +759,11 @@ function PeerImportTab({
           }),
         );
       }
-    } finally {
+    } catch (error) {
       setIsImporting(false);
+      throw error;
     }
+    setIsImporting(false);
   };
 
   return (
@@ -994,9 +998,11 @@ function CliSessionsImportTab({
       setSelectedPaths(new Set());
       scanQuery.refresh();
       showImportToast(gt, totalImported, errors);
-    } finally {
+    } catch (error) {
       setIsImporting(false);
+      throw error;
     }
+    setIsImporting(false);
   };
 
   return (

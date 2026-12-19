@@ -1,9 +1,9 @@
-import { GENERIC_MIME_TYPES, imageMimeTypeFromBytes } from "@deva/shared/image";
 import { thrownErrorMessage } from "@deva/client-runtime/errors";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { formatFilePathForClipboard, type MediaActionId } from "@deva/client-runtime/media-actions";
 import { mediaReferenceFileName, type MediaReference } from "@deva/client-runtime/media-reference";
 import { resolveAssetUrl } from "@deva/client-runtime/state/assets";
+import { previewFileMimeType } from "@deva/client-runtime/state/attachments";
 import { settlePromise, squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
 import {
   AuthFilesystemReadScope,
@@ -121,12 +121,12 @@ export function useMediaActions(source: MediaActionSource) {
   };
   const readAttachmentFile = async () => {
     const blob = await readMediaBlob(await actionUrl());
-    const reportedType = blob.type.split(";", 1)[0]?.trim() ?? "";
-    const sniffedType =
-      source.kind === "image" && (!reportedType || GENERIC_MIME_TYPES.has(reportedType))
-        ? imageMimeTypeFromBytes(new Uint8Array(await blob.slice(0, 12).arrayBuffer()))
-        : null;
-    return new File([blob], mediaFileName(source), { type: sniffedType ?? reportedType });
+    const type = previewFileMimeType({
+      kind: source.kind,
+      reportedType: blob.type,
+      head: new Uint8Array(await blob.slice(0, 12).arrayBuffer()),
+    });
+    return new File([blob], mediaFileName(source), { type });
   };
   return { save, copyImage, readAttachmentFile, canReadMedia, assertCanReadMedia };
 }

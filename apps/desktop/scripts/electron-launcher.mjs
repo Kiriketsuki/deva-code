@@ -18,7 +18,7 @@ const APP_BUNDLE_ID = isDevelopment
   ? `dev.kiriketsuki.devacode.dev.${devBundleIdSuffix || "local"}`
   : "dev.kiriketsuki.devacode";
 const APP_PROTOCOL_SCHEMES = isDevelopment ? ["devacode-dev"] : ["devacode"];
-const LAUNCHER_VERSION = 21;
+const LAUNCHER_VERSION = 22;
 const developmentMacIconPngPath = NodePath.join(
   repoRoot,
   "assets",
@@ -268,9 +268,7 @@ function resolveMacBundleInfoPlistStrings(executableName) {
     CFBundleExecutable: executableName,
     CFBundleIconFile: "icon.icns",
     NSScreenCaptureUsageDescription:
-      "Deva Code uses screen access to start chat minimap audio sync. Sync stops video immediately.",
-    NSAudioCaptureUsageDescription:
-      "The chat minimap reacts to system audio, including calls and alerts. Audio stays on this Mac and is never saved.",
+      "Deva Code captures the active window when you use the snapshot shortcut.",
     NSDocumentsFolderUsageDescription: "Deva Code reads project files you open in the desktop app.",
   };
 }

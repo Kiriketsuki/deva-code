@@ -3,14 +3,14 @@ import {
   type ProjectId,
   type PullRequestProviderSummary,
 } from "@deva/contracts";
-import { describe, expect, it } from "vite-plus/test";
-
 import {
   assignProjectsToEnvironments,
   rememberPullRequestHosts,
-  resolvePickableEnvironments,
   type AssignableProject,
-} from "./pullRequestProjectAssignment.logic";
+} from "@deva/client-runtime/pull-request-list-merge";
+import { describe, expect, it } from "vite-plus/test";
+
+import { resolvePickableEnvironments } from "./pullRequestProjectAssignment.logic";
 
 const project = (
   id: string,

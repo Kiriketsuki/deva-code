@@ -434,6 +434,7 @@ const serviceProtectCommand = Command.make("protect", {
             return yield* Console.log(unsupported);
           }
           const userUnitDir = (yield* Path.Path).dirname(unitPath);
+          const restart = yield* resolveHostCliHint("service restart", flags.baseDir);
 
           if (flags.undo) {
             const installed = yield* ServiceProtection.installedProtection(
@@ -458,7 +459,7 @@ const serviceProtectCommand = Command.make("protect", {
             if (!(yield* confirm(flags.yes, "Remove Deva Code service protection?"))) return;
             yield* ServiceProtection.removeProtection(installed);
             return yield* Console.log(
-              "Removed Deva Code service protection. The server's OOM score returns to normal after `deva service restart`.",
+              `Removed Deva Code service protection. The server's OOM score returns to normal after \`${restart}\`.`,
             );
           }
 
@@ -498,8 +499,8 @@ const serviceProtectCommand = Command.make("protect", {
           yield* ServiceProtection.applyProtection(plan);
           yield* Console.log(
             memoryController
-              ? "Protected Deva Code. Memory protection applies now; the server takes its OOM score after `deva service restart`. Undo with `deva service protect --undo`."
-              : "Protected Deva Code's OOM score; the server takes it after `deva service restart`. Memory protection applies once the kernel's memory controller is enabled. Undo with `deva service protect --undo`.",
+              ? `Protected Deva Code. Memory protection applies now; the server takes its OOM score after \`${restart}\`. Undo with \`deva service protect --undo\`.`
+              : `Protected Deva Code's OOM score; the server takes it after \`${restart}\`. Memory protection applies once the kernel's memory controller is enabled. Undo with \`deva service protect --undo\`.`,
           );
         }).pipe(Effect.provide(ProcessRunner.layer)),
       );

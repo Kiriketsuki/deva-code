@@ -8,10 +8,8 @@ import {
   takeThumbButtonNavigation,
 } from "~/components/preview/thumbButtons";
 import { usePreviewBridge } from "~/components/preview/usePreviewBridge";
-import { useThreadPreviewState } from "~/previewStateStore";
 import { useClientSettingsHydrated } from "~/hooks/useSettings";
 import { useViewportSize } from "~/hooks/useViewportSize";
-import { setMediaAudible } from "~/lib/documentActivity";
 import { cn } from "~/lib/utils";
 
 import {
@@ -105,7 +103,6 @@ export function HostedBrowserWebview(props: {
   );
   const recordingActive = useActiveBrowserRecordingTabIds().has(runtimeTabId);
   usePreviewBridge({ threadRef, tabId, runtimeTabId });
-  const overlay = useThreadPreviewState(threadRef).desktopByTabId[tabId];
 
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- leases the desktop preview tab for this webview and releases it on cleanup
   useEffect(() => {
@@ -122,13 +119,6 @@ export function HostedBrowserWebview(props: {
   const [webviewGeneration, setWebviewGeneration] = useState(0);
   const [recoverySrc, setRecoverySrc] = useState(initialSrc);
   const active = presentation.visible && presentation.rect !== null;
-  const audible = overlay?.hasWebContents && overlay.audible && !overlay.audioMuted;
-  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Thread pop-outs mirror root attributes but don't host the browser guests.
-  useEffect(() => {
-    if (!audible) return;
-    setMediaAudible(runtimeTabId, true);
-    return () => setMediaAudible(runtimeTabId, false);
-  }, [audible, runtimeTabId]);
   const remountCrashedWebview = useEffectEvent(() => {
     setRecoverySrc(initialUrl ?? initialSrc);
     setWebviewGeneration((generation) => generation + 1);

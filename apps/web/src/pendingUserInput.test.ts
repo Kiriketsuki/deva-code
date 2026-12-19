@@ -1,6 +1,6 @@
 import { EnvironmentId, ThreadId } from "@deva/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { formatInlineContextReference } from "./lib/composerContextReferences";
+import { formatInlineContextReference } from "@deva/client-runtime/composer-editor/inline-context-references";
 import { threadContextRecord } from "@deva/shared/composerContextReferences";
 
 import {
