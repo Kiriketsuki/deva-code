@@ -877,6 +877,29 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "refresh-pr-watch": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Refreshed ${{ count }} pull request watch`,
+                other: part`Refreshed ${{ count }} pull request watches`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to refresh ${{ count }} pull request watch`,
+                other: part`Tried to refresh ${{ count }} pull request watches`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "read-pr-guide": {
       const count = selected.length;
       label = done

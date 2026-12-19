@@ -43,6 +43,7 @@ import {
 } from "../../../../testkit/PullRequestFixtures.ts";
 import * as GitManager from "../../../git/GitManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import * as PullRequestWatchReactor from "../../../orchestration-v2/PullRequestWatchReactor.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
@@ -209,6 +210,16 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       PullRequestWatchService.PullRequestWatchService,
       PullRequestWatchService.PullRequestWatchService.of({
         setWatching: () => Effect.die("unused"),
+      }),
+    ),
+    Layer.succeed(
+      PullRequestWatchReactor.PullRequestWatchReactor,
+      PullRequestWatchReactor.PullRequestWatchReactor.of({
+        start: () => Effect.void,
+        sweep: Effect.void,
+        drain: Effect.void,
+        refreshWatch: () => Effect.succeed({ refreshed: 0 as never, watches: [] }),
+        ingestGitHubWebhook: () => Effect.succeed({ duplicate: false, matchedWatchKeys: [] }),
       }),
     ),
     Layer.succeed(
@@ -1999,6 +2010,14 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           .call("pull_request_update", { requestReviewers: ["nobody"] })
           .pipe(Effect.flip);
         expect(unknown.message).toContain("No reviewer named nobody");
+      }),
+    );
+
+    it.effect("refreshes active PR watches via deva_pr_watch_refresh", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({ thread: branchThread });
+        const refreshed = yield* harness.call("deva_pr_watch_refresh", {});
+        expect(refreshed).toEqual({ refreshed: 0, watches: [] });
       }),
     );
   });

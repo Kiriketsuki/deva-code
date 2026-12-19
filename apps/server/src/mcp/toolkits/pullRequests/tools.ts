@@ -12,6 +12,8 @@ import {
   PullRequestListState,
   PullRequestMergeability,
   PullRequestMergeMethod,
+  PullRequestRefreshWatchInput,
+  PullRequestRefreshWatchResult,
   PullRequestReviewVerdict,
   PullRequestReviewDecision,
   PullRequestReviewGuide,
@@ -32,6 +34,7 @@ import * as Toolkit from "effect/ai/Toolkit";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import * as PullRequestWatchReactor from "../../../orchestration-v2/PullRequestWatchReactor.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as GitManager from "../../../git/GitManager.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
@@ -61,6 +64,7 @@ const guideDependencies = [
 ];
 
 const watchDependencies = [...dependencies, PullRequestWatchService.PullRequestWatchService];
+const refreshWatchDependencies = [...dependencies, PullRequestWatchReactor.PullRequestWatchReactor];
 
 export const PullRequestTargetInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
@@ -460,6 +464,21 @@ const UnwatchPullRequestTool = Tool.make("unwatch_pull_request", {
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
+
+const RefreshPullRequestWatchTool = Tool.make("deva_pr_watch_refresh", {
+  description:
+    "Immediately refresh active PR watches, clearing error backoff and bypassing cache. Defaults to this thread's watches.",
+  parameters: PullRequestRefreshWatchInput,
+  success: PullRequestRefreshWatchResult,
+  failure: PullRequestToolError,
+  dependencies: refreshWatchDependencies,
+})
+  .annotate(Tool.Title, "Refresh pull request watches")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const GuideTarget = Schema.Struct({
   url: PullRequestTargetInput.fields.url,
@@ -936,6 +955,7 @@ export const PullRequestsToolkit = Toolkit.make(
   ListThreadPullRequestsTool,
   WatchPullRequestTool,
   UnwatchPullRequestTool,
+  RefreshPullRequestWatchTool,
   WritePullRequestGuidesTool,
   ReadPullRequestGuideTool,
   ReadPullRequestTool,

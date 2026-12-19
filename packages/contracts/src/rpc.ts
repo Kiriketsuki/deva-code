@@ -108,7 +108,12 @@ import {
   EnvironmentAuthorizationError,
 } from "./auth.ts";
 import { ClientActivityReportInput } from "./background.ts";
-import { HumanPresenceSnapshot, ServerSetHumanPresenceInput } from "./orchestrationBus.ts";
+import {
+  HumanPresenceSnapshot,
+  PullRequestRefreshWatchInput,
+  PullRequestRefreshWatchResult,
+  ServerSetHumanPresenceInput,
+} from "./orchestrationBus.ts";
 import {
   FilesystemGetMetadataInput,
   FilesystemGetMetadataResult,
@@ -777,6 +782,7 @@ export const WS_METHODS = {
   pullRequestsSetThreadResolution: "pullRequests.setThreadResolution",
   pullRequestsSetReaction: "pullRequests.setReaction",
   pullRequestsInvalidate: "pullRequests.invalidate",
+  pullRequestsRefreshWatch: "pullRequests.refreshWatch",
   pullRequestsReportState: "pullRequests.reportState",
   pullRequestsSubscribeRefreshes: "pullRequests.subscribeRefreshes",
   pullRequestsSubscribeLinkedThreadRefreshes: "pullRequests.subscribeLinkedThreadRefreshes",
@@ -1575,6 +1581,12 @@ const WsPullRequestsSetReactionRpc = Rpc.make(WS_METHODS.pullRequestsSetReaction
 const WsPullRequestsInvalidateRpc = Rpc.make(WS_METHODS.pullRequestsInvalidate, {
   payload: PullRequestInvalidateInput,
   success: Schema.Void,
+  error: PullRequestRpcError,
+});
+
+const WsPullRequestsRefreshWatchRpc = Rpc.make(WS_METHODS.pullRequestsRefreshWatch, {
+  payload: PullRequestRefreshWatchInput,
+  success: PullRequestRefreshWatchResult,
   error: PullRequestRpcError,
 });
 
@@ -2986,6 +2998,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsPullRequestsSetThreadResolutionRpc,
   WsPullRequestsSetReactionRpc,
   WsPullRequestsInvalidateRpc,
+  WsPullRequestsRefreshWatchRpc,
   WsPullRequestsReportStateRpc,
   WsPullRequestsSubscribeRefreshesRpc,
   WsPullRequestsSubscribeLinkedThreadRefreshesRpc,

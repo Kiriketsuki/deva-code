@@ -1032,6 +1032,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
         },
         baseRefName: "main",
         headRefName: `feat/${number}`,
+        headRefOid: `sha${String(number).padStart(37, "0")}`,
         state: "OPEN",
         isDraft: false,
         mergeable: "MERGEABLE",
@@ -1217,6 +1218,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
                       author: null,
                       baseRefName: "main",
                       headRefName: "feat/eight",
+                      headRefOid: "8".repeat(40),
                       state: "OPEN",
                       isDraft: false,
                       mergeable: "MERGEABLE",
@@ -2480,6 +2482,11 @@ layer("GitHubPullRequestApi.layer", (it) => {
       runsChanged = true;
       yield* revalidate(pullRequestInput, read);
       expect(reads).toBe(2);
+      const runPaths = mockedExecute.mock.calls
+        .map(([call]) => (call.kind === "rest" ? call.path : ""))
+        .filter((path) => path.includes("actions/runs?"));
+      expect(runPaths.length).toBeGreaterThan(0);
+      expect(runPaths.every((path) => !path.includes("event=pull_request"))).toBe(true);
     }).pipe(
       Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
         host: "github.com",

@@ -163,6 +163,8 @@ interface CheckFields {
   readonly workflowRun?: WorkflowRunFields | null | undefined;
   readonly startedAt?: string | null | undefined;
   readonly completedAt?: string | null | undefined;
+  /** Commit status timestamp (`StatusContext.createdAt`); check runs use startedAt/completedAt. */
+  readonly createdAt?: string | null | undefined;
   /** Branch protection requires this check; asked for on github.com only. */
   readonly isRequired?: boolean | null | undefined;
 }
@@ -722,7 +724,9 @@ function toCheckEntries(raw: ReadonlyArray<CheckFields> | null | undefined): Rea
         at:
           status === "pending"
             ? STILL_RUNNING
-            : (realTimestamp(check.completedAt) ?? realTimestamp(check.startedAt)),
+            : (realTimestamp(check.completedAt) ??
+              realTimestamp(check.startedAt) ??
+              realTimestamp(check.createdAt)),
       },
     ];
   });
@@ -1032,6 +1036,7 @@ export interface GitHubPullRequestSummary {
   readonly url: string;
   readonly headBranch: string;
   readonly baseBranch: string;
+  readonly headSha?: string | undefined;
   readonly state: PullRequestState;
   readonly isDraft: boolean;
   readonly closedAt: string | null;
@@ -1051,12 +1056,14 @@ export interface GitHubPullRequestSummary {
 export function toPullRequestSummary(
   pr: PullRequestSummaryFields & Parameters<typeof toStackMembership>[0],
 ): GitHubPullRequestSummary {
+  const headSha = "headRefOid" in pr ? trimmed(pr.headRefOid) : null;
   return {
     number: pr.number,
     title: pr.title,
     url: pr.url,
     headBranch: pr.headRefName,
     baseBranch: pr.baseRefName,
+    ...(headSha === null ? {} : { headSha }),
     state: toState(pr),
     isDraft: pr.isDraft,
     closedAt: trimmed(pr.closedAt),

@@ -16,6 +16,7 @@ import {
   PullRequestReviewDecision,
   PullRequestState,
 } from "./pullRequest.ts";
+import { PullRequestWatchChecksTally, PullRequestWatchHealth } from "./orchestrationBus.ts";
 
 export const ThreadLinkedPullRequest = Schema.Struct({
   projectId: ProjectId,
@@ -43,6 +44,7 @@ export const ThreadPullRequestSnapshot = Schema.Struct({
   title: TrimmedNonEmptyString,
   headBranch: GitRefName,
   baseBranch: GitRefName,
+  headSha: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   isDraft: Schema.Boolean,
   updatedAt: Schema.NullOr(IsoDateTime),
   syncedAt: IsoDateTime,
@@ -129,6 +131,13 @@ export const ThreadPullRequestWatch = Schema.Struct({
   pushedAt: Schema.optional(IsoDateTime),
   /** How long the watch holds its thread. Absent means until every check finished. */
   until: Schema.optional(Schema.Literal("merged")),
+  /** Omitted when healthy so normal watches add zero bytes to thread shell payloads. */
+  health: Schema.optional(PullRequestWatchHealth),
+  lastErrorSummary: Schema.optional(Schema.NullOr(Schema.String)),
+  consecutiveErrors: Schema.optional(NonNegativeInt),
+  nextRetryAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  lastCheckedAt: Schema.optional(IsoDateTime),
+  checksTally: Schema.optional(PullRequestWatchChecksTally),
 });
 export type ThreadPullRequestWatch = typeof ThreadPullRequestWatch.Type;
 

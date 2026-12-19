@@ -176,6 +176,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.pullRequestsSetReaction]: "pull-requests",
   [WS_METHODS.pullRequestsSetFilesViewed]: "pull-requests",
   [WS_METHODS.pullRequestsInvalidate]: "pull-requests",
+  [WS_METHODS.pullRequestsRefreshWatch]: "pull-requests",
   [WS_METHODS.pullRequestsReportState]: "pull-requests",
   [WS_METHODS.pullRequestsSubscribeRefreshes]: "pull-requests",
   [WS_METHODS.pullRequestsSubscribeLinkedThreadRefreshes]: "pull-requests",

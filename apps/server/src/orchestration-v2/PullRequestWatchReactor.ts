@@ -1,12 +1,23 @@
 import {
+  canonicalJsonDigest,
   CommandId,
+  IsoDateTime,
   isOrchestrationV2WorkActive,
   MessageId,
+  NonNegativeInt,
+  PositiveInt,
+  type OrchestrationBusEvent,
   type OrchestrationV2Notification,
+  type PullRequestCheck,
   type PullRequestComment,
   type PullRequestDetail,
   type PullRequestRef,
+  type PullRequestRefreshWatchInput,
+  type PullRequestRefreshWatchResult,
   type PullRequestThreadCommentsResult,
+  type PullRequestWatchChecksTally,
+  type PullRequestWatchFailingJob,
+  type PullRequestWatchHealth,
   type ThreadPullRequestLink,
   type ThreadId,
   type ThreadPullRequestWatch,
@@ -26,6 +37,8 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
@@ -34,8 +47,8 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
-import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import {
@@ -46,8 +59,10 @@ import {
 } from "@deva/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as OrchestrationEventBus from "./OrchestrationEventBus.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as PullRequestWatchStateStore from "./PullRequestWatchStateStore.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
 import {
   combinePullRequestWatchWakes,
@@ -82,7 +97,8 @@ const changeRequestsMergedByTool = (
 const SWEEP_MINUTES = 2;
 /** A push can target another branch, so an unchanged head cannot hold the thread forever. */
 const PUSH_GRACE_MS = 30_000;
-const READ_FAILURE_LIMIT = 8;
+/** Adaptive follow-up reconcile delay when a push read still sees the stale headSha. */
+const PUSH_RETRY_MS = 15_000;
 const CURSOR_FAILURE_LIMIT = 3;
 /** Group reads in flight at once, inside the host's own request limit. */
 const GROUP_READS = 4;
@@ -90,17 +106,71 @@ const GROUP_READS = 4;
 const QUIET_REREAD_MS = 10 * 60_000;
 /** Reread despite unchanged fingerprints; they miss review-thread comment edits. */
 const FINGERPRINT_REREAD_MS = 30 * 60_000;
+/** Deterministic backoff schedule for read errors: 30s -> 60s -> 2m -> 4m -> 8m -> 15m cap. */
+const ERROR_BACKOFF_MS = [30_000, 60_000, 120_000, 240_000, 480_000, 900_000] as const;
+const DEGRADED_ERROR_THRESHOLD = 3;
+const WEBHOOK_DELIVERY_TTL_MS = 24 * 60 * 60_000;
+const MAX_ERROR_SUMMARY_LENGTH = 240;
 
 const isProviderError = Schema.is(PullRequestProviderError);
 
-const providerFailureReason = (cause: Cause.Cause<PullRequestService.PullRequestError>) =>
+const isoFromMillis = (ms: number): IsoDateTime =>
+  IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(ms)));
+
+const clampSummary = (value: string): string => {
+  const collapsed = value.replace(/\s+/g, " ").trim();
+  return collapsed.length <= MAX_ERROR_SUMMARY_LENGTH
+    ? collapsed
+    : `${collapsed.slice(0, MAX_ERROR_SUMMARY_LENGTH - 3).toWellFormed()}...`;
+};
+
+const providerFailureInfo = (
+  cause: Cause.Cause<PullRequestService.PullRequestError>,
+): {
+  readonly reason: PullRequestProviderError["reason"] | null;
+  readonly errorCode: string | null;
+  readonly lastError: string;
+  readonly retryAtMs: number | null;
+} =>
   Option.match(Cause.findErrorOption(cause), {
-    onNone: () => null,
-    onSome: (error) =>
-      error._tag === "PullRequestOperationError" && isProviderError(error.cause)
-        ? error.cause.reason
-        : null,
+    onNone: () => ({
+      reason: null,
+      errorCode: "unknown",
+      lastError: "Pull request read failed.",
+      retryAtMs: null,
+    }),
+    onSome: (error) => {
+      if (error._tag === "PullRequestOperationError" && isProviderError(error.cause)) {
+        const providerError = error.cause;
+        return {
+          reason: providerError.reason,
+          errorCode: providerError.reason,
+          lastError: clampSummary(providerError.detail || providerError.message),
+          retryAtMs:
+            typeof providerError.retryAt === "number" && Number.isFinite(providerError.retryAt)
+              ? providerError.retryAt
+              : null,
+        };
+      }
+      if (error._tag === "PullRequestUnavailableError") {
+        return {
+          reason: null,
+          errorCode: error.reason,
+          lastError: clampSummary(error.message),
+          retryAtMs: null,
+        };
+      }
+      return {
+        reason: null,
+        errorCode: error._tag,
+        lastError: clampSummary(error.message),
+        retryAtMs: null,
+      };
+    },
   });
+
+const providerFailureReason = (cause: Cause.Cause<PullRequestService.PullRequestError>) =>
+  providerFailureInfo(cause).reason;
 
 const logFailure =
   (message: string, fields: Record<string, unknown>) =>
@@ -169,12 +239,13 @@ const watchKey = ({ thread, watch }: WatchTarget) => `${thread.id} ${watch.start
 type WatchEndReason =
   | "merged"
   | "closed"
-  | "unreadable"
   | "comment-limit"
   | "settled"
   | "moved"
   | "subagent"
   | "stopped";
+
+type ReconcileTrigger = "poll" | "webhook" | "push";
 
 interface WatchLife {
   readonly threadId: string;
@@ -208,12 +279,106 @@ const snapshotFingerprint = ({ link }: WatchTarget) => {
       ].join(" ");
 };
 
+const computeChecksTally = (
+  checks: ReadonlyArray<PullRequestCheck>,
+): PullRequestWatchChecksTally => {
+  let passed = 0;
+  let failed = 0;
+  let pending = 0;
+  for (const check of checks) {
+    if (check.placeholder === true) continue;
+    if (check.status === "failure" || check.status === "cancelled") failed += 1;
+    else if (check.status === "pending" || check.status === "action-required") pending += 1;
+    else passed += 1;
+  }
+  return {
+    passed: NonNegativeInt.make(passed),
+    failed: NonNegativeInt.make(failed),
+    pending: NonNegativeInt.make(pending),
+  };
+};
+
+const computeChecksState = (checks: ReadonlyArray<PullRequestCheck>): string | null => {
+  const real = checks.filter((check) => check.placeholder !== true);
+  if (real.length === 0) return null;
+  if (real.some((check) => check.status === "failure" || check.status === "cancelled")) {
+    return "failing";
+  }
+  if (real.some((check) => check.status === "pending" || check.status === "action-required")) {
+    return "pending";
+  }
+  return "passing";
+};
+
+const computeChecksDigest = (checks: ReadonlyArray<PullRequestCheck>): string | null => {
+  const real = checks.filter((check) => check.placeholder !== true);
+  if (real.length === 0) return null;
+  const normalized = real
+    .map((check) => ({
+      name: check.name,
+      status: check.status,
+      required: check.required === true,
+      url: check.url,
+    }))
+    .toSorted((left, right) => {
+      if (left.name !== right.name) return left.name < right.name ? -1 : 1;
+      if (left.status !== right.status) return left.status < right.status ? -1 : 1;
+      const leftUrl = left.url ?? "";
+      const rightUrl = right.url ?? "";
+      if (leftUrl !== rightUrl) return leftUrl < rightUrl ? -1 : 1;
+      return Number(left.required) - Number(right.required);
+    });
+  return canonicalJsonDigest(normalized);
+};
+
+const computeFailingJobs = (
+  checks: ReadonlyArray<PullRequestCheck>,
+): ReadonlyArray<PullRequestWatchFailingJob> =>
+  checks
+    .filter(
+      (check) =>
+        check.placeholder !== true && (check.status === "failure" || check.status === "cancelled"),
+    )
+    .map((check) => ({
+      name: check.name,
+      status: check.status,
+      url: check.url !== null && check.url.trim().length > 0 ? check.url.trim() : null,
+      ...(check.required === undefined ? {} : { required: check.required }),
+    }));
+
+const computeReviewDigest = (
+  reviewDecision: string | null,
+  remarks: ReadonlyArray<PullRequestComment> | null,
+): string | null => {
+  const reviewEntries = (remarks ?? [])
+    .filter((remark) => remark.kind === "review" || remark.reviewState !== null)
+    .map((remark) => ({
+      id: remark.id,
+      state: remark.reviewState,
+      at: remark.editedAt ?? remark.createdAt,
+    }))
+    .toSorted((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+  if (reviewDecision === null && reviewEntries.length === 0) return null;
+  return canonicalJsonDigest({ reviewDecision, reviewEntries });
+};
+
 function planRead(
   group: WatchGroup,
   last: LastRead | undefined,
+  durable: PullRequestWatchStateStore.PullRequestWatchStateRecord | undefined,
   fingerprint: ProviderChangeRequestWatchFingerprint | null,
   now: number,
+  force: boolean,
 ): ReadPlan {
+  if (force) {
+    return { detail: true, activity: true };
+  }
+  if (durable?.nextRetryAt !== null && durable?.nextRetryAt !== undefined) {
+    const retryAtMs = Date.parse(durable.nextRetryAt);
+    if (Number.isFinite(retryAtMs) && now < retryAtMs) {
+      return { detail: false, activity: false };
+    }
+  }
   if (last === undefined || group.targets.some((target) => !last.watches.has(watchKey(target)))) {
     return { detail: true, activity: true };
   }
@@ -225,13 +390,18 @@ function planRead(
       (watch.checksAwaitedSince != null &&
         now - Date.parse(watch.checksAwaitedSince) >= PULL_REQUEST_WATCH_NO_CHECKS_MS),
   );
+  const pollDue =
+    durable?.nextPollAt !== null &&
+    durable?.nextPollAt !== undefined &&
+    Number.isFinite(Date.parse(durable.nextPollAt)) &&
+    now >= Date.parse(durable.nextPollAt);
   if (fingerprint === null) {
     const read =
       last.inFlight ||
       !last.remarksComplete ||
       last.fingerprint !== group.fingerprint ||
       now - last.at >= QUIET_REREAD_MS;
-    return { detail: read || checksDue, activity: read };
+    return { detail: read || checksDue || pollDue, activity: read };
   }
   const activity =
     last.remarks !== fingerprint.remarks ||
@@ -241,6 +411,7 @@ function planRead(
     detail:
       activity ||
       checksDue ||
+      pollDue ||
       last.status !== fingerprint.status ||
       (last.inFlight && fingerprint.coversDetail !== true),
     activity,
@@ -272,8 +443,109 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     left.awaitingBaseline === right.awaitingBaseline &&
     left.checksAwaitedSince === right.checksAwaitedSince &&
     left.checksPending === right.checksPending &&
-    left.until === right.until
+    left.until === right.until &&
+    left.health === right.health &&
+    (left.lastErrorSummary ?? null) === (right.lastErrorSummary ?? null) &&
+    (left.consecutiveErrors ?? 0) === (right.consecutiveErrors ?? 0) &&
+    (left.nextRetryAt ?? null) === (right.nextRetryAt ?? null)
   );
+}
+
+const withDegradedHealth = (
+  watch: ThreadPullRequestWatch,
+  input: {
+    readonly lastErrorSummary: string;
+    readonly consecutiveErrors: number;
+    readonly nextRetryAt: IsoDateTime;
+  },
+): ThreadPullRequestWatch => ({
+  ...watch,
+  health: "degraded",
+  lastErrorSummary: input.lastErrorSummary,
+  consecutiveErrors: NonNegativeInt.make(input.consecutiveErrors),
+  nextRetryAt: input.nextRetryAt,
+});
+
+const extractGitHubWebhookSelectors = (
+  eventName: string,
+  payload: unknown,
+): {
+  readonly repository: string | null;
+  readonly prNumbers: ReadonlySet<number>;
+  readonly headShas: ReadonlySet<string>;
+  readonly isForcePushOrSync: boolean;
+} => {
+  const prNumbers = new Set<number>();
+  const headShas = new Set<string>();
+  let repository: string | null = null;
+  let isForcePushOrSync = false;
+
+  const addNumber = (value: unknown) => {
+    if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) {
+      prNumbers.add(value);
+    }
+  };
+  const addSha = (value: unknown) => {
+    if (typeof value === "string" && value.trim().length > 0) {
+      headShas.add(value.trim());
+    }
+  };
+  const addPullRequests = (value: unknown) => {
+    if (!Array.isArray(value)) return;
+    for (const item of value) {
+      if (Predicate.isObject(item)) addNumber(item.number);
+    }
+  };
+
+  if (!Predicate.isObject(payload)) {
+    return { repository, prNumbers, headShas, isForcePushOrSync };
+  }
+  if (Predicate.isObject(payload.repository) && typeof payload.repository.full_name === "string") {
+    const trimmed = payload.repository.full_name.trim();
+    if (trimmed.length > 0) repository = trimmed;
+  }
+  if (Predicate.isObject(payload.pull_request)) {
+    addNumber(payload.pull_request.number);
+    if (Predicate.isObject(payload.pull_request.head)) {
+      addSha(payload.pull_request.head.sha);
+    }
+  }
+  addNumber(payload.number);
+  addSha(payload.before);
+  addSha(payload.after);
+  addSha(payload.sha);
+  if (Predicate.isObject(payload.commit)) {
+    addSha(payload.commit.sha);
+  }
+  if (Predicate.isObject(payload.check_run)) {
+    addSha(payload.check_run.head_sha);
+    addPullRequests(payload.check_run.pull_requests);
+    if (Predicate.isObject(payload.check_run.check_suite)) {
+      addSha(payload.check_run.check_suite.head_sha);
+      addPullRequests(payload.check_run.check_suite.pull_requests);
+    }
+  }
+  if (Predicate.isObject(payload.check_suite)) {
+    addSha(payload.check_suite.head_sha);
+    addPullRequests(payload.check_suite.pull_requests);
+  }
+  if (eventName === "pull_request" && payload.action === "synchronize") {
+    isForcePushOrSync = true;
+  }
+  return { repository, prNumbers, headShas, isForcePushOrSync };
+};
+
+export interface GitHubWebhookIngestInput {
+  readonly host?: string | undefined;
+  readonly repository?: string | undefined;
+  readonly eventName: string;
+  readonly deliveryKey: string;
+  readonly payload: unknown;
+}
+
+export interface GitHubWebhookIngestResult {
+  readonly duplicate: boolean;
+  readonly matchedWatchKeys: ReadonlyArray<string>;
 }
 
 export class PullRequestWatchReactor extends Context.Service<
@@ -281,6 +553,13 @@ export class PullRequestWatchReactor extends Context.Service<
   {
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
     readonly sweep: Effect.Effect<void>;
+    readonly drain: Effect.Effect<void>;
+    readonly refreshWatch: (
+      input?: PullRequestRefreshWatchInput,
+    ) => Effect.Effect<PullRequestRefreshWatchResult>;
+    readonly ingestGitHubWebhook: (
+      input: GitHubWebhookIngestInput,
+    ) => Effect.Effect<GitHubWebhookIngestResult>;
   }
 >()("deva/orchestration-v2/PullRequestWatchReactor") {}
 
@@ -298,9 +577,27 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
 ) {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const stateStore = yield* PullRequestWatchStateStore.PullRequestWatchStateStore;
+  const eventBusOption = yield* Effect.serviceOption(OrchestrationEventBus.OrchestrationEventBus);
   const random = yield* SecureRandom.SecureRandom;
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
+
+  let reactorScope: Scope.Scope | null = null;
+  let webhookReconciles: FiberMap.FiberMap<string> | null = null;
+  let adaptiveRetries: FiberMap.FiberMap<string> | null = null;
+
+  const publishBusEvent = (event: OrchestrationBusEvent) =>
+    Option.isNone(eventBusOption)
+      ? Effect.void
+      : eventBusOption.value.publish(event).pipe(
+          Effect.catchCause(
+            logFailure("pull request watch bus event publish failed", {
+              eventType: event.type,
+              busEventId: event.busEventId,
+            }),
+          ),
+        );
 
   const lifeOf = (target: WatchTarget): WatchLife => {
     const existing = lives.get(lifeKey(target));
@@ -348,7 +645,6 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const ended = (target: WatchTarget, reason: WatchEndReason) =>
     Effect.suspend(() => reportEnd(lifeKey(target), lifeOf(target), reason));
 
-  const readFailures = new Map<string, number>();
   /** The last sweep's groups, whose pull requests get host change feeds. */
   let currentGroups: ReadonlyArray<WatchGroup> = [];
   // A pass reads watches and records new ones, so passes must not overlap.
@@ -408,30 +704,6 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         : { wake: { ...wake, messageId: MessageId.make(`message:pr-watch:${uuid}`) } }),
     });
   });
-
-  const giveUp = (target: WatchTarget, cause: Cause.Cause<PullRequestService.PullRequestError>) => {
-    const error = Option.getOrUndefined(Cause.findErrorOption(cause));
-    // The message is the host's own setup instruction, never the subprocess output in `cause`.
-    const unusable =
-      error?._tag === "PullRequestUnavailableError" && error.reason !== "provider-unsupported"
-        ? error.message
-        : null;
-    return record(target, null, {
-      text:
-        unusable === null
-          ? `T3 Code stopped watching pull request #${target.link.number} (${target.link.url}) because it failed to read it from the host ${READ_FAILURE_LIMIT} times in a row. Check it yourself, and call watch_pull_request only if it is still open.`
-          : `T3 Code stopped watching pull request #${target.link.number} (${target.link.url}) because the T3 Code server cannot use the host: ${unusable} Fix that on the server, then call watch_pull_request only if it is still open.`,
-      notification: {
-        source: { kind: "monitor" },
-        outcome: "failed",
-        summary: `#${target.link.number}: stopped watching, ${unusable === null ? "could not read it" : "host not set up on the server"}`,
-      },
-    }).pipe(
-      Effect.tap(() => woke(target)),
-      Effect.catch(() => record(target, null)),
-      Effect.tap(() => ended(target, "unreadable")),
-    );
-  };
 
   const readRemarks = Effect.fn("PullRequestWatchReactor.readRemarks")(
     function* (
@@ -663,6 +935,8 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     return { projectId: first.thread.projectId, ...identityOf(first.link) };
   };
 
+  const pullRequestOf = (group: WatchGroup) => threadPullRequestKeyOf(group.targets[0]!.link);
+
   const fingerprintOf = (group: WatchGroup) =>
     pullRequests.watchFingerprint(referenceOf(group)).pipe(
       Effect.catchCause(
@@ -678,25 +952,51 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       ),
     );
 
+  const scheduleAdaptiveRetry = (prKey: string, delayMs: number): Effect.Effect<void> => {
+    if (adaptiveRetries === null) return Effect.void;
+    return FiberMap.run(
+      adaptiveRetries,
+      prKey,
+    )(
+      Effect.sleep(Duration.millis(delayMs)).pipe(
+        Effect.andThen(readOnChange(prKey, { trigger: "push", force: true })),
+        Effect.catchCause(logFailure("pull request watch adaptive retry failed", { prKey })),
+      ),
+    ).pipe(Effect.asVoid);
+  };
+
   const readGroup = Effect.fn("PullRequestWatchReactor.readGroup")(function* (
     group: WatchGroup,
     fingerprint: ProviderChangeRequestWatchFingerprint | null,
+    options: { readonly trigger: ReconcileTrigger; readonly force: boolean },
   ) {
     const now = yield* Clock.currentTimeMillis;
+    const nowIso = isoFromMillis(now);
     const last = lastReads.get(group.key);
-    const plan = planRead(group, last, fingerprint, now);
+    const prevDurableOption = yield* stateStore
+      .get(group.key)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    const prevDurable = Option.getOrUndefined(prevDurableOption);
+    const plan = planRead(group, last, prevDurable, fingerprint, now, options.force);
     if (!plan.detail) return;
     const newWatch =
       last === undefined || group.targets.some((target) => !last.watches.has(watchKey(target)));
     let pending = newWatch ? undefined : last.pending;
     const restart = last?.remarksComplete === false && !pending;
-    if (newWatch || restart || (fingerprint !== null && last.remarks !== fingerprint.remarks)) {
-      // A new watch or changed host remarks needs a fresh view of every tail.
+    if (
+      options.force ||
+      newWatch ||
+      restart ||
+      (fingerprint !== null && last?.remarks !== fingerprint.remarks)
+    ) {
+      // A new watch, forced refresh, or changed host remarks needs a fresh view of every tail.
       threadTails.delete(group.key);
     }
     const reference = referenceOf(group);
-    // Invalidate cached reads before using the newer fingerprint; clients receive no notification.
-    if (fingerprint !== null || restart) yield* pullRequests.invalidate({ reference });
+    // Unconditionally invalidate cached reads on forced/webhook/refresh reads (even when fingerprint === null).
+    if (options.force || fingerprint !== null || restart) {
+      yield* pullRequests.invalidate({ reference });
+    }
     const [detailRead, activityRead] = yield* Effect.all(
       [
         Effect.exit(pullRequests.detail({ ...reference, allowStale: false })),
@@ -708,33 +1008,111 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       ],
       { concurrency: 2 },
     );
+    const firstTarget = group.targets[0]!;
+    const prKey = threadPullRequestKeyOf(firstTarget.link);
+
     if (Exit.isFailure(detailRead)) {
-      if (Cause.hasInterruptsOnly(detailRead.cause))
+      if (Cause.hasInterruptsOnly(detailRead.cause)) {
         return yield* Effect.failCause(detailRead.cause);
+      }
       if (!pending) lastReads.delete(group.key);
       const unended = yield* endMergedSnapshots(group);
       if (unended.targets.length === 0) {
-        readFailures.delete(group.key);
         return;
       }
-      const reason = providerFailureReason(detailRead.cause);
-      if (reason === "rate-limited") return;
-      // Transport and host failures can outlast the failure limit; keep the watch for recovery.
-      if (reason === "failed") {
-        readFailures.delete(group.key);
-        return yield* Effect.failCause(detailRead.cause);
-      }
-      const failures = (readFailures.get(group.key) ?? 0) + 1;
-      readFailures.set(group.key, failures);
-      if (
-        failures >= READ_FAILURE_LIMIT &&
-        (yield* eachTarget(unended, (target) => giveUp(target, detailRead.cause)))
-      ) {
-        readFailures.delete(group.key);
+      const { errorCode, lastError, retryAtMs } = providerFailureInfo(detailRead.cause);
+      const consecutiveErrors = NonNegativeInt.make((prevDurable?.consecutiveErrors ?? 0) + 1);
+      const backoffMs =
+        ERROR_BACKOFF_MS[Math.min(consecutiveErrors - 1, ERROR_BACKOFF_MS.length - 1)]!;
+      const nextRetryMs =
+        retryAtMs !== null && retryAtMs > now
+          ? Math.max(now + backoffMs, retryAtMs)
+          : now + backoffMs;
+      const nextRetryAt = isoFromMillis(nextRetryMs);
+      const degradedNow = consecutiveErrors >= DEGRADED_ERROR_THRESHOLD;
+      const health: PullRequestWatchHealth = degradedNow
+        ? "degraded"
+        : (prevDurable?.health ?? "healthy");
+      const shouldEmitDegraded = degradedNow && (prevDurable?.degradedEmittedAt ?? null) === null;
+      const degradedEmittedAt = shouldEmitDegraded
+        ? nowIso
+        : (prevDurable?.degradedEmittedAt ?? null);
+
+      const errorRecord: PullRequestWatchStateStore.PullRequestWatchStateRecord = {
+        watchKey: group.key,
+        projectId: firstTarget.thread.projectId,
+        host: reference.host,
+        repository: reference.repository,
+        number: PositiveInt.make(reference.number),
+        url: firstTarget.link.url,
+        headSha: prevDurable?.headSha ?? firstTarget.watch.headSha ?? null,
+        prState: prevDurable?.prState ?? firstTarget.link.snapshot?.state ?? "open",
+        mergeableState:
+          prevDurable?.mergeableState ?? firstTarget.link.snapshot?.mergeability ?? null,
+        rebaseRequired: prevDurable?.rebaseRequired ?? firstTarget.watch.rebaseRequired ?? false,
+        checksDigest: prevDurable?.checksDigest ?? null,
+        checksState: prevDurable?.checksState ?? firstTarget.link.snapshot?.checksState ?? null,
+        checksTally: prevDurable?.checksTally ?? {
+          passed: NonNegativeInt.make(0),
+          failed: NonNegativeInt.make(0),
+          pending: NonNegativeInt.make(0),
+        },
+        checksTransitionSeq: prevDurable?.checksTransitionSeq ?? 0,
+        reviewState: prevDurable?.reviewState ?? firstTarget.link.snapshot?.reviewDecision ?? null,
+        reviewDigest: prevDurable?.reviewDigest ?? null,
+        health,
+        consecutiveErrors,
+        lastError,
+        lastErrorCode: errorCode,
+        degradedEmittedAt,
+        lastCheckedAt: prevDurable?.lastCheckedAt ?? null,
+        lastWebhookAt: prevDurable?.lastWebhookAt ?? null,
+        nextPollAt: nextRetryAt,
+        nextRetryAt,
+        updatedAt: nowIso,
+      };
+      yield* stateStore
+        .upsert(errorRecord)
+        .pipe(
+          Effect.catchCause(logFailure("pull request watch error state save failed", { prKey })),
+        );
+
+      if (degradedNow) {
+        yield* eachTarget(unended, (target) => {
+          const nextWatch = withDegradedHealth(target.watch, {
+            lastErrorSummary: lastError,
+            consecutiveErrors,
+            nextRetryAt,
+          });
+          return watchesEqual(nextWatch, target.watch) ? Effect.void : record(target, nextWatch);
+        });
+        if (shouldEmitDegraded) {
+          yield* Effect.forEach(
+            unended.targets,
+            (target) =>
+              publishBusEvent({
+                type: "pr.watch_degraded",
+                busEventId: `prw:degraded:${prKey}:${nowIso}`,
+                occurredAt: nowIso,
+                projectId: target.thread.projectId,
+                sourceThreadId: target.thread.id,
+                prKey,
+                number: target.link.number,
+                url: target.link.url,
+                headSha: target.watch.headSha ?? prevDurable?.headSha ?? null,
+                health: "degraded",
+                consecutiveErrors: PositiveInt.make(consecutiveErrors),
+                errorCode,
+                lastError,
+                nextRetryAt,
+              }),
+            { discard: true },
+          );
+        }
       }
       return yield* Effect.failCause(detailRead.cause);
     }
-    readFailures.delete(group.key);
+
     const detail = detailRead.value;
     for (const target of group.targets) {
       const life = lifeOf(target);
@@ -749,8 +1127,83 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           : {}),
       });
     }
+
+    const checksTally = computeChecksTally(detail.checks);
+    const checksDigest = computeChecksDigest(detail.checks);
+    const checksState = computeChecksState(detail.checks);
+    const checksTransitionSeq =
+      checksDigest !== null && checksDigest !== (prevDurable?.checksDigest ?? null)
+        ? (prevDurable?.checksTransitionSeq ?? 0) + 1
+        : (prevDurable?.checksTransitionSeq ?? 0);
+    const nextHeadSha = detail.headSha ?? prevDurable?.headSha ?? null;
+
     if (detail.state !== "open") {
       lastReads.delete(group.key);
+      if (adaptiveRetries !== null) {
+        yield* FiberMap.remove(adaptiveRetries, prKey);
+      }
+      const closedRecord: PullRequestWatchStateStore.PullRequestWatchStateRecord = {
+        watchKey: group.key,
+        projectId: firstTarget.thread.projectId,
+        host: reference.host,
+        repository: reference.repository,
+        number: PositiveInt.make(reference.number),
+        url: firstTarget.link.url,
+        headSha: nextHeadSha,
+        prState: detail.state,
+        mergeableState: detail.mergeability,
+        rebaseRequired: detail.rebaseRequired === true,
+        checksDigest,
+        checksState,
+        checksTally,
+        checksTransitionSeq,
+        reviewState: detail.reviewDecision ?? null,
+        reviewDigest: prevDurable?.reviewDigest ?? null,
+        health: "healthy",
+        consecutiveErrors: NonNegativeInt.make(0),
+        lastError: null,
+        lastErrorCode: null,
+        degradedEmittedAt: null,
+        lastCheckedAt: nowIso,
+        lastWebhookAt:
+          options.trigger === "webhook" ? nowIso : (prevDurable?.lastWebhookAt ?? null),
+        nextPollAt: null,
+        nextRetryAt: null,
+        updatedAt: nowIso,
+      };
+      yield* stateStore
+        .upsert(closedRecord)
+        .pipe(
+          Effect.catchCause(logFailure("pull request watch close state save failed", { prKey })),
+        );
+      if (detail.state === "merged") {
+        const mergedAtIso =
+          detail.mergedAt !== null &&
+          detail.mergedAt !== undefined &&
+          Number.isFinite(Date.parse(detail.mergedAt))
+            ? IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(Date.parse(detail.mergedAt))))
+            : null;
+        yield* Effect.forEach(
+          group.targets,
+          (target) =>
+            publishBusEvent({
+              type: "pr.merged",
+              busEventId: `prw:merged:${prKey}:${detail.mergeCommitSha ?? nextHeadSha ?? nowIso}`,
+              occurredAt: nowIso,
+              projectId: target.thread.projectId,
+              sourceThreadId: target.thread.id,
+              prKey,
+              number: target.link.number,
+              url: target.link.url,
+              headSha: nextHeadSha,
+              baseBranch: detail.baseBranch,
+              mergeCommitSha: detail.mergeCommitSha ?? null,
+              mergedBy: detail.mergedBy?.login ?? null,
+              mergedAt: mergedAtIso,
+            }),
+          { discard: true },
+        );
+      }
       return yield* eachTarget(group, (target) => finished(group.key, target, detail));
     }
 
@@ -838,7 +1291,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       }
     }
     // A fresh host read can still show the commit before the push. Leave those watches
-    // unread so the next pass also fetches any remarks they missed.
+    // unread so the next pass also fetches any remarks they missed, and schedule a 15s follow-up.
     const targets = group.targets.filter(
       ({ watch }) =>
         watch.pushedAt === undefined ||
@@ -846,6 +1299,53 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         (detail.headSha !== undefined && detail.headSha !== watch.headSha) ||
         now - Date.parse(watch.pushedAt) >= PUSH_GRACE_MS,
     );
+    const hasStalePushGrace = targets.length < group.targets.length;
+    if (hasStalePushGrace) {
+      yield* scheduleAdaptiveRetry(prKey, PUSH_RETRY_MS);
+    } else if (adaptiveRetries !== null) {
+      yield* FiberMap.remove(adaptiveRetries, prKey);
+    }
+
+    const nextHealth: PullRequestWatchHealth =
+      detail.mergeability === "conflicting" ? "conflicting" : "healthy";
+    const reviewDecision = detail.reviewDecision ?? null;
+    const reviewDigest = computeReviewDigest(reviewDecision, remarks);
+    const nextPollAt = isoFromMillis(
+      now + (hasStalePushGrace ? PUSH_RETRY_MS : SWEEP_MINUTES * 60_000),
+    );
+
+    const durableRecord: PullRequestWatchStateStore.PullRequestWatchStateRecord = {
+      watchKey: group.key,
+      projectId: firstTarget.thread.projectId,
+      host: reference.host,
+      repository: reference.repository,
+      number: PositiveInt.make(reference.number),
+      url: firstTarget.link.url,
+      headSha: nextHeadSha,
+      prState: detail.state,
+      mergeableState: detail.mergeability,
+      rebaseRequired: detail.rebaseRequired === true,
+      checksDigest,
+      checksState,
+      checksTally,
+      checksTransitionSeq,
+      reviewState: reviewDecision,
+      reviewDigest: reviewDigest ?? prevDurable?.reviewDigest ?? null,
+      health: nextHealth,
+      consecutiveErrors: NonNegativeInt.make(0),
+      lastError: null,
+      lastErrorCode: null,
+      degradedEmittedAt: null,
+      lastCheckedAt: nowIso,
+      lastWebhookAt: options.trigger === "webhook" ? nowIso : (prevDurable?.lastWebhookAt ?? null),
+      nextPollAt,
+      nextRetryAt: null,
+      updatedAt: nowIso,
+    };
+    yield* stateStore
+      .upsert(durableRecord)
+      .pipe(Effect.catchCause(logFailure("pull request watch state save failed", { prKey })));
+
     lastReads.set(group.key, {
       ...(pending && { pending }),
       ...(deferredThrough !== undefined && { deferredThrough }),
@@ -864,40 +1364,198 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       status: fingerprint?.status ?? null,
       remarks: fingerprint?.remarks ?? null,
     });
-    yield* eachTarget({ ...group, targets }, (target) => {
-      const report = evaluatePullRequestWatch(target.watch, detail, remarks, now);
-      if (report.changes.length > 0) {
-        const wake = {
-          ...pullRequestWatchMessage({
+
+    const failingJobs = computeFailingJobs(detail.checks);
+    const totalChecksCount = NonNegativeInt.make(
+      checksTally.passed + checksTally.failed + checksTally.pending,
+    );
+
+    yield* eachTarget({ ...group, targets }, (target) =>
+      Effect.gen(function* () {
+        const previousHeadSha = target.watch.headSha ?? prevDurable?.headSha ?? null;
+        if (previousHeadSha !== null && nextHeadSha !== null && previousHeadSha !== nextHeadSha) {
+          yield* publishBusEvent({
+            type: "pr.head_updated",
+            busEventId: `prw:head_updated:${prKey}:${previousHeadSha}:${nextHeadSha}`,
+            occurredAt: nowIso,
+            projectId: target.thread.projectId,
+            sourceThreadId: target.thread.id,
+            prKey,
             number: target.link.number,
             url: target.link.url,
-            baseBranch: detail.baseBranch,
+            previousHeadSha,
+            headSha: nextHeadSha,
+            headBranch: detail.headBranch,
+            trigger:
+              options.trigger === "webhook"
+                ? "webhook"
+                : target.watch.pushedAt !== undefined
+                  ? "push"
+                  : "poll",
+          });
+        }
+
+        const report = evaluatePullRequestWatch(target.watch, detail, remarks, now);
+        let emittedChecksFailed = false;
+        let emittedReviewUpdated = false;
+        for (const change of report.changes) {
+          if (change.kind === "checks-passed") {
+            yield* publishBusEvent({
+              type: "pr.checks_passed",
+              busEventId: `prw:checks_passed:${prKey}:${report.next.headSha ?? "unknown"}:t${checksTransitionSeq}:${checksDigest ?? "none"}`,
+              occurredAt: nowIso,
+              projectId: target.thread.projectId,
+              sourceThreadId: target.thread.id,
+              prKey,
+              number: target.link.number,
+              url: target.link.url,
+              headSha: report.next.headSha,
+              passedCount: checksTally.passed,
+              totalCount: totalChecksCount,
+              requiredOnly: change.required,
+              checksDigest,
+            });
+          } else if (
+            (change.kind === "checks-failed" || change.kind === "checks-finished") &&
+            !emittedChecksFailed
+          ) {
+            emittedChecksFailed = true;
+            const failedNames =
+              failingJobs.length > 0
+                ? failingJobs.map((job) => job.name)
+                : change.kind === "checks-failed"
+                  ? change.failed.map((check) => check.name)
+                  : change.failing.map((check) => check.name);
+            yield* publishBusEvent({
+              type: "pr.checks_failed",
+              busEventId: `prw:checks_failed:${prKey}:${report.next.headSha ?? "unknown"}:t${checksTransitionSeq}:${checksDigest ?? "none"}`,
+              occurredAt: nowIso,
+              projectId: target.thread.projectId,
+              sourceThreadId: target.thread.id,
+              prKey,
+              number: target.link.number,
+              url: target.link.url,
+              headSha: report.next.headSha,
+              failedChecks: failedNames,
+              failingJobs: [...failingJobs],
+              passedCount: checksTally.passed,
+              pendingCount: checksTally.pending,
+              totalCount: totalChecksCount,
+              checksDigest,
+            });
+          } else if (change.kind === "conflicting") {
+            yield* publishBusEvent({
+              type: "pr.conflict_detected",
+              busEventId: `prw:conflict:${prKey}:${report.next.headSha ?? "unknown"}:${nowIso}`,
+              occurredAt: nowIso,
+              projectId: target.thread.projectId,
+              sourceThreadId: target.thread.id,
+              prKey,
+              number: target.link.number,
+              url: target.link.url,
+              headSha: report.next.headSha,
+              baseBranch: detail.baseBranch,
+              mergeableState: "conflicting",
+              rebaseRequired: detail.rebaseRequired === true,
+            });
+          } else if (change.kind === "remarks") {
+            const reviewRemarks = change.remarks.filter(
+              (remark) => remark.kind === "review" || remark.reviewState !== null,
+            );
+            for (const reviewRemark of reviewRemarks) {
+              emittedReviewUpdated = true;
+              const trimmedBody = reviewRemark.body.trim();
+              yield* publishBusEvent({
+                type: "pr.review_updated",
+                busEventId: `prw:review:${prKey}:${reviewRemark.id}:${reviewRemark.editedAt ?? reviewRemark.createdAt}`,
+                occurredAt: nowIso,
+                projectId: target.thread.projectId,
+                sourceThreadId: target.thread.id,
+                prKey,
+                number: target.link.number,
+                url: target.link.url,
+                headSha: report.next.headSha,
+                reviewDecision,
+                reviewerLogin: reviewRemark.author?.login ?? null,
+                reviewState: reviewRemark.reviewState,
+                summary: trimmedBody.length > 0 ? clampSummary(trimmedBody) : null,
+                reviewUrl:
+                  reviewRemark.url !== null && reviewRemark.url.trim().length > 0
+                    ? reviewRemark.url.trim()
+                    : null,
+                reviewId: reviewRemark.id,
+              });
+            }
+          }
+        }
+
+        if (
+          !emittedReviewUpdated &&
+          target.watch.awaitingBaseline !== "all" &&
+          reviewDecision !== null &&
+          prevDurable?.reviewState !== undefined &&
+          prevDurable.reviewState !== reviewDecision
+        ) {
+          yield* publishBusEvent({
+            type: "pr.review_updated",
+            busEventId: `prw:review_decision:${prKey}:${report.next.headSha ?? "unknown"}:${reviewDecision}`,
+            occurredAt: nowIso,
+            projectId: target.thread.projectId,
+            sourceThreadId: target.thread.id,
+            prKey,
+            number: target.link.number,
+            url: target.link.url,
             headSha: report.next.headSha,
-            report,
-          }),
-          includesRemarks: report.changes.some((change) => change.kind === "remarks"),
-        };
-        // An ending watch keeps what this pass saw, so watching again starts from it.
-        return hold(
-          report.exhausted
-            ? {
-                groupKey: group.key,
-                target,
-                next: null,
-                endedWatch: report.next,
-                wake,
-                reason: "comment-limit",
-              }
-            : { groupKey: group.key, target, next: report.next, wake },
-        );
-      }
-      return watchesEqual(report.next, target.watch) ? Effect.void : record(target, report.next);
-    });
+            reviewDecision,
+            reviewerLogin: null,
+            reviewState: reviewDecision,
+            summary: null,
+            reviewUrl: null,
+            reviewId: null,
+          });
+        }
+
+        if (report.changes.length > 0) {
+          const wake = {
+            ...pullRequestWatchMessage({
+              number: target.link.number,
+              url: target.link.url,
+              baseBranch: detail.baseBranch,
+              headSha: report.next.headSha,
+              report,
+            }),
+            includesRemarks: report.changes.some((change) => change.kind === "remarks"),
+          };
+          // An ending watch keeps what this pass saw, so watching again starts from it.
+          return yield* hold(
+            report.exhausted
+              ? {
+                  groupKey: group.key,
+                  target,
+                  next: null,
+                  endedWatch: report.next,
+                  wake,
+                  reason: "comment-limit",
+                }
+              : { groupKey: group.key, target, next: report.next, wake },
+          );
+        }
+        return yield* watchesEqual(report.next, target.watch)
+          ? Effect.void
+          : record(target, report.next);
+      }),
+    );
   });
 
   /** Every watch, or with `changed`, only that pull request's after its host reported a change. */
   // The sweep and change reads each name their own span.
-  const pass = Effect.fnUntraced(function* (changed: string | undefined) {
+  const pass = Effect.fnUntraced(function* (
+    changed: string | undefined,
+    options: { readonly trigger: ReconcileTrigger; readonly force: boolean } = {
+      trigger: "poll",
+      force: false,
+    },
+  ) {
     held = [];
     const threads = yield* projections.getThreadsWithPullRequests();
     const targets = threads.flatMap((thread) =>
@@ -938,9 +1596,12 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     }));
     if (changed === undefined) {
       currentGroups = groups;
-      for (const cache of [readFailures, lastReads, threadTails]) {
+      for (const cache of [lastReads, threadTails]) {
         for (const key of cache.keys()) if (!byPullRequest.has(key)) cache.delete(key);
       }
+      yield* stateStore
+        .pruneInactive(new Set(byPullRequest.keys()))
+        .pipe(Effect.catchCause(logFailure("pull request watch state prune failed", {})));
     }
     yield* Effect.forEach(
       ending,
@@ -956,22 +1617,20 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         ),
       { discard: true },
     );
+    const forceRead = options.force || changed !== undefined;
     // Every fingerprint is asked for at once so the host can batch them, and each group reads
     // as soon as its own answer lands rather than waiting on the slowest host.
     const reads = yield* Semaphore.make(GROUP_READS);
     yield* Effect.forEach(
       groups,
       (group) =>
-        // The host just reported a change, so a cached fingerprint may predate it.
-        (changed === undefined
-          ? Effect.void
-          : pullRequests.invalidate({ reference: referenceOf(group) })
-        ).pipe(
+        // The host just reported a change or a refresh was requested, so a cached fingerprint may predate it.
+        (forceRead ? pullRequests.invalidate({ reference: referenceOf(group) }) : Effect.void).pipe(
           Effect.andThen(fingerprintOf(group)),
           Effect.tap((fingerprint) => {
             const last = lastReads.get(group.key);
             // Open pull request views refresh only when the host state moved.
-            return changed !== undefined &&
+            return forceRead &&
               fingerprint !== null &&
               fingerprint !== "paused" &&
               (last === undefined ||
@@ -981,10 +1640,13 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
               : Effect.void;
           }),
           Effect.flatMap((fingerprint) =>
-            fingerprint === "paused"
+            fingerprint === "paused" && !options.force
               ? endMergedSnapshots(group).pipe(Effect.asVoid)
               : reads.withPermit(
-                  readGroup(group, fingerprint).pipe(
+                  readGroup(group, fingerprint === "paused" ? null : fingerprint, {
+                    trigger: options.trigger,
+                    force: forceRead,
+                  }).pipe(
                     Effect.catchCause(
                       logFailure("pull request watch check failed", { pullRequest: group.key }),
                     ),
@@ -997,15 +1659,19 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     yield* sendHeld;
   }, passes.withPermit);
 
-  const sweep = pass(undefined).pipe(
+  const sweep = pass(undefined, { trigger: "poll", force: false }).pipe(
     Effect.catchCause(logFailure("pull request watch sweep failed", {})),
     Effect.withSpan("PullRequestWatchReactor.sweep"),
   );
 
-  const pullRequestOf = (group: WatchGroup) => threadPullRequestKeyOf(group.targets[0]!.link);
-
-  const readOnChange = (pullRequest: string) =>
-    pass(pullRequest).pipe(
+  const readOnChange = (
+    pullRequest: string,
+    options: { readonly trigger: ReconcileTrigger; readonly force: boolean } = {
+      trigger: "poll",
+      force: true,
+    },
+  ) =>
+    pass(pullRequest, options).pipe(
       Effect.catchCause(logFailure("pull request watch change read failed", { pullRequest })),
       Effect.withSpan("PullRequestWatchReactor.readOnChange"),
     );
@@ -1031,9 +1697,203 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       Effect.catchCause(logFailure("pull request watch read after a merge failed", { threadId })),
     );
 
+  const refreshWatch: PullRequestWatchReactor["Service"]["refreshWatch"] = Effect.fn(
+    "PullRequestWatchReactor.refreshWatch",
+  )(function* (input) {
+    const nowIso = isoFromMillis(yield* Clock.currentTimeMillis);
+    const threads = yield* projections
+      .getThreadsWithPullRequests(input?.threadId)
+      .pipe(Effect.orElseSucceed(() => []));
+    const normalizedHost = input?.host?.trim().toLowerCase();
+    const normalizedRepo = input?.repository?.trim().toLowerCase();
+    const matchedWatchKeys = new Set<string>();
+    const matchedPrKeys = new Set<string>();
+
+    for (const thread of threads) {
+      if (input?.projectId !== undefined && thread.projectId !== input.projectId) continue;
+      for (const link of visibleThreadPullRequests(thread.pullRequests ?? [])) {
+        if (link.watch === undefined) continue;
+        const normalized = normalizeThreadPullRequestKey(link);
+        if (normalizedHost !== undefined && normalized.host.toLowerCase() !== normalizedHost) {
+          continue;
+        }
+        if (
+          normalizedRepo !== undefined &&
+          normalized.repository.toLowerCase() !== normalizedRepo
+        ) {
+          continue;
+        }
+        if (input?.number !== undefined && link.number !== input.number) continue;
+        const prKey = threadPullRequestKeyOf(link);
+        const key = `${thread.projectId} ${prKey}`;
+        matchedWatchKeys.add(key);
+        matchedPrKeys.add(prKey);
+      }
+    }
+
+    if (matchedWatchKeys.size > 0) {
+      yield* stateStore
+        .clearBackoff({ watchKeys: [...matchedWatchKeys], nowIso })
+        .pipe(Effect.catchCause(logFailure("pull request watch clearBackoff failed", {})));
+      yield* passes.withPermit(
+        Effect.sync(() => {
+          for (const key of matchedWatchKeys) {
+            lastReads.delete(key);
+          }
+        }),
+      );
+      yield* Effect.forEach(
+        matchedPrKeys,
+        (prKey) => readOnChange(prKey, { trigger: "poll", force: true }),
+        { discard: true },
+      );
+    }
+
+    const stored = yield* stateStore
+      .list({
+        ...(input?.projectId === undefined ? {} : { projectId: input.projectId }),
+        ...(input?.host === undefined ? {} : { host: input.host }),
+        ...(input?.repository === undefined ? {} : { repository: input.repository }),
+        ...(input?.number === undefined ? {} : { number: input.number }),
+      })
+      .pipe(Effect.orElseSucceed(() => []));
+    const filtered =
+      input?.threadId !== undefined
+        ? stored.filter((row) => matchedWatchKeys.has(row.watchKey))
+        : stored;
+    return {
+      refreshed: NonNegativeInt.make(matchedPrKeys.size),
+      watches: filtered.map(PullRequestWatchStateStore.toPullRequestWatchStatusRecord),
+    };
+  });
+
+  const ingestGitHubWebhook: PullRequestWatchReactor["Service"]["ingestGitHubWebhook"] = Effect.fn(
+    "PullRequestWatchReactor.ingestGitHubWebhook",
+  )(function* (input) {
+    const now = yield* Clock.currentTimeMillis;
+    const nowIso = isoFromMillis(now);
+    const isNew = yield* stateStore
+      .recordWebhookDeliveryIfNew({
+        deliveryKey: input.deliveryKey,
+        eventName: input.eventName,
+        receivedAt: nowIso,
+        expiresAt: isoFromMillis(now + WEBHOOK_DELIVERY_TTL_MS),
+      })
+      .pipe(Effect.orElseSucceed(() => true));
+    if (!isNew) {
+      return { duplicate: true, matchedWatchKeys: [] };
+    }
+
+    const selectors = extractGitHubWebhookSelectors(input.eventName, input.payload);
+    const targetHost = (input.host ?? "github.com").trim().toLowerCase();
+    const targetRepo = (selectors.repository ?? input.repository ?? "").trim().toLowerCase();
+    if (targetRepo.length === 0) {
+      return { duplicate: false, matchedWatchKeys: [] };
+    }
+
+    const threads = yield* projections
+      .getThreadsWithPullRequests()
+      .pipe(Effect.orElseSucceed(() => []));
+    const storedStates = yield* stateStore
+      .list({ host: targetHost, repository: targetRepo })
+      .pipe(Effect.orElseSucceed(() => []));
+    const storedHeadByWatchKey = new Map(
+      storedStates.map((row) => [row.watchKey, row.headSha] as const),
+    );
+
+    const exactMatchedKeys = new Set<string>();
+    const exactMatchedPrKeys = new Set<string>();
+    const repoWatchKeys = new Set<string>();
+    const repoPrKeys = new Set<string>();
+
+    for (const thread of threads) {
+      for (const link of visibleThreadPullRequests(thread.pullRequests ?? [])) {
+        if (link.watch === undefined) continue;
+        const normalized = normalizeThreadPullRequestKey(link);
+        if (normalized.host.toLowerCase() !== targetHost) continue;
+        if (normalized.repository.toLowerCase() !== targetRepo) continue;
+        const prKey = threadPullRequestKeyOf(link);
+        const key = `${thread.projectId} ${prKey}`;
+        repoWatchKeys.add(key);
+        repoPrKeys.add(prKey);
+
+        const knownSha = link.watch.headSha ?? storedHeadByWatchKey.get(key) ?? null;
+        const matchesNumber = selectors.prNumbers.has(link.number);
+        const matchesSha = knownSha !== null && selectors.headShas.has(knownSha);
+        if (matchesNumber || matchesSha) {
+          exactMatchedKeys.add(key);
+          exactMatchedPrKeys.add(prKey);
+        }
+      }
+    }
+
+    const useRepoFallback =
+      exactMatchedKeys.size === 0 &&
+      (selectors.isForcePushOrSync || selectors.prNumbers.size === 0);
+    const matchedWatchKeys = useRepoFallback ? [...repoWatchKeys] : [...exactMatchedKeys];
+    const matchedPrKeys = useRepoFallback ? [...repoPrKeys] : [...exactMatchedPrKeys];
+
+    if (matchedWatchKeys.length > 0) {
+      yield* stateStore
+        .markWebhookReceived({
+          watchKeys: matchedWatchKeys,
+          receivedAt: nowIso,
+          nextPollAt: nowIso,
+        })
+        .pipe(
+          Effect.catchCause(logFailure("pull request watch webhook timestamp save failed", {})),
+        );
+      yield* passes.withPermit(
+        Effect.sync(() => {
+          for (const key of matchedWatchKeys) {
+            lastReads.delete(key);
+          }
+        }),
+      );
+      if (reactorScope !== null && webhookReconciles !== null) {
+        const map = webhookReconciles;
+        yield* Effect.forEach(
+          matchedPrKeys,
+          (prKey) =>
+            FiberMap.run(
+              map,
+              prKey,
+            )(readOnChange(prKey, { trigger: "webhook", force: true })).pipe(Effect.asVoid),
+          { discard: true },
+        );
+      } else {
+        yield* Effect.forEach(
+          matchedPrKeys,
+          (prKey) => readOnChange(prKey, { trigger: "webhook", force: true }),
+          { discard: true },
+        );
+      }
+    }
+
+    return { duplicate: false, matchedWatchKeys };
+  });
+
+  const drain: PullRequestWatchReactor["Service"]["drain"] = Effect.gen(function* () {
+    if (webhookReconciles !== null) {
+      yield* FiberMap.awaitEmpty(webhookReconciles).pipe(Effect.ignore);
+    }
+    yield* passes.withPermit(Effect.void);
+  }).pipe(Effect.withSpan("PullRequestWatchReactor.drain"));
+
   const start: PullRequestWatchReactor["Service"]["start"] = Effect.fn(
     "PullRequestWatchReactor.start",
   )(function* () {
+    reactorScope = yield* Scope.Scope;
+    webhookReconciles = yield* FiberMap.make<string>();
+    adaptiveRetries = yield* FiberMap.make<string>();
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        reactorScope = null;
+        webhookReconciles = null;
+        adaptiveRetries = null;
+      }),
+    );
+
     // Reading a thread's watches as its agent's merge or close ends lets them end at once.
     const agentReads = yield* FiberMap.make<string>();
     const finished = new Set<string>();
@@ -1129,7 +1989,11 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
             ? []
             : [threadPullRequestKeyOf(link)],
         );
-        return Effect.forEach(new Set(unread), readOnChange, { discard: true });
+        return Effect.forEach(
+          new Set(unread),
+          (prKey) => readOnChange(prKey, { trigger: "push", force: true }),
+          { discard: true },
+        );
       }).pipe(Effect.catchCause(logFailure("pull request watch event stream failed", {}))),
     );
     yield* forkParked(
@@ -1141,7 +2005,13 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     );
   });
 
-  return { start, sweep } satisfies PullRequestWatchReactor["Service"];
+  return {
+    start,
+    sweep,
+    drain,
+    refreshWatch,
+    ingestGitHubWebhook,
+  } satisfies PullRequestWatchReactor["Service"];
 });
 
 /** @public */

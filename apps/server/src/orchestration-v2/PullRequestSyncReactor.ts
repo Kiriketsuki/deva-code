@@ -365,6 +365,7 @@ function snapshotFieldsOf(summary: PullRequestSummary): SnapshotFields {
     title: summary.title,
     headBranch: summary.headBranch,
     baseBranch: summary.baseBranch,
+    ...(summary.headSha === undefined ? {} : { headSha: summary.headSha }),
     isDraft: summary.isDraft ?? false,
     updatedAt: summary.updatedAt,
     closedAt: summary.closedAt ?? null,
@@ -414,6 +415,7 @@ function snapshotFieldsEqual(left: SnapshotFields, right: SnapshotFields): boole
     left.title === right.title &&
     left.headBranch === right.headBranch &&
     left.baseBranch === right.baseBranch &&
+    (left.headSha ?? null) === (right.headSha ?? null) &&
     left.isDraft === right.isDraft &&
     left.updatedAt === right.updatedAt &&
     (left.closedAt ?? null) === (right.closedAt ?? null) &&

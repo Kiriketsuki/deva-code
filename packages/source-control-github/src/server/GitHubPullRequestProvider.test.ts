@@ -947,4 +947,55 @@ describe("listChangeRequestsAcross", () => {
       expect((yield* read(across)).unresolved).toEqual(["acme/docs"]);
     }),
   );
+
+  it.effect("appends a placeholder pending sentinel check when checksTruncated is true", () =>
+    Effect.gen(function* () {
+      const provider = yield* make.pipe(
+        Effect.provide(
+          Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+            getPullRequestDetail: () =>
+              Effect.succeed({
+                ...searched("acme/web"),
+                headRepositoryOwner: "acme",
+                headSha: "a".repeat(40),
+                body: "",
+                changedFiles: 1,
+                mergedAt: null,
+                closedAt: null,
+                checks: [
+                  { name: "lint", status: "success", description: null, url: null, required: true },
+                ],
+                maintainerCanModify: true,
+                canEditMaintainerEdits: false,
+                reviewRequestTeams: [],
+                viewerAccess: {
+                  canWrite: true,
+                  approvalAdvisory: false,
+                  canDeleteBranch: true,
+                  canTriage: true,
+                  canUpdate: true,
+                  didAuthor: true,
+                  canMergeNow: true,
+                  mergeCapabilities: { merge: true, squash: true, rebase: true },
+                  autoMergeAllowed: true,
+                },
+                comparison: { behindBy: 0, viewerCanUpdate: false },
+                checksTruncated: true,
+              }),
+            listWorkflowRunsRequiringApproval: () => Effect.succeed([]),
+            listUnfinishedWorkflowRuns: () => Effect.succeed([]),
+          }),
+        ),
+      );
+      const detail = yield* provider.getChangeRequest({
+        cwd: "/w",
+        host: "github.com",
+        repository: "acme/web",
+        number: 1,
+      });
+      expect(
+        detail.checks.some((check) => check.placeholder === true && check.status === "pending"),
+      ).toBe(true);
+    }),
+  );
 });

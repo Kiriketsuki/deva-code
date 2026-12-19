@@ -28,6 +28,11 @@ import { CLOUD_MINT_PUBLIC_KEY, RELAY_ISSUER_SECRET } from "../cloud/config.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as PullRequestWatchReactor from "../orchestration-v2/PullRequestWatchReactor.ts";
+import * as PullRequestWatchStateStore from "../orchestration-v2/PullRequestWatchStateStore.ts";
+import * as PullRequestWebhookService from "../pullRequest/PullRequestWebhookService.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import { makeScheduledTaskServiceLayer } from "../../testkit/ScheduledTaskHarness.ts";
@@ -140,11 +145,19 @@ const makeWebhookRouteHarness = (
       yield* secretStore.set(name, new TextEncoder().encode(value)).pipe(Effect.orDie);
     }
 
+    const layerPrWebhooks = Layer.succeed(
+      PullRequestWebhookService.PullRequestWebhookService,
+      PullRequestWebhookService.PullRequestWebhookService.of({
+        registerHook: () => Effect.die("unused"),
+        deliver: () => Effect.succeed({ _tag: "not_found" }),
+      }),
+    );
+
     const routes = HttpApiBuilder.layer(WebhookTestApi).pipe(
       Layer.provide(WebhookRoute.layer),
       Layer.provide(RelayDeliveryProof.layer),
       Layer.provide(layerObservedScheduledTasks),
-      Layer.provide(Layer.mergeAll(layerWorkflows, ManagedPolicy.layerTest())),
+      Layer.provide(Layer.mergeAll(layerWorkflows, layerPrWebhooks, ManagedPolicy.layerTest())),
       Layer.provide(Layer.succeed(ServerSecretStore.ServerSecretStore, secretStore)),
       Layer.provide(Layer.succeed(ServerEnvironment.ServerEnvironment, env)),
       Layer.provide(
@@ -331,5 +344,214 @@ describe("webhook route", () => {
         expect(calls).toBe(0);
       }),
     ),
+  );
+
+  it.effect(
+    "verifies prw-* GitHub HMAC signatures, tokens, ping, dedupe, and forwards supported events",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const clock = yield* Clock.Clock;
+          const ingested: Array<PullRequestWatchReactor.GitHubWebhookIngestInput> = [];
+          const layerNode = Layer.mergeAll(
+            NodeServices.layer,
+            PlatformNodeCrypto.layer,
+            PlatformNodeCrypto.layerSignature,
+          );
+          const layerConfig = ServerConfig.layerTest("/repo", {
+            prefix: "t3-prw-webhook-route-",
+          }).pipe(Layer.provide(layerNode));
+          const layerSecretStore = ServerSecretStore.layer.pipe(
+            Layer.provide(layerConfig),
+            Layer.provide(layerNode),
+          );
+          const layerEnvironment = ServerEnvironment.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(layerConfig, layerSecretStore, ServerSettings.layerTest(), layerNode),
+            ),
+          );
+          const layerDb = SqlitePersistence.layerMemory;
+          const layerStateStore = PullRequestWatchStateStore.layer.pipe(
+            Layer.provideMerge(layerDb),
+          );
+          const layerReactor = Layer.effect(
+            PullRequestWatchReactor.PullRequestWatchReactor,
+            Effect.gen(function* () {
+              const store = yield* PullRequestWatchStateStore.PullRequestWatchStateStore;
+              return PullRequestWatchReactor.PullRequestWatchReactor.of({
+                start: () => Effect.void,
+                sweep: Effect.void,
+                drain: Effect.void,
+                refreshWatch: () => Effect.succeed({ refreshed: 0 as never, watches: [] }),
+                ingestGitHubWebhook: (input) =>
+                  Effect.gen(function* () {
+                    const nowMs = yield* Clock.currentTimeMillis;
+                    const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs)) as never;
+                    const expiresAt = DateTime.formatIso(
+                      DateTime.makeUnsafe(nowMs + 86_400_000),
+                    ) as never;
+                    const isNew = yield* store
+                      .recordWebhookDeliveryIfNew({
+                        deliveryKey: input.deliveryKey,
+                        eventName: input.eventName,
+                        receivedAt: nowIso,
+                        expiresAt,
+                      })
+                      .pipe(Effect.orDie);
+                    if (!isNew) return { duplicate: true, matchedWatchKeys: [] };
+                    ingested.push(input);
+                    return { duplicate: false, matchedWatchKeys: ["p1 github.com/acme/repo#7"] };
+                  }),
+              });
+            }),
+          ).pipe(Layer.provideMerge(layerStateStore));
+
+          const layerPrWebhooks = PullRequestWebhookService.layer.pipe(
+            Layer.provideMerge(layerReactor),
+            Layer.provideMerge(layerStateStore),
+            Layer.provideMerge(layerSecretStore),
+            Layer.provideMerge(layerNode),
+            Layer.provideMerge(Layer.succeed(Clock.Clock, clock)),
+          );
+          const builtPrWebhooks = yield* Layer.build(
+            Layer.mergeAll(layerPrWebhooks, layerEnvironment, layerDb),
+          ).pipe(Effect.orDie);
+          const prWebhookService = Context.get(
+            builtPrWebhooks,
+            PullRequestWebhookService.PullRequestWebhookService,
+          );
+          const secretStore = Context.get(builtPrWebhooks, ServerSecretStore.ServerSecretStore);
+          const env = Context.get(builtPrWebhooks, ServerEnvironment.ServerEnvironment);
+          const sql = Context.get(builtPrWebhooks, SqlClient.SqlClient);
+
+          const registered = yield* prWebhookService.registerHook({
+            host: "github.com",
+            repository: "acme/repo",
+            secret: "super-secret-hmac-key",
+          });
+          expect(registered.hookId.startsWith("prw-")).toBe(true);
+          // Verify raw secret is stored in ServerSecretStore, never plaintext in SQLite.
+          const hookRows = yield* sql<{ readonly secret_ref: string; readonly token_hash: string }>`
+            SELECT secret_ref, token_hash FROM orchestration_v2_pr_watch_hooks
+            WHERE hook_id = ${registered.hookId}
+          `;
+          expect(hookRows).toHaveLength(1);
+          expect(hookRows[0]!.secret_ref).not.toContain("super-secret-hmac-key");
+          expect(hookRows[0]!.token_hash).not.toBe(registered.token);
+          const storedSecret = yield* secretStore.get(hookRows[0]!.secret_ref).pipe(Effect.orDie);
+          expect(Option.isSome(storedSecret)).toBe(true);
+          expect(new TextDecoder().decode(Option.getOrThrow(storedSecret))).toBe(
+            "super-secret-hmac-key",
+          );
+
+          const layerWorkflows = Layer.succeed(Workflows.Workflows, Workflows.off);
+          const routes = HttpApiBuilder.layer(WebhookTestApi).pipe(
+            Layer.provide(WebhookRoute.layer),
+            Layer.provide(RelayDeliveryProof.layer),
+            Layer.provide(makeScheduledTaskServiceLayer()),
+            Layer.provide(
+              Layer.mergeAll(
+                layerWorkflows,
+                Layer.succeed(
+                  PullRequestWebhookService.PullRequestWebhookService,
+                  prWebhookService,
+                ),
+                ManagedPolicy.layerTest(),
+              ),
+            ),
+            Layer.provide(Layer.succeed(ServerSecretStore.ServerSecretStore, secretStore)),
+            Layer.provide(Layer.succeed(ServerEnvironment.ServerEnvironment, env)),
+            Layer.provide(
+              HttpPlatform.layer.pipe(
+                Layer.provideMerge(NodeServices.layer),
+                Layer.provideMerge(Etag.layerWeak),
+              ),
+            ),
+            Layer.provide(layerNode),
+            Layer.provideMerge(Layer.succeed(Clock.Clock, clock)),
+          );
+          const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
+          yield* Effect.addFinalizer(() => Effect.promise(dispose));
+
+          const sign = (body: string, secret = registered.secret) =>
+            `sha256=${NodeCrypto.createHmac("sha256", secret).update(body).digest("hex")}`;
+          const send = (
+            token: string,
+            eventName: string,
+            deliveryId: string,
+            body: string,
+            signature = sign(body),
+          ) =>
+            Effect.promise(() =>
+              handler(
+                post(`/api/hooks/${registered.hookId}/${token}`, body, {
+                  "x-github-event": eventName,
+                  "x-github-delivery": deliveryId,
+                  "x-hub-signature-256": signature,
+                  "content-type": "application/json",
+                }),
+              ),
+            );
+
+          // Wrong token -> 404.
+          const badToken = yield* send("wrong-token", "check_run", "del-1", "{}");
+          expect(badToken.status).toBe(404);
+
+          // Invalid HMAC signature -> 401.
+          const badSig = yield* send(
+            registered.token,
+            "check_run",
+            "del-2",
+            "{}",
+            sign("{}", "wrong-secret"),
+          );
+          expect(badSig.status).toBe(401);
+          expect(badSig.headers.get("x-t3-hook-outcome")).toBe("rejected_signature");
+
+          // Valid ping -> 202 ping.
+          const ping = yield* send(
+            registered.token,
+            "ping",
+            "del-ping",
+            JSON.stringify({ zen: "ok" }),
+          );
+          expect(ping.status).toBe(202);
+          expect(ping.headers.get("x-t3-hook-outcome")).toBe("ping");
+
+          // Valid supported GitHub events -> 202 accepted.
+          for (const eventName of [
+            "check_run",
+            "check_suite",
+            "status",
+            "pull_request",
+            "pull_request_review",
+          ]) {
+            const payload = JSON.stringify({
+              repository: { full_name: "acme/repo" },
+              pull_request: { number: 7 },
+            });
+            const res = yield* send(registered.token, eventName, `del-${eventName}`, payload);
+            expect(res.status).toBe(202);
+            expect(res.headers.get("x-t3-hook-outcome")).toBe("accepted");
+          }
+          expect(ingested.map((item) => item.eventName)).toEqual([
+            "check_run",
+            "check_suite",
+            "status",
+            "pull_request",
+            "pull_request_review",
+          ]);
+
+          // Duplicate X-GitHub-Delivery -> 202 duplicate, not re-ingested.
+          const dupPayload = JSON.stringify({
+            repository: { full_name: "acme/repo" },
+            pull_request: { number: 7 },
+          });
+          const dup = yield* send(registered.token, "check_run", "del-check_run", dupPayload);
+          expect(dup.status).toBe(202);
+          expect(dup.headers.get("x-t3-hook-outcome")).toBe("duplicate");
+          expect(ingested).toHaveLength(5);
+        }),
+      ),
   );
 });

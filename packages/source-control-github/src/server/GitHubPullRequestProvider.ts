@@ -205,6 +205,24 @@ function withWorkflowApprovals(
   ];
 }
 
+// GitHub caps paginated check contexts; emit a placeholder so watches do not declare false green.
+function withTruncatedChecksPlaceholder(
+  checks: ReadonlyArray<PullRequestCheck>,
+  truncated: boolean,
+): ReadonlyArray<PullRequestCheck> {
+  if (!truncated) return checks;
+  return [
+    ...checks,
+    {
+      name: "Additional status checks",
+      status: "pending",
+      description: "GitHub truncated the check list; remaining checks could not be read.",
+      url: null,
+      placeholder: true,
+    },
+  ];
+}
+
 // GitHub adds a run's check runs only as its jobs start, so a queued run can have none yet.
 function withUnfinishedWorkflowRuns(
   checks: ReadonlyArray<PullRequestCheck>,
@@ -417,10 +435,13 @@ export const make = Effect.gen(function* () {
           Effect.map(([workflowApprovals, unfinishedRuns]) => ({
             ...pullRequest,
             author: withAvatar(pullRequest.author, new Map(), input.host),
-            checks: withWorkflowApprovals(
-              withUnfinishedWorkflowRuns(pullRequest.checks, unfinishedRuns),
-              workflowApprovals.runs,
-              workflowApprovals.unavailable,
+            checks: withTruncatedChecksPlaceholder(
+              withWorkflowApprovals(
+                withUnfinishedWorkflowRuns(pullRequest.checks, unfinishedRuns),
+                workflowApprovals.runs,
+                workflowApprovals.unavailable,
+              ),
+              pullRequest.checksTruncated === true,
             ),
             ...(workflowApprovals.unavailable
               ? {}

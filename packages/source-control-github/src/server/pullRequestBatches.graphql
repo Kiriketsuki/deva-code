@@ -17,6 +17,7 @@ fragment PullRequestSummaryFields on PullRequest {
   closedAt
   headRefName
   baseRefName
+  headRefOid
   author {
     login
     avatarUrl
