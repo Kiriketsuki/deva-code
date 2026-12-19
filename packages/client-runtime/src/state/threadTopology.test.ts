@@ -276,6 +276,27 @@ describe("threadTopology", () => {
       expect(tree.nodesById.get("sub-b")!.group.pinned).toBe(true);
       expect(tree.nodesById.get("sub-a")!.pinned).toBe(false);
     });
+
+    it("ignores and clears group.pinned on root groups and dangling groups promoted to root", () => {
+      const rootA = makeGroup("root-a", "Alpha");
+      const rootBPinned = makeGroup("root-b", "Beta", undefined, true);
+      const orphanPinned = makeGroup("orphan", "Orphan", "missing-parent", true);
+
+      const threads = [
+        makeThread("t-a", { group: rootA }),
+        makeThread("t-b", { group: rootBPinned }),
+        makeThread("t-o", { group: orphanPinned }),
+      ];
+
+      const tree = buildThreadGroupTree(threads);
+      // Root ordering follows shelf/input order, not stale group.pinned flags.
+      expect(tree.rootGroupIds).toEqual(["root-a", "root-b", "orphan"]);
+      expect(tree.nodesById.get("root-b")!.pinned).toBe(false);
+      expect(tree.nodesById.get("root-b")!.group.pinned).toBeUndefined();
+      expect(tree.nodesById.get("orphan")!.parentId).toBeNull();
+      expect(tree.nodesById.get("orphan")!.pinned).toBe(false);
+      expect(tree.nodesById.get("orphan")!.group.pinned).toBeUndefined();
+    });
   });
 
   describe("flattenGroupTreeForSection", () => {

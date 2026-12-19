@@ -106,7 +106,7 @@ function dissolveThreadGroupChanges(
           id: thread.group.id,
           name: thread.group.name,
           ...(thread.group.icon ? { icon: thread.group.icon } : {}),
-          ...(thread.group.pinned === true ? { pinned: true } : {}),
+          ...(promotedParentId !== null && thread.group.pinned === true ? { pinned: true } : {}),
           parentGroupId: promotedParentId,
         },
       });
@@ -273,10 +273,14 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
     if (!name.trim() || icon === null) return;
     if (request.kind === "rename") {
       const pinned =
-        request.group.pinned === true ||
-        readThreadShells().some(
-          (thread) => thread.group?.id === request.group.id && thread.group.pinned === true,
-        );
+        effectiveParentGroupId !== null &&
+        (request.group.pinned === true ||
+          readThreadShells().some(
+            (thread) =>
+              thread.archivedAt === null &&
+              thread.group?.id === request.group.id &&
+              thread.group.pinned === true,
+          ));
       const nextGroup: ThreadGroup = {
         id: request.group.id,
         name: name.trim(),

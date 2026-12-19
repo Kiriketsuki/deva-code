@@ -8,6 +8,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
+  ThreadGroupId,
   ThreadId,
   type ModelSelection,
   type ThreadGroup,
@@ -682,7 +683,7 @@ it.effect(
       });
       assert.strictEqual(pinNoopRes.sequence, pinRes.sequence);
 
-      // Same-group rename / icon / pinned flag update preserves groupPinnedAt.
+      // Same-group rename preserves groupPinnedAt; root groups strip group.pinned.
       yield* orchestrator.dispatch({
         type: "thread.group.set",
         commandId: nextCommandId("gp-same-group-edit"),
@@ -691,7 +692,7 @@ it.effect(
       });
       const afterSameGroup = (yield* orchestrator.getThreadProjection(tOwner)).thread;
       assert.isNotNull(afterSameGroup.groupPinnedAt);
-      assert.strictEqual(afterSameGroup.group?.pinned, true);
+      assert.isUndefined(afterSameGroup.group?.pinned);
 
       // Moving to a different group clears groupPinnedAt.
       yield* orchestrator.dispatch({
@@ -767,4 +768,84 @@ it.effect(
         Orchestrator.OrchestratorDispatchError,
       );
     }).pipe(Effect.provide(makeTopologyLayer({ threadGroupsEnabled: false }))),
+);
+
+it.effect(
+  "canonicalizes group.pinned strictly to nested sub-groups across create, reparent, and emptied-group promotion",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const rootId = ThreadGroupId.make("pin-root");
+      const midId = ThreadGroupId.make("pin-mid");
+      const leafId = ThreadGroupId.make("pin-leaf");
+      const childOfRootId = ThreadGroupId.make("pin-child-of-root");
+
+      const tRoot = ThreadId.make("pin-t-root");
+      const tMid = ThreadId.make("pin-t-mid");
+      const tLeaf = ThreadId.make("pin-t-leaf");
+      const tChild = ThreadId.make("pin-t-child");
+
+      // thread.create strips pinned on a root group (parentGroupId == null).
+      yield* createThread(orchestrator, tRoot, {
+        group: { id: rootId, name: "Root", pinned: true },
+      });
+      assert.isUndefined((yield* orchestrator.getThreadProjection(tRoot)).thread.group?.pinned);
+
+      // Nested sub-groups keep pinned: true.
+      yield* createThread(orchestrator, tMid, {
+        group: { id: midId, name: "Mid", parentGroupId: rootId, pinned: true },
+      });
+      yield* createThread(orchestrator, tLeaf, {
+        group: { id: leafId, name: "Leaf", parentGroupId: midId, pinned: true },
+      });
+      yield* createThread(orchestrator, tChild, {
+        group: { id: childOfRootId, name: "Child", parentGroupId: rootId, pinned: true },
+      });
+      assert.strictEqual(
+        (yield* orchestrator.getThreadProjection(tMid)).thread.group?.pinned,
+        true,
+      );
+      assert.strictEqual(
+        (yield* orchestrator.getThreadProjection(tLeaf)).thread.group?.pinned,
+        true,
+      );
+
+      // Reparenting a pinned sub-group to root via thread.group.set clears pinned.
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: nextCommandId("pin-reparent-to-root"),
+        threadId: tChild,
+        group: { id: childOfRootId, name: "Child", parentGroupId: null, pinned: true },
+      });
+      const reparentedChild = (yield* orchestrator.getThreadProjection(tChild)).thread.group;
+      assert.deepEqual(reparentedChild, { id: childOfRootId, name: "Child" });
+
+      // Emptying mid promotes pinned leaf to root (still a nested sub-group), preserving pinned: true.
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: nextCommandId("pin-empty-mid"),
+        threadId: tMid,
+        group: null,
+      });
+      const promotedLeaf = (yield* orchestrator.getThreadProjection(tLeaf)).thread.group;
+      assert.deepEqual(promotedLeaf, {
+        id: leafId,
+        name: "Leaf",
+        parentGroupId: rootId,
+        pinned: true,
+      });
+
+      // Emptying root promotes pinned leaf to top-level (parentGroupId == null), clearing pinned.
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: nextCommandId("pin-empty-root"),
+        threadId: tRoot,
+        group: null,
+      });
+      const rootPromotedLeaf = (yield* orchestrator.getThreadProjection(tLeaf)).thread.group;
+      assert.deepEqual(rootPromotedLeaf, { id: leafId, name: "Leaf" });
+      const rootPromotedLeafShell = yield* projectionStore.getThreadShell(tLeaf);
+      assert.isUndefined(rootPromotedLeafShell?.group?.pinned);
+    }).pipe(Effect.provide(makeTopologyLayer())),
 );

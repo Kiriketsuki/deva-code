@@ -786,7 +786,7 @@ function withCanonicalParentGroupId(
   return {
     ...rest,
     ...(parentGroupId == null ? {} : { parentGroupId }),
-    ...(pinned === true ? { pinned: true } : {}),
+    ...(parentGroupId != null && pinned === true ? { pinned: true } : {}),
   };
 }
 
@@ -5159,7 +5159,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "Group monograms must contain at most two characters.",
         });
       }
-      if (sameThreadGroup(command.group, thread.group)) return;
+      const canonicalInputGroup =
+        command.group === null
+          ? null
+          : withCanonicalParentGroupId(command.group, command.group.parentGroupId);
+      if (sameThreadGroup(canonicalInputGroup, thread.group)) return;
       const oldGroup = thread.group ?? null;
       const groupTopology = yield* projectionStore
         .listLiveThreadGroupTopology()

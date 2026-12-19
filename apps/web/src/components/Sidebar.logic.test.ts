@@ -26,6 +26,7 @@ import {
   planSidebarGroupMove,
   planSidebarThreadDrop,
   applySidebarThreadDrop,
+  applySidebarThreadGroupDrop,
   resolveSidebarReorderableThreadKeys,
   sortPinnedThreadsForSidebar,
   shouldNavigateAfterThreadPark,
@@ -1268,5 +1269,145 @@ describe("group-level and sub-group-level pinning in sidebar logic", () => {
     expect(
       ungroupedItems.some((item) => item.id === "pin-in-group" || item.id === "unpin-in-group"),
     ).toBe(false);
+  });
+
+  it("handles drag-and-drop cleanly with group-pinned threads (valid drop, cross-tier clamp, neighbor lead, optimistic group change)", () => {
+    const marker = (m: SidebarListMarker): SidebarListItem => ({ kind: "marker", marker: m });
+    const list: SidebarListItem[] = [
+      marker("pinned-header"),
+      marker("pinned-divider"),
+      { kind: "group", key: "heading:G", section: "active", group: "G" },
+      { kind: "thread", key: "owner", section: "active", group: "G", groupPinned: true },
+      { kind: "thread", key: "w1", section: "active", group: "G" },
+      { kind: "thread", key: "w2", section: "active", group: "G" },
+      { kind: "group", key: "heading:K", section: "active", group: "K" },
+      { kind: "thread", key: "k1", section: "active", group: "K" },
+      { kind: "group", key: "heading:H", section: "active", group: "H" },
+      { kind: "thread", key: "h1", section: "active", group: "H" },
+      { kind: "thread", key: "u1", section: "active" },
+      marker("settled-header"),
+    ];
+    // Older group-pinned owner has activeOrderKey "z", while unpinned siblings have "b" and "m".
+    const activeKeysById = new Map<string, string | null>([
+      ["owner", "z"],
+      ["w1", "b"],
+      ["w2", "m"],
+      ["k1", "f"],
+      ["h1", "p"],
+      ["u1", "x"],
+    ]);
+    const activeOrder = ["owner", "w1", "w2", "k1", "h1", "u1"];
+    const writable = new Set(activeOrder);
+
+    // 1. Valid drop of w2 ("m") right below group-pinned owner ("z") and above w1 ("b")
+    //    must ignore owner's out-of-order key "z" and assign a key strictly before "b".
+    const belowPinnedTarget = resolveSidebarDropTarget(list, "w2", "w1")!;
+    expect(belowPinnedTarget.bounds).toEqual({ before: null, after: "w1" });
+    const belowPinnedPlan = planSidebarThreadDrop({
+      activeKey: "w2",
+      activeSection: "active",
+      target: belowPinnedTarget,
+      pinnedOrder: [],
+      pinnedKeysById: new Map(),
+      activeOrder,
+      activeKeysById,
+      reorderableKeys: writable,
+    });
+    expect(belowPinnedPlan.kind).toBe("move-active");
+    if (belowPinnedPlan.kind === "move-active") {
+      const assigned = belowPinnedPlan.assignments.find((entry) => entry.id === "w2")!.orderKey;
+      expect(assigned < "b").toBe(true);
+    }
+
+    // 2a. Cross-tier drag of first unpinned w1 above group-pinned owner in the same group
+    //     clamps back to w1's own place and emits { kind: "none" } (no snap-back reorder).
+    const upAcrossTarget = resolveSidebarDropTarget(list, "w1", "owner")!;
+    expect(upAcrossTarget.stays).toBe(true);
+    expect(
+      planSidebarThreadDrop({
+        activeKey: "w1",
+        activeSection: "active",
+        target: upAcrossTarget,
+        pinnedOrder: [],
+        pinnedKeysById: new Map(),
+        activeOrder,
+        activeKeysById,
+        reorderableKeys: writable,
+      }),
+    ).toEqual({ kind: "none" });
+
+    // 2b. Cross-tier drag of second unpinned w2 above group-pinned owner clamps to top of the
+    //     unpinned tier (after owner, before w1) and reorders cleanly within the unpinned tier.
+    const secondUpAcrossTarget = resolveSidebarDropTarget(list, "w2", "owner")!;
+    expect(secondUpAcrossTarget.stays).toBeUndefined();
+    expect(secondUpAcrossTarget.activeOrder).toEqual(["owner", "w2", "w1", "k1", "h1", "u1"]);
+    const secondUpAcrossPlan = planSidebarThreadDrop({
+      activeKey: "w2",
+      activeSection: "active",
+      target: secondUpAcrossTarget,
+      pinnedOrder: [],
+      pinnedKeysById: new Map(),
+      activeOrder,
+      activeKeysById,
+      reorderableKeys: writable,
+    });
+    expect(secondUpAcrossPlan.kind).toBe("move-active");
+
+    // 2c. Cross-tier drag of sole group-pinned owner below unpinned w1 in the same group
+    //     clamps back to pinned tier and emits { kind: "none" }.
+    const pinnedDownTarget = resolveSidebarDropTarget(list, "owner", "w1")!;
+    expect(pinnedDownTarget.stays).toBe(true);
+    expect(
+      planSidebarThreadDrop({
+        activeKey: "owner",
+        activeSection: "active",
+        target: pinnedDownTarget,
+        pinnedOrder: [],
+        pinnedKeysById: new Map(),
+        activeOrder,
+        activeKeysById,
+        reorderableKeys: writable,
+      }),
+    ).toEqual({ kind: "none" });
+
+    // 3a. Neighbor-group lead bound: dragging H above G uses G's actual leading key ("b"),
+    //     not the out-of-order group-pinned owner ("z").
+    const groupAboveG = resolveSidebarDropTarget(list, "heading:H", "heading:G")!;
+    const moveAboveG = planSidebarGroupMove({
+      members: ["h1"],
+      target: groupAboveG,
+      keysById: activeKeysById,
+      reorderableKeys: writable,
+    });
+    expect(moveAboveG).not.toBeNull();
+    expect(moveAboveG![0]!.orderKey < "b").toBe(true);
+
+    // 3b. Neighbor-group lead bound: dragging H between G (lead "b", owner "z") and K ("f")
+    //     places h1 strictly between "b" and "f" instead of failing on "z" > "f".
+    const groupBetweenGAndK = resolveSidebarDropTarget(list, "heading:H", "heading:K")!;
+    const moveBetweenGAndK = planSidebarGroupMove({
+      members: ["h1"],
+      target: groupBetweenGAndK,
+      keysById: activeKeysById,
+      reorderableKeys: writable,
+    });
+    expect(moveBetweenGAndK).not.toBeNull();
+    expect(moveBetweenGAndK![0]!.orderKey > "b").toBe(true);
+    expect(moveBetweenGAndK![0]!.orderKey < "f").toBe(true);
+
+    // 4. Optimistic group drop clears groupPinnedAt on cross-group or ungroup moves, and preserves
+    //    it when staying in the same group.
+    const pinnedThread = makeThreadFixture({
+      id: ThreadId.make("owner"),
+      group: { id: "G", name: "Group G" },
+      groupPinnedAt: "2026-06-01T12:00:00.000Z",
+    });
+    expect(
+      applySidebarThreadGroupDrop(pinnedThread, { id: "H", name: "Group H" }).groupPinnedAt,
+    ).toBeNull();
+    expect(applySidebarThreadGroupDrop(pinnedThread, null).groupPinnedAt).toBeNull();
+    expect(
+      applySidebarThreadGroupDrop(pinnedThread, { id: "G", name: "Group G Renamed" }).groupPinnedAt,
+    ).toBe("2026-06-01T12:00:00.000Z");
   });
 });

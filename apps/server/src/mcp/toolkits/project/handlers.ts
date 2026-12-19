@@ -637,23 +637,34 @@ const launchesThread = McpToolAccess.startsThreads(
           )?.supportedRuntimeModes,
         });
       }
+      if (input.groupPinned === true && scope.threadGroups !== true) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Thread groups is off on this machine. The user can turn it on in its Settings.",
+        });
+      }
+      const isListedCaller = caller !== undefined && isListedThreadLineage(caller.lineage);
+      const canJoinSpawnGroup =
+        isListedCaller && input.delegatedFrom === undefined && input.workflowRun === undefined;
       const hierarchyParentThreadId =
         input.parentThreadId !== undefined
           ? input.parentThreadId
-          : caller !== undefined &&
-              isListedThreadLineage(caller.lineage) &&
-              input.delegatedFrom === undefined &&
-              input.workflowRun === undefined
+          : canJoinSpawnGroup
             ? caller.id
             : undefined;
       const inheritedGroup =
-        input.groupPinned === true &&
-        caller?.group != null &&
-        scope.threadGroups === true &&
-        input.delegatedFrom === undefined &&
-        input.workflowRun === undefined
+        input.groupPinned === true && canJoinSpawnGroup && caller.group != null
           ? caller.group
           : undefined;
+      // Ungrouped listed callers rely on SpawnGroup to create/join the group after thread.create.
+      const launchGroupPinned =
+        input.groupPinned === true
+          ? inheritedGroup !== undefined
+            ? true
+            : canJoinSpawnGroup
+              ? undefined
+              : true
+          : input.groupPinned;
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
@@ -667,7 +678,7 @@ const launchesThread = McpToolAccess.startsThreads(
         // A worker gets its caller's tools as they are now; later changes stay with the caller.
         ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
         ...(inheritedGroup === undefined ? {} : { group: inheritedGroup }),
-        ...(input.groupPinned === undefined ? {} : { groupPinned: input.groupPinned }),
+        ...(launchGroupPinned === undefined ? {} : { groupPinned: launchGroupPinned }),
         ...(hierarchyParentThreadId === undefined ? {} : { hierarchyParentThreadId }),
         ...(input.hierarchyRole === undefined ? {} : { hierarchyRole: input.hierarchyRole }),
         workspaceStrategy: strategy ?? { type: "root" },
@@ -737,7 +748,19 @@ const launchesThread = McpToolAccess.startsThreads(
       // shows as resumed.
       if (caller !== undefined && !replaying && !result.resumed && thread.group == null)
         yield* SpawnGroup.groupSpawnedThread(scope, context.threads, caller.id, (group) =>
-          SpawnGroup.joinSpawnGroup(context.threads, thread.id, group),
+          Effect.gen(function* () {
+            yield* SpawnGroup.joinSpawnGroup(context.threads, thread.id, group);
+            if (input.groupPinned === true) {
+              yield* context.threads
+                .dispatch({
+                  type: "thread.group-pin.set",
+                  commandId: CommandId.make(`spawn-group:pin:${thread.id}`),
+                  threadId: thread.id,
+                  pinned: true,
+                })
+                .pipe(Effect.ignore);
+            }
+          }),
         );
       const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
       if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined)

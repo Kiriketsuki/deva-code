@@ -55,7 +55,7 @@ export interface ThreadGroupTreeNode<T extends GroupedThreadLike = GroupedThread
   readonly totalMemberCount: number;
   /** Earliest input index among all members in this group's subtree. */
   readonly firstMemberIndex: number;
-  /** True when this group/sub-group is pinned above unpinned sibling groups. */
+  /** True when this nested sub-group is pinned above unpinned sibling sub-groups. */
   readonly pinned: boolean;
   /** Number of direct members anchored at the top of this group via `groupPinnedAt`. */
   readonly pinnedMemberCount: number;
@@ -242,10 +242,12 @@ export function buildThreadGroupTree<T extends GroupedThreadLike>(
     computePriority(id);
   }
 
-  const compareGroupIds = (a: string, b: string): number => {
-    const pinnedA = rawGroupById.get(a)!.pinned === true;
-    const pinnedB = rawGroupById.get(b)!.pinned === true;
-    if (pinnedA !== pinnedB) return pinnedA ? -1 : 1;
+  const compareGroupIds = (a: string, b: string, prioritizePinned: boolean): number => {
+    if (prioritizePinned) {
+      const pinnedA = rawGroupById.get(a)!.pinned === true;
+      const pinnedB = rawGroupById.get(b)!.pinned === true;
+      if (pinnedA !== pinnedB) return pinnedA ? -1 : 1;
+    }
     const prioDiff = subtreePriorityIndex.get(a)! - subtreePriorityIndex.get(b)!;
     if (prioDiff !== 0) return prioDiff;
     const directDiff = directFirstIndex.get(a)! - directFirstIndex.get(b)!;
@@ -291,11 +293,13 @@ export function buildThreadGroupTree<T extends GroupedThreadLike>(
       .map((entry) => entry.thread);
   };
 
-  const rootGroupIds = [...rawRoots].sort(compareGroupIds);
+  const rootGroupIds = [...rawRoots].sort((a, b) => compareGroupIds(a, b, false));
   const nodesById = new Map<string, ThreadGroupTreeNode<T>>();
 
   const buildNode = (id: string, ancestors: readonly string[]): ThreadGroupTreeNode<T> => {
-    const childGroupIds = [...(rawChildrenById.get(id) ?? [])].sort(compareGroupIds);
+    const childGroupIds = [...(rawChildrenById.get(id) ?? [])].sort((a, b) =>
+      compareGroupIds(a, b, true),
+    );
     const directMembers = sortDirectMembers(directMembersById.get(id)!);
     const pinnedMemberCount = directMembers.reduce(
       (count, member) => count + (member.groupPinnedAt != null ? 1 : 0),
@@ -313,7 +317,7 @@ export function buildThreadGroupTree<T extends GroupedThreadLike>(
     const parentId = parentById.get(id) ?? null;
     const overrideIcon = options?.groupIcons?.get(id);
     const icon = rawGroup.icon ?? overrideIcon;
-    const pinned = rawGroup.pinned === true;
+    const pinned = parentId !== null && rawGroup.pinned === true;
     const group: ThreadGroup = {
       id: rawGroup.id,
       name: rawGroup.name,

@@ -487,7 +487,7 @@ export function SidebarThreadGroup(props: {
         >
           {group.name}
         </SharedTooltipTrigger>
-        {group.pinned === true ? (
+        {depth > 0 && group.pinned === true ? (
           <SharedTooltipTrigger
             render={
               <span
@@ -495,12 +495,10 @@ export function SidebarThreadGroup(props: {
                 className="inline-flex shrink-0 items-center text-muted-foreground/70"
               />
             }
-            label={depth > 0 ? <T>Pinned to top of parent group</T> : <T>Pinned to top</T>}
+            label={<T>Pinned to top of parent group</T>}
           >
             <PinIcon aria-hidden className="size-3" />
-            <span className="sr-only">
-              {depth > 0 ? gt`Pinned to top of parent group` : gt`Pinned to top`}
-            </span>
+            <span className="sr-only">{gt`Pinned to top of parent group`}</span>
           </SharedTooltipTrigger>
         ) : null}
         {sharedWake ? (

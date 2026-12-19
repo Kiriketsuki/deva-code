@@ -1593,11 +1593,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <SquarePenIcon aria-hidden className={draftPenClassName} />
     </SharedTooltipTrigger>
   ) : null;
-  const isGroupPinned = props.groupPinned === true;
+  const isGroupPinned = props.groupPinned === true && thread.group != null;
   const resolvedGroupName = props.groupName ?? thread.group?.name;
   const groupPinnedLabel = resolvedGroupName
     ? gt`Pinned to top of ${{ name: resolvedGroupName }}`
     : gt`Pinned to top of group`;
+  const unpinFromGroupLabel = resolvedGroupName
+    ? gt`Unpin from ${{ name: resolvedGroupName }}`
+    : gt`Unpin from group`;
   const showGlobalPin =
     props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
   const showGroupPin = isGroupPinned && !showGlobalPin && !sortable?.isDragging;
@@ -1607,12 +1610,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         render={
           <button
             type="button"
-            aria-label={isGroupPinned ? groupPinnedLabel : gt`Unpin thread`}
+            aria-label={gt`Unpin thread`}
             onClick={handleUnpinClick}
             className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           />
         }
-        label={isGroupPinned ? groupPinnedLabel : <T>Unpin thread</T>}
+        label={<T>Unpin thread</T>}
       >
         <PinIcon
           aria-hidden
@@ -1625,7 +1628,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       </SharedTooltipTrigger>
     ) : (
       <PinIcon
-        aria-label={isGroupPinned ? groupPinnedLabel : gt`Pinned`}
+        aria-label={gt`Pinned`}
         role="img"
         className="size-3 shrink-0 text-muted-foreground/65"
       />
@@ -1636,12 +1639,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         render={
           <button
             type="button"
-            aria-label={groupPinnedLabel}
+            aria-label={unpinFromGroupLabel}
             onClick={handleUnpinInGroupClick}
             className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           />
         }
-        label={groupPinnedLabel}
+        label={unpinFromGroupLabel}
       >
         <PinIcon
           aria-hidden

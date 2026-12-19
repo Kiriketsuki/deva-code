@@ -227,7 +227,7 @@ export function ThreadGraphNode({
         >
           {title}
         </span>
-        {thread.groupPinnedAt != null || thread.pinnedAt != null ? (
+        {(thread.group != null && thread.groupPinnedAt != null) || thread.pinnedAt != null ? (
           <SharedTooltipTrigger
             render={
               <span
@@ -236,14 +236,14 @@ export function ThreadGraphNode({
               />
             }
             label={
-              thread.groupPinnedAt != null && thread.group
+              thread.group != null && thread.groupPinnedAt != null
                 ? gt`Pinned to top of ${{ name: thread.group.name }}`
                 : gt`Pinned`
             }
           >
             <PinIcon aria-hidden className="size-3" />
             <span className="sr-only">
-              {thread.groupPinnedAt != null && thread.group
+              {thread.group != null && thread.groupPinnedAt != null
                 ? gt`Pinned to top of ${{ name: thread.group.name }}`
                 : gt`Pinned`}
             </span>

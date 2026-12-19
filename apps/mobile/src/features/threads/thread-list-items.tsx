@@ -857,7 +857,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
           >
             {heading.group.name}
           </Text>
-          {heading.group.pinned === true ? (
+          {heading.depth > 0 && heading.group.pinned === true ? (
             <SymbolView name="pin" size={11} tintColorClassName={mutedTint} type="monochrome" />
           ) : null}
           {heading.dot ? (
@@ -1398,12 +1398,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     onStartMultiSelect,
     onToggleMultiSelect,
   } = props;
+  const inFolder = variant === "folder";
   const snoozedRow = props.snoozed === true;
   const pinnedRow = props.pinned === true;
-  const showPinIndicator = pinnedRow || thread.groupPinnedAt != null;
+  const showPinIndicator =
+    pinnedRow || (!inFolder && thread.group != null && thread.groupPinnedAt != null);
   const selectionMode = props.selectionMode === true;
   const multiSelected = selectionMode && props.multiSelected === true;
-  const inFolder = variant === "folder";
   const dormant = useSwipeRowDormant(props.activationKey);
 
   const { providerStack, providerIconUrl } = useMemo(() => {

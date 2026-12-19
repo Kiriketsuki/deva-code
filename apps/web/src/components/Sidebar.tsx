@@ -208,6 +208,7 @@ import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "..
 import { popOutThread } from "../threadPopoutActions";
 import {
   applySidebarThreadDrop,
+  applySidebarThreadGroupDrop,
   groupSidebarThreadsByProject,
   sidebarFolderExpansionKeys,
   buildBulkTitleRegenerationContextMenuItem,
@@ -790,7 +791,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
               optimisticDrop.assignedKeys.get(threadKey),
             );
             const grouped = optimisticDrop.group
-              ? { ...projected, group: optimisticDrop.group.to }
+              ? applySidebarThreadGroupDrop(projected, optimisticDrop.group.to)
               : projected;
             const section: SidebarSection =
               optimisticDrop.section === "pinned"
@@ -2331,6 +2332,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const parentGroupId =
       members.find((t) => t.group?.parentGroupId != null)?.group?.parentGroupId ??
       base.parentGroupId;
+    if (parentGroupId == null) return;
     const nextPinned = !members.some((t) => t.group?.pinned === true);
     const nextGroup: ThreadGroup = {
       id: base.id,
@@ -2540,6 +2542,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ...(entry.groupId !== null ? { group: entry.groupId } : {}),
           ...(entry.ancestorGroupIds.length > 0 ? { ancestorGroups: entry.ancestorGroupIds } : {}),
           ...(entry.hidden ? { hidden: true as const } : {}),
+          ...(entry.groupId !== null && entry.thread.groupPinnedAt != null
+            ? { groupPinned: true as const }
+            : {}),
         };
       });
     };
@@ -2588,7 +2593,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ? ":" +
               item.group +
               (item.ancestorGroups ? ":" + item.ancestorGroups.join(">") : "") +
-              (item.hidden ? ":hidden" : "")
+              (item.hidden ? ":hidden" : "") +
+              (item.groupPinned ? ":gpinned" : "")
             : item.kind === "group"
               ? ":" +
                 String(item.depth ?? 0) +
@@ -3457,7 +3463,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
                   ? { grouped: !!thread.group }
                   : {}),
-                isGroupPinned: thread.groupPinnedAt != null,
+                isGroupPinned: thread.group != null && thread.groupPinnedAt != null,
                 isInSubgroup: thread.group?.parentGroupId != null,
                 supportsTopology,
                 hasHierarchyParent: thread.hierarchyParentThreadId != null,
@@ -4190,8 +4196,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           pinningSupported={serverConfigs.has(thread.environmentId)}
                           multiplePullRequestsSupported={serverConfigs.has(thread.environmentId)}
                           isPinned={thread.pinnedAt != null}
-                          groupPinned={thread.groupPinnedAt != null}
-                          groupName={outline?.group.name ?? thread.group?.name}
+                          groupPinned={
+                            outline !== undefined &&
+                            thread.group != null &&
+                            thread.groupPinnedAt != null
+                          }
+                          groupName={
+                            outline !== undefined && thread.group != null
+                              ? (outline.group.name ?? thread.group.name)
+                              : undefined
+                          }
                           dropVerb={
                             dragState?.activeKey === threadKey
                               ? resolveSidebarDropVerb(dragState.activeSection, dragTargetSection)

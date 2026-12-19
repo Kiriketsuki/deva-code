@@ -20,7 +20,9 @@ export function planRenameThreadGroup(
   const parentGroupId =
     members.find((thread) => thread.group?.parentGroupId != null)?.group?.parentGroupId ??
     group.parentGroupId;
-  const pinned = group.pinned === true || members.some((thread) => thread.group?.pinned === true);
+  const pinned =
+    parentGroupId != null &&
+    (group.pinned === true || members.some((thread) => thread.group?.pinned === true));
   const targets = members.filter((thread) => thread.group?.name !== nextName);
   return targets.map((thread) => ({
     thread,
@@ -45,6 +47,7 @@ export function planToggleSubgroupPin(
   const parentGroupId =
     members.find((thread) => thread.group?.parentGroupId != null)?.group?.parentGroupId ??
     group.parentGroupId;
+  if (parentGroupId == null) return [];
   const nextPinned = !(
     group.pinned === true || members.some((thread) => thread.group?.pinned === true)
   );
@@ -83,7 +86,7 @@ export function planUngroupThreadGroup(
           id: thread.group.id,
           name: thread.group.name,
           ...(thread.group.icon ? { icon: thread.group.icon } : {}),
-          ...(thread.group.pinned === true ? { pinned: true } : {}),
+          ...(promotedParentId !== null && thread.group.pinned === true ? { pinned: true } : {}),
           parentGroupId: promotedParentId,
         },
       });

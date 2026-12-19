@@ -247,13 +247,19 @@ describe("ThreadGraphView", () => {
       hierarchyRole: "build",
       createdAt: "2026-01-01T00:02:00.000Z",
     });
+    const staleUngrouped = makeShell("thread-stale", {
+      title: "Stale ungrouped",
+      groupPinnedAt: "2026-06-01T10:00:00.000Z",
+      createdAt: "2026-01-01T00:03:00.000Z",
+    });
 
     await using screen = await render(
-      <StatefulGraphHarness threads={[ownerThread, workerThread]} />,
+      <StatefulGraphHarness threads={[ownerThread, workerThread, staleUngrouped]} />,
     );
 
     const ownerKey = scopedThreadKey(scopeThreadRef(ENV_ID, ownerThread.id));
     const workerKey = scopedThreadKey(scopeThreadRef(ENV_ID, workerThread.id));
+    const staleKey = scopedThreadKey(scopeThreadRef(ENV_ID, staleUngrouped.id));
 
     const ownerNode = screen.container.querySelector<HTMLButtonElement>(
       `[data-topology-node="${ownerKey}"]`,
@@ -261,10 +267,14 @@ describe("ThreadGraphView", () => {
     const workerNode = screen.container.querySelector<HTMLButtonElement>(
       `[data-topology-node="${workerKey}"]`,
     )!;
+    const staleNode = screen.container.querySelector<HTMLButtonElement>(
+      `[data-topology-node="${staleKey}"]`,
+    )!;
 
     const pinBadge = ownerNode.querySelector('[data-testid="topology-node-pinned"]');
     expect(pinBadge).not.toBeNull();
     expect(pinBadge?.textContent).toBe("Pinned to top of Release v1");
     expect(workerNode.querySelector('[data-testid="topology-node-pinned"]')).toBeNull();
+    expect(staleNode.querySelector('[data-testid="topology-node-pinned"]')).toBeNull();
   });
 });

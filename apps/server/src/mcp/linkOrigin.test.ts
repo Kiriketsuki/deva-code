@@ -574,15 +574,23 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         group: { id: moved.id, name: "Shipped", parentGroupId: null },
       });
       assert.deepEqual(yield* groupOf(parent), { id: moved.id, name: "Shipped", icon });
-      // Setting group.pinned persists across same-group renames that omit pinned, and explicit false clears it.
+      // Setting group.pinned on a root group (parentGroupId == null) is ignored/cleared.
       yield* call(agent(true), "deva_thread_group", {
         action: "group",
         group: { id: moved.id, name: "Shipped", pinned: true },
+      });
+      assert.deepEqual(yield* groupOf(parent), { id: moved.id, name: "Shipped", icon });
+      // Setting group.pinned on a nested sub-group persists across renames, clears on pinned: false,
+      // and clears when reparented to root (parentGroupId: null).
+      yield* call(agent(true), "deva_thread_group", {
+        action: "group",
+        group: { id: moved.id, name: "Shipped", parentGroupId: rootGroup.id, pinned: true },
       });
       assert.deepEqual(yield* groupOf(parent), {
         id: moved.id,
         name: "Shipped",
         icon,
+        parentGroupId: rootGroup.id,
         pinned: true,
       });
       yield* call(agent(true), "deva_thread_group", {
@@ -593,11 +601,26 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         id: moved.id,
         name: "Shipped v2",
         icon,
+        parentGroupId: rootGroup.id,
         pinned: true,
       });
       yield* call(agent(true), "deva_thread_group", {
         action: "group",
         group: { id: moved.id, name: "Shipped v2", pinned: false },
+      });
+      assert.deepEqual(yield* groupOf(parent), {
+        id: moved.id,
+        name: "Shipped v2",
+        icon,
+        parentGroupId: rootGroup.id,
+      });
+      yield* call(agent(true), "deva_thread_group", {
+        action: "group",
+        group: { id: moved.id, name: "Shipped v2", pinned: true },
+      });
+      yield* call(agent(true), "deva_thread_group", {
+        action: "group",
+        group: { id: moved.id, name: "Shipped v2", parentGroupId: null },
       });
       assert.deepEqual(yield* groupOf(parent), { id: moved.id, name: "Shipped v2", icon });
 
@@ -635,6 +658,32 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       })).structuredContent as { thread: { group?: { id: string }; groupPinnedAt?: string } };
       assert.equal(launchedGroupPinnedDetail.thread.group?.id, moved.id);
       assert.isString(launchedGroupPinnedDetail.thread.groupPinnedAt);
+
+      // deva_thread_launch with groupPinned: true fails with capability_denied when threadGroups is off.
+      const launchGroupPinnedOff = yield* call(agent(false), "deva_thread_launch", {
+        projectId,
+        title: "Denied group pin launch",
+        modelSelection: { instanceId, model: "gpt-5" },
+        groupPinned: true,
+      });
+      assert.equal(failureCode(launchGroupPinnedOff), "capability_denied");
+
+      // deva_thread_launch with groupPinned: true from an UNGROUPED listed caller runs SpawnGroup
+      // to create a shared group and pins the launched thread in that group.
+      yield* setGroup(parent, null);
+      assert.equal(yield* groupOf(parent), null);
+      const spawnedGroupPinned = yield* launch(agent(true), "Spawned group-pinned child", {
+        groupPinned: true,
+      });
+      const spawnedCallerGroup = yield* groupOf(parent);
+      const spawnedChildGroup = yield* groupOf(spawnedGroupPinned);
+      assert.isNotNull(spawnedCallerGroup);
+      assert.equal(spawnedChildGroup?.id, spawnedCallerGroup?.id);
+      const spawnedChildDetail = (yield* call(agent(true), "deva_thread_read", {
+        threadId: spawnedGroupPinned,
+      })).structuredContent as { thread: { group?: { id: string }; groupPinnedAt?: string } };
+      assert.equal(spawnedChildDetail.thread.group?.id, spawnedCallerGroup?.id);
+      assert.isString(spawnedChildDetail.thread.groupPinnedAt);
 
       yield* setGroup(first, null);
 

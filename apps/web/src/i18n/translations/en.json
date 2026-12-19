@@ -19900,10 +19900,8 @@
   "e2d530b6975f1016": "Dismiss provider update notice",
   "3cef7762c22f5fb1": "Dismiss until provider status changes",
   "47369da9d8cd311e": "Pinned to top of parent group",
-  "ac52bbb28b350fd0": "Pinned to top",
   "0d3c18666db35887": ["Group actions for ", ["name"]],
   "517ae0d5956ec359": "Pinned to top of parent group",
-  "399914bee07899a6": "Pinned to top",
   "e63f39d2dec63ede": "Unpin group",
   "9f574222c0dc9b59": "Pin group",
   "d13b02f1d40e3334": "Reopen group",
@@ -19986,6 +19984,7 @@
   ],
   "7117397a1ef2248d": ["Pinned to top of ", ["name"]],
   "0ad235229856a4a8": "Pinned to top of group",
+  "7742f7bca5024d2f": ["Unpin from ", ["name"]],
   "231c9f85d96ddef0": ["Issue ", ["key"], ": ", ["title"], ", ", ["state"]],
   "aa39617918698ec0": [
     [

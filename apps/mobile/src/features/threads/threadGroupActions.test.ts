@@ -261,7 +261,10 @@ describe("mobile threadGroupActions nested sub-groups", () => {
       pinned: true,
     });
 
-    // Ungrouping root preserves pinned: true on promoted child sub-group.
+    // Toggle subgroup pin is a no-op on root groups (parentGroupId == null).
+    expect(planToggleSubgroupPin(threads, root)).toEqual([]);
+
+    // Ungrouping root promotes child sub-group to root and clears pinned.
     const ungroupedRoot = planUngroupThreadGroup(threads, root);
     const promotedPinned = ungroupedRoot.changes.find((c) => c.thread.id === tPinnedSub.id);
     expect(promotedPinned?.group).toEqual({
@@ -269,6 +272,25 @@ describe("mobile threadGroupActions nested sub-groups", () => {
       name: "Pinned Sub",
       icon: { kind: "emoji", emoji: "📌" },
       parentGroupId: null,
+    });
+
+    // Ungrouping a middle group promotes its pinned grandchild to a non-root parent, preserving pinned: true.
+    const pinnedGrandchild = makeGroup("grandchild-pinned", "Pinned Grandchild", {
+      parentGroupId: "sub-other",
+      pinned: true,
+    });
+    const tGrandchild = makeThread(
+      "t-grandchild",
+      "Grandchild",
+      pinnedGrandchild,
+      "2026-06-01T08:30:00.000Z",
+    );
+    const ungroupedMid = planUngroupThreadGroup([...threads, tGrandchild], otherSub);
+    const promotedGrandchild = ungroupedMid.changes.find((c) => c.thread.id === tGrandchild.id);
+    expect(promotedGrandchild?.group).toEqual({
+      id: ThreadGroupId.make("grandchild-pinned"),
+      name: "Pinned Grandchild",
+      parentGroupId: ThreadGroupId.make("root"),
       pinned: true,
     });
 

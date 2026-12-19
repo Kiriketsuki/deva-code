@@ -596,11 +596,13 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             ? current?.parentGroupId
             : undefined;
       const pinned =
-        input.group?.pinned !== undefined
-          ? input.group.pinned
-          : sameExistingGroup
-            ? current?.pinned
-            : undefined;
+        parentGroupId == null
+          ? undefined
+          : input.group?.pinned !== undefined
+            ? input.group.pinned
+            : sameExistingGroup
+              ? current?.pinned
+              : undefined;
       const nextGroup =
         input.action === "group" && input.group
           ? (() => {
@@ -609,7 +611,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 ...baseGroup,
                 ...(icon ? { icon } : {}),
                 ...(parentGroupId == null ? {} : { parentGroupId }),
-                ...(pinned === true ? { pinned: true } : {}),
+                ...(parentGroupId != null && pinned === true ? { pinned: true } : {}),
               };
             })()
           : null;

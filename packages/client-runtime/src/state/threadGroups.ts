@@ -272,7 +272,8 @@ export function listedThreadGroups(threads: readonly Listed[]): ThreadGroup[] {
       const parentGroupId =
         members.find((thread) => thread.group?.parentGroupId != null)?.group?.parentGroupId ??
         base.parentGroupId;
-      const pinned = members.some((thread) => thread.group?.pinned === true);
+      const pinned =
+        parentGroupId != null && members.some((thread) => thread.group?.pinned === true);
       return {
         id: base.id,
         name: base.name,
