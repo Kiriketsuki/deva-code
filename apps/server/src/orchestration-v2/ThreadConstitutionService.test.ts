@@ -36,15 +36,15 @@ const makeTestLayer = () => {
 };
 
 it.effect(
-  "Migration 166 upgrades from 165 cleanly and preserves backward compatibility for existing threads",
+  "Migration 167 upgrades from 166 cleanly and preserves backward compatibility for existing threads",
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 166);
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 167);
 
-      // Run through 165 first, insert a legacy thread row without any constitution row.
-      yield* runMigrations({ toMigrationInclusive: 165 });
-      const legacyThreadId = ThreadId.make("thread-legacy-165");
+      // Run through 166 first, insert a legacy thread row without any constitution row.
+      yield* runMigrations({ toMigrationInclusive: 166 });
+      const legacyThreadId = ThreadId.make("thread-legacy-166");
       const now = yield* DateTime.now;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       yield* projections.apply({
@@ -85,9 +85,9 @@ it.effect(
         },
       });
 
-      // Apply Migration 166
+      // Apply Migration 167
       const applied = yield* runMigrations();
-      assert.deepStrictEqual(applied, [[166, "ThreadConstitutions"]]);
+      assert.deepStrictEqual(applied, [[167, "ThreadConstitutions"]]);
 
       const columns = yield* sql<{ readonly name: string }>`
       PRAGMA table_info(thread_constitutions)

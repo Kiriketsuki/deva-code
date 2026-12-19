@@ -276,7 +276,7 @@ describe("MainMergeGateService", () => {
       "apps/server/src/orchestration-v2/threadConstitutionRecord.ts",
       "apps/server/src/orchestration-v2/ThreadGovernanceEscalationGuard.ts",
       "apps/server/src/orchestration-v2/ThreadGovernanceService.ts",
-      "apps/server/src/persistence/Migrations/166_ThreadConstitutions.ts",
+      "apps/server/src/persistence/Migrations/167_ThreadConstitutions.ts",
       "apps/server/src/auth/RpcAuthorization.ts",
       "packages/contracts/src/governanceRoles.ts",
       "packages/contracts/src/clientRpcPermissions.ts",
