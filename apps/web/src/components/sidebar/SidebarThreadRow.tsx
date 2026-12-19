@@ -33,6 +33,7 @@ import {
 import { scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environment";
 import {
   coordinationOwnStatusThread,
+  delegatedTasksCoverCoordination,
   hidesOwnWaitingStatus,
   resolveCoordinationBadge,
   type DelegatedTaskSummary,
@@ -1174,13 +1175,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       : resolveSidebarThreadStatus(ownStatusThread, lastVisitedAt, props.wokeAt, gt);
   const coordinationBadge = resolveCoordinationBadge(coordination, ownStatus.status);
   const delegatedSummary = props.hierarchyCue?.delegatedTaskSummary;
-  // The task toggle already says what a working or waiting pill says. A pill that counts more
-  // children than the tasks cover, or one that needs the user, still shows.
-  const coordinationCoveredByTasks =
-    delegatedSummary !== undefined &&
-    coordination !== undefined &&
-    coordination.totalActiveChildCount <=
-      delegatedSummary.runningCount + delegatedSummary.attentionCount;
+  const coordinationCoveredByTasks = delegatedTasksCoverCoordination(
+    coordination,
+    delegatedSummary,
+  );
   // The coordination pill shows the child state, so the own label drops what only echoes it.
   const topStatus =
     !coordinationCoveredByTasks && hidesOwnWaitingStatus(coordinationBadge, ownStatus.status)

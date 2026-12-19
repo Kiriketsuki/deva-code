@@ -1742,9 +1742,10 @@ export function layoutThreadTopologyGraph<T extends HierarchyThreadLike>(
 }
 
 export {
-  DELEGATED_TASK_MAX_DEPTH,
   collectDelegatedTaskAncestorKeys,
-  delegatedTaskParentKeyOf,
+  collectDelegatedTaskAncestorKeysFromTasks,
+  delegatedTaskMapsEqual,
+  delegatedTasksCoverCoordination,
   delegatedTasksEqual,
   isAppOwnedDelegatedThread,
   isProviderNativeSubagentLike,

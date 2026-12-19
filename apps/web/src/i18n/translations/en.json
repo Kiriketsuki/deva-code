@@ -19839,6 +19839,18 @@
   "25db51bf0e48a58c": "Deva Code home",
   "e00aea40fefff80a": ["Coordinator queues (", ["count"], ")"],
   "84b20ea99fb739d2": "Coordinator queues",
+  "3cd0c3ec69c24550": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " task"],
+        "other": [["count"], " tasks"]
+      }
+    ]
+  ],
+  "c8619783242420ef": [["title"], ", task, ", ["status"]],
+  "ee96c77fb4c519fb": [["title"], ", task"],
   "aba2fe3ecdb4e1ed": [
     [
       "count",
@@ -20544,6 +20556,7 @@
     ]
   ],
   "05067e246fb1c71e": [["title"], " (", ["status"], ")"],
+  "7bf80b0f25115d02": "Task",
   "60e714ac123f91fd": ["Child needs you · ", ["count"]],
   "6fd6b70e9a4a8bf0": "Child needs you",
   "a3220694b3fc4e35": [
@@ -20593,6 +20606,7 @@
   "35361d52e2aa0162": "Left to right layout",
   "2c5927b426d10f2a": "Top to bottom layout",
   "ae10bbbd0be72dfe": "Graph thread scope",
+  "e1a83a39acfd2777": "Show provider lookups",
   "144c36399c2bc6d0": "Filter by environment",
   "b50b8da87d02a041": "Filter by group",
   "24e1c71c93a1724c": "Fit",
@@ -20600,7 +20614,7 @@
   "bb63f4a68905cbf6": "TB",
   "93f75d72bd09f08a": "Active",
   "563a79c1b75fd982": "All",
-  "78fd6b4fbfd33603": "Subagents",
+  "d967037d31384ffd": "Lookups",
   "aed147971ae54e39": "Failed to copy",
   "6f1987ad33d55517": [["label"], " saturation and brightness"],
   "7370efcc114209eb": [["label"], " saturation"],

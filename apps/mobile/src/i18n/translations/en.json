@@ -11616,6 +11616,24 @@
   "fcbb0fb807f28ffe": "Show provider account",
   "ee1504893044fff8": "Maximize thread",
   "97ef817cf428fd96": "Close thread",
+  "3cd0c3ec69c24550": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " task"],
+        "other": [["count"], " tasks"]
+      }
+    ]
+  ],
+  "7c1368996b148bef": "Hides the tasks.",
+  "2d5fca6f5e7b4397": "Shows the tasks.",
+  "8a0fba7521105a00": [["title"], ", ", ["status"]],
+  "1b37947336f9815b": "Needs you",
+  "ec111057ee8faa36": "Working",
+  "60f671a1b0d5ae30": "Waiting",
+  "02554e5395fbc9a0": "Done",
+  "196d6da7dfa2ed63": "Idle",
   "d6b473a058bd2034": [
     [
       "count",

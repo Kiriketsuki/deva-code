@@ -6,7 +6,10 @@ import type { EnvironmentThreadShell } from "./models.ts";
 import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import {
   collectDelegatedTaskAncestorKeys,
+  collectDelegatedTaskAncestorKeysFromTasks,
+  delegatedTaskMapsEqual,
   delegatedTaskParentKeyOf,
+  delegatedTasksCoverCoordination,
   delegatedTasksEqual,
   isAppOwnedDelegatedThread,
   isProviderNativeSubagentLike,
@@ -348,5 +351,80 @@ describe("withDelegatedTaskDescendants", () => {
       "a",
       "b",
     ]);
+  });
+});
+
+describe("collectDelegatedTaskAncestorKeysFromTasks", () => {
+  it("walks the task map up from a task, nearest first", () => {
+    const threads = [
+      shell("root"),
+      subagentShell("child", "root", { creationSource: "server" }),
+      subagentShell("grandchild", "child", { creationSource: "server" }),
+    ];
+    const byParent = resolveDelegatedTasksByParent(threads);
+    expect(collectDelegatedTaskAncestorKeysFromTasks(keyOf("grandchild"), byParent)).toEqual([
+      keyOf("child"),
+      keyOf("root"),
+    ]);
+    expect(collectDelegatedTaskAncestorKeysFromTasks(keyOf("root"), byParent)).toEqual([]);
+    expect(collectDelegatedTaskAncestorKeysFromTasks(null, byParent)).toEqual([]);
+  });
+
+  it("stops at a cycle and at the depth cap", () => {
+    const cyclic = resolveDelegatedTasksByParent([
+      subagentShell("a", "b", { creationSource: "server" }),
+      subagentShell("b", "a", { creationSource: "server" }),
+    ]);
+    expect(collectDelegatedTaskAncestorKeysFromTasks(keyOf("a"), cyclic)).toEqual([keyOf("b")]);
+
+    const chain = [shell("n0")];
+    for (let i = 1; i <= 12; i += 1) {
+      chain.push(subagentShell(`n${i}`, `n${i - 1}`, { creationSource: "server" }));
+    }
+    expect(
+      collectDelegatedTaskAncestorKeysFromTasks(keyOf("n12"), resolveDelegatedTasksByParent(chain)),
+    ).toHaveLength(8);
+  });
+});
+
+describe("delegatedTaskMapsEqual", () => {
+  const build = (title: string, runtime?: EnvironmentThreadShell["runtime"]) =>
+    resolveDelegatedTasksByParent([
+      shell("root"),
+      subagentShell("child", "root", { creationSource: "server", title, runtime: runtime ?? null }),
+    ]);
+
+  it("treats two builds of the same content as equal", () => {
+    expect(delegatedTaskMapsEqual(build("Task"), build("Task"))).toBe(true);
+  });
+
+  it("detects a changed title, status or parent set", () => {
+    expect(delegatedTaskMapsEqual(build("Task"), build("Renamed"))).toBe(false);
+    expect(delegatedTaskMapsEqual(build("Task"), build("Task", running()))).toBe(false);
+    expect(delegatedTaskMapsEqual(build("Task"), new Map())).toBe(false);
+  });
+});
+
+describe("delegatedTasksCoverCoordination", () => {
+  const coordination = (total: number) =>
+    ({ totalActiveChildCount: total }) as Parameters<typeof delegatedTasksCoverCoordination>[0];
+  const summary = (running: number, attention: number) => ({
+    totalCount: running + attention,
+    runningCount: running,
+    attentionCount: attention,
+    completedCount: 0,
+  });
+
+  it("covers a pill when the tasks account for every active child", () => {
+    expect(delegatedTasksCoverCoordination(coordination(2), summary(1, 1))).toBe(true);
+  });
+
+  it("does not cover a pill that counts more children than the tasks", () => {
+    expect(delegatedTasksCoverCoordination(coordination(3), summary(1, 1))).toBe(false);
+  });
+
+  it("does not cover without tasks or without coordination", () => {
+    expect(delegatedTasksCoverCoordination(coordination(1), undefined)).toBe(false);
+    expect(delegatedTasksCoverCoordination(undefined, summary(1, 0))).toBe(false);
   });
 });

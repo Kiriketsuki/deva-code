@@ -38,7 +38,11 @@ import { projectFaviconUrlAtom } from "./assets";
 import { orchestrationEnvironment } from "./orchestration";
 import { environmentProjects } from "./projects";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
-import { environmentThreadDetails, environmentThreadShells } from "./threads";
+import {
+  delegatedTasksByParentKeyAtom,
+  environmentThreadDetails,
+  environmentThreadShells,
+} from "./threads";
 
 const EMPTY_PROJECT_ATOM = Atom.make<EnvironmentProject | null>(null).pipe(
   Atom.withLabel("mobile-project:empty"),
@@ -220,6 +224,11 @@ export function useDestinationThreadShells(): ReadonlyArray<EnvironmentThreadShe
 /** Tasks linked environments run for a listed thread, by thread key; lists show them under it. */
 export function useDelegatedUnderParent(): ReadonlySet<string> {
   return useAtomValue(environmentThreadShells.delegatedUnderParentAtom);
+}
+
+/** Delegated tasks by parent thread key, for lists that nest them under their parent. */
+export function useDelegatedTasksByParentKey() {
+  return useAtomValue(delegatedTasksByParentKeyAtom);
 }
 
 export function useNavigationThreadShells(): ReadonlyArray<EnvironmentThreadShell> {

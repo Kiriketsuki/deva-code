@@ -1,10 +1,10 @@
 import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import { resolveOwnCoordinationRowStatus } from "./threadCoordination.ts";
-import type { CoordinationThreadLike } from "./threadCoordination.ts";
+import type { CoordinationThreadLike, ThreadCoordinationState } from "./threadCoordination.ts";
 import type { ThreadListStatus } from "./threadStatus.ts";
 
 /** Same chain cap the sidebar uses for nested task rows. */
-export const DELEGATED_TASK_MAX_DEPTH = 8;
+const DELEGATED_TASK_MAX_DEPTH = 8;
 
 export type DelegatedTaskStatusBucket = "needs_attention" | "working" | "waiting" | "done" | "idle";
 
@@ -243,6 +243,59 @@ export function collectDelegatedTaskAncestorKeys(
     current = byKey.get(parentKey);
   }
   return ancestors;
+}
+
+/** Same walk as `collectDelegatedTaskAncestorKeys`, for a client that holds the task map and not the raw rows. */
+export function collectDelegatedTaskAncestorKeysFromTasks(
+  threadKey: string | null,
+  tasksByParent: ReadonlyMap<string, readonly Pick<DelegatedTaskItem, "threadKey">[]>,
+): readonly string[] {
+  if (threadKey === null) return [];
+  const parentByChild = new Map<string, string>();
+  for (const [parentKey, items] of tasksByParent) {
+    for (const item of items) parentByChild.set(item.threadKey, parentKey);
+  }
+  const ancestors: string[] = [];
+  const visited = new Set<string>([threadKey]);
+  let parentKey = parentByChild.get(threadKey);
+  while (
+    parentKey !== undefined &&
+    !visited.has(parentKey) &&
+    ancestors.length < DELEGATED_TASK_MAX_DEPTH
+  ) {
+    visited.add(parentKey);
+    ancestors.push(parentKey);
+    parentKey = parentByChild.get(parentKey);
+  }
+  return ancestors;
+}
+
+/** Compares task maps by what rows show, so a derived atom keeps its identity across unrelated shell updates. */
+export function delegatedTaskMapsEqual(
+  a: ReadonlyMap<string, readonly DelegatedTaskItem[]>,
+  b: ReadonlyMap<string, readonly DelegatedTaskItem[]>,
+): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const [parentKey, items] of a) {
+    if (!delegatedTasksEqual(items, b.get(parentKey))) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether a parent's task toggle already says what its working or waiting pill says. A pill that
+ * counts more children than the tasks cover, or one that needs the user, still shows.
+ */
+export function delegatedTasksCoverCoordination(
+  coordination: Pick<ThreadCoordinationState, "totalActiveChildCount"> | undefined,
+  summary: DelegatedTaskSummary | undefined,
+): boolean {
+  return (
+    summary !== undefined &&
+    coordination !== undefined &&
+    coordination.totalActiveChildCount <= summary.runningCount + summary.attentionCount
+  );
 }
 
 /**

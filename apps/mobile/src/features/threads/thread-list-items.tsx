@@ -1,6 +1,7 @@
 import type { ThreadGroupRow } from "@deva/client-runtime/state/thread-groups";
 import {
   coordinationOwnStatusThread,
+  delegatedTasksCoverCoordination,
   formatGroupBreadcrumb,
   hidesOwnWaitingStatus,
   resolveCoordinationBadge,
@@ -148,8 +149,10 @@ import {
   resolveThreadListProviderStack,
   layoutThreadListRowMenuActions,
   threadListRowAccessibilityLabel,
+  type ThreadListDelegatedTaskPill,
   type ThreadListStatus,
 } from "./threadList";
+import { ThreadDelegatedTasksPill } from "./thread-list-delegated-tasks";
 import { QueuedMessageIcon } from "./queued-message-icon";
 import { shouldFadeThreadRow } from "./thread-row-emphasis";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
@@ -1365,6 +1368,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   /** The group holds the selected thread, which brightens its connector. */
   readonly groupActive?: boolean;
   readonly coordination?: ThreadCoordinationState | undefined;
+  /** The row's delegated tasks, when it has any. Pressing the pill lists or hides them. */
+  readonly delegatedTasks?: ThreadListDelegatedTaskPill | undefined;
+  readonly onToggleDelegatedTasks?: (threadKey: string) => void;
   readonly thread: EnvironmentThreadShell;
   readonly variant: ThreadListVariant;
   readonly hasQueuedMessages?: boolean;
@@ -1526,7 +1532,16 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const ownStatus =
     ownStatusThread === thread ? status : resolveThreadListRowStatus(ownStatusThread);
   const coordinationBadgeKind = resolveCoordinationBadge(coordination, ownStatus);
-  const coordinationStatus = coordinationBadgeKind === "working" ? null : coordinationBadgeKind;
+  // The task pill already says what a waiting badge says when its tasks cover every active child.
+  const coveredByTasks = delegatedTasksCoverCoordination(
+    coordination,
+    props.delegatedTasks?.summary,
+  );
+  const coordinationStatus =
+    coordinationBadgeKind === "working" ||
+    (coveredByTasks && coordinationBadgeKind === "waiting_on_children")
+      ? null
+      : coordinationBadgeKind;
   const hideDuplicateWaitingStatus = hidesOwnWaitingStatus(coordinationStatus, ownStatus);
   const statusEntry = hideDuplicateWaitingStatus
     ? null
@@ -2349,8 +2364,21 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         selected={selected}
       />
     ) : null;
+  const onToggleDelegatedTasks = props.onToggleDelegatedTasks;
+  const delegatedTasksPill =
+    props.delegatedTasks !== undefined && onToggleDelegatedTasks !== undefined ? (
+      <ThreadDelegatedTasksPill
+        pill={props.delegatedTasks}
+        selected={selected}
+        onToggle={() => onToggleDelegatedTasks(`${thread.environmentId}:${thread.id}`)}
+      />
+    ) : null;
   const hasTopTrailing = Boolean(
-    coordinationBadge || props.hasQueuedMessages || showPinIndicator || hostPressure,
+    coordinationBadge ||
+    delegatedTasksPill ||
+    props.hasQueuedMessages ||
+    showPinIndicator ||
+    hostPressure,
   );
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
@@ -2441,6 +2469,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         hasTopTrailing ? (
           <>
             {coordinationBadge}
+            {delegatedTasksPill}
             {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
             {showPinIndicator ? (
               <SymbolView
@@ -2714,6 +2743,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             ) : null}
           </View>
           {coordinationBadge}
+          {delegatedTasksPill}
           {showPinIndicator ? (
             <SymbolView
               name="pin"

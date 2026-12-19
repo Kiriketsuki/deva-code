@@ -90,6 +90,8 @@ import {
   ThreadListSnoozedShelfHeader,
   ThreadListWorkingShelfHeader,
 } from "./thread-list-items";
+import { ThreadListDelegatedTaskRow } from "./thread-list-delegated-tasks";
+import { useDelegatedTaskExpansion } from "./useDelegatedTaskExpansion";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import { ThreadPrDemandProvider } from "../../state/thread-pr-demand";
@@ -365,12 +367,21 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const {
+    tasksByParentKey: delegatedTasksByParentKey,
+    expandedKeys: expandedDelegatedTaskKeys,
+    toggle: toggleDelegatedTasks,
+  } = useDelegatedTaskExpansion(selectedThreadKey);
+  const {
     layout: threadListLayout,
     items: threadListItems,
     contentOnlyThreadKeys,
     olderSettledShelf,
     olderSettledFailed,
   } = useThreadList({
+    delegatedTasks: {
+      tasksByParentKey: delegatedTasksByParentKey,
+      expandedKeys: expandedDelegatedTaskKeys,
+    },
     threads: launchingThreads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
@@ -584,6 +595,18 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           />
         );
       }
+      case "list-delegated-task":
+        return (
+          <ThreadListDelegatedTaskRow
+            item={item.item}
+            depth={item.depth}
+            subTasks={item.subTasks}
+            selected={!activeNewTask && item.item.threadKey === selectedThreadKey}
+            pane="sidebar"
+            onOpen={handleSelectThread}
+            onToggleSubTasks={toggleDelegatedTasks}
+          />
+        );
       case "list-thread": {
         const thread = item.item.thread;
         const threadKey = scopedThreadKey(thread.environmentId, thread.id);
@@ -592,6 +615,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           rowPermissionsByEnvironmentId.get(thread.environmentId) ?? DEFAULT_THREAD_ROW_PERMISSIONS;
         return (
           <ThreadListRow
+            delegatedTasks={item.delegatedTasks}
+            onToggleDelegatedTasks={toggleDelegatedTasks}
             threadSwipes={threadSwipes}
             rowLayout={rowLayout}
             selectionMode={selectionMode}
