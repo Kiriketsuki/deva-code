@@ -145,6 +145,7 @@ import * as WindowsProcessEnvironment from "../../process/windowsProcessEnvironm
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { ServerConfig } from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as ProviderHost from "@deva/provider-core/server/ProviderHost";
 import { expandHomePath } from "@deva/provider-core/server/pathExpansion";
 import { codexAudioExtensions, isCodexAudio } from "../../provider/CodexAudio.ts";
 import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
@@ -981,6 +982,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     readonly cyberAccess?: { readonly defaultProgram: string | undefined } | undefined;
     /** The user's `model_reasoning_summary` from the Codex config, when set. */
     readonly configuredReasoningSummary?: CodexSchema.V2TurnStartParams__ReasoningSummary;
+    readonly kiokuMemoryContext?: string | undefined;
   }) {
     const { approvalPolicy, approvalsReviewer, sandboxPolicy } = yield* codexTurnPermissions(
       input.runtimePolicy,
@@ -1018,6 +1020,9 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
             {
               nativeSubagents: input.subscriptionSharing !== true,
               homeWidgets: input.homeWidgetsAvailable === true,
+              ...(input.kiokuMemoryContext === undefined
+                ? {}
+                : { kiokuMemoryContext: input.kiokuMemoryContext }),
             },
           )
         : undefined;
@@ -1765,6 +1770,12 @@ const CODEX_LATE_BACKGROUND_COMPACTION_CONFIG = {
   "features.async_compaction": { enabled: true, model_async_compact_threshold_percent: 85 },
 } as const;
 
+export const CODEX_DISABLE_NATIVE_MEMORY_CONFIG = {
+  "features.memories": false,
+  "memories.use_memories": false,
+  "memories.generate_memories": false,
+} as const;
+
 // request_secret can wait an hour; keep Codex's MCP timeout above that.
 const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 65 * 60;
 const CODEX_T3_MCP_SERVER = "deva-code";
@@ -1818,7 +1829,7 @@ function codexMcpServerNames(config: {
   };
 }
 
-function codexThreadRuntimeParams(input: {
+export function codexThreadRuntimeParams(input: {
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly mcpServerNames?: CodexMcpServerNames;
@@ -1826,7 +1837,8 @@ function codexThreadRuntimeParams(input: {
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterRuntimePolicy;
   readonly reasoningEffort?: string | undefined;
   readonly backgroundCompaction: boolean;
-  readonly lateBackgroundCompaction: boolean;
+  readonly lateBackgroundCompaction?: boolean;
+  readonly disableNativeProviderMemory?: boolean;
 }): {
   readonly cwd?: string;
   readonly model?: string;
@@ -1875,6 +1887,7 @@ function codexThreadRuntimeParams(input: {
         : input.lateBackgroundCompaction && input.mcpServerNames?.defaultCompactLimit === true
           ? CODEX_LATE_BACKGROUND_COMPACTION_CONFIG
           : CODEX_BACKGROUND_COMPACTION_CONFIG),
+      ...(input.disableNativeProviderMemory === true ? CODEX_DISABLE_NATIVE_MEMORY_CONFIG : {}),
       ...(input.reasoningEffort === undefined
         ? {}
         : { model_reasoning_effort: input.reasoningEffort }),
@@ -2371,6 +2384,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const providerHost = yield* Effect.serviceOption(ProviderHost.ProviderHost);
+  const disableNativeProviderMemoryEnabled = serverSettings.getSettings.pipe(
+    Effect.map((settings) => settings.kiokuMemoryEnabled && settings.disableNativeProviderMemory),
+    Effect.orElseSucceed(() => false),
+  );
   // The elicitation handler shows T3 Code's own requests and passes on the person's answer to each.
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const gatewaySignInRequired = (threadId: ThreadId, server: string) =>
@@ -2702,7 +2720,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         // fails every turn once one names a stdio MCP server the config no longer defines.
         const loadedConfig = new Map<
           string,
-          { servers: ReadonlySet<string>; backgroundCompaction: boolean; hasT3Mcp: boolean }
+          {
+            servers: ReadonlySet<string>;
+            backgroundCompaction: boolean;
+            hasT3Mcp: boolean;
+            disableNativeProviderMemory: boolean;
+          }
         >();
         // Codex answers thread/archive for an archived thread with "no rollout found".
         const archivedThreads = new Set<string>();
@@ -2711,6 +2734,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           names: CodexMcpServerNames,
           backgroundCompaction: boolean,
           hasT3Mcp: boolean,
+          disableNativeProviderMemory: boolean,
         ) => {
           const previous = loadedConfig.get(id);
           loadedConfig.set(id, {
@@ -2718,6 +2742,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             // An in-place resume cannot change async compaction.
             backgroundCompaction: previous?.backgroundCompaction ?? backgroundCompaction,
             hasT3Mcp: previous?.hasT3Mcp ?? hasT3Mcp,
+            disableNativeProviderMemory:
+              previous?.disableNativeProviderMemory ?? disableNativeProviderMemory,
           });
         };
         /** Codex acceptForSession covers only the exact command or patch, not future commands. */
@@ -8942,6 +8968,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   mcpServerNames,
                   Object.hasOwn(params.config, "features.async_compaction"),
                   Object.hasOwn(params.config, `mcp_servers.${CODEX_T3_MCP_SERVER}`),
+                  params.config["features.memories"] === false,
                 );
               }),
             ),
@@ -9032,11 +9059,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             const mcpServerNames = config === undefined ? undefined : codexMcpServerNames(config);
             const pinned = loadedConfig.get(threadId);
             const asyncCompaction = yield* backgroundCompactionEnabled;
+            const disableNativeProviderMemory = yield* disableNativeProviderMemoryEnabled;
             // Reloading without the server list would lose the user's disabled MCP overrides.
             if (
               pinned !== undefined &&
               mcpServerNames !== undefined &&
               (pinned.backgroundCompaction !== asyncCompaction ||
+                pinned.disableNativeProviderMemory !== disableNativeProviderMemory ||
                 [...pinned.servers].some((name) => !mcpServerNames.all.includes(name)))
             ) {
               // Only a fresh load drops the removed server's override or changes async compaction.
@@ -9048,6 +9077,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 ...codexThreadRuntimeParams({
                   backgroundCompaction: asyncCompaction,
                   lateBackgroundCompaction: supportsCompactionThreshold,
+                  disableNativeProviderMemory,
                   threadId: turnInput.threadId,
                   mcpSession,
                   mcpServerNames,
@@ -9055,6 +9085,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 }),
               }).pipe(withAppServerDeadline("thread/resume"));
             }
+            const kiokuMemoryContext =
+              Option.isSome(providerHost) && providerHost.value.getKiokuMemoryContext !== undefined
+                ? yield* providerHost.value
+                    .getKiokuMemoryContext({ cwd: turnInput.runtimePolicy.cwd })
+                    .pipe(Effect.orElseSucceed(() => undefined))
+                : undefined;
             const turnStartParams = yield* buildCodexTurnStartParams({
               cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
               models,
@@ -9071,6 +9107,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
+              ...(kiokuMemoryContext === undefined ? {} : { kiokuMemoryContext }),
             });
             const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, startSent: false };
             yield* Ref.update(pendingRootTurns, (current) => {
@@ -9503,18 +9540,26 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   Effect.flatMap(readMcpServerNames),
                 ),
                 backgroundCompactionEnabled,
+                disableNativeProviderMemoryEnabled,
               ]).pipe(
-                Effect.flatMap(([mcpSession, mcpServerNames, backgroundCompaction]) =>
-                  resumeNativeThread(threadId, mcpServerNames, {
-                    excludeTurns: true,
-                    ...codexThreadRuntimeParams({
-                      backgroundCompaction,
-                      lateBackgroundCompaction: supportsCompactionThreshold,
-                      threadId: providerThread.appThreadId,
-                      mcpSession,
-                      mcpServerNames,
+                Effect.flatMap(
+                  ([
+                    mcpSession,
+                    mcpServerNames,
+                    backgroundCompaction,
+                    disableNativeProviderMemory,
+                  ]) =>
+                    resumeNativeThread(threadId, mcpServerNames, {
+                      excludeTurns: true,
+                      ...codexThreadRuntimeParams({
+                        backgroundCompaction,
+                        lateBackgroundCompaction: supportsCompactionThreshold,
+                        disableNativeProviderMemory,
+                        threadId: providerThread.appThreadId,
+                        mcpSession,
+                        mcpServerNames,
+                      }),
                     }),
-                  }),
                 ),
                 Effect.andThen(request),
               ),
@@ -9701,37 +9746,47 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   readMcpServerNames(threadInput.runtimePolicy.cwd),
                   adapterOptions.models ?? Effect.succeed([]),
                   backgroundCompactionEnabled,
+                  disableNativeProviderMemoryEnabled,
                 ]),
               ),
-              Effect.flatMap(([mcpSession, mcpServerNames, models, backgroundCompaction]) =>
-                client
-                  .request("thread/start", {
-                    ...codexThreadRuntimeParams({
-                      backgroundCompaction,
-                      lateBackgroundCompaction: supportsCompactionThreshold,
-                      threadId: threadInput.threadId,
-                      mcpSession,
-                      mcpServerNames,
-                      modelSelection: threadInput.modelSelection,
-                      runtimePolicy: threadInput.runtimePolicy,
-                      reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
-                    }),
-                    threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
-                      ? "subagent"
-                      : "user",
-                  })
-                  .pipe(
-                    Effect.tap((response) =>
-                      Effect.sync(() => {
-                        recordLoad(
-                          response.thread.id,
-                          mcpServerNames,
-                          backgroundCompaction,
-                          mcpSession !== undefined,
-                        );
+              Effect.flatMap(
+                ([
+                  mcpSession,
+                  mcpServerNames,
+                  models,
+                  backgroundCompaction,
+                  disableNativeProviderMemory,
+                ]) =>
+                  client
+                    .request("thread/start", {
+                      ...codexThreadRuntimeParams({
+                        backgroundCompaction,
+                        lateBackgroundCompaction: supportsCompactionThreshold,
+                        disableNativeProviderMemory,
+                        threadId: threadInput.threadId,
+                        mcpSession,
+                        mcpServerNames,
+                        modelSelection: threadInput.modelSelection,
+                        runtimePolicy: threadInput.runtimePolicy,
+                        reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
                       }),
+                      threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
+                        ? "subagent"
+                        : "user",
+                    })
+                    .pipe(
+                      Effect.tap((response) =>
+                        Effect.sync(() => {
+                          recordLoad(
+                            response.thread.id,
+                            mcpServerNames,
+                            backgroundCompaction,
+                            mcpSession !== undefined,
+                            disableNativeProviderMemory,
+                          );
+                        }),
+                      ),
                     ),
-                  ),
               ),
               Effect.tap((response) => {
                 appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
@@ -9767,11 +9822,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
               const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
               const asyncCompaction = yield* backgroundCompactionEnabled;
+              const disableNativeProviderMemory = yield* disableNativeProviderMemoryEnabled;
               const resume = resumeNativeThread(nativeThreadId, mcpServerNames, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
                   backgroundCompaction: asyncCompaction,
                   lateBackgroundCompaction: supportsCompactionThreshold,
+                  disableNativeProviderMemory,
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
                   mcpServerNames,
@@ -11104,11 +11161,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               if (!loaded) {
                 const mcpServerNames = yield* readMcpServerNames(cwd);
                 const asyncCompaction = yield* backgroundCompactionEnabled;
+                const disableNativeProviderMemory = yield* disableNativeProviderMemoryEnabled;
                 yield* resumeNativeThread(threadId, mcpServerNames, {
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
                     backgroundCompaction: asyncCompaction,
                     lateBackgroundCompaction: supportsCompactionThreshold,
+                    disableNativeProviderMemory,
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     mcpServerNames,
@@ -11158,6 +11217,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const boundary = yield* resolveCodexForkBoundary(threadInput);
               const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
               const forkBackgroundCompaction = yield* backgroundCompactionEnabled;
+              const disableNativeProviderMemory = yield* disableNativeProviderMemoryEnabled;
               const mcpSession = yield* mcpSessions.read(threadInput.targetThreadId);
               const fork = client.request("thread/fork", {
                 threadId,
@@ -11166,6 +11226,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 ...codexThreadRuntimeParams({
                   backgroundCompaction: forkBackgroundCompaction,
                   lateBackgroundCompaction: supportsCompactionThreshold,
+                  disableNativeProviderMemory,
                   threadId: threadInput.targetThreadId,
                   mcpSession,
                   mcpServerNames,
@@ -11211,6 +11272,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 mcpServerNames,
                 forkBackgroundCompaction,
                 mcpSession !== undefined,
+                disableNativeProviderMemory,
               );
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {

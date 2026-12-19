@@ -10145,6 +10145,38 @@
   "a5e57fdfde50aade": "Add to chat",
   "492a438bf9dbd45d": "This side chat was deleted.",
   "255a537ab23ddd2d": "This thread is no longer available.",
+  "08a1462f1886cb82": "Active Sirke loop",
+  "495ebcc661cc83a9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " open finding"],
+        "other": [["count"], " open findings"]
+      }
+    ]
+  ],
+  "5c785d56147e5f02": [
+    "Depth ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "/",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "3cecbc28e8cc5f22": [
+    "Winner: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "b65cd1d1873ddc60": "Winner decided",
+  "301c954f8d01f672": "Escalated",
   "40e1974e273b1144": ["Skill ", ["label"]],
   "0b63f56d3b1ca80b": "No description is available for this skill.",
   "274e087f814611a7": "View instructions",
@@ -16895,6 +16927,65 @@
   "25a4a012dd886310": "This name is already used above.",
   "00d8e3b4b0df9b81": "Enter a value, or remove it.",
   "5528dc2da8d80128": "Secret",
+  "af7f5249f9dc28cc": "Hard-enforced",
+  "c3ad2191512946b7": "MCP-controlled",
+  "20a820cd560e3d12": "Advisory",
+  "64601e74a01936b1": "Kioku Memory",
+  "1e6fc1bf652e0685": "Enable Deva Code's native Kioku memory store and Sirke loop tracking across agents on this environment.",
+  "589b514e15621e31": "Enable Kioku Memory",
+  "00288adb64531526": "Local path to your private Kioku git repository on this environment.",
+  "ef75dabc442f7990": "/path/to/kioku-memory",
+  "8be859f246080586": "Kioku repository directory",
+  "e39ce8b365312953": "Suppress native provider auto-memory when Kioku Memory is enabled so agents read and write through Kioku instead.",
+  "63ce7f4971a6ebd4": "Use Kioku exclusively",
+  "bdf4e0ef50487658": "Provider memory enforcement",
+  "0c76c6a98aba9e1c": "How each provider handles Kioku memory and native auto-memory suppression under the current settings.",
+  "48cb03bb0732bf97": "Active",
+  "7ad8ae91d75113c7": "Inactive",
+  "ee23a2cb321e137b": "Committed and pushed Kioku memory changes.",
+  "c4a1bf0497d8cf73": "Committed Kioku memory changes locally.",
+  "b4ff8d0ab4d71c38": "Pulled latest Kioku memory changes.",
+  "ef649e23adcaf1f4": "Kioku memory repository is already up to date.",
+  "a3f08b2c03435cd6": "Kioku sync complete",
+  "63e9e9588cfbe3a4": "Could not sync the Kioku repository.",
+  "e51bab335b2006eb": "Kioku sync failed",
+  "2b69ce46011c2faa": "Git sync",
+  "08b1ec54935ab344": "Inspect repository sync state and push or pull your Kioku memory repo.",
+  "c1e3bdf8a9a93f24": "Repository status",
+  "16e3fed505bc60b0": "Reconnect this environment to inspect Git sync status.",
+  "4e585c2cfe740316": "Checking Kioku repository status…",
+  "524c6c5a66a44cdc": "Set a Kioku repository directory above to enable Git sync.",
+  "c073e90a94cfa3cd": "The configured directory is not a Git repository.",
+  "84a36b0a2104a1ac": "Git repository connected with remote sync available.",
+  "52fbf96a5496dd0d": "Local Git repository without a configured remote.",
+  "8483ca204e3aeb25": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " uncommitted change"],
+        "other": [["count"], " uncommitted changes"]
+      }
+    ]
+  ],
+  "649911404d867f60": "Clean",
+  "4f113bb0bc732b3d": "Clear",
+  "c388c03f842cee56": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ahead"
+  ],
+  "62725d3ccbcab331": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " behind"
+  ],
+  "80da531fdaf52670": "This connection lacks source control write permission to sync.",
+  "1bb42d428fcb6392": "Sync now",
   "dd22489ced873a5f": "Connect your phone via QR code or direct address over LAN, Tailscale, Cloudflare Tunnel, or a self-hosted relay.",
   "d617cecc220a75ca": "Open pairing",
   "6f4d6ad9e82f2963": [
@@ -19872,6 +19963,10 @@
   "d2f2aa0fd4e21fc9": "tab complete autocomplete completion predict next prompt message claude codex ghost text",
   "c6fcc247fc1ddb08": "Reset suggest next prompt to default",
   "68cb5aca87d53d1d": "beta mcp server gateway sign in oauth token claude codex connector proxy",
+  "8dec22062fd0da49": "kioku memory sirke loop knowledge graph facts problems attempts sim",
+  "1a2619f2173ed9f8": "kioku repo path directory folder git memory store",
+  "6b46454a4d11842f": "disable native provider auto memory claude codex opencode pi acp antigravity enforcement",
+  "31c1d982bef93719": "kioku git sync commit push pull branch dirty repository status",
   "53893f6abff70b43": "beta fast worktree checkout clone apfs copy-on-write cache macos speed",
   "6038bf222888a552": "sidebar inactivity days no activity automatically",
   "94f4f71d712505e4": "claude context compaction idle cache tokens usage summary resume",
@@ -21984,6 +22079,86 @@
       {
         "one": ["Tried to search Deva tools ", ["count"], " time"],
         "other": ["Tried to search Deva tools ", ["count"], " times"]
+      }
+    ]
+  ],
+  "d686c0a9e34cdc40": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Queried Kioku memory ", ["count"], " time"],
+        "other": ["Queried Kioku memory ", ["count"], " times"]
+      }
+    ]
+  ],
+  "cd603a5d2e7964ba": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to query Kioku memory ", ["count"], " time"],
+        "other": ["Tried to query Kioku memory ", ["count"], " times"]
+      }
+    ]
+  ],
+  "2c6a99a502e6170b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Updated Kioku memory ", ["count"], " time"],
+        "other": ["Updated Kioku memory ", ["count"], " times"]
+      }
+    ]
+  ],
+  "e2f47ecd5656f689": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to update Kioku memory ", ["count"], " time"],
+        "other": ["Tried to update Kioku memory ", ["count"], " times"]
+      }
+    ]
+  ],
+  "4bc3ba794b961d0c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Checked Sirke loop ", ["count"], " time"],
+        "other": ["Checked Sirke loop ", ["count"], " times"]
+      }
+    ]
+  ],
+  "4db9e097b134cbd3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to check Sirke loop ", ["count"], " time"],
+        "other": ["Tried to check Sirke loop ", ["count"], " times"]
+      }
+    ]
+  ],
+  "c592f1cb1ffae04f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Recorded ", ["count"], " Sirke update"],
+        "other": ["Recorded ", ["count"], " Sirke updates"]
+      }
+    ]
+  ],
+  "4999a3d5041f17ce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to record ", ["count"], " Sirke update"],
+        "other": ["Tried to record ", ["count"], " Sirke updates"]
       }
     ]
   ],

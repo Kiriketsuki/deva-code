@@ -98,6 +98,8 @@ import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import { SkillsToolkit } from "./toolkits/skills/tools.ts";
 import * as SkillsHandlers from "./toolkits/skills/handlers.ts";
 import * as SkillsResources from "./toolkits/skills/resources.ts";
+import { MemoryToolkit } from "./toolkits/memory/tools.ts";
+import * as MemoryHandlers from "./toolkits/memory/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -310,10 +312,12 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     Effect.map((settings) => ({
       workflows: settings.workflowsEnabled,
       threadGroups: settings.threadGroupsEnabled,
+      kiokuMemoryEnabled: settings.kiokuMemoryEnabled,
     })),
     Effect.orElseSucceed(() => ({
       workflows: false,
       threadGroups: false,
+      kiokuMemoryEnabled: false,
     })),
   );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
@@ -438,7 +442,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    const { workflows, threadGroups } = yield* settingsFlags;
+    const { workflows, threadGroups, kiokuMemoryEnabled } = yield* settingsFlags;
     if (limited.client?.linked === true && linksDisabled !== undefined) {
       return linkedEnvironmentsOff;
     }
@@ -455,6 +459,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       linkedEnvironments: linksDisabled === undefined,
       workflows,
       threadGroups,
+      kiokuMemoryEnabled,
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
@@ -1005,6 +1010,7 @@ export const layerSkillsResources = Layer.effectDiscard(
     );
   }),
 );
+export const layerMemoryToolkit = servedToolkitRegistration(MemoryToolkit, MemoryHandlers.layer);
 
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeToolkit,
@@ -1103,6 +1109,7 @@ export const layerTools = Layer.mergeAll(
   layerHtmlToolkit,
   layerMessageToolkit,
   layerSkillsToolkit,
+  layerMemoryToolkit,
 );
 
 const enabledWhenFallbackClient = {

@@ -1206,6 +1206,98 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "memory-read": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Queried Kioku memory ${{ count }} time`,
+                other: part`Queried Kioku memory ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to query Kioku memory ${{ count }} time`,
+                other: part`Tried to query Kioku memory ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "memory-write": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Updated Kioku memory ${{ count }} time`,
+                other: part`Updated Kioku memory ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to update Kioku memory ${{ count }} time`,
+                other: part`Tried to update Kioku memory ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "sirke-read": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Checked Sirke loop ${{ count }} time`,
+                other: part`Checked Sirke loop ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to check Sirke loop ${{ count }} time`,
+                other: part`Tried to check Sirke loop ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "sirke-write": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Recorded ${{ count }} Sirke update`,
+                other: part`Recorded ${{ count }} Sirke updates`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to record ${{ count }} Sirke update`,
+                other: part`Tried to record ${{ count }} Sirke updates`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "thread-list": {
       const count = selected.length;
       label = done

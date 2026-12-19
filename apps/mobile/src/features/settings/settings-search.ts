@@ -173,6 +173,15 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`login`,
     msg({ context: "settings search keyword" })`auth`,
   ],
+  SettingsMemory: [
+    "kioku",
+    "sirke",
+    msg({ context: "settings search keyword" })`memory`,
+    msg({ context: "settings search keyword" })`repository directory`,
+    msg({ context: "settings search keyword" })`git sync`,
+    msg({ context: "settings search keyword" })`auto-memory`,
+    msg({ context: "settings search keyword" })`enforcement`,
+  ],
   SettingsEnvironmentSourceControl: [
     "git",
     msg({ context: "settings search keyword" })`pull requests`,
