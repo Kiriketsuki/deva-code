@@ -15,6 +15,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import { listAgentTools } from "./mcp/resolveAgentTools.ts";
 import * as SkillsRegistryService from "./skills/SkillsRegistryService.ts";
+import * as SwarmBoardService from "./swarm/SwarmBoardService.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import { CanRememberProjectApproval } from "./orchestration-v2/CommandPolicy.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
@@ -3579,6 +3580,7 @@ const layerWsRpc = (
           yield* ExternalThreadImportService.ExternalThreadImportService;
         const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
         const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
+        const swarmBoard = yield* SwarmBoardService.SwarmBoardService;
         const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
         const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
         const review = yield* ReviewService.ReviewService;
@@ -4153,6 +4155,16 @@ const layerWsRpc = (
               "coordinator_retry.kind": input.targetKind,
               "coordinator_retry.id": input.id,
             }).pipe(Effect.andThen(coordinatorQueues.retrySteer(input))),
+          [WS_METHODS.swarmBoardGet]: (input) =>
+            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+              Effect.andThen(swarmBoard.getSnapshot(input)),
+            ),
+          [WS_METHODS.swarmBoardSubscribe]: (input) =>
+            Stream.unwrap(
+              Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+                Effect.as(swarmBoard.subscribe(input)),
+              ),
+            ),
           [WS_METHODS.memoryGraphGet]: (input) =>
             kiokuMemory.getGraph(input).pipe(Effect.mapError((error) => error.toRpcError())),
           [WS_METHODS.memoryFactUpsert]: (input) =>

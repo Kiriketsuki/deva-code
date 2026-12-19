@@ -3228,6 +3228,8 @@
   "70bba14fec24ad1c": ["Every running agent in ", ["label"], " stops."],
   "fac83bd7643624dd": ["Stop ", ["label"], "?"],
   "dbdf2bf688ab29ef": "Stop",
+  "b5f8708158e6430a": "Swarm Board",
+  "abad91510c3a1ad6": [["working"], " working, ", ["waiting"], " waiting"],
   "82da957e7e4f0b27": "Could not stop workflow",
   "00dc6c25d399e444": "Could not stop agent",
   "c0ba1ec68e4e3faf": "Command",
@@ -12430,6 +12432,19 @@
   "fb66d39aaa1fec32": ["Open side chat ", ["title"], ", needs approval"],
   "3ed6c4abd72e6b31": ["Open side chat ", ["title"], ", needs input"],
   "0393de22f4c75ab3": "Side chats",
+  "c349038d9bf5447a": "Refresh swarm board",
+  "63b29ea94bcb0e6a": "Overview",
+  "b0877555ff23e4df": "Board",
+  "a99eec4ab0b94064": "No swarm on this thread",
+  "382fe0f6497ad2fc": [
+    "Start one with ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " in an Antigravity thread. Its board appears here live."
+  ],
+  "5df08820576e53ac": "This environment does not serve swarm boards.",
   "7f2677966de2725a": [["label"], " workflow, ", ["status"]],
   "f59949f88261d67a": "Collapses the workflow",
   "b176915355b94aa1": "Opens the current phase",
@@ -13154,6 +13169,80 @@
   "391e76391af3a049": "Add a tracked repository to this thread",
   "303cd42c8d9bc7e3": "Add a worktree of a tracked repository",
   "562eeedc0de805fe": "No other repositories",
+  "b5e269a1b0dd0fe2": "Clear",
+  "1337cc9f9c64d644": [
+    "Posts from and to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "c26ca675e671d9e2": "No posts on the board yet",
+  "2d6ca864b5241b11": [
+    "No posts from or to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "50bbbb3c28ed40c5": [
+    "to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "d9bfcf8a59e2dc3f": "Working",
+  "2e4a54d2432e3ac1": "Waiting",
+  "f4af914f4cb70249": "Killed",
+  "1b011d0db102b437": [["name"], ", ", ["state"], ", ", ["unread"], " unread"],
+  "5c940fbecc53192b": [["name"], ", ", ["state"]],
+  "1bd2b6cf0f8b61ee": "Shows posts from every member",
+  "a240d74c57f6fb18": "Shows only this member's posts",
+  "c63f1cbdcd49439c": "Outcome threads",
+  "5a42afbd6757501c": "Workers",
+  "828f2304e455458f": "Show killed workers",
+  "d135cdc8b8b3ed3e": "Screenshots",
+  "d09d2d49bd6b5a51": ["wakes on ", ["wakeMode"]],
+  "4101f92b3ad7578c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " step"],
+        "other": [["count"], " steps"]
+      }
+    ]
+  ],
+  "a1e7d8d5aa16d834": [["unread"], " unread"],
+  "bbd48061a325076b": ["Screenshot from ", ["agent"], ": ", ["caption"]],
+  "58c1643ff5bad2d5": "Last step hit a quota limit",
+  "cdf6a1c1da7a1052": "Last step failed",
+  "8e3aa67b62bffa57": [
+    "Last step hit a quota limit: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "15b5a3445dcf07fa": [
+    "Last step failed: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8d67067e1c252b1c": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · #",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "e290137d462c8040": "The quick brown fox jumps over the lazy dog.",
   "db6e935f737ae3c0": "Messages, labels, and headings scale with this size.",
   "742e09370bcf1022": "Render math",

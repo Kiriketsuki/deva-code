@@ -76,6 +76,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.coordinatorQueuesSubscribe
   | typeof WS_METHODS.governanceEventsSubscribe
   | typeof WS_METHODS.handheldCompactionSubscribe
+  | typeof WS_METHODS.swarmBoardSubscribe
   | typeof WS_METHODS.workflowsSubscribe
   | typeof WS_METHODS.workflowsCounts
   | typeof WS_METHODS.serverGetStorageCleanupReport

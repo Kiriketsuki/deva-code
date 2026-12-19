@@ -98,6 +98,7 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+alt+a", command: "theme.select", when: "!terminalFocus" },
   { key: "mod+alt+shift+a", command: "appearance.cycle", when: "!terminalFocus" },
   { key: "mod+alt+shift+t", command: "themeEditor.toggle" },
+  { key: "alt+s", command: "swarmBoard.open", when: "!terminalFocus && !editableFocus" },
   { key: "mod+s", command: "composer.stash", when: "!terminalFocus" },
   {
     key: "escape",

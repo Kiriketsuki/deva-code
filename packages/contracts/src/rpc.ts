@@ -527,6 +527,13 @@ import {
   CoordinatorQueuesRetrySteerResult,
 } from "./coordinatorQueues.ts";
 import {
+  SwarmBoardError,
+  SwarmBoardGetInput,
+  SwarmBoardGetResult,
+  SwarmBoardStreamEvent,
+  SwarmBoardSubscribeInput,
+} from "./swarmBoard.ts";
+import {
   SecretRequestAnswerInput,
   SecretRequestError,
   SecretStorePastedInput,
@@ -823,6 +830,8 @@ export const WS_METHODS = {
   handheldCompactionMutate: "handheldCompaction.mutate",
   handheldCompactionConfirmReseed: "handheldCompaction.confirmReseed",
   handheldCompactionCancel: "handheldCompaction.cancel",
+  swarmBoardGet: "swarmBoard.get",
+  swarmBoardSubscribe: "swarmBoard.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2988,6 +2997,19 @@ const WsHandheldCompactionCancelRpc = Rpc.make(WS_METHODS.handheldCompactionCanc
   error: Schema.Union([HandheldCompactionError, EnvironmentAuthorizationError]),
 });
 
+const WsSwarmBoardGetRpc = Rpc.make(WS_METHODS.swarmBoardGet, {
+  payload: SwarmBoardGetInput,
+  success: SwarmBoardGetResult,
+  error: Schema.Union([SwarmBoardError, EnvironmentAuthorizationError]),
+});
+
+const WsSwarmBoardSubscribeRpc = Rpc.make(WS_METHODS.swarmBoardSubscribe, {
+  payload: SwarmBoardSubscribeInput,
+  success: SwarmBoardStreamEvent,
+  error: Schema.Union([SwarmBoardError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
 const WsSecretsAnswerRequestRpc = Rpc.make(WS_METHODS.secretsAnswerRequest, {
   payload: SecretRequestAnswerInput,
   error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
@@ -3267,6 +3289,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsHandheldCompactionMutateRpc,
   WsHandheldCompactionConfirmReseedRpc,
   WsHandheldCompactionCancelRpc,
+  WsSwarmBoardGetRpc,
+  WsSwarmBoardSubscribeRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

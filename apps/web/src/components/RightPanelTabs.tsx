@@ -4,6 +4,7 @@ import { contextMenuSourceOf } from "../contextMenuSource";
 import {
   preloadPullRequestDetailPanel,
   preloadRightPanelSurface,
+  preloadSwarmBoardPanel,
   preloadThreadPullRequestsPanel,
 } from "./chat/rightPanelSurfacePreload";
 import type { MessageResolver } from "../i18n/messages";
@@ -54,6 +55,7 @@ import {
   Globe2,
   Inbox,
   MessagesSquare,
+  Network,
   Plus,
   TerminalSquare,
   Volume2Icon,
@@ -187,6 +189,8 @@ export interface RightPanelTabsProps {
   onAddSubagents?: (() => void) | undefined;
   /** Absent where coordinator queues are not offered (e.g. non-thread pages). */
   onAddCoordinatorQueues?: (() => void) | undefined;
+  /** Absent where the swarm board is not offered (e.g. non-thread pages). */
+  onAddSwarm?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
@@ -200,6 +204,8 @@ export interface RightPanelTabsProps {
   coordinatorQueuesAvailable?: boolean;
   coordinatorQueuesStatus?: CoordinatorQueuesTabStatus | undefined;
   coordinatorQueuesAttentionCount?: number | undefined;
+  swarmAvailable?: boolean;
+  swarmWorkingCount?: number;
   sideChatAvailable?: boolean;
   /** Overrides the default reason while side chats are available but cannot start. */
   sideChatDisabledReason?: string | null;
@@ -230,6 +236,7 @@ const SURFACE_DISABLED_REASONS = {
   pullRequests: msg("This thread has no linked items."),
   subagents: msg("This thread has no subagents yet."),
   coordinatorQueues: msg("Coordinator queues are only available for server threads."),
+  swarm: msg("The swarm board needs a server that serves Antigravity swarms."),
   sideChat: msg("Side chats start after the first message."),
 } as const;
 
@@ -257,6 +264,7 @@ const SURFACE_UNAVAILABLE_HINTS = {
   pullRequests: msg("No linked items available."),
   subagents: msg("No subagents in this thread yet."),
   coordinatorQueues: msg("Available for server threads."),
+  swarm: msg("Available on servers that serve swarms."),
   sideChat: msg("Available after the first message."),
 } as const;
 
@@ -383,6 +391,8 @@ function RightPanelEmptyState(props: {
   onAddSubagents?: (() => void) | undefined;
   /** Absent where coordinator queues are not offered. */
   onAddCoordinatorQueues?: (() => void) | undefined;
+  /** Absent where the swarm board is not offered. */
+  onAddSwarm?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
@@ -393,6 +403,7 @@ function RightPanelEmptyState(props: {
   pullRequestsAvailable: boolean;
   subagentsAvailable: boolean;
   coordinatorQueuesAvailable: boolean;
+  swarmAvailable: boolean;
   sideChatAvailable: boolean;
   sideChatDisabledReason: string | null;
 }) {
@@ -474,6 +485,20 @@ function RightPanelEmptyState(props: {
             available: props.coordinatorQueuesAvailable,
             disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.coordinatorQueues),
             onClick: props.onAddCoordinatorQueues,
+          },
+        ]
+      : []),
+    ...(props.onAddSwarm
+      ? [
+          {
+            label: msg("Swarm"),
+            description: msg("Follow the Antigravity swarm board for this thread."),
+            icon: Network,
+            shortcut: "W",
+            available: props.swarmAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.swarm),
+            onPreload: preloadSwarmBoardPanel,
+            onClick: props.onAddSwarm,
           },
         ]
       : []),
@@ -693,6 +718,8 @@ function surfaceTitle(
       return resolve(msg("Subagents"));
     case "coordinator-queues":
       return resolve(msg("Queues"));
+    case "swarm":
+      return resolve(msg("Swarm"));
     case "issue":
       // A git host numbers its issues; a tracker with keys of its own, such as Linear, names them.
       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
@@ -757,6 +784,7 @@ function SurfaceIcon({
   pullRequestStatusSeed,
   subagentsStatus,
   coordinatorQueuesStatus,
+  swarmWorkingCount,
 }: {
   surface: RightPanelSurface;
   previewUrl: string | null;
@@ -766,6 +794,7 @@ function SurfaceIcon({
   pullRequestStatusSeed: PullRequestTabStatusSeed | undefined;
   subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
   coordinatorQueuesStatus?: CoordinatorQueuesTabStatus | undefined;
+  swarmWorkingCount?: number | undefined;
 }) {
   switch (surface.kind) {
     case "preview":
@@ -820,6 +849,18 @@ function SurfaceIcon({
                 "absolute -top-0.5 -right-0.5 size-1.5 rounded-full",
                 coordinatorQueuesStatus === "needs_you" ? "bg-destructive" : "bg-warning",
               )}
+              aria-hidden
+            />
+          ) : null}
+        </>
+      );
+    case "swarm":
+      return (
+        <>
+          <Network className="size-3 shrink-0" />
+          {swarmWorkingCount !== undefined && swarmWorkingCount > 0 ? (
+            <span
+              className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-success"
               aria-hidden
             />
           ) : null}
@@ -1094,6 +1135,7 @@ function RightPanelTab(
     subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
     coordinatorQueuesStatus?: CoordinatorQueuesTabStatus | undefined;
     coordinatorQueuesAttentionCount?: number | undefined;
+    swarmWorkingCount?: number | undefined;
     ownsDesktopTitleBar: boolean;
   },
 ) {
@@ -1165,6 +1207,7 @@ function RightPanelTab(
           pullRequestStatusSeed={props.pullRequestStatusSeed}
           subagentsStatus={props.subagentsStatus}
           coordinatorQueuesStatus={props.coordinatorQueuesStatus}
+          swarmWorkingCount={props.swarmWorkingCount}
         />
         {props.pending ? (
           <span
@@ -1413,6 +1456,19 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             available: props.coordinatorQueuesAvailable === true,
             disabledReason: messages(SURFACE_DISABLED_REASONS.coordinatorQueues),
             onClick: props.onAddCoordinatorQueues,
+          },
+        ]
+      : []),
+    ...(props.onAddSwarm
+      ? [
+          {
+            label: msg("Swarm"),
+            icon: Network,
+            shortcut: "W",
+            available: props.swarmAvailable === true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.swarm),
+            onPreload: preloadSwarmBoardPanel,
+            onClick: props.onAddSwarm,
           },
         ]
       : []),
@@ -1785,6 +1841,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       subagentsStatus={props.subagentsStatus}
                       coordinatorQueuesStatus={props.coordinatorQueuesStatus}
                       coordinatorQueuesAttentionCount={props.coordinatorQueuesAttentionCount}
+                      swarmWorkingCount={props.swarmWorkingCount}
                       ownsDesktopTitleBar={ownsDesktopTitleBar}
                       onActivate={onActivateTab}
                       onKeepFile={onKeepFileTab}
@@ -1962,6 +2019,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddPullRequests={props.onAddPullRequests}
             onAddSubagents={props.onAddSubagents}
             onAddCoordinatorQueues={props.onAddCoordinatorQueues}
+            onAddSwarm={props.onAddSwarm}
             onAddSideChat={props.onAddSideChat}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
@@ -1971,6 +2029,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             pullRequestsAvailable={props.pullRequestsAvailable}
             subagentsAvailable={props.subagentsAvailable === true}
             coordinatorQueuesAvailable={props.coordinatorQueuesAvailable === true}
+            swarmAvailable={props.swarmAvailable === true}
             sideChatAvailable={props.sideChatAvailable === true}
             sideChatDisabledReason={props.sideChatDisabledReason ?? null}
           />

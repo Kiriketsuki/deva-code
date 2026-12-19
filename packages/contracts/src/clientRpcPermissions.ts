@@ -122,6 +122,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.handheldCompactionMutate]: AuthOrchestrationOperateScope,
   [WS_METHODS.handheldCompactionConfirmReseed]: AuthOrchestrationOperateScope,
   [WS_METHODS.handheldCompactionCancel]: AuthOrchestrationOperateScope,
+  [WS_METHODS.swarmBoardGet]: AuthOrchestrationReadScope,
   [WS_METHODS.scheduledTasksRunNow]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksRotateWebhookToken]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: AuthOrchestrationOperateScope,

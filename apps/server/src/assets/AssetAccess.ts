@@ -154,6 +154,15 @@ const AssetClaimsSchema = Schema.Union([
   }),
   Schema.Struct({
     version: Schema.Literal(1),
+    kind: Schema.Literal("swarm-screenshot"),
+    allowedRoot: Schema.String,
+    filePath: Schema.String,
+    device: Schema.String,
+    inode: Schema.String,
+    expiresAt: Schema.Number,
+  }),
+  Schema.Struct({
+    version: Schema.Literal(1),
     kind: Schema.Literal("attachment"),
     attachmentId: Schema.String,
     download: Schema.optionalKey(Schema.Boolean),
@@ -1004,6 +1013,131 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
   };
 });
 
+const SWARM_SCREENSHOT_MIME_TYPES: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+};
+const SWARM_SCREENSHOT_MAX_BYTES = 8 * 1024 * 1024;
+const SWARM_SCREENSHOT_TOKEN_BUCKET_MS = 30 * 60 * 1000;
+
+const swarmScreenshotMimeType = (path: Path.Path, filePath: string) =>
+  SWARM_SCREENSHOT_MIME_TYPES[path.extname(filePath).toLowerCase()];
+
+/** Strictly below the root: the root itself, `..` and another drive all fail. */
+const isStrictlyInside = (path: Path.Path, root: string, file: string) => {
+  const relative = path.relative(root, file);
+  return (
+    relative !== "" &&
+    relative !== ".." &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+};
+
+/** Canonical root and file, or null when the file is not an image strictly inside the root. */
+const resolveSwarmScreenshotPaths = Effect.fn("AssetAccess.resolveSwarmScreenshotPaths")(function* (
+  allowedRoot: string,
+  filePath: string,
+) {
+  const path = yield* Path.Path;
+  if (!path.isAbsolute(allowedRoot) || !path.isAbsolute(filePath)) return null;
+  // A network path makes Windows sign in to its host before the lookup returns.
+  if (isNetworkPath(allowedRoot) || isNetworkPath(filePath)) return null;
+  const [canonicalRoot, canonicalFile] = yield* Effect.all([
+    ProjectFaviconResolver.optionOnNotFound(canonicalPath(allowedRoot)),
+    ProjectFaviconResolver.optionOnNotFound(canonicalPath(filePath)),
+  ]);
+  if (Option.isNone(canonicalRoot) || Option.isNone(canonicalFile)) return null;
+  if (!isStrictlyInside(path, canonicalRoot.value, canonicalFile.value)) return null;
+  if (swarmScreenshotMimeType(path, canonicalFile.value) === undefined) return null;
+  return { canonicalRoot: canonicalRoot.value, canonicalFile: canonicalFile.value };
+});
+
+/**
+ * Signs a URL for one swarm screenshot, an image strictly inside `allowedRoot` (a member's brain
+ * folder). Returns null when the path is refused. URLs within one time bucket are identical.
+ */
+export const issueSwarmScreenshotUrl = Effect.fn("AssetAccess.issueSwarmScreenshotUrl")(
+  function* (input: { readonly allowedRoot: string; readonly filePath: string }) {
+    const path = yield* Path.Path;
+    const { allowedRoot, filePath } = input;
+    if (/[\0%]/.test(allowedRoot) || /[\0%]/.test(filePath)) return null;
+    if (swarmScreenshotMimeType(path, filePath) === undefined) return null;
+    const resolved = yield* resolveSwarmScreenshotPaths(allowedRoot, filePath).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Failed to resolve a swarm screenshot path.", { cause }),
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+    if (resolved === null) return null;
+    const identity = yield* openMediaFile(resolved.canonicalFile).pipe(
+      Effect.map((file) =>
+        file === null || file.info.size > BigInt(SWARM_SCREENSHOT_MAX_BYTES)
+          ? null
+          : { device: file.info.dev.toString(), inode: file.info.ino.toString() },
+      ),
+      Effect.scoped,
+      Effect.tapError((cause) =>
+        Effect.logWarning("Failed to open a swarm screenshot.", { cause }),
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+    if (identity === null) return null;
+    const issuedAt = yield* Clock.currentTimeMillis;
+    const expiresAt =
+      (Math.floor(issuedAt / SWARM_SCREENSHOT_TOKEN_BUCKET_MS) + 2) *
+      SWARM_SCREENSHOT_TOKEN_BUCKET_MS;
+    const claims: AssetClaims = {
+      version: 1,
+      kind: "swarm-screenshot",
+      allowedRoot: resolved.canonicalRoot,
+      filePath: resolved.canonicalFile,
+      ...identity,
+      expiresAt,
+    };
+    const encodedPayload = base64UrlEncode(encodeAssetClaims(claims));
+    const signer = yield* AssetSigner.AssetSigner;
+    const signature = yield* signer.sign(encodedPayload).pipe(
+      Effect.tapError((cause) =>
+        Effect.logError("Failed to sign a swarm screenshot URL.", { cause }),
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+    if (signature === null) return null;
+    const fileName = encodeURIComponent(path.basename(resolved.canonicalFile));
+    return {
+      relativeUrl: `${ASSET_ROUTE_PREFIX}/${encodedPayload}.${signature}/${fileName}`,
+      expiresAt,
+    };
+  },
+);
+
+const resolveSwarmScreenshotAsset = Effect.fn("AssetAccess.resolveSwarmScreenshotAsset")(function* (
+  claims: Extract<AssetClaims, { kind: "swarm-screenshot" }>,
+  decodedPath: string,
+) {
+  const path = yield* Path.Path;
+  if (decodedPath !== path.basename(claims.filePath)) return null;
+  // Checked again here: a link in the brain folder can be repointed after the URL was issued.
+  const resolved = yield* resolveSwarmScreenshotPaths(claims.allowedRoot, claims.filePath).pipe(
+    Effect.tapError((cause) =>
+      Effect.logError("Failed to resolve a swarm screenshot path.", { cause }),
+    ),
+    Effect.orElseSucceed(() => null),
+  );
+  if (resolved === null || resolved.canonicalFile !== claims.filePath) return null;
+  const mimeType = swarmScreenshotMimeType(path, resolved.canonicalFile);
+  if (mimeType === undefined) return null;
+  const file = yield* openMediaFile(resolved.canonicalFile, claims).pipe(
+    Effect.tapError((cause) => Effect.logError("Failed to open a swarm screenshot.", { cause })),
+    Effect.orElseSucceed(() => null),
+  );
+  if (file === null || file.info.size > BigInt(SWARM_SCREENSHOT_MAX_BYTES)) return null;
+  return { kind: "file", path: resolved.canonicalFile, mimeType, file } satisfies ResolvedAsset;
+});
+
 export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   token: string,
   relativePath: string,
@@ -1126,6 +1260,9 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
 
   const decodedPath = decodeRelativePath(relativePath);
   if (decodedPath === null) return null;
+  if (claims.kind === "swarm-screenshot") {
+    return yield* resolveSwarmScreenshotAsset(claims, decodedPath);
+  }
   const path = yield* Path.Path;
   if (claims.kind === "media-file-exact") {
     if (decodedPath !== path.basename(claims.filePath)) return null;

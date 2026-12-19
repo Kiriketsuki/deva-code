@@ -37,6 +37,7 @@ import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavail
 import {
   loadIssueDetailPanel,
   loadPullRequestDetailPanel,
+  loadSwarmBoardPanel,
   loadThreadPullRequestsPanel,
 } from "./rightPanelSurfacePreload";
 
@@ -48,6 +49,7 @@ const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const PullRequestDetailPanel = lazy(() => trackRequiredChunkLoad(loadPullRequestDetailPanel));
 const IssueDetailPanel = lazy(() => trackRequiredChunkLoad(loadIssueDetailPanel));
 const ThreadPullRequestsPanel = lazy(() => trackRequiredChunkLoad(loadThreadPullRequestsPanel));
+const SwarmBoardPanel = lazy(() => trackRequiredChunkLoad(loadSwarmBoardPanel));
 
 type RightPanelTerminalProps = Omit<
   PersistentThreadTerminalPanelProps,
@@ -266,6 +268,12 @@ export function RightPanelSurfaceContent(props: {
       return <ThreadSubagentsPanel key={scopedThreadKey(threadRef)} threadRef={threadRef} />;
     case "coordinator-queues":
       return <CoordinatorQueuesPanel key={scopedThreadKey(threadRef)} threadRef={threadRef} />;
+    case "swarm":
+      return (
+        <Suspense fallback={null}>
+          <SwarmBoardPanel key={scopedThreadKey(threadRef)} threadRef={threadRef} />
+        </Suspense>
+      );
     case "thread":
       // Not lazy: revealing a suspended tiptap editor tears down its view and crashes the composer.
       return (

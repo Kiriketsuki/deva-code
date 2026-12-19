@@ -10398,6 +10398,26 @@
   "bfec903268f98568": "failed",
   "f89100d54ae622a7": "cancelled",
   "80c1884a08d542b2": "interrupted",
+  "2074fd9a43d1a0e4": ["Open swarm board: ", ["working"], " working, ", ["waiting"], " waiting"],
+  "f0d68196f9aed7f0": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " working, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " waiting"
+  ],
+  "230655f976b020e3": [
+    "Swarm · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "28fb63245f4ac194": ["Starter: ", ["prompt"]],
   "dc593d582e146900": ["Template: ", ["name"], " (", ["budget"], ")"],
   "65a0633048ca9789": ["Template: ", ["name"]],
@@ -17077,6 +17097,7 @@
   "7cdfefe912b362f2": "Right Panel: Close",
   "f2d73578c953931c": "Pull Request: Copy Number",
   "d12fb55031575b0c": "Diff: Toggle",
+  "5527affc4f382ced": "Swarm Board: Open",
   "b7b65f4451c1812c": "Preview: Toggle",
   "66466e3e705b50e2": "Preview: Refresh",
   "4f8c1ef245d85427": "Preview: Zoom In",
@@ -21672,6 +21693,122 @@
     ["version"],
     " again from the update button."
   ],
+  "ec0ad3776b41eef3": ["Go to post ", ["seq"]],
+  "abfaaaf6cba852ab": ["Open screenshot ", ["label"]],
+  "66489cd5740e4567": "Screenshot preview",
+  "20ab7596eb98744b": "Close screenshot preview",
+  "4db7d0ab83ce3809": [
+    "Posted by ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " in #",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "c349038d9bf5447a": "Refresh swarm board",
+  "c8b8eb2c6f64ceb4": "Collapse swarm board",
+  "66afa12203bedc2a": "Expand swarm board",
+  "b5f8708158e6430a": "Swarm Board",
+  "f0184da87bd7157c": "Swarm board views",
+  "a99eec4ab0b94064": "No swarm on this thread",
+  "de4575c18918e95b": [
+    "Start one with ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "/swarm"
+    },
+    " in an Antigravity thread. The board shows its members, posts and mentions here as they happen."
+  ],
+  "75b44957219fd85e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " working, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " waiting,",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " killed"
+  ],
+  "983b2732ffbd773c": "Live",
+  "29f0824614831f53": "Overview",
+  "700eef3914e9cbb6": "Board",
+  "3dab2156106c4598": "Roster & Mentions",
+  "1c346da947b98fba": "Search posts",
+  "3fc0bd9f66e438e2": "All",
+  "443aae7cc909c4e5": "Board posts",
+  "f00bb9eab098830c": "Follow",
+  "83a17f37e8497e44": "No posts match these filters.",
+  "dcdb8d9e223ca92a": "No posts on the board yet.",
+  "3fe9728594a7340c": "Clear filters",
+  "542cd891ac603cbf": "Mention graph",
+  "8d3896eef361e8c5": ["Show posts for ", ["name"]],
+  "9cc97a07602b6cea": "No members to draw yet.",
+  "2e26226924460e71": "you",
+  "6db6491ad27026c9": "Goal",
+  "992f4e987de36490": "Outcome threads",
+  "77778bad196b035f": "Members",
+  "450b349f6047c1fe": "Screenshots",
+  "2ee1dc9bd13ec6e7": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "b344b80f26b4ed67": "Killed",
+  "13540218591f694b": [["count"], " unread"],
+  "a676d82d18336c68": "Quota reached.",
+  "3bdb90001a17e34a": "Last step failed.",
+  "701d718f4204b07d": [
+    "Wake: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "70d12c82637f213d": [
+    "Steps: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8a1f14190c8d8804": [
+    "Posts: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "38a46867af3fe370": "Mentions",
+  "84847411d9d45523": "Hide inactive",
+  "5dcae81467692bcb": "Roster",
+  "e1e580749ae5765a": "Hide killed",
+  "ef43926b599b88fb": [
+    "Show killed (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "9e415f0ae5ad30e1": "Provider update interrupted",
   "346f99d10a7809bc": "Approval",
   "0b65c0e029ad4005": "Input",
@@ -22943,14 +23080,19 @@
   "46b70be5de3260a0": "Run multi-step workflows from files in the workflows folder of this server's Deva home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.",
   "0419a86dcbff1088": "beta popout pop out detach floating standalone thread window",
   "1157f537c401b4c1": "Show subagents",
+  "915022837d75c3c5": "Open Swarm Board",
   "812a2837be6f89a7": "This thread has no subagents yet.",
   "3cd0f65626793e01": "Coordinator queues are only available for server threads.",
+  "cc4ed2aefb8d4b93": "The swarm board needs a server that serves Antigravity swarms.",
   "af78759c2937cec5": "No subagents in this thread yet.",
   "f103c4875cc0841e": "Available for server threads.",
+  "36dd1cf07cc5b8ad": "Available on servers that serve swarms.",
   "9a471246c0b75e69": "Subagents",
   "87c43dba480dd8e0": "Watch and open subagents running for this thread.",
   "9169204379c4573c": "Queues",
   "aec2595c3936749b": "Review needs-you decisions, active waits, and made decisions.",
+  "879e4616c9c496c7": "Swarm",
+  "aa64a3fbfe0a9212": "Follow the Antigravity swarm board for this thread.",
   "37369a29116b293b": "Back to subagents",
   "8d085c9ed0273724": "Stop entire workflow",
   "e7f34f4a3a1ad8ad": "Stop subagent",
