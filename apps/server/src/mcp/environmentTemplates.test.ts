@@ -47,7 +47,7 @@ import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { McpServer, Tool, Toolkit } from "effect/ai";
+import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 import { HttpBody, HttpClient, HttpClientResponse, HttpRouter, HttpServer } from "effect/http";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as NetAddress from "effect/net/NetAddress";
@@ -89,6 +89,7 @@ import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReac
 import * as PullRequestWatchReactor from "../orchestration-v2/PullRequestWatchReactor.ts";
 import { isStarterPromptTurn } from "../orchestration-v2/ProviderTurnStartService.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
+import * as ThreadConstitutionService from "../orchestration-v2/ThreadConstitutionService.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -151,6 +152,7 @@ import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
+import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as McpSessionRegistryTestkit from "./McpSessionRegistry.testkit.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
@@ -425,9 +427,23 @@ const makeLayerAllAdvertisedTools = () => {
   return McpHttpServer.layerTools.pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(PullRequestSyncReactor.layer),
-    Layer.provide(layerPeersAndHandoff),
+    // Merged so the governance wiring test can set a thread's role.
+    Layer.provideMerge(layerPeersAndHandoff),
   );
 };
+
+const governedClient = McpSchema.McpServerClient.of({
+  clientId: 1,
+  protocolVersion: "2025-06-18",
+  clientCapabilities: {},
+  clientInfo: { name: "governance-wiring", version: "1" },
+  initializePayload: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "governance-wiring", version: "1" },
+  },
+  getClient: Effect.die("unused"),
+});
 
 it.layer(makeLayerAllAdvertisedTools())("DEVA_TOOL_TO_TOOLKIT coverage", (it) => {
   it.effect("maps every tool registered in McpHttpServer.layerTools with zero unmapped tools", () =>
@@ -438,6 +454,46 @@ it.layer(makeLayerAllAdvertisedTools())("DEVA_TOOL_TO_TOOLKIT coverage", (it) =>
       expect(unmapped).toEqual([]);
       const mappedNames = Object.keys(DEVA_TOOL_TO_TOOLKIT).toSorted();
       expect(registeredNames).toEqual(mappedNames);
+    }),
+  );
+
+  // M2: every toolkit runs the governance gate over the production runtime's constitution
+  // service. A toolkit that builds without the service would let a reviewer write.
+  it.effect.each([
+    ["deva_thread_interrupt", { threadId: "thread:governed-other" }],
+    ["task_cancel", { taskId: "node:governed-task" }],
+    ["deva_project_delete", { projectId: "project:governed" }],
+    ["unwatch_pull_request", { url: "https://github.com/acme/app/pull/7" }],
+  ] as const)("refuses %s for a reviewer thread through the production wiring", ([name, args]) =>
+    Effect.gen(function* () {
+      const reviewerThreadId = ThreadId.make("thread:governed-reviewer");
+      const reviewerScope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("env-governed"),
+        requestNamespace: `provider:${reviewerThreadId}`,
+        thread: {
+          threadId: reviewerThreadId,
+          providerSessionId: `provider:${reviewerThreadId}`,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+      };
+      const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
+      yield* constitutions.update(
+        { threadId: reviewerThreadId, threadRole: "reviewer" },
+        { kind: "user" },
+      );
+      const mcp = yield* McpServer.McpServer;
+      const result = yield* mcp
+        .callTool({ name, arguments: { ...args } })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, reviewerScope),
+          Effect.provideService(McpSchema.McpServerClient, governedClient),
+        );
+      const text = result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+      expect(result.isError).toBe(true);
+      expect(text).toContain("read-only");
     }),
   );
 });

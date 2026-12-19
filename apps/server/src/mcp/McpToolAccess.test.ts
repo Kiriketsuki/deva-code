@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -15,6 +16,7 @@ import {
   RuntimeMode,
   ThreadId,
   TurnItemId,
+  type GovernanceRoleId,
 } from "@deva/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -28,6 +30,7 @@ import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ThreadConstitutionService from "../orchestration-v2/ThreadConstitutionService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
@@ -691,6 +694,112 @@ it.layer(makeLinkedProbeServer())("linked tool access", (it) => {
     ],
   ] as const)("a linked %s from %o with %o: %s", ([tool, scope, args, expected]) =>
     call(tool, scope, args).pipe(Effect.map((outcome) => expect(outcome).toBe(expected))),
+  );
+});
+
+/** Roles of the seeded callers in the governed linked server. */
+const governedRoles: ReadonlyMap<ThreadId, GovernanceRoleId> = new Map([
+  [supervisedThreadId, "owner"],
+  [planThreadId, "worker"],
+  [fullAccessThreadId, "reviewer"],
+]);
+
+const GovernedLinkedToolkit = Toolkit.make(
+  Tool.make("deva_thread_launch", linkedProbe),
+  Tool.make("deva_thread_constitution_update", linkedProbe),
+  Tool.make("deva_project_delete", linkedProbe),
+);
+
+/** The linked probe server with governance on. It records every call it forwards. */
+const makeGovernedLinkedServer = (forwarded: Array<string>) => {
+  const layerThreads = makeSeededThreadsLayer();
+  const layerPeerClient = Layer.succeed(
+    PeerMcpClient.PeerMcpClient,
+    PeerMcpClient.PeerMcpClient.of({
+      call: (input) =>
+        // oxlint-disable-next-line deva/no-inline-schema-compile -- each tool call carries its own response schema
+        Schema.decodeEffect(input.success)({
+          ran: `${input.tool} in ${input.environmentId}`,
+        }).pipe(Effect.orDie),
+    }),
+  );
+  const layerCountingForwarding = Layer.effect(
+    PeerForwarding.PeerForwarding,
+    Effect.map(PeerForwarding.PeerForwarding, (real) =>
+      PeerForwarding.PeerForwarding.of({
+        ...real,
+        call: (scope, tool, environmentId, params) =>
+          Effect.suspend(() => {
+            forwarded.push(tool.name);
+            return real.call(scope, tool, environmentId, params);
+          }),
+      }),
+    ),
+  ).pipe(
+    Layer.provide(PeerForwarding.layer),
+    Layer.provide(layerPeerClient),
+    Layer.provide(layerThreads),
+  );
+  const layerConstitutions = Layer.effectDiscard(
+    Effect.gen(function* () {
+      const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
+      for (const [threadId, threadRole] of governedRoles) {
+        yield* constitutions.update({ threadId, threadRole }, { kind: "user" });
+      }
+    }),
+  ).pipe(
+    Layer.provideMerge(
+      ThreadConstitutionService.layer.pipe(
+        Layer.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
+      ),
+    ),
+    Layer.orDie,
+  );
+  return McpHttpServer.toolkitRegistration(
+    GovernedLinkedToolkit,
+    McpToolAccess.toLayer(GovernedLinkedToolkit, {
+      deva_thread_launch: McpToolAccess.writes(ranHere),
+      deva_thread_constitution_update: McpToolAccess.writes(ranHere),
+      deva_project_delete: McpToolAccess.writes(ranHere),
+    }),
+  ).pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(layerCountingForwarding),
+    Layer.provide(layerConstitutions),
+    Layer.provideMerge(layerThreads),
+  );
+};
+
+const forwardedCalls: Array<string> = [];
+
+it.layer(makeGovernedLinkedServer(forwardedCalls))("H1 governed linked tool access", (it) => {
+  const owner = supervised;
+  const worker = plan;
+  const reviewer = fullAccess;
+
+  it.effect.each([
+    ["deva_thread_launch", "worker", worker],
+    ["deva_thread_launch", "reviewer", reviewer],
+    ["deva_thread_constitution_update", "reviewer", reviewer],
+    ["deva_project_delete", "reviewer", reviewer],
+    // A linked environment cannot check the lineage, so even an Owner is refused.
+    ["deva_thread_constitution_update", "owner", owner],
+  ] as const)("refuses a linked %s from the %s role before it forwards", ([tool, , scope]) =>
+    Effect.gen(function* () {
+      forwardedCalls.length = 0;
+      const outcome = yield* call(tool, scope, { environmentId: box });
+      expect(outcome).toBe("capability_denied");
+      expect(forwardedCalls).toEqual([]);
+    }),
+  );
+
+  it.effect("forwards a linked write from an Owner", () =>
+    Effect.gen(function* () {
+      forwardedCalls.length = 0;
+      const outcome = yield* call("deva_project_delete", owner, { environmentId: box });
+      expect(outcome).toBe("deva_project_delete in environment-box");
+      expect(forwardedCalls).toEqual(["deva_project_delete"]);
+    }),
   );
 });
 

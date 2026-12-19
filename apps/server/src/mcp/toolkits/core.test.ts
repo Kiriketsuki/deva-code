@@ -45,6 +45,7 @@ import {
   OrchestratorProviderSelectionBusyError,
 } from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadConstitutionService from "../../orchestration-v2/ThreadConstitutionService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
@@ -248,6 +249,46 @@ it.effect("checks capability through the production registration", () =>
     ),
   ),
 );
+
+// M2: the production thread registration runs the governance gate over the real constitution
+// service, so a refactor that drops the service from the MCP layer fails here.
+it.effect("runs the governance gate through the production registration", () => {
+  const otherThreadId = ThreadId.make("mcp-core-other-thread");
+  return Effect.gen(function* () {
+    const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
+    yield* constitutions.update({ threadId, threadRole: "reviewer" }, { kind: "user" });
+    const server = yield* McpServer.McpServer;
+    const organize = (args: Record<string, unknown>) =>
+      server
+        .callTool({ name: "deva_thread_organize", arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    const other = yield* organize({ action: "pin", threadId: otherThreadId });
+    expect(declaredFailure(other)).toMatchObject({
+      code: "capability_denied",
+      message: expect.stringContaining("only its own thread"),
+    });
+    // The gate lets a reviewer organize its own thread.
+    const self = yield* organize({ action: "pin" });
+    expect(declaredFailure(self)?.message ?? "").not.toContain("read-only");
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(
+          layerCoreSupport({
+            seedThreads: [
+              McpToolAccessTestkit.liveThreadShell(threadId),
+              McpToolAccessTestkit.liveThreadShell(otherThreadId),
+            ],
+          }),
+        ),
+      ),
+    ),
+  );
+});
 
 it("bounds public command rejections and redacts internal dispatch causes", () => {
   const command = { commandId: CommandId.make("mcp-core-command"), commandType: "thread.settle" };

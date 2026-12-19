@@ -9,29 +9,53 @@ import {
   type ThreadConstitutionContent,
 } from "./index.ts";
 
-// A `gh` token anywhere in a command counts, so wrappers such as `bash -c`, `xargs`, and `sudo`
-// stay covered. The cost is a false block on a line that only names the command.
+// A merge counts when `gh` runs in command position: at the start of a command, after a
+// wrapper such as `sudo`, `env`, or `xargs`, or inside a nested shell script or substitution.
 const MERGES = [
-  "echo gh pr merge",
   'bash -c "gh pr merge 7"',
+  "sh -c 'gh pr merge 7'",
+  'bash -lc "cd repo && gh pr merge 7"',
+  `bash -c "bash -c 'gh pr merge 7'"`,
+  'pwsh -c "gh pr merge 7"',
+  'powershell -Command "gh pr merge 7"',
+  "pwsh -Command gh pr merge 7",
+  "cmd /c gh pr merge 7",
   "xargs gh pr merge",
   "sudo gh pr merge 7",
+  "sudo -u bot gh pr merge 7",
+  "timeout 30 gh pr merge 7",
+  "env GH_TOKEN=x gh pr merge 7",
+  "GH_TOKEN=x gh pr merge 7",
+  "gh pr merge",
   "gh pr merge 7 --squash",
+  "gh pr merge 7 2>&1",
   "gh --repo acme/app pr merge 7",
+  "gh -R o/r pr merge",
   "gh -R acme/app pr merge 7 --admin",
   "gh --hostname github.com pr merge 7",
   "gh.exe pr merge 7",
   "/usr/bin/gh pr merge 7",
+  "C:\\tools\\gh.exe pr merge 7",
+  '"C:/Program Files/GitHub CLI/gh.exe" pr merge 7',
+  "& gh pr merge 7",
   "gh api -X PUT repos/acme/app/pulls/7/merge",
   "gh api --method PUT /repos/acme/app/pulls/{number}/merge",
   "git push && gh pr merge 7",
+  "foo && gh pr merge 7",
   "true || gh pr merge 7",
   "echo ok; gh pr merge 7",
+  "echo ok | gh pr merge 7",
+  "(gh pr merge 7)",
+  "if true; then gh pr merge 7; fi",
+  "$(gh pr merge 7)",
   "echo $(gh pr merge 7)",
+  'echo "$(gh pr merge 7)"',
   "echo `gh pr merge 7`",
   "cd repo\ngh pr merge 7",
   "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
   "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
+  // An unterminated quote falls back to the loose scan, so it still blocks.
+  'echo "oops && gh pr merge 7',
 ];
 
 const SAFE = [
@@ -40,6 +64,16 @@ const SAFE = [
   "gh api repos/acme/app/pulls/7",
   "git merge main",
   "gh pr create --title merge",
+  'git commit -m "close gh pr merge"',
+  'git commit -m "fix: gh pr merge 7 && done"',
+  'grep -rn "gh pr merge" .',
+  'echo "gh pr merge"',
+  "echo gh pr merge",
+  "echo 'gh pr merge 7'",
+  "echo '$(gh pr merge 7)'",
+  'rg "gh api repos/a/b/pulls/7/merge"',
+  'git log --grep="gh pr merge"',
+  "bash scripts/check.sh",
 ];
 
 describe("F1 raw GitHub merge detection", () => {

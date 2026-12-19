@@ -13,38 +13,19 @@ const GOVERNANCE_SPAWN_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Tools a thread without write authority may not call. They change code, branches, pull
- * requests, merges, constitutions, worktrees, projects, settings, or other threads. Reporting
- * (`deva_thread_send`, `deva_submit_output`), review (`pull_request_review`,
- * `pull_request_respond`), and settling the caller's own thread stay allowed.
+ * The only tools without a read-only annotation that a thread without write authority may call:
+ * it reports to its parent, submits output, and reviews or replies on a pull request. The gate
+ * refuses every other such tool, so a new tool stays refused until someone lists it here.
  */
-const GOVERNANCE_WRITE_TOOLS: ReadonlySet<string> = new Set([
-  ...GOVERNANCE_SPAWN_TOOLS,
-  "deva_governance_merge_execute",
-  "pull_request_merge",
-  "pull_request_create",
-  "pull_request_update",
-  "ci_rerun",
-  "deva_thread_constitution_update",
-  "deva_thread_configure",
-  "deva_thread_update",
-  "deva_thread_handoff",
-  "deva_thread_group",
-  "deva_queue",
-  "deva_worktree_handoff",
-  "deva_project_create",
-  "deva_project_update",
-  "deva_project_delete",
-  "deva_project_clone",
-  "deva_import_local_t3_run",
-  "deva_import_peer_pull",
-  "deva_import_cli_run",
-  "deva_environment_preferences_update",
-  "deva_mcp_server_update",
-  "deva_environment_link",
-  "deva_environment_unlink",
-  "deva_theme_set",
+const READ_ONLY_ROLE_REPORT_TOOLS: ReadonlySet<string> = new Set([
+  "deva_thread_send",
+  "deva_submit_output",
+  "pull_request_review",
+  "pull_request_respond",
 ]);
+
+/** A thread without write authority may call these tools only on its own thread. */
+const READ_ONLY_ROLE_SELF_TOOLS: ReadonlySet<string> = new Set(["deva_thread_organize"]);
 
 /**
  * Tools that merge on the host directly and skip the merge gate. A thread with a constitution
@@ -52,11 +33,18 @@ const GOVERNANCE_WRITE_TOOLS: ReadonlySet<string> = new Set([
  */
 const DIRECT_MERGE_TOOLS: ReadonlySet<string> = new Set(["pull_request_merge"]);
 
-/** Organizing is allowed only on the caller's own thread when the caller cannot write. */
-const SELF_ONLY_TOOLS: ReadonlySet<string> = new Set(["deva_thread_organize"]);
+/**
+ * A linked environment sees a forwarded call as an outside client, so it cannot check that the
+ * target thread descends from the caller. The gate refuses these tools for every thread caller.
+ */
+const LOCAL_LINEAGE_TOOLS: ReadonlySet<string> = new Set(["deva_thread_constitution_update"]);
 
 const refusal = (message: string) =>
   new OrchestratorMcpFailure({ code: "capability_denied", message });
+
+/** Older clients call the `t3_` names of the `deva_` tools. */
+const canonicalToolName = (toolName: string) =>
+  toolName.startsWith("t3_") ? `deva_${toolName.slice(3)}` : toolName;
 
 const targetThreadId = (params: unknown): ThreadId | undefined => {
   if (typeof params !== "object" || params === null) return undefined;
@@ -71,7 +59,7 @@ const readsOnly = (params: unknown) =>
 
 /**
  * The governance refusal for one MCP call, or undefined when the call may run. The server checks
- * it before every handler, so the header's server-enforced limits hold for every tool.
+ * it before every handler and before it forwards a call to a linked environment.
  */
 export function governanceToolRefusal(input: {
   readonly toolName: string;
@@ -81,11 +69,21 @@ export function governanceToolRefusal(input: {
   readonly authority: GovernanceAuthority;
   /** The thread has an active constitution. Threads without one keep the plain tool set. */
   readonly governed: boolean;
+  /** The tool carries the `Tool.Readonly` annotation. */
+  readonly readOnlyTool: boolean;
+  /** The call goes to a linked environment. */
+  readonly remote: boolean;
 }): OrchestratorMcpFailure | undefined {
-  const { toolName, authority, roleLabel } = input;
+  const { authority, roleLabel } = input;
+  const toolName = canonicalToolName(input.toolName);
   if (input.governed && DIRECT_MERGE_TOOLS.has(toolName)) {
     return refusal(
       `This thread has a constitution, so ${toolName} is refused. Merge through deva_governance_merge_execute, which checks the merge gate.`,
+    );
+  }
+  if (input.remote && LOCAL_LINEAGE_TOOLS.has(toolName)) {
+    return refusal(
+      `${toolName} is refused in a linked environment, because that environment cannot check the thread lineage. Ask the user to change it there.`,
     );
   }
   if (toolName === "deva_thread_transfer" && readsOnly(input.params)) return undefined;
@@ -94,17 +92,16 @@ export function governanceToolRefusal(input: {
       `The ${roleLabel} role cannot spawn threads, tasks, or runs, so ${toolName} is refused. Report back to your parent instead.`,
     );
   }
-  if (authority.canWrite) return undefined;
-  if (GOVERNANCE_WRITE_TOOLS.has(toolName)) {
-    return refusal(
-      `The ${roleLabel} role is read-only, so ${toolName} is refused. Reporting, review, and settling this thread stay allowed.`,
-    );
-  }
-  if (SELF_ONLY_TOOLS.has(toolName)) {
+  if (authority.canWrite || input.readOnlyTool) return undefined;
+  if (READ_ONLY_ROLE_REPORT_TOOLS.has(toolName)) return undefined;
+  if (READ_ONLY_ROLE_SELF_TOOLS.has(toolName)) {
     const target = targetThreadId(input.params);
-    if (target !== undefined && target !== input.callerThreadId) {
-      return refusal(`The ${roleLabel} role is read-only, so it can organize only its own thread.`);
+    if (!input.remote && (target === undefined || target === input.callerThreadId)) {
+      return undefined;
     }
+    return refusal(`The ${roleLabel} role is read-only, so it can organize only its own thread.`);
   }
-  return undefined;
+  return refusal(
+    `The ${roleLabel} role is read-only, so ${toolName} is refused. Reporting, review, and settling this thread stay allowed.`,
+  );
 }

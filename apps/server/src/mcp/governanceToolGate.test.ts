@@ -8,20 +8,74 @@ import {
   type GovernanceAuthority,
   type GovernanceRoleId,
 } from "@deva/contracts";
+import { DEVA_TOOL_TO_TOOLKIT } from "@deva/shared/environmentTemplates";
 import { assert, describe, it } from "@effect/vitest";
 
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import { Tool } from "effect/ai";
 
 import { runtimePolicyForTurn } from "../orchestration-v2/ThreadConstitutionService.ts";
 import { governanceToolRefusal } from "./governanceToolGate.ts";
+import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
+import { CoordinatorQueuesToolkit } from "./toolkits/coordinatorQueues/tools.ts";
+import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
+import { EventToolkit } from "./toolkits/events/tools.ts";
+import { ExternalImportToolkit } from "./toolkits/externalImport/tools.ts";
+import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
+import { HtmlToolkit } from "./toolkits/html/tools.ts";
+import { IssuesToolkit } from "./toolkits/issues/tools.ts";
+import { MemoryToolkit } from "./toolkits/memory/tools.ts";
+import { MessageToolkit } from "./toolkits/message/tools.ts";
+import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
+import { ProjectToolkit } from "./toolkits/project/tools.ts";
+import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
+import { SkillsToolkit } from "./toolkits/skills/tools.ts";
+import { ThemeToolkit } from "./toolkits/theme/tools.ts";
+import { ThreadToolkit } from "./toolkits/thread/tools.ts";
+import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
+import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
+import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 
 const CALLER = ThreadId.make("thread-caller");
+
+/** Every tool the MCP server serves, by name. */
+const SERVED_TOOLKITS: ReadonlyArray<{ readonly tools: Readonly<Record<string, Tool.Any>> }> = [
+  AttachmentToolkit,
+  CoordinatorQueuesToolkit,
+  EnvironmentToolkit,
+  EventToolkit,
+  ExternalImportToolkit,
+  HomeWidgetToolkit,
+  HtmlToolkit,
+  IssuesToolkit,
+  MemoryToolkit,
+  MessageToolkit,
+  OrchestratorToolkit,
+  ProjectToolkit,
+  PullRequestsToolkit,
+  SkillsToolkit,
+  ThemeToolkit,
+  ThreadToolkit,
+  ToolSearchToolkit,
+  WorkflowToolkit,
+  WorktreeToolkit,
+];
+const SERVED_TOOLS: ReadonlyMap<string, Tool.Any> = new Map(
+  SERVED_TOOLKITS.flatMap((toolkit) => Object.entries(toolkit.tools)),
+);
+
+const isReadOnlyTool = (toolName: string) => {
+  const tool = SERVED_TOOLS.get(toolName);
+  return tool !== undefined && Context.get(tool.annotations, Tool.Readonly);
+};
 
 const refused = (
   toolName: string,
   authority: GovernanceAuthority,
   params: unknown = {},
   governed = false,
+  remote = false,
 ): string | undefined =>
   governanceToolRefusal({
     toolName,
@@ -30,6 +84,8 @@ const refused = (
     roleLabel: "Test",
     authority,
     governed,
+    readOnlyTool: isReadOnlyTool(toolName),
+    remote,
   })?.message;
 
 const roleAuthority = (role: GovernanceRoleId) =>
@@ -45,7 +101,13 @@ describe("F4 governance tool gate", () => {
     "deva_project_update",
   ];
   const spawnTools = ["delegate_task", "create_threads", "deva_thread_launch", "deva_workflow"];
-  const reportTools = ["deva_thread_send", "deva_submit_output", "pull_request_review"];
+  const reportTools = [
+    "deva_thread_send",
+    "t3_thread_send",
+    "deva_submit_output",
+    "pull_request_review",
+    "pull_request_respond",
+  ];
 
   it.each(["reviewer", "worker"] as const)("the %s role cannot spawn", (role) => {
     for (const tool of spawnTools) assert.isDefined(refused(tool, roleAuthority(role)), tool);
@@ -100,6 +162,84 @@ describe("F4 governance tool gate", () => {
     });
     assert.isDefined(refused("delegate_task", authority));
     assert.isUndefined(refused("pull_request_create", authority));
+  });
+});
+
+describe("M1 read-only role allowlist", () => {
+  const reviewer = roleAuthority("reviewer");
+  const OTHER = ThreadId.make("thread-other");
+  /** Spelled out here, so a change to the gate's own list fails this test. */
+  const EXPECTED_WRITE_ALLOWLIST = new Set([
+    "deva_thread_send",
+    "deva_submit_output",
+    "pull_request_review",
+    "pull_request_respond",
+  ]);
+
+  it("covers every served tool", () => {
+    assert.deepStrictEqual(
+      [...SERVED_TOOLS.keys()].toSorted(),
+      // `tool_search` registers outside the toolkit map, so the map does not name it.
+      [...Object.keys(DEVA_TOOL_TO_TOOLKIT), "tool_search"].toSorted(),
+    );
+  });
+
+  it("refuses every tool without a read-only annotation outside the allowlist", () => {
+    const allowed: Array<string> = [];
+    for (const toolName of SERVED_TOOLS.keys()) {
+      if (refused(toolName, reviewer, { threadId: OTHER }) === undefined) allowed.push(toolName);
+    }
+    const expected = [...SERVED_TOOLS.keys()].filter(
+      (toolName) => isReadOnlyTool(toolName) || EXPECTED_WRITE_ALLOWLIST.has(toolName),
+    );
+    assert.deepStrictEqual(allowed.toSorted(), expected.toSorted());
+  });
+
+  it.each([
+    "deva_thread_interrupt",
+    "deva_thread_force_stop",
+    "task_cancel",
+    "link_pull_request",
+    "unlink_pull_request",
+    "watch_pull_request",
+    "create_issue",
+    "set_issue_state",
+    "deva_widget_set",
+    "deva_widget_delete",
+    "write_pull_request_guides",
+    "deva_fact_add",
+    "deva_fact_retire",
+    "pull_request_merge",
+    "deva_governance_merge_execute",
+    "an_unknown_tool",
+  ])("refuses %s for a reviewer", (toolName) => {
+    assert.isDefined(refused(toolName, reviewer, { threadId: OTHER }), toolName);
+  });
+
+  it("lets a reviewer report and settle itself, but not organize another thread", () => {
+    assert.isUndefined(refused("deva_thread_send", reviewer, { threadId: OTHER }));
+    assert.isUndefined(refused("deva_thread_organize", reviewer, { action: "settle" }));
+    assert.isUndefined(
+      refused("t3_thread_organize", reviewer, { action: "settle", threadId: CALLER }),
+    );
+    assert.isDefined(refused("deva_thread_organize", reviewer, { threadId: OTHER }));
+    assert.isDefined(refused("t3_thread_organize", reviewer, { threadId: OTHER }));
+    assert.isDefined(refused("deva_thread_interrupt", reviewer, { threadId: OTHER }));
+  });
+
+  it("refuses a constitution update in a linked environment for every role", () => {
+    for (const role of ["owner", "orch", "worker", "reviewer", "none"] as const) {
+      assert.isDefined(
+        refused("deva_thread_constitution_update", roleAuthority(role), {}, false, true),
+        role,
+      );
+    }
+    // Here the handler checks the lineage, so a role that can write keeps the tool.
+    assert.isUndefined(refused("deva_thread_constitution_update", roleAuthority("owner")));
+  });
+
+  it("refuses organizing a thread in a linked environment for a reviewer", () => {
+    assert.isDefined(refused("deva_thread_organize", reviewer, {}, false, true));
   });
 });
 
