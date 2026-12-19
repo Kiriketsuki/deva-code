@@ -62,7 +62,9 @@ vi.mock("../state/session", () => ({
   readEnvironmentScopeDenied: (environmentId: string) => !state.granted.has(environmentId),
 }));
 vi.mock("../state/entities", () => ({
+  readEnvironmentProviders: () => null,
   readEnvironmentServerConfigLoaded: () => true,
+  readEnvironmentSettings: () => null,
   readEnvironmentSupportsAutoSettleOptOut: () => true,
   readThreadShell: () => ({
     id: "thread",
@@ -86,7 +88,9 @@ vi.mock("../state/threadHandoff", () => ({
   readCanMoveThreads: () => false,
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
-vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: "metadata" } }));
+vi.mock("../state/threads", () => ({
+  threadEnvironment: { updateMetadata: "metadata", setToolOverrides: "tool-overrides" },
+}));
 vi.mock("../state/use-atom-command", () => ({
   useAtomCommand: () => async () => {
     recordEffect("metadata");

@@ -2,25 +2,40 @@ import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
-import { settlePromise, squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
+import {
+  threadRuntimeIsActive,
+  type EnvironmentThreadShell,
+} from "@deva/client-runtime/state/shell";
+import { errorDisplayMessage } from "@deva/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@deva/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { isSkillReloadCommand } from "@deva/client-runtime/providerSkills";
 import { serverEnvironment } from "../../state/server";
+import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomValue } from "@effect/atom-react";
 import { clampFileAttachmentUploadBytes } from "@deva/client-runtime/state/attachments";
 import { pastedTextDisposition, replaceTextSelection } from "@deva/client-runtime/text-paste";
 import {
   AuthOrchestrationOperateScope,
+  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type EnvironmentId,
   type MessageId,
   type ModelSelection,
   type ServerConfig as T3ServerConfig,
+  type ThreadToolOverrides,
   type UsageLimitsReport,
 } from "@deva/contracts";
+import {
+  findJitUnlockableComposerSkills,
+  resolveEffectiveEnvironmentTemplate,
+} from "@deva/shared/environmentTemplates";
 import {
   collectProviderUsageLimits,
   hasProviderUsageLimits,
@@ -31,7 +46,7 @@ import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/n
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
-import { Keyboard, Platform, View } from "react-native";
+import { Keyboard, Platform, Pressable, View } from "react-native";
 import { composerImageGallery } from "../../lib/composerImageGallery";
 import { filePreviewGallery } from "../../lib/filePreviewGallery";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
@@ -63,7 +78,8 @@ import type { ComposerDocumentAttachment } from "../../lib/composerContext";
 import { useProject, useProjects, useVisibleThreadShells } from "../../state/entities";
 import { useMentionableEnvironments } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
-import { useEnvironmentScopeDenied } from "../../state/session";
+import { readEnvironmentScope, useEnvironmentScopeDenied } from "../../state/session";
+import { pinSkillInToolOverrides } from "../../lib/threadToolOverrides";
 import { scopeProjectRef } from "@deva/client-runtime/environment";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -141,6 +157,9 @@ export interface ThreadComposerProps {
   readonly connectionState: RemoteClientConnectionState;
   readonly environmentLabel: string | null;
   readonly selectedThread: EnvironmentThreadShell;
+  readonly threadToolOverrides?: ThreadToolOverrides;
+  readonly onPinDraftSkill?: (skillName: string) => void;
+  readonly disableKeepJitSkill?: boolean;
   readonly reportedModelSelection?: ModelSelection | null;
   readonly hasCompactableConversation: boolean;
   /** Set while the next send compacts the thread first. */
@@ -366,6 +385,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
+  const setToolOverrides = useAtomCommand(threadEnvironment.setToolOverrides, {
+    label: "keep skill for thread",
+    reportFailure: false,
+  });
+  const [pinningSkill, setPinningSkill] = useState<string | null>(null);
   // Updating a queued message saves `/usage-limits` as its text.
   const usageLimitsOffered =
     queuedEdit === null &&
@@ -719,6 +743,93 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     </View>
   );
 
+  const effectiveToolOverrides =
+    props.threadToolOverrides ?? props.selectedThread.source.toolOverrides;
+  const activeTemplate = props.serverConfig
+    ? resolveEffectiveEnvironmentTemplate(
+        props.serverConfig.settings,
+        props.selectedThread.projectId,
+        effectiveToolOverrides,
+      )
+    : null;
+  const projectDisabledSkills =
+    props.serverConfig?.settings.projectSettingsOverrides[props.selectedThread.projectId]
+      ?.disabledSkills;
+  const jitSkills =
+    activeTemplate !== null
+      ? findJitUnlockableComposerSkills({
+          text: draftMessage,
+          template: activeTemplate,
+          baselineDisabledSkills: props.serverConfig?.settings.disabledSkills,
+          projectDisabledSkills,
+          threadOverrides: effectiveToolOverrides,
+        })
+      : [];
+  const isThreadWorking =
+    props.activeThreadBusy || threadRuntimeIsActive(props.selectedThread.runtime);
+  const keepSkillDisabled =
+    composerLocked ||
+    pinningSkill !== null ||
+    (props.isDraft
+      ? props.onPinDraftSkill === undefined
+      : props.disableKeepJitSkill === true ||
+        isThreadWorking ||
+        !props.canOperateThread ||
+        props.connectionState !== "connected");
+  const keepSkillAccessibilityHint = props.isDraft
+    ? gt`Pins this skill to the new thread without changing the template.`
+    : isThreadWorking
+      ? gt`Wait for the active turn to finish before keeping this skill for the thread.`
+      : !props.canOperateThread
+        ? gt`This connection cannot change thread skills.`
+        : gt`Pins this skill to the thread without changing the template.`;
+  const handleKeepSkillForThread = (skillName: string) => {
+    if (keepSkillDisabled) return;
+    if (props.isDraft) {
+      props.onPinDraftSkill?.(skillName);
+      return;
+    }
+    if (!readEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope)) {
+      return;
+    }
+    setPinningSkill(skillName);
+    const nextOverrides = pinSkillInToolOverrides(effectiveToolOverrides, skillName);
+    void setToolOverrides({
+      environmentId: props.environmentId,
+      input: {
+        threadId: props.selectedThread.id,
+        toolOverrides: nextOverrides,
+      },
+    })
+      .then((result) => {
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          Dialog.alert(
+            gt`Could not keep skill for thread`,
+            errorDisplayMessage(error, messages) ?? String(error),
+          );
+        }
+      })
+      .finally(() => {
+        setPinningSkill((current) => (current === skillName ? null : current));
+      });
+  };
+  const templateControl =
+    activeTemplate !== null && activeTemplate.id !== DEFAULT_ENVIRONMENT_TEMPLATE_ID ? (
+      <ComposerInlineControl
+        size={usesLargeControls ? "large" : "regular"}
+        icon="square.grid.2x2"
+        label={activeTemplate.name}
+        iconOnly={!compactEditor.isExpanded}
+        selected
+        showChevron={false}
+        maxWidth={130}
+        accessibilityLabel={gt`Environment template: ${{ name: activeTemplate.name }}`}
+        accessibilityHint={gt`Opens thread settings to change the template`}
+        onPress={openSettings}
+      />
+    ) : null;
+
   const compactBeforeSend =
     props.compactBeforeSend && !showResumeAction && queuedEdit === null
       ? props.compactBeforeSend
@@ -837,6 +948,68 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               </Text>
             </View>
           ) : null}
+          {jitSkills.length > 0 ? (
+            <View
+              className="gap-1.5 border-b border-border-subtle px-3.5 pb-2 pt-1.5"
+              testID="composer-jit-skill-strip"
+            >
+              {jitSkills.map((skillName) => {
+                const isSaving = pinningSkill === skillName;
+                return (
+                  <View key={skillName} className="flex-row items-center justify-between gap-2">
+                    <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+                      <SymbolView
+                        name="bolt.circle"
+                        size={13}
+                        tintColorClassName="accent-icon"
+                        type="monochrome"
+                      />
+                      <Text
+                        className="shrink text-xs font-t3-medium text-foreground"
+                        numberOfLines={1}
+                      >
+                        {`$${skillName}`}
+                      </Text>
+                      <Text className="shrink-0 text-xs text-foreground-muted" numberOfLines={1}>
+                        <T>One-turn unlock</T>
+                      </Text>
+                    </View>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={gt`Keep ${{ skill: `$${skillName}` }} for thread`}
+                      accessibilityHint={keepSkillAccessibilityHint}
+                      accessibilityState={{
+                        disabled: keepSkillDisabled,
+                        busy: isSaving,
+                      }}
+                      disabled={keepSkillDisabled}
+                      hitSlop={6}
+                      onPress={() => handleKeepSkillForThread(skillName)}
+                      className="shrink-0 flex-row items-center gap-1 rounded-full border border-border-subtle bg-subtle px-2.5 py-1 active:opacity-70"
+                      style={{ opacity: keepSkillDisabled ? 0.45 : 1 }}
+                    >
+                      <SymbolView
+                        name="pin"
+                        size={11}
+                        tintColorClassName={keepSkillDisabled ? "accent-icon-muted" : "accent-icon"}
+                        type="monochrome"
+                      />
+                      <Text
+                        className={
+                          keepSkillDisabled
+                            ? "text-xs font-t3-medium text-foreground-muted"
+                            : "text-xs font-t3-medium text-foreground"
+                        }
+                        numberOfLines={1}
+                      >
+                        {isSaving ? <T>Keeping…</T> : <T>Keep for thread</T>}
+                      </Text>
+                    </Pressable>
+                  </View>
+                );
+              })}
+            </View>
+          ) : null}
           <View
             onLayout={(event) => {
               compactEditor.onRowLayout(event);
@@ -861,7 +1034,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     minWidth:
                       compactEditor.isExpanded ||
                       stripAttachments.length > 0 ||
-                      compactControl !== null
+                      compactControl !== null ||
+                      templateControl !== null
                         ? 0
                         : INLINE_EDITOR_MIN_WIDTH,
                   },
@@ -1049,6 +1223,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   className="min-w-0 shrink flex-row items-center"
                   entering={compactEditor.toolbarControlsEntering}
                 >
+                  {templateControl}
                   {compactControl}
                   {modelControl}
                 </Animated.View>

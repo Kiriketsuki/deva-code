@@ -15,12 +15,14 @@ import {
   ProviderInteractionMode,
   RuntimeMode,
   ThreadId,
+  ThreadToolOverrides,
   type ModelSelection as ModelSelectionType,
   type ProjectId as ProjectIdType,
   type ProviderInteractionMode as ProviderInteractionModeType,
   type RuntimeMode as RuntimeModeType,
   type ServerProvider,
   type ServerProviderModel,
+  type ThreadToolOverrides as ThreadToolOverridesType,
 } from "@deva/contracts";
 import {
   shouldRetryThreadOutboxDelivery,
@@ -74,6 +76,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   freshContext: Schema.optional(Schema.Boolean),
   runtimeMode: Schema.optional(RuntimeMode),
   interactionMode: Schema.optional(ProviderInteractionMode),
+  toolOverrides: Schema.optional(ThreadToolOverrides),
   creation: Schema.optional(QueuedThreadCreationSchema),
   createdAt: IsoDateTime,
 });
@@ -108,6 +111,7 @@ export interface QueuedThreadMessage {
   readonly modelSelection?: ModelSelectionType;
   readonly runtimeMode?: RuntimeModeType;
   readonly interactionMode?: ProviderInteractionModeType;
+  readonly toolOverrides?: ThreadToolOverridesType;
   /** Captured at enqueue because draining may occur long after the tap. */
   readonly dispatchMode?: ComposerDispatchMode;
   /** Sends "When you return"'s `/compact` ahead of the message, which queues behind it. */

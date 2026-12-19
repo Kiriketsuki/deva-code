@@ -270,6 +270,8 @@ export interface ProviderSessionManagerV2Shape {
     readonly resumeFromSession?: OrchestrationV2ProviderSession;
     readonly initialNativeThreadId?: string;
     readonly initialProviderItemIdentityVersion?: 2;
+    /** Explicit `$skill` mentions from a direct human turn to unlock for this turn only. */
+    readonly jitUnlockedSkills?: ReadonlyArray<string>;
   }) => Effect.Effect<ProviderAdapter.ProviderAdapterSessionRuntime, ProviderSessionManagerV2Error>;
   /** Refuses, before any workspace change, a session `open` would refuse for its driver. */
   readonly checkCompatible: (input: {
@@ -363,6 +365,8 @@ interface LiveSessionEntry {
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
   readonly mcpCredentialIdByThread: ReadonlyMap<ThreadId, string>;
+  /** Last resolved tools fingerprint per thread; a mismatch means template/settings changed since open. */
+  readonly toolsFingerprintByThread: ReadonlyMap<ThreadId, string>;
   readonly supportsMultipleProviderThreads: boolean;
   readonly viewedIdlePolicy: ProviderAdapter.ViewedIdlePolicy | undefined;
   readonly runtime: ProviderAdapter.ProviderAdapterSessionRuntime;
@@ -541,7 +545,12 @@ export const layerWithOptions = (
             missing: expanded.missing,
           });
         }
-        return agentTools(expanded.servers, tools.disabledSkills, tools.disabledAgentMcpServers);
+        return agentTools(
+          expanded.servers,
+          tools.disabledSkills,
+          tools.disabledAgentMcpServers,
+          tools,
+        );
       });
       const eventSink = yield* EventSink.EventSinkV2;
       const commandOutput = yield* CommandOutputHub.CommandOutputHub;
@@ -578,7 +587,7 @@ export const layerWithOptions = (
             Effect.orElseSucceed(() => false),
           );
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
-        function* (threadId: ThreadId) {
+        function* (threadId: ThreadId, jitUnlockedSkills?: ReadonlyArray<string>) {
           if (Option.isNone(serverSettings))
             return {
               mcpProject: undefined,
@@ -601,7 +610,9 @@ export const layerWithOptions = (
               mcpProject,
               tools: yield* withEnvironmentReferences(
                 threadId,
-                resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
+                resolveAgentTools(settings, thread.projectId, thread.toolOverrides, {
+                  jitUnlockedSkills,
+                }),
               ),
             };
           }).pipe(
@@ -628,9 +639,30 @@ export const layerWithOptions = (
                   ),
                   Effect.orElseSucceed(() => []),
                 );
+                // Fail closed: strip any one-turn JIT unlocks from cached policy on read errors.
+                const fallbackMeta =
+                  lastTools?.skillPolicy?.jitUnlockedSkills !== undefined &&
+                  lastTools.skillPolicy.jitUnlockedSkills.length > 0
+                    ? (() => {
+                        const jitSet = new Set(
+                          lastTools.skillPolicy.jitUnlockedSkills.map((name) => name.toLowerCase()),
+                        );
+                        const { jitUnlockedSkills: _dropped, ...basePolicy } =
+                          lastTools.skillPolicy;
+                        return {
+                          ...lastTools,
+                          skillPolicy: {
+                            ...basePolicy,
+                            allowedSkills: basePolicy.allowedSkills.filter(
+                              (name) => !jitSet.has(name.toLowerCase()),
+                            ),
+                          },
+                        };
+                      })()
+                    : lastTools;
                 return {
                   mcpProject: undefined,
-                  tools: agentTools([], [...lastKnown, ...threadOff], serversOff),
+                  tools: agentTools([], [...lastKnown, ...threadOff], serversOff, fallbackMeta),
                 };
               }),
             ),
@@ -730,6 +762,7 @@ export const layerWithOptions = (
       interface PreparedMcpCredential {
         readonly mcpCredentialId: string | undefined;
         readonly issued: boolean;
+        readonly toolsFingerprint: string;
       }
       /** ACP and OpenCode consume credentials during openSession; reserve them against revocation until publication. */
       const mcpCredentialReservations = new Map<string, number>();
@@ -793,12 +826,13 @@ export const layerWithOptions = (
       const prepareMcpSession = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
+        jitUnlockedSkills?: ReadonlyArray<string>,
       ): Effect.Effect<PreparedMcpCredential> =>
         mcpPrepareLock.withLock(
           threadId,
           Effect.gen(function* () {
             // Live providers build MCP clients once; reuse credentials across workspace handoffs.
-            const { mcpProject, tools } = yield* agentAccessSettings(threadId);
+            const { mcpProject, tools } = yield* agentAccessSettings(threadId, jitUnlockedSkills);
             const capabilities = new Set<import("../mcp/McpInvocationContext.ts").McpCapability>([
               "orchestration",
               "worktree",
@@ -865,7 +899,11 @@ export const layerWithOptions = (
                     ),
                   ),
                 );
-                return { mcpCredentialId: existing.providerSessionId, issued: false };
+                return {
+                  mcpCredentialId: existing.providerSessionId,
+                  issued: false,
+                  toolsFingerprint: tools.fingerprint,
+                };
               }
               dropMcpCredentialReservation(threadId, existing.providerSessionId);
             }
@@ -905,7 +943,11 @@ export const layerWithOptions = (
                 ),
             });
             reserveMcpCredential(threadId, credential.config.providerSessionId);
-            return { mcpCredentialId: credential.config.providerSessionId, issued: true };
+            return {
+              mcpCredentialId: credential.config.providerSessionId,
+              issued: true,
+              toolsFingerprint: tools.fingerprint,
+            };
           }),
         );
       const clearMcpSession = (threadId: ThreadId, mcpCredentialId?: string) =>
@@ -2127,11 +2169,14 @@ export const layerWithOptions = (
           attachedThreadIds.delete(input.threadId);
           const loadedProviderThreadKeyByThread = new Map(entry.loadedProviderThreadKeyByThread);
           loadedProviderThreadKeyByThread.delete(input.threadId);
+          const toolsFingerprintByThread = new Map(entry.toolsFingerprintByThread);
+          toolsFingerprintByThread.delete(input.threadId);
           const updated = new Map(current);
           updated.set(key, {
             ...entry,
             attachedThreadIds,
             loadedProviderThreadKeyByThread,
+            toolsFingerprintByThread,
           });
           return updated;
         });
@@ -2191,6 +2236,7 @@ export const layerWithOptions = (
         readonly providerSessionId: ProviderSessionId;
         readonly threadId: ThreadId;
         readonly providerInstanceId: ProviderInstanceId;
+        readonly jitUnlockedSkills?: ReadonlyArray<string>;
       }) =>
         Effect.suspend(() => {
           let attachedTo: ProviderAdapter.ProviderAdapterSessionRuntime | undefined;
@@ -2210,26 +2256,35 @@ export const layerWithOptions = (
               Effect.uninterruptible,
             );
             if (attached !== undefined) {
-              const prepared = yield* prepareMcpSession(input.threadId, input.providerInstanceId);
+              const prepared = yield* prepareMcpSession(
+                input.threadId,
+                input.providerInstanceId,
+                input.jitUnlockedSkills,
+              );
               preparedForCleanup = prepared;
-              if (prepared.mcpCredentialId !== undefined) {
-                const mcpCredentialId = prepared.mcpCredentialId;
-                const recorded = yield* Ref.modify(sessions, (current) => {
-                  const key = sessionKey(input.providerSessionId);
-                  const entry = current.get(key);
-                  if (entry === undefined || !entry.attachedThreadIds.has(input.threadId)) {
-                    return [false, current] as const;
-                  }
-                  const mcpCredentialIdByThread = new Map(entry.mcpCredentialIdByThread);
-                  mcpCredentialIdByThread.set(input.threadId, mcpCredentialId);
-                  const updated = new Map(current);
-                  updated.set(key, { ...entry, mcpCredentialIdByThread });
-                  return [true, updated] as const;
-                });
-                // Detached while preparing: its detach found no credential to end, so this does.
-                if (!recorded && Option.isSome(mcpGateway)) {
-                  yield* mcpGateway.value.revokeCredential(mcpCredentialId);
+              const recorded = yield* Ref.modify(sessions, (current) => {
+                const key = sessionKey(input.providerSessionId);
+                const entry = current.get(key);
+                if (entry === undefined || !entry.attachedThreadIds.has(input.threadId)) {
+                  return [false, current] as const;
                 }
+                const mcpCredentialIdByThread = new Map(entry.mcpCredentialIdByThread);
+                if (prepared.mcpCredentialId !== undefined) {
+                  mcpCredentialIdByThread.set(input.threadId, prepared.mcpCredentialId);
+                }
+                const toolsFingerprintByThread = new Map(entry.toolsFingerprintByThread);
+                toolsFingerprintByThread.set(input.threadId, prepared.toolsFingerprint);
+                const updated = new Map(current);
+                updated.set(key, { ...entry, mcpCredentialIdByThread, toolsFingerprintByThread });
+                return [true, updated] as const;
+              });
+              // Detached while preparing: its detach found no credential to end, so this does.
+              if (
+                !recorded &&
+                prepared.mcpCredentialId !== undefined &&
+                Option.isSome(mcpGateway)
+              ) {
+                yield* mcpGateway.value.revokeCredential(prepared.mcpCredentialId);
               }
               const entry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
               if (entry !== undefined) {
@@ -3595,14 +3650,77 @@ export const layerWithOptions = (
                     cause: `Provider ${existing.runtime.driver} does not support attaching multiple app threads to one session.`,
                   });
                 }
-                if (!attached) yield* agentScope.clear(input.threadId);
-                yield* ensureThreadAttached({
-                  providerSessionId: input.providerSessionId,
-                  threadId: input.threadId,
-                  providerInstanceId: existing.runtime.instanceId,
-                });
-                yield* touchActivity(input.providerSessionId);
-                return existing.exposedRuntime;
+                const previousFingerprint = existing.toolsFingerprintByThread.get(input.threadId);
+                const currentToolsFingerprint =
+                  attached && previousFingerprint !== undefined
+                    ? (yield* agentAccessSettings(input.threadId, input.jitUnlockedSkills)).tools
+                        .fingerprint
+                    : undefined;
+                const toolsStale =
+                  previousFingerprint !== undefined &&
+                  currentToolsFingerprint !== undefined &&
+                  currentToolsFingerprint !== previousFingerprint;
+                if (
+                  toolsStale &&
+                  existing.busyTurns.size === 0 &&
+                  (!existing.supportsMultipleProviderThreads ||
+                    existing.attachedThreadIds.size === 1)
+                ) {
+                  yield* releaseEntry({
+                    providerSessionId: input.providerSessionId,
+                    reason: "manual_shutdown",
+                    detail: "Thread tools or environment template changed.",
+                  }).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProviderSessionOpenError({
+                          instanceId: input.modelSelection.instanceId,
+                          providerSessionId: input.providerSessionId,
+                          cause,
+                        }),
+                    ),
+                  );
+                } else {
+                  if (toolsStale) {
+                    // Shared session with sibling threads: refresh this thread's MCP tools and force a fresh resume.
+                    const refreshed = yield* prepareMcpSession(
+                      input.threadId,
+                      existing.runtime.instanceId,
+                      input.jitUnlockedSkills,
+                    );
+                    if (refreshed.mcpCredentialId !== undefined) {
+                      dropMcpCredentialReservation(input.threadId, refreshed.mcpCredentialId);
+                    }
+                    yield* Ref.update(sessions, (current) => {
+                      const currentEntry = current.get(key);
+                      if (currentEntry?.runtime !== existing.runtime) return current;
+                      const loadedProviderThreadKeyByThread = new Map(
+                        currentEntry.loadedProviderThreadKeyByThread,
+                      );
+                      loadedProviderThreadKeyByThread.delete(input.threadId);
+                      const toolsFingerprintByThread = new Map(
+                        currentEntry.toolsFingerprintByThread,
+                      );
+                      toolsFingerprintByThread.set(input.threadId, refreshed.toolsFingerprint);
+                      return new Map(current).set(key, {
+                        ...currentEntry,
+                        loadedProviderThreadKeyByThread,
+                        toolsFingerprintByThread,
+                      });
+                    });
+                  }
+                  if (!attached) yield* agentScope.clear(input.threadId);
+                  yield* ensureThreadAttached({
+                    providerSessionId: input.providerSessionId,
+                    threadId: input.threadId,
+                    providerInstanceId: existing.runtime.instanceId,
+                    ...(input.jitUnlockedSkills === undefined
+                      ? {}
+                      : { jitUnlockedSkills: input.jitUnlockedSkills }),
+                  });
+                  yield* touchActivity(input.providerSessionId);
+                  return existing.exposedRuntime;
+                }
               }
 
               const adapter = yield* lookupAdapter(target);
@@ -3610,6 +3728,7 @@ export const layerWithOptions = (
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,
+                input.jitUnlockedSkills,
               );
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;
@@ -3707,6 +3826,7 @@ export const layerWithOptions = (
                   mcpCredentialId === undefined
                     ? new Map()
                     : new Map([[input.threadId, mcpCredentialId]]),
+                toolsFingerprintByThread: new Map([[input.threadId, prepared.toolsFingerprint]]),
                 supportsMultipleProviderThreads: shared,
                 viewedIdlePolicy: shared ? viewedIdlePolicy : undefined,
                 runtime,
@@ -4011,6 +4131,8 @@ export const layerWithOptions = (
                 entry.loadedProviderThreadKeyByThread,
               );
               loadedProviderThreadKeyByThread.delete(input.threadId);
+              const toolsFingerprintByThread = new Map(entry.toolsFingerprintByThread);
+              toolsFingerprintByThread.delete(input.threadId);
               const mcpCredentialIdByThread =
                 input.revokeMcpCredential === true
                   ? (() => {
@@ -4031,6 +4153,7 @@ export const layerWithOptions = (
                 attachedThreadIds,
                 loadedProviderThreadKeyByThread,
                 mcpCredentialIdByThread,
+                toolsFingerprintByThread,
                 idleThreadUnloads,
               };
               const updated = new Map(current);

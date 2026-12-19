@@ -1,5 +1,9 @@
 import type {
+  DevaToolkitId,
+  DevaToolkitVisibility,
   EnvironmentId,
+  EnvironmentTemplateId,
+  EnvironmentTemplateMode,
   ProjectId,
   ProviderInstanceId,
   ResolvedMcpServer,
@@ -31,11 +35,31 @@ export function parseMcpToolExposureMode(
 }
 
 /**
- * The user's tools for one thread, resolved from settings and the thread's overrides when the
- * session is prepared. Adapters add the servers next to `deva-code` and hide
- * the skills where their provider can.
+ * Resolved skill allowlist policy for a session, consumed by provider adapters
+ * and exposed cleanly for central-skills-server (#41).
+ */
+export interface McpProviderSessionSkillPolicy {
+  readonly mode: EnvironmentTemplateMode;
+  readonly allowedSkills: ReadonlyArray<string>;
+  readonly allowedSkillTags: ReadonlyArray<string>;
+  readonly includeNativeSkills: boolean;
+  /** Human-invoked `$skill` names temporarily unlocked for this turn only (never mutates template). */
+  readonly jitUnlockedSkills?: ReadonlyArray<string>;
+}
+
+/**
+ * The user's tools for one thread, resolved from settings, environment template,
+ * and the thread's overrides when the session is prepared.
  */
 export interface McpProviderSessionTools {
+  /** Active environment template id (`"default"` when inherited/unspecified). */
+  readonly templateId?: EnvironmentTemplateId;
+  /** Resolved visibility for every Deva MCP toolkit; absent means default inherit behavior. */
+  readonly toolkitVisibility?: Readonly<Record<DevaToolkitId, DevaToolkitVisibility>>;
+  /** When true, adapters suppress provider-native user/local MCP servers where supported. */
+  readonly suppressNativeMcps?: boolean;
+  /** Clean skill allowlist/tag policy for provider adapters and central-skills-server. */
+  readonly skillPolicy?: McpProviderSessionSkillPolicy;
   /** Enabled servers with secrets materialized, sorted by name. */
   readonly servers: ReadonlyArray<ResolvedMcpServer>;
   /** Skill names hidden from the agent, sorted. */
@@ -43,8 +67,8 @@ export interface McpProviderSessionTools {
   /** Servers of the agent's own config the session skips, sorted; absent means none. */
   readonly disabledAgentMcpServers?: ReadonlyArray<string>;
   /**
-   * Changes whenever `servers` or `disabledSkills` do, without exposing a
-   * secret. Adapters compare it to decide when a live process is stale.
+   * Changes whenever template, servers, toolkits, or skill policy do, without exposing a
+   * secret. Session managers and adapters compare it to decide when a live process is stale.
    */
   readonly fingerprint: string;
 }

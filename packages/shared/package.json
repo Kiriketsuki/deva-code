@@ -228,6 +228,10 @@
       "types": "./src/agentTools.ts",
       "import": "./src/agentTools.ts"
     },
+    "./environmentTemplates": {
+      "types": "./src/environmentTemplates.ts",
+      "import": "./src/environmentTemplates.ts"
+    },
     "./backgroundActivitySettings": {
       "types": "./src/backgroundActivitySettings.ts",
       "import": "./src/backgroundActivitySettings.ts"

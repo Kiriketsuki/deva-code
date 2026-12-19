@@ -1,4 +1,6 @@
+import type { DevaToolkitId, DevaToolkitVisibility } from "@deva/contracts";
 import type { McpToolExposureMode } from "@deva/provider-core/server/mcpSession";
+import { toolkitForDevaTool } from "@deva/shared/environmentTemplates";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
@@ -41,12 +43,18 @@ export class McpToolExposure extends Context.Service<
     readonly search: (
       providerSessionId: string,
       query: string,
-      options?: { readonly mode?: McpToolExposureMode | undefined },
+      options?: {
+        readonly mode?: McpToolExposureMode | undefined;
+        readonly toolkitVisibility?:
+          | Readonly<Record<DevaToolkitId, DevaToolkitVisibility>>
+          | undefined;
+      },
     ) => Effect.Effect<ReadonlyArray<ListedTool>>;
     readonly isListed: (
       providerSessionId: string,
       tool: string,
       mode?: McpToolExposureMode,
+      toolkitVisibility?: Readonly<Record<DevaToolkitId, DevaToolkitVisibility>>,
     ) => boolean;
   }
 >()("deva/mcp/McpToolExposure") {}
@@ -101,13 +109,17 @@ export const make = (
       ) {
         terms.push("schedule_task");
       }
+      const toolkitVisibility = options?.toolkitVisibility;
       const found = tools()
-        .filter(
-          (tool) =>
-            tool.name !== TOOL_SEARCH &&
-            tool.name !== TOOL_CALL &&
-            (tool.isEnabled === undefined || tool.isEnabled()),
-        )
+        .filter((tool) => {
+          if (tool.name === TOOL_SEARCH || tool.name === TOOL_CALL) return false;
+          if (tool.isEnabled !== undefined && !tool.isEnabled()) return false;
+          if (toolkitVisibility !== undefined) {
+            const toolkit = toolkitForDevaTool(tool.name);
+            if (toolkit !== undefined && toolkitVisibility[toolkit] === "hidden") return false;
+          }
+          return true;
+        })
         .map((tool) => ({ tool, score: score(tool, terms) }))
         .filter((match) => match.score > 0)
         .sort((a, b) => b.score - a.score)
@@ -149,9 +161,15 @@ export const make = (
       }
       return found.map(({ name, description }) => ({ name, description }));
     }),
-    isListed: (providerSessionId, tool, mode = "deferred") =>
-      mode === "deferred-proxy"
+    isListed: (providerSessionId, tool, mode = "deferred", toolkitVisibility) => {
+      if (toolkitVisibility !== undefined) {
+        const toolkit = toolkitForDevaTool(tool);
+        if (toolkit !== undefined && toolkitVisibility[toolkit] === "hidden") return false;
+        if (toolkit !== undefined && toolkitVisibility[toolkit] === "eager") return true;
+      }
+      return mode === "deferred-proxy"
         ? PROXY_DIRECT_TOOLS.has(tool)
-        : DIRECT_TOOLS.has(tool) || loaded.get(providerSessionId)?.has(tool) === true,
+        : DIRECT_TOOLS.has(tool) || loaded.get(providerSessionId)?.has(tool) === true;
+    },
   });
 };

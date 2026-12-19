@@ -106,6 +106,8 @@ export interface CreateThreadInput extends CommandMetadata {
   readonly interactionMode: ProviderInteractionMode;
   readonly branch: string | null;
   readonly worktreePath: string | null;
+  readonly toolOverrides?: ThreadToolOverrides;
+  readonly group?: ThreadGroup;
 }
 
 export interface ThreadCommandInput extends CommandMetadata {
@@ -196,6 +198,8 @@ interface StartThreadBootstrap {
     readonly createdAt: string;
     /** The group the new thread starts in. */
     readonly group?: ThreadGroup;
+    /** Initial tool/template overrides applied when creating the thread. */
+    readonly toolOverrides?: ThreadToolOverrides;
   };
   /**
    * Avoids a round trip to fetch thread metadata when preparing a worktree for a loaded thread.
@@ -588,6 +592,8 @@ export const createThread = Effect.fn("EnvironmentCommands.createThread")(functi
     interactionMode: input.interactionMode,
     branch: input.branch,
     worktreePath: input.worktreePath,
+    ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
+    ...(input.group === undefined ? {} : { group: input.group }),
   });
 });
 
@@ -886,11 +892,31 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
                 ? {}
                 : { branch: bootstrap.branch }),
             };
+    const hasBootstrapToolOverrides = bootstrap?.toolOverrides !== undefined;
+    if (hasBootstrapToolOverrides) {
+      const createEffect = createThread({
+        commandId: CommandId.make(`${commandId}:create`),
+        creationSource: input.creationSource ?? "web",
+        threadId: input.threadId,
+        projectId: bootstrap.projectId,
+        title: input.titleSeed ?? bootstrap.title,
+        modelSelection: input.modelSelection ?? bootstrap.modelSelection,
+        runtimeMode: input.runtimeMode,
+        interactionMode: input.interactionMode,
+        branch: bootstrap.branch,
+        worktreePath: bootstrap.worktreePath,
+        toolOverrides: bootstrap.toolOverrides,
+        ...(bootstrap.group === undefined ? {} : { group: bootstrap.group }),
+      });
+      yield* resend ? resendAfterSocketLoss(createEffect, maxResends) : createEffect;
+    }
     const launch = request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
       commandId,
       creationSource: input.creationSource ?? "web",
       threadId: input.threadId,
-      ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
+      ...(bootstrap === undefined || hasBootstrapToolOverrides
+        ? { reuseExistingThread: true }
+        : {}),
       projectId: thread.projectId,
       title: input.titleSeed ?? thread.title,
       generateTitle: input.titleSeed !== undefined,

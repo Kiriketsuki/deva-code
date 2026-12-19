@@ -27,6 +27,7 @@ export type SettingsPath =
   | "/settings/keybindings"
   | "/settings/providers"
   | "/settings/tools"
+  | "/settings/templates"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/scheduled-tasks"
@@ -108,6 +109,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/browser": msg("Browser"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/tools": msg("Tools"),
+  "/settings/templates": msg("Templates"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
@@ -150,6 +152,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     paths: [
       "/settings/providers",
       "/settings/tools",
+      "/settings/templates",
       "/settings/threads",
       "/settings/browser",
       "/settings/scheduled-tasks",
@@ -1497,6 +1500,27 @@ const SETTINGS_SEARCH_ITEMS = [
     secretProvidersOnly: true,
   },
   {
+    id: "default-environment-template",
+    title: msg("Default environment template"),
+    to: "/settings/templates",
+    scope: "project-defaults",
+    searchTerms: [
+      msg(
+        "environment template profile default minimal coder orchestrator browser qa research allowlist inherit toolkits mcp skills suppression budget",
+      ),
+    ],
+  },
+  {
+    id: "environment-templates",
+    title: msg("Environment templates"),
+    to: "/settings/templates",
+    searchTerms: [
+      msg(
+        "templates built-in custom clone create allowlist toolkits mcp servers skills native suppression token startup budget",
+      ),
+    ],
+  },
+  {
     id: "archive",
     title: msg("Archived threads"),
     to: "/settings/archived",
@@ -1526,6 +1550,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/secrets": null,
   "/settings/scheduled-tasks": null,
   "/settings/tools": null,
+  "/settings/templates": null,
   "/settings/maintenance": null,
   "/settings/labs": null,
   "/settings/about": null,

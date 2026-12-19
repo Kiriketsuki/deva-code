@@ -8,6 +8,7 @@ import {
   type ProjectId,
   type ProviderInteractionMode,
   type RuntimeMode,
+  type ThreadToolOverrides,
 } from "@deva/contracts";
 import { deriveThreadTitleSeed, threadTitleTextFromPrompt } from "@deva/client-runtime/operations";
 import { splitsSurrogatePair } from "@deva/shared/assistantCitations";
@@ -31,6 +32,7 @@ export interface ProjectThreadStartTurnSpec {
   readonly modelSelection: ModelSelection;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+  readonly toolOverrides?: ThreadToolOverrides;
   readonly workspaceMode: "local" | "worktree";
   readonly branch: string | null;
   readonly worktreePath: string | null;
@@ -72,6 +74,7 @@ export function buildProjectThreadStartTurnInput(
         interactionMode: spec.interactionMode,
         branch: spec.branch,
         worktreePath: isWorktree ? null : spec.worktreePath,
+        ...(spec.toolOverrides === undefined ? {} : { toolOverrides: spec.toolOverrides }),
         createdAt: spec.createdAt,
       },
       ...(isWorktree

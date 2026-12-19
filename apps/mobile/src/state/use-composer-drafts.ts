@@ -4,6 +4,7 @@ import { getMessages, msg } from "gt-react-native";
 
 import {
   EnvironmentId as EnvironmentIdSchema,
+  EnvironmentTemplateId as EnvironmentTemplateIdSchema,
   ModelSelection as ModelSelectionSchema,
   ComposerContextId,
   ComposerContextRecord,
@@ -15,7 +16,9 @@ import {
   ProviderInteractionMode as ProviderInteractionModeSchema,
   ProviderOptionSelection as ProviderOptionSelectionSchema,
   RuntimeMode as RuntimeModeSchema,
+  TrimmedNonEmptyString,
   type EnvironmentId,
+  type EnvironmentTemplateId,
   type ModelSelection,
   type ProjectId,
   type ProviderInteractionMode,
@@ -510,6 +513,8 @@ export interface ComposerDraft {
   readonly modelSelection?: ModelSelection;
   readonly runtimeMode?: RuntimeMode;
   readonly interactionMode?: ProviderInteractionMode;
+  readonly templateId?: EnvironmentTemplateId;
+  readonly skillOverrides?: Readonly<Record<string, boolean>>;
   /** `/clear` armed this draft: its next message starts a fresh provider session. */
   readonly freshContext?: boolean;
   readonly workspaceSelection?: ComposerDraftWorkspaceSelection;
@@ -553,6 +558,8 @@ export type ComposerDraftSettingsUpdate = Pick<
   | "modelSelection"
   | "runtimeMode"
   | "interactionMode"
+  | "templateId"
+  | "skillOverrides"
   | "freshContext"
   | "workspaceSelection"
   | "project"
@@ -588,6 +595,8 @@ const ComposerDraftSchema = Schema.Struct({
   modelSelection: Schema.optional(ModelSelectionSchema),
   runtimeMode: Schema.optional(RuntimeModeSchema),
   interactionMode: Schema.optional(ProviderInteractionModeSchema),
+  templateId: Schema.optional(EnvironmentTemplateIdSchema),
+  skillOverrides: Schema.optional(Schema.Record(TrimmedNonEmptyString, Schema.Boolean)),
   freshContext: Schema.optional(Schema.Boolean),
   workspaceSelection: Schema.optional(ComposerDraftWorkspaceSelectionSchema),
   project: Schema.optional(ComposerDraftProjectSchema),
@@ -776,6 +785,8 @@ function isEmptyDraft(draft: ComposerDraft): boolean {
     draft.modelSelection === undefined &&
     draft.runtimeMode === undefined &&
     draft.interactionMode === undefined &&
+    draft.templateId === undefined &&
+    (draft.skillOverrides === undefined || Object.keys(draft.skillOverrides).length === 0) &&
     draft.freshContext !== true &&
     draft.workspaceSelection === undefined
   );
@@ -843,6 +854,9 @@ export function decodePersistedComposerState(value: unknown): {
               draft.attachments.length === 0 &&
               draft.runtimeMode === undefined &&
               draft.interactionMode === undefined &&
+              draft.templateId === undefined &&
+              (draft.skillOverrides === undefined ||
+                Object.keys(draft.skillOverrides).length === 0) &&
               draft.workspaceSelection === undefined
               ? { ...draft, modelSelection: undefined }
               : draft,
@@ -1819,6 +1833,7 @@ export function clearComposerDraftContentState(
   options?: {
     readonly clearModelSelection?: boolean;
     readonly clearWorkspaceSelection?: boolean;
+    readonly clearToolOverrides?: boolean;
   },
 ): Record<string, ComposerDraft> {
   const existing = current[draftKey];
@@ -1830,6 +1845,8 @@ export function clearComposerDraftContentState(
     context: _context,
     modelSelection,
     workspaceSelection,
+    templateId,
+    skillOverrides,
     project: _project,
     ...retained
   } = existing;
@@ -1839,6 +1856,8 @@ export function clearComposerDraftContentState(
     ...(options?.clearWorkspaceSelection || workspaceSelection === undefined
       ? {}
       : { workspaceSelection }),
+    ...(options?.clearToolOverrides || templateId === undefined ? {} : { templateId }),
+    ...(options?.clearToolOverrides || skillOverrides === undefined ? {} : { skillOverrides }),
     text: "",
     attachments: [],
   };
@@ -1995,6 +2014,8 @@ export function sameComposerDraftState(a: ComposerDraft, b: ComposerDraft): bool
     a.modelSelection === b.modelSelection &&
     a.runtimeMode === b.runtimeMode &&
     a.interactionMode === b.interactionMode &&
+    a.templateId === b.templateId &&
+    a.skillOverrides === b.skillOverrides &&
     a.freshContext === b.freshContext &&
     a.workspaceSelection === b.workspaceSelection
   );
@@ -2025,6 +2046,8 @@ export function undoComposerDraftMergeState(
       | "modelSelection"
       | "runtimeMode"
       | "interactionMode"
+      | "templateId"
+      | "skillOverrides"
       | "freshContext"
       | "workspaceSelection",
   >(
@@ -2046,6 +2069,8 @@ export function undoComposerDraftMergeState(
     modelSelection: undoSetting("modelSelection"),
     runtimeMode: undoSetting("runtimeMode"),
     interactionMode: undoSetting("interactionMode"),
+    templateId: undoSetting("templateId"),
+    skillOverrides: undoSetting("skillOverrides"),
     freshContext: undoSetting("freshContext"),
     workspaceSelection: undoSetting("workspaceSelection"),
   };
@@ -2082,6 +2107,7 @@ export function clearComposerDraftContent(
   options?: {
     readonly clearModelSelection?: boolean;
     readonly clearWorkspaceSelection?: boolean;
+    readonly clearToolOverrides?: boolean;
     // Defer sweeping during enqueue; rollback can briefly remove ownership before restoring attachments.
     readonly deferAttachmentCleanup?: boolean;
   },
@@ -2319,7 +2345,12 @@ export const composerDraftUploadSourcesAtom = Atom.make((get): ComposerDraftUplo
 
 type ComposerDraftSettings = Pick<
   ComposerDraft,
-  "modelSelection" | "runtimeMode" | "interactionMode" | "freshContext"
+  | "modelSelection"
+  | "runtimeMode"
+  | "interactionMode"
+  | "templateId"
+  | "skillOverrides"
+  | "freshContext"
 >;
 const EMPTY_DRAFT_SETTINGS: ComposerDraftSettings = {};
 const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
@@ -2329,6 +2360,8 @@ const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
       modelSelection: draft.modelSelection,
       runtimeMode: draft.runtimeMode,
       interactionMode: draft.interactionMode,
+      templateId: draft.templateId,
+      skillOverrides: draft.skillOverrides,
       freshContext: draft.freshContext,
     };
   }).pipe(
@@ -2337,6 +2370,8 @@ const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
         a.modelSelection === b.modelSelection &&
         a.runtimeMode === b.runtimeMode &&
         a.interactionMode === b.interactionMode &&
+        a.templateId === b.templateId &&
+        a.skillOverrides === b.skillOverrides &&
         a.freshContext === b.freshContext,
     ),
   ),

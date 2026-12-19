@@ -12,18 +12,23 @@ import React, { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import type {
   EnvironmentId,
+  EnvironmentTemplateId,
   ModelSelection,
   ProviderOptionSelection,
   RuntimeMode,
   ServerProvider,
+  ThreadToolOverrides,
 } from "@deva/contracts";
 import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
+  DEFAULT_SERVER_SETTINGS,
   MessageId,
   repositoryGroupingKeyOf,
   ThreadId,
 } from "@deva/contracts";
+import { resolveEffectiveEnvironmentTemplateId } from "@deva/shared/environmentTemplates";
+import { buildDraftToolOverrides } from "../../lib/threadToolOverrides";
 import { threadContextsOutsideEnvironment } from "@deva/shared/composerContextReferences";
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
@@ -180,6 +185,9 @@ type NewTaskFlowContextValue = {
   readonly availableBranches: ReadonlyArray<VcsRef>;
   readonly currentCheckoutBranchName: string | null;
   readonly runtimeMode: RuntimeMode;
+  readonly selectedTemplateId: EnvironmentTemplateId | undefined;
+  readonly selectedToolOverrides: ThreadToolOverrides | undefined;
+  readonly effectiveTemplateId: EnvironmentTemplateId;
   readonly expandedProvider: string | null;
   readonly environments: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
@@ -235,6 +243,8 @@ type NewTaskFlowContextValue = {
   readonly setSubmitting: (value: boolean) => void;
   readonly loadBranches: () => void;
   readonly setRuntimeMode: (value: RuntimeMode) => void;
+  readonly setTemplateId: (value: EnvironmentTemplateId | undefined) => void;
+  readonly pinSkill: (skillName: string) => void;
   readonly setSelectedModelOptions: (
     value: ReadonlyArray<ProviderOptionSelection> | undefined,
   ) => void;
@@ -466,6 +476,16 @@ export function NewTaskFlowProvider(
     selectedProjectDraft.runtimeMode,
     defaultRuntimeMode,
     managedPolicy,
+  );
+  const selectedTemplateId = selectedProjectDraft.templateId;
+  const selectedToolOverrides = buildDraftToolOverrides({
+    templateId: selectedTemplateId,
+    skillOverrides: selectedProjectDraft.skillOverrides,
+  });
+  const effectiveTemplateId = resolveEffectiveEnvironmentTemplateId(
+    selectedEnvironmentServerConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+    selectedProject?.id ?? null,
+    selectedToolOverrides,
   );
 
   // Antigravity keeps unavailable selections so sign-out or a catalog change
@@ -797,6 +817,39 @@ export function NewTaskFlowProvider(
     }
   };
 
+  const setTemplateId = (value: EnvironmentTemplateId | undefined) => {
+    if (selectedProjectDraftKey) {
+      updateComposerDraftSettings(selectedProjectDraftKey, { templateId: value });
+    }
+  };
+
+  const pinSkill = (skillName: string) => {
+    if (!selectedProjectDraftKey) {
+      return;
+    }
+    const trimmed = skillName.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    const existing = getComposerDraftSnapshot(selectedProjectDraftKey).skillOverrides;
+    const lowered = trimmed.toLowerCase();
+    const deduped = Object.fromEntries(
+      Object.entries(existing ?? {}).filter(([name]) => name.toLowerCase() !== lowered),
+    );
+    if (
+      existing?.[trimmed] === true &&
+      Object.keys(deduped).length + 1 === Object.keys(existing).length
+    ) {
+      return;
+    }
+    updateComposerDraftSettings(selectedProjectDraftKey, {
+      skillOverrides: {
+        ...deduped,
+        [trimmed]: true,
+      },
+    });
+  };
+
   const worktreeCreation = (chosen: ReadonlyArray<string> | undefined) => {
     const repositories = resolveWorktreeRepositorySelection({
       choices: worktreeRepositoryChoices,
@@ -840,6 +893,10 @@ export function NewTaskFlowProvider(
     }
     const workspaceSelection = resolveWorkspaceSelection(draft.workspaceSelection);
     const mode = workspaceSelection.mode;
+    const toolOverrides = buildDraftToolOverrides({
+      templateId: draft.templateId,
+      skillOverrides: draft.skillOverrides,
+    });
     return {
       environmentId: selectedProject.environmentId,
       threadId: ThreadId.make(metadata.threadId),
@@ -855,6 +912,7 @@ export function NewTaskFlowProvider(
         managedPolicy,
       ),
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      ...(toolOverrides === undefined ? {} : { toolOverrides }),
       creation: {
         projectId: selectedProject.id,
         projectTitle: selectedProject.title,
@@ -995,6 +1053,9 @@ export function NewTaskFlowProvider(
     availableBranches,
     currentCheckoutBranchName,
     runtimeMode,
+    selectedTemplateId,
+    selectedToolOverrides,
+    effectiveTemplateId,
     expandedProvider,
     environments,
     selectedProject,
@@ -1035,6 +1096,8 @@ export function NewTaskFlowProvider(
     },
     loadBranches,
     setRuntimeMode,
+    setTemplateId,
+    pinSkill,
     setSelectedModelOptions,
     setExpandedProvider: (value: string | null) => updateFlow({ expandedProvider: value }),
   } satisfies NewTaskFlowContextValue;

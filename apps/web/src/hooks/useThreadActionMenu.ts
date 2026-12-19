@@ -16,10 +16,16 @@ import {
 import { canSnooze, effectiveSnoozed } from "@deva/client-runtime/state/thread-settled";
 import {
   AuthOrchestrationOperateScope,
+  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   type ScopedThreadRef,
   type ThreadId,
   type ContextMenuSource,
 } from "@deva/contracts";
+import {
+  estimateTemplateStartupBudget,
+  listEnvironmentTemplates,
+  resolveEffectiveEnvironmentTemplateId,
+} from "@deva/shared/environmentTemplates";
 import { useRouter } from "@tanstack/react-router";
 import { type M, useMessages, msg } from "gt-react";
 
@@ -46,12 +52,19 @@ import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
 import {
+  readEnvironmentProviders,
   readEnvironmentServerConfigLoaded,
+  readEnvironmentSettings,
   readEnvironmentSupportsAutoSettleOptOut,
   readThreadShell,
   useProjects,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
+import {
+  buildNextThreadToolOverrides,
+  countKnownProviderSkills,
+  formatCompactTemplateBudget,
+} from "../components/settings/templatesSettings.logic";
 import { readLocalApi } from "../localApi";
 import { settleAndAdvance, snoozeAndAdvance } from "../settleAndAdvance";
 import { configuredHostedAppUrl } from "../hostedPairing";
@@ -114,6 +127,9 @@ export function useThreadActionMenu(input: {
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
+  const setThreadToolOverrides = useOrchestrationCommand(threadEnvironment.setToolOverrides, {
+    reportFailure: false,
+  });
   const handleNewThread = useNewThreadHandler();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
@@ -151,6 +167,31 @@ export function useThreadActionMenu(input: {
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId, m);
     const groups = joinableGroups([thread]);
+    const serverSettings = readEnvironmentSettings(threadRef.environmentId);
+    const availableTemplates = serverSettings ? listEnvironmentTemplates(serverSettings) : [];
+    const configuredMcpServerNames = serverSettings ? Object.keys(serverSettings.mcpServers) : [];
+    const knownSkillCount = countKnownProviderSkills(
+      readEnvironmentProviders(threadRef.environmentId),
+    );
+    const activeTemplateId = serverSettings
+      ? resolveEffectiveEnvironmentTemplateId(
+          serverSettings,
+          thread.projectId,
+          thread.toolOverrides,
+        )
+      : undefined;
+    const templateItems = availableTemplates.map((template) => ({
+      id: template.id,
+      name: template.name,
+      detail: formatCompactTemplateBudget(
+        estimateTemplateStartupBudget({
+          template,
+          configuredMcpServerNames,
+          knownSkillCount,
+        }),
+        m,
+      ),
+    }));
     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
     const wasPoppedOut = isThreadPoppedOut(threadRef);
     const items = buildThreadActionMenuItems(
@@ -163,6 +204,9 @@ export function useThreadActionMenu(input: {
         isPoppedOut: wasPoppedOut,
         canRename: onStartRename !== undefined,
         ...(groups ? { grouped: !!thread.group, groups } : {}),
+        ...(templateItems.length > 0 && activeTemplateId !== undefined
+          ? { templates: templateItems, activeTemplateId }
+          : {}),
         branch: thread.branch ?? null,
         isPinned: thread.pinnedAt != null,
         isSettled: supports.settlement && thread.settledOverride === "settled",
@@ -223,6 +267,35 @@ export function useThreadActionMenu(input: {
         // Read again: a group can be renamed or removed while the menu is open.
         const group = joinableGroups([thread])?.find((g) => g.id === action.slice("group:".length));
         if (group) void setThreadGroups([{ thread, group }]);
+        return;
+      }
+      if (action.startsWith("template:")) {
+        if (!serverSettings) return;
+        const rawId = action.slice("template:".length);
+        const nextTemplateId = rawId === "__reset__" ? DEFAULT_ENVIRONMENT_TEMPLATE_ID : rawId;
+        const inheritedDefaultTemplateId = resolveEffectiveEnvironmentTemplateId(
+          serverSettings,
+          thread.projectId,
+        );
+        const nextOverrides = buildNextThreadToolOverrides({
+          currentOverrides: thread.toolOverrides,
+          nextTemplateId,
+          inheritedDefaultTemplateId,
+        });
+        const result = await setThreadToolOverrides({
+          environmentId: threadRef.environmentId,
+          input: {
+            threadId: threadRef.threadId,
+            toolOverrides: nextOverrides,
+          },
+        });
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          failureToast(
+            m(msg("Failed to switch environment template")),
+            squashAtomCommandFailure(result),
+            m,
+          );
+        }
         return;
       }
       const reportFailure = async (

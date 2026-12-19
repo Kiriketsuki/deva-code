@@ -2959,6 +2959,25 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
     checkPerms(ws, { edit: "allow", bash: "deny", webfetch: "allow" });
     checkPerms(multi, { edit: "ask" });
 
+    const allowlistSkills = openCodePermissionRules(policyOf("full-access"), ["blocked-allowed"], {
+      mode: "allowlist",
+      allowedSkills: ["test-t3-app", "blocked-allowed"],
+      allowedSkillTags: [],
+      includeNativeSkills: false,
+    });
+    assert.equal(skillAction(allowlistSkills, "test-t3-app"), "allow");
+    assert.equal(skillAction(allowlistSkills, "blocked-allowed"), "deny");
+    assert.equal(skillAction(allowlistSkills, "other-native-skill"), "deny");
+
+    const inheritSkills = openCodePermissionRules(policyOf("full-access"), ["off-skill"], {
+      mode: "inherit",
+      allowedSkills: [],
+      allowedSkillTags: [],
+      includeNativeSkills: true,
+    });
+    assert.equal(skillAction(inheritSkills, "any-native-skill"), "allow");
+    assert.equal(skillAction(inheritSkills, "off-skill"), "deny");
+
     assert.equal(
       permAction(
         full.filter((r) => r.permission === "external_directory" || r.action === "deny"),

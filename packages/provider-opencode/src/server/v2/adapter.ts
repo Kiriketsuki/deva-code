@@ -387,35 +387,50 @@ const mcpRules = (
   mcpServerName: string | null,
   userMcpServers: ReadonlyArray<string>,
   staleUserMcpServers: ReadonlyArray<string>,
-): ReadonlyArray<Rule> => [
-  ...(mcpServerName === null
-    ? []
-    : [
-        { action: "deva-code-*", resource: "*", effect: "deny" as const },
-        { action: `${mcpServerName}_*`, resource: "*", effect: "allow" as const },
-      ]),
-  // Registrations are shared per directory, so another thread's user servers
-  // are denied even when this thread has none of its own.
-  ...(mcpServerName === null && userMcpServers.length === 0 && staleUserMcpServers.length === 0
-    ? []
-    : [rule("t3u-*", "deny")]),
-  // Only the servers settings give the thread, so one T3 failed to remove stays denied. Names may
-  // hold "_", so `docs_*` also matches `docs_wiki`'s tools: the longer pattern goes last and wins.
-  ...[
-    ...userMcpServers.map((name) => rule(`${name}_*`, "allow")),
-    ...staleUserMcpServers.map((name) => rule(`${name}_*`, "deny")),
-  ].toSorted((left, right) => left.action.length - right.action.length),
-];
+  suppressedNativeMcpServers: ReadonlyArray<string> = [],
+): ReadonlyArray<Rule> => {
+  const allowed = new Set([...userMcpServers, ...(mcpServerName === null ? [] : [mcpServerName])]);
+  const deniedNative = Array.from(new Set(suppressedNativeMcpServers)).filter(
+    (name) =>
+      name.length > 0 &&
+      !allowed.has(name) &&
+      !name.startsWith("deva-code-") &&
+      !name.startsWith("t3u-"),
+  );
+  return [
+    ...(mcpServerName === null
+      ? []
+      : [
+          { action: "deva-code-*", resource: "*", effect: "deny" as const },
+          { action: `${mcpServerName}_*`, resource: "*", effect: "allow" as const },
+        ]),
+    // Registrations are shared per directory, so another thread's user servers
+    // are denied even when this thread has none of its own.
+    ...(mcpServerName === null && userMcpServers.length === 0 && staleUserMcpServers.length === 0
+      ? []
+      : [rule("t3u-*", "deny")]),
+    // Only the servers settings give the thread, so one T3 failed to remove stays denied. Names may
+    // hold "_", so `docs_*` also matches `docs_wiki`'s tools: the longer pattern goes last and wins.
+    ...[
+      ...deniedNative.map((name) => rule(`${name}_*`, "deny")),
+      ...userMcpServers.map((name) => rule(`${name}_*`, "allow")),
+      ...staleUserMcpServers.map((name) => rule(`${name}_*`, "deny")),
+    ].toSorted((left, right) => left.action.length - right.action.length),
+  ];
+};
 
 interface UserToolRules {
   /** Registered names of the thread's MCP servers. */
   readonly mcpServers: ReadonlyArray<string>;
   /** Registered names OpenCode may still hold that settings no longer give the thread. */
   readonly staleMcpServers: ReadonlyArray<string>;
+  /** Native/non-session MCP server names denied when `suppressNativeMcps` is enabled. */
+  readonly suppressedNativeMcpServers?: ReadonlyArray<string>;
   readonly disabledSkills: ReadonlyArray<string>;
+  readonly skillPolicy?: McpProviderSession.McpProviderSessionSkillPolicy;
 }
 
-const sessionRules = (
+export const openCode2SessionRules = (
   policy: RulesPolicy,
   paths: ReadonlyArray<Rule>,
   grants: ReadonlyArray<Rule>,
@@ -442,8 +457,24 @@ const sessionRules = (
   // Plan edits are re-allowed only for plan paths; free-tier sessions refuse denied shell/read.
   ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
   ...paths,
-  ...mcpRules(mcpServerName, userTools.mcpServers, userTools.staleMcpServers),
-  // Skills the user switched off follow every allow, including saved grants.
+  ...mcpRules(
+    mcpServerName,
+    userTools.mcpServers,
+    userTools.staleMcpServers,
+    userTools.suppressedNativeMcpServers,
+  ),
+  // Allowlist templates deny all skills first, then re-allow listed skills (last matching rule wins).
+  ...(userTools.skillPolicy?.mode === "allowlist" && !userTools.skillPolicy.includeNativeSkills
+    ? [
+        { action: "skill", resource: "*", effect: "deny" as const },
+        ...userTools.skillPolicy.allowedSkills.map((name): Rule => ({
+          action: "skill",
+          resource: name,
+          effect: "allow",
+        })),
+      ]
+    : []),
+  // Skills the user switched off follow every allow, including saved grants and allowlist entries.
   ...userTools.disabledSkills.map((name): Rule => ({
     action: "skill",
     resource: name,
@@ -4448,7 +4479,19 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           : yield* userMcpPrefixFor(appThreadId);
       const mcpServers =
         prefix === undefined ? [] : servers.map((server) => `${prefix}-${server.name}`);
-      return sessionRules(
+      const discoveredNativeMcps =
+        tools?.suppressNativeMcps === true
+          ? yield* client.mcp.list({ location: { directory: thread.directory } }).pipe(
+              Effect.map((response) => response.data.map((entry) => entry.name)),
+              Effect.timeout(INVENTORY_TIMEOUT),
+              Effect.catchCause(() => Effect.succeed([] as ReadonlyArray<string>)),
+            )
+          : [];
+      const suppressedNativeMcpServers =
+        tools?.suppressNativeMcps === true
+          ? Array.from(new Set([...(tools.disabledAgentMcpServers ?? []), ...discoveredNativeMcps]))
+          : (tools?.disabledAgentMcpServers ?? []);
+      return openCode2SessionRules(
         policy,
         paths,
         policy.runtimeMode === "full-access" ? [] : thread.grants,
@@ -4458,7 +4501,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           staleMcpServers: registered
             .map((mcp) => mcp.name)
             .filter((name) => !mcpServers.includes(name)),
+          ...(suppressedNativeMcpServers.length === 0 ? {} : { suppressedNativeMcpServers }),
           disabledSkills: tools?.disabledSkills ?? [],
+          ...(tools?.skillPolicy === undefined ? {} : { skillPolicy: tools.skillPolicy }),
         },
       );
     });

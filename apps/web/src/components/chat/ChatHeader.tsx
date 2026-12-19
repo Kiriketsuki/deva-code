@@ -51,6 +51,8 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import type { ComposerTemplatePickerConfig } from "./CompactComposerControlsMenu";
+import { ChatHeaderTemplateBadge } from "./TemplatePickerControl";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
@@ -66,6 +68,7 @@ interface ChatHeaderProps {
   onNewThreadInProject?: (() => void) | undefined;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
+  templatePicker?: ComposerTemplatePickerConfig | undefined;
 }
 
 function resolveRenameCommit(input: {
@@ -91,6 +94,7 @@ export const ChatHeader = memo(function ChatHeader({
   onNewThreadInProject,
   onOpenProjectSettings,
   onFindInThread,
+  templatePicker,
 }: ChatHeaderProps) {
   const gt = useGT();
   const projects = useProjects();
@@ -425,6 +429,21 @@ export const ChatHeader = memo(function ChatHeader({
               <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
             </SharedTooltipTrigger>
           )}
+          {renamingTitle === null && templatePicker ? (
+            <ChatHeaderTemplateBadge
+              templates={templatePicker.templates}
+              configuredMcpServerNames={templatePicker.configuredMcpServerNames}
+              knownSkillCount={templatePicker.knownSkillCount}
+              effectiveTemplateId={templatePicker.effectiveTemplateId}
+              {...(templatePicker.disabled !== undefined
+                ? { disabled: templatePicker.disabled }
+                : {})}
+              {...(templatePicker.disabledReason !== undefined
+                ? { disabledReason: templatePicker.disabledReason }
+                : {})}
+              onSelectTemplate={templatePicker.onSelectTemplate}
+            />
+          ) : null}
           {renamingTitle === null && activeThreadLinkOrigin ? (
             <SharedTooltipTrigger
               render={<Badge variant="info" size="sm" />}

@@ -1,0 +1,1146 @@
+import {
+  AuthSettingsWriteScope,
+  DEVA_TOOLKIT_IDS,
+  PROVIDER_TEMPLATE_SUPPRESSION_MATRIX,
+  type DevaToolkitId,
+  type DevaToolkitVisibility,
+  type EnvironmentTemplate,
+  type EnvironmentTemplateId,
+  type EnvironmentTemplateMode,
+  type ProviderSuppressionSupport,
+  type ServerSettingsPatch,
+} from "@deva/contracts";
+import {
+  estimateTemplateStartupBudget,
+  listEnvironmentTemplates,
+  resolveTemplateToolkitVisibility,
+  suggestCustomTemplateId,
+} from "@deva/shared/environmentTemplates";
+import { T, useGT, useMessages, Var } from "gt-react-native";
+import { useState } from "react";
+import { Pressable, TextInput as RNTextInput, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { Chip } from "../../components/ui/Chip";
+import * as Dialog from "../../components/ui/Dialog";
+import { Menu } from "../../components/ui/Menu";
+import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { cn } from "../../lib/cn";
+import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
+import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
+import { SettingsProjectOverridesSection } from "./components/SettingsProjectOverridesSection";
+import { SettingsScreen } from "./components/SettingsScreen";
+import { SettingsSection } from "./components/SettingsSection";
+import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
+import {
+  createCloneTemplateDraft,
+  createEditTemplateDraft,
+  createEmptyCustomTemplateDraft,
+  DEVA_TOOLKIT_LABELS,
+  draftToPreviewTemplate,
+  formatTemplateCompactBudget,
+  formatTemplateStartupBudget,
+  planCustomTemplateDeletePatch,
+  planCustomTemplateSavePatch,
+  PROVIDER_SUPPRESSION_ORDER,
+  resolveTemplatesScreenPermissions,
+  SUPPRESSION_SUPPORT_LABELS,
+  TEMPLATE_MODE_LABELS,
+  templateUsesNativeSuppression,
+  TOOLKIT_VISIBILITY_LABELS,
+  validateCustomTemplateDraft,
+  type ChildTemplatePolicyMode,
+  type CustomTemplateDraft,
+} from "./environment-template-helpers";
+import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
+import {
+  managedSettingReason,
+  planMobileScopedSettingsClear,
+  planMobileScopedSettingsPatch,
+  resolveMobileSettingsTargets,
+  uniformMobileSetting,
+} from "./settings-scoped-server";
+import { useSettingsWriter } from "./useSettingsWriter";
+
+type TemplatesView =
+  | { readonly kind: "list" }
+  | { readonly kind: "inspect"; readonly templateId: EnvironmentTemplateId }
+  | {
+      readonly kind: "edit";
+      readonly mode: "create" | "clone" | "edit";
+      readonly draft: CustomTemplateDraft;
+      readonly error: string | null;
+    };
+
+function BadgePill(props: {
+  readonly label: string;
+  readonly tone?: "neutral" | "primary" | "success" | "warning";
+}) {
+  const containerClass =
+    props.tone === "primary"
+      ? "bg-primary/15"
+      : props.tone === "success"
+        ? "bg-success/15"
+        : props.tone === "warning"
+          ? "bg-warning/15"
+          : "bg-subtle";
+  const textClass =
+    props.tone === "primary"
+      ? "text-primary-text"
+      : props.tone === "success"
+        ? "text-success-foreground"
+        : props.tone === "warning"
+          ? "text-warning-foreground"
+          : "text-foreground-muted";
+  return (
+    <View className={cn("rounded-full px-2 py-0.5", containerClass)}>
+      <Text className={cn("text-2xs font-t3-medium", textClass)} numberOfLines={1}>
+        {props.label}
+      </Text>
+    </View>
+  );
+}
+
+function suppressionTone(support: ProviderSuppressionSupport): "success" | "warning" | "neutral" {
+  if (support === "enforced") return "success";
+  if (support === "partial") return "warning";
+  return "neutral";
+}
+
+function ProviderSuppressionMatrixSection() {
+  const gt = useGT();
+  const m = useMessages();
+  return (
+    <SettingsSection
+      title={gt`Provider native suppression`}
+      footer={gt`Deva toolkits and Deva-managed MCP servers are strictly enforced server-side on every provider.`}
+    >
+      {PROVIDER_SUPPRESSION_ORDER.map((driver, index) => {
+        const entry = PROVIDER_TEMPLATE_SUPPRESSION_MATRIX[driver];
+        return (
+          <View
+            key={driver}
+            className={cn("gap-1.5 px-4 py-3", index > 0 && "border-t border-border-subtle")}
+          >
+            <View className="flex-row flex-wrap items-center justify-between gap-2">
+              <Text textRole="body" className="font-t3-medium text-foreground">
+                {entry.label}
+              </Text>
+              <View className="flex-row items-center gap-1.5">
+                <BadgePill
+                  label={gt`MCPs: ${{ status: m(SUPPRESSION_SUPPORT_LABELS[entry.nativeMcps]) }}`}
+                  tone={suppressionTone(entry.nativeMcps)}
+                />
+                <BadgePill
+                  label={gt`Skills: ${{ status: m(SUPPRESSION_SUPPORT_LABELS[entry.nativeSkills]) }}`}
+                  tone={suppressionTone(entry.nativeSkills)}
+                />
+              </View>
+            </View>
+            <Text textRole="footnote" className="text-foreground-muted">
+              {entry.summary}
+            </Text>
+          </View>
+        );
+      })}
+    </SettingsSection>
+  );
+}
+
+function TemplateListRow(props: {
+  readonly template: EnvironmentTemplate;
+  readonly isDefault: boolean;
+  readonly budgetLabel: string;
+  readonly separated: boolean;
+  readonly onPress: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const modeLabel = m(TEMPLATE_MODE_LABELS[props.template.mode]);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={gt`${{ name: props.template.name }}, ${{ mode: modeLabel }}, ${{ budget: props.budgetLabel }}`}
+      onPress={props.onPress}
+      className={cn(
+        "min-h-16 flex-row items-center gap-3 px-4 py-3 active:opacity-70",
+        props.separated && "border-t border-border-subtle",
+      )}
+    >
+      <View className="min-w-0 flex-1 gap-1">
+        <View className="flex-row flex-wrap items-center gap-1.5">
+          <Text textRole="body" className="font-t3-medium text-foreground" numberOfLines={1}>
+            {props.template.name}
+          </Text>
+          <BadgePill
+            label={modeLabel}
+            tone={props.template.mode === "allowlist" ? "primary" : "neutral"}
+          />
+          {props.isDefault ? <BadgePill label={gt`Default`} tone="success" /> : null}
+        </View>
+        <Text textRole="footnote" className="text-foreground-muted">
+          {props.budgetLabel}
+        </Text>
+        {props.template.description.length > 0 ? (
+          <Text textRole="footnote" className="text-foreground-muted" numberOfLines={2}>
+            {props.template.description}
+          </Text>
+        ) : null}
+      </View>
+      <SymbolView
+        name="chevron.right"
+        size={14}
+        tintColorClassName="accent-chevron"
+        type="monochrome"
+      />
+    </Pressable>
+  );
+}
+
+function FormInputRow(props: {
+  readonly label: string;
+  readonly value: string;
+  readonly placeholder?: string;
+  readonly onChangeText: (value: string) => void;
+  readonly disabled?: boolean;
+  readonly multiline?: boolean;
+  readonly autoCapitalize?: "none" | "sentences";
+  readonly separated?: boolean;
+}) {
+  return (
+    <View className={cn("gap-1.5 px-4 py-3", props.separated && "border-t border-border-subtle")}>
+      <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+        {props.label}
+      </Text>
+      <RNTextInput
+        accessibilityLabel={props.label}
+        value={props.value}
+        editable={!props.disabled}
+        multiline={props.multiline}
+        autoCapitalize={props.autoCapitalize ?? "sentences"}
+        autoCorrect={props.autoCapitalize === "none" ? false : undefined}
+        placeholder={props.placeholder}
+        placeholderTextColorClassName="accent-foreground-muted"
+        onChangeText={props.onChangeText}
+        className={cn(
+          "font-sans text-base text-foreground",
+          props.multiline ? "min-h-16" : "min-h-8",
+          props.disabled && "opacity-55",
+        )}
+      />
+    </View>
+  );
+}
+
+export function SettingsTemplatesRouteScreen() {
+  const gt = useGT();
+  const m = useMessages();
+  const insets = useSafeAreaInsets();
+  const environmentMenu = useSettingsEnvironmentMenu();
+  const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
+  const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
+  const projectSelected = selectedProjectKey !== null;
+  const targets = resolveMobileSettingsTargets(
+    selectedTargets,
+    projectSelected ? (selectedProject?.members.map((member) => member.project) ?? []) : null,
+  );
+  const writableEnvironments = useEnvironmentsWithScope(selectedTargets, AuthSettingsWriteScope);
+  const writeSettings = useSettingsWriter();
+  const [pendingWrites, setPendingWrites] = useState(0);
+  const [view, setView] = useState<TemplatesView>({ kind: "list" });
+
+  const hasConnectedSelection = targets.length > 0;
+  const reference = targets[0] ?? null;
+  const managedDefault = managedSettingReason(targets, ["defaultEnvironmentTemplateId"], m);
+  const managedTemplates = managedSettingReason(targets, ["environmentTemplates"], m);
+  const { canWriteSettings, canWriteDefaultTemplate, canWriteCustomTemplates } =
+    resolveTemplatesScreenPermissions({
+      targetEnvironmentIds: targets.map((target) => target.environment.environmentId),
+      writableEnvironments,
+      projectSelected,
+      pendingWrites,
+      managedDefaultReason: managedDefault,
+      managedTemplatesReason: managedTemplates,
+    });
+
+  const uniformDefaultTemplateId = uniformMobileSetting(targets, "defaultEnvironmentTemplateId");
+  const allTemplates = reference ? listEnvironmentTemplates(reference.settings) : [];
+  const builtInTemplates = allTemplates.filter((template) => template.builtIn === true);
+  const customTemplates = allTemplates.filter((template) => template.builtIn !== true);
+  const existingIds = new Set(allTemplates.map((template) => template.id));
+  const existingCustomIds = new Set(customTemplates.map((template) => template.id));
+  const configuredMcpServerNames = reference
+    ? Object.keys(reference.settings.mcpServers).sort((left, right) => left.localeCompare(right))
+    : [];
+  const enabledConfiguredMcpServerNames = reference
+    ? Object.entries(reference.settings.mcpServers)
+        .filter(([, config]) => config.enabled)
+        .map(([name]) => name)
+        .sort((left, right) => left.localeCompare(right))
+    : [];
+
+  const runScopedWrite = async (patch: ServerSettingsPatch): Promise<boolean> => {
+    if (
+      !hasConnectedSelection ||
+      !targets.every((target) =>
+        readEnvironmentScope(target.environment.environmentId, AuthSettingsWriteScope),
+      )
+    ) {
+      return false;
+    }
+    const writes = planMobileScopedSettingsPatch(targets, projectSelected, patch);
+    if (writes.length === 0) return false;
+    setPendingWrites((count) => count + 1);
+    await writeSettings(targets, writes).finally(() => {
+      setPendingWrites((count) => count - 1);
+    });
+    return true;
+  };
+
+  const runEnvironmentWrite = async (patch: ServerSettingsPatch): Promise<boolean> => {
+    if (
+      !hasConnectedSelection ||
+      projectSelected ||
+      !targets.every((target) =>
+        readEnvironmentScope(target.environment.environmentId, AuthSettingsWriteScope),
+      )
+    ) {
+      return false;
+    }
+    const writes = planMobileScopedSettingsPatch(targets, false, patch);
+    if (writes.length === 0) return false;
+    setPendingWrites((count) => count + 1);
+    await writeSettings(targets, writes).finally(() => {
+      setPendingWrites((count) => count - 1);
+    });
+    return true;
+  };
+
+  const clearProjectDefaultOverride = async () => {
+    if (
+      !hasConnectedSelection ||
+      !projectSelected ||
+      !targets.every((target) =>
+        readEnvironmentScope(target.environment.environmentId, AuthSettingsWriteScope),
+      )
+    ) {
+      return;
+    }
+    const writes = planMobileScopedSettingsClear(targets, ["defaultEnvironmentTemplateId"]);
+    if (writes.length === 0) return;
+    setPendingWrites((count) => count + 1);
+    await writeSettings(targets, writes).finally(() => {
+      setPendingWrites((count) => count - 1);
+    });
+  };
+
+  const budgetFor = (template: EnvironmentTemplate) =>
+    estimateTemplateStartupBudget({
+      template,
+      configuredMcpServerNames: enabledConfiguredMcpServerNames,
+    });
+
+  const openCreateEditor = () => {
+    if (!canWriteCustomTemplates) return;
+    setView({
+      kind: "edit",
+      mode: "create",
+      draft: createEmptyCustomTemplateDraft(existingIds),
+      error: null,
+    });
+  };
+
+  const openCloneEditor = (template: EnvironmentTemplate) => {
+    if (!canWriteCustomTemplates) return;
+    setView({
+      kind: "edit",
+      mode: "clone",
+      draft: createCloneTemplateDraft(template, existingIds, configuredMcpServerNames),
+      error: null,
+    });
+  };
+
+  const openEditEditor = (template: EnvironmentTemplate) => {
+    if (!canWriteCustomTemplates || template.builtIn === true) return;
+    setView({
+      kind: "edit",
+      mode: "edit",
+      draft: createEditTemplateDraft(template, configuredMcpServerNames),
+      error: null,
+    });
+  };
+
+  const confirmDeleteTemplate = (template: EnvironmentTemplate) => {
+    if (!canWriteCustomTemplates || template.builtIn === true) return;
+    void Dialog.confirm({
+      title: gt`Delete template?`,
+      message: gt`Remove “${{ name: template.name }}”? Threads referencing it will fall back to Default.`,
+      confirmText: gt({ context: "verb, confirm delete" })`Delete`,
+      destructive: true,
+      onConfirm: () => {
+        const patch = planCustomTemplateDeletePatch({
+          templateId: template.id,
+          currentDefaultTemplateId: uniformDefaultTemplateId,
+        });
+        if (patch === null) return;
+        void runEnvironmentWrite(patch).then((ok) => {
+          if (ok) setView({ kind: "list" });
+        });
+      },
+    });
+  };
+
+  const inspectedTemplate =
+    view.kind === "inspect"
+      ? (allTemplates.find((candidate) => candidate.id === view.templateId) ?? null)
+      : null;
+
+  const screenTitle =
+    view.kind === "edit"
+      ? view.mode === "edit"
+        ? gt`Edit template`
+        : view.mode === "clone"
+          ? gt`Clone template`
+          : gt`New template`
+      : inspectedTemplate !== null
+        ? inspectedTemplate.name
+        : gt`Templates`;
+
+  const updateDraft = (updater: (draft: CustomTemplateDraft) => CustomTemplateDraft) => {
+    setView((current) =>
+      current.kind === "edit"
+        ? { ...current, draft: updater(current.draft), error: null }
+        : current,
+    );
+  };
+
+  const saveEditor = () => {
+    if (view.kind !== "edit" || !canWriteCustomTemplates) return;
+    const validation = validateCustomTemplateDraft(view.draft, existingCustomIds, m);
+    if (!validation.ok) {
+      setView({ ...view, error: validation.error });
+      return;
+    }
+    const { template } = validation;
+    void runEnvironmentWrite(planCustomTemplateSavePatch(template)).then((ok) => {
+      if (ok) {
+        setView({ kind: "inspect", templateId: template.id });
+      }
+    });
+  };
+
+  const headerActions =
+    view.kind === "list"
+      ? [
+          {
+            accessibilityLabel: gt`New template`,
+            icon: "plus" as const,
+            disabled: !canWriteCustomTemplates,
+            onPress: openCreateEditor,
+          },
+        ]
+      : [
+          {
+            accessibilityLabel: gt`Back to templates`,
+            icon: "chevron.left" as const,
+            onPress: () => setView({ kind: "list" }),
+          },
+        ];
+
+  const defaultTemplate =
+    uniformDefaultTemplateId === null
+      ? null
+      : (allTemplates.find((template) => template.id === uniformDefaultTemplateId) ?? null);
+
+  return (
+    <SettingsScreen title={screenTitle} actions={headerActions} menus={[environmentMenu]}>
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        contentInsetAdjustmentBehavior="automatic"
+        showsVerticalScrollIndicator={false}
+        className="flex-1"
+        contentContainerClassName="gap-6 px-5 pt-4"
+        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
+      >
+        {!hasConnectedSelection || reference === null ? (
+          <Text className="px-2 text-base text-foreground-muted">
+            {projectSelected
+              ? gt`Select a project with a checkout on a connected environment.`
+              : gt`Use the filter above to select a connected environment.`}
+          </Text>
+        ) : view.kind === "edit" ? (
+          <TemplateEditorBody
+            mode={view.mode}
+            draft={view.draft}
+            error={view.error}
+            allTemplates={allTemplates}
+            existingIds={existingIds}
+            configuredMcpServerNames={configuredMcpServerNames}
+            enabledConfiguredMcpServerNames={enabledConfiguredMcpServerNames}
+            disabled={!canWriteCustomTemplates}
+            onChangeDraft={updateDraft}
+            onSave={saveEditor}
+            onCancel={() => setView({ kind: "list" })}
+            onDelete={
+              view.mode === "edit"
+                ? () => {
+                    const existing = customTemplates.find((item) => item.id === view.draft.id);
+                    if (existing) confirmDeleteTemplate(existing);
+                  }
+                : undefined
+            }
+          />
+        ) : inspectedTemplate !== null ? (
+          <TemplateInspectorBody
+            template={inspectedTemplate}
+            isDefault={uniformDefaultTemplateId === inspectedTemplate.id}
+            budget={budgetFor(inspectedTemplate)}
+            canWriteCustomTemplates={canWriteCustomTemplates}
+            canWriteDefaultTemplate={canWriteDefaultTemplate}
+            onBack={() => setView({ kind: "list" })}
+            onClone={() => openCloneEditor(inspectedTemplate)}
+            onEdit={() => openEditEditor(inspectedTemplate)}
+            onSetDefault={() =>
+              void runScopedWrite({ defaultEnvironmentTemplateId: inspectedTemplate.id })
+            }
+            onDelete={() => confirmDeleteTemplate(inspectedTemplate)}
+          />
+        ) : (
+          <>
+            {projectSelected ? (
+              <SettingsProjectOverridesSection
+                projectLabel={selectedProject?.label ?? gt`Unavailable project`}
+                hasOverrides={targets.some(
+                  (target) => target.sources.defaultEnvironmentTemplateId === "project",
+                )}
+                pending={pendingWrites > 0}
+                disabled={!canWriteSettings}
+                onClear={() => void clearProjectDefaultOverride()}
+              />
+            ) : null}
+
+            <SettingsSection
+              title={gt`Default template`}
+              footer={
+                managedDefault ??
+                gt`Applied to new threads unless overridden by a project or thread.`
+              }
+            >
+              <Menu
+                accessible
+                accessibilityRole="button"
+                accessibilityLabel={gt`Default template, ${{
+                  value: defaultTemplate?.name ?? gt`Mixed`,
+                }}`}
+                actions={allTemplates.map((template) => {
+                  const estimate = budgetFor(template);
+                  return {
+                    id: template.id,
+                    title: template.name,
+                    subtitle: `${m(TEMPLATE_MODE_LABELS[template.mode])} · ${formatTemplateStartupBudget(estimate, m)}`,
+                    state: template.id === uniformDefaultTemplateId ? "on" : "off",
+                    attributes: { disabled: !canWriteDefaultTemplate },
+                  };
+                })}
+                onPressAction={({ nativeEvent }) => {
+                  if (!canWriteDefaultTemplate) return;
+                  const chosen = allTemplates.find((item) => item.id === nativeEvent.event);
+                  if (chosen) {
+                    void runScopedWrite({ defaultEnvironmentTemplateId: chosen.id });
+                  }
+                }}
+              >
+                <View className="min-h-14 flex-row items-center gap-3 px-4 py-3">
+                  <View className="min-w-0 flex-1 gap-0.5">
+                    <Text textRole="body" className="text-foreground" numberOfLines={1}>
+                      <T>Default template</T>
+                    </Text>
+                    {defaultTemplate ? (
+                      <Text textRole="footnote" className="text-foreground-muted" numberOfLines={1}>
+                        {formatTemplateStartupBudget(budgetFor(defaultTemplate), m)}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text
+                    textRole="footnote"
+                    className="shrink text-right text-foreground-muted"
+                    numberOfLines={1}
+                  >
+                    {defaultTemplate ? defaultTemplate.name : gt`Mixed`}
+                  </Text>
+                  <SymbolView
+                    name="chevron.down"
+                    size={14}
+                    tintColorClassName="accent-chevron"
+                    type="monochrome"
+                  />
+                </View>
+              </Menu>
+            </SettingsSection>
+
+            <SettingsSection
+              title={gt`Built-in presets`}
+              footer={gt`Built-in presets are immutable. Tap a preset to inspect its capabilities or clone it into a custom template.`}
+            >
+              {builtInTemplates.map((template, index) => (
+                <TemplateListRow
+                  key={template.id}
+                  template={template}
+                  isDefault={uniformDefaultTemplateId === template.id}
+                  budgetLabel={formatTemplateStartupBudget(budgetFor(template), m)}
+                  separated={index > 0}
+                  onPress={() => setView({ kind: "inspect", templateId: template.id })}
+                />
+              ))}
+            </SettingsSection>
+
+            <SettingsSection
+              title={gt`Custom templates`}
+              footer={
+                managedTemplates ??
+                (projectSelected
+                  ? gt`Custom templates are environment-wide. Select All projects to create, edit, or delete them.`
+                  : undefined)
+              }
+            >
+              {customTemplates.length > 0 ? (
+                customTemplates.map((template, index) => (
+                  <TemplateListRow
+                    key={template.id}
+                    template={template}
+                    isDefault={uniformDefaultTemplateId === template.id}
+                    budgetLabel={formatTemplateStartupBudget(budgetFor(template), m)}
+                    separated={index > 0}
+                    onPress={() => setView({ kind: "inspect", templateId: template.id })}
+                  />
+                ))
+              ) : (
+                <View className="px-4 py-4">
+                  <Text textRole="footnote" className="text-foreground-muted">
+                    <T>No custom templates yet. Create one or clone a built-in preset.</T>
+                  </Text>
+                </View>
+              )}
+              <View className="border-t border-border-subtle px-4 py-3">
+                <Button
+                  label={gt`New custom template`}
+                  icon="plus"
+                  tone="secondary"
+                  size="compact"
+                  fullWidth
+                  disabled={!canWriteCustomTemplates}
+                  onPress={openCreateEditor}
+                />
+              </View>
+            </SettingsSection>
+          </>
+        )}
+      </ScrollView>
+    </SettingsScreen>
+  );
+}
+
+function TemplateInspectorBody(props: {
+  readonly template: EnvironmentTemplate;
+  readonly isDefault: boolean;
+  readonly budget: ReturnType<typeof estimateTemplateStartupBudget>;
+  readonly canWriteCustomTemplates: boolean;
+  readonly canWriteDefaultTemplate: boolean;
+  readonly onBack: () => void;
+  readonly onClone: () => void;
+  readonly onEdit: () => void;
+  readonly onSetDefault: () => void;
+  readonly onDelete: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { template, budget } = props;
+  const visibility = resolveTemplateToolkitVisibility(template);
+  const childPolicyLabel =
+    template.allowChildTemplates === "all"
+      ? gt`All templates`
+      : template.allowChildTemplates === "attenuated"
+        ? gt`Attenuated (equal or narrower)`
+        : template.allowChildTemplates.length === 0
+          ? gt`None`
+          : template.allowChildTemplates.join(", ");
+
+  return (
+    <>
+      <SettingsSection title={gt`Overview`}>
+        <View className="gap-2 px-4 py-3">
+          <View className="flex-row flex-wrap items-center gap-1.5">
+            <Text textRole="body" className="font-t3-semibold text-foreground">
+              {template.name}
+            </Text>
+            <BadgePill
+              label={m(TEMPLATE_MODE_LABELS[template.mode])}
+              tone={template.mode === "allowlist" ? "primary" : "neutral"}
+            />
+            <BadgePill
+              label={template.builtIn === true ? gt`Built-in` : gt`Custom`}
+              tone="neutral"
+            />
+            {props.isDefault ? <BadgePill label={gt`Default`} tone="success" /> : null}
+          </View>
+          <Text textRole="footnote" className="font-mono text-foreground-muted">
+            {template.id}
+          </Text>
+          {template.description.length > 0 ? (
+            <Text textRole="footnote" className="text-foreground-muted">
+              {template.description}
+            </Text>
+          ) : null}
+          <View className="mt-1 rounded-xl bg-subtle px-3 py-2">
+            <Text textRole="footnote" className="font-t3-medium text-foreground">
+              {gt`Estimated startup budget: ${{ budget: formatTemplateStartupBudget(budget, m) }}`}
+            </Text>
+            <Text textRole="footnote" className="text-foreground-muted">
+              <T>
+                <Var>{budget.eagerToolkitCount}</Var> eager ·{" "}
+                <Var>{budget.deferredToolkitCount}</Var> deferred ·{" "}
+                <Var>{budget.hiddenToolkitCount}</Var> hidden toolkits ·{" "}
+                <Var>{budget.enabledMcpCount}</Var> MCP servers
+              </T>
+            </Text>
+          </View>
+        </View>
+        <View className="flex-row flex-wrap gap-2 border-t border-border-subtle px-4 py-3">
+          <Button
+            label={gt`Clone`}
+            icon="doc.on.doc"
+            tone="primary"
+            size="compact"
+            disabled={!props.canWriteCustomTemplates}
+            onPress={props.onClone}
+          />
+          {template.builtIn !== true ? (
+            <Button
+              label={gt`Edit`}
+              icon="pencil"
+              tone="secondary"
+              size="compact"
+              disabled={!props.canWriteCustomTemplates}
+              onPress={props.onEdit}
+            />
+          ) : null}
+          {!props.isDefault ? (
+            <Button
+              label={gt`Set as default`}
+              icon="checkmark"
+              tone="secondary"
+              size="compact"
+              disabled={!props.canWriteDefaultTemplate}
+              onPress={props.onSetDefault}
+            />
+          ) : null}
+          {template.builtIn !== true ? (
+            <Button
+              label={gt`Delete`}
+              icon="trash"
+              tone="danger"
+              size="compact"
+              disabled={!props.canWriteCustomTemplates}
+              onPress={props.onDelete}
+            />
+          ) : null}
+        </View>
+      </SettingsSection>
+
+      <SettingsSection title={gt`Deva toolkits`}>
+        {DEVA_TOOLKIT_IDS.map((toolkitId, index) => {
+          const mode = visibility[toolkitId];
+          return (
+            <View
+              key={toolkitId}
+              className={cn(
+                "min-h-12 flex-row items-center justify-between gap-2 px-4 py-2.5",
+                index > 0 && "border-t border-border-subtle",
+              )}
+            >
+              <Text textRole="body" className="text-foreground">
+                {m(DEVA_TOOLKIT_LABELS[toolkitId])}
+              </Text>
+              <BadgePill
+                label={m(TOOLKIT_VISIBILITY_LABELS[mode])}
+                tone={mode === "eager" ? "primary" : mode === "deferred" ? "success" : "neutral"}
+              />
+            </View>
+          );
+        })}
+      </SettingsSection>
+
+      <SettingsSection title={gt`MCP servers & skills`}>
+        <View className="gap-2 px-4 py-3">
+          <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+            <T>MCP servers</T>
+          </Text>
+          <Text textRole="body" className="text-foreground">
+            {template.mode === "inherit"
+              ? gt`Inherits all configured MCP servers`
+              : template.mcpServers.length > 0
+                ? template.mcpServers.join(", ")
+                : gt`None`}
+          </Text>
+          <Text textRole="footnote" className="text-foreground-muted">
+            {template.suppressNativeMcps
+              ? gt`Native provider MCPs: Suppressed where supported`
+              : gt`Native provider MCPs: Allowed`}
+          </Text>
+        </View>
+        <View className="gap-1.5 border-t border-border-subtle px-4 py-3">
+          <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+            <T>Skills</T>
+          </Text>
+          <Text textRole="footnote" className="text-foreground">
+            {template.skills.includeNativeSkills
+              ? gt`Native skills: Included`
+              : gt`Native skills: Suppressed where supported`}
+          </Text>
+          <Text textRole="footnote" className="text-foreground-muted">
+            {gt`Allowlist: ${{
+              list:
+                template.skills.allowlist.length > 0
+                  ? template.skills.allowlist.join(", ")
+                  : gt`None`,
+            }}`}
+          </Text>
+          <Text textRole="footnote" className="text-foreground-muted">
+            {gt`Tags: ${{
+              list: template.skills.tags.length > 0 ? template.skills.tags.join(", ") : gt`None`,
+            }}`}
+          </Text>
+        </View>
+        <View className="gap-1 border-t border-border-subtle px-4 py-3">
+          <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+            <T>Child templates</T>
+          </Text>
+          <Text textRole="body" className="text-foreground">
+            {childPolicyLabel}
+          </Text>
+        </View>
+      </SettingsSection>
+
+      {templateUsesNativeSuppression(template) ? <ProviderSuppressionMatrixSection /> : null}
+
+      <View className="px-1">
+        <Button label={gt`Back to templates`} tone="text" size="compact" onPress={props.onBack} />
+      </View>
+    </>
+  );
+}
+
+function TemplateEditorBody(props: {
+  readonly mode: "create" | "clone" | "edit";
+  readonly draft: CustomTemplateDraft;
+  readonly error: string | null;
+  readonly allTemplates: ReadonlyArray<EnvironmentTemplate>;
+  readonly existingIds: ReadonlySet<string>;
+  readonly configuredMcpServerNames: ReadonlyArray<string>;
+  readonly enabledConfiguredMcpServerNames: ReadonlyArray<string>;
+  readonly disabled: boolean;
+  readonly onChangeDraft: (updater: (draft: CustomTemplateDraft) => CustomTemplateDraft) => void;
+  readonly onSave: () => void;
+  readonly onCancel: () => void;
+  readonly onDelete?: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { draft } = props;
+  const previewTemplate = draftToPreviewTemplate(draft);
+  const liveBudget = estimateTemplateStartupBudget({
+    template: previewTemplate,
+    configuredMcpServerNames: props.enabledConfiguredMcpServerNames,
+  });
+
+  const handleNameChange = (name: string) => {
+    props.onChangeDraft((current) => ({
+      ...current,
+      name,
+      id:
+        current.idLocked || current.idTouched
+          ? current.id
+          : suggestCustomTemplateId(name, props.existingIds),
+    }));
+  };
+
+  const handleModeChange = (mode: EnvironmentTemplateMode) => {
+    props.onChangeDraft((current) => ({ ...current, mode }));
+  };
+
+  const handleToolkitVisibilityChange = (
+    toolkitId: DevaToolkitId,
+    visibility: DevaToolkitVisibility,
+  ) => {
+    props.onChangeDraft((current) => ({
+      ...current,
+      devaToolkits: { ...current.devaToolkits, [toolkitId]: visibility },
+    }));
+  };
+
+  const toggleMcpServer = (serverName: string, enabled: boolean) => {
+    props.onChangeDraft((current) => {
+      const set = new Set(current.mcpServers);
+      if (enabled) set.add(serverName);
+      else set.delete(serverName);
+      return {
+        ...current,
+        mcpServers: [...set].sort((left, right) => left.localeCompare(right)),
+      };
+    });
+  };
+
+  const toggleAllowedChildTemplate = (templateId: string) => {
+    props.onChangeDraft((current) => {
+      const set = new Set(current.allowedChildTemplateIds);
+      if (set.has(templateId)) set.delete(templateId);
+      else set.add(templateId);
+      return {
+        ...current,
+        allowedChildTemplateIds: [...set].sort((left, right) => left.localeCompare(right)),
+      };
+    });
+  };
+
+  return (
+    <>
+      <View className="rounded-2xl bg-grouped-card px-4 py-3">
+        <View className="flex-row items-center justify-between gap-2">
+          <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+            <T>Estimated startup budget</T>
+          </Text>
+          <BadgePill label={formatTemplateCompactBudget(liveBudget, m)} tone="primary" />
+        </View>
+        <Text textRole="body" className="mt-1 font-t3-semibold text-foreground">
+          {formatTemplateStartupBudget(liveBudget, m)}
+        </Text>
+        <Text textRole="footnote" className="mt-0.5 text-foreground-muted">
+          <T>
+            <Var>{liveBudget.eagerToolkitCount}</Var> eager ·{" "}
+            <Var>{liveBudget.deferredToolkitCount}</Var> deferred ·{" "}
+            <Var>{liveBudget.hiddenToolkitCount}</Var> hidden toolkits ·{" "}
+            <Var>{liveBudget.enabledMcpCount}</Var> MCP servers
+          </T>
+        </Text>
+      </View>
+
+      {props.error ? (
+        <View className="rounded-2xl bg-danger/15 px-4 py-3">
+          <Text accessibilityRole="alert" textRole="footnote" className="text-danger-foreground">
+            {props.error}
+          </Text>
+        </View>
+      ) : null}
+
+      <SettingsSection title={gt`Identity`}>
+        <FormInputRow
+          label={gt`Name`}
+          value={draft.name}
+          placeholder={gt`e.g. Frontend Reviewer`}
+          disabled={props.disabled}
+          onChangeText={handleNameChange}
+        />
+        <FormInputRow
+          label={gt`Template ID`}
+          value={draft.id}
+          placeholder="frontend-reviewer"
+          autoCapitalize="none"
+          disabled={props.disabled || draft.idLocked}
+          separated
+          onChangeText={(id) =>
+            props.onChangeDraft((current) => ({ ...current, id, idTouched: true }))
+          }
+        />
+        <FormInputRow
+          label={gt`Description`}
+          value={draft.description}
+          placeholder={gt`What this template is designed for`}
+          multiline
+          disabled={props.disabled}
+          separated
+          onChangeText={(description) =>
+            props.onChangeDraft((current) => ({ ...current, description }))
+          }
+        />
+      </SettingsSection>
+
+      <SettingsSection
+        title={gt`Capability mode`}
+        footer={
+          draft.mode === "allowlist"
+            ? gt`Default-deny: only explicitly enabled toolkits, MCP servers, and skills are exposed.`
+            : gt`Inherits all configured MCP servers, toolkits, and native skills unless explicitly hidden.`
+        }
+      >
+        <View className="px-4 py-3">
+          <SegmentedControl<EnvironmentTemplateMode>
+            selected={draft.mode}
+            options={[
+              { value: "allowlist", label: m(TEMPLATE_MODE_LABELS.allowlist) },
+              { value: "inherit", label: m(TEMPLATE_MODE_LABELS.inherit) },
+            ]}
+            onSelect={handleModeChange}
+          />
+        </View>
+      </SettingsSection>
+
+      <SettingsSection title={gt`Deva toolkits`}>
+        {DEVA_TOOLKIT_IDS.map((toolkitId, index) => (
+          <View
+            key={toolkitId}
+            className={cn("gap-2 px-4 py-3", index > 0 && "border-t border-border-subtle")}
+          >
+            <Text textRole="body" className="text-foreground">
+              {m(DEVA_TOOLKIT_LABELS[toolkitId])}
+            </Text>
+            <SegmentedControl<DevaToolkitVisibility>
+              size="compact"
+              selected={draft.devaToolkits[toolkitId]}
+              options={[
+                { value: "eager", label: m(TOOLKIT_VISIBILITY_LABELS.eager) },
+                { value: "deferred", label: m(TOOLKIT_VISIBILITY_LABELS.deferred) },
+                { value: "hidden", label: m(TOOLKIT_VISIBILITY_LABELS.hidden) },
+              ]}
+              onSelect={(visibility) => handleToolkitVisibilityChange(toolkitId, visibility)}
+            />
+          </View>
+        ))}
+      </SettingsSection>
+
+      <SettingsSection title={gt`MCP servers`}>
+        <SettingsSwitchRow
+          icon="cable.connector"
+          label={gt`Suppress native MCPs`}
+          subtitle={gt`Disable provider-native MCP servers where supported.`}
+          value={draft.suppressNativeMcps}
+          disabled={props.disabled}
+          onValueChange={(suppressNativeMcps) =>
+            props.onChangeDraft((current) => ({ ...current, suppressNativeMcps }))
+          }
+        />
+        {draft.mode === "allowlist" ? (
+          <>
+            {props.configuredMcpServerNames.map((serverName) => (
+              <View key={serverName} className="border-t border-border-subtle">
+                <SettingsSwitchRow
+                  icon="server.rack"
+                  label={serverName}
+                  value={draft.mcpServers.includes(serverName)}
+                  disabled={props.disabled}
+                  onValueChange={(enabled) => toggleMcpServer(serverName, enabled)}
+                />
+              </View>
+            ))}
+            <FormInputRow
+              label={gt`Additional allowed MCP servers`}
+              value={draft.extraMcpServersText}
+              // oxlint-disable-next-line deva/no-untranslated-copy -- MCP server identifier examples
+              placeholder="github, postgres"
+              autoCapitalize="none"
+              disabled={props.disabled}
+              separated
+              onChangeText={(extraMcpServersText) =>
+                props.onChangeDraft((current) => ({ ...current, extraMcpServersText }))
+              }
+            />
+          </>
+        ) : null}
+      </SettingsSection>
+
+      <SettingsSection title={gt`Skills`}>
+        <SettingsSwitchRow
+          icon="wrench.and.screwdriver"
+          label={gt`Include native skills`}
+          subtitle={gt`Allow provider-discovered user and workspace skills.`}
+          value={draft.includeNativeSkills}
+          disabled={props.disabled}
+          onValueChange={(includeNativeSkills) =>
+            props.onChangeDraft((current) => ({ ...current, includeNativeSkills }))
+          }
+        />
+        <FormInputRow
+          label={gt`Allowed skills (comma-separated)`}
+          value={draft.skillsAllowlistText}
+          placeholder="test-t3-app, agent-browser"
+          autoCapitalize="none"
+          disabled={props.disabled}
+          separated
+          onChangeText={(skillsAllowlistText) =>
+            props.onChangeDraft((current) => ({ ...current, skillsAllowlistText }))
+          }
+        />
+        <FormInputRow
+          label={gt`Skill tags (comma-separated)`}
+          value={draft.skillsTagsText}
+          // oxlint-disable-next-line deva/no-untranslated-copy -- skill tag examples
+          placeholder="coding, testing"
+          autoCapitalize="none"
+          disabled={props.disabled}
+          separated
+          onChangeText={(skillsTagsText) =>
+            props.onChangeDraft((current) => ({ ...current, skillsTagsText }))
+          }
+        />
+      </SettingsSection>
+
+      <SettingsSection title={gt`Child templates`}>
+        <View className="gap-3 px-4 py-3">
+          <SegmentedControl<ChildTemplatePolicyMode>
+            selected={draft.childPolicyMode}
+            options={[
+              { value: "attenuated", label: gt`Attenuated` },
+              { value: "all", label: gt`All` },
+              { value: "specific", label: gt`Specific` },
+            ]}
+            onSelect={(childPolicyMode) =>
+              props.onChangeDraft((current) => ({ ...current, childPolicyMode }))
+            }
+          />
+          {draft.childPolicyMode === "specific" ? (
+            <View className="flex-row flex-wrap gap-2">
+              {props.allTemplates.map((candidate) => (
+                <Chip
+                  key={candidate.id}
+                  label={candidate.name}
+                  selected={draft.allowedChildTemplateIds.includes(candidate.id)}
+                  disabled={props.disabled}
+                  onPress={() => toggleAllowedChildTemplate(candidate.id)}
+                />
+              ))}
+            </View>
+          ) : null}
+        </View>
+      </SettingsSection>
+
+      {draft.suppressNativeMcps || !draft.includeNativeSkills ? (
+        <ProviderSuppressionMatrixSection />
+      ) : null}
+
+      <View className="gap-2.5">
+        <Button
+          label={props.mode === "edit" ? gt`Save changes` : gt`Create template`}
+          tone="primary"
+          fullWidth
+          disabled={props.disabled}
+          onPress={props.onSave}
+        />
+        <Button label={gt`Cancel`} tone="secondary" fullWidth onPress={props.onCancel} />
+        {props.onDelete ? (
+          <Button
+            label={gt`Delete template`}
+            icon="trash"
+            tone="danger"
+            fullWidth
+            disabled={props.disabled}
+            onPress={props.onDelete}
+          />
+        ) : null}
+      </View>
+    </>
+  );
+}

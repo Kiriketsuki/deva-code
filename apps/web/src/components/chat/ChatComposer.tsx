@@ -354,6 +354,8 @@ import {
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
+import type { ComposerTemplatePickerConfig } from "./CompactComposerControlsMenu";
+import { type ComposerJitSkillUnlockConfig, JitSkillUnlockBar } from "./JitSkillUnlockBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
@@ -598,6 +600,8 @@ export interface ChatComposerProps {
   onOpenProviderSetup: (instanceId: ProviderInstanceId) => void;
   getModelDisabledReason: (instanceId: ProviderInstanceId, model: string) => string | null;
   handleRuntimeModeChange: (mode: RuntimeMode) => void;
+  templatePicker?: ComposerTemplatePickerConfig | undefined;
+  jitSkillUnlock?: ComposerJitSkillUnlockConfig | undefined;
 
   focusComposer: () => void;
   scheduleComposerFocus: () => void;
@@ -2887,6 +2891,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onModelPickerOpenChange={setIsComposerModelPickerOpen}
         modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
         getModelDisabledReason={getModelDisabledReason}
+        templatePicker={props.templatePicker}
       />
     </RuntimeModeLimitsTargetContext>
   );
@@ -4560,6 +4565,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             <ComposerPromptLengthValidation
               message={providerInputSubmissionError?.message ?? composerSubmissionError}
             />
+
+            {!isComposerCollapsedMobile && !activePendingProgress ? (
+              <JitSkillUnlockBar prompt={prompt} config={props.jitSkillUnlock} />
+            ) : null}
 
             {isComposerCollapsedMobile ? null : (
               <div

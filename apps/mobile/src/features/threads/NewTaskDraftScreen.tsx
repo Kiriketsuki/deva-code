@@ -732,6 +732,7 @@ export function NewTaskDraftScreen(props: {
     clearComposerDraftContent(draftKey, {
       clearModelSelection: true,
       clearWorkspaceSelection: true,
+      clearToolOverrides: true,
       deferAttachmentCleanup: true,
     });
     scheduleUnusedComposerAttachmentCleanup(draftSnapshot.attachments);
@@ -1072,6 +1073,9 @@ export function NewTaskDraftScreen(props: {
       modelSelection: flow.selectedModel,
       runtimeMode: flow.runtimeMode,
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      ...(flow.selectedToolOverrides === undefined
+        ? {}
+        : { toolOverrides: flow.selectedToolOverrides }),
       branch: flow.selectedBranchName,
       worktreePath: flow.selectedWorktreePath,
       createdAt: creationMetadata.createdAt,
@@ -1091,6 +1095,7 @@ export function NewTaskDraftScreen(props: {
           editorRef: promptInputRef,
           sendBlockedReason: setupBlockReason,
           interactionLocked: isComposerInteractionLocked,
+          onPinSkill: flow.pinSkill,
         }}
         canOperateThread={canOperate}
         selectedThread={thread}
