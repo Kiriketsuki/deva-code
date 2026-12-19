@@ -59,7 +59,7 @@ import {
 import { KIOKU_LOG_LOCK_NAME, withKiokuLock } from "./kiokuLock.ts";
 import type { KiokuMetaLine } from "./kiokuMeta.ts";
 import { kiokuRepoDirRefusal } from "./kiokuRepoDir.ts";
-import { resolveKiokuAccount, resolveKiokuRepoIdentity } from "./kiokuScope.ts";
+import { resolveKiokuAccount, resolveKiokuRepo, type KiokuAccountSignals } from "./kiokuScope.ts";
 import { factLinkKey, resolveProblemAlias, type FoldedKiokuState } from "./kiokuState.ts";
 import {
   appendEventsLocked,
@@ -113,8 +113,32 @@ export interface KiokuContextIndexInput {
   readonly cwd?: string | null;
   readonly account?: string;
   readonly repo?: string;
+  /** The session's `KIOKU_ACCOUNT`, else `SIM_ACCOUNT`. */
+  readonly envAccount?: string | null;
+  /** The session's explicit config directory, such as `CLAUDE_CONFIG_DIR`. */
+  readonly configDir?: string | null;
   readonly allScopes?: boolean;
   readonly maxBytes?: number;
+}
+
+/** What identifies a session. The service turns it into an account and a repo. */
+export interface KiokuSessionScopeInput extends KiokuAccountSignals {
+  readonly repo?: string | undefined;
+}
+
+/** The session's own scope. `repo` is unknown when the session has no working directory. */
+export interface KiokuSessionScope {
+  readonly account: string;
+  readonly repo: string | undefined;
+}
+
+/**
+ * The scope for a fact that does not exist yet and has no explicit account.
+ * A `null` account means the session has none, so the write is refused.
+ */
+export interface KiokuFactFallbackScope {
+  readonly account: string | null;
+  readonly repo: string | undefined;
 }
 
 export interface KiokuAppendOptions {
@@ -146,6 +170,7 @@ export class KiokuMemoryService extends Context.Service<
     ) => Effect.Effect<KiokuGraphSnapshot, KiokuMemoryError>;
     readonly upsertFact: (
       input: MemoryFactUpsertInput,
+      fallbackScope?: KiokuFactFallbackScope,
     ) => Effect.Effect<KiokuFact, KiokuMemoryError>;
     readonly retireFact: (
       input: MemoryFactRetireInput,
@@ -183,6 +208,14 @@ export class KiokuMemoryService extends Context.Service<
     readonly buildContextIndex: (
       input?: KiokuContextIndexInput,
     ) => Effect.Effect<string, KiokuMemoryError>;
+    /**
+     * Port of `scope.py:account` and `scope.py:repo` for one session.
+     * Returns `null` while memory is off or when no account resolves. A caller then reads and
+     * writes nothing for that session, because a guess would cross accounts.
+     */
+    readonly resolveSessionScope: (
+      input: KiokuSessionScopeInput,
+    ) => Effect.Effect<KiokuSessionScope | null, KiokuMemoryError>;
     readonly getGitSyncStatus: () => Effect.Effect<KiokuGitSyncStatus, KiokuMemoryError>;
     readonly syncGit: (
       input?: MemoryGitSyncInput,
@@ -407,7 +440,7 @@ const make = Effect.gen(function* () {
     } satisfies KiokuGraphSnapshot;
   });
 
-  const upsertFact: KiokuMemoryService["Service"]["upsertFact"] = (input) =>
+  const upsertFact: KiokuMemoryService["Service"]["upsertFact"] = (input, fallbackScope) =>
     transact("upsertFact", ({ state, append }) =>
       Effect.gen(function* () {
         const factId = input.id?.trim() || newKiokuId("F");
@@ -441,10 +474,25 @@ const make = Effect.gen(function* () {
         }
 
         // An update that omits the scope keeps the scope that the fact already has.
-        const account = input.account
-          ? normalizeKiokuAccount(input.account)
-          : (existing?.account ?? normalizeKiokuAccount());
-        const repo = input.repo?.trim() || existing?.repo || GLOBAL_REPO;
+        // A new fact takes the caller's fallback scope, never the server default account.
+        let account: string;
+        if (input.account) {
+          account = normalizeKiokuAccount(input.account);
+        } else if (existing !== undefined) {
+          account = existing.account;
+        } else if (fallbackScope === undefined) {
+          account = normalizeKiokuAccount();
+        } else if (fallbackScope.account !== null) {
+          account = fallbackScope.account;
+        } else {
+          return yield* new KiokuMemoryError({
+            code: "validation",
+            operation: "upsertFact",
+            entityId: factId,
+            reason: "No account resolves for this session. Pass account.",
+          });
+        }
+        const repo = input.repo?.trim() || existing?.repo || fallbackScope?.repo || GLOBAL_REPO;
         const description = input.description ?? existing?.description;
         const actor = input.actor?.trim() || defaultKiokuActor();
 
@@ -942,6 +990,30 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  const sessionScopeIn = Effect.fn("KiokuMemoryService.sessionScopeIn")(function* (
+    repoDir: string,
+    input: KiokuSessionScopeInput,
+  ) {
+    const cwd = input.cwd?.trim() ?? "";
+    const account = yield* resolveKiokuAccount(repoDir, {
+      account: input.account,
+      envAccount: input.envAccount,
+      configDir: input.configDir,
+      cwd: cwd.length > 0 ? cwd : null,
+    });
+    if (account === null) return null;
+    const repo = input.repo?.trim() || (cwd.length > 0 ? yield* resolveKiokuRepo(cwd) : undefined);
+    return { account, repo } satisfies KiokuSessionScope;
+  });
+
+  const resolveSessionScope: KiokuMemoryService["Service"]["resolveSessionScope"] = Effect.fn(
+    "KiokuMemoryService.resolveSessionScope",
+  )(function* (input) {
+    const configured = yield* getConfiguredRepoDir("resolveSessionScope");
+    if (!configured.enabled || configured.repoDir === null) return null;
+    return yield* sessionScopeIn(configured.repoDir, input);
+  });
+
   /**
    * The index lists facts for the session's own account and repo only.
    * With no resolved account, an unscoped list would show another account's facts, so it is empty.
@@ -955,19 +1027,14 @@ const make = Effect.gen(function* () {
       MAX_CONTEXT_INDEX_BYTES,
       Math.max(64, input.maxBytes ?? MAX_CONTEXT_INDEX_BYTES),
     );
-    const cwd = input.cwd?.trim() ?? "";
 
     let scope: KiokuScopeFilter;
     if (input.allScopes === true) {
       scope = { allScopes: true };
     } else {
-      const repo =
-        input.repo ??
-        (cwd.length > 0 ? ((yield* resolveKiokuRepoIdentity(cwd)) ?? GLOBAL_REPO) : undefined);
-      const account =
-        input.account ?? (yield* resolveKiokuAccount(loaded.repoDir, cwd.length > 0 ? cwd : null));
-      if (account === null || repo === undefined) return "";
-      scope = { account, repo };
+      const session = yield* sessionScopeIn(loaded.repoDir, input);
+      if (session === null || session.repo === undefined) return "";
+      scope = { account: session.account, repo: session.repo };
     }
     return formatCompactContextIndex(loaded.state, { ...scope, maxBytes });
   });
@@ -999,6 +1066,7 @@ const make = Effect.gen(function* () {
     listPendingAttempts,
     mergeProblems,
     buildContextIndex,
+    resolveSessionScope,
     getGitSyncStatus,
     syncGit,
     transact,

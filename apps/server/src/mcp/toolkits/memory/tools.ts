@@ -46,6 +46,7 @@ const sharedSirke = {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     SirkeEngineService.SirkeEngineService,
+    KiokuMemoryService.KiokuMemoryService,
   ],
 };
 
@@ -423,8 +424,7 @@ const SirkeStatusTool = Tool.make("deva_sirke_status", {
   description: "Read one Sirke loop by sirkeId or list loops.",
   parameters: Schema.Struct({
     sirkeId: Schema.optionalKey(Schema.String),
-    account: Schema.optionalKey(Schema.String),
-    repo: Schema.optionalKey(Schema.String),
+    ...queryScopeFields,
     status: Schema.optionalKey(SirkeStatus),
     threadId: Schema.optionalKey(Schema.String),
   }),

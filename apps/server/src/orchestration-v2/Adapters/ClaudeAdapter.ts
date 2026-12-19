@@ -57,6 +57,7 @@ import {
   type ClaudeLedgerUsage,
   type ClaudeModelLedger,
 } from "../../provider/ClaudeTurnTokenUsage.ts";
+import { kiokuEnvAccount } from "../../memory/kiokuScope.ts";
 import { toMcpElicitationResponse } from "../../provider/CodexMcpElicitation.ts";
 import {
   type CanUseTool,
@@ -15463,7 +15464,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 : Effect.succeed(false),
               Option.isSome(providerHost) && providerHost.value.getKiokuMemoryContext !== undefined
                 ? providerHost.value
-                    .getKiokuMemoryContext({ cwd: turnInput.runtimePolicy.cwd })
+                    .getKiokuMemoryContext({
+                      cwd: turnInput.runtimePolicy.cwd,
+                      providerInstanceId: adapterOptions.instanceId,
+                      configDir:
+                        adapterOptions.settings.homePath.trim() ||
+                        adapterOptions.environment.CLAUDE_CONFIG_DIR?.trim() ||
+                        null,
+                      envAccount: kiokuEnvAccount(adapterOptions.environment),
+                    })
                     .pipe(Effect.orElseSucceed(() => undefined))
                 : Effect.undefined,
             ],

@@ -4974,7 +4974,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         host.getKiokuMemoryContext === undefined
           ? undefined
           : yield* host
-              .getKiokuMemoryContext({ cwd: turnInput.runtimePolicy.cwd ?? directory })
+              .getKiokuMemoryContext({
+                cwd: turnInput.runtimePolicy.cwd ?? directory,
+                providerInstanceId: instanceId,
+              })
               .pipe(Effect.orElseSucceed(() => undefined));
       const instructions = [
         buildRuntimeInstructions({

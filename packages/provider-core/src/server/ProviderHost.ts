@@ -1,6 +1,7 @@
 import type {
   BackgroundScope,
   ChatAttachment,
+  ProviderInstanceId,
   ServerSettings,
   ServerSettingsError,
 } from "@deva/contracts";
@@ -52,9 +53,19 @@ export class ProviderHost extends Context.Service<
     /** Absolute attachment path, or null if the ID does not resolve inside attachmentsDir. */
     readonly resolveAttachmentPath: (attachment: ChatAttachment) => string | null;
     readonly resolveExtractedTextPath?: (path: string) => Effect.Effect<string | undefined>;
-    /** Returns the compact scoped `[Kioku Memory Index]` context block for a workspace cwd, when enabled. */
+    /**
+     * Returns the compact scoped `[Kioku Memory Index]` context block for a workspace cwd, when enabled.
+     * The block lists one account. The host takes `configDir` and `envAccount` from the settings of
+     * `providerInstanceId` when the caller leaves them out, and an adapter passes what it already knows.
+     * With no resolved account the block is empty.
+     */
     readonly getKiokuMemoryContext?: (input: {
       readonly cwd: string | null;
+      readonly providerInstanceId?: ProviderInstanceId | undefined;
+      /** The explicit config directory of the agent process, such as `CLAUDE_CONFIG_DIR`. */
+      readonly configDir?: string | null | undefined;
+      /** The `KIOKU_ACCOUNT`, else `SIM_ACCOUNT`, of the agent process. */
+      readonly envAccount?: string | null | undefined;
     }) => Effect.Effect<string | undefined>;
     /**
      * Counts a running agent for local server discovery, so listeners carrying its

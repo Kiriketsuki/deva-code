@@ -3751,7 +3751,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           host.getKiokuMemoryContext === undefined
             ? Effect.undefined
             : host
-                .getKiokuMemoryContext({ cwd: turnCwd })
+                .getKiokuMemoryContext({ cwd: turnCwd, providerInstanceId: options.instanceId })
                 .pipe(Effect.orElseSucceed(() => undefined));
 
         // OpenCode runs each step with the agent and system prompt of the latest
