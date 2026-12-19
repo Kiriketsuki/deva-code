@@ -2691,9 +2691,7 @@ To wait for a background command or Monitor, call \`deva_background_wait\` with 
 // Claude 5.1+ returns text written before a tool call as a progress update, which the API
 // returns only as a summary.
 const CLAUDE_SEND_TO_USER_INSTRUCTIONS = `
-### Text the user must read mid-turn
-
-Text you write before a tool call may reach the user only as a one-line summary. When the user must read something in full before your turn ends, such as a draft, a code block, or what a question you're about to ask refers to, send it with \`send_to_user\`. Put everything else in your final reply.
+Text before a tool call may reach the user as one line. Send what they must read in full mid-turn, such as a draft, with \`send_to_user\`.
 `;
 
 // Native subagents start from their task, not this session's system prompt.

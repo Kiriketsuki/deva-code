@@ -196,8 +196,9 @@ export function devaAcpPromptWithInstructions(input: {
 const DEVA_PROMPT_INSTRUCTIONS_ENVELOPE =
   /^(?:<((?:deva|t3)_code(?:_orchestration)?_instructions)>[\s\S]*?<\/\1>\s*(?:<deva_thread_constitution\b[^>]*>[\s\S]*?<\/deva_thread_constitution>\s*)?|<deva_thread_constitution\b[^>]*>[\s\S]*?<\/deva_thread_constitution>\s*)<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/;
 // buildRuntimeInstructions' block always opens with this and is always the prompt's last block.
+// The older openings stay so that replayed prompts from earlier versions still lose the block.
 const DEVA_RUNTIME_INSTRUCTIONS =
-  /^\s*<runtime_info>In case you're asked: you are running in (?:Deva|T3) Code/;
+  /^\s*<runtime_info>(?:If asked: you run in Deva Code|In case you're asked: you are running in (?:Deva|T3) Code)/;
 
 /** Whether text opens like Deva's prompt envelope (or legacy T3 envelope), before its end has been seen. */
 export function startsWithDevaPromptInstructions(text: string): boolean {
