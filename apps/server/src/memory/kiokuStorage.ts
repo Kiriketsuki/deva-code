@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Kioku storage requires atomic filesystem appends, locking, SQLite v5 indexing, and git CLI execution.
+// oxlint-disable effecttsgo/node-builtin-import -- Kioku storage requires atomic filesystem appends, SQLite v5 indexing, and git CLI execution.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -7,119 +7,41 @@ import * as NodeSqlite from "node:sqlite";
 
 import {
   type KiokuFact,
-  type KiokuFactLink,
   type KiokuFactType,
   type KiokuGitSyncStatus,
   type KiokuProblem,
 } from "@deva/contracts";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import { lock as acquireProperLock } from "proper-lockfile";
 
 import { KiokuMemoryError } from "./KiokuMemoryError.ts";
+import { validateKiokuEvent, type KiokuEvent } from "./kiokuEvents.ts";
+import { foldRawEvents } from "./kiokuFold.ts";
+import { encodeJsonlEvent } from "./kiokuIds.ts";
 import {
-  collectAllAnomalies,
-  factLinkKey,
-  foldKiokuEvents,
-  validateKiokuEvent,
-  type FoldedKiokuState,
-  type KiokuEvent,
-} from "./kiokuEvents.ts";
-import { encodeJsonlEvent, encodeSortedJson } from "./kiokuIds.ts";
+  KIOKU_DB_NAME,
+  readIndexState,
+  viewOfState,
+  writeIndexDatabase,
+  type IndexSegmentRow,
+} from "./kiokuIndexDb.ts";
+import { KIOKU_DB_LOCK_NAME, withKiokuLock, type KiokuLockOptions } from "./kiokuLock.ts";
+import {
+  appendMetaLines,
+  KIOKU_META_NAME,
+  readMetaOverlay,
+  type KiokuMetaLine,
+  type KiokuMetaOverlay,
+} from "./kiokuMeta.ts";
+import { toFoldedState, type FoldedKiokuState, type RawKiokuView } from "./kiokuState.ts";
 
-export const KIOKU_DB_NAME = "kioku.db";
-export const KIOKU_LOG_LOCK_NAME = ".kioku.lock";
-const KIOKU_DB_LOCK_NAME = "kioku.db-lock";
-export const KIOKU_STATE_VERSION = "5";
 const DEFAULT_ROTATE_BYTES = 50 * 1024 * 1024;
 
 const SEGMENT_RE = /^events(?:-(\d{4}))?\.jsonl$/;
 const WINDOW_BYTES = 64 * 1024;
 const GIT_TIMEOUT_MS = 20_000;
-
-export type KiokuLockKind = typeof KIOKU_LOG_LOCK_NAME | typeof KIOKU_DB_LOCK_NAME;
-
-export interface KiokuLockOptions {
-  readonly retries?: number;
-  readonly minTimeoutMs?: number;
-  readonly maxTimeoutMs?: number;
-  readonly staleMs?: number;
-}
-
-const SCHEMA_SQL = `
-CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE records (
-  id TEXT PRIMARY KEY, kind TEXT NOT NULL, type TEXT NOT NULL,
-  name TEXT NOT NULL, description TEXT NOT NULL, body TEXT NOT NULL,
-  account TEXT NOT NULL, repo TEXT NOT NULL, status TEXT NOT NULL,
-  created TEXT NOT NULL, updated TEXT NOT NULL, extra TEXT NOT NULL
-);
-CREATE TABLE attempts (
-  id TEXT PRIMARY KEY, problem TEXT NOT NULL, author TEXT NOT NULL,
-  round TEXT NOT NULL, sample TEXT NOT NULL, accepted INTEGER NOT NULL,
-  backfilled INTEGER NOT NULL, what TEXT NOT NULL, files TEXT NOT NULL,
-  predicted TEXT NOT NULL, domain TEXT NOT NULL, account TEXT NOT NULL,
-  repo TEXT NOT NULL, created TEXT NOT NULL, observation TEXT,
-  axis TEXT NOT NULL DEFAULT '', assumption TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE attempt_files (
-  attempt_id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (attempt_id, path)
-);
-CREATE INDEX attempt_files_path ON attempt_files (path);
-CREATE INDEX attempts_problem ON attempts (problem);
-CREATE TABLE aliases (alias TEXT PRIMARY KEY, target TEXT NOT NULL);
-CREATE TABLE anomalies (seq INTEGER PRIMARY KEY, text TEXT NOT NULL);
-CREATE VIRTUAL TABLE records_fts USING fts5(
-  name, description, body, tokenize='porter unicode61'
-);
-CREATE VIRTUAL TABLE attempts_fts USING fts5(
-  what, assumption, missed, fixed, tokenize='porter unicode61'
-);
-CREATE TABLE fact_links (
-  from_id TEXT NOT NULL, to_id TEXT NOT NULL, edge_type TEXT NOT NULL,
-  note TEXT NOT NULL, weight REAL NOT NULL, account TEXT NOT NULL,
-  repo TEXT NOT NULL, actor TEXT NOT NULL, created TEXT NOT NULL,
-  updated TEXT NOT NULL, PRIMARY KEY (from_id, to_id, edge_type)
-);
-CREATE INDEX fact_links_from ON fact_links (from_id);
-CREATE INDEX fact_links_to ON fact_links (to_id);
-CREATE TABLE sirke_loops (
-  sirke_id TEXT PRIMARY KEY, title TEXT NOT NULL, slug TEXT NOT NULL,
-  status TEXT NOT NULL, depth INTEGER NOT NULL, max_depth INTEGER NOT NULL,
-  budget INTEGER NOT NULL, author TEXT NOT NULL, summary TEXT NOT NULL,
-  account TEXT NOT NULL, repo TEXT NOT NULL, problem_id TEXT, attempt_id TEXT,
-  winner_record_id TEXT, best_record_id TEXT, open_findings TEXT NOT NULL,
-  axes_used_by_depth TEXT NOT NULL, spokes TEXT NOT NULL, status_line TEXT NOT NULL,
-  escalated INTEGER NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL,
-  thread_id TEXT
-);
-CREATE TABLE sirke_records (
-  id TEXT PRIMARY KEY, sirke_id TEXT NOT NULL, parent_record_id TEXT,
-  kind TEXT NOT NULL, depth INTEGER NOT NULL, axis TEXT NOT NULL,
-  status TEXT NOT NULL, author TEXT NOT NULL, summary TEXT NOT NULL,
-  findings TEXT NOT NULL, evidence TEXT NOT NULL, assumption TEXT,
-  scores TEXT, problem_id TEXT, attempt_id TEXT, legacy_id TEXT,
-  account TEXT NOT NULL, repo TEXT NOT NULL, at TEXT NOT NULL,
-  eid TEXT NOT NULL, branch TEXT, thread_id TEXT
-);
-CREATE INDEX sirke_records_loop ON sirke_records (sirke_id);
-CREATE TABLE st_facts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-CREATE TABLE st_problems (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-CREATE TABLE st_attempts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-CREATE TABLE st_fact_links (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-CREATE TABLE st_sirke_loops (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-CREATE TABLE st_sirke_records (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-CREATE TABLE st_seen (eid TEXT PRIMARY KEY) WITHOUT ROWID;
-CREATE TABLE st_orphans (
-  missing TEXT NOT NULL, eid TEXT NOT NULL, data TEXT NOT NULL,
-  PRIMARY KEY (missing, eid)
-) WITHOUT ROWID;
-CREATE TABLE st_anomalies (text TEXT NOT NULL);
-CREATE TABLE st_broken (text TEXT NOT NULL);
-CREATE TABLE st_segments (
-  name TEXT PRIMARY KEY, inode TEXT NOT NULL,
-  offset INTEGER NOT NULL, window TEXT NOT NULL, lines INTEGER NOT NULL
-);
-`;
+const RENAME_ATTEMPTS = 10;
+const RENAME_RETRY_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 
 function rotateBytesLimit(): number {
   const raw = process.env.KIOKU_ROTATE_BYTES || process.env.SIM_ROTATE_BYTES;
@@ -127,86 +49,6 @@ function rotateBytesLimit(): number {
   const parsed = Number.parseInt(raw, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_ROTATE_BYTES;
 }
-
-function lockDirForKind(repoDir: string, kind: KiokuLockKind): string {
-  // Lives under gitignored `kioku.db-*` so git status stays clean while holding locks.
-  return NodePath.join(
-    repoDir,
-    kind === KIOKU_LOG_LOCK_NAME ? "kioku.db-events-lock" : "kioku.db-index-lock",
-  );
-}
-
-/** Acquire an exclusive filesystem lock on `.kioku.lock` or `kioku.db-lock`. */
-export const withKiokuLock = <A, E, R>(
-  repoDir: string,
-  kind: KiokuLockKind,
-  operation: string,
-  task: Effect.Effect<A, E, R>,
-  options: KiokuLockOptions = {},
-): Effect.Effect<A, E | KiokuMemoryError, R> =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const targetFile = NodePath.join(repoDir, kind);
-      const lockfilePath = lockDirForKind(repoDir, kind);
-      yield* Effect.try({
-        try: () => {
-          NodeFS.mkdirSync(repoDir, { recursive: true });
-          const fd = NodeFS.openSync(targetFile, "a", 0o644);
-          NodeFS.closeSync(fd);
-        },
-        catch: (cause) =>
-          new KiokuMemoryError({
-            code: "storage",
-            operation,
-            reason: `Failed to initialize lock file ${kind}.`,
-            cause,
-          }),
-      });
-
-      const retries = options.retries ?? 50;
-      const minTimeout = options.minTimeoutMs ?? 25;
-      const maxTimeout = options.maxTimeoutMs ?? 100;
-      const stale = options.staleMs ?? 30_000;
-
-      yield* Effect.acquireRelease(
-        Effect.tryPromise({
-          try: () =>
-            acquireProperLock(targetFile, {
-              lockfilePath,
-              realpath: false,
-              stale,
-              retries:
-                retries <= 0
-                  ? 0
-                  : {
-                      retries,
-                      factor: 1.2,
-                      minTimeout,
-                      maxTimeout,
-                    },
-            }),
-          catch: (cause) => {
-            const errorCode =
-              typeof cause === "object" && cause !== null && "code" in cause
-                ? String((cause as { readonly code?: unknown }).code)
-                : "";
-            return new KiokuMemoryError({
-              code: errorCode === "ELOCKED" ? "lock_busy" : "storage",
-              operation,
-              reason:
-                errorCode === "ELOCKED"
-                  ? `Lock ${kind} is held by another writer.`
-                  : `Failed to acquire lock ${kind}.`,
-              cause,
-            });
-          },
-        }),
-        (release) => Effect.promise(() => release()).pipe(Effect.ignore),
-      );
-
-      return yield* task;
-    }),
-  );
 
 export function listSegmentPaths(repoDir: string): ReadonlyArray<string> {
   if (!NodeFS.existsSync(repoDir)) return [];
@@ -262,18 +104,10 @@ function computeSegmentSignature(repoDir: string): string {
     .join("|");
 }
 
-interface ParsedSegmentRow {
-  readonly name: string;
-  readonly inode: string;
-  readonly offset: number;
-  readonly windowHash: string;
-  readonly lines: number;
-}
-
-export interface ReadSegmentsResult {
+interface ReadSegmentsResult {
   readonly events: ReadonlyArray<KiokuEvent>;
   readonly broken: ReadonlyArray<string>;
-  readonly segmentRows: ReadonlyArray<ParsedSegmentRow>;
+  readonly segmentRows: ReadonlyArray<IndexSegmentRow>;
 }
 
 function parseJsonlBuffer(
@@ -311,7 +145,7 @@ function parseJsonlBuffer(
 function readAllSegments(repoDir: string): ReadSegmentsResult {
   const byEid = new Map<string, KiokuEvent>();
   const broken: Array<string> = [];
-  const segmentRows: Array<ParsedSegmentRow> = [];
+  const segmentRows: Array<IndexSegmentRow> = [];
 
   for (const filePath of listSegmentPaths(repoDir)) {
     const name = NodePath.basename(filePath);
@@ -350,11 +184,18 @@ function readAllSegments(repoDir: string): ReadSegmentsResult {
   };
 }
 
-/** Validate and atomically append events under `.kioku.lock` with torn-newline guard and 50 MiB rotation. */
-export const appendEventsToLog = Effect.fn("KiokuStorage.appendEventsToLog")(function* (
+const storageError = (operation: string, reason: string, cause: unknown) =>
+  new KiokuMemoryError({ code: "storage", operation, reason, cause });
+
+/**
+ * Validate and append events. The caller holds `.kioku.lock`.
+ * Metadata lines go first, so an event never exists without its metadata.
+ * A torn last line gets a leading newline, and the segment rotates at 50 MiB.
+ */
+export const appendEventsLocked = Effect.fn("KiokuStorage.appendEventsLocked")(function* (
   repoDir: string,
   events: ReadonlyArray<KiokuEvent>,
-  lockOptions?: KiokuLockOptions,
+  meta: ReadonlyArray<KiokuMetaLine> = [],
 ) {
   if (events.length === 0) return null;
   for (const event of events) {
@@ -373,343 +214,89 @@ export const appendEventsToLog = Effect.fn("KiokuStorage.appendEventsToLog")(fun
     "utf8",
   );
 
-  return yield* withKiokuLock(
-    repoDir,
-    KIOKU_LOG_LOCK_NAME,
-    "appendEvents",
-    Effect.try({
-      try: () => {
-        const target = selectTargetSegment(repoDir);
-        const needsLeadingNewline = segmentMissingTrailingNewline(target);
-        const payload = needsLeadingNewline
-          ? Buffer.concat([Buffer.from("\n", "utf8"), encoded])
-          : encoded;
-        const fd = NodeFS.openSync(target, "a", 0o644);
-        try {
-          let written = 0;
-          while (written < payload.length) {
-            written += NodeFS.writeSync(fd, payload, written, payload.length - written);
-          }
-        } finally {
-          NodeFS.closeSync(fd);
+  return yield* Effect.try({
+    try: () => {
+      appendMetaLines(repoDir, meta);
+      const target = selectTargetSegment(repoDir);
+      const needsLeadingNewline = segmentMissingTrailingNewline(target);
+      const payload = needsLeadingNewline
+        ? Buffer.concat([Buffer.from("\n", "utf8"), encoded])
+        : encoded;
+      const fd = NodeFS.openSync(target, "a", 0o644);
+      try {
+        let written = 0;
+        while (written < payload.length) {
+          written += NodeFS.writeSync(fd, payload, written, payload.length - written);
         }
-        return target;
-      },
-      catch: (cause) =>
-        new KiokuMemoryError({
-          code: "storage",
-          operation: "appendEvents",
-          reason: "Failed to append events to Kioku JSONL segment.",
-          cause,
-        }),
-    }),
-    lockOptions,
-  );
+      } finally {
+        NodeFS.closeSync(fd);
+      }
+      return target;
+    },
+    catch: (cause) =>
+      storageError("appendEvents", "Failed to append events to Kioku JSONL segment.", cause),
+  });
 });
 
-function populateSqliteDatabase(
-  db: NodeSqlite.DatabaseSync,
-  state: FoldedKiokuState,
-  segmentRows: ReadonlyArray<ParsedSegmentRow>,
+function writeIndexFile(
+  tmpPath: string,
+  events: ReadonlyArray<KiokuEvent>,
+  broken: ReadonlyArray<string>,
+  segmentRows: ReadonlyArray<IndexSegmentRow>,
   signature: string,
-): void {
-  db.exec(SCHEMA_SQL);
-  db.exec("BEGIN IMMEDIATE");
+): RawKiokuView {
+  const state = foldRawEvents(events, broken);
+  NodeFS.rmSync(tmpPath, { force: true });
+  const db = new NodeSqlite.DatabaseSync(tmpPath);
   try {
-    const insertRecord = db.prepare(
-      `INSERT INTO records (id, kind, type, name, description, body, account, repo, status, created, updated, extra)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    const selectRecordRowid = db.prepare(`SELECT rowid FROM records WHERE id = ?`);
-    const insertRecordsFts = db.prepare(
-      `INSERT INTO records_fts (rowid, name, description, body) VALUES (?, ?, ?, ?)`,
-    );
-    const insertStFact = db.prepare(`INSERT INTO st_facts (id, data) VALUES (?, ?)`);
-    for (const fact of state.facts.values()) {
-      const extra = encodeSortedJson({
-        source: fact.source ?? null,
-        retired: fact.retired,
-        actor: fact.actor,
-      });
-      insertRecord.run(
-        fact.id,
-        "fact",
-        fact.type,
-        fact.name,
-        fact.description,
-        fact.body,
-        fact.account,
-        fact.repo,
-        fact.status,
-        fact.created,
-        fact.updated,
-        extra,
-      );
-      const row = selectRecordRowid.get(fact.id) as { readonly rowid: number } | undefined;
-      if (row) {
-        insertRecordsFts.run(row.rowid, fact.name, fact.description, fact.body);
-      }
-      insertStFact.run(fact.id, encodeSortedJson(fact));
-    }
-
-    const insertStProblem = db.prepare(`INSERT INTO st_problems (id, data) VALUES (?, ?)`);
-    for (const problem of state.problems.values()) {
-      const extra = encodeSortedJson({
-        slug: problem.slug,
-        domain: problem.domain,
-        opened_round: problem.openedRound,
-        source: problem.source ?? null,
-        status_reason: problem.statusReason,
-        cites: problem.cites,
-        actor: problem.actor,
-      });
-      insertRecord.run(
-        problem.id,
-        "problem",
-        "problem",
-        problem.name,
-        "",
-        problem.notes,
-        problem.account,
-        problem.repo,
-        problem.status,
-        problem.created,
-        problem.updated,
-        extra,
-      );
-      const row = selectRecordRowid.get(problem.id) as { readonly rowid: number } | undefined;
-      if (row) {
-        insertRecordsFts.run(row.rowid, problem.name, problem.slug, problem.notes);
-      }
-      insertStProblem.run(problem.id, encodeSortedJson(problem));
-    }
-
-    const insertAttempt = db.prepare(
-      `INSERT INTO attempts (
-        id, problem, author, round, sample, accepted, backfilled, what, files,
-        predicted, domain, account, repo, created, observation, axis, assumption
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    const selectAttemptRowid = db.prepare(`SELECT rowid FROM attempts WHERE id = ?`);
-    const insertAttemptFile = db.prepare(
-      `INSERT OR IGNORE INTO attempt_files (attempt_id, path) VALUES (?, ?)`,
-    );
-    const insertAttemptsFts = db.prepare(
-      `INSERT INTO attempts_fts (rowid, what, assumption, missed, fixed) VALUES (?, ?, ?, ?, ?)`,
-    );
-    const insertStAttempt = db.prepare(`INSERT INTO st_attempts (id, data) VALUES (?, ?)`);
-    for (const attempt of state.attempts.values()) {
-      const obsJson = attempt.observation ? encodeSortedJson(attempt.observation) : null;
-      insertAttempt.run(
-        attempt.id,
-        attempt.problem,
-        attempt.author,
-        attempt.round,
-        attempt.sample,
-        attempt.accepted ? 1 : 0,
-        attempt.backfilled ? 1 : 0,
-        attempt.what,
-        encodeSortedJson(attempt.files),
-        encodeSortedJson(attempt.predicted),
-        attempt.domain,
-        attempt.account,
-        attempt.repo,
-        attempt.created,
-        obsJson,
-        attempt.axis,
-        attempt.assumption,
-      );
-      for (const filePath of attempt.files) {
-        insertAttemptFile.run(attempt.id, filePath);
-      }
-      const row = selectAttemptRowid.get(attempt.id) as { readonly rowid: number } | undefined;
-      if (row) {
-        const missed = attempt.observation ? attempt.observation.missed.join("\n") : "";
-        const fixed = attempt.observation ? attempt.observation.fixed.join("\n") : "";
-        insertAttemptsFts.run(row.rowid, attempt.what, attempt.assumption, missed, fixed);
-      }
-      insertStAttempt.run(attempt.id, encodeSortedJson(attempt));
-    }
-
-    const insertFactLink = db.prepare(
-      `INSERT INTO fact_links (
-        from_id, to_id, edge_type, note, weight, account, repo, actor, created, updated
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    const insertStFactLink = db.prepare(`INSERT INTO st_fact_links (id, data) VALUES (?, ?)`);
-    for (const link of state.factLinks.values()) {
-      insertFactLink.run(
-        link.fromId,
-        link.toId,
-        link.edgeType,
-        link.note,
-        link.weight,
-        link.account,
-        link.repo,
-        link.actor,
-        link.created,
-        link.updated,
-      );
-      insertStFactLink.run(
-        factLinkKey(link.fromId, link.toId, link.edgeType),
-        encodeSortedJson(link),
-      );
-    }
-
-    const insertSirkeLoop = db.prepare(
-      `INSERT INTO sirke_loops (
-        sirke_id, title, slug, status, depth, max_depth, budget, author, summary,
-        account, repo, problem_id, attempt_id, winner_record_id, best_record_id,
-        open_findings, axes_used_by_depth, spokes, status_line, escalated,
-        created, updated, thread_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    const insertStSirkeLoop = db.prepare(`INSERT INTO st_sirke_loops (id, data) VALUES (?, ?)`);
-    for (const loop of state.sirkeLoops.values()) {
-      insertSirkeLoop.run(
-        loop.sirkeId,
-        loop.title,
-        loop.slug,
-        loop.status,
-        loop.depth,
-        loop.maxDepth,
-        loop.budget,
-        loop.author,
-        loop.summary,
-        loop.account,
-        loop.repo,
-        loop.problemId,
-        loop.attemptId,
-        loop.winnerRecordId,
-        loop.bestRecordId,
-        encodeSortedJson(loop.openFindings),
-        encodeSortedJson(loop.axesUsedByDepth),
-        encodeSortedJson(loop.spokes),
-        loop.statusLine,
-        loop.escalated ? 1 : 0,
-        loop.created,
-        loop.updated,
-        loop.threadId ?? null,
-      );
-      insertStSirkeLoop.run(loop.sirkeId, encodeSortedJson(loop));
-    }
-
-    const insertSirkeRecord = db.prepare(
-      `INSERT INTO sirke_records (
-        id, sirke_id, parent_record_id, kind, depth, axis, status, author, summary,
-        findings, evidence, assumption, scores, problem_id, attempt_id, legacy_id,
-        account, repo, at, eid, branch, thread_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    const insertStSirkeRecord = db.prepare(`INSERT INTO st_sirke_records (id, data) VALUES (?, ?)`);
-    for (const record of state.sirkeRecords.values()) {
-      insertSirkeRecord.run(
-        record.id,
-        record.sirkeId,
-        record.parentRecordId,
-        record.kind,
-        record.depth,
-        record.axis,
-        record.status,
-        record.author,
-        record.summary,
-        encodeSortedJson(record.findings),
-        encodeSortedJson(record.evidence),
-        record.assumption,
-        record.scores ? encodeSortedJson(record.scores) : null,
-        record.problemId,
-        record.attemptId,
-        record.legacyId,
-        record.account,
-        record.repo,
-        record.at,
-        record.eid,
-        record.branch ?? null,
-        record.threadId ?? null,
-      );
-      insertStSirkeRecord.run(record.id, encodeSortedJson(record));
-    }
-
-    const insertAlias = db.prepare(`INSERT INTO aliases (alias, target) VALUES (?, ?)`);
-    for (const [alias, target] of [...state.aliases.entries()].toSorted(([a], [b]) =>
-      a.localeCompare(b),
-    )) {
-      insertAlias.run(alias, target);
-    }
-
-    const insertStSeen = db.prepare(`INSERT OR IGNORE INTO st_seen (eid) VALUES (?)`);
-    for (const eid of state.seen) {
-      insertStSeen.run(eid);
-    }
-
-    const insertStOrphan = db.prepare(
-      `INSERT OR REPLACE INTO st_orphans (missing, eid, data) VALUES (?, ?, ?)`,
-    );
-    for (const [missing, orphanEvents] of state.orphans.entries()) {
-      for (const orphanEvent of orphanEvents) {
-        insertStOrphan.run(missing, orphanEvent.eid, encodeSortedJson(orphanEvent));
-      }
-    }
-
-    const insertStAnomaly = db.prepare(`INSERT INTO st_anomalies (text) VALUES (?)`);
-    for (const anomaly of state.anomalies) {
-      insertStAnomaly.run(anomaly);
-    }
-
-    const insertAnomaly = db.prepare(`INSERT INTO anomalies (text) VALUES (?)`);
-    for (const anomaly of collectAllAnomalies(state)) {
-      insertAnomaly.run(anomaly);
-    }
-
-    const insertStBroken = db.prepare(`INSERT INTO st_broken (text) VALUES (?)`);
-    for (const brokenLine of state.broken) {
-      insertStBroken.run(brokenLine);
-    }
-
-    const insertStSegment = db.prepare(
-      `INSERT INTO st_segments (name, inode, offset, window, lines) VALUES (?, ?, ?, ?, ?)`,
-    );
-    for (const seg of segmentRows) {
-      insertStSegment.run(seg.name, seg.inode, seg.offset, seg.windowHash, seg.lines);
-    }
-
-    const insertMeta = db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`);
-    insertMeta.run("version", KIOKU_STATE_VERSION);
-    insertMeta.run("last_key", state.lastKey);
-    insertMeta.run("signature", signature);
-    insertMeta.run("broken", encodeSortedJson(state.broken));
-
-    db.exec("COMMIT");
-  } catch (error) {
-    try {
-      db.exec("ROLLBACK");
-    } catch {
-      // Ignore rollback errors after a failed transaction.
-    }
-    throw error;
-  }
-}
-
-function isIndexUpToDate(dbPath: string, expectedSignature: string): boolean {
-  if (!NodeFS.existsSync(dbPath)) return false;
-  let db: NodeSqlite.DatabaseSync | null = null;
-  try {
-    db = new NodeSqlite.DatabaseSync(dbPath, { open: true, readOnly: true });
-    const rows = db
-      .prepare(`SELECT key, value FROM meta WHERE key IN ('version', 'signature')`)
-      .all() as Array<{ readonly key: string; readonly value: string }>;
-    const meta = new Map(rows.map((row) => [row.key, row.value]));
-    return (
-      meta.get("version") === KIOKU_STATE_VERSION && meta.get("signature") === expectedSignature
-    );
-  } catch {
-    return false;
+    writeIndexDatabase(db, state, segmentRows, signature);
   } finally {
-    db?.close();
+    // Windows forbids renaming an open SQLite handle, so close before the rename.
+    db.close();
   }
+  return viewOfState(state);
 }
 
-/** Ensure `kioku.db` (STATE_VERSION = "5") matches segments and return the folded state. */
+/** Windows can refuse a rename while a scanner or a reader holds the target. Retry briefly. */
+const renameIndexWithRetry = Effect.fn("KiokuStorage.renameIndexWithRetry")(function* (
+  tmpPath: string,
+  dbPath: string,
+) {
+  for (let attempt = 1; ; attempt += 1) {
+    const failure = yield* Effect.sync((): unknown => {
+      try {
+        NodeFS.renameSync(tmpPath, dbPath);
+        return null;
+      } catch (error) {
+        return error;
+      }
+    });
+    if (failure === null) return;
+    const code = (failure as NodeJS.ErrnoException).code ?? "";
+    if (attempt >= RENAME_ATTEMPTS || !RENAME_RETRY_CODES.has(code)) {
+      return yield* storageError(
+        "syncIndex",
+        "Failed to replace the Kioku SQLite v5 index.",
+        failure,
+      );
+    }
+    yield* Effect.sleep(Duration.millis(25 * attempt));
+  }
+});
+
+const loadOverlay = (repoDir: string, operation: string) =>
+  Effect.try({
+    try: (): KiokuMetaOverlay => readMetaOverlay(repoDir),
+    catch: (cause) =>
+      storageError(operation, `Failed to read ${KIOKU_META_NAME}. Refusing to guess.`, cause),
+  });
+
+/**
+ * Ensure `kioku.db` (STATE_VERSION = "5") matches the segments and return the mapped state.
+ * When the saved index matches the segment signature, this reads the rows and never folds.
+ * The overlay is read after the index, and metadata is appended before its event,
+ * so every visible event has its metadata.
+ */
 export const syncIndexAndLoadState = Effect.fn("KiokuStorage.syncIndexAndLoadState")(function* (
   repoDir: string,
   options: { readonly forceRebuild?: boolean; readonly lockOptions?: KiokuLockOptions } = {},
@@ -721,66 +308,43 @@ export const syncIndexAndLoadState = Effect.fn("KiokuStorage.syncIndexAndLoadSta
       return computeSegmentSignature(repoDir);
     },
     catch: (cause) =>
-      new KiokuMemoryError({
-        code: "storage",
-        operation: "syncIndex",
-        reason: "Failed to inspect Kioku segment directory.",
-        cause,
-      }),
+      storageError("syncIndex", "Failed to inspect Kioku segment directory.", cause),
   });
 
-  if (!options.forceRebuild && isIndexUpToDate(dbPath, signature)) {
-    return yield* Effect.try({
-      try: () => {
-        const { events, broken } = readAllSegments(repoDir);
-        return foldKiokuEvents(events, broken);
-      },
-      catch: (cause) =>
-        new KiokuMemoryError({
-          code: "storage",
-          operation: "loadState",
-          reason: "Failed to fold Kioku event segments.",
-          cause,
-        }),
-    });
+  const finish = (view: RawKiokuView): Effect.Effect<FoldedKiokuState, KiokuMemoryError> =>
+    loadOverlay(repoDir, "loadState").pipe(Effect.map((overlay) => toFoldedState(view, overlay)));
+
+  if (!options.forceRebuild) {
+    const saved = readIndexState(dbPath, signature);
+    if (saved !== null) return yield* finish(saved);
   }
 
-  return yield* withKiokuLock(
+  const rebuilt = yield* withKiokuLock(
     repoDir,
     KIOKU_DB_LOCK_NAME,
     "syncIndex",
-    Effect.try({
-      try: () => {
-        const currentSig = computeSegmentSignature(repoDir);
-        const { events, broken, segmentRows } = readAllSegments(repoDir);
-        const state = foldKiokuEvents(events, broken);
-
-        if (!options.forceRebuild && isIndexUpToDate(dbPath, currentSig)) {
-          return state;
-        }
-
-        const tmpPath = NodePath.join(repoDir, `${KIOKU_DB_NAME}-tmp${process.pid}`);
-        NodeFS.rmSync(tmpPath, { force: true });
-        const db = new NodeSqlite.DatabaseSync(tmpPath);
-        try {
-          populateSqliteDatabase(db, state, segmentRows, currentSig);
-        } finally {
-          // Windows forbids renaming an open SQLite handle; always close before renameSync.
-          db.close();
-        }
-        NodeFS.renameSync(tmpPath, dbPath);
-        return state;
-      },
-      catch: (cause) =>
-        new KiokuMemoryError({
-          code: "storage",
-          operation: "syncIndex",
-          reason: "Failed to rebuild Kioku SQLite v5 index.",
-          cause,
-        }),
+    Effect.gen(function* () {
+      const built = yield* Effect.try({
+        try: () => {
+          const currentSig = computeSegmentSignature(repoDir);
+          if (!options.forceRebuild) {
+            const saved = readIndexState(dbPath, currentSig);
+            if (saved !== null) return { view: saved, tmpPath: null };
+          }
+          const { events, broken, segmentRows } = readAllSegments(repoDir);
+          const tmpPath = NodePath.join(repoDir, `${KIOKU_DB_NAME}-tmp${process.pid}`);
+          const view = writeIndexFile(tmpPath, events, broken, segmentRows, currentSig);
+          return { view, tmpPath };
+        },
+        catch: (cause) =>
+          storageError("syncIndex", "Failed to rebuild Kioku SQLite v5 index.", cause),
+      });
+      if (built.tmpPath !== null) yield* renameIndexWithRetry(built.tmpPath, dbPath);
+      return built.view;
     }),
     options.lockOptions,
   );
+  return yield* finish(rebuilt);
 });
 
 function buildFtsMatchQuery(query: string): string | null {
@@ -839,15 +403,17 @@ export function queryFactsFts(
     const scope = buildScopeSql("r.", input.account, input.repo, input.allScopes ?? false);
     const clauses = ["records_fts MATCH ?", "r.kind = 'fact'", scope.clause];
     const params: Array<string | number> = [ftsQuery, ...scope.params];
+    // Python kioku stores a Deva decision fact as type "project". The overlay decides after the query.
     if (input.type !== undefined) {
       clauses.push("r.type = ?");
-      params.push(input.type);
+      params.push(input.type === "decision" ? "project" : input.type);
     }
     if (!input.includeRetired) {
       clauses.push("r.status = 'active'");
     }
     const limit = Math.max(1, Math.min(200, input.limit ?? 20));
-    params.push(limit);
+    const overlayTyped = input.type === "project" || input.type === "decision";
+    params.push(overlayTyped ? 200 : limit);
 
     const rows = db
       .prepare(
@@ -863,7 +429,8 @@ export function queryFactsFts(
     const results: Array<KiokuFact> = [];
     for (const row of rows) {
       const fact = state.facts.get(row.id);
-      if (fact) results.push(fact);
+      if (fact && (input.type === undefined || fact.type === input.type)) results.push(fact);
+      if (results.length >= limit) break;
     }
     return results;
   } finally {
@@ -1073,12 +640,13 @@ export const inspectGitSyncStatus = Effect.fn("KiokuStorage.inspectGitSyncStatus
     branchRes.exitCode === 0 && branchRes.stdout.trim().length > 0 ? branchRes.stdout.trim() : null;
 
   const statusRes = yield* runGitCommand(repoDir, ["status", "--porcelain"], { readOnly: true });
+  // The Deva overlay stays local, so it never counts as an unsynced change.
   const dirtyCount =
     statusRes.exitCode === 0
       ? statusRes.stdout
           .split(/\r?\n/)
           .map((line) => line.trim())
-          .filter((line) => line.length > 0).length
+          .filter((line) => line.length > 0 && !line.endsWith(KIOKU_META_NAME)).length
       : 0;
 
   const remoteRes = yield* runGitCommand(repoDir, ["remote"], { readOnly: true });
@@ -1118,7 +686,3 @@ export const inspectGitSyncStatus = Effect.fn("KiokuStorage.inspectGitSyncStatus
     lastError: null,
   } satisfies KiokuGitSyncStatus;
 });
-
-export function factLinksFromState(state: FoldedKiokuState): ReadonlyArray<KiokuFactLink> {
-  return [...state.factLinks.values()];
-}

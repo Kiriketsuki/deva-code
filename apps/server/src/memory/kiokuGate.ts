@@ -81,3 +81,59 @@ export function observationRefusal(author: string, judge: string, evidence: stri
 export function hasValidEvidenceList(evidence: ReadonlyArray<string>): boolean {
   return evidence.length > 0 && evidence.every((entry) => cleanText(entry).length > 0);
 }
+
+/** Port of `gate.sirke_evidence_refusal`: at least one non-blank entry. */
+export function sirkeEvidenceRefusal(evidence: ReadonlyArray<string> | undefined): string | null {
+  if (!Array.isArray(evidence) || !evidence.some((item) => cleanText(item).length > 0)) {
+    return "evidence must contain at least one non-blank item";
+  }
+  return null;
+}
+
+/** Port of `gate.sirke_scores_refusal`: scores must be a non-empty object. */
+export function sirkeScoresRefusal(scores: unknown): string | null {
+  if (
+    typeof scores !== "object" ||
+    scores === null ||
+    Array.isArray(scores) ||
+    Object.keys(scores).length === 0
+  ) {
+    return "scores must be a non-empty object";
+  }
+  return null;
+}
+
+/** Port of `gate.sirke_axis_refusal`: distinct axes per depth under one parent. */
+export function sirkeAxisRefusal(
+  kind: string,
+  depth: number,
+  axis: string,
+  siblingAxes: ReadonlyArray<string>,
+): string | null {
+  if (kind !== "spoke" && kind !== "idea") return null;
+  if (depth >= 1 && axis === "") return `${kind} at depth ${depth} requires an axis (A-F)`;
+  if (axis !== "" && siblingAxes.includes(axis)) {
+    return `axis '${axis}' is already used at depth ${depth} under this parent`;
+  }
+  return null;
+}
+
+/** Port of `gate.sirke_verdict_refusal`: reviewer present, evidence present, judge is not author. */
+export function sirkeVerdictRefusal(
+  reviewer: string,
+  evidence: ReadonlyArray<string> | undefined,
+  attemptAuthor: string | null,
+): string | null {
+  if (!agentName(reviewer)) return "the reviewer author is blank";
+  const evidenceError = sirkeEvidenceRefusal(evidence);
+  if (evidenceError !== null) return evidenceError;
+  if (attemptAuthor !== null && agentName(reviewer) === agentName(attemptAuthor)) {
+    return `judge '${reviewer}' is the author '${attemptAuthor}'`;
+  }
+  return null;
+}
+
+/** Port of `gate.fact_link_refusal`: refuse a self-link after alias resolution. */
+export function factLinkRefusal(fromId: string, toId: string): string | null {
+  return fromId === toId ? `cannot link ${fromId} to itself` : null;
+}

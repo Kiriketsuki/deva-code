@@ -38,6 +38,7 @@ export const SIRKE_AXIS_LABELS: Readonly<Record<SirkeAxis, string>> = {
 
 export const SirkeRecordKind = Schema.Literals([
   "open",
+  "circle",
   "verdict",
   "idea",
   "spoke",
@@ -412,6 +413,8 @@ export const MemoryFactUpsertInput = Schema.Struct({
   account: Schema.optionalKey(TrimmedNonEmptyString),
   repo: Schema.optionalKey(TrimmedNonEmptyString),
   actor: Schema.optionalKey(TrimmedNonEmptyString),
+  // A put over a retired fact brings it back, so the caller must ask for that.
+  reactivate: Schema.optionalKey(Schema.Boolean),
 });
 export type MemoryFactUpsertInput = typeof MemoryFactUpsertInput.Type;
 

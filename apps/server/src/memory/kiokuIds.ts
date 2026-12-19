@@ -90,27 +90,52 @@ export function isValidKiokuTs(value: string): boolean {
   return true;
 }
 
-function sortJsonValue(value: unknown): unknown {
+/**
+ * A number that Python stores as a float. JSON.stringify writes `1` for 1.0, but Python writes
+ * `1.0`, so a field that Python converts with `float()` must carry this marker to the encoder.
+ */
+export class PythonFloat {
+  readonly value: number;
+  constructor(value: number) {
+    this.value = value;
+  }
+}
+
+/** The text of Python `repr(float)`: a `.0` on whole numbers and a padded exponent. */
+function formatPythonFloat(value: number): string {
+  if (!Number.isFinite(value)) throw new Error("A kioku float must be finite.");
+  const magnitude = Math.abs(value);
+  if (magnitude !== 0 && (magnitude < 1e-4 || magnitude >= 1e16)) {
+    const [mantissa = "", exponent = "0"] = value.toExponential().split("e");
+    const sign = exponent.startsWith("-") ? "-" : "+";
+    return `${mantissa}e${sign}${exponent.replace(/^[+-]/, "").padStart(2, "0")}`;
+  }
+  const text = String(value);
+  return Number.isInteger(value) ? `${text}.0` : text;
+}
+
+/**
+ * Canonical sorted-key JSON string. It matches the bytes of Python
+ * `json.dumps(value, sort_keys=True, ensure_ascii=False)`, including the `", "` and `": "`
+ * separators, so a `kioku.db` text column hashes the same in both writers.
+ */
+export function encodeSortedJson(value: unknown): string {
+  if (value instanceof PythonFloat) return formatPythonFloat(value.value);
   if (Array.isArray(value)) {
-    return value.map(sortJsonValue);
+    return `[${value.map(encodeSortedJson).join(", ")}]`;
   }
   if (value !== null && typeof value === "object") {
     const record = value as Record<string, unknown>;
-    const sorted: Record<string, unknown> = {};
+    const members: Array<string> = [];
     for (const key of Object.keys(record).toSorted()) {
       const child = record[key];
       if (child !== undefined) {
-        sorted[key] = sortJsonValue(child);
+        members.push(`${JSON.stringify(key)}: ${encodeSortedJson(child)}`);
       }
     }
-    return sorted;
+    return `{${members.join(", ")}}`;
   }
-  return value;
-}
-
-/** Canonical sorted-key JSON string, compatible with Python `json.dumps(..., sort_keys=True, ensure_ascii=False)`. */
-export function encodeSortedJson(value: unknown): string {
-  return JSON.stringify(sortJsonValue(value));
+  return JSON.stringify(value);
 }
 
 export function encodeJsonlEvent(event: Record<string, unknown>): string {

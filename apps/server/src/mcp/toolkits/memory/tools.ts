@@ -94,6 +94,7 @@ const FactUpdateTool = Tool.make("deva_fact_update", {
     name: Schema.String,
     body: Schema.String,
     description: Schema.optionalKey(Schema.String),
+    reactivate: Schema.optionalKey(Schema.Boolean),
     ...scopeFields,
   }),
   success: Schema.Struct({ fact: KiokuFact }),
