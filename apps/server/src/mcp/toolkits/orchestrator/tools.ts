@@ -137,7 +137,8 @@ const WorkflowStopTool = Tool.make("deva_workflow_stop", {
   dependencies,
 })
   .annotate(Tool.Title, "Stop a workflow")
-  .annotate(Tool.Destructive, true);
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreadsUnlessOptedIn);
 
 const BackgroundWaitTool = Tool.make("deva_background_wait", {
   description:

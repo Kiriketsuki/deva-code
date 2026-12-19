@@ -99,7 +99,9 @@ const ProjectCreateTool = Tool.make("deva_project_create", {
   }),
   success: Schema.Struct({ ...Project.fields, commitError: Schema.optional(Schema.String) }),
   dependencies: [...shared.dependencies, ManagedProjectFolders.ManagedProjectFolders],
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreadsUnlessOptedIn);
 const ProjectUpdateTool = Tool.make("deva_project_update", {
   ...shared,
   description: "Update one project's settings. Omitted fields are unchanged.",
@@ -109,7 +111,9 @@ const ProjectUpdateTool = Tool.make("deva_project_update", {
     ...ProjectUpdatePayload.fields,
     defaultModelSelection: Schema.optional(Schema.NullOr(OrchestratorMcpModelSelection)),
   }),
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreadsUnlessOptedIn);
 const ProjectDeleteTool = Tool.make("deva_project_delete", {
   ...shared,
   description: "Delete one project. Nonempty needs `force: true`. Folder on disk stays.",
@@ -123,7 +127,9 @@ const ProjectDeleteTool = Tool.make("deva_project_delete", {
     ProjectCloneTracker.ProjectCloneTracker,
     ManagedProjectFolders.ManagedProjectFolders,
   ],
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreadsUnlessOptedIn);
 const ProjectCloneTool = Tool.make("deva_project_clone", {
   ...shared,
   description:
@@ -139,7 +145,8 @@ const ProjectCloneTool = Tool.make("deva_project_clone", {
   ],
 })
   .annotate(Tool.Destructive, true)
-  .annotate(Tool.OpenWorld, true);
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreadsUnlessOptedIn);
 const ThreadLaunchWorkspaceStrategy = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("root"),

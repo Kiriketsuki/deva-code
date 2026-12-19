@@ -478,6 +478,8 @@ it.layer(makeLayerAllAdvertisedTools())("DEVA_TOOL_TO_TOOLKIT coverage", (it) =>
         client: undefined,
         capabilities: new Set(["orchestration"]),
         issuedAt: 0,
+        // deva_project_delete sits in the opt-in group, which a thread sees only on request.
+        toolGroups: new Set(["extended"]),
       };
       const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
       yield* constitutions.update(

@@ -5,7 +5,7 @@ import {
   OrchestratorMcpFailure,
 } from "@deva/contracts";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/ai";
+import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as HomeWidgets from "../../../homeWidgets.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -31,7 +31,8 @@ const WidgetSetTool = Tool.make("deva_widget_set", {
   success: Schema.Struct({ widget: HomeWidget, placement: Schema.String }),
 })
   .annotate(Tool.Title, "Set Home Screen widget")
-  .annotate(Tool.Destructive, false);
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreadsUnlessOptedIn);
 
 const WidgetListTool = Tool.make("deva_widget_list", {
   ...shared,
@@ -41,7 +42,8 @@ const WidgetListTool = Tool.make("deva_widget_list", {
   .annotate(Tool.Title, "List Home Screen widgets")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreadsUnlessOptedIn);
 
 const WidgetDeleteTool = Tool.make("deva_widget_delete", {
   ...shared,
@@ -50,6 +52,7 @@ const WidgetDeleteTool = Tool.make("deva_widget_delete", {
   success: Schema.Struct({ id: HomeWidgetId }),
 })
   .annotate(Tool.Title, "Delete Home Screen widget")
-  .annotate(Tool.Destructive, true);
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreadsUnlessOptedIn);
 
 export const HomeWidgetToolkit = Toolkit.make(WidgetSetTool, WidgetListTool, WidgetDeleteTool);

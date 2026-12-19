@@ -252,6 +252,15 @@ const withModeLimit = (
     : { ...invocation, client: { ...invocation.client, narrowedTo: limit.value } };
 };
 
+/** Opt-in tool group names. They only widen discovery: each tool still checks its caller. */
+const parseToolGroups = (header: string | undefined): ReadonlySet<string> | undefined => {
+  const groups = (header ?? "")
+    .split(",")
+    .map((group) => group.trim().toLowerCase())
+    .filter((group) => group.length > 0);
+  return groups.length === 0 ? undefined : new Set(groups);
+};
+
 const decodeSenderThread = Schema.decodeUnknownOption(OrchestrationV2LinkedSender);
 
 /** Records the thread a linked environment calls for; a malformed header only loses the name. */
@@ -441,6 +450,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       limited.thread === undefined || Option.isNone(mcpSessions)
         ? undefined
         : (yield* mcpSessions.value.read(limited.thread.threadId))?.tools;
+    const toolGroups = parseToolGroups(request.headers[McpInvocationContext.TOOL_GROUPS_HEADER]);
     return {
       ...limited,
       questionCursor:
@@ -458,6 +468,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       ...(sessionTools?.toolkitVisibility === undefined
         ? {}
         : { toolkitVisibility: sessionTools.toolkitVisibility }),
+      ...(toolGroups === undefined ? {} : { toolGroups }),
     };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.

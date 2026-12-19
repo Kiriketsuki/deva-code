@@ -1127,12 +1127,14 @@ it.effect("only the caller that prepared a pending upload can discard it", () =>
       args: Record<string, unknown>,
       invocation: McpInvocationContext.McpInvocationScope,
     ) =>
-      server
-        .callTool({ name, arguments: args })
-        .pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
-          Effect.provideService(McpSchema.McpServerClient, client),
-        );
+      server.callTool({ name, arguments: args }).pipe(
+        // Attachment tools reach a thread only through the extended tool group.
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...invocation,
+          toolGroups: new Set(["extended"]),
+        }),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
     const prepared = yield* call(
       "deva_attachment_prepare_upload",
       { upload: { name: "shot.png", mimeType: "image/png", sizeBytes: 4 } },

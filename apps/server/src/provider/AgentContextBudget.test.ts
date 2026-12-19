@@ -367,12 +367,13 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         mcpToolListJsonBytes: utf8Bytes(
           JSON.stringify(
             mcp.tools
-              // No agent in a thread is offered these, so they cost no agent any context.
+              // A thread is not offered these by default, so they cost a thread no context.
               // Kioku tools stay hidden while kiokuMemoryEnabled is off, which is the default.
               .filter(({ annotations }) => {
                 const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
                 return (
                   enabledWhen !== McpInvocationContext.hiddenFromThreads &&
+                  enabledWhen !== McpInvocationContext.hiddenFromThreadsUnlessOptedIn &&
                   enabledWhen !== McpInvocationContext.linkedCallersOnly &&
                   enabledWhen !== McpInvocationContext.hiddenWhileKiokuMemoryOff
                 );

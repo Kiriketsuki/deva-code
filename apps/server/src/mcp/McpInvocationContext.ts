@@ -191,6 +191,8 @@ export interface McpInvocationScope {
   readonly kiokuMemoryEnabled?: boolean;
   /** Set for a thread caller while Kioku memory is on. Unset means no session scope, so reads are empty. */
   readonly kiokuSession?: McpKiokuSession | undefined;
+  /** Tool groups this request opted in to (`Deva-Tool-Groups`). Unset is none. */
+  readonly toolGroups?: ReadonlySet<string> | undefined;
   /**
    * The origin this `/mcp` request reached, e.g. a T3 Connect tunnel. Hosted clients cannot
    * see the URL they were configured with, so links they must fetch carry it. Unset in-process.
@@ -257,6 +259,21 @@ export const hiddenWithoutBackgroundWait = (): boolean => {
   return (
     scope === undefined || (scope.thread !== undefined && scope.capabilities.has("background-wait"))
   );
+};
+
+/** Request header that names the opt-in tool groups a thread sees, comma separated. */
+export const TOOL_GROUPS_HEADER = "deva-tool-groups";
+/** Settings, theme, widget, attachment and project admin tools. Few threads need them. */
+const EXTENDED_TOOL_GROUP = "extended";
+
+/**
+ * `McpSchema.EnabledWhen` for tools that most threads never use. A thread sees them only
+ * when its request opts in to the extended group. Outside clients and links see them always.
+ */
+export const hiddenFromThreadsUnlessOptedIn = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.thread === undefined || scope.toolGroups?.has(EXTENDED_TOOL_GROUP) === true;
 };
 
 /** `McpSchema.EnabledWhen` for tools only a client outside a thread drives, such as the CLI. */
