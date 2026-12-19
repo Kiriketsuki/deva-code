@@ -229,13 +229,17 @@ const recordSpans = () => {
   return { tracer, spans, order };
 };
 
-const callTool = (name: string, args: Record<string, unknown>) =>
+const callTool = (
+  name: string,
+  args: Record<string, unknown>,
+  scope: McpInvocationContext.McpInvocationScope = invocation,
+) =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     return yield* server
       .callTool({ name, arguments: args })
       .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
         Effect.provideService(McpSchema.McpServerClient, client),
       );
   });
@@ -309,7 +313,11 @@ it.effect("decodes null optional arguments the way it decodes omitted ones", () 
     yield* callTool("deva_thread_read", { ...thread, afterPosition: null, view: null });
     yield* callTool("delegate_task", { task: "Inspect", target: {} });
     yield* callTool("delegate_task", { task: "Inspect", title: null, target: { model: null } });
-    yield* callTool("deva_project_update", { projectId: "project-1", projectIcon: null });
+    yield* callTool(
+      "deva_project_update",
+      { projectId: "project-1", projectIcon: null },
+      { ...invocation, toolGroups: new Set(["extended"]) },
+    );
 
     expect(calls).toHaveLength(5);
     expect(calls[1]).toEqual(calls[0]);
@@ -1232,6 +1240,110 @@ it.effect(
         expect(yield* start("auto", {}, "t3-mode-limit")).toBe(400);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("offers opt-in tools to a thread only when its request names the extended group", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const registryContext = yield* Layer.build(layerSessionRegistry);
+      const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
+      const threadToken = (yield* registry.issue({
+        threadId: ThreadId.make("thread-opt-in"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        capabilities: new Set(["orchestration"]),
+      })).config.authorizationHeader.slice("Bearer ".length);
+      const clientToken = "client-payload.client-signature";
+      const clientScope: McpInvocationContext.McpInvocationScope = {
+        environmentId,
+        requestNamespace: "client:cli",
+        thread: undefined,
+        client: { sessionId: "cli", label: "CLI", access: "full-access" },
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+      const AdminToolkit = Toolkit.make(
+        Tool.make("admin_tool", {
+          description: "Changes a setting few threads need.",
+          success: Schema.Struct({ ok: Schema.Boolean }),
+          failure: OrchestratorMcpFailure,
+          failureMode: "return",
+        }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreadsUnlessOptedIn),
+      );
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        McpHttpServer.toolkitRegistration(
+          AdminToolkit,
+          McpToolAccess.toLayer(AdminToolkit, {
+            admin_tool: McpToolAccess.reads(() => Effect.succeed({ ok: true })),
+          }),
+        ),
+      ).pipe(
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+        Layer.provide(Layer.succeedContext(registryContext)),
+        Layer.provide(
+          Layer.succeed(McpHttpServer.McpClientAuthenticator, {
+            authenticate: (request) =>
+              Effect.succeed(
+                request.headers.authorization === `Bearer ${clientToken}` ? clientScope : undefined,
+              ),
+          }),
+        ),
+      );
+      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      /** The tools listed and whether a call succeeds, for one token and tool groups header. */
+      const probe = (token: string, groups?: string) =>
+        Effect.gen(function* () {
+          const headers = {
+            accept: "application/json, text/event-stream",
+            authorization: `Bearer ${token}`,
+            ...(groups === undefined ? {} : { "deva-tool-groups": groups }),
+          };
+          const initialize = yield* httpClient.post("/mcp", {
+            headers,
+            body: HttpBody.text(
+              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+              "application/json",
+            ),
+          });
+          const rpc = (method: string, params: object) =>
+            httpClient
+              .post("/mcp", {
+                headers: {
+                  ...headers,
+                  "mcp-session-id": initialize.headers["mcp-session-id"]!,
+                  "mcp-protocol-version": "2025-06-18",
+                },
+                body: HttpBody.text(
+                  JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                  "application/json",
+                ),
+              })
+              .pipe(Effect.flatMap((response) => response.json));
+          const listed = (yield* rpc("tools/list", {})) as {
+            readonly result: { readonly tools: ReadonlyArray<{ readonly name: string }> };
+          };
+          const called = (yield* rpc("tools/call", { name: "admin_tool", arguments: {} })) as {
+            readonly result?: { readonly isError?: boolean };
+          };
+          return {
+            listed: listed.result.tools.map((tool) => tool.name),
+            ok: called.result !== undefined && called.result.isError !== true,
+          };
+        });
+
+      expect(yield* probe(threadToken)).toEqual({ listed: [], ok: false });
+      expect(yield* probe(threadToken, "other")).toEqual({ listed: [], ok: false });
+      expect(yield* probe(threadToken, " Extended, other")).toEqual({
+        listed: ["admin_tool"],
+        ok: true,
+      });
+      // The CLI and other clients outside a thread need no opt-in.
+      expect(yield* probe(clientToken)).toEqual({ listed: ["admin_tool"], ok: true });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("lists optional tools to a deferring client only after tool_search loads them", () =>

@@ -575,6 +575,8 @@ const makeLaptop = Effect.gen(function* () {
     client: undefined,
     capabilities,
     issuedAt: 1,
+    // These threads drive project and settings tools, which threads must opt in to see.
+    toolGroups: new Set(["extended"]),
   });
   const call = (
     caller: string,

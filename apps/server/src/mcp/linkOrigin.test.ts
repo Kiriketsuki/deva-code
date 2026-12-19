@@ -437,6 +437,18 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       assert.equal((yield* projections.getThreadShell(users))?.title, "The user's own");
       // An ordinary outside agent is not fenced.
       assert.equal((yield* rename(claudeCode, users)).isError, false);
+      // A title goes with rename only, and rename needs one.
+      for (const args of [
+        { action: "rename" },
+        { action: "regenerate_title", title: "New" },
+        { action: "pin", title: "New" },
+      ]) {
+        const result = yield* call(claudeCode, "deva_thread_organize", {
+          threadId: users,
+          ...args,
+        });
+        assert.equal(failureCode(result), "invalid_request", JSON.stringify(args));
+      }
       // Naming this environment's own id is still this environment's thread.
       for (const [name, args] of [
         ["deva_thread_send", { message: "From the laptop." }],

@@ -229,7 +229,7 @@ const make = Effect.gen(function* () {
       code: "invalid_request",
       message:
         matches.length === 0
-          ? `No project there has this repository (${key}). Pass target.projectId; deva_project_list with this environmentId lists them. To bring the repository there, use deva_project_clone and then deva_project_create with this environmentId.`
+          ? `No project there has this repository (${key}). Pass target.projectId; deva_project_list with this environmentId lists them. To bring the repository there, clone it on that machine and add it as a project there.`
           : `Several projects there have this repository: ${matches.map((project) => `${project.title} (${project.id})`).join(", ")}. Pass target.projectId.`,
     });
   });
