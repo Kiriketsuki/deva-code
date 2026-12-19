@@ -375,7 +375,11 @@ const make = Effect.gen(function* () {
   const idleWaiters: Array<Deferred.Deferred<void>> = [];
   const subscriberTimers = new Map<ThreadId, PendingDispatchTimer>();
   const humanResetAtByThread = new Map<ThreadId, string>();
-  const lastPrChecksStateByKey = new Map<string, string>();
+  // The checks state and head last seen for each thread's pull request.
+  const lastPrChecksStateByKey = new Map<
+    string,
+    { readonly state: string; readonly headSha: string | null }
+  >();
 
   const notifySequenceWaiters = (seq: number) => {
     for (let index = sequenceWaiters.length - 1; index >= 0; index -= 1) {
@@ -1141,15 +1145,26 @@ const make = Effect.gen(function* () {
         // state they saw is still recorded, so the snapshot after the watch ends is not news.
         if (link.watch !== undefined) {
           const observed = watchedChecksState(link.watch) ?? checksState;
-          if (observed !== null) lastPrChecksStateByKey.set(stateKey, observed);
+          if (observed !== null) {
+            lastPrChecksStateByKey.set(stateKey, {
+              state: observed,
+              headSha: link.watch.headSha ?? link.snapshot?.headSha ?? null,
+            });
+          }
           return [];
         }
         if (checksState === null) return [];
-        const previousState = lastPrChecksStateByKey.get(stateKey);
-        lastPrChecksStateByKey.set(stateKey, checksState);
-        if (previousState === checksState) return [];
-
         const headSha = link.snapshot?.headSha ?? link.endedWatch?.headSha ?? null;
+        const previous = lastPrChecksStateByKey.get(stateKey);
+        lastPrChecksStateByKey.set(stateKey, { state: checksState, headSha });
+        // An unknown head on either side keeps the old state-only comparison.
+        if (
+          previous?.state === checksState &&
+          (previous.headSha === null || headSha === null || previous.headSha === headSha)
+        ) {
+          return [];
+        }
+
         // The ended watch already sent this result for this head, even across a restart.
         const ended = link.endedWatch;
         if (
