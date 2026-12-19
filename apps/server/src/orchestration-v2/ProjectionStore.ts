@@ -10,8 +10,8 @@ import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullReq
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import {
   summaryFromConstitutionRow,
-  type ThreadConstitutionRow,
-} from "./ThreadConstitutionService.ts";
+  type ThreadConstitutionSummaryRow,
+} from "./threadConstitutionRecord.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
@@ -2813,14 +2813,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const sql = yield* SqlClient.SqlClient;
     const digests = yield* Digest.Digest;
 
-    type ShellConstitutionRow = Pick<
-      ThreadConstitutionRow,
-      "thread_id" | "role" | "role_preset_overrides_json" | "thread_doc" | "revision"
-    >;
+    type ShellConstitutionRow = ThreadConstitutionSummaryRow;
+    // Shell reads load a flag for the doc, never the doc text.
+    const SHELL_CONSTITUTION_COLUMNS = sql.literal(
+      "thread_id, thread_role, custom_role_id, owner_scope_json, main_merge_grant_json, prompt_revision, revision, length(trim(thread_doc)) > 0 AS has_thread_doc",
+    );
 
     const hydrateThreadConstitutionSummary = (thread: OrchestrationV2AppThread) =>
       sql<ShellConstitutionRow>`
-        SELECT thread_id, role, role_preset_overrides_json, thread_doc, revision
+        SELECT ${SHELL_CONSTITUTION_COLUMNS}
         FROM thread_constitutions
         WHERE thread_id = ${thread.id}
         LIMIT 1
@@ -12114,7 +12115,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       threadIds.length === 0
         ? Effect.succeed([] as ReadonlyArray<ShellConstitutionRow>)
         : sql<ShellConstitutionRow>`
-            SELECT thread_id, role, role_preset_overrides_json, thread_doc, revision
+            SELECT ${SHELL_CONSTITUTION_COLUMNS}
             FROM thread_constitutions
             WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
           `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ShellConstitutionRow>));

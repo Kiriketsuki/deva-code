@@ -77,7 +77,12 @@ const PREPARED: PreparedConnection = {
 function makeConstitution(overrides: Partial<ThreadConstitution> = {}): ThreadConstitution {
   return {
     threadId: THREAD_ID,
-    role: "build",
+    threadRole: "worker",
+    stakeholders: [],
+    mainMergeGrant: null,
+    promptSnapshot: "",
+    promptRevision: NonNegativeInt.make(0),
+    promptSourceHash: "",
     threadDoc: "Always write tests first.",
     revision: NonNegativeInt.make(1),
     updatedAt: IsoDateTime.make("2026-12-19T00:00:00.000Z"),
@@ -118,7 +123,7 @@ const makeHarness = Effect.fn("TestThreadConstitution.makeHarness")(function* (o
         options.onUpdate?.(input) ??
         Effect.succeed({
           constitution: makeConstitution({
-            role: input.role ?? "build",
+            threadRole: input.threadRole ?? "worker",
             threadDoc: input.threadDoc ?? "",
             revision: NonNegativeInt.make((input.expectedRevision ?? 0) + 1),
           }),
@@ -181,8 +186,9 @@ describe("thread constitution client-runtime", () => {
     expect(withoutSummary.constitutionSummary).toBeUndefined();
 
     const summary = {
-      role: "review" as const,
+      threadRole: "reviewer" as const,
       revision: NonNegativeInt.make(2),
+      promptRevision: NonNegativeInt.make(0),
       hasThreadDoc: true,
     };
     const withSummary = presentThreadShell(ENVIRONMENT_ID, {
@@ -205,7 +211,7 @@ describe("thread constitution client-runtime", () => {
       });
 
       const constitution = {
-        role: "fix" as const,
+        threadRole: "worker" as const,
         threadDoc: "Reproduce before editing.",
       };
       yield* startThreadTurn({
@@ -267,7 +273,7 @@ describe("thread constitution client-runtime", () => {
           environmentId: ENVIRONMENT_ID,
           input: {
             threadId: THREAD_ID,
-            role: "owner",
+            threadRole: "owner",
             threadDoc: "No unauthorized write",
           },
         }),
@@ -284,12 +290,12 @@ describe("thread constitution client-runtime", () => {
         const releaseGet = yield* Deferred.make<void>();
         const getStarted = yield* Deferred.make<void>();
         const rev1 = makeConstitution({
-          role: "build",
+          threadRole: "worker",
           threadDoc: "Rev 1 doc",
           revision: NonNegativeInt.make(1),
         });
         const rev2 = makeConstitution({
-          role: "review",
+          threadRole: "reviewer",
           threadDoc: "Rev 2 doc",
           revision: NonNegativeInt.make(2),
         });
@@ -326,7 +332,7 @@ describe("thread constitution client-runtime", () => {
           environmentId: ENVIRONMENT_ID,
           input: {
             threadId: THREAD_ID,
-            role: "review",
+            threadRole: "reviewer",
             threadDoc: "Rev 2 doc",
             expectedRevision: NonNegativeInt.make(1),
           },
@@ -343,25 +349,28 @@ describe("thread constitution client-runtime", () => {
 
   it("resolves summary preferring higher revision and detects revision conflict errors", () => {
     const cachedRev2 = makeConstitution({
-      role: "plan",
+      threadRole: "reviewer",
       threadDoc: "Plan doc",
       revision: NonNegativeInt.make(2),
     });
     const shellRev1 = {
-      role: "build" as const,
+      threadRole: "worker" as const,
       revision: NonNegativeInt.make(1),
+      promptRevision: NonNegativeInt.make(0),
       hasThreadDoc: false,
     };
     const shellRev3 = {
-      role: "diagnose" as const,
+      threadRole: "reviewer" as const,
       revision: NonNegativeInt.make(3),
+      promptRevision: NonNegativeInt.make(0),
       hasThreadDoc: true,
     };
 
     expect(resolveThreadConstitutionSummary(null, shellRev1)).toEqual(shellRev1);
     expect(resolveThreadConstitutionSummary(cachedRev2, shellRev1)).toEqual({
-      role: "plan",
+      threadRole: "reviewer",
       revision: 2,
+      promptRevision: 0,
       hasThreadDoc: true,
     });
     expect(resolveThreadConstitutionSummary(cachedRev2, shellRev3)).toEqual(shellRev3);

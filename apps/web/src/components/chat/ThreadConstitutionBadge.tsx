@@ -15,11 +15,11 @@ export function ThreadConstitutionBadge({ summary, onClick }: ThreadConstitution
   const gt = useGT();
   const m = useMessages();
 
-  const role = summary?.role ?? "none";
+  const role = summary?.threadRole ?? "none";
   const hasRole = role !== "none";
   const hasDoc = summary?.hasThreadDoc === true;
   const revision = summary?.revision ?? 0;
-  const roleLabel = resolveThreadRoleLabel(role, m, summary?.customLabel);
+  const roleLabel = resolveThreadRoleLabel(role, m, summary?.customRoleName);
 
   const pillLabel = hasRole ? roleLabel : hasDoc ? "THREAD.md" : gt`Constitution`;
 

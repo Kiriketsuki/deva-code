@@ -4,7 +4,8 @@ import {
   ThreadId,
   renderThreadConstitutionPrompt,
   type ModelSelection,
-  type ThreadRoleId,
+  GOVERNANCE_ROLE_DEFAULT_PROMPTS,
+  type GovernanceRoleId,
 } from "@deva/contracts";
 import { AcpProviderCapabilities, makeAcpAdapter } from "@deva/provider-acp/server/adapter";
 import {
@@ -33,25 +34,33 @@ import {
 
 function makeConstitutionInput(
   revision: number,
-  role: ThreadRoleId,
+  threadRole: GovernanceRoleId,
   threadDoc: string,
   cleared = false,
 ): ProviderAdapter.ProviderThreadConstitutionInput {
   if (cleared) {
     return {
-      role: "none",
+      threadRole: "none",
       revision,
       renderedText: "",
+      authorityHeader: "",
       sections: [],
       truncated: false,
       cleared: true,
     };
   }
-  const rendered = renderThreadConstitutionPrompt({ role, threadDoc });
+  const rendered = renderThreadConstitutionPrompt({
+    threadRole,
+    stakeholders: [],
+    mainMergeGrant: null,
+    promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS[threadRole],
+    threadDoc,
+  });
   return {
-    role,
+    threadRole,
     revision,
     renderedText: rendered.text,
+    authorityHeader: rendered.authorityHeader,
     sections: rendered.sections,
     truncated: rendered.truncated,
   };
@@ -65,7 +74,7 @@ const promptText = (payload: Omit<EffectAcpSchema.PromptRequest, "sessionId"> | 
 
 describe("Thread Constitution across all 6 kept provider adapters", () => {
   it("claudeAgent: includes constitution in systemPrompt.append and injects revision/post-compaction deltas while skipping leading / slash commands", () => {
-    const rev1 = makeConstitutionInput(1, "build", "Stay strictly on feature/26.");
+    const rev1 = makeConstitutionInput(1, "worker", "Stay strictly on feature/26.");
     const cleared = makeConstitutionInput(2, "none", "", true);
 
     const startOptions = makeClaudeQueryOptions({
@@ -84,7 +93,7 @@ describe("Thread Constitution across all 6 kept provider adapters", () => {
       typeof startOptions.systemPrompt === "object" && "append" in startOptions.systemPrompt
         ? (startOptions.systemPrompt.append ?? "")
         : "";
-    assert.include(appendText, "## Thread Role: Build");
+    assert.include(appendText, "## Effective Authority (enforced)");
     assert.include(appendText, "Stay strictly on feature/26.");
 
     const clearedOptions = makeClaudeQueryOptions({
@@ -122,7 +131,7 @@ describe("Thread Constitution across all 6 kept provider adapters", () => {
       refund: () => {},
       release: () => {},
     });
-    const rev2 = makeConstitutionInput(2, "review", "Read-only audit.");
+    const rev2 = makeConstitutionInput(2, "reviewer", "Read-only audit.");
 
     const slashMsg = {
       type: "user" as const,
@@ -140,7 +149,10 @@ describe("Thread Constitution across all 6 kept provider adapters", () => {
     const afterDelta = withClaudeThreadConstitution(normalMsg, rev2, makeReservation());
     assert.notStrictEqual(afterDelta, normalMsg);
     const deltaJson = JSON.stringify(afterDelta.message.content);
-    assert.include(deltaJson, '<deva_thread_constitution revision=\\"2\\" role=\\"review\\">');
+    assert.include(
+      deltaJson,
+      '<deva_thread_constitution revision=\\"2\\" thread_role=\\"reviewer\\">',
+    );
     assert.include(deltaJson, "Read-only audit.");
     assert.include(deltaJson, "Review the diff");
 
@@ -148,7 +160,7 @@ describe("Thread Constitution across all 6 kept provider adapters", () => {
     const clearJson = JSON.stringify(afterClear.message.content);
     assert.include(
       clearJson,
-      '<deva_thread_constitution revision=\\"2\\" role=\\"none\\" cleared=\\"true\\">',
+      '<deva_thread_constitution revision=\\"2\\" thread_role=\\"none\\" cleared=\\"true\\">',
     );
 
     // N1: after compaction (deliveredRevision === null), do not re-emit cleared="true"
@@ -187,8 +199,8 @@ describe("Thread Constitution across all 6 kept provider adapters", () => {
   });
 
   it("codex: emits numbered kind:'application' entries <= 4,000 UTF-8 bytes and reflects revision changes", () => {
-    const rev1 = makeConstitutionInput(1, "build", "Codex rule 🚀.\n\n".repeat(400));
-    const rev2 = makeConstitutionInput(2, "fix", "Updated fix rule.");
+    const rev1 = makeConstitutionInput(1, "worker", "Codex rule 🚀.\n\n".repeat(400));
+    const rev2 = makeConstitutionInput(2, "worker", "Updated fix rule.");
     const cleared = makeConstitutionInput(3, "none", "", true);
 
     const ctx1 = buildCodexAdditionalContext({ model: "gpt-5-codex" }, true, rev1);
@@ -203,8 +215,12 @@ describe("Thread Constitution across all 6 kept provider adapters", () => {
     }
 
     const ctx2 = buildCodexConstitutionContext(rev2);
-    assert.deepStrictEqual(Object.keys(ctx2), ["deva_code_constitution_01"]);
-    assert.include(ctx2.deva_code_constitution_01!.value, "Updated fix rule.");
+    assert.deepStrictEqual(Object.keys(ctx2), [
+      "deva_code_constitution_01",
+      "deva_code_constitution_02",
+    ]);
+    assert.strictEqual(ctx2.deva_code_constitution_01!.value, rev2.authorityHeader);
+    assert.include(ctx2.deva_code_constitution_02!.value, "Updated fix rule.");
 
     assert.deepStrictEqual(buildCodexConstitutionContext(cleared), {});
   });
@@ -266,12 +282,12 @@ describe("Thread Constitution across all 6 kept provider adapters", () => {
         });
         const thread = yield* harness.ensureThread();
 
-        const rev1 = makeConstitutionInput(1, "build", "ACP rule v1.");
-        const rev2 = makeConstitutionInput(2, "review", "ACP rule v2.");
+        const rev1 = makeConstitutionInput(1, "worker", "ACP rule v1.");
+        const rev2 = makeConstitutionInput(2, "reviewer", "ACP rule v2.");
 
         // Turn 1: initial inject
         yield* thread.turn("Start work", { threadConstitution: rev1 });
-        assert.include(prompts[0]!, '<deva_thread_constitution revision="1" role="build">');
+        assert.include(prompts[0]!, '<deva_thread_constitution revision="1" thread_role="worker">');
         assert.include(prompts[0]!, "ACP rule v1.");
 
         // Turn 2: unchanged revision -> no duplicate constitution block
@@ -285,12 +301,18 @@ describe("Thread Constitution across all 6 kept provider adapters", () => {
         // Turn 4: normal prompt with rev 2 -> mid-thread revision change re-injects; also triggers compaction
         emitCompactionOnPrompt = true;
         yield* thread.turn("Now audit", { threadConstitution: rev2 });
-        assert.include(prompts[3]!, '<deva_thread_constitution revision="2" role="review">');
+        assert.include(
+          prompts[3]!,
+          '<deva_thread_constitution revision="2" thread_role="reviewer">',
+        );
         assert.include(prompts[3]!, "ACP rule v2.");
 
         // Turn 5: post-compaction re-injects latest constitution
         yield* thread.turn("After compaction", { threadConstitution: rev2 });
-        assert.include(prompts[4]!, '<deva_thread_constitution revision="2" role="review">');
+        assert.include(
+          prompts[4]!,
+          '<deva_thread_constitution revision="2" thread_role="reviewer">',
+        );
         assert.include(prompts[4]!, "ACP rule v2.");
       }).pipe(Effect.provide(AdapterHarness.testLayer())),
   );

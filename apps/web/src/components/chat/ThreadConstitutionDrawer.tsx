@@ -3,13 +3,12 @@ import {
   THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES,
   THREAD_CONSTITUTION_HARD_MAX_BYTES,
   THREAD_CONSTITUTION_SOFT_WARN_BYTES,
-  THREAD_ROLE_PRESETS,
+  GOVERNANCE_ROLE_DEFAULT_PROMPTS,
   type EnvironmentId,
+  type GovernanceRoleId,
   type ThreadConstitution,
   type ThreadConstitutionRevisionConflictError,
   type ThreadId,
-  type ThreadRoleId,
-  type ThreadRolePresetOverrides,
 } from "@deva/contracts";
 import { scopeThreadRef } from "@deva/client-runtime/environment";
 import {
@@ -43,7 +42,6 @@ import ChatMarkdown from "../ChatMarkdown";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { ScrollArea } from "../ui/scroll-area";
 import { Separator } from "../ui/separator";
@@ -68,35 +66,13 @@ export interface ThreadConstitutionDrawerProps {
   readonly constitutionEnvironment?: typeof threadConstitutionEnvironment | undefined;
 }
 
-function buildRolePresetOverrides(
-  role: ThreadRoleId,
-  customLabel: string,
-  baseRole: ThreadRoleId | undefined,
-  baseOverrides: ThreadRolePresetOverrides | undefined,
-): ThreadRolePresetOverrides | null {
-  const trimmedLabel = role === "custom" ? customLabel.trim() : "";
-  const next: {
-    customLabel?: string;
-    titlePrefix?: string;
-    promptOverride?: string;
-    disableDefaultPrompt?: boolean;
-  } = {};
-  if (trimmedLabel.length > 0) {
-    next.customLabel = trimmedLabel;
-  }
-  const preserveRoleOverrides = role !== "none" && baseRole !== undefined && role === baseRole;
-  if (preserveRoleOverrides) {
-    if (baseOverrides?.titlePrefix !== undefined) {
-      next.titlePrefix = baseOverrides.titlePrefix;
-    }
-    if (baseOverrides?.promptOverride !== undefined) {
-      next.promptOverride = baseOverrides.promptOverride;
-    }
-    if (baseOverrides?.disableDefaultPrompt === true) {
-      next.disableDefaultPrompt = true;
-    }
-  }
-  return Object.keys(next).length === 0 ? null : (next as ThreadRolePresetOverrides);
+/** The role prompt a save renders: the stored snapshot for the stored role, else the default. */
+function previewRolePrompt(
+  role: GovernanceRoleId,
+  constitution: ThreadConstitution | null,
+): string {
+  if (constitution !== null && constitution.threadRole === role) return constitution.promptSnapshot;
+  return GOVERNANCE_ROLE_DEFAULT_PROMPTS[role];
 }
 
 function constitutionSeedKey(constitution: ThreadConstitution | null): string | null {
@@ -132,9 +108,8 @@ export function ThreadConstitutionDrawer({
   const [syncedConstitution, setSyncedConstitution] = useState<ThreadConstitution | null>(
     cachedConstitution,
   );
-  const [draftRole, setDraftRole] = useState<ThreadRoleId>(cachedConstitution?.role ?? "none");
-  const [draftCustomLabel, setDraftCustomLabel] = useState(
-    cachedConstitution?.rolePresetOverrides?.customLabel ?? "",
+  const [draftRole, setDraftRole] = useState<GovernanceRoleId>(
+    cachedConstitution?.threadRole ?? "none",
   );
   const [draftDoc, setDraftDoc] = useState(cachedConstitution?.threadDoc ?? "");
   const [editorMode, setEditorMode] = useState<"write" | "preview">("write");
@@ -147,24 +122,17 @@ export function ThreadConstitutionDrawer({
 
   const fetchCounterRef = useRef(0);
 
-  const baselineRole: ThreadRoleId = syncedConstitution?.role ?? "none";
-  const baselineCustomLabel = syncedConstitution?.rolePresetOverrides?.customLabel ?? "";
+  const baselineRole: GovernanceRoleId = syncedConstitution?.threadRole ?? "none";
   const baselineDoc = syncedConstitution?.threadDoc ?? "";
-  const normalizedDraftCustomLabel = draftRole === "custom" ? draftCustomLabel.trim() : "";
-  const normalizedBaselineCustomLabel = baselineRole === "custom" ? baselineCustomLabel.trim() : "";
   const hasLocalEdits =
-    syncedConstitution !== null &&
-    (draftRole !== baselineRole ||
-      normalizedDraftCustomLabel !== normalizedBaselineCustomLabel ||
-      draftDoc !== baselineDoc);
+    syncedConstitution !== null && (draftRole !== baselineRole || draftDoc !== baselineDoc);
 
   const currentSeedKey = constitutionSeedKey(cachedConstitution);
   const syncedSeedKey = constitutionSeedKey(syncedConstitution);
   if (syncedThreadKey !== threadKey) {
     setSyncedThreadKey(threadKey);
     setSyncedConstitution(cachedConstitution);
-    setDraftRole(cachedConstitution?.role ?? "none");
-    setDraftCustomLabel(cachedConstitution?.rolePresetOverrides?.customLabel ?? "");
+    setDraftRole(cachedConstitution?.threadRole ?? "none");
     setDraftDoc(cachedConstitution?.threadDoc ?? "");
     setEditorMode("write");
     setLoadError(null);
@@ -177,21 +145,15 @@ export function ThreadConstitutionDrawer({
     (syncedConstitution === null || !hasLocalEdits)
   ) {
     setSyncedConstitution(cachedConstitution);
-    setDraftRole(cachedConstitution.role);
-    setDraftCustomLabel(cachedConstitution.rolePresetOverrides?.customLabel ?? "");
+    setDraftRole(cachedConstitution.threadRole);
     setDraftDoc(cachedConstitution.threadDoc);
   }
 
-  const serverRole: ThreadRoleId = cachedConstitution?.role ?? "none";
-  const serverCustomLabel = cachedConstitution?.rolePresetOverrides?.customLabel ?? "";
+  const serverRole: GovernanceRoleId = cachedConstitution?.threadRole ?? "none";
   const serverDoc = cachedConstitution?.threadDoc ?? "";
   const serverRevision = cachedConstitution?.revision ?? shellRevision ?? 0;
-  const normalizedServerCustomLabel = serverRole === "custom" ? serverCustomLabel.trim() : "";
   const isDirty =
-    syncedConstitution !== null &&
-    (draftRole !== serverRole ||
-      normalizedDraftCustomLabel !== normalizedServerCustomLabel ||
-      draftDoc !== serverDoc);
+    syncedConstitution !== null && (draftRole !== serverRole || draftDoc !== serverDoc);
 
   const fetchTargetKey = `${threadKey}:${shellRevision ?? "none"}`;
   const loadFallbackError = gt`Could not load thread constitution.`;
@@ -236,32 +198,29 @@ export function ThreadConstitutionDrawer({
     constitutionEnvironment.get,
   ]);
 
-  const previewOverrides = buildRolePresetOverrides(
-    draftRole,
-    draftCustomLabel,
-    cachedConstitution?.role,
-    cachedConstitution?.rolePresetOverrides,
-  );
+  const effectiveRolePrompt = previewRolePrompt(draftRole, cachedConstitution).trim();
+  const keepsGovernanceFields =
+    cachedConstitution !== null && cachedConstitution.threadRole === draftRole;
   const rendered = renderThreadConstitutionPrompt({
-    role: draftRole,
-    ...(previewOverrides ? { rolePresetOverrides: previewOverrides } : {}),
+    threadRole: draftRole,
+    ...(keepsGovernanceFields && cachedConstitution.customRoleId !== undefined
+      ? { customRoleId: cachedConstitution.customRoleId }
+      : {}),
+    ...(cachedConstitution?.ownerScope === undefined
+      ? {}
+      : { ownerScope: cachedConstitution.ownerScope }),
+    stakeholders: cachedConstitution?.stakeholders ?? [],
+    mainMergeGrant: cachedConstitution?.mainMergeGrant ?? null,
+    promptSnapshot: effectiveRolePrompt,
     threadDoc: draftDoc,
   });
 
-  const selectedPreset = THREAD_ROLE_PRESETS[draftRole];
-  const hasPromptOverride = previewOverrides?.promptOverride !== undefined;
-  const effectiveRolePrompt = hasPromptOverride
-    ? previewOverrides.promptOverride.trim()
-    : previewOverrides?.disableDefaultPrompt === true
-      ? ""
-      : selectedPreset.defaultPrompt.trim();
-  const selectedAuthorityLabel = resolveThreadRoleAuthorityLabel(selectedPreset.authority.level, m);
+  const selectedAuthorityLabel = resolveThreadRoleAuthorityLabel(draftRole, m);
   const selectedRoleDescription = resolveThreadRoleDescription(draftRole, m);
 
   const applyServerConstitution = (next: ThreadConstitution) => {
     setSyncedConstitution(next);
-    setDraftRole(next.role);
-    setDraftCustomLabel(next.rolePresetOverrides?.customLabel ?? "");
+    setDraftRole(next.threadRole);
     setDraftDoc(next.threadDoc);
     setConflict(null);
     setSaveError(null);
@@ -294,7 +253,6 @@ export function ThreadConstitutionDrawer({
   const handleRevert = () => {
     if (!canEdit || saving) return;
     setDraftRole(serverRole);
-    setDraftCustomLabel(serverCustomLabel);
     setDraftDoc(serverDoc);
     setConflict(null);
     setSaveError(null);
@@ -305,18 +263,11 @@ export function ThreadConstitutionDrawer({
     setSaving(true);
     setSaveError(null);
     setConflict(null);
-    const nextOverrides = buildRolePresetOverrides(
-      draftRole,
-      draftCustomLabel,
-      cachedConstitution?.role,
-      cachedConstitution?.rolePresetOverrides,
-    );
     const result = await updateConstitution({
       environmentId,
       input: {
         threadId,
-        role: draftRole,
-        rolePresetOverrides: nextOverrides,
+        threadRole: draftRole,
         threadDoc: draftDoc,
         ...(cachedConstitution !== null ? { expectedRevision: cachedConstitution.revision } : {}),
       },
@@ -517,35 +468,15 @@ export function ThreadConstitutionDrawer({
                     <ThreadRolePicker
                       value={draftRole}
                       onChange={setDraftRole}
-                      customLabel={draftCustomLabel}
                       disabled={!canEdit || saving}
                       size="sm"
                     />
                     <p className="text-xs text-muted-foreground">{selectedRoleDescription}</p>
-                    {draftRole === "custom" ? (
-                      <div className="mt-1 flex flex-col gap-1.5">
-                        <Label htmlFor="thread-constitution-custom-label">
-                          <T>Custom role label</T>
-                        </Label>
-                        <Input
-                          id="thread-constitution-custom-label"
-                          size="sm"
-                          value={draftCustomLabel}
-                          placeholder={gt`e.g. Security Auditor`}
-                          disabled={!canEdit || saving}
-                          onChange={(event) => setDraftCustomLabel(event.target.value)}
-                        />
-                      </div>
-                    ) : null}
                     {effectiveRolePrompt.length > 0 ? (
                       <div className="mt-1 rounded-lg border border-border/70 bg-muted/30 p-3">
                         <div className="mb-1 flex items-center gap-1.5 font-medium text-xs text-foreground">
                           <InfoIcon aria-hidden className="size-3.5 text-muted-foreground" />
-                          {hasPromptOverride ? (
-                            <T>Custom role prompt override</T>
-                          ) : (
-                            <T>Built-in role prompt</T>
-                          )}
+                          <T>Role prompt</T>
                         </div>
                         <p className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
                           {effectiveRolePrompt}

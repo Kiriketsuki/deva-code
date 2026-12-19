@@ -1,0 +1,364 @@
+import * as Schema from "effect/Schema";
+import { IsoDateTime, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+
+export const OWNER_SCOPE_TARGET_MAX_LENGTH = 200;
+export const OWNER_SCOPE_PATHS_MAX_ITEMS = 50;
+export const OWNER_SCOPE_PATH_MAX_LENGTH = 300;
+export const THREAD_STAKEHOLDERS_MAX_ITEMS = 16;
+
+export const OwnerScopeKind = Schema.Literals(["product", "repo", "subproduct"]);
+export type OwnerScopeKind = typeof OwnerScopeKind.Type;
+
+export const OwnerScope = Schema.Struct({
+  kind: OwnerScopeKind,
+  target: TrimmedNonEmptyString.check(Schema.isMaxLength(OWNER_SCOPE_TARGET_MAX_LENGTH)),
+  paths: Schema.optional(
+    Schema.Array(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(OWNER_SCOPE_PATH_MAX_LENGTH)),
+    ).check(Schema.isMaxLength(OWNER_SCOPE_PATHS_MAX_ITEMS)),
+  ),
+});
+export type OwnerScope = typeof OwnerScope.Type;
+
+export const OrchMergeMode = Schema.Literals(["autonomous", "report_to_owner"]);
+export type OrchMergeMode = typeof OrchMergeMode.Type;
+
+/** One Owner an Orch serves. An Orch that spans two or more Owners has one edge per Owner. */
+export const StakeholderEdge = Schema.Struct({
+  ownerThreadId: ThreadId,
+  orchMergeMode: OrchMergeMode,
+});
+export type StakeholderEdge = typeof StakeholderEdge.Type;
+
+export const ThreadStakeholders = Schema.Array(StakeholderEdge).check(
+  Schema.isMaxLength(THREAD_STAKEHOLDERS_MAX_ITEMS),
+);
+
+/**
+ * The strictest stakeholder wins. An Orch with no stakeholder edge fails closed and reports.
+ */
+export function resolveStrictestOrchMergeMode(
+  stakeholders: ReadonlyArray<StakeholderEdge>,
+): OrchMergeMode {
+  if (stakeholders.length === 0) return "report_to_owner";
+  return stakeholders.every((edge) => edge.orchMergeMode === "autonomous")
+    ? "autonomous"
+    : "report_to_owner";
+}
+
+export const MainMergeGrantPreset = Schema.Literals(["human_only", "standard", "strict"]);
+export type MainMergeGrantPreset = typeof MainMergeGrantPreset.Type;
+
+/**
+ * Checks every automatic main merge must pass under the `standard` and `strict` presets.
+ * `human_only` allows no automatic main merge, so it needs none of them.
+ */
+export const MAIN_MERGE_INVARIANTS = [
+  "checks_green_at_head",
+  "independent_review_go_at_head",
+  "head_sha_pinned",
+  "protected_paths_untouched",
+  "branch_protection_intact",
+] as const;
+export type MainMergeInvariant = (typeof MAIN_MERGE_INVARIANTS)[number];
+
+export const DEFAULT_MAIN_MERGE_PROTECTED_PATHS: ReadonlyArray<string> = [".github/**"];
+
+export const MainMergeGrant = Schema.Struct({
+  preset: MainMergeGrantPreset,
+  maxChangedLines: NonNegativeInt,
+  maxAutoMergesPerDay: NonNegativeInt,
+  requireTestsForNonDoc: Schema.Boolean,
+  allowedCheckAppIds: Schema.Array(NonNegativeInt),
+  protectedPaths: Schema.Array(Schema.String),
+  updatedAt: IsoDateTime,
+  updatedBy: TrimmedNonEmptyString,
+});
+export type MainMergeGrant = typeof MainMergeGrant.Type;
+
+/** A client asks for a preset and may narrow it. The server stamps `updatedAt` and `updatedBy`. */
+export const MainMergeGrantInput = Schema.Struct({
+  preset: MainMergeGrantPreset,
+  maxChangedLines: Schema.optional(NonNegativeInt),
+  maxAutoMergesPerDay: Schema.optional(NonNegativeInt),
+  requireTestsForNonDoc: Schema.optional(Schema.Boolean),
+  allowedCheckAppIds: Schema.optional(Schema.Array(NonNegativeInt)),
+  protectedPaths: Schema.optional(Schema.Array(Schema.String)),
+});
+export type MainMergeGrantInput = typeof MainMergeGrantInput.Type;
+
+type MainMergeGrantLimits = Omit<MainMergeGrant, "updatedAt" | "updatedBy">;
+
+const MAIN_MERGE_GRANT_PRESET_LIMITS: Readonly<Record<MainMergeGrantPreset, MainMergeGrantLimits>> =
+  {
+    human_only: {
+      preset: "human_only",
+      maxChangedLines: NonNegativeInt.make(0),
+      maxAutoMergesPerDay: NonNegativeInt.make(0),
+      requireTestsForNonDoc: true,
+      allowedCheckAppIds: [],
+      protectedPaths: DEFAULT_MAIN_MERGE_PROTECTED_PATHS,
+    },
+    standard: {
+      preset: "standard",
+      maxChangedLines: NonNegativeInt.make(400),
+      maxAutoMergesPerDay: NonNegativeInt.make(3),
+      requireTestsForNonDoc: false,
+      allowedCheckAppIds: [],
+      protectedPaths: DEFAULT_MAIN_MERGE_PROTECTED_PATHS,
+    },
+    strict: {
+      preset: "strict",
+      maxChangedLines: NonNegativeInt.make(150),
+      maxAutoMergesPerDay: NonNegativeInt.make(1),
+      requireTestsForNonDoc: true,
+      allowedCheckAppIds: [],
+      protectedPaths: DEFAULT_MAIN_MERGE_PROTECTED_PATHS,
+    },
+  };
+
+export function buildMainMergeGrant(
+  preset: MainMergeGrantPreset,
+  stamp: { readonly updatedAt: string; readonly updatedBy: string },
+): MainMergeGrant {
+  return {
+    ...MAIN_MERGE_GRANT_PRESET_LIMITS[preset],
+    updatedAt: IsoDateTime.make(stamp.updatedAt),
+    updatedBy: TrimmedNonEmptyString.make(stamp.updatedBy),
+  };
+}
+
+/**
+ * Applies a grant request to its preset. A request can only narrow the preset: lower caps, more
+ * protected paths, and a test requirement that stays on once the preset sets it.
+ */
+export function resolveMainMergeGrant(
+  input: MainMergeGrantInput,
+  stamp: { readonly updatedAt: string; readonly updatedBy: string },
+): MainMergeGrant {
+  const base = buildMainMergeGrant(input.preset, stamp);
+  return {
+    ...base,
+    maxChangedLines: NonNegativeInt.make(
+      Math.min(base.maxChangedLines, input.maxChangedLines ?? base.maxChangedLines),
+    ),
+    maxAutoMergesPerDay: NonNegativeInt.make(
+      Math.min(base.maxAutoMergesPerDay, input.maxAutoMergesPerDay ?? base.maxAutoMergesPerDay),
+    ),
+    requireTestsForNonDoc: base.requireTestsForNonDoc || input.requireTestsForNonDoc === true,
+    allowedCheckAppIds: input.allowedCheckAppIds ?? base.allowedCheckAppIds,
+    protectedPaths: [...new Set([...base.protectedPaths, ...(input.protectedPaths ?? [])])],
+  };
+}
+
+export const GovernanceMergeDecision = Schema.Literals(["allowed", "approval_required", "denied"]);
+export type GovernanceMergeDecision = typeof GovernanceMergeDecision.Type;
+
+export const GovernanceApprovalStatus = Schema.Literals([
+  "pending",
+  "approved",
+  "rejected",
+  "expired",
+]);
+export type GovernanceApprovalStatus = typeof GovernanceApprovalStatus.Type;
+
+export const GovernanceMergeApproval = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  threadId: ThreadId,
+  prUrl: TrimmedNonEmptyString,
+  headSha: TrimmedNonEmptyString,
+  baseRef: TrimmedNonEmptyString,
+  cappingOwnerThreadIds: Schema.Array(ThreadId),
+  status: GovernanceApprovalStatus,
+  decidedByActor: Schema.NullOr(Schema.String),
+  decisionNote: Schema.NullOr(Schema.String),
+  createdAt: IsoDateTime,
+  decidedAt: Schema.NullOr(IsoDateTime),
+});
+export type GovernanceMergeApproval = typeof GovernanceMergeApproval.Type;
+
+const MergeTarget = {
+  threadId: ThreadId,
+  prUrl: TrimmedNonEmptyString,
+  headSha: TrimmedNonEmptyString,
+};
+
+export const GovernanceMergeAuthorizeInput = Schema.Struct({
+  ...MergeTarget,
+  baseRef: TrimmedNonEmptyString,
+});
+export type GovernanceMergeAuthorizeInput = typeof GovernanceMergeAuthorizeInput.Type;
+
+export const GovernanceMergeAuthorizeResult = Schema.Struct({
+  decision: GovernanceMergeDecision,
+  reasons: Schema.Array(Schema.String),
+  cappingOwnerThreadIds: Schema.Array(ThreadId),
+  approvalId: Schema.optional(TrimmedNonEmptyString),
+});
+export type GovernanceMergeAuthorizeResult = typeof GovernanceMergeAuthorizeResult.Type;
+
+export const GovernanceMergeExecuteInput = Schema.Struct({
+  ...MergeTarget,
+  approvalId: Schema.optional(TrimmedNonEmptyString),
+});
+export type GovernanceMergeExecuteInput = typeof GovernanceMergeExecuteInput.Type;
+
+export const GovernanceMergeExecuteResult = Schema.Struct({
+  merged: Schema.Boolean,
+  mergeCommitSha: Schema.NullOr(Schema.String),
+});
+export type GovernanceMergeExecuteResult = typeof GovernanceMergeExecuteResult.Type;
+
+export const GovernanceMergeRevertInput = Schema.Struct({
+  threadId: ThreadId,
+  prUrl: TrimmedNonEmptyString,
+  reason: TrimmedNonEmptyString,
+});
+export type GovernanceMergeRevertInput = typeof GovernanceMergeRevertInput.Type;
+
+export const GovernanceMergeRevertResult = Schema.Struct({
+  revertPrUrl: Schema.NullOr(Schema.String),
+});
+export type GovernanceMergeRevertResult = typeof GovernanceMergeRevertResult.Type;
+
+export const GovernanceApprovalsListInput = Schema.Struct({
+  threadId: Schema.optional(ThreadId),
+  status: Schema.optional(GovernanceApprovalStatus),
+});
+export type GovernanceApprovalsListInput = typeof GovernanceApprovalsListInput.Type;
+
+export const GovernanceApprovalsListResult = Schema.Struct({
+  approvals: Schema.Array(GovernanceMergeApproval),
+});
+export type GovernanceApprovalsListResult = typeof GovernanceApprovalsListResult.Type;
+
+export const GovernanceApprovalsDecideInput = Schema.Struct({
+  approvalId: TrimmedNonEmptyString,
+  decision: Schema.Literals(["approved", "rejected"]),
+  note: Schema.optional(Schema.String),
+});
+export type GovernanceApprovalsDecideInput = typeof GovernanceApprovalsDecideInput.Type;
+
+export const GovernanceApprovalsDecideResult = Schema.Struct({
+  approval: GovernanceMergeApproval,
+});
+export type GovernanceApprovalsDecideResult = typeof GovernanceApprovalsDecideResult.Type;
+
+export const GovernanceBranchProtectionCheckInput = Schema.Struct({
+  threadId: ThreadId,
+  baseRef: TrimmedNonEmptyString,
+});
+export type GovernanceBranchProtectionCheckInput = typeof GovernanceBranchProtectionCheckInput.Type;
+
+export const GovernanceBranchProtectionCheckResult = Schema.Struct({
+  protected: Schema.Boolean,
+  issues: Schema.Array(Schema.String),
+});
+export type GovernanceBranchProtectionCheckResult =
+  typeof GovernanceBranchProtectionCheckResult.Type;
+
+export const GovernanceKillSwitchSetInput = Schema.Struct({
+  paused: Schema.Boolean,
+  reason: Schema.optional(Schema.String),
+});
+export type GovernanceKillSwitchSetInput = typeof GovernanceKillSwitchSetInput.Type;
+
+export const GovernanceKillSwitchSetResult = Schema.Struct({
+  paused: Schema.Boolean,
+  updatedAt: IsoDateTime,
+});
+export type GovernanceKillSwitchSetResult = typeof GovernanceKillSwitchSetResult.Type;
+
+const GovernanceEventBase = {
+  occurredAt: IsoDateTime,
+  actor: Schema.String,
+};
+
+/** Structured governance events. The event bus of the next stream consumes these. */
+export const GovernanceEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literals([
+      "governance.merge.authorized",
+      "governance.merge.denied",
+      "governance.merge.approval_requested",
+      "governance.merge.executed",
+      "governance.merge.reverted",
+    ]),
+    ...GovernanceEventBase,
+    threadId: ThreadId,
+    prUrl: Schema.String,
+    headSha: Schema.String,
+    reasons: Schema.Array(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("governance.grant.updated"),
+    ...GovernanceEventBase,
+    threadId: ThreadId,
+    grant: Schema.NullOr(MainMergeGrant),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("governance.kill_switch.set"),
+    ...GovernanceEventBase,
+    paused: Schema.Boolean,
+    reason: Schema.optional(Schema.String),
+  }),
+]);
+export type GovernanceEvent = typeof GovernanceEvent.Type;
+
+export class ThreadConstitutionEscalationForbiddenError extends Schema.TaggedError<ThreadConstitutionEscalationForbiddenError>()(
+  "ThreadConstitutionEscalationForbiddenError",
+  {
+    threadId: ThreadId,
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `This change widens the authority of thread ${this.threadId}: ${this.reason}`;
+  }
+}
+
+export class GovernanceMergeDeniedError extends Schema.TaggedError<GovernanceMergeDeniedError>()(
+  "GovernanceMergeDeniedError",
+  {
+    threadId: ThreadId,
+    prUrl: Schema.String,
+    reasons: Schema.Array(Schema.String),
+  },
+) {
+  override get message(): string {
+    return `The governance gate denied the merge of ${this.prUrl}: ${this.reasons.join("; ")}`;
+  }
+}
+
+export class GovernanceApprovalRequiredError extends Schema.TaggedError<GovernanceApprovalRequiredError>()(
+  "GovernanceApprovalRequiredError",
+  {
+    threadId: ThreadId,
+    prUrl: Schema.String,
+    approvalId: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `The merge of ${this.prUrl} needs a human approval (${this.approvalId}).`;
+  }
+}
+
+export class GovernanceOperationError extends Schema.TaggedError<GovernanceOperationError>()(
+  "GovernanceOperationError",
+  {
+    operation: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return `The governance operation ${this.operation} failed.`;
+  }
+}
+
+export const GovernanceError = Schema.Union([
+  ThreadConstitutionEscalationForbiddenError,
+  GovernanceMergeDeniedError,
+  GovernanceApprovalRequiredError,
+  GovernanceOperationError,
+]);
+export type GovernanceError = typeof GovernanceError.Type;

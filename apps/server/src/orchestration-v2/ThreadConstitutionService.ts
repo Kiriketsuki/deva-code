@@ -1,8 +1,7 @@
 import {
   type CommandId,
-  hasActiveThreadConstitution,
-  IsoDateTime,
   NonNegativeInt,
+  hasActiveThreadConstitution,
   type OrchestrationV2ServerCommand,
   renderThreadConstitutionPrompt,
   summarizeThreadConstitution,
@@ -13,9 +12,8 @@ import {
   ThreadConstitutionOperationError,
   ThreadConstitutionRevisionConflictError,
   type ThreadConstitutionSummary,
+  type ThreadConstitutionSyncDefaultInput,
   type ThreadConstitutionUpdateInput,
-  ThreadRoleId,
-  ThreadRolePresetOverrides,
   type ThreadId,
 } from "@deva/contracts";
 import type { ProviderThreadConstitutionInput } from "@deva/provider-core/server/ProviderAdapter";
@@ -28,116 +26,33 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-const DEFAULT_UPDATED_AT = IsoDateTime.make("1970-01-01T00:00:00.000Z");
+import * as ServerSettings from "../serverSettings.ts";
+import {
+  applyConstitutionInput,
+  decodeConstitutionRow,
+  defaultConstitution,
+  encodeGrantJson,
+  encodeOwnerScopeJson,
+  encodeStakeholdersJson,
+  findCustomRole,
+  syncConstitutionDefaultPrompt,
+  toProviderConstitutionInput,
+  type ThreadConstitutionRow,
+  type ThreadRolePromptSources,
+} from "./threadConstitutionRecord.ts";
 
-export interface ThreadConstitutionRow {
-  readonly thread_id: string;
-  readonly role: string;
-  readonly role_preset_overrides_json: string | null;
-  readonly thread_doc: string;
-  readonly revision: number;
-  readonly updated_at: string;
-}
+export {
+  summaryFromConstitutionRow,
+  type ThreadConstitutionRow,
+  type ThreadConstitutionSummaryRow,
+} from "./threadConstitutionRecord.ts";
 
-const decodeRole = Schema.decodeUnknownOption(ThreadRoleId);
-const decodeOverridesJson = Schema.decodeUnknownOption(
-  Schema.fromJsonString(ThreadRolePresetOverrides),
-);
-const encodeOverridesJson = Schema.encodeSync(Schema.fromJsonString(ThreadRolePresetOverrides));
+/** Wave 1 has no actor context yet. The governance service stamps the real actor. */
+const DEFAULT_ACTOR = "user";
+
 const isRevisionConflict = Schema.is(ThreadConstitutionRevisionConflictError);
 
-function normalizeOverrides(
-  overrides: ThreadRolePresetOverrides | null | undefined,
-): ThreadRolePresetOverrides | undefined {
-  if (overrides == null) return undefined;
-  const customLabel = overrides.customLabel?.trim();
-  const normalized: {
-    customLabel?: string;
-    titlePrefix?: string;
-    promptOverride?: string;
-    disableDefaultPrompt?: boolean;
-  } = {};
-  if (customLabel) normalized.customLabel = customLabel;
-  if (overrides.titlePrefix !== undefined) normalized.titlePrefix = overrides.titlePrefix;
-  if (overrides.promptOverride !== undefined) normalized.promptOverride = overrides.promptOverride;
-  if (overrides.disableDefaultPrompt === true) normalized.disableDefaultPrompt = true;
-  return Object.keys(normalized).length === 0
-    ? undefined
-    : (normalized as ThreadRolePresetOverrides);
-}
-
-function decodeRow(threadId: ThreadId, row: ThreadConstitutionRow): ThreadConstitution {
-  const role = Option.getOrElse(decodeRole(row.role), () => "none" as const);
-  const overrides =
-    row.role_preset_overrides_json === null
-      ? undefined
-      : normalizeOverrides(
-          Option.getOrUndefined(decodeOverridesJson(row.role_preset_overrides_json)),
-        );
-  return {
-    threadId,
-    role,
-    ...(overrides === undefined ? {} : { rolePresetOverrides: overrides }),
-    threadDoc: row.thread_doc,
-    revision: NonNegativeInt.make(Math.max(0, Math.trunc(row.revision))),
-    updatedAt: IsoDateTime.make(row.updated_at),
-  };
-}
-
-export function summaryFromConstitutionRow(
-  row: Pick<
-    ThreadConstitutionRow,
-    "role" | "role_preset_overrides_json" | "thread_doc" | "revision"
-  >,
-): ThreadConstitutionSummary {
-  const role = Option.getOrElse(decodeRole(row.role), () => "none" as const);
-  const overrides =
-    row.role_preset_overrides_json === null
-      ? undefined
-      : normalizeOverrides(
-          Option.getOrUndefined(decodeOverridesJson(row.role_preset_overrides_json)),
-        );
-  return summarizeThreadConstitution({
-    role,
-    ...(overrides === undefined ? {} : { rolePresetOverrides: overrides }),
-    threadDoc: row.thread_doc,
-    revision: NonNegativeInt.make(Math.max(0, Math.trunc(row.revision))),
-  });
-}
-
-function defaultConstitution(threadId: ThreadId): ThreadConstitution {
-  return {
-    threadId,
-    role: "none",
-    threadDoc: "",
-    revision: NonNegativeInt.make(0),
-    updatedAt: DEFAULT_UPDATED_AT,
-  };
-}
-
-function toProviderInput(
-  constitution: ThreadConstitution,
-): ProviderThreadConstitutionInput | undefined {
-  if (!hasActiveThreadConstitution(constitution)) {
-    if (constitution.revision === 0) return undefined;
-    return {
-      role: constitution.role,
-      revision: constitution.revision,
-      renderedText: "",
-      sections: [],
-      truncated: false,
-      cleared: true,
-    };
-  }
-  const rendered = renderThreadConstitutionPrompt(constitution);
-  return {
-    role: constitution.role,
-    revision: constitution.revision,
-    renderedText: rendered.text,
-    sections: rendered.sections,
-    truncated: rendered.truncated,
-  };
-}
+type Operation = ThreadConstitutionOperationError["operation"];
 
 export interface ThreadConstitutionReseedData {
   readonly constitution: ThreadConstitution;
@@ -156,6 +71,9 @@ export class ThreadConstitutionService extends Context.Service<
     ) => Effect.Effect<ThreadConstitutionSummary | undefined, ThreadConstitutionError>;
     readonly update: (
       input: ThreadConstitutionUpdateInput,
+    ) => Effect.Effect<ThreadConstitution, ThreadConstitutionError>;
+    readonly syncDefault: (
+      input: ThreadConstitutionSyncDefaultInput,
     ) => Effect.Effect<ThreadConstitution, ThreadConstitutionError>;
     readonly initializeForThread: (
       threadId: ThreadId,
@@ -204,200 +122,220 @@ export const publishThreadConstitutionSummary = Effect.fn(
     );
 });
 
+function hasConstitutionFields(input: ThreadConstitutionInput | undefined): boolean {
+  return input !== undefined && Object.values(input).some((value) => value !== undefined);
+}
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
 
-  const fail =
-    (threadId: ThreadId, operation: "get" | "summary" | "update" | "initialize") =>
-    (cause: unknown) =>
-      new ThreadConstitutionOperationError({ threadId, operation, cause });
+  const promptSources: Effect.Effect<ThreadRolePromptSources> = Option.match(settings, {
+    onNone: () => Effect.succeed({}),
+    onSome: (service) =>
+      service.getSettings.pipe(
+        Effect.map((current) => ({
+          defaultPrompts: current.threadRoleDefaultPrompts,
+          customRoles: current.threadCustomRoles,
+        })),
+        Effect.orElseSucceed(() => ({})),
+      ),
+  });
+
+  const fail = (threadId: ThreadId, operation: Operation) => (cause: unknown) =>
+    new ThreadConstitutionOperationError({ threadId, operation, cause });
 
   const readRow = (threadId: ThreadId) =>
     sql<ThreadConstitutionRow>`
-      SELECT thread_id, role, role_preset_overrides_json, thread_doc, revision, updated_at
+      SELECT thread_id, thread_role, custom_role_id, owner_scope_json, stakeholders_json,
+        main_merge_grant_json, prompt_snapshot, prompt_revision, prompt_source_hash, thread_doc,
+        revision, updated_at
       FROM thread_constitutions
       WHERE thread_id = ${threadId}
       LIMIT 1
     `;
 
+  const readConstitution = (threadId: ThreadId) =>
+    readRow(threadId).pipe(
+      Effect.map((rows) =>
+        rows[0] === undefined ? undefined : decodeConstitutionRow(threadId, rows[0]),
+      ),
+    );
+
+  const writeConstitution = (next: ThreadConstitution, mode: "upsert" | "insertIfAbsent") => {
+    const values = sql`(
+      ${next.threadId},
+      ${next.threadRole},
+      ${next.customRoleId ?? null},
+      ${next.ownerScope === undefined ? null : encodeOwnerScopeJson(next.ownerScope)},
+      ${encodeStakeholdersJson(next.stakeholders)},
+      ${next.mainMergeGrant === null ? null : encodeGrantJson(next.mainMergeGrant)},
+      ${next.promptSnapshot},
+      ${next.promptRevision},
+      ${next.promptSourceHash},
+      ${next.threadDoc},
+      ${next.revision},
+      ${next.updatedAt}
+    )`;
+    const columns = sql`(
+      thread_id, thread_role, custom_role_id, owner_scope_json, stakeholders_json,
+      main_merge_grant_json, prompt_snapshot, prompt_revision, prompt_source_hash, thread_doc,
+      revision, updated_at
+    )`;
+    return mode === "insertIfAbsent"
+      ? sql`INSERT OR IGNORE INTO thread_constitutions ${columns} VALUES ${values}`
+      : sql`
+          INSERT INTO thread_constitutions ${columns} VALUES ${values}
+          ON CONFLICT(thread_id) DO UPDATE SET
+            thread_role = excluded.thread_role,
+            custom_role_id = excluded.custom_role_id,
+            owner_scope_json = excluded.owner_scope_json,
+            stakeholders_json = excluded.stakeholders_json,
+            main_merge_grant_json = excluded.main_merge_grant_json,
+            prompt_snapshot = excluded.prompt_snapshot,
+            prompt_revision = excluded.prompt_revision,
+            prompt_source_hash = excluded.prompt_source_hash,
+            thread_doc = excluded.thread_doc,
+            revision = excluded.revision,
+            updated_at = excluded.updated_at
+        `;
+  };
+
+  /** Reads, checks the expected revision, applies `next`, and writes in one transaction. */
+  const transition = Effect.fn("ThreadConstitutionService.transition")(function* (
+    threadId: ThreadId,
+    operation: Operation,
+    expectedRevision: typeof NonNegativeInt.Type | undefined,
+    next: (
+      current: ThreadConstitution,
+      sources: ThreadRolePromptSources,
+      now: string,
+    ) => ThreadConstitution,
+  ) {
+    const sources = yield* promptSources;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const current = (yield* readConstitution(threadId)) ?? defaultConstitution(threadId);
+          if (expectedRevision !== undefined && expectedRevision !== current.revision) {
+            return yield* new ThreadConstitutionRevisionConflictError({
+              threadId,
+              expectedRevision,
+              actualRevision: current.revision,
+            });
+          }
+          const updated = next(current, sources, now);
+          yield* writeConstitution(updated, "upsert");
+          return updated;
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          isRevisionConflict(error) ? error : fail(threadId, operation)(error),
+        ),
+      );
+  });
+
   const get: ThreadConstitutionService["Service"]["get"] = Effect.fn(
     "ThreadConstitutionService.get",
   )(function* (threadId) {
-    const rows = yield* readRow(threadId).pipe(
+    const constitution = yield* readConstitution(threadId).pipe(
       NodeSqliteClient.readOnly,
       Effect.mapError(fail(threadId, "get")),
     );
-    const row = rows[0];
-    return row === undefined ? defaultConstitution(threadId) : decodeRow(threadId, row);
+    return constitution ?? defaultConstitution(threadId);
   });
 
   const getSummary: ThreadConstitutionService["Service"]["getSummary"] = Effect.fn(
     "ThreadConstitutionService.getSummary",
   )(function* (threadId) {
-    const rows = yield* readRow(threadId).pipe(
+    const constitution = yield* readConstitution(threadId).pipe(
       NodeSqliteClient.readOnly,
       Effect.mapError(fail(threadId, "summary")),
     );
-    const row = rows[0];
-    if (row === undefined) return undefined;
-    return summaryFromConstitutionRow(row);
+    if (constitution === undefined) return undefined;
+    const customRole = findCustomRole(yield* promptSources, constitution.customRoleId);
+    return summarizeThreadConstitution(constitution, { customRoleName: customRole?.name });
   });
 
   const update: ThreadConstitutionService["Service"]["update"] = Effect.fn(
     "ThreadConstitutionService.update",
   )(function* (input) {
-    const updatedAt = DateTime.formatIso(yield* DateTime.now);
-    return yield* sql
-      .withTransaction(
-        Effect.gen(function* () {
-          const rows = yield* readRow(input.threadId);
-          const current =
-            rows[0] === undefined
-              ? defaultConstitution(input.threadId)
-              : decodeRow(input.threadId, rows[0]);
-          if (input.expectedRevision !== undefined && input.expectedRevision !== current.revision) {
-            return yield* new ThreadConstitutionRevisionConflictError({
-              threadId: input.threadId,
-              expectedRevision: input.expectedRevision,
-              actualRevision: current.revision,
-            });
-          }
+    const { threadId, expectedRevision, ...fields } = input;
+    return yield* transition(threadId, "update", expectedRevision, (current, sources, now) =>
+      applyConstitutionInput(current, fields, sources, {
+        updatedAt: now,
+        updatedBy: DEFAULT_ACTOR,
+      }),
+    );
+  });
 
-          const nextRole = input.role ?? current.role;
-          const nextOverrides =
-            input.rolePresetOverrides === undefined
-              ? current.rolePresetOverrides
-              : normalizeOverrides(input.rolePresetOverrides);
-          const nextThreadDoc = input.threadDoc ?? current.threadDoc;
-          const nextRevision = NonNegativeInt.make(current.revision + 1);
-          const overridesJson =
-            nextOverrides === undefined ? null : encodeOverridesJson(nextOverrides);
-
-          yield* sql`
-            INSERT INTO thread_constitutions (
-              thread_id,
-              role,
-              role_preset_overrides_json,
-              thread_doc,
-              revision,
-              updated_at
-            )
-            VALUES (
-              ${input.threadId},
-              ${nextRole},
-              ${overridesJson},
-              ${nextThreadDoc},
-              ${nextRevision},
-              ${updatedAt}
-            )
-            ON CONFLICT(thread_id) DO UPDATE SET
-              role = excluded.role,
-              role_preset_overrides_json = excluded.role_preset_overrides_json,
-              thread_doc = excluded.thread_doc,
-              revision = excluded.revision,
-              updated_at = excluded.updated_at
-          `;
-
-          return {
-            threadId: input.threadId,
-            role: nextRole,
-            ...(nextOverrides === undefined ? {} : { rolePresetOverrides: nextOverrides }),
-            threadDoc: nextThreadDoc,
-            revision: nextRevision,
-            updatedAt: IsoDateTime.make(updatedAt),
-          } satisfies ThreadConstitution;
+  const syncDefault: ThreadConstitutionService["Service"]["syncDefault"] = Effect.fn(
+    "ThreadConstitutionService.syncDefault",
+  )(function* (input) {
+    return yield* transition(
+      input.threadId,
+      "syncDefault",
+      input.expectedRevision,
+      (current, sources, now) =>
+        syncConstitutionDefaultPrompt(current, sources, {
+          updatedAt: now,
+          updatedBy: DEFAULT_ACTOR,
         }),
-      )
-      .pipe(
-        Effect.mapError((error) =>
-          isRevisionConflict(error) ? error : fail(input.threadId, "update")(error),
-        ),
-      );
+    );
   });
 
   const initializeForThread: ThreadConstitutionService["Service"]["initializeForThread"] =
     Effect.fn("ThreadConstitutionService.initializeForThread")(function* (threadId, input) {
-      if (
-        input === undefined ||
-        (input.role === undefined &&
-          input.rolePresetOverrides === undefined &&
-          input.threadDoc === undefined)
-      ) {
-        return undefined;
-      }
-      const role = input.role ?? "none";
-      const overrides = normalizeOverrides(input.rolePresetOverrides);
-      const threadDoc = input.threadDoc ?? "";
-      if (
-        !hasActiveThreadConstitution({
-          role,
-          ...(overrides ? { rolePresetOverrides: overrides } : {}),
-          threadDoc,
-        })
-      ) {
-        return undefined;
-      }
-      const updatedAt = DateTime.formatIso(yield* DateTime.now);
-      const overridesJson = overrides === undefined ? null : encodeOverridesJson(overrides);
+      if (input === undefined || !hasConstitutionFields(input)) return undefined;
+      const sources = yield* promptSources;
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const initial = applyConstitutionInput(defaultConstitution(threadId), input, sources, {
+        updatedAt: now,
+        updatedBy: DEFAULT_ACTOR,
+      });
+      if (!hasActiveThreadConstitution(initial)) return undefined;
       return yield* sql
         .withTransaction(
-          Effect.gen(function* () {
-            yield* sql`
-              INSERT OR IGNORE INTO thread_constitutions (
-                thread_id,
-                role,
-                role_preset_overrides_json,
-                thread_doc,
-                revision,
-                updated_at
-              )
-              VALUES (
-                ${threadId},
-                ${role},
-                ${overridesJson},
-                ${threadDoc},
-                1,
-                ${updatedAt}
-              )
-            `;
-            const rows = yield* readRow(threadId);
-            return rows[0] === undefined ? undefined : decodeRow(threadId, rows[0]);
-          }),
+          writeConstitution(initial, "insertIfAbsent").pipe(
+            Effect.andThen(readConstitution(threadId)),
+          ),
         )
         .pipe(Effect.mapError(fail(threadId, "initialize")));
     });
 
+  const readForProvider = (threadId: ThreadId) =>
+    readConstitution(threadId).pipe(NodeSqliteClient.readOnly);
+
   const forProvider: ThreadConstitutionService["Service"]["forProvider"] = Effect.fn(
     "ThreadConstitutionService.forProvider",
   )(function* (threadId) {
-    const rows = yield* readRow(threadId).pipe(
-      NodeSqliteClient.readOnly,
+    const constitution = yield* readForProvider(threadId).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Failed to read thread constitution for provider turn.", {
           threadId,
           cause,
-        }).pipe(Effect.as([] as ReadonlyArray<ThreadConstitutionRow>)),
+        }).pipe(Effect.as(undefined)),
       ),
     );
-    const row = rows[0];
-    if (row === undefined) return undefined;
-    return toProviderInput(decodeRow(threadId, row));
+    if (constitution === undefined) return undefined;
+    return toProviderConstitutionInput(constitution, yield* promptSources);
   });
 
   const getForReseed: ThreadConstitutionService["Service"]["getForReseed"] = Effect.fn(
     "ThreadConstitutionService.getForReseed",
   )(function* (threadId) {
-    const rows = yield* readRow(threadId).pipe(
-      NodeSqliteClient.readOnly,
+    const constitution = yield* readForProvider(threadId).pipe(
       Effect.mapError(fail(threadId, "get")),
     );
-    const row = rows[0];
-    if (row === undefined) return undefined;
-    const constitution = decodeRow(threadId, row);
-    if (!hasActiveThreadConstitution(constitution)) return undefined;
-    const rendered = renderThreadConstitutionPrompt(constitution);
-    const providerInput = toProviderInput(constitution);
+    if (constitution === undefined || !hasActiveThreadConstitution(constitution)) return undefined;
+    const sources = yield* promptSources;
+    const providerInput = toProviderConstitutionInput(constitution, sources);
     if (providerInput === undefined) return undefined;
+    const rendered = renderThreadConstitutionPrompt(constitution, {
+      customRole: findCustomRole(sources, constitution.customRoleId) ?? null,
+    });
     return { constitution, rendered, providerInput };
   });
 
@@ -405,6 +343,7 @@ const make = Effect.gen(function* () {
     get,
     getSummary,
     update,
+    syncDefault,
     initializeForThread,
     forProvider,
     getForReseed,

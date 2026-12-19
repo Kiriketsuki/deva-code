@@ -1,0 +1,257 @@
+import {
+  computePromptSourceHash,
+  hasActiveThreadConstitution,
+  IsoDateTime,
+  MainMergeGrant,
+  NonNegativeInt,
+  normalizeGovernanceRoleId,
+  OwnerScope,
+  renderThreadConstitutionPrompt,
+  resolveGovernanceRoleDefaultPrompt,
+  resolveMainMergeGrant,
+  RoleDefinitionId,
+  ThreadStakeholders,
+  type GovernanceRoleId,
+  type RoleDefinition,
+  type ThreadConstitution,
+  type ThreadConstitutionInput,
+  type ThreadConstitutionSummary,
+  type ThreadId,
+} from "@deva/contracts";
+import type { ProviderThreadConstitutionInput } from "@deva/provider-core/server/ProviderAdapter";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+export const DEFAULT_CONSTITUTION_UPDATED_AT = IsoDateTime.make("1970-01-01T00:00:00.000Z");
+
+export interface ThreadConstitutionRow {
+  readonly thread_id: string;
+  readonly thread_role: string;
+  readonly custom_role_id: string | null;
+  readonly owner_scope_json: string | null;
+  readonly stakeholders_json: string;
+  readonly main_merge_grant_json: string | null;
+  readonly prompt_snapshot: string;
+  readonly prompt_revision: number;
+  readonly prompt_source_hash: string;
+  readonly thread_doc: string;
+  readonly revision: number;
+  readonly updated_at: string;
+}
+
+/** The columns a shell summary needs. Shell reads never load `thread_doc` text itself. */
+export type ThreadConstitutionSummaryRow = Pick<
+  ThreadConstitutionRow,
+  | "thread_id"
+  | "thread_role"
+  | "custom_role_id"
+  | "owner_scope_json"
+  | "main_merge_grant_json"
+  | "prompt_revision"
+  | "revision"
+> & { readonly has_thread_doc: number };
+
+/** Role prompt sources from settings: per-role overrides and named custom roles. */
+export interface ThreadRolePromptSources {
+  readonly defaultPrompts?: Partial<Record<GovernanceRoleId, string>>;
+  readonly customRoles?: ReadonlyArray<RoleDefinition>;
+}
+
+const decodeCustomRoleId = Schema.decodeUnknownOption(RoleDefinitionId);
+const decodeOwnerScope = Schema.decodeUnknownOption(Schema.fromJsonString(OwnerScope));
+const decodeStakeholders = Schema.decodeUnknownOption(Schema.fromJsonString(ThreadStakeholders));
+const decodeGrant = Schema.decodeUnknownOption(Schema.fromJsonString(MainMergeGrant));
+export const encodeOwnerScopeJson = Schema.encodeSync(Schema.fromJsonString(OwnerScope));
+export const encodeStakeholdersJson = Schema.encodeSync(Schema.fromJsonString(ThreadStakeholders));
+export const encodeGrantJson = Schema.encodeSync(Schema.fromJsonString(MainMergeGrant));
+
+const nonNegative = (value: number) => NonNegativeInt.make(Math.max(0, Math.trunc(value)));
+
+function decodeOptionalJson<A>(
+  json: string | null,
+  decode: (input: unknown) => Option.Option<A>,
+): A | undefined {
+  return json === null ? undefined : Option.getOrUndefined(decode(json));
+}
+
+export function decodeConstitutionRow(
+  threadId: ThreadId,
+  row: ThreadConstitutionRow,
+): ThreadConstitution {
+  const customRoleId = decodeOptionalJson(row.custom_role_id, decodeCustomRoleId);
+  const ownerScope = decodeOptionalJson(row.owner_scope_json, decodeOwnerScope);
+  return {
+    threadId,
+    threadRole: normalizeGovernanceRoleId(row.thread_role) ?? "none",
+    ...(customRoleId === undefined ? {} : { customRoleId }),
+    ...(ownerScope === undefined ? {} : { ownerScope }),
+    stakeholders: Option.getOrElse(decodeStakeholders(row.stakeholders_json), () => []),
+    mainMergeGrant: decodeOptionalJson(row.main_merge_grant_json, decodeGrant) ?? null,
+    promptSnapshot: row.prompt_snapshot,
+    promptRevision: nonNegative(row.prompt_revision),
+    promptSourceHash: row.prompt_source_hash,
+    threadDoc: row.thread_doc,
+    revision: nonNegative(row.revision),
+    updatedAt: IsoDateTime.make(row.updated_at),
+  };
+}
+
+export function summaryFromConstitutionRow(
+  row: ThreadConstitutionSummaryRow,
+): ThreadConstitutionSummary {
+  const customRoleId = decodeOptionalJson(row.custom_role_id, decodeCustomRoleId);
+  const ownerScope = decodeOptionalJson(row.owner_scope_json, decodeOwnerScope);
+  const grant = decodeOptionalJson(row.main_merge_grant_json, decodeGrant);
+  return {
+    threadRole: normalizeGovernanceRoleId(row.thread_role) ?? "none",
+    ...(customRoleId === undefined ? {} : { customRoleId }),
+    revision: nonNegative(row.revision),
+    promptRevision: nonNegative(row.prompt_revision),
+    hasThreadDoc: row.has_thread_doc !== 0,
+    ...(grant === undefined ? {} : { mainMergePreset: grant.preset }),
+    ...(ownerScope === undefined ? {} : { ownerScopeTarget: ownerScope.target }),
+  };
+}
+
+export function defaultConstitution(threadId: ThreadId): ThreadConstitution {
+  return {
+    threadId,
+    threadRole: "none",
+    stakeholders: [],
+    mainMergeGrant: null,
+    promptSnapshot: "",
+    promptRevision: NonNegativeInt.make(0),
+    promptSourceHash: computePromptSourceHash(""),
+    threadDoc: "",
+    revision: NonNegativeInt.make(0),
+    updatedAt: DEFAULT_CONSTITUTION_UPDATED_AT,
+  };
+}
+
+export function findCustomRole(
+  sources: ThreadRolePromptSources,
+  customRoleId: string | undefined,
+): RoleDefinition | undefined {
+  if (customRoleId === undefined) return undefined;
+  return sources.customRoles?.find((role) => role.id === customRoleId);
+}
+
+/** The prompt a role or custom role starts from: custom role prompt, settings override, default. */
+export function resolveRolePromptSource(
+  threadRole: GovernanceRoleId,
+  customRoleId: string | undefined,
+  sources: ThreadRolePromptSources,
+): string {
+  const customRole = findCustomRole(sources, customRoleId);
+  if (customRole !== undefined && customRole.prompt.trim().length > 0) return customRole.prompt;
+  return resolveGovernanceRoleDefaultPrompt(threadRole, sources.defaultPrompts);
+}
+
+export interface ConstitutionStamp {
+  readonly updatedAt: string;
+  readonly updatedBy: string;
+}
+
+/**
+ * Applies an input to a constitution. A role change without an explicit prompt snapshot takes
+ * the new role's prompt source. Every prompt change advances `promptRevision`.
+ */
+export function applyConstitutionInput(
+  current: ThreadConstitution,
+  input: ThreadConstitutionInput,
+  sources: ThreadRolePromptSources,
+  stamp: ConstitutionStamp,
+): ThreadConstitution {
+  const threadRole = input.threadRole ?? current.threadRole;
+  const roleChanged = threadRole !== current.threadRole;
+  const customRoleId =
+    input.customRoleId === undefined
+      ? roleChanged
+        ? undefined
+        : current.customRoleId
+      : (input.customRoleId ?? undefined);
+  const ownerScope =
+    input.ownerScope === undefined ? current.ownerScope : (input.ownerScope ?? undefined);
+  const mainMergeGrant =
+    input.mainMergeGrant === undefined
+      ? current.mainMergeGrant
+      : input.mainMergeGrant === null
+        ? null
+        : resolveMainMergeGrant(input.mainMergeGrant, stamp);
+
+  let promptSnapshot = current.promptSnapshot;
+  let promptSourceHash = current.promptSourceHash;
+  if (input.promptSnapshot !== undefined) {
+    promptSnapshot = input.promptSnapshot;
+  } else if (roleChanged || customRoleId !== current.customRoleId) {
+    promptSnapshot = resolveRolePromptSource(threadRole, customRoleId, sources);
+    promptSourceHash = computePromptSourceHash(promptSnapshot);
+  }
+  const promptChanged = promptSnapshot !== current.promptSnapshot;
+
+  return {
+    threadId: current.threadId,
+    threadRole,
+    ...(customRoleId === undefined ? {} : { customRoleId }),
+    ...(ownerScope === undefined ? {} : { ownerScope }),
+    stakeholders: input.stakeholders ?? current.stakeholders,
+    mainMergeGrant,
+    promptSnapshot,
+    promptRevision: promptChanged
+      ? NonNegativeInt.make(current.promptRevision + 1)
+      : current.promptRevision,
+    promptSourceHash,
+    threadDoc: input.threadDoc ?? current.threadDoc,
+    revision: NonNegativeInt.make(current.revision + 1),
+    updatedAt: IsoDateTime.make(stamp.updatedAt),
+  };
+}
+
+/** Replaces the snapshot with the current prompt source of the thread's role. */
+export function syncConstitutionDefaultPrompt(
+  current: ThreadConstitution,
+  sources: ThreadRolePromptSources,
+  stamp: ConstitutionStamp,
+): ThreadConstitution {
+  const promptSnapshot = resolveRolePromptSource(current.threadRole, current.customRoleId, sources);
+  return {
+    ...current,
+    promptSnapshot,
+    promptRevision:
+      promptSnapshot === current.promptSnapshot
+        ? current.promptRevision
+        : NonNegativeInt.make(current.promptRevision + 1),
+    promptSourceHash: computePromptSourceHash(promptSnapshot),
+    revision: NonNegativeInt.make(current.revision + 1),
+    updatedAt: IsoDateTime.make(stamp.updatedAt),
+  };
+}
+
+export function toProviderConstitutionInput(
+  constitution: ThreadConstitution,
+  sources: ThreadRolePromptSources,
+): ProviderThreadConstitutionInput | undefined {
+  if (!hasActiveThreadConstitution(constitution)) {
+    if (constitution.revision === 0) return undefined;
+    return {
+      threadRole: constitution.threadRole,
+      revision: constitution.revision,
+      renderedText: "",
+      authorityHeader: "",
+      sections: [],
+      truncated: false,
+      cleared: true,
+    };
+  }
+  const rendered = renderThreadConstitutionPrompt(constitution, {
+    customRole: findCustomRole(sources, constitution.customRoleId) ?? null,
+  });
+  return {
+    threadRole: constitution.threadRole,
+    revision: constitution.revision,
+    renderedText: rendered.text,
+    authorityHeader: rendered.authorityHeader,
+    sections: rendered.sections,
+    truncated: rendered.truncated,
+  };
+}

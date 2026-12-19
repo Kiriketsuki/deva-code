@@ -91,7 +91,7 @@ export function DraftHeroHeadline({
   const draftConstitution = useComposerDraftStore((store) =>
     draftId ? (store.getDraftSession(draftId)?.constitution ?? null) : null,
   );
-  const draftRole = draftConstitution?.role ?? "none";
+  const draftRole = draftConstitution?.threadRole ?? "none";
   // A machine with Thread groups off starts the thread ungrouped, so the draft names no group.
   const sendsToGroup =
     environments.find((entry) => entry.environmentId === activeProjectRef?.environmentId)
@@ -272,18 +272,17 @@ export function DraftHeroHeadline({
             variant="ghost"
             size="xs"
             compactTriggerLabel
-            customLabel={draftConstitution?.rolePresetOverrides?.customLabel}
             ariaLabel={gt`Initial thread role`}
             onChange={(nextRole) => {
               const hasOtherContent =
                 (draftConstitution?.threadDoc?.trim().length ?? 0) > 0 ||
-                draftConstitution?.rolePresetOverrides !== undefined;
+                draftConstitution?.promptSnapshot !== undefined;
               const nextConstitution =
                 nextRole === "none" && !hasOtherContent
                   ? null
                   : {
                       ...draftConstitution,
-                      role: nextRole,
+                      threadRole: nextRole,
                     };
               useComposerDraftStore
                 .getState()

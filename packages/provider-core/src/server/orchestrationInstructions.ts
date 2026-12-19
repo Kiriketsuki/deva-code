@@ -91,15 +91,24 @@ const DEVA_CODE_ACP_PLAN_MODE_INSTRUCTIONS = `## Deva Code interaction mode: Pla
 
 Stay read-only and do not edit files or execute implementations. Return a concrete plan once decisions are settled.`;
 
+// Model-editable text must never close the envelope or open a fake user request.
+const CONSTITUTION_ENVELOPE_TAGS =
+  /<(\/?)(deva_thread_constitution|user_request|(?:deva|t3)_code(?:_orchestration)?_instructions)\b/gi;
+
+function neutralizeEnvelopeTags(text: string): string {
+  return text.replace(CONSTITUTION_ENVELOPE_TAGS, "&lt;$1$2");
+}
+
 export function wrapThreadConstitutionBlock(constitution: ProviderThreadConstitutionInput): string {
+  const attributes = `revision="${constitution.revision}" thread_role="${constitution.threadRole}"`;
   const trimmed = constitution.renderedText.trim();
   if (trimmed.length === 0) {
     if (constitution.cleared === true) {
-      return `<deva_thread_constitution revision="${constitution.revision}" role="${constitution.role}" cleared="true">\nThe previous thread constitution was cleared. Follow only the active workspace and user instructions.\n</deva_thread_constitution>`;
+      return `<deva_thread_constitution ${attributes} cleared="true">\nThe previous thread constitution was cleared. Follow only the active workspace and user instructions.\n</deva_thread_constitution>`;
     }
     return "";
   }
-  return `<deva_thread_constitution revision="${constitution.revision}" role="${constitution.role}">\n${trimmed}\n</deva_thread_constitution>`;
+  return `<deva_thread_constitution ${attributes}>\n${neutralizeEnvelopeTags(trimmed)}\n</deva_thread_constitution>`;
 }
 
 export interface DevaAcpInstructionState {
@@ -185,14 +194,16 @@ export function devaAcpPromptWithInstructions(input: {
 }
 
 const DEVA_PROMPT_INSTRUCTIONS_ENVELOPE =
-  /^<((?:deva|t3)_code(?:_orchestration)?_instructions)>[\s\S]*?<\/\1>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/;
+  /^(?:<((?:deva|t3)_code(?:_orchestration)?_instructions)>[\s\S]*?<\/\1>\s*(?:<deva_thread_constitution\b[^>]*>[\s\S]*?<\/deva_thread_constitution>\s*)?|<deva_thread_constitution\b[^>]*>[\s\S]*?<\/deva_thread_constitution>\s*)<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/;
 // buildRuntimeInstructions' block always opens with this and is always the prompt's last block.
 const DEVA_RUNTIME_INSTRUCTIONS =
   /^\s*<runtime_info>In case you're asked: you are running in (?:Deva|T3) Code/;
 
 /** Whether text opens like Deva's prompt envelope (or legacy T3 envelope), before its end has been seen. */
 export function startsWithDevaPromptInstructions(text: string): boolean {
-  return /^<(?:deva|t3)_code(?:_orchestration)?_instructions>/.test(text);
+  return /^<(?:(?:deva|t3)_code(?:_orchestration)?_instructions>|deva_thread_constitution\s)/.test(
+    text,
+  );
 }
 
 /** Unwraps Deva's prompt envelope (or legacy T3 envelope) and drops its runtime block on echoed/replayed prompts. */

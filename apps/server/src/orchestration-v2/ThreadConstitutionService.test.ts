@@ -6,6 +6,8 @@ import {
   ThreadId,
   THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES,
   THREAD_CONSTITUTION_HARD_MAX_BYTES,
+  GOVERNANCE_ROLE_DEFAULT_PROMPTS,
+  computePromptSourceHash,
   utf8ByteLength,
 } from "@deva/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -32,15 +34,15 @@ const makeTestLayer = () => {
 };
 
 it.effect(
-  "Migration 152 upgrades from 151 cleanly and preserves backward compatibility for existing threads",
+  "Migration 165 upgrades from 164 cleanly and preserves backward compatibility for existing threads",
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 152);
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 165);
 
-      // Run through 151 first, insert a legacy thread row without any constitution row.
-      yield* runMigrations({ toMigrationInclusive: 151 });
-      const legacyThreadId = ThreadId.make("thread-legacy-151");
+      // Run through 164 first, insert a legacy thread row without any constitution row.
+      yield* runMigrations({ toMigrationInclusive: 164 });
+      const legacyThreadId = ThreadId.make("thread-legacy-164");
       const now = yield* DateTime.now;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       yield* projections.apply({
@@ -81,23 +83,37 @@ it.effect(
         },
       });
 
-      // Apply Migration 152
+      // Apply Migration 165
       const applied = yield* runMigrations();
-      assert.deepStrictEqual(applied, [[152, "ThreadConstitutions"]]);
+      assert.deepStrictEqual(applied, [[165, "ThreadConstitutions"]]);
 
       const columns = yield* sql<{ readonly name: string }>`
       PRAGMA table_info(thread_constitutions)
     `;
       assert.deepStrictEqual(
         columns.map((c) => c.name),
-        ["thread_id", "role", "role_preset_overrides_json", "thread_doc", "revision", "updated_at"],
+        [
+          "thread_id",
+          "thread_role",
+          "custom_role_id",
+          "owner_scope_json",
+          "stakeholders_json",
+          "main_merge_grant_json",
+          "prompt_snapshot",
+          "prompt_revision",
+          "prompt_source_hash",
+          "role_preset_overrides_json",
+          "thread_doc",
+          "revision",
+          "updated_at",
+        ],
       );
 
       const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
 
       // Absent row defaults cleanly with zero breakage
       const absent = yield* constitutions.get(legacyThreadId);
-      assert.strictEqual(absent.role, "none");
+      assert.strictEqual(absent.threadRole, "none");
       assert.strictEqual(absent.threadDoc, "");
       assert.strictEqual(absent.revision, 0);
       assert.isUndefined(yield* constitutions.getSummary(legacyThreadId));
@@ -114,28 +130,43 @@ it.effect(
       // Updating constitution hydrates constitutionSummary on ProjectionStore without leaking threadDoc
       const updated = yield* constitutions.update({
         threadId: legacyThreadId,
-        role: "build",
-        rolePresetOverrides: { customLabel: "Wave A Builder" },
+        threadRole: "owner",
+        customRoleId: "wave-a-builder",
+        ownerScope: { kind: "repo", target: "deva-code" },
+        mainMergeGrant: { preset: "strict" },
         threadDoc: "Secret detailed thread constitution doc.",
       });
       assert.strictEqual(updated.revision, 1);
 
       const hydratedThread = yield* projections.getThread(legacyThreadId);
       assert.deepStrictEqual(hydratedThread.constitutionSummary, {
-        role: "build",
+        threadRole: "owner",
+        customRoleId: "wave-a-builder",
         revision: 1,
+        promptRevision: 1,
         hasThreadDoc: true,
-        customLabel: "Wave A Builder",
+        mainMergePreset: "strict",
+        ownerScopeTarget: "deva-code",
       });
 
       const hydratedShell = yield* projections.getThreadShell(legacyThreadId);
       assert.deepStrictEqual(hydratedShell?.constitutionSummary, {
-        role: "build",
+        threadRole: "owner",
+        customRoleId: "wave-a-builder",
         revision: 1,
+        promptRevision: 1,
         hasThreadDoc: true,
-        customLabel: "Wave A Builder",
+        mainMergePreset: "strict",
+        ownerScopeTarget: "deva-code",
       });
       assert.notInclude(JSON.stringify(hydratedShell), "Secret detailed thread constitution doc.");
+      assert.notInclude(JSON.stringify(hydratedShell), updated.promptSnapshot);
+      assert.strictEqual(updated.promptSnapshot, GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner);
+      assert.strictEqual(
+        updated.promptSourceHash,
+        computePromptSourceHash(GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner),
+      );
+      assert.strictEqual(updated.mainMergeGrant?.maxChangedLines, 150);
     }).pipe(Effect.provide(makeTestLayer())),
 );
 
@@ -149,36 +180,38 @@ it.effect(
 
       // initializeForThread creates revision 1 idempotently
       const init1 = yield* service.initializeForThread(threadId, {
-        role: "orch",
+        threadRole: "orch",
         threadDoc: "Coordinate Wave A and Wave B.",
       });
       assert.isDefined(init1);
       assert.strictEqual(init1?.revision, 1);
-      assert.strictEqual(init1?.role, "orch");
+      assert.strictEqual(init1?.threadRole, "orch");
+      assert.strictEqual(init1?.promptSnapshot, GOVERNANCE_ROLE_DEFAULT_PROMPTS.orch);
 
       // Repeated initializeForThread is idempotent and does not overwrite
       const initAgain = yield* service.initializeForThread(threadId, {
-        role: "scratch",
+        threadRole: "worker",
         threadDoc: "Should be ignored.",
       });
-      assert.strictEqual(initAgain?.role, "orch");
+      assert.strictEqual(initAgain?.threadRole, "orch");
       assert.strictEqual(initAgain?.revision, 1);
 
       // Optimistic lock succeeds with expectedRevision = 1
       const rev2 = yield* service.update({
         threadId,
-        role: "review",
+        threadRole: "reviewer",
         threadDoc: "Check every adapter.\n\n" + "🚀中文ルール ".repeat(1_500),
         expectedRevision: NonNegativeInt.make(1),
       });
       assert.strictEqual(rev2.revision, 2);
-      assert.strictEqual(rev2.role, "review");
+      assert.strictEqual(rev2.threadRole, "reviewer");
+      assert.strictEqual(rev2.promptRevision, 2);
 
       // Stale expectedRevision fails with ThreadConstitutionRevisionConflictError
       const conflictExit = yield* Effect.exit(
         service.update({
           threadId,
-          role: "fix",
+          threadRole: "worker",
           expectedRevision: NonNegativeInt.make(1),
         }),
       );
@@ -192,7 +225,12 @@ it.effect(
       assert.strictEqual(reseed?.constitution.revision, 2);
       assert.strictEqual(reseed?.providerInput.truncated, true);
       assert.isAtMost(reseed?.rendered.byteLength ?? Infinity, THREAD_CONSTITUTION_HARD_MAX_BYTES);
-      assert.isAtLeast(reseed?.providerInput.sections.length ?? 0, 2);
+      assert.isAtLeast(reseed?.providerInput.sections.length ?? 0, 3);
+      assert.strictEqual(reseed?.providerInput.sections[0], reseed?.providerInput.authorityHeader);
+      assert.include(
+        reseed?.providerInput.authorityHeader ?? "",
+        "## Effective Authority (enforced)",
+      );
       for (const section of reseed?.providerInput.sections ?? []) {
         assert.isAtMost(utf8ByteLength(section), THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES);
       }
@@ -200,8 +238,7 @@ it.effect(
       // Clearing back to none + empty doc yields cleared=true for provider turns, undefined for reseed
       const rev3 = yield* service.update({
         threadId,
-        role: "none",
-        rolePresetOverrides: null,
+        threadRole: "none",
         threadDoc: "",
         expectedRevision: NonNegativeInt.make(2),
       });
@@ -212,4 +249,38 @@ it.effect(
       assert.strictEqual(providerAfterClear?.revision, 3);
       assert.isUndefined(yield* ThreadConstitutionService.getThreadConstitutionForReseed(threadId));
     }).pipe(Effect.provide(makeTestLayer())),
+);
+
+it.effect("ThreadConstitutionService syncDefault restores the role default prompt snapshot", () =>
+  Effect.gen(function* () {
+    yield* runMigrations();
+    const service = yield* ThreadConstitutionService.ThreadConstitutionService;
+    const threadId = ThreadId.make("thread-sync-default");
+
+    const edited = yield* service.update({
+      threadId,
+      threadRole: "worker",
+      promptSnapshot: "Hand-edited worker prompt.",
+    });
+    assert.strictEqual(edited.promptSnapshot, "Hand-edited worker prompt.");
+    assert.strictEqual(edited.promptRevision, 1);
+
+    const synced = yield* service.syncDefault({
+      threadId,
+      expectedRevision: edited.revision,
+    });
+    assert.strictEqual(synced.promptSnapshot, GOVERNANCE_ROLE_DEFAULT_PROMPTS.worker);
+    assert.strictEqual(synced.promptRevision, 2);
+    assert.strictEqual(
+      synced.promptSourceHash,
+      computePromptSourceHash(GOVERNANCE_ROLE_DEFAULT_PROMPTS.worker),
+    );
+    assert.strictEqual(synced.revision, edited.revision + 1);
+
+    const stale = yield* Effect.exit(
+      service.syncDefault({ threadId, expectedRevision: edited.revision }),
+    );
+    assert.isTrue(Exit.isFailure(stale));
+    assert.include(String(stale), "ThreadConstitutionRevisionConflictError");
+  }).pipe(Effect.provide(makeTestLayer())),
 );

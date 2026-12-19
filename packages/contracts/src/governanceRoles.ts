@@ -1,0 +1,161 @@
+import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
+import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+
+export const GOVERNANCE_ROLE_IDS = ["none", "owner", "orch", "worker", "reviewer"] as const;
+
+export const GovernanceRoleId = Schema.Literals(GOVERNANCE_ROLE_IDS);
+export type GovernanceRoleId = typeof GovernanceRoleId.Type;
+
+export const GOVERNANCE_ROLE_DEFAULT_PROMPTS: Readonly<Record<GovernanceRoleId, string>> = {
+  none: "",
+  owner:
+    "You are the standing entry point and accountable Owner for this product, repo, or sub-product. Split work into issues, direct Orchs and workers, coordinate peer-to-peer with sibling Owners, merge integration PRs under your policy, and respect the enforced main merge gate.",
+  orch: "You coordinate workers for your stakeholder Owners. Dispatch tasks, review child PRs, merge them into the integration branch if your merge mode allows, and report to every stakeholder Owner.",
+  worker:
+    "You build one scoped task on your own branch. Open a PR against the base you were given, make checks pass, and report back. Do not merge.",
+  reviewer:
+    "You review one PR at one head SHA. Do not write code. Return GO or NO GO with cited findings.",
+};
+
+export interface GovernanceRolePreset {
+  readonly id: GovernanceRoleId;
+  readonly label: string;
+  readonly titlePrefix: string;
+  readonly description: string;
+}
+
+export const GOVERNANCE_ROLE_PRESETS: Readonly<Record<GovernanceRoleId, GovernanceRolePreset>> = {
+  none: {
+    id: "none",
+    label: "None",
+    titlePrefix: "",
+    description: "No governance role. The thread follows workspace and user instructions only.",
+  },
+  owner: {
+    id: "owner",
+    label: "Owner",
+    titlePrefix: "Owner:",
+    description: "Accountable entry point for a product, repo, or sub-product.",
+  },
+  orch: {
+    id: "orch",
+    label: "Orch",
+    titlePrefix: "Orch:",
+    description: "Coordinates workers and merges child PRs into an integration branch.",
+  },
+  worker: {
+    id: "worker",
+    label: "Worker",
+    titlePrefix: "Build:",
+    description: "Builds one scoped task on its own branch and opens a PR. Never merges.",
+  },
+  reviewer: {
+    id: "reviewer",
+    label: "Reviewer",
+    titlePrefix: "Review:",
+    description: "Reviews one PR at one head SHA and returns GO or NO GO. Never writes code.",
+  },
+};
+
+/** Maps the 13 role ids that earlier builds stored onto the 5 governance roles. */
+const LEGACY_THREAD_ROLE_IDS: Readonly<Record<string, GovernanceRoleId>> = {
+  build: "worker",
+  fix: "worker",
+  ops: "worker",
+  scratch: "worker",
+  custom: "worker",
+  test: "reviewer",
+  review: "reviewer",
+  diagnose: "reviewer",
+  plan: "reviewer",
+  research: "reviewer",
+};
+
+const isGovernanceRoleId = Schema.is(GovernanceRoleId);
+
+/** Returns the governance role for a current or legacy stored role string, or undefined. */
+export function normalizeGovernanceRoleId(value: unknown): GovernanceRoleId | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (isGovernanceRoleId(trimmed)) return trimmed;
+  return Object.hasOwn(LEGACY_THREAD_ROLE_IDS, trimmed)
+    ? LEGACY_THREAD_ROLE_IDS[trimmed]
+    : undefined;
+}
+
+/** Decodes stored role strings, legacy ids included. An unknown string decodes as `none`. */
+export const PersistedGovernanceRoleId = Schema.String.pipe(
+  Schema.decodeTo(
+    GovernanceRoleId,
+    SchemaTransformation.transform<GovernanceRoleId, string>({
+      decode: (value) => normalizeGovernanceRoleId(value) ?? "none",
+      encode: (value) => value,
+    }),
+  ),
+);
+
+export const RoleDenyCapability = Schema.Literals(["write", "merge", "spawn"]);
+export type RoleDenyCapability = typeof RoleDenyCapability.Type;
+
+export const ROLE_DEFINITION_NAME_MAX_LENGTH = 80;
+export const ROLE_DEFINITION_PROMPT_MAX_LENGTH = 8_000;
+
+export const RoleDefinitionId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(64),
+  Schema.isPattern(/^[a-z0-9][a-z0-9-]*$/),
+);
+export type RoleDefinitionId = typeof RoleDefinitionId.Type;
+
+/** A named custom role. It extends one governance role and can only narrow its authority. */
+export const RoleDefinition = Schema.Struct({
+  id: RoleDefinitionId,
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(ROLE_DEFINITION_NAME_MAX_LENGTH)),
+  baseRole: GovernanceRoleId,
+  deny: Schema.Array(RoleDenyCapability),
+  prompt: Schema.String.check(Schema.isMaxLength(ROLE_DEFINITION_PROMPT_MAX_LENGTH)),
+});
+export type RoleDefinition = typeof RoleDefinition.Type;
+
+export interface GovernanceAuthority {
+  readonly canWrite: boolean;
+  readonly canMerge: boolean;
+  readonly canSpawn: boolean;
+}
+
+export const GOVERNANCE_ROLE_BASE_AUTHORITY: Readonly<
+  Record<GovernanceRoleId, GovernanceAuthority>
+> = {
+  none: { canWrite: true, canMerge: false, canSpawn: true },
+  owner: { canWrite: true, canMerge: true, canSpawn: true },
+  orch: { canWrite: true, canMerge: true, canSpawn: true },
+  worker: { canWrite: true, canMerge: false, canSpawn: false },
+  reviewer: { canWrite: false, canMerge: false, canSpawn: false },
+};
+
+/**
+ * Intersects the thread role, the custom role's base role, and the custom role's deny list.
+ * Every step only removes authority, so a custom role can never widen what its base allows.
+ */
+export function resolveEffectiveAuthority(
+  threadRole: GovernanceRoleId,
+  customRole?: Pick<RoleDefinition, "baseRole" | "deny"> | null,
+): GovernanceAuthority {
+  const base = GOVERNANCE_ROLE_BASE_AUTHORITY[threadRole];
+  if (customRole == null) return base;
+  const extended = GOVERNANCE_ROLE_BASE_AUTHORITY[customRole.baseRole];
+  const deny = new Set(customRole.deny);
+  return {
+    canWrite: base.canWrite && extended.canWrite && !deny.has("write"),
+    canMerge: base.canMerge && extended.canMerge && !deny.has("merge"),
+    canSpawn: base.canSpawn && extended.canSpawn && !deny.has("spawn"),
+  };
+}
+
+/** Settings override first, then the built-in default prompt. */
+export function resolveGovernanceRoleDefaultPrompt(
+  threadRole: GovernanceRoleId,
+  overrides?: Partial<Record<GovernanceRoleId, string>> | null,
+): string {
+  return overrides?.[threadRole] ?? GOVERNANCE_ROLE_DEFAULT_PROMPTS[threadRole];
+}

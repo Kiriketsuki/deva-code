@@ -32,13 +32,17 @@ describe("buildCodexAdditionalContext", () => {
 
   it("emits numbered kind:'application' constitution sections strictly under 4,000 UTF-8 bytes and drops them when cleared", () => {
     const rendered = renderThreadConstitutionPrompt({
-      role: "build",
+      threadRole: "worker",
+      stakeholders: [],
+      mainMergeGrant: null,
+      promptSnapshot: "",
       threadDoc: "Section rule 🚀日本語.\n\n".repeat(350),
     });
     const context = buildCodexAdditionalContext({ model: "gpt-5-codex" }, true, {
-      role: "build",
+      threadRole: "worker",
       revision: 1,
       renderedText: rendered.text,
+      authorityHeader: rendered.authorityHeader,
       sections: rendered.sections,
       truncated: rendered.truncated,
     });
@@ -49,6 +53,8 @@ describe("buildCodexAdditionalContext", () => {
     NodeAssert.ok(constitutionKeys.length >= 2);
     NodeAssert.equal(constitutionKeys[0], "deva_code_constitution_01");
     NodeAssert.equal(constitutionKeys[1], "deva_code_constitution_02");
+    // The locked authority header stays whole and first.
+    NodeAssert.equal(context["deva_code_constitution_01"]!.value, rendered.authorityHeader);
     for (const key of constitutionKeys) {
       const entry = context[key]!;
       NodeAssert.equal(entry.kind, "application");
@@ -61,9 +67,10 @@ describe("buildCodexAdditionalContext", () => {
 
     // Cleared constitution produces no entries
     const cleared = buildCodexConstitutionContext({
-      role: "none",
+      threadRole: "none",
       revision: 2,
       renderedText: "",
+      authorityHeader: "",
       sections: [],
       truncated: false,
       cleared: true,
@@ -78,9 +85,10 @@ describe("buildCodexAdditionalContext", () => {
     );
 
     const context = buildCodexConstitutionContext({
-      role: "build",
+      threadRole: "worker",
       revision: 1,
       renderedText: oversizedSection,
+      authorityHeader: "",
       sections: [oversizedSection],
       truncated: false,
     });

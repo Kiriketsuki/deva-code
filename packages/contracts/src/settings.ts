@@ -22,6 +22,7 @@ import {
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
+import { GovernanceRoleId, RoleDefinition } from "./governanceRoles.ts";
 import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
@@ -1338,6 +1339,35 @@ export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string 
   return JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
 }
 
+export const ThreadRoleDefaultPrompts = Schema.Record(
+  GovernanceRoleId,
+  Schema.optionalKey(Schema.String.check(Schema.isMaxLength(8_000))),
+).pipe(Schema.catchDecoding(() => Effect.succeedSome({})));
+
+const isRoleDefinition = Schema.is(RoleDefinition);
+const decodeRoleDefinitionOption = Schema.decodeUnknownOption(RoleDefinition);
+
+export const ThreadCustomRoles = Schema.Array(Schema.Unknown).pipe(
+  Schema.decodeTo(
+    Schema.Array(RoleDefinition),
+    SchemaTransformation.transform<
+      ReadonlyArray<typeof RoleDefinition.Encoded>,
+      ReadonlyArray<unknown>
+    >({
+      decode: (values) => {
+        const seen = new Set<string>();
+        return values.flatMap((value) => {
+          const role = Option.getOrUndefined(decodeRoleDefinitionOption(value));
+          if (role === undefined || !isRoleDefinition(role) || seen.has(role.id)) return [];
+          seen.add(role.id);
+          return [role];
+        });
+      },
+      encode: (values) => values,
+    }),
+  ),
+);
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1440,6 +1470,20 @@ export const ServerSettings = Schema.Struct({
   threadGroupsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Beta: durable workflows from the workflows folder of the T3 home. Off runs none of them. */
   workflowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Per-role prompt overrides. A missing role uses its built-in default prompt. */
+  threadRoleDefaultPrompts: ThreadRoleDefaultPrompts.pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  /** Named custom roles. Bad entries drop alone, so a hand edit cannot reset settings. */
+  threadCustomRoles: ThreadCustomRoles.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** Global kill switch. On pauses every automatic main merge. */
+  governanceMainAutoMergePaused: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
+  /** Warns on and guards a local `gh pr merge` into a protected branch while `human_only` is active. */
+  governanceLocalShellGuardEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(true)),
+  ),
   /** Skipped top-level runs kept per workflow; older ones are deleted. */
   workflowSkippedRunsKept: WorkflowSkippedRunsKept.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT)),
@@ -2220,6 +2264,10 @@ export const ServerSettingsPatch = Schema.Struct({
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   threadGroupsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
+  threadRoleDefaultPrompts: Schema.optionalKey(ThreadRoleDefaultPrompts),
+  threadCustomRoles: Schema.optionalKey(Schema.Array(RoleDefinition)),
+  governanceMainAutoMergePaused: Schema.optionalKey(Schema.Boolean),
+  governanceLocalShellGuardEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
   backgroundCompactionEnabled: Schema.optionalKey(Schema.Boolean),

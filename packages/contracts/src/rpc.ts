@@ -585,9 +585,28 @@ import {
   ThreadConstitutionError,
   ThreadConstitutionGetInput,
   ThreadConstitutionGetResult,
+  ThreadConstitutionSyncDefaultInput,
+  ThreadConstitutionSyncDefaultResult,
   ThreadConstitutionUpdateInput,
   ThreadConstitutionUpdateResult,
 } from "./threadConstitution.ts";
+import {
+  GovernanceApprovalsDecideInput,
+  GovernanceApprovalsDecideResult,
+  GovernanceApprovalsListInput,
+  GovernanceApprovalsListResult,
+  GovernanceBranchProtectionCheckInput,
+  GovernanceBranchProtectionCheckResult,
+  GovernanceError,
+  GovernanceKillSwitchSetInput,
+  GovernanceKillSwitchSetResult,
+  GovernanceMergeAuthorizeInput,
+  GovernanceMergeAuthorizeResult,
+  GovernanceMergeExecuteInput,
+  GovernanceMergeExecuteResult,
+  GovernanceMergeRevertInput,
+  GovernanceMergeRevertResult,
+} from "./governance.ts";
 
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
@@ -603,6 +622,14 @@ export const WS_METHODS = {
   threadsMoveWorkspace: "threads.moveWorkspace",
   threadConstitutionGet: "thread.constitution.get",
   threadConstitutionUpdate: "thread.constitution.update",
+  threadConstitutionSyncDefault: "thread.constitution.syncDefault",
+  governanceMergeAuthorize: "governance.merge.authorize",
+  governanceMergeExecute: "governance.merge.execute",
+  governanceMergeRevert: "governance.merge.revert",
+  governanceApprovalsList: "governance.approvals.list",
+  governanceApprovalsDecide: "governance.approvals.decide",
+  governanceBranchProtectionCheck: "governance.branchProtection.check",
+  governanceKillSwitchSet: "governance.killSwitch.set",
 
   shellOpenInEditor: "shell.openInEditor",
 
@@ -923,6 +950,60 @@ const WsThreadConstitutionUpdateRpc = Rpc.make(WS_METHODS.threadConstitutionUpda
   success: ThreadConstitutionUpdateResult,
   error: Schema.Union([ThreadConstitutionError, EnvironmentAuthorizationError]),
 });
+
+const WsThreadConstitutionSyncDefaultRpc = Rpc.make(WS_METHODS.threadConstitutionSyncDefault, {
+  payload: ThreadConstitutionSyncDefaultInput,
+  success: ThreadConstitutionSyncDefaultResult,
+  error: Schema.Union([ThreadConstitutionError, EnvironmentAuthorizationError]),
+});
+
+const GovernanceRpcError = Schema.Union([
+  GovernanceError,
+  ThreadConstitutionError,
+  EnvironmentAuthorizationError,
+]);
+
+/**
+ * Governance RPC contracts. The server registers them with their handlers, so they stay out of
+ * `WsRpcGroup` until the governance services land.
+ */
+export const GovernanceRpcs = [
+  Rpc.make(WS_METHODS.governanceMergeAuthorize, {
+    payload: GovernanceMergeAuthorizeInput,
+    success: GovernanceMergeAuthorizeResult,
+    error: GovernanceRpcError,
+  }),
+  Rpc.make(WS_METHODS.governanceMergeExecute, {
+    payload: GovernanceMergeExecuteInput,
+    success: GovernanceMergeExecuteResult,
+    error: GovernanceRpcError,
+  }),
+  Rpc.make(WS_METHODS.governanceMergeRevert, {
+    payload: GovernanceMergeRevertInput,
+    success: GovernanceMergeRevertResult,
+    error: GovernanceRpcError,
+  }),
+  Rpc.make(WS_METHODS.governanceApprovalsList, {
+    payload: GovernanceApprovalsListInput,
+    success: GovernanceApprovalsListResult,
+    error: GovernanceRpcError,
+  }),
+  Rpc.make(WS_METHODS.governanceApprovalsDecide, {
+    payload: GovernanceApprovalsDecideInput,
+    success: GovernanceApprovalsDecideResult,
+    error: GovernanceRpcError,
+  }),
+  Rpc.make(WS_METHODS.governanceBranchProtectionCheck, {
+    payload: GovernanceBranchProtectionCheckInput,
+    success: GovernanceBranchProtectionCheckResult,
+    error: GovernanceRpcError,
+  }),
+  Rpc.make(WS_METHODS.governanceKillSwitchSet, {
+    payload: GovernanceKillSwitchSetInput,
+    success: GovernanceKillSwitchSetResult,
+    error: GovernanceRpcError,
+  }),
+] as const;
 
 const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
   payload: Schema.Struct({}),
@@ -3185,6 +3266,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadsMoveWorkspaceRpc,
   WsThreadConstitutionGetRpc,
   WsThreadConstitutionUpdateRpc,
+  WsThreadConstitutionSyncDefaultRpc,
   WsProjectsWriteFileRpc,
   WsProjectsMutateRpc,
   WsShellOpenInEditorRpc,

@@ -316,6 +316,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.memoryGitSync]: "memory",
   [WS_METHODS.threadConstitutionGet]: "orchestration",
   [WS_METHODS.threadConstitutionUpdate]: "orchestration",
+  [WS_METHODS.threadConstitutionSyncDefault]: "orchestration",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

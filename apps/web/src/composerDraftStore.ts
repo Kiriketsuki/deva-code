@@ -2004,17 +2004,12 @@ function sameThreadConstitutionInput(
 ): boolean {
   if (left === right) return true;
   if (left === undefined || right === undefined) return false;
-  const leftOverrides = left.rolePresetOverrides;
-  const rightOverrides = right.rolePresetOverrides;
-  const overridesEqual =
-    leftOverrides === rightOverrides ||
-    (leftOverrides != null &&
-      rightOverrides != null &&
-      leftOverrides.customLabel === rightOverrides.customLabel &&
-      leftOverrides.titlePrefix === rightOverrides.titlePrefix &&
-      leftOverrides.promptOverride === rightOverrides.promptOverride &&
-      leftOverrides.disableDefaultPrompt === rightOverrides.disableDefaultPrompt);
-  return left.role === right.role && left.threadDoc === right.threadDoc && overridesEqual;
+  return (
+    left.threadRole === right.threadRole &&
+    left.threadDoc === right.threadDoc &&
+    left.promptSnapshot === right.promptSnapshot &&
+    left.customRoleId === right.customRoleId
+  );
 }
 
 function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThreadState): boolean {
@@ -2762,13 +2757,17 @@ export function partializeComposerDraftStoreState(
     if (!keptSessionKeys.has(threadKey)) {
       continue;
     }
-    const { worktreeRepositories, skillOverrides, ...persistedDraftThread } = draftThread;
+    const { worktreeRepositories, skillOverrides, constitution, ...persistedDraftThread } =
+      draftThread;
     persistedDraftThreadsByThreadKey[threadKey] = {
       ...persistedDraftThread,
       // The turn is dispatched only after its uploads finish, so a reload restores an unsent draft.
       ...(state.sendingDraftsByThreadKey[threadKey] !== undefined && { promotedTo: null }),
       ...(worktreeRepositories ? { worktreeRepositories: [...worktreeRepositories] } : {}),
       ...(skillOverrides ? { skillOverrides: { ...skillOverrides } } : {}),
+      ...(constitution
+        ? { constitution: constitution as DeepMutable<ThreadConstitutionInput> }
+        : {}),
     };
   }
   return {

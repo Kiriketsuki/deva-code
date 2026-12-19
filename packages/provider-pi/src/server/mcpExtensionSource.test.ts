@@ -176,13 +176,13 @@ describe("Pi orchestration prompt section", () => {
     assert.isUndefined(sections.deva_code_constitution);
 
     // Revision 1 set via base64 IPC
-    const rev1 = "## Thread Role: Build\n\nStay scoped to Wave A.";
+    const rev1 = "## Effective Authority (enforced)\n- Role: Worker\n\nStay scoped to Wave A.";
     await setConstitution!(Buffer.from(rev1, "utf8").toString("base64"));
     beforeAgentStart!({ systemPrompt: "base", systemPromptOptions: { sections } }, ctx);
     assert.strictEqual(sections.deva_code_constitution, rev1);
 
     // Revision 2 update replaces section cleanly
-    const rev2 = "## Thread Role: Review\n\nVerify all 6 adapters.";
+    const rev2 = "## Effective Authority (enforced)\n- Role: Reviewer\n\nVerify all 6 adapters.";
     await setConstitution!(Buffer.from(rev2, "utf8").toString("base64"));
     beforeAgentStart!({ systemPrompt: "base", systemPromptOptions: { sections } }, ctx);
     assert.strictEqual(sections.deva_code_constitution, rev2);

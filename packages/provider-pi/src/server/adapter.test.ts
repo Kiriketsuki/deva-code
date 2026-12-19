@@ -1160,19 +1160,21 @@ describe("PiAdapter", () => {
     Effect.gen(function* () {
       const { fake, thread } = yield* openPi();
       const cmd = `/${PI_T3_CONSTITUTION_COMMAND}`;
-      const rev1Text = "## Thread Role: Build\n\nRule v1.";
-      const rev2Text = "## Thread Role: Review\n\nRule v2.";
+      const rev1Text = "## Effective Authority (enforced)\n- Role: Worker\n\nRule v1.";
+      const rev2Text = "## Effective Authority (enforced)\n- Role: Reviewer\n\nRule v2.";
       const rev1 = {
-        role: "build" as const,
+        threadRole: "worker" as const,
         revision: 1,
         renderedText: rev1Text,
+        authorityHeader: rev1Text.split("\n\n")[0]!,
         sections: [rev1Text],
         truncated: false,
       };
       const rev2 = {
-        role: "review" as const,
+        threadRole: "reviewer" as const,
         revision: 2,
         renderedText: rev2Text,
+        authorityHeader: rev2Text.split("\n\n")[0]!,
         sections: [rev2Text],
         truncated: false,
       };
@@ -1223,11 +1225,13 @@ describe("PiAdapter", () => {
       );
       const { harness, thread } = yield* openPi({ fake: first, spawner });
       const cmd = `/${PI_T3_CONSTITUTION_COMMAND}`;
-      const rev1Text = "## Thread Role: Build\n\nPersist across Pi respawn.";
+      const rev1Text =
+        "## Effective Authority (enforced)\n- Role: Worker\n\nPersist across Pi respawn.";
       const rev1 = {
-        role: "build" as const,
+        threadRole: "worker" as const,
         revision: 1,
         renderedText: rev1Text,
+        authorityHeader: rev1Text.split("\n\n")[0]!,
         sections: [rev1Text],
         truncated: false,
       };
@@ -1283,11 +1287,12 @@ describe("PiAdapter", () => {
       const { fake, thread } = yield* openPi({
         fake: yield* makeFakePi({ rejectConstitutionCommand: true }),
       });
-      const rev1Text = "## Thread Role: Fix\n\nMinimal patch only.";
+      const rev1Text = "## Effective Authority (enforced)\n- Role: Worker\n\nMinimal patch only.";
       const rev1 = {
-        role: "fix" as const,
+        threadRole: "worker" as const,
         revision: 1,
         renderedText: rev1Text,
+        authorityHeader: rev1Text.split("\n\n")[0]!,
         sections: [rev1Text],
         truncated: false,
       };
@@ -1306,7 +1311,7 @@ describe("PiAdapter", () => {
       const realPrompt = yield* fake.takeRequest("prompt");
       assert.include(
         String(realPrompt["message"]),
-        '<deva_thread_constitution revision="1" role="fix">',
+        '<deva_thread_constitution revision="1" thread_role="worker">',
       );
       assert.include(String(realPrompt["message"]), rev1Text);
       assert.include(String(realPrompt["message"]), "<user_request>\nFix the bug\n</user_request>");

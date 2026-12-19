@@ -131,7 +131,7 @@ it.effect(
         const updatedParts = yield* handlers
           .handle("deva_thread_constitution_update", {
             threadId,
-            role: "review",
+            threadRole: "reviewer",
             threadDoc: "Audit carefully.",
           })
           .pipe(Stream.unwrap, Stream.runCollect);
@@ -142,8 +142,9 @@ it.effect(
           type: "thread.constitution-summary.set",
           threadId,
           constitutionSummary: {
-            role: "review",
+            threadRole: "reviewer",
             revision: 1,
+            promptRevision: 1,
             hasThreadDoc: true,
           },
         });
@@ -156,7 +157,7 @@ it.effect(
         expect(read.isFailure).toBe(false);
         expect(read.result).toMatchObject({
           constitution: {
-            role: "review",
+            threadRole: "reviewer",
             revision: 1,
             threadDoc: "Audit carefully.",
           },
