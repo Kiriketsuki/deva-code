@@ -255,7 +255,7 @@ import {
   type ClaudeScopedLimitNames,
 } from "../../provider/claudeUsageLimits.ts";
 import type { ManagedServerProvider } from "@deva/provider-core/server/snapshot";
-import { t3CodeOrchestrationInstructions } from "@deva/provider-core/server/orchestrationInstructions";
+import { devaCodeOrchestrationInstructions } from "@deva/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@deva/provider-core/server/runtimeInstructions";
 import {
   mcpToolPresentation,
@@ -2873,17 +2873,19 @@ export function makeClaudeQueryOptions(input: {
       type: "preset" as const,
       preset: "claude_code" as const,
       append: [
-        buildRuntimeInstructions({
-          harness: "Claude Code",
-          runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
-        }) +
-          (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
-            ? ""
-            : t3CodeOrchestrationInstructions({
-                widgetRouting: input.homeWidgetsAvailable === true,
-              }) +
-              CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
-              CLAUDE_SEND_TO_USER_INSTRUCTIONS),
+        [
+          buildRuntimeInstructions({
+            harness: "Claude Code",
+            runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
+          }),
+          ...(input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
+            ? []
+            : [
+                devaCodeOrchestrationInstructions(),
+                CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS.trim(),
+                CLAUDE_SEND_TO_USER_INSTRUCTIONS.trim(),
+              ]),
+        ].join("\n\n"),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },

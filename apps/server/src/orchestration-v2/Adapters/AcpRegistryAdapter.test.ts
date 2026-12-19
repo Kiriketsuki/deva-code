@@ -29,7 +29,7 @@ import {
 } from "@deva/provider-acp/testing";
 import { makeProviderFailure } from "@deva/provider-core/server/failure";
 import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
-import { t3AcpPromptWithInstructions } from "@deva/provider-core/server/orchestrationInstructions";
+import { devaAcpPromptWithInstructions } from "@deva/provider-core/server/orchestrationInstructions";
 import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import type { ProviderContinuationRequest } from "@deva/provider-core/server/ProviderContinuationRequests";
 import * as ProviderEventLoggers from "@deva/provider-core/server/ProviderEventLoggers";
@@ -1090,11 +1090,11 @@ describe("AcpRegistryAdapter", () => {
             type: "text",
             text:
               n === 1
-                ? t3AcpPromptWithInstructions({
+                ? devaAcpPromptWithInstructions({
                     prompt: "test prompt",
                     state: {
                       interactionMode: "default",
-                      hasT3Mcp: false,
+                      hasDevaMcp: false,
                     },
                   })
                 : "test prompt",

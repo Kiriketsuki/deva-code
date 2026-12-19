@@ -924,7 +924,10 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     };
     assert.equal(systemPrompt.type, "preset");
     assert.equal(systemPrompt.preset, "claude_code");
-    assert.include(systemPrompt.append ?? "", "Use `delegate_task`");
+    assert.include(
+      systemPrompt.append ?? "",
+      "`delegate_task` spawns an isolated Deva worker task",
+    );
     assert.include(systemPrompt.append ?? "", "call `deva_background_wait`");
     assert.notInclude(systemPrompt.append ?? "", "## Deva Code devices");
 

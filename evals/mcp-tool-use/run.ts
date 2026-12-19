@@ -567,7 +567,9 @@ const forgeToolNames = new Set(
 );
 /** T3's text for an arm: `raw` drops the PR linking block that names T3's PR tools. */
 const forArm = (value: string, arm: Arm | undefined) =>
-  arm === "raw" ? value.replace(`\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`, "") : value;
+  arm === "raw" && PULL_REQUEST_LINKING_INSTRUCTIONS !== ""
+    ? value.replace(`\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`, "")
+    : value;
 const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly forge?: boolean;

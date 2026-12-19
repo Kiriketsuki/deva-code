@@ -54,7 +54,7 @@ import {
   registerMistralVibeAcpExtensions,
 } from "@deva/provider-acp-registry/testing";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
-import { t3AcpPromptWithInstructions } from "@deva/provider-core/server/orchestrationInstructions";
+import { devaAcpPromptWithInstructions } from "@deva/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@deva/provider-core/server/runtimeInstructions";
 import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
@@ -2939,11 +2939,11 @@ describe("AcpAdapter", () => {
           // agy 1.6 replays T3's whole prompt envelope as one user_message_chunk on session/load.
           onStart: Effect.fn("longReplay.onStart")(function* (ctrl) {
             const target = ctrl.attachedInput().resumeSessionId ?? "fresh";
-            const envelope = t3AcpPromptWithInstructions({
+            const envelope = devaAcpPromptWithInstructions({
               prompt,
               state: {
                 interactionMode: "default",
-                hasT3Mcp: false,
+                hasDevaMcp: false,
               },
             });
             yield* ctrl.emitSessionUpdate(u.user(envelope), target, { isReplay: true });
@@ -2967,12 +2967,12 @@ describe("AcpAdapter", () => {
     Effect.gen(function* () {
       const state = {
         interactionMode: "default",
-        hasT3Mcp: false,
+        hasDevaMcp: false,
         hasDeviceTools: false,
         hasBrowserTools: false,
       } as const;
       const prompt = `${"x".repeat(79_997)}END`;
-      const envelope = t3AcpPromptWithInstructions({ prompt, state });
+      const envelope = devaAcpPromptWithInstructions({ prompt, state });
       const runtimeBlock = `\n${buildRuntimeInstructions({ harness: "acp", model: "default" })}`;
       const replayed = (chunks: ReadonlyArray<string>) =>
         Effect.gen(function* () {
