@@ -757,6 +757,26 @@ const layerProviderInstallationRefresh = Layer.effectDiscard(
   }),
 );
 
+// An escalated Sirke loop waits for a human, so the server logs each one with its ids.
+const layerSirkeEscalationLog = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const sirke = yield* SirkeEngineService.SirkeEngineService;
+    yield* sirke.escalationEvents.pipe(
+      Stream.runForEach((record) =>
+        Effect.logWarning("Sirke loop escalated", {
+          sirkeId: record.sirkeId,
+          recordId: record.id,
+          depth: record.depth,
+          account: record.account,
+          repo: record.repo,
+          summary: record.summary,
+        }),
+      ),
+      Effect.forkScoped,
+    );
+  }),
+);
+
 // The desktop app and the background service start the server again after it exits.
 const layerServerRestart = Layer.effect(
   DatabaseStorage.ServerRestart,
@@ -817,6 +837,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(ProjectionStoreV2.layer)),
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
+  layerSirkeEscalationLog,
   ProviderInstallation.layer,
   ReplayMarkers.layer,
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
