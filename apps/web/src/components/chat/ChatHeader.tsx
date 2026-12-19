@@ -2,6 +2,7 @@ import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
   type ScopedThreadRef,
+  type ThreadConstitutionSummary,
   type ThreadId,
 } from "@deva/contracts";
 import { contextMenuSourceOf } from "~/contextMenuSource";
@@ -54,6 +55,7 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { ComposerTemplatePickerConfig } from "./CompactComposerControlsMenu";
 import { ChatHeaderTemplateBadge } from "./TemplatePickerControl";
+import { ThreadConstitutionBadge } from "./ThreadConstitutionBadge";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
@@ -70,6 +72,8 @@ interface ChatHeaderProps {
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
   templatePicker?: ComposerTemplatePickerConfig | undefined;
+  constitutionSummary?: ThreadConstitutionSummary | null | undefined;
+  onOpenConstitution?: (() => void) | undefined;
 }
 
 function resolveRenameCommit(input: {
@@ -96,6 +100,8 @@ export const ChatHeader = memo(function ChatHeader({
   onOpenProjectSettings,
   onFindInThread,
   templatePicker,
+  constitutionSummary,
+  onOpenConstitution,
 }: ChatHeaderProps) {
   const gt = useGT();
   const projects = useProjects();
@@ -469,6 +475,9 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      {isServerThread && onOpenConstitution !== undefined ? (
+        <ThreadConstitutionBadge summary={constitutionSummary} onClick={onOpenConstitution} />
+      ) : null}
     </div>
   );
 });

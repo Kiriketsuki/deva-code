@@ -160,6 +160,7 @@ import {
   type RunId,
   type ResolvedMcpServer,
   type ThreadId,
+  NonNegativeInt,
   resolveIdleCompaction,
   isDelegatedAppThread,
 } from "@deva/contracts";
@@ -258,7 +259,10 @@ import {
   type ClaudeScopedLimitNames,
 } from "../../provider/claudeUsageLimits.ts";
 import type { ManagedServerProvider } from "@deva/provider-core/server/snapshot";
-import { devaCodeOrchestrationInstructions } from "@deva/provider-core/server/orchestrationInstructions";
+import {
+  devaCodeOrchestrationInstructions,
+  wrapThreadConstitutionBlock,
+} from "@deva/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@deva/provider-core/server/runtimeInstructions";
 import {
   mcpToolPresentation,
@@ -2722,6 +2726,7 @@ export function makeClaudeQueryOptions(input: {
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly appendSystemPromptFileText?: string;
+  readonly threadConstitution?: ProviderAdapter.ProviderThreadConstitutionInput;
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
   /**
@@ -2908,6 +2913,11 @@ export function makeClaudeQueryOptions(input: {
               ]),
         ].join("\n\n"),
         ...(kiokuMemoryContext === undefined ? [] : [kiokuMemoryContext]),
+        ...(input.threadConstitution &&
+        input.threadConstitution.cleared !== true &&
+        input.threadConstitution.renderedText.trim().length > 0
+          ? [input.threadConstitution.renderedText.trim()]
+          : []),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
@@ -2997,6 +3007,7 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__deva-code__deva_import_cli_scan",
   "mcp__deva-code__deva_mcp_servers_read",
   "mcp__deva-code__deva_theme_read",
+  "mcp__deva-code__deva_thread_constitution_read",
   "mcp__deva-code__deva_widget_list",
   "mcp__deva-code__html_preview",
   "mcp__deva-code__html_render",
@@ -3743,6 +3754,54 @@ const unseenClaudeAppContext = (
 ): ClaudeAppContext => {
   const digests = claudeAppContextDigests(appContext);
   return appContext.filter((entry) => seen?.get(entry.key) !== digests.get(entry.key));
+};
+
+// Trusted thread constitution delta for mid-thread updates or post-compaction re-injection.
+export const resolveClaudeConstitutionTurnAction = (input: {
+  readonly constitution: ProviderAdapter.ProviderThreadConstitutionInput;
+  readonly openedConstitutionRevision: number | undefined;
+  readonly deliveredRevision: number | null | undefined;
+}): "commit-only" | "inject" | "none" => {
+  const { constitution, openedConstitutionRevision, deliveredRevision } = input;
+  if (openedConstitutionRevision === constitution.revision && deliveredRevision === undefined) {
+    return "commit-only";
+  }
+  if (deliveredRevision === constitution.revision) {
+    return "none";
+  }
+  // Treat post-compaction null the same as undefined so a cleared constitution is not re-emitted.
+  if (constitution.cleared === true && deliveredRevision == null) {
+    return "commit-only";
+  }
+  return "inject";
+};
+
+// Leading slash commands are never wrapped; the constitution delta waits for the next normal prompt.
+export const withClaudeThreadConstitution = (
+  message: SDKUserMessage,
+  constitution: ProviderAdapter.ProviderThreadConstitutionInput,
+  reservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>,
+): SDKUserMessage => {
+  const content = message.message.content;
+  if (typeof content === "string" && content.trimStart().startsWith("/")) {
+    return message;
+  }
+  const block = wrapThreadConstitutionBlock(constitution);
+  if (block.length === 0) return message;
+  const constitutionBlock = { type: "text" as const, text: block };
+  const bytes = Buffer.byteLength(encodeClaudeJson([constitutionBlock]));
+  reservation.budget.pending.bytes += bytes;
+  reservation.bytes += bytes;
+  return {
+    ...message,
+    message: {
+      ...message.message,
+      content: [
+        constitutionBlock,
+        ...(typeof content === "string" ? [{ type: "text" as const, text: content }] : content),
+      ],
+    },
+  };
 };
 
 // MCP app notes are app-written, so they go as quoted user input like Codex's untrusted context.
@@ -5923,6 +5982,7 @@ interface ActiveClaudeTurnContext {
   promptEcho: "pending" | "confirmed";
   // MCP app notes this turn's prompt carries, recorded as delivered only if the turn completes.
   appContextOffered?: ReadonlyMap<string, string> | undefined;
+  constitutionRevisionOffered?: number | undefined;
   promptStarted: boolean;
   nativeWakeStarted: boolean;
   gatedFramesBeforeEcho: number;
@@ -6030,6 +6090,7 @@ interface ClaudeLiveQueryContext {
   readonly taskOutputRoot: string | undefined;
   // Root messages this process streamed; what it holds beyond the history it resumed.
   readonly emittedMessageUuids: Set<string>;
+  readonly openedConstitutionRevision: number | undefined;
   transcriptPath: string | undefined;
 }
 
@@ -7007,6 +7068,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         // Digests of MCP app notes already in each native session's history, by key. Cleared when it
         // compacts; persisted in native metadata so a restarted server does not resend them.
         const deliveredAppContext = new Map<string, ReadonlyMap<string, string>>();
+        const deliveredConstitutionRevision = new Map<string, number | null>();
         const latestPlanByKind = yield* Ref.make(new Map<string, OrchestrationV2PlanArtifact>());
         // Claude 5 task tools edit one list per native session, across turns.
         const taskListsByNativeThread = yield* Ref.make(
@@ -7448,6 +7510,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           clearedNativeSessions.set(fromId, toId);
           moveMapKey(pdfBudgets, fromId, toId);
           moveMapKey(deliveredAppContext, fromId, toId);
+          moveMapKey(deliveredConstitutionRevision, fromId, toId);
           moveMapKey(heldTurnNotificationsByNativeThread, fromId, toId);
           moveMapKey(goalsByNativeThread, fromId, toId);
           moveMapKey(appliedSessionTitles, fromId, toId);
@@ -7532,23 +7595,51 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           const hasAppliedTitle = appliedSessionTitles.has(nativeThreadId);
           const recordedTitle = providerThread.nativeMetadata?.title;
           const delivered = deliveredAppContext.get(nativeThreadId);
+          const deliveredConstitution = deliveredConstitutionRevision.get(nativeThreadId);
           if (
             budget === undefined &&
             !hasAppliedTitle &&
             recordedTitle === undefined &&
-            delivered === undefined
+            delivered === undefined &&
+            deliveredConstitution === undefined
           ) {
             return providerThread;
           }
-          const { claudeDeliveredAppContext: _recorded, ...nativeMetadata } =
-            providerThread.nativeMetadata ?? {};
+          const {
+            claudeDeliveredAppContext: _recorded,
+            claudeDeliveredConstitutionRevision: _recordedConstitution,
+            ...nativeMetadata
+          } = providerThread.nativeMetadata ?? {};
           return {
             ...providerThread,
             nativeMetadata: {
-              ...(delivered === undefined ? providerThread.nativeMetadata : nativeMetadata),
+              ...(delivered === undefined && deliveredConstitution === undefined
+                ? providerThread.nativeMetadata
+                : {
+                    ...nativeMetadata,
+                    ...(delivered === undefined &&
+                    providerThread.nativeMetadata?.claudeDeliveredAppContext !== undefined
+                      ? {
+                          claudeDeliveredAppContext:
+                            providerThread.nativeMetadata.claudeDeliveredAppContext,
+                        }
+                      : {}),
+                    ...(deliveredConstitution === undefined &&
+                    providerThread.nativeMetadata?.claudeDeliveredConstitutionRevision !== undefined
+                      ? {
+                          claudeDeliveredConstitutionRevision:
+                            providerThread.nativeMetadata.claudeDeliveredConstitutionRevision,
+                        }
+                      : {}),
+                  }),
               ...(delivered === undefined || delivered.size === 0
                 ? {}
                 : { claudeDeliveredAppContext: Object.fromEntries(delivered) }),
+              ...(typeof deliveredConstitution === "number"
+                ? {
+                    claudeDeliveredConstitutionRevision: NonNegativeInt.make(deliveredConstitution),
+                  }
+                : {}),
               ...(budget === undefined
                 ? {}
                 : {
@@ -11189,6 +11280,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           if (input.status === "completed" && input.context.appContextOffered !== undefined) {
             deliveredAppContext.set(input.context.nativeThreadId, input.context.appContextOffered);
           }
+          if (
+            input.status === "completed" &&
+            input.context.constitutionRevisionOffered !== undefined
+          ) {
+            deliveredConstitutionRevision.set(
+              input.context.nativeThreadId,
+              input.context.constitutionRevisionOffered,
+            );
+          }
           // A live Claude still runs a steer queued at a completed result, and Stop drops them unread
           // with a notice below. A steer whose process exited stays pending: nothing can read it now,
           // so the orchestrator sends it as the next turn.
@@ -13094,6 +13194,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           if (message.type === "conversation_reset") {
             deliveredAppContext.set(context.nativeThreadId, new Map());
             context.appContextOffered = undefined;
+            deliveredConstitutionRevision.set(context.nativeThreadId, null);
+            context.constitutionRevisionOffered = undefined;
             if (context.streamUsage !== null) context.streamUsage.usage = null;
             context.compactionTokens = 0;
             yield* emitContextUsage(context, 0);
@@ -13169,6 +13271,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             deliveredAppContext.set(context.nativeThreadId, new Map());
             context.appContextOffered = undefined;
+            deliveredConstitutionRevision.set(context.nativeThreadId, null);
+            context.constitutionRevisionOffered = undefined;
             if (context.streamUsage !== null) context.streamUsage.usage = null;
             const postTokens = message.compact_metadata.post_tokens;
             const afterTokenCount =
@@ -15649,6 +15753,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             onStop,
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
+            ...(turnInput.threadConstitution === undefined
+              ? {}
+              : { threadConstitution: turnInput.threadConstitution }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
             claudeInChrome,
             ...(disableNativeProviderMemory ? { disableNativeProviderMemory } : {}),
@@ -15766,6 +15873,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               hostPlatform,
             ),
             emittedMessageUuids: new Set(),
+            openedConstitutionRevision:
+              turnInput.threadConstitution !== undefined &&
+              turnInput.threadConstitution.cleared !== true &&
+              turnInput.threadConstitution.renderedText.trim().length > 0
+                ? turnInput.threadConstitution.revision
+                : undefined,
             transcriptPath: undefined,
           };
           // One step, so the replaced process cannot exit between the install and the handoff.
@@ -16009,6 +16122,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 deliveredAppContext.set(nativeThreadId, new Map(Object.entries(recorded)));
               }
             }
+            if (!deliveredConstitutionRevision.has(nativeThreadId)) {
+              const recordedRev =
+                turnInput.providerThread.nativeMetadata?.claudeDeliveredConstitutionRevision;
+              if (recordedRev !== undefined) {
+                deliveredConstitutionRevision.set(nativeThreadId, recordedRev);
+              }
+            }
             if (!appliedSessionTitles.has(nativeThreadId)) {
               const recordedTitle = turnInput.providerThread.nativeMetadata?.title;
               if (recordedTitle !== undefined && recordedTitle !== null) {
@@ -16100,6 +16220,29 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ],
               { concurrency: "unbounded" },
             );
+            const constitution = turnInput.threadConstitution;
+            let constitutionRevisionForCommit: number | undefined;
+            let finalUserMessage = userMessage;
+            if (constitution !== undefined) {
+              const action = resolveClaudeConstitutionTurnAction({
+                constitution,
+                openedConstitutionRevision: querySession.openedConstitutionRevision,
+                deliveredRevision: deliveredConstitutionRevision.get(querySession.nativeThreadId),
+              });
+              if (action === "commit-only") {
+                constitutionRevisionForCommit = constitution.revision;
+              } else if (action === "inject" && finalUserMessage !== null && !turnInput.resume) {
+                const withConstitution = withClaudeThreadConstitution(
+                  finalUserMessage,
+                  constitution,
+                  pdfReservation,
+                );
+                if (withConstitution !== finalUserMessage) {
+                  finalUserMessage = withConstitution;
+                  constitutionRevisionForCommit = constitution.revision;
+                }
+              }
+            }
             yield* applySessionTitle(
               querySession.query,
               querySession.nativeThreadId,
@@ -16290,20 +16433,23 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               if (appContextSent) {
                 context.appContextOffered = claudeAppContextDigests(appContext);
               }
+              if (constitutionRevisionForCommit !== undefined) {
+                context.constitutionRevisionOffered = constitutionRevisionForCommit;
+              }
             };
             const offerUserMessage =
-              userMessage === null
+              finalUserMessage === null
                 ? Effect.void
                 : Effect.suspend(() => startUserTurnForWakeReports(context.nativeThreadId)).pipe(
                     Effect.andThen(
                       Effect.uninterruptibleMask((restore) =>
-                        restore(querySession.query.offer(userMessage, commitOffer)).pipe(
+                        restore(querySession.query.offer(finalUserMessage, commitOffer)).pipe(
                           Effect.tap(() => Effect.sync(commitOffer)),
                         ),
                       ),
                     ),
                   );
-            if (userMessage !== null && !turnInput.resume) {
+            if (finalUserMessage !== null && !turnInput.resume) {
               yield* attachTurn;
               yield* offerUserMessage;
               return;
@@ -17285,10 +17431,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               new Set(current).add(prepared.nativeThreadId),
             );
             deliveredAppContext.set(prepared.nativeThreadId, new Map());
+            deliveredConstitutionRevision.set(prepared.nativeThreadId, null);
             adoptedCompactions.set(prepared.nativeThreadId, {});
             // The next turn must rename the fork to the thread title.
             const {
               claudeDeliveredAppContext: _delivered,
+              claudeDeliveredConstitutionRevision: _deliveredConstitution,
               title: _title,
               ...nativeMetadata
             } = providerThread.nativeMetadata ?? {};
@@ -17935,6 +18083,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               yield* closeLiveQueryForNativeThread(nativeThreadId);
               // The rewound history may no longer hold the turns that carried app notes.
               deliveredAppContext.set(resolveAdoptedNativeThreadId(nativeThreadId), new Map());
+              deliveredConstitutionRevision.set(resolveAdoptedNativeThreadId(nativeThreadId), null);
               const now = yield* DateTime.now;
               const recordedCursor = yield* resolveClaudeRollbackResumeSessionAt(rollbackInput);
               const resumeSessionAt =
@@ -17976,8 +18125,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 };
               }
 
-              const { claudeDeliveredAppContext: _delivered, ...nativeMetadata } =
-                rollbackInput.providerThread.nativeMetadata ?? {};
+              const {
+                claudeDeliveredAppContext: _delivered,
+                claudeDeliveredConstitutionRevision: _deliveredConstitution,
+                ...nativeMetadata
+              } = rollbackInput.providerThread.nativeMetadata ?? {};
               return {
                 providerThread: {
                   ...rollbackInput.providerThread,

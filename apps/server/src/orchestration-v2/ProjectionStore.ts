@@ -8,6 +8,10 @@ import {
 } from "@deva/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
+import {
+  summaryFromConstitutionRow,
+  type ThreadConstitutionRow,
+} from "./ThreadConstitutionService.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
@@ -61,6 +65,7 @@ import type {
   OrchestrationV2ThreadShell,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
+  ThreadConstitutionSummary,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
@@ -2483,6 +2488,9 @@ export function threadShellFromProjection(
     ...(projection.thread.toolOverrides === undefined
       ? {}
       : { toolOverrides: projection.thread.toolOverrides }),
+    ...(projection.thread.constitutionSummary === undefined
+      ? {}
+      : { constitutionSummary: projection.thread.constitutionSummary }),
     lastVisitedAt: projection.thread.lastVisitedAt,
     opens: projection.thread.opens ?? null,
     titleRegeneration: projection.thread.titleRegeneration ?? null,
@@ -2765,6 +2773,9 @@ function shellFromState(input: {
     ...(input.state.thread.toolOverrides === undefined
       ? {}
       : { toolOverrides: input.state.thread.toolOverrides }),
+    ...(input.state.thread.constitutionSummary === undefined
+      ? {}
+      : { constitutionSummary: input.state.thread.constitutionSummary }),
     lastVisitedAt: input.state.thread.lastVisitedAt,
     opens: input.state.thread.opens ?? null,
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
@@ -2801,6 +2812,29 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const digests = yield* Digest.Digest;
+
+    type ShellConstitutionRow = Pick<
+      ThreadConstitutionRow,
+      "thread_id" | "role" | "role_preset_overrides_json" | "thread_doc" | "revision"
+    >;
+
+    const hydrateThreadConstitutionSummary = (thread: OrchestrationV2AppThread) =>
+      sql<ShellConstitutionRow>`
+        SELECT thread_id, role, role_preset_overrides_json, thread_doc, revision
+        FROM thread_constitutions
+        WHERE thread_id = ${thread.id}
+        LIMIT 1
+      `.pipe(
+        Effect.orElseSucceed(() => [] as ReadonlyArray<ShellConstitutionRow>),
+        Effect.map((rows) => {
+          const row = rows[0];
+          if (row === undefined) return thread;
+          return {
+            ...thread,
+            constitutionSummary: summaryFromConstitutionRow(row),
+          };
+        }),
+      );
 
     // SQLite uses the partial conversation index of migration 082 only for this exact predicate.
     const CONVERSATION_INDEX_EXCLUDED_TYPES = sql.literal(
@@ -5454,7 +5488,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 FROM latest_owner AS owner
               `;
 
-        const thread = yield* decodeThreadPayload(threadRow.payload_json);
+        const rawThread = yield* decodeThreadPayload(threadRow.payload_json);
+        const thread = yield* hydrateThreadConstitutionSummary(rawThread);
         const pruneWindowMessages =
           window?.pruneOffWindowMessages === true &&
           (fields === undefined || fields.includes("messages"));
@@ -7996,7 +8031,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         WHERE thread_id = ${threadId}
       `.pipe(
         Effect.flatMap((rows) =>
-          rows[0] === undefined ? Effect.succeed(null) : decodeThreadPayload(rows[0].payload_json),
+          rows[0] === undefined
+            ? Effect.succeed(null)
+            : decodeThreadPayload(rows[0].payload_json).pipe(
+                Effect.flatMap(hydrateThreadConstitutionSummary),
+              ),
         ),
         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
       );
@@ -12071,6 +12110,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       `;
     };
 
+    const selectShellConstitutionRows = (threadIds: ReadonlyArray<ThreadId>) =>
+      threadIds.length === 0
+        ? Effect.succeed([] as ReadonlyArray<ShellConstitutionRow>)
+        : sql<ShellConstitutionRow>`
+            SELECT thread_id, role, role_preset_overrides_json, thread_doc, revision
+            FROM thread_constitutions
+            WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
+          `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ShellConstitutionRow>));
+
     const selectShellItemCounts = (threadIds: ReadonlyArray<ThreadId>) =>
       sql<ShellItemCountRow>`
         -- Only the thread's hidden runs are visited, so settled history costs nothing here.
@@ -12564,9 +12612,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ThreadId,
           ReadonlyArray<ShellPendingTurnItem>
         >;
+        readonly constitutionSummariesByThreadId?: ReadonlyMap<string, ThreadConstitutionSummary>;
       }) {
-        const { row, itemCount, providerThreadsByThreadId, pendingTurnItemsByThreadId } = input;
-        const thread = yield* decodeThreadPayload(row.payload_json);
+        const {
+          row,
+          itemCount,
+          providerThreadsByThreadId,
+          pendingTurnItemsByThreadId,
+          constitutionSummariesByThreadId,
+        } = input;
+        const decodedThread = yield* decodeThreadPayload(row.payload_json);
+        const constitutionSummary = constitutionSummariesByThreadId?.get(row.thread_id);
+        const thread =
+          constitutionSummary === undefined
+            ? decodedThread
+            : { ...decodedThread, constitutionSummary };
         const latestUserAuthoredMessageAt =
           row.latest_user_authored_message_at === null
             ? null
@@ -12791,6 +12851,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         forkRows,
         runRows: forkRows.length === 0 ? [] : yield* selectShellForkRuns(forkRows),
         shellItemCountRows: yield* selectShellItemCounts(threadIds),
+        constitutionRows: yield* selectShellConstitutionRows(threadIds),
         providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
         pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
       };
@@ -12804,12 +12865,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const itemCounts = new Map(
         rows.shellItemCountRows.map((row) => [row.thread_id, row.item_count]),
       );
+      const constitutionSummariesByThreadId = new Map(
+        rows.constitutionRows.map((row) => [row.thread_id, summaryFromConstitutionRow(row)]),
+      );
       const background = yield* pendingBackgroundDataByThreadId(rows);
       const shells: Array<OrchestrationV2ThreadShell> = [];
       for (const row of rows.threadRows) {
         const state = yield* shellThreadStateFromRow({
           row,
           itemCount: itemCounts.get(row.thread_id) ?? 0,
+          constitutionSummariesByThreadId,
           ...background,
         });
         let visibleItemCount = state.itemCount;

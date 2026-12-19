@@ -1666,6 +1666,11 @@ export function useComposerSend(input: ComposerSendInput) {
       const draftToolOverrides = isLocalDraftThread
         ? buildDraftThreadToolOverrides(liveDraftSession)
         : undefined;
+      const sendConstitution =
+        (draftId === null
+          ? draftThread?.constitution
+          : useComposerDraftStore.getState().getDraftSession(draftId)?.constitution) ??
+        draftThread?.constitution;
       const bootstrap =
         isLocalDraftThread || prepareWorktree
           ? {
@@ -1682,6 +1687,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       createdAt: activeThread.createdAt,
                       ...(sendGroup ? { group: sendGroup } : {}),
                       ...(draftToolOverrides ? { toolOverrides: draftToolOverrides } : {}),
+                      ...(sendConstitution ? { constitution: sendConstitution } : {}),
                     },
                   }
                 : {

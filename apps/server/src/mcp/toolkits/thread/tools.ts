@@ -17,6 +17,9 @@ import {
   OrchestratorMcpModelSelection,
   OrchestrationV2DispatchCommandResult,
   ThreadGroup,
+  ThreadConstitution,
+  ThreadRoleId,
+  ThreadRolePresetOverrides,
   ThreadId,
   RunId,
   NonNegativeInt,
@@ -32,6 +35,7 @@ import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadConstitutionService from "../../../orchestration-v2/ThreadConstitutionService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
@@ -278,6 +282,52 @@ const SubmitOutputTool = Tool.make("deva_submit_output", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const ThreadConstitutionReadTool = Tool.make("deva_thread_constitution_read", {
+  ...commandTool,
+  description:
+    "Read a thread's persistent role preset, custom overrides, thread constitution document, and rendered prompt byte budget. Omit `threadId` for this thread.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    threadId: Schema.optional(ThreadId),
+  }),
+  success: Schema.Struct({
+    constitution: ThreadConstitution,
+    renderedText: Schema.String,
+    byteLength: NonNegativeInt,
+    truncated: Schema.Boolean,
+    overSoftLimit: Schema.Boolean,
+  }),
+  dependencies: [...commandTool.dependencies, ThreadConstitutionService.ThreadConstitutionService],
+})
+  .annotate(Tool.Title, "Read thread constitution")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+
+const ThreadConstitutionUpdateTool = Tool.make("deva_thread_constitution_update", {
+  ...commandTool,
+  description:
+    "Update a thread's persistent role preset, role overrides, or thread constitution document. Omit `threadId` for this thread. Pass `expectedRevision` for optimistic locking. Changes take effect on the next turn.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    threadId: Schema.optional(ThreadId),
+    role: Schema.optional(ThreadRoleId),
+    rolePresetOverrides: Schema.optional(Schema.NullOr(ThreadRolePresetOverrides)).annotateKey({
+      advertiseNull: true,
+    }),
+    threadDoc: Schema.optional(Schema.String),
+    expectedRevision: Schema.optional(NonNegativeInt),
+  }),
+  success: Schema.Struct({
+    constitution: ThreadConstitution,
+    byteLength: NonNegativeInt,
+    truncated: Schema.Boolean,
+    overSoftLimit: Schema.Boolean,
+  }),
+  dependencies: [...commandTool.dependencies, ThreadConstitutionService.ThreadConstitutionService],
+})
+  .annotate(Tool.Title, "Update thread constitution")
+  .annotate(Tool.Destructive, true);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -285,6 +335,8 @@ export const ThreadToolkit = Toolkit.make(
   ThreadTransferTool,
   ThreadOrganizeTool,
   ThreadGroupTool,
+  ThreadConstitutionReadTool,
+  ThreadConstitutionUpdateTool,
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,

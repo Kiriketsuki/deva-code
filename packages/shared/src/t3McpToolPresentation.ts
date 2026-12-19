@@ -356,6 +356,14 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "thread-organize",
   ),
   deva_thread_group: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
+  deva_thread_constitution_read: tool(
+    ["Read", "Reading", "Read", "thread constitution"],
+    "thread-read",
+  ),
+  deva_thread_constitution_update: tool(
+    ["Update", "Updating", "Updated", "thread constitution"],
+    "thread-update",
+  ),
   deva_thread_update: tool(
     ["Update", "Updating", "Updated", "Deva thread metadata"],
     "thread-update",

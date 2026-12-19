@@ -151,6 +151,7 @@ import {
   devaAcpPromptWithInstructions,
   startsWithDevaPromptInstructions,
   stripDevaPromptInstructions,
+  wrapThreadConstitutionBlock,
   type DevaAcpInstructionState,
 } from "@deva/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@deva/provider-core/server/runtimeInstructions";
@@ -12269,6 +12270,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         ) {
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
+          const constitution = turnInput.threadConstitution;
+          const constitutionRevision = constitution?.revision;
           const userText =
             flavor.rewriteUserText === undefined
               ? turnInput.message.text
@@ -12320,6 +12323,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             nativeSubagents: flavor.capabilities.subagents.supportsSubagents,
             ...(toolExposure === undefined ? {} : { toolExposure }),
             ...(kiokuMemoryContext === undefined ? {} : { kiokuMemoryContext }),
+            ...(constitutionRevision === undefined ? {} : { constitutionRevision }),
           } satisfies DevaAcpInstructionState;
           // Read delivery state after the awaits above, so a compaction that lands
           // while the prompt is prepared still resends the notes in this prompt.
@@ -12331,6 +12335,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             deliveredContext,
             isNativeSlashCommand,
           );
+          const hadPriorConstitution =
+            previousInstructionState !== undefined &&
+            compactionMarker === undefined &&
+            previousInstructionState.constitutionRevision !== undefined;
+          const constitutionBlock =
+            constitution === undefined || (constitution.cleared === true && !hadPriorConstitution)
+              ? undefined
+              : wrapThreadConstitutionBlock(constitution);
           const text = devaAcpPromptWithInstructions({
             prompt: messageText,
             state: instructionState,
@@ -12338,6 +12350,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ...(previousInstructionState === undefined || compactionMarker !== undefined
               ? {}
               : { previousState: previousInstructionState }),
+            ...(constitutionBlock === undefined ? {} : { constitutionBlock }),
           });
           const runtimeInstructions = buildRuntimeInstructions({
             harness: flavor.runtimeHarness ?? driver,

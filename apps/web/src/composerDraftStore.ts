@@ -35,6 +35,7 @@ import {
   PastedTextAttachmentSource,
   type PreviewAnnotationPayload,
   RuntimeMode,
+  ThreadConstitutionInput,
   ThreadContextRecord,
   ThreadGroup,
   sameThreadGroup,
@@ -489,6 +490,7 @@ const PersistedDraftThreadState = Schema.Struct({
   group: Schema.optionalKey(ThreadGroup),
   templateId: Schema.optionalKey(EnvironmentTemplateId),
   skillOverrides: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
+  constitution: Schema.optionalKey(ThreadConstitutionInput),
   promotedTo: Schema.optionalKey(
     Schema.NullOr(
       Schema.Struct({
@@ -612,6 +614,8 @@ export interface DraftSessionState {
   templateId?: EnvironmentTemplateId;
   /** Per-skill overrides pinned in the draft composer before first send (e.g. JIT skill unlock). */
   skillOverrides?: Readonly<Record<string, boolean>>;
+  /** Initial role and persistent constitution document for the new thread. */
+  constitution?: ThreadConstitutionInput;
   promotedTo?: ScopedThreadRef | null;
 }
 
@@ -695,6 +699,8 @@ interface ComposerDraftStoreState {
       group?: ThreadGroup | null;
       templateId?: EnvironmentTemplateId | null;
       skillOverrides?: Readonly<Record<string, boolean>> | null;
+      /** Omitted keeps the draft's constitution; null clears it. */
+      constitution?: ThreadConstitutionInput | null;
     },
   ) => void;
   setProjectDraftThreadId: (
@@ -733,6 +739,7 @@ interface ComposerDraftStoreState {
       worktreeRepositories?: ReadonlyArray<string> | null;
       templateId?: EnvironmentTemplateId | null;
       skillOverrides?: Readonly<Record<string, boolean>> | null;
+      constitution?: ThreadConstitutionInput | null;
     },
   ) => void;
   clearProjectDraftThreadId: (projectRef: ScopedProjectRef) => void;
@@ -1846,6 +1853,7 @@ function createDraftThreadState(
     group?: ThreadGroup | null;
     templateId?: EnvironmentTemplateId | null;
     skillOverrides?: Readonly<Record<string, boolean>> | null;
+    constitution?: ThreadConstitutionInput | null;
   },
 ): DraftThreadState {
   const projectChanged =
@@ -1884,6 +1892,8 @@ function createDraftThreadState(
     options?.skillOverrides === undefined
       ? existingThread?.skillOverrides
       : normalizeDraftSkillOverrides(options.skillOverrides);
+  const constitution =
+    options?.constitution === undefined ? existingThread?.constitution : options.constitution;
   return {
     threadId,
     environmentId: projectRef.environmentId,
@@ -1918,6 +1928,7 @@ function createDraftThreadState(
     ...(group ? { group } : {}),
     ...(templateId ? { templateId } : {}),
     ...(skillOverrides ? { skillOverrides } : {}),
+    ...(constitution ? { constitution } : {}),
     promotedTo: null,
   };
 }
@@ -1987,6 +1998,25 @@ function isDraftThreadPromoting(draftThread: DraftThreadState | null | undefined
   return draftThread?.promotedTo !== null && draftThread?.promotedTo !== undefined;
 }
 
+function sameThreadConstitutionInput(
+  left: ThreadConstitutionInput | undefined,
+  right: ThreadConstitutionInput | undefined,
+): boolean {
+  if (left === right) return true;
+  if (left === undefined || right === undefined) return false;
+  const leftOverrides = left.rolePresetOverrides;
+  const rightOverrides = right.rolePresetOverrides;
+  const overridesEqual =
+    leftOverrides === rightOverrides ||
+    (leftOverrides != null &&
+      rightOverrides != null &&
+      leftOverrides.customLabel === rightOverrides.customLabel &&
+      leftOverrides.titlePrefix === rightOverrides.titlePrefix &&
+      leftOverrides.promptOverride === rightOverrides.promptOverride &&
+      leftOverrides.disableDefaultPrompt === rightOverrides.disableDefaultPrompt);
+  return left.role === right.role && left.threadDoc === right.threadDoc && overridesEqual;
+}
+
 function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThreadState): boolean {
   return (
     !!left &&
@@ -2009,6 +2039,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     sameThreadGroup(left.group, right.group) &&
     left.templateId === right.templateId &&
     draftSkillOverridesEqual(left.skillOverrides, right.skillOverrides) &&
+    sameThreadConstitutionInput(left.constitution, right.constitution) &&
     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
   );
 }
@@ -2212,6 +2243,9 @@ function normalizePersistedDraftThreads(
           const skillOverrides = normalizeDraftSkillOverrides(candidateDraftThread.skillOverrides);
           return skillOverrides ? { skillOverrides } : {};
         })(),
+        ...(isThreadConstitutionInput(candidateDraftThread.constitution)
+          ? { constitution: candidateDraftThread.constitution }
+          : {}),
         promotedTo,
       };
     }
@@ -2285,6 +2319,7 @@ function normalizePersistedDraftThreads(
 }
 
 const isThreadGroup = Schema.is(ThreadGroup);
+const isThreadConstitutionInput = Schema.is(ThreadConstitutionInput);
 const decodePersistedModelSelection = Schema.decodeUnknownOption(ModelSelection);
 
 /** Storage v3-v5 wrote `provider` and object-shaped options; the schema upgrades both. */
@@ -3074,6 +3109,9 @@ function toHydratedDraftThreadState(
     ...(persistedDraftThread.skillOverrides
       ? { skillOverrides: { ...persistedDraftThread.skillOverrides } }
       : {}),
+    ...(persistedDraftThread.constitution
+      ? { constitution: persistedDraftThread.constitution }
+      : {}),
     promotedTo: persistedDraftThread.promotedTo
       ? scopeThreadRef(
           persistedDraftThread.promotedTo.environmentId as EnvironmentId,
@@ -3355,6 +3393,10 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               options.skillOverrides === undefined
                 ? existing.skillOverrides
                 : normalizeDraftSkillOverrides(options.skillOverrides);
+            const nextConstitution =
+              options.constitution === undefined
+                ? existing.constitution
+                : (options.constitution ?? undefined);
             const nextDraftThread: DraftThreadState = {
               threadId: existing.threadId,
               environmentId: nextProjectRef.environmentId,
@@ -3386,6 +3428,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...(existing.group ? { group: existing.group } : {}),
               ...(templateId ? { templateId } : {}),
               ...(skillOverrides ? { skillOverrides } : {}),
+              ...(nextConstitution ? { constitution: nextConstitution } : {}),
               promotedTo: existing.promotedTo ?? null,
             };
             const isUnchanged =
@@ -3412,6 +3455,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ) &&
               nextDraftThread.templateId === existing.templateId &&
               draftSkillOverridesEqual(nextDraftThread.skillOverrides, existing.skillOverrides) &&
+              sameThreadConstitutionInput(nextDraftThread.constitution, existing.constitution) &&
               scopedThreadRefsEqual(nextDraftThread.promotedTo, existing.promotedTo);
             if (isUnchanged) {
               return state;
