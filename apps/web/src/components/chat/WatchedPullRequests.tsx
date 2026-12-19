@@ -166,7 +166,7 @@ function WatchedPullRequest({
         </span>
       </SharedTooltipTrigger>
       {/* The badge keeps its own tooltip, so it sits beside the row trigger, not inside it. */}
-      <PullRequestWatchHealthBadge watch={link.watch} className="mx-1" />
+      <PullRequestWatchHealthBadge watch={link.watch} focusable className="mx-1" />
       <SharedTooltipTrigger
         render={
           <ThreadDetailsControl

@@ -54,9 +54,12 @@ export function PullRequestWatchChecksTally({
 /** Renders nothing for a healthy watch. */
 export function PullRequestWatchHealthBadge({
   watch,
+  focusable = false,
   className,
 }: {
   watch: WatchState | undefined;
+  /** Set only outside another control, so keyboard users can open the tooltip. */
+  focusable?: boolean;
   className?: string;
 }) {
   const gt = useGT();
@@ -68,10 +71,9 @@ export function PullRequestWatchHealthBadge({
   const Icon = conflicting ? PullRequestGlyph.conflicting : TriangleAlertIcon;
   return (
     <SharedTooltipTrigger
-      // Focusable, so keyboard users can open the tooltip too.
       render={
         <span
-          tabIndex={0}
+          tabIndex={focusable ? 0 : undefined}
           className="inline-flex shrink-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         />
       }

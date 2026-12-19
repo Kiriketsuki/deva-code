@@ -2263,18 +2263,23 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
             NodeServices.layer,
             NodeCrypto.layer,
             layerWatchSource({
+              // Only this pull request's reads count. The shared layer keeps other watches.
               detail: (input) =>
-                Queue.offer(detailReads, undefined).pipe(
+                (input.repository === repository && input.number === prNumber
+                  ? Queue.offer(detailReads, undefined)
+                  : Effect.void
+                ).pipe(
                   Effect.as({
                     ...watchedPullRequestDetail({
                       projectId: input.projectId,
                       number: input.number,
                       at: "2026-10-02T12:00:00.000Z",
                     }),
-                    repository,
-                    url: `https://github.com/${repository}/pull/${prNumber}`,
-                    headSha,
-                    checks,
+                    repository: input.repository,
+                    url: `https://github.com/${input.repository}/pull/${input.number}`,
+                    ...(input.repository === repository && input.number === prNumber
+                      ? { headSha, checks }
+                      : { checks: [] }),
                   }),
                 ),
             }),
@@ -2299,7 +2304,16 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
             "1111aaaa11",
           );
 
-          // The 15s retry reads the new head and must finish its whole pass.
+          // The first 15s retry still sees the old head, so it asks for one more round.
+          yield* TestClock.adjust("15 seconds");
+          yield* Queue.take(detailReads);
+          yield* reactor.drain;
+          assert.equal(
+            Option.getOrUndefined(yield* stateStore.get(watchKey))?.headSha,
+            "1111aaaa11",
+          );
+
+          // The second retry reads the new head and must finish its whole pass.
           headSha = "2222bbbb22";
           checks = [
             { name: "ci", status: "success", description: null, url: null, required: true },

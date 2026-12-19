@@ -803,6 +803,125 @@ describe("OrchestrationEventBus", () => {
   );
 
   it.effect(
+    "records a watched pull request's checks by head, so only a new head wakes after the watch ends",
+    () => {
+      const recorder = makeRecordingOrchestrator();
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+        const sink = yield* EventSink.EventSinkV2;
+        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+        yield* bus.start();
+
+        const observerId = ThreadId.make("thread-f2-observer");
+        const workerId = ThreadId.make("thread-f2-worker");
+        yield* sink.write({
+          events: [
+            threadCreatedEvent("create-f2-observer", makeThread(observerId, baseTime)),
+            threadCreatedEvent("create-f2-worker", makeThread(workerId, baseTime)),
+          ],
+        });
+        yield* bus.subscribe({
+          subscriberThreadId: observerId,
+          sourceThreadId: workerId,
+          eventTypes: ["pr.checks_passed"],
+          coalesceWindowMs: 20,
+        });
+
+        const at = IsoDateTime.make("2026-12-19T12:00:02.000Z");
+        const snapshot = {
+          state: "open" as const,
+          title: "Head tracking",
+          headBranch: "feature/f2",
+          baseBranch: "main",
+          isDraft: false,
+          updatedAt: at,
+          syncedAt: at,
+          headSha: "head-a-1111",
+          checksState: "passing" as const,
+        };
+        const link: ThreadPullRequestLink = {
+          host: "github.com",
+          repository: "acme/f2",
+          number: PositiveInt.make(88),
+          url: "https://github.com/acme/f2/pull/88",
+          source: "agent",
+          linkedAt: at,
+          snapshot,
+          stack: null,
+          watch: {
+            startedAt: at,
+            headSha: "head-a-1111",
+            failedChecks: [],
+            passed: true,
+            passedChecks: ["ci"],
+            remarksThrough: at,
+            remarkIds: [],
+            conflicting: false,
+            wakes: 0,
+            checksPending: false,
+          },
+        };
+        const linkEvent = (id: string, seconds: number, payload: ThreadPullRequestLink) => ({
+          id: EventId.make(id),
+          type: "thread.pull-request-link-updated" as const,
+          threadId: workerId,
+          occurredAt: DateTime.add(baseTime, { seconds }),
+          payload,
+        });
+        const settle = Effect.gen(function* () {
+          yield* bus.drain;
+          yield* TestClock.adjust(Duration.millis(50));
+          yield* bus.drain;
+        });
+
+        // The watch clears while the snapshot already shows the pass. No endedWatch here, so
+        // only the state recorded on the watched update can stop the repeat.
+        yield* sink.write({
+          events: [
+            linkEvent("f2-watched", 2, link),
+            linkEvent("f2-watch-cleared", 3, { ...link, watch: undefined }),
+          ],
+        });
+        yield* settle;
+        assert.strictEqual(recorder.dispatched.length, 0);
+
+        // A pass on a new head is news, even with the same checks state.
+        yield* sink.write({
+          events: [
+            linkEvent("f2-new-head", 4, {
+              ...link,
+              watch: undefined,
+              endedWatch: link.watch,
+              snapshot: { ...snapshot, headSha: "head-b-2222" },
+            }),
+          ],
+        });
+        yield* settle;
+        assert.strictEqual(recorder.dispatched.length, 1);
+        assert.include(recorder.dispatched[0]!.text, "pr.checks_passed");
+        assert.include(recorder.dispatched[0]!.text, "head-b-2222");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          OrchestrationEventBus.layer.pipe(
+            Layer.provideMerge(makeBaseInfra()),
+            Layer.provideMerge(recorder.layer),
+            Layer.provide(
+              Layer.succeed(OrchestrationEventBus.OrchestrationEventBusConfig, {
+                coalesceWindowMs: 20,
+                maxCoalesceWaitMs: 500,
+                maxChainDepth: 5,
+                pingPongWindowMs: 60_000,
+                pingPongThreshold: 4,
+              }),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect(
     "skips only direct-watch PR events for a non-source subscriber that also watches the pull request",
     () => {
       const recorder = makeRecordingOrchestrator();
