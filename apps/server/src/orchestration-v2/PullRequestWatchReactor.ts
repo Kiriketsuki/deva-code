@@ -1620,7 +1620,8 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     if (last.status !== null) {
       const fingerprint = yield* fingerprintOf(group);
       if (fingerprint === "paused" || fingerprint?.status === last.status) return;
-      if (fingerprint !== null) return yield* readGroup(group, fingerprint, { trigger: "poll", force: false });
+      if (fingerprint !== null)
+        return yield* readGroup(group, fingerprint, { trigger: "poll", force: false });
     }
     const reference = referenceOf(group);
     const result = yield* pullRequests.checks(reference);

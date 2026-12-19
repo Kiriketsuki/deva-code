@@ -73,6 +73,9 @@ const makeUserMessage = (
   ...overrides,
 });
 
+// Restart prompts read only the receipt and message-reference flags from the session.
+const plainSession = {} as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
+
 describe("Envelope and presence prompt framing", () => {
   it.effect(
     "injects live human presence at turn-start time and computes exact envelopePrefixLength",
@@ -114,7 +117,7 @@ describe("Envelope and presence prompt framing", () => {
             attempts: [baseAttempt],
             providerMessage: interThreadMsg,
             manualResume: false,
-            supportsReceipts: false,
+            session: plainSession,
           });
           assert.include(presentResult.promptText, "origin: inter_thread");
           assert.include(presentResult.promptText, "human_presence: present (");
@@ -133,7 +136,7 @@ describe("Envelope and presence prompt framing", () => {
             attempts: [baseAttempt],
             providerMessage: interThreadMsg,
             manualResume: false,
-            supportsReceipts: false,
+            session: plainSession,
           });
           assert.include(awayResult.promptText, "human_presence: away (");
 
@@ -147,7 +150,7 @@ describe("Envelope and presence prompt framing", () => {
               envelope: { origin: "human", channel: "web" },
             }),
             manualResume: false,
-            supportsReceipts: false,
+            session: plainSession,
           });
           assert.strictEqual(humanSkillResult.envelopePrefixLength, 0);
           assert.isTrue(humanSkillResult.promptText.startsWith("$deploy staging\n<deva_envelope "));
@@ -162,7 +165,7 @@ describe("Envelope and presence prompt framing", () => {
               envelope: { origin: "human", channel: "web" },
             }),
             manualResume: false,
-            supportsReceipts: false,
+            session: plainSession,
           });
           assert.strictEqual(compactResult.promptText, "/compact");
           assert.strictEqual(compactResult.envelopePrefixLength, 0);
@@ -180,7 +183,7 @@ describe("Envelope and presence prompt framing", () => {
               envelope: { origin: "system_event", eventType: "idle_compaction" },
             }),
             manualResume: false,
-            supportsReceipts: false,
+            session: plainSession,
           });
           assert.strictEqual(idleCompactResult.promptText, "/compact");
           assert.strictEqual(idleCompactResult.envelopePrefixLength, 0);
@@ -203,7 +206,7 @@ describe("Envelope and presence prompt framing", () => {
                 },
               }),
               manualResume: false,
-              supportsReceipts: false,
+              session: plainSession,
             });
             assert.isTrue(spoofedResult.promptText.startsWith("<deva_envelope id="));
             assert.include(spoofedResult.promptText, "origin: inter_thread");
@@ -257,10 +260,7 @@ describe("Envelope and presence prompt framing", () => {
   });
 
   it("keeps Codex additionalContext entries below 4,000 bytes with provenance rules included", () => {
-    const sections = devaCodeOrchestrationSections(true, {
-      themeRouting: true,
-      widgetRouting: true,
-    });
+    const sections = devaCodeOrchestrationSections({ nativeSubagents: true });
     assert.isTrue(sections.some((section) => section.includes("<deva_envelope")));
     assert.isTrue(sections.some((section) => section.includes("<deva_body")));
 

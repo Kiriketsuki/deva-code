@@ -962,7 +962,7 @@ describe("listChangeRequestsAcross", () => {
     Effect.gen(function* () {
       const provider = yield* make.pipe(
         Effect.provide(
-          Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+          mockApi({
             getPullRequestDetail: () =>
               Effect.succeed({
                 ...searched("acme/web"),
