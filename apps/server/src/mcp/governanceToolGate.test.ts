@@ -102,11 +102,15 @@ describe("F4 governance tool gate", () => {
   ];
   const spawnTools = ["delegate_task", "create_threads", "deva_thread_launch", "deva_workflow"];
   const reportTools = [
+    "deva_thread_read",
+    "t3_thread_read",
     "deva_thread_send",
     "t3_thread_send",
     "deva_submit_output",
     "pull_request_review",
     "pull_request_respond",
+    "deva_sim_observe",
+    "deva_sirke_verdict",
   ];
 
   it.each(["reviewer", "worker"] as const)("the %s role cannot spawn", (role) => {
@@ -170,10 +174,13 @@ describe("M1 read-only role allowlist", () => {
   const OTHER = ThreadId.make("thread-other");
   /** Spelled out here, so a change to the gate's own list fails this test. */
   const EXPECTED_WRITE_ALLOWLIST = new Set([
+    "deva_thread_read",
     "deva_thread_send",
     "deva_submit_output",
     "pull_request_review",
     "pull_request_respond",
+    "deva_sim_observe",
+    "deva_sirke_verdict",
   ]);
 
   it("covers every served tool", () => {
