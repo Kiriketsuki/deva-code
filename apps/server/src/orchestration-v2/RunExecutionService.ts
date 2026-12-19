@@ -2553,6 +2553,11 @@ export const layer: Layer.Layer<
               const threadConstitution = yield* threadConstitutionService.forProvider(
                 input.run.threadId,
               );
+              const runtimePolicy = yield* ThreadConstitutionService.runtimePolicyForTurn(
+                threadConstitutionService,
+                input.run.threadId,
+                input.runtimePolicy,
+              );
               // Ingestion can settle the run during the context read. A failed
               // ownership read fails the start below.
               const shouldStart =
@@ -2560,13 +2565,20 @@ export const layer: Layer.Layer<
                   ? Exit.succeed(true)
                   : yield* Effect.exit(input.shouldStartProviderTurn());
               if (Exit.isSuccess(shouldStart) && !shouldStart.value) return null;
-              return { providerEventFiber, appContext, threadConstitution, shouldStart };
+              return {
+                providerEventFiber,
+                appContext,
+                threadConstitution,
+                runtimePolicy,
+                shouldStart,
+              };
             }),
           (fiber, exit) =>
             Exit.isFailure(exit) || exit.value === null ? Fiber.interrupt(fiber) : Effect.void,
         );
         if (prepared === null) return;
-        const { providerEventFiber, appContext, threadConstitution, shouldStart } = prepared;
+        const { providerEventFiber, appContext, threadConstitution, runtimePolicy, shouldStart } =
+          prepared;
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -2586,7 +2598,7 @@ export const layer: Layer.Layer<
           providerThread: input.providerThread,
           message: input.message,
           modelSelection: input.modelSelection,
-          runtimePolicy: input.runtimePolicy,
+          runtimePolicy,
           ...(threadConstitution === undefined ? {} : { threadConstitution }),
           ...(appContext.length === 0 ? {} : { appContext }),
           ...(input.readLatestProviderTurnOrdinal === undefined

@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 
 import {
+  DEFAULT_MAIN_MERGE_PROTECTED_PATHS,
   GovernanceOperationError,
   type MainMergeGrant,
   type MainMergeInvariant,
@@ -17,7 +18,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerSettings from "../serverSettings.ts";
-import { GateReviewRunner, type ModelFamily } from "./GateReviewRunner.ts";
+import { GateReviewRunner, type ModelFamily, modelFamilyOf } from "./GateReviewRunner.ts";
 import {
   GovernanceForgeGateway,
   type GovernanceChangedFile,
@@ -38,7 +39,8 @@ export interface MainMergeGateInput {
   readonly ownerThreadId: ThreadId;
   readonly grant: MainMergeGrant | null;
   readonly pr: GovernancePullRequest;
-  readonly authorFamily: ModelFamily;
+  /** Every model family that wrote on the thread. The reviewer must come from none of them. */
+  readonly authorFamilies: ReadonlyArray<ModelFamily>;
 }
 
 export interface MainMergeGateResult {
@@ -59,8 +61,18 @@ export class MainMergeGateService extends Context.Service<
     readonly mergesToday: (
       ownerThreadId: ThreadId,
     ) => Effect.Effect<number, GovernanceOperationError>;
-    readonly recordMerge: (
+    /**
+     * Takes one slot of today's cap in one statement, so two parallel merges cannot both pass
+     * the cap. Returns the usage date of the slot, or null when the cap is used up.
+     */
+    readonly reserveMerge: (
       ownerThreadId: ThreadId,
+      maxAutoMergesPerDay: number,
+    ) => Effect.Effect<string | null, GovernanceOperationError>;
+    /** Gives back a slot that `reserveMerge` took, for a merge that did not happen. */
+    readonly releaseMerge: (
+      ownerThreadId: ThreadId,
+      usageDate: string,
     ) => Effect.Effect<void, GovernanceOperationError>;
   }
 >()("deva/orchestration-v2/MainMergeGateService") {}
@@ -101,15 +113,28 @@ const make = Effect.gen(function* () {
     return rows[0]?.merge_count ?? 0;
   });
 
-  const recordMerge: MainMergeGateService["Service"]["recordMerge"] = Effect.fn(
-    "MainMergeGateService.recordMerge",
-  )(function* (ownerThreadId) {
+  const reserveMerge: MainMergeGateService["Service"]["reserveMerge"] = Effect.fn(
+    "MainMergeGateService.reserveMerge",
+  )(function* (ownerThreadId, maxAutoMergesPerDay) {
     const date = yield* today;
-    yield* sql`
+    // The upsert returns no row when the cap blocks both the insert and the update.
+    const rows = yield* sql<{ readonly merge_count: number }>`
       INSERT INTO governance_main_merge_daily_usage (owner_thread_id, usage_date, merge_count)
-      VALUES (${ownerThreadId}, ${date}, 1)
+      SELECT ${ownerThreadId}, ${date}, 1 WHERE ${maxAutoMergesPerDay} > 0
       ON CONFLICT(owner_thread_id, usage_date) DO UPDATE SET merge_count = merge_count + 1
-    `.pipe(Effect.mapError(sqlError("gate.recordMerge")));
+      WHERE merge_count < ${maxAutoMergesPerDay}
+      RETURNING merge_count
+    `.pipe(Effect.mapError(sqlError("gate.reserveMerge")));
+    return rows.length === 0 ? null : date;
+  });
+
+  const releaseMerge: MainMergeGateService["Service"]["releaseMerge"] = Effect.fn(
+    "MainMergeGateService.releaseMerge",
+  )(function* (ownerThreadId, usageDate) {
+    yield* sql`
+      UPDATE governance_main_merge_daily_usage SET merge_count = merge_count - 1
+      WHERE owner_thread_id = ${ownerThreadId} AND usage_date = ${usageDate} AND merge_count > 0
+    `.pipe(Effect.mapError(sqlError("gate.releaseMerge")));
   });
 
   const changedScriptFiles = Effect.fn("MainMergeGateService.changedScriptFiles")(function* (
@@ -154,7 +179,10 @@ const make = Effect.gen(function* () {
       Effect.map((scripts) =>
         evaluateProtectedPaths({
           files,
-          protectedPaths: grant.protectedPaths,
+          // A grant stores its paths when issued, so the current defaults join it here.
+          protectedPaths: [
+            ...new Set([...DEFAULT_MAIN_MERGE_PROTECTED_PATHS, ...grant.protectedPaths]),
+          ],
           changedScriptFiles: scripts,
         }),
       ),
@@ -207,10 +235,11 @@ const make = Effect.gen(function* () {
       readonly verdict: string;
       readonly test_quality_ok: number;
       readonly reviewer_provider: string;
+      readonly reviewer_model: string;
     }>`
-      SELECT base_sha, diff_hash, verdict, test_quality_ok, reviewer_provider
+      SELECT base_sha, diff_hash, verdict, test_quality_ok, reviewer_provider, reviewer_model
       FROM governance_gate_reviews
-      WHERE pr_url = ${pr.prUrl} AND head_sha = ${pr.headSha}
+      WHERE repository = ${pr.repository.toLowerCase()} AND head_sha = ${pr.headSha}
     `.pipe(Effect.mapError(sqlError("gate.readReviews")));
 
   const reviewInvariant = Effect.fn("MainMergeGateService.reviewInvariant")(
@@ -221,17 +250,21 @@ const make = Effect.gen(function* () {
     ) {
       const { pr } = input;
       const reviews = yield* readReviews(pr);
+      // The key is (repository, head), so a NO GO also locks any other PR URL for that head.
       if (reviews.some((review) => review.verdict !== "GO")) {
         return failed(
           "independent_gate_review",
-          `A NO GO review locks head ${pr.headSha}. Push a new commit for a new review.`,
+          `A NO GO review locks head ${pr.headSha} in ${pr.repository}. Push a new commit for a new review.`,
         );
       }
       const reusable = reviews.find(
         (review) =>
           review.base_sha === pr.baseSha &&
           review.diff_hash === diffHash &&
-          review.test_quality_ok === 1,
+          review.test_quality_ok === 1 &&
+          !input.authorFamilies.includes(
+            modelFamilyOf(review.reviewer_provider, review.reviewer_model),
+          ),
       );
       if (reusable !== undefined) {
         return {
@@ -243,10 +276,10 @@ const make = Effect.gen(function* () {
       const nonce = NodeCrypto.randomBytes(16).toString("hex");
       const run = yield* reviewer.run({
         prompt: buildGateReviewPrompt({ nonce, pr, files }),
-        authorFamily: input.authorFamily,
+        authorFamilies: input.authorFamilies,
       });
       const outcome = evaluateGateReview({
-        authorFamily: input.authorFamily,
+        authorFamilies: input.authorFamilies,
         reviewerFamily: run.reviewerFamily,
         headSha: pr.headSha,
         verdict: run.payload.verdict,
@@ -258,10 +291,11 @@ const make = Effect.gen(function* () {
         const now = DateTime.formatIso(yield* DateTime.now);
         yield* sql`
           INSERT INTO governance_gate_reviews (
-            id, thread_id, pr_url, head_sha, base_sha, diff_hash, reviewer_provider,
+            id, thread_id, repository, pr_url, head_sha, base_sha, diff_hash, reviewer_provider,
             reviewer_model, verdict, test_quality_ok, findings_json, created_at
           ) VALUES (
-            ${NodeCrypto.randomUUID()}, ${input.ownerThreadId}, ${pr.prUrl}, ${pr.headSha}, ${pr.baseSha},
+            ${NodeCrypto.randomUUID()}, ${input.ownerThreadId}, ${pr.repository.toLowerCase()},
+            ${pr.prUrl}, ${pr.headSha}, ${pr.baseSha},
             ${diffHash}, ${run.reviewerProvider}, ${run.reviewerModel}, ${outcome.effectiveVerdict},
             ${outcome.effectiveVerdict === "GO" ? 1 : 0}, ${encodeFindings(run.payload.findings)},
             ${now}
@@ -336,7 +370,7 @@ const make = Effect.gen(function* () {
     return { passed: reasons.length === 0, reasons, invariantResults, diffHash };
   });
 
-  return MainMergeGateService.of({ evaluate, mergesToday, recordMerge });
+  return MainMergeGateService.of({ evaluate, mergesToday, reserveMerge, releaseMerge });
 });
 
 export const layer = Layer.effect(MainMergeGateService, make);

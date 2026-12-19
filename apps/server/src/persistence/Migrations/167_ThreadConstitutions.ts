@@ -28,6 +28,7 @@ export default Effect.gen(function* () {
       head_sha TEXT NOT NULL,
       base_ref TEXT NOT NULL,
       capping_owner_thread_ids_json TEXT NOT NULL DEFAULT '[]',
+      owner_decisions_json TEXT NOT NULL DEFAULT '{}',
       status TEXT NOT NULL DEFAULT 'pending',
       decided_by_actor TEXT,
       decision_note TEXT,
@@ -55,6 +56,7 @@ export default Effect.gen(function* () {
     CREATE TABLE IF NOT EXISTS governance_gate_reviews (
       id TEXT PRIMARY KEY,
       thread_id TEXT NOT NULL,
+      repository TEXT NOT NULL,
       pr_url TEXT NOT NULL,
       head_sha TEXT NOT NULL,
       base_sha TEXT NOT NULL,
@@ -68,7 +70,7 @@ export default Effect.gen(function* () {
     )
   `;
   yield* sql`
-    CREATE INDEX IF NOT EXISTS idx_governance_gate_reviews_pr_head
-    ON governance_gate_reviews (pr_url, head_sha)
+    CREATE INDEX IF NOT EXISTS idx_governance_gate_reviews_repository_head
+    ON governance_gate_reviews (repository, head_sha)
   `;
 });

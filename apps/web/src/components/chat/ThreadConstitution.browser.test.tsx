@@ -51,6 +51,7 @@ import { page } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import { ToastProvider } from "../ui/toast";
+import { GovernanceMainMergeToasts } from "./GovernanceMainMergeToasts";
 import { ThreadConstitutionBadge } from "./ThreadConstitutionBadge";
 import { ThreadConstitutionDrawer } from "./ThreadConstitutionDrawer";
 import { ThreadRolePicker, type ThreadRoleSelection } from "./ThreadRolePicker";
@@ -586,7 +587,7 @@ describe("Thread constitution UI", () => {
     expect(syncCalls).toEqual([{ threadId: THREAD_ID, expectedRevision: 3 }]);
   });
 
-  it("runs the Owner main merge panel: protection warning, preset, approval, merge, revert", async () => {
+  it("runs the Owner main merge panel: protection warning, preset, approval, integration merge", async () => {
     const updates: Array<ThreadConstitutionUpdateInput> = [];
     const calls: Array<string> = [];
     const approval: GovernanceMergeApproval = {
@@ -594,8 +595,9 @@ describe("Thread constitution UI", () => {
       threadId: ThreadId.make("thread-orch"),
       prUrl: "https://github.com/acme/web/pull/42",
       headSha: "0123456789abcdef",
-      baseRef: "main",
+      baseRef: "feature/26-integration",
       cappingOwnerThreadIds: [THREAD_ID],
+      ownerDecisions: {},
       status: "pending",
       decidedByActor: null,
       decisionNote: null,
@@ -668,11 +670,68 @@ describe("Thread constitution UI", () => {
     await panel.getByRole("button", { name: "Approve" }).click();
     await panel.getByRole("button", { name: "Merge", exact: true }).click();
     const notifications = page.getByRole("region", { name: "Notifications" });
-    await expect.element(notifications.getByText("Merged into the default branch")).toBeVisible();
+    // An approval merges into an integration branch, so the toast names it and offers no Revert.
+    await expect
+      .element(notifications.getByText("Merged into feature/26-integration"))
+      .toBeVisible();
+    await expect
+      .element(notifications.getByRole("button", { name: "Revert", exact: true }))
+      .not.toBeInTheDocument();
+    expect(calls).toEqual(["decide", "execute"]);
+  });
 
+  it("announces a live main merge with a one-click Revert and skips integration merges", async () => {
+    const calls: Array<string> = [];
+    const merged = (baseBranchClass: "main" | "integration", prNumber: number) => ({
+      type: "governance.merge.executed" as const,
+      occurredAt: IsoDateTime.make("2026-12-19T01:00:00.000Z"),
+      actor: "thread-owner",
+      threadId: ThreadId.make("thread-owner"),
+      prUrl: `https://github.com/acme/web/pull/${prNumber}`,
+      headSha: "0123456789abcdef",
+      reasons: [],
+      baseBranchClass,
+      mergeCommitSha: "fedcba",
+    });
+    using env = await createConstitutionHarness({
+      onGet: (input) =>
+        Effect.sync(() => {
+          calls.push(`get:${input.threadId}`);
+          return { constitution: makeConstitution() };
+        }),
+      governance: {
+        [WS_METHODS.governanceEventsSubscribe]: (() =>
+          Stream.make(merged("integration", 41), merged("main", 42))) as never,
+        [WS_METHODS.governanceMergeRevert]: (input: never) =>
+          Effect.sync(() => {
+            const { threadId, prUrl } = input as { threadId: string; prUrl: string };
+            calls.push(`revert:${threadId}:${prUrl}`);
+            return { revertPrUrl: "https://github.com/acme/web/pull/43" };
+          }),
+      },
+    });
+    await using _screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <ToastProvider timeout={0}>
+          <GovernanceMainMergeToasts
+            environmentId={ENVIRONMENT_ID}
+            governanceEnvironment={env.governanceEnvironment}
+            constitutionEnvironment={env.constitutionEnvironment}
+          />
+        </ToastProvider>
+      </RegistryContext.Provider>,
+    );
+
+    const notifications = page.getByRole("region", { name: "Notifications" });
+    await expect.element(notifications.getByText("Merged into the default branch")).toBeVisible();
+    await expect
+      .element(notifications.getByText("https://github.com/acme/web/pull/41"))
+      .not.toBeInTheDocument();
     await notifications.getByRole("button", { name: "Revert", exact: true }).click();
     await expect.element(notifications.getByText("Merge reverted")).toBeVisible();
-    await expect.poll(() => calls).toContain("get");
-    expect(calls).toEqual(["decide", "execute", `revert:${THREAD_ID}`, "get"]);
+    // The revert resets the Owner grant, so the client reloads that constitution.
+    await expect
+      .poll(() => calls)
+      .toEqual(["revert:thread-owner:https://github.com/acme/web/pull/42", "get:thread-owner"]);
   });
 });

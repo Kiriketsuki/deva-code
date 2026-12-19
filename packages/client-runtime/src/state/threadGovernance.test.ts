@@ -92,6 +92,7 @@ function makeApproval(overrides: Partial<GovernanceMergeApproval> = {}): Governa
     headSha: "abc123",
     baseRef: "main",
     cappingOwnerThreadIds: [OWNER_THREAD_ID],
+    ownerDecisions: {},
     status: "pending",
     decidedByActor: null,
     decisionNote: null,

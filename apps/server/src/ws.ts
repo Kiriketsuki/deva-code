@@ -164,6 +164,7 @@ import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadConstitutionService from "./orchestration-v2/ThreadConstitutionService.ts";
+import * as GovernanceEventSink from "./orchestration-v2/GovernanceEventSink.ts";
 import * as ThreadGovernanceService from "./orchestration-v2/ThreadGovernanceService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
@@ -3505,6 +3506,7 @@ const layerWsRpc = (
         const threadManagement = yield* ThreadManagementService.ThreadManagementService;
         const threadConstitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
         const governance = yield* ThreadGovernanceService.ThreadGovernanceService;
+        const governanceEvents = yield* GovernanceEventSink.GovernanceEventSink;
         // Every WebSocket call comes from the signed-in user, so it carries the user actor.
         const userActor = { kind: "user" } as const;
         const intakeContext = yield* Effect.context<
@@ -4237,6 +4239,7 @@ const layerWsRpc = (
             governance.checkBranchProtection(input.threadId, input.baseRef),
           [WS_METHODS.governanceKillSwitchSet]: (input) =>
             governance.setKillSwitch(userActor, input),
+          [WS_METHODS.governanceEventsSubscribe]: () => governanceEvents.subscribe,
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.delete(input)),

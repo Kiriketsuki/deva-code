@@ -324,6 +324,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.governanceApprovalsDecide]: "governance",
   [WS_METHODS.governanceBranchProtectionCheck]: "governance",
   [WS_METHODS.governanceKillSwitchSet]: "governance",
+  [WS_METHODS.governanceEventsSubscribe]: "governance",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

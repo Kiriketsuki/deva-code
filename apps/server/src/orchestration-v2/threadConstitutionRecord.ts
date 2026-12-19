@@ -24,6 +24,17 @@ import * as Schema from "effect/Schema";
 
 const DEFAULT_CONSTITUTION_UPDATED_AT = IsoDateTime.make("1970-01-01T00:00:00.000Z");
 
+/**
+ * Stands in for a stored custom role id that no longer decodes. No settings role can match it,
+ * so the thread fails closed to no authority instead of silently keeping its base role.
+ */
+const UNREADABLE_CUSTOM_ROLE_ID = RoleDefinitionId.make("unreadable-stored-role-id");
+
+function decodeStoredCustomRoleId(raw: string | null) {
+  if (raw === null) return undefined;
+  return Option.getOrElse(decodeCustomRoleId(raw), () => UNREADABLE_CUSTOM_ROLE_ID);
+}
+
 export interface ThreadConstitutionRow {
   readonly thread_id: string;
   readonly thread_role: string;
@@ -78,7 +89,7 @@ export function decodeConstitutionRow(
   threadId: ThreadId,
   row: ThreadConstitutionRow,
 ): ThreadConstitution {
-  const customRoleId = decodeOptionalJson(row.custom_role_id, decodeCustomRoleId);
+  const customRoleId = decodeStoredCustomRoleId(row.custom_role_id);
   const ownerScope = decodeOptionalJson(row.owner_scope_json, decodeOwnerScope);
   return {
     threadId,
@@ -99,7 +110,7 @@ export function decodeConstitutionRow(
 export function summaryFromConstitutionRow(
   row: ThreadConstitutionSummaryRow,
 ): ThreadConstitutionSummary {
-  const customRoleId = decodeOptionalJson(row.custom_role_id, decodeCustomRoleId);
+  const customRoleId = decodeStoredCustomRoleId(row.custom_role_id);
   const ownerScope = decodeOptionalJson(row.owner_scope_json, decodeOwnerScope);
   const grant = decodeOptionalJson(row.main_merge_grant_json, decodeGrant);
   return {

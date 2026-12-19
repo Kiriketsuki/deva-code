@@ -5,7 +5,9 @@ import {
   resolveEffectiveAuthority,
   resolveGovernanceRoleDefaultPrompt,
   WS_METHODS,
+  type EnvironmentId,
   type GovernanceAuthority,
+  type GovernanceEvent,
   type GovernanceMergeApproval,
   type GovernanceRoleId,
   type RoleDefinition,
@@ -13,10 +15,16 @@ import {
   type ThreadConstitution,
   type ThreadId,
 } from "@deva/contracts";
-import type { Atom } from "effect/reactivity";
+import * as Stream from "effect/Stream";
+import { Atom } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
-import { createAtomCommandScheduler, createEnvironmentRpcCommand } from "./runtime.ts";
+import { subscribe } from "../rpc/client.ts";
+import {
+  createAtomCommandScheduler,
+  createEnvironmentRpcCommand,
+  followStreamInEnvironment,
+} from "./runtime.ts";
 
 /** The settings fields that pick a role prompt. Web and mobile both pass their server settings. */
 export interface ThreadRoleSettings {
@@ -165,6 +173,19 @@ export function approvalsForOwner(
   );
 }
 
+/** The merge event struct. Its `type` is a union of the five merge event names. */
+type GovernanceMergeEvent = Extract<GovernanceEvent, { readonly reasons: ReadonlyArray<string> }>;
+
+export type GovernanceMainMergeEvent = GovernanceMergeEvent & {
+  readonly type: "governance.merge.executed";
+  readonly baseBranchClass: "main";
+};
+
+/** A merge into the default branch, the one kind that offers a one-click Revert. */
+function isMainMergeEvent(event: GovernanceEvent): event is GovernanceMainMergeEvent {
+  return event.type === "governance.merge.executed" && event.baseBranchClass === "main";
+}
+
 const CUSTOM_ROLE_ID_MAX_LENGTH = 48;
 
 /** Makes an id that fits `RoleDefinitionId`: lowercase, digits and dashes, unique in the list. */
@@ -191,7 +212,22 @@ export function createThreadGovernanceEnvironmentAtoms<R, E>(
     key: ({ environmentId, input }: { environmentId: string; input: { threadId: string } }) =>
       `${environmentId}:${input.threadId}`,
   };
+  /** The latest main merge in an environment, live while a view reads it. */
+  const mainMergeEvents = Atom.family((environmentId: EnvironmentId) =>
+    runtime
+      .atom(
+        followStreamInEnvironment(
+          environmentId,
+          subscribe(WS_METHODS.governanceEventsSubscribe, {}).pipe(Stream.filter(isMainMergeEvent)),
+        ),
+      )
+      .pipe(
+        Atom.setIdleTTL(0),
+        Atom.withLabel(`environment-data:governance:main-merge-events:${environmentId}`),
+      ),
+  );
   return {
+    mainMergeEvents,
     authorizeMerge: createEnvironmentRpcCommand(runtime, {
       label: "environment-command:governance:merge-authorize",
       tag: WS_METHODS.governanceMergeAuthorize,

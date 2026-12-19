@@ -243,6 +243,7 @@ describe("runMigrations", () => {
         "head_sha",
         "base_ref",
         "capping_owner_thread_ids_json",
+        "owner_decisions_json",
         "status",
         "decided_by_actor",
         "decision_note",
@@ -257,6 +258,7 @@ describe("runMigrations", () => {
       assert.deepStrictEqual(yield* columns("governance_gate_reviews"), [
         "id",
         "thread_id",
+        "repository",
         "pr_url",
         "head_sha",
         "base_sha",

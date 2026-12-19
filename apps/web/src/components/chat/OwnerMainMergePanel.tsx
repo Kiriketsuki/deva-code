@@ -34,11 +34,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Label } from "../ui/label";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import {
-  ONE_CLICK_REVERT_REASON,
-  showGovernanceMergedToast,
-  showGovernanceRevertResultToast,
-} from "./governanceMergeToast";
+import { showGovernanceMergedToast } from "./governanceMergeToast";
 
 const PRESETS: ReadonlyArray<MainMergeGrantPreset> = ["human_only", "standard", "strict"];
 
@@ -74,8 +70,6 @@ export interface OwnerMainMergePanelProps {
   readonly canEditGrant: boolean;
   readonly busy: boolean;
   readonly onPresetChange: (preset: MainMergeGrantPreset) => void;
-  /** Runs after a revert, because the server reset the grant to `human_only`. */
-  readonly onGrantReset: () => void;
   readonly baseRef?: string | undefined;
   readonly governanceEnvironment?: typeof threadGovernanceEnvironment | undefined;
 }
@@ -87,7 +81,6 @@ export function OwnerMainMergePanel({
   canEditGrant,
   busy,
   onPresetChange,
-  onGrantReset,
   baseRef = "main",
   governanceEnvironment = threadGovernanceEnvironment,
 }: OwnerMainMergePanelProps) {
@@ -104,7 +97,6 @@ export function OwnerMainMergePanel({
     governanceEnvironment.decideApproval.permissionAtom(environmentId),
   );
   const canExecute = useAtomValue(governanceEnvironment.executeMerge.permissionAtom(environmentId));
-  const canRevert = useAtomValue(governanceEnvironment.revertMerge.permissionAtom(environmentId));
 
   const checkProtection = useAtomCommand(governanceEnvironment.checkBranchProtection, {
     reportFailure: false,
@@ -116,7 +108,6 @@ export function OwnerMainMergePanel({
     reportFailure: false,
   });
   const executeMerge = useAtomCommand(governanceEnvironment.executeMerge, { reportFailure: false });
-  const revertMerge = useAtomCommand(governanceEnvironment.revertMerge, { reportFailure: false });
 
   const [protection, setProtection] = useState<GovernanceBranchProtectionCheckResult | null>(null);
   const [protectionError, setProtectionError] = useState<string | null>(null);
@@ -212,24 +203,6 @@ export function OwnerMainMergePanel({
     }
   };
 
-  const revert = async (prUrl: string) => {
-    const result = await revertMerge({
-      environmentId,
-      input: { threadId: ownerThreadId, prUrl, reason: ONE_CLICK_REVERT_REASON },
-    });
-    if (isAtomCommandInterrupted(result)) return;
-    if (result._tag === "Success") {
-      showGovernanceRevertResultToast({ m, revertPrUrl: result.value.revertPrUrl });
-      onGrantReset();
-    } else {
-      showGovernanceRevertResultToast({
-        m,
-        revertPrUrl: null,
-        error: errorText(result, gt`The revert failed.`),
-      });
-    }
-  };
-
   const merge = async (approval: GovernanceMergeApproval) => {
     setPendingApprovalId(approval.id);
     const result = await executeMerge({
@@ -245,10 +218,12 @@ export function OwnerMainMergePanel({
     if (isAtomCommandInterrupted(result)) return;
     if (result._tag === "Success" && result.value.merged) {
       setApprovals(approvals.filter((entry) => entry.id !== approval.id));
+      // The server merges an approval only into an integration branch, so it offers no Revert.
       showGovernanceMergedToast({
         m,
         prUrl: approval.prUrl,
-        onRevert: () => void (canRevert ? revert(approval.prUrl) : undefined),
+        baseBranchClass: "integration",
+        baseRef: approval.baseRef,
       });
       return;
     }

@@ -47,7 +47,7 @@ const evaluate = (
       ownerThreadId: OWNER,
       grant: options?.grant === undefined ? grantOf("standard") : options.grant,
       pr: value.forge.pr,
-      authorFamily: "claude",
+      authorFamilies: ["claude"],
     });
   });
 
@@ -546,9 +546,10 @@ describe("MainMergeGateService", () => {
         Effect.gen(function* () {
           const gate = yield* MainMergeGateService;
           const grant = { ...grantOf("standard"), maxAutoMergesPerDay: NonNegativeInt.make(2) };
-          yield* gate.recordMerge(OWNER);
+          assert.isNotNull(yield* gate.reserveMerge(OWNER, 2));
           assert.isTrue((yield* evaluate(value, { grant })).passed);
-          yield* gate.recordMerge(OWNER);
+          assert.isNotNull(yield* gate.reserveMerge(OWNER, 2));
+          assert.isNull(yield* gate.reserveMerge(OWNER, 2));
           assert.strictEqual(yield* gate.mergesToday(OWNER), 2);
           const result = yield* evaluate(value, { grant });
           assert.include(failedInvariants(result.invariantResults), "pr_hygiene");

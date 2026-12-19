@@ -50,6 +50,7 @@ export * from "./peerLink.ts";
 export * from "./threadMetadataMcp.ts";
 export * from "./governanceRoles.ts";
 export * from "./governance.ts";
+export * from "./governanceShellGuard.ts";
 export * from "./threadConstitution.ts";
 export * from "./threadConstitutionText.ts";
 export * from "./threadPullRequest.ts";

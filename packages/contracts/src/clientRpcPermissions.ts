@@ -29,6 +29,7 @@ const GOVERNANCE_RPC_SCOPES = {
   [WS_METHODS.governanceApprovalsDecide]: AuthSettingsWriteScope,
   [WS_METHODS.governanceBranchProtectionCheck]: AuthOrchestrationReadScope,
   [WS_METHODS.governanceKillSwitchSet]: AuthSettingsWriteScope,
+  [WS_METHODS.governanceEventsSubscribe]: AuthOrchestrationReadScope,
 } as const satisfies Readonly<Record<string, AuthEnvironmentScope>>;
 
 export const CLIENT_GUARDED_RPC_SCOPES = {

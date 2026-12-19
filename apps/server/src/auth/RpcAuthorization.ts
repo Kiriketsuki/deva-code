@@ -215,6 +215,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.governanceApprovalsDecide]: AuthSettingsWriteScope,
   [WS_METHODS.governanceBranchProtectionCheck]: AuthOrchestrationReadScope,
   [WS_METHODS.governanceKillSwitchSet]: AuthSettingsWriteScope,
+  [WS_METHODS.governanceEventsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.shellOpenInEditor]: AuthOrchestrationOperateScope,
   [WS_METHODS.filesystemBrowse]: AuthFilesystemReadScope,
   [WS_METHODS.workspaceListFolders]: AuthFilesystemReadScope,

@@ -430,6 +430,7 @@ import {
   isThreadErrorBannerDismissedForSession,
   shouldShowThreadErrorBanner,
 } from "./chat/ThreadErrorBanner";
+import { GovernanceMainMergeToasts } from "./chat/GovernanceMainMergeToasts";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
 import { useProactivePanels } from "../hooks/useProactivePanels";
@@ -5064,6 +5065,7 @@ export default function ChatView(props: ChatViewProps) {
           shellRevision={activeThreadShell?.constitutionSummary?.revision}
         />
       ) : null}
+      {embedded ? null : <GovernanceMainMergeToasts environmentId={environmentId} />}
     </div>
   );
   return (

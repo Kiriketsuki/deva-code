@@ -1,4 +1,6 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { GovernanceRoleId } from "./governanceRoles.ts";
 import { IsoDateTime, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 const OWNER_SCOPE_TARGET_MAX_LENGTH = 200;
@@ -69,14 +71,20 @@ export const MAIN_MERGE_INVARIANTS = [
 export type MainMergeInvariant = (typeof MAIN_MERGE_INVARIANTS)[number];
 
 /**
- * CI, lint, type and coverage configuration, and the role, policy and gate files. A pattern without a
- * slash matches the file name at any depth. Matching ignores case.
+ * CI, lint, type and coverage configuration, CI scripts, and the role, policy, gate and migration
+ * files. A pattern without a slash matches the file name at any depth. Matching ignores case.
+ * The gate unions this list with each grant, so a grant stored before a new entry still gets it.
  */
 export const DEFAULT_MAIN_MERGE_PROTECTED_PATHS: ReadonlyArray<string> = [
-  ".github/workflows/**",
-  ".github/CODEOWNERS",
+  ".github/**",
   "CODEOWNERS",
   "evals/**",
+  "**/scripts/**",
+  "oxlint-plugin-deva/**",
+  ".vite-hooks/**",
+  "patches/**",
+  ".pnpmfile.cjs",
+  "pnpm-workspace.yaml",
   "tsconfig*.json",
   "*vitest*",
   "*vite.config*",
@@ -85,13 +93,18 @@ export const DEFAULT_MAIN_MERGE_PROTECTED_PATHS: ReadonlyArray<string> = [
   "biome*",
   "eslint*",
   ".prettierrc*",
+  "codecov*",
+  ".nycrc*",
+  ".c8rc*",
   "**/*threadConstitution*",
+  "**/*_ThreadConstitutions.ts",
   "**/governance*",
   "**/ThreadGovernance*",
   "**/MainMergeGate*",
   "**/GateReviewRunner*",
   "**/RpcAuthorization*",
   "**/clientRpcPermissions*",
+  "**/McpToolAccess*",
 ];
 
 export const MainMergeGrant = Schema.Struct({
@@ -201,6 +214,9 @@ export const GovernanceApprovalStatus = Schema.Literals([
 ]);
 export type GovernanceApprovalStatus = typeof GovernanceApprovalStatus.Type;
 
+export const GovernanceOwnerDecision = Schema.Literals(["approved", "rejected"]);
+export type GovernanceOwnerDecision = typeof GovernanceOwnerDecision.Type;
+
 export const GovernanceMergeApproval = Schema.Struct({
   id: TrimmedNonEmptyString,
   threadId: ThreadId,
@@ -208,6 +224,10 @@ export const GovernanceMergeApproval = Schema.Struct({
   headSha: TrimmedNonEmptyString,
   baseRef: TrimmedNonEmptyString,
   cappingOwnerThreadIds: Schema.Array(ThreadId),
+  /** Each capping Owner's own decision. The approval releases only when every one approves. */
+  ownerDecisions: Schema.Record(ThreadId, GovernanceOwnerDecision).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
   status: GovernanceApprovalStatus,
   decidedByActor: Schema.NullOr(Schema.String),
   decisionNote: Schema.NullOr(Schema.String),
@@ -304,7 +324,16 @@ export const GovernanceBranchProtectionCheckInput = Schema.Struct({
 });
 export type GovernanceBranchProtectionCheckInput = typeof GovernanceBranchProtectionCheckInput.Type;
 
+export const GovernanceBranchProtectionStatus = Schema.Literals([
+  "protected",
+  "unprotected",
+  "unknown",
+]);
+export type GovernanceBranchProtectionStatus = typeof GovernanceBranchProtectionStatus.Type;
+
 export const GovernanceBranchProtectionCheckResult = Schema.Struct({
+  /** `unknown` when GitHub gives no clear answer. Governance treats it as protected. */
+  status: Schema.optional(GovernanceBranchProtectionStatus),
   protected: Schema.Boolean,
   issues: Schema.Array(Schema.String),
 });
@@ -328,7 +357,7 @@ const GovernanceEventBase = {
   actor: Schema.String,
 };
 
-/** Structured governance events. The event bus of the next stream consumes these. */
+/** Structured governance events. The orchestration event bus and live clients consume these. */
 export const GovernanceEvent = Schema.Union([
   Schema.Struct({
     type: Schema.Literals([
@@ -343,12 +372,17 @@ export const GovernanceEvent = Schema.Union([
     prUrl: Schema.String,
     headSha: Schema.String,
     reasons: Schema.Array(Schema.String),
+    /** The base class the server read. A client shows the revert toast only for `main`. */
+    baseBranchClass: Schema.optional(GovernanceBaseBranchClass),
+    mergeCommitSha: Schema.optional(Schema.NullOr(Schema.String)),
   }),
   Schema.Struct({
     type: Schema.Literal("governance.grant.updated"),
     ...GovernanceEventBase,
     threadId: ThreadId,
     grant: Schema.NullOr(MainMergeGrant),
+    threadRole: Schema.optional(GovernanceRoleId),
+    stakeholders: Schema.optional(ThreadStakeholders),
   }),
   Schema.Struct({
     type: Schema.Literal("governance.kill_switch.set"),

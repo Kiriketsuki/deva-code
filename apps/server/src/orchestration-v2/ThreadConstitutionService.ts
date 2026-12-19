@@ -2,8 +2,11 @@ import {
   type CommandId,
   computePromptSourceHash,
   type GovernanceActor,
+  type GovernanceAuthority,
+  resolveConstitutionAuthority,
   NonNegativeInt,
   hasActiveThreadConstitution,
+  NO_GOVERNANCE_AUTHORITY,
   type OrchestrationV2ServerCommand,
   renderThreadConstitutionPrompt,
   summarizeThreadConstitution,
@@ -30,6 +33,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerSettings from "../serverSettings.ts";
+import { GovernanceEventSink } from "./GovernanceEventSink.ts";
 import { assertConstitutionChangeAllowed } from "./ThreadGovernanceEscalationGuard.ts";
 import {
   applyConstitutionInput,
@@ -94,8 +98,45 @@ export class ThreadConstitutionService extends Context.Service<
     readonly getForReseed: (
       threadId: ThreadId,
     ) => Effect.Effect<ThreadConstitutionReseedData | undefined, ThreadConstitutionError>;
+    /** The thread's effective authority. A dangling custom role resolves to no authority. */
+    readonly authorityFor: (
+      threadId: ThreadId,
+    ) => Effect.Effect<GovernanceAuthority, ThreadConstitutionError>;
   }
 >()("deva/orchestration-v2/ThreadConstitutionService") {}
+
+/**
+ * Runs a thread without write authority in read-only plan mode. The provider then cannot edit
+ * files or run write commands, whatever the thread's own mode setting says.
+ */
+function clampRuntimePolicyForAuthority<P extends { readonly interactionMode: string }>(
+  policy: P,
+  authority: GovernanceAuthority,
+): P {
+  return authority.canWrite || policy.interactionMode === "plan"
+    ? policy
+    : { ...policy, interactionMode: "plan" };
+}
+
+/**
+ * The runtime policy a provider turn gets. An unreadable constitution fails closed to plan mode,
+ * so a storage fault never widens a read-only thread.
+ */
+export const runtimePolicyForTurn = Effect.fn("ThreadConstitutionService.runtimePolicyForTurn")(
+  function* <P extends { readonly interactionMode: string }>(
+    service: Pick<ThreadConstitutionService["Service"], "authorityFor">,
+    threadId: ThreadId,
+    policy: P,
+  ) {
+    const authority = yield* service.authorityFor(threadId).pipe(
+      Effect.tapError((error) =>
+        Effect.logWarning("Thread constitution read failed. The turn runs in plan mode.", error),
+      ),
+      Effect.orElseSucceed(() => NO_GOVERNANCE_AUTHORITY),
+    );
+    return clampRuntimePolicyForAuthority(policy, authority);
+  },
+);
 
 /** Clean seam for Handheld Compaction (#30) to reseed the active thread constitution. */
 export const getThreadConstitutionForReseed = Effect.fn(
@@ -135,9 +176,38 @@ function hasConstitutionFields(input: ThreadConstitutionInput | undefined): bool
   return input !== undefined && Object.values(input).some((value) => value !== undefined);
 }
 
+/** True when a write changes what governance enforces: the grant, the stakeholders, or the role. */
+function governanceFieldsChanged(previous: ThreadConstitution, next: ThreadConstitution) {
+  return (
+    previous.threadRole !== next.threadRole ||
+    JSON.stringify(previous.mainMergeGrant) !== JSON.stringify(next.mainMergeGrant) ||
+    JSON.stringify(previous.stakeholders) !== JSON.stringify(next.stakeholders)
+  );
+}
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  // Optional, so a bare test layer still builds. Production provides the sink.
+  const events = yield* Effect.serviceOption(GovernanceEventSink);
+
+  /** Publishes after the commit, so a client never sees a grant that rolled back. */
+  const publishGrantUpdate = (
+    previous: ThreadConstitution,
+    next: ThreadConstitution,
+    actor: GovernanceActor,
+  ) =>
+    Option.isNone(events) || !governanceFieldsChanged(previous, next)
+      ? Effect.void
+      : events.value.publish({
+          type: "governance.grant.updated",
+          occurredAt: next.updatedAt,
+          actor: stampActor(actor),
+          threadId: next.threadId,
+          grant: next.mainMergeGrant,
+          threadRole: next.threadRole,
+          stakeholders: next.stakeholders,
+        });
 
   const promptSources: Effect.Effect<ThreadRolePromptSources> = Option.match(settings, {
     onNone: () => Effect.succeed({}),
@@ -238,7 +308,7 @@ const make = Effect.gen(function* () {
           const updated = next(current, sources, now);
           yield* assertConstitutionChangeAllowed(actor, current, updated, sources);
           yield* writeConstitution(updated, "upsert");
-          return updated;
+          return { previous: current, updated };
         }),
       )
       .pipe(
@@ -276,18 +346,25 @@ const make = Effect.gen(function* () {
     "ThreadConstitutionService.update",
   )(function* (input, actor) {
     const { threadId, expectedRevision, ...fields } = input;
-    return yield* transition(threadId, "update", expectedRevision, actor, (current, sources, now) =>
-      applyConstitutionInput(current, fields, sources, {
-        updatedAt: now,
-        updatedBy: stampActor(actor),
-      }),
+    const { previous, updated } = yield* transition(
+      threadId,
+      "update",
+      expectedRevision,
+      actor,
+      (current, sources, now) =>
+        applyConstitutionInput(current, fields, sources, {
+          updatedAt: now,
+          updatedBy: stampActor(actor),
+        }),
     );
+    yield* publishGrantUpdate(previous, updated, actor);
+    return updated;
   });
 
   const syncDefault: ThreadConstitutionService["Service"]["syncDefault"] = Effect.fn(
     "ThreadConstitutionService.syncDefault",
   )(function* (input, actor) {
-    return yield* transition(
+    const { updated } = yield* transition(
       input.threadId,
       "syncDefault",
       input.expectedRevision,
@@ -298,6 +375,7 @@ const make = Effect.gen(function* () {
           updatedBy: stampActor(actor),
         }),
     );
+    return updated;
   });
 
   const initializeForThread: ThreadConstitutionService["Service"]["initializeForThread"] =
@@ -360,7 +438,20 @@ const make = Effect.gen(function* () {
     return { constitution, rendered, providerInput };
   });
 
+  const authorityFor: ThreadConstitutionService["Service"]["authorityFor"] = Effect.fn(
+    "ThreadConstitutionService.authorityFor",
+  )(function* (threadId) {
+    const constitution = yield* get(threadId);
+    const sources = yield* promptSources;
+    return resolveConstitutionAuthority(
+      constitution.threadRole,
+      constitution.customRoleId,
+      findCustomRole(sources, constitution.customRoleId),
+    );
+  });
+
   return ThreadConstitutionService.of({
+    authorityFor,
     get,
     getSummary,
     update,

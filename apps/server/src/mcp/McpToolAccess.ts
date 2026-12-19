@@ -1,5 +1,6 @@
 import {
   type EnvironmentId,
+  GOVERNANCE_ROLE_PRESETS,
   type OrchestrationV2LinkOrigin,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -7,6 +8,8 @@ import {
   type RunId,
   type RuntimeMode,
   type ThreadId,
+  hasActiveThreadConstitution,
+  resolveConstitutionAuthority,
 } from "@deva/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -24,7 +27,10 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
+import * as ThreadConstitutionService from "../orchestration-v2/ThreadConstitutionService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { governanceToolRefusal } from "./governanceToolGate.ts";
 import {
   assertFullAccessNamingLink,
   assertNotLinked,
@@ -466,7 +472,8 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
 ) {
   // Optional so toolkits that never leave this environment build without it.
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
-  const handlers: Record<string, unknown> = { ...checked };
+  const governed = yield* governedHandlers(checked);
+  const handlers: Record<string, unknown> = { ...governed };
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
     const tool = toolkit.tools[name];
     if (tool === undefined) continue;
@@ -505,6 +512,56 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       });
   }
   return handlers as Toolkit.HandlersFrom<Tools>;
+});
+
+/**
+ * Checks the calling thread's role before every handler, so the authority header's
+ * server-enforced limits hold for every tool. Outside clients have no thread role.
+ */
+const governedHandlers = Effect.fn("McpToolAccess.governedHandlers")(function* <Handlers>(
+  checked: Handlers,
+) {
+  const constitutions = yield* Effect.serviceOption(
+    ThreadConstitutionService.ThreadConstitutionService,
+  );
+  const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  if (Option.isNone(constitutions)) return checked;
+  const gate = Effect.fn("McpToolAccess.gate")(function* (toolName: string, params: unknown) {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    const callerThreadId = scope.thread?.threadId;
+    if (callerThreadId === undefined) return;
+    // An unreadable constitution or setting fails the call closed.
+    const constitution = yield* constitutions.value
+      .get(callerThreadId)
+      .pipe(Effect.mapError(unavailable));
+    const customRoles = Option.isNone(settings)
+      ? []
+      : yield* settings.value.getSettings.pipe(
+          Effect.map((current) => current.threadCustomRoles),
+          Effect.mapError(unavailable),
+        );
+    const authority = resolveConstitutionAuthority(
+      constitution.threadRole,
+      constitution.customRoleId,
+      customRoles.find((role) => role.id === constitution.customRoleId),
+    );
+    const refused = governanceToolRefusal({
+      toolName,
+      params,
+      callerThreadId,
+      roleLabel: GOVERNANCE_ROLE_PRESETS[constitution.threadRole].label,
+      authority,
+      governed: hasActiveThreadConstitution(constitution),
+    });
+    if (refused !== undefined) return yield* refused;
+  });
+  const wrapped: Record<string, unknown> = {};
+  for (const [name, handler] of Object.entries(checked as Record<string, unknown>)) {
+    // The cast only threads each handler through. Its own channels stay as declared.
+    const run = handler as (params: unknown) => Effect.Effect<unknown>;
+    wrapped[name] = (params: unknown) => gate(name, params).pipe(Effect.andThen(() => run(params)));
+  }
+  return wrapped as Handlers;
 });
 
 export const toLayer = <Tools extends Record<string, Tool.Any>, EX = never, RX = never>(

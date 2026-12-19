@@ -10104,6 +10104,7 @@
   "d16869af9542c9a5": "Could not load approvals.",
   "d0e9c1761938a95c": "Could not record the decision.",
   "0a330163cd51ba90": "The revert failed.",
+  "a542fb9f1bf0b2ca": ["Merged into ", ["branch"]],
   "68bdd0f679d7461c": "The server did not merge the pull request.",
   "8ebbb5ca72092d29": "Could not merge the pull request.",
   "531c6f4d636ccd18": "Main merge",
