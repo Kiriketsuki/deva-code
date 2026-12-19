@@ -1,6 +1,9 @@
 import type { ThreadGroupRow } from "@deva/client-runtime/state/thread-groups";
 import {
+  coordinationOwnStatusThread,
   formatGroupBreadcrumb,
+  hidesOwnWaitingStatus,
+  resolveCoordinationBadge,
   type ThreadCoordinationState,
 } from "@deva/client-runtime/state/thread-topology";
 import { useAtomValue } from "@effect/atom-react";
@@ -1333,7 +1336,10 @@ function ThreadCoordinationBadge(props: {
   return (
     <View
       testID={`thread-coordination-badge-${status}`}
-      className={cn("flex-row items-center gap-1 rounded-md px-1.5 py-0.5", bgClassName)}
+      className={cn(
+        "max-w-[132px] shrink flex-row items-center gap-1 rounded-md px-1.5 py-0.5",
+        bgClassName,
+      )}
     >
       <SymbolView
         name={icon}
@@ -1343,7 +1349,7 @@ function ThreadCoordinationBadge(props: {
         weight="semibold"
       />
       <Text
-        className={cn("text-3xs font-t3-semibold tabular-nums", textClassName)}
+        className={cn("shrink text-3xs font-t3-semibold tabular-nums", textClassName)}
         numberOfLines={1}
       >
         {label}
@@ -1514,11 +1520,21 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     ids.has(thread.environmentId),
   );
   const syncing = !props.preview && liveSyncing;
-  const statusEntry = threadRowStatusLabel(status, {
-    goalActive: thread.goal?.status === "active",
-    // A completion read from rows that are still checking in can be old news.
-    unread: isUnread && !syncing,
-  });
+  const coordination = props.coordination;
+  // The shell copies a child's request and remote work onto this row; its badge shows them.
+  const ownStatusThread = coordinationOwnStatusThread(thread, coordination);
+  const ownStatus =
+    ownStatusThread === thread ? status : resolveThreadListRowStatus(ownStatusThread);
+  const coordinationBadgeKind = resolveCoordinationBadge(coordination, ownStatus);
+  const coordinationStatus = coordinationBadgeKind === "working" ? null : coordinationBadgeKind;
+  const hideDuplicateWaitingStatus = hidesOwnWaitingStatus(coordinationStatus, ownStatus);
+  const statusEntry = hideDuplicateWaitingStatus
+    ? null
+    : threadRowStatusLabel(ownStatus, {
+        goalActive: thread.goal?.status === "active",
+        // A completion read from rows that are still checking in can be old news.
+        unread: ownStatus === "ready" && threadHasUnseenCompletion(thread) && !syncing,
+      });
   const statusLabel = statusEntry && {
     ...statusEntry,
     label: statusEntry.label === null ? null : m(statusEntry.label),
@@ -1558,19 +1574,21 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             },
           )}`
         : null;
-  const coordinationStatus =
-    props.coordination?.status === "child_needs_attention" ||
-    props.coordination?.status === "waiting_on_children" ||
-    props.coordination?.status === "waiting_on_pr"
-      ? props.coordination.status
-      : null;
+  const attentionChildCount = Math.max(1, coordination?.attentionChildCount ?? 0);
+  const runningChildCount = coordination?.runningChildCount ?? 0;
   const coordinationBadgeLabel =
     coordinationStatus === "child_needs_attention"
-      ? gt`Child needs you`
+      ? gt`${plural(
+          { count: attentionChildCount },
+          {
+            "=1": "Child needs you",
+            other: part`${{ count: attentionChildCount }} children need you`,
+          },
+        )}`
       : coordinationStatus === "waiting_on_children"
-        ? (props.coordination?.runningChildCount ?? 0) > 0
-          ? gt`Waiting · ${{ count: props.coordination!.runningChildCount }}`
-          : gt`Waiting`
+        ? runningChildCount > 0
+          ? gt`Waiting · ${{ count: runningChildCount }}`
+          : gt({ context: "thread status" })`Waiting`
         : coordinationStatus === "waiting_on_pr"
           ? gt`Waiting on PR`
           : null;
@@ -2331,8 +2349,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         selected={selected}
       />
     ) : null;
-  const hideDuplicateWaitingStatus =
-    coordinationStatus === "waiting_on_children" && status === "waiting";
   const hasTopTrailing = Boolean(
     coordinationBadge || props.hasQueuedMessages || showPinIndicator || hostPressure,
   );
@@ -2344,7 +2360,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       selected={selected}
       value={{ kind: "woke", onDismiss: handleAcknowledgeWoke }}
     />
-  ) : statusEntry && !hideDuplicateWaitingStatus ? (
+  ) : statusEntry ? (
     <ThreadRowStatus
       environmentId={thread.environmentId}
       selected={selected}

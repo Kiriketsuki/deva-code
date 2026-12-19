@@ -31,7 +31,12 @@ import {
   workingDurationShownMs,
 } from "@deva/client-runtime/state/models";
 import { scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environment";
-import type { ThreadCoordinationState } from "@deva/client-runtime/state/thread-topology";
+import {
+  coordinationOwnStatusThread,
+  hidesOwnWaitingStatus,
+  resolveCoordinationBadge,
+  type ThreadCoordinationState,
+} from "@deva/client-runtime/state/thread-topology";
 import { secondTick, toServerClock } from "@deva/client-runtime/clock";
 import {
   AuthOrchestrationOperateScope,
@@ -1146,12 +1151,23 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
-  const { isUnread, status, isWoke, topStatus } = resolveSidebarThreadStatus(
-    thread,
-    lastVisitedAt,
-    props.wokeAt,
-    gt,
-  );
+  const {
+    isUnread,
+    status,
+    isWoke,
+    topStatus: rowTopStatus,
+  } = resolveSidebarThreadStatus(thread, lastVisitedAt, props.wokeAt, gt);
+  const coordination = props.hierarchyCue?.coordination;
+  const ownStatusThread = coordinationOwnStatusThread(thread, coordination);
+  const ownStatus =
+    ownStatusThread === thread
+      ? { status, topStatus: rowTopStatus }
+      : resolveSidebarThreadStatus(ownStatusThread, lastVisitedAt, props.wokeAt, gt);
+  const coordinationBadge = resolveCoordinationBadge(coordination, ownStatus.status);
+  // The coordination pill shows the child state, so the own label drops what only echoes it.
+  const topStatus = hidesOwnWaitingStatus(coordinationBadge, ownStatus.status)
+    ? null
+    : ownStatus.topStatus;
   const shouldRecede = shouldRecedeThreadListRow({
     status,
     isUnread,
@@ -1549,7 +1565,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         ) : null}
       </span>
     ) : null;
-  const coordination = hierarchyCue?.coordination;
   const hierarchyChildrenLabel =
     hierarchyCue && hierarchyCue.childCount > 0
       ? gt`${plural(
@@ -1561,23 +1576,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         )}`
       : null;
   const coordinationAttentionLabel =
-    coordination?.status === "child_needs_attention"
+    coordinationBadge === "child_needs_attention" && coordination
       ? gt`${plural(
           { count: coordination.attentionChildCount },
           {
-            one: "Child needs you",
+            "=1": "Child needs you",
             other: part`${{ count: coordination.attentionChildCount }} children need you`,
           },
         )}`
       : null;
-  const coordinationWaitingLabel =
-    coordination?.status === "waiting_on_children"
-      ? coordination.runningChildCount > 0
-        ? gt`Waiting · ${{ count: coordination.runningChildCount }}`
-        : gt`Waiting`
-      : null;
   const coordinationWaitingTooltipHeading =
-    coordination?.status === "waiting_on_children"
+    coordinationBadge === "waiting_on_children" && coordination
       ? coordination.runningChildCount > 0
         ? gt`${plural(
             { count: coordination.runningChildCount },
@@ -1589,7 +1598,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         : gt`Waiting on child threads`
       : null;
   const coordinationWorkingTooltipHeading =
-    coordination?.status === "working" && coordination.runningChildCount > 0
+    coordinationBadge === "working" && coordination
       ? gt`${plural(
           { count: coordination.totalActiveChildCount },
           {
@@ -1598,19 +1607,21 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           },
         )}`
       : null;
-  const coordinationPrLabel = coordination?.status === "waiting_on_pr" ? gt`Waiting on PR` : null;
   const coordinationPrTooltip =
-    coordination?.status === "waiting_on_pr"
+    coordinationBadge === "waiting_on_pr" && coordination
       ? gt`${plural(
           { count: coordination.watchedPullRequestCount },
           {
-            one: "Waiting on watched PR checks",
+            "=1": "Waiting on watched PR checks",
             other: part`Waiting on ${{ count: coordination.watchedPullRequestCount }} watched PRs`,
           },
         )}`
       : null;
+  // Pills stay icon and count, so a nested title in a narrow sidebar keeps its room.
+  const coordinationPillClassName =
+    "inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-px text-3xs leading-tight font-medium tabular-nums";
   const hierarchyChildrenPill =
-    coordination?.status === "child_needs_attention" && coordinationAttentionLabel ? (
+    coordination && coordinationAttentionLabel ? (
       <SharedTooltipTrigger
         render={
           <span
@@ -1618,7 +1629,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             aria-label={coordinationAttentionLabel}
             data-testid="sidebar-coordination-pill"
             data-coordination-status="child_needs_attention"
-            className="inline-flex shrink-0 items-center gap-1 rounded bg-warning/15 px-1.5 py-px text-3xs leading-tight font-medium text-warning-foreground tabular-nums"
+            className={cn(coordinationPillClassName, "bg-warning/15 text-warning-foreground")}
           />
         }
         side="top"
@@ -1630,11 +1641,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         }
       >
         <CircleAlertIcon aria-hidden className="size-2.5 shrink-0" />
-        <span aria-hidden>{coordinationAttentionLabel}</span>
+        <span aria-hidden>{Math.max(1, coordination.attentionChildCount)}</span>
       </SharedTooltipTrigger>
-    ) : coordination?.status === "waiting_on_children" &&
-      coordinationWaitingLabel &&
-      coordinationWaitingTooltipHeading ? (
+    ) : coordination && coordinationWaitingTooltipHeading ? (
       <SharedTooltipTrigger
         render={
           <span
@@ -1642,7 +1651,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             aria-label={coordinationWaitingTooltipHeading}
             data-testid="sidebar-coordination-pill"
             data-coordination-status="waiting_on_children"
-            className="inline-flex shrink-0 items-center gap-1 rounded bg-info/12 px-1.5 py-px text-3xs leading-tight font-medium text-info-foreground tabular-nums"
+            className={cn(coordinationPillClassName, "bg-info/12 text-info-foreground")}
           />
         }
         side="top"
@@ -1654,11 +1663,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         }
       >
         <ClockIcon aria-hidden className="size-2.5 shrink-0" />
-        <span aria-hidden>{coordinationWaitingLabel}</span>
+        {coordination.runningChildCount > 0 ? (
+          <span aria-hidden>{coordination.runningChildCount}</span>
+        ) : null}
       </SharedTooltipTrigger>
-    ) : coordination?.status === "working" &&
-      coordination.runningChildCount > 0 &&
-      coordinationWorkingTooltipHeading ? (
+    ) : coordination && coordinationWorkingTooltipHeading ? (
       <SharedTooltipTrigger
         render={
           <span
@@ -1666,7 +1675,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             aria-label={coordinationWorkingTooltipHeading}
             data-testid="sidebar-coordination-pill"
             data-coordination-status="working"
-            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-info/12 px-1 py-px text-3xs leading-tight font-medium text-info-foreground tabular-nums"
+            className={cn(coordinationPillClassName, "bg-info/12 text-info-foreground")}
           />
         }
         side="top"
@@ -1680,7 +1689,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         <GitForkIcon aria-hidden className="size-2.5 shrink-0" />
         <span aria-hidden>{coordination.totalActiveChildCount}</span>
       </SharedTooltipTrigger>
-    ) : coordination?.status === "waiting_on_pr" && coordinationPrLabel && coordinationPrTooltip ? (
+    ) : coordinationPrTooltip ? (
       <SharedTooltipTrigger
         render={
           <span
@@ -1688,14 +1697,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             aria-label={coordinationPrTooltip}
             data-testid="sidebar-coordination-pill"
             data-coordination-status="waiting_on_pr"
-            className="inline-flex shrink-0 items-center gap-1 rounded bg-muted/70 px-1.5 py-px text-3xs leading-tight font-medium text-secondary-label tabular-nums"
+            className={cn(coordinationPillClassName, "bg-muted/70 text-secondary-label")}
           />
         }
         side="top"
         label={coordinationPrTooltip}
       >
         <PullRequestGlyph.pullRequest aria-hidden className="size-2.5 shrink-0" />
-        <span aria-hidden>{coordinationPrLabel}</span>
       </SharedTooltipTrigger>
     ) : hierarchyCue && hierarchyCue.childCount > 0 && hierarchyChildrenLabel ? (
       <SharedTooltipTrigger
@@ -1911,7 +1919,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const statusNode = pendingSync ? (
     <PendingSyncLabel />
   ) : topStatus ? (
-    <ThreadTopStatusLabel topStatus={topStatus} status={status} thread={thread} />
+    <ThreadTopStatusLabel topStatus={topStatus} status={ownStatus.status} thread={thread} />
   ) : null;
   const itemNode = (token: SidebarRowToken): ReactNode => {
     switch (token.id) {

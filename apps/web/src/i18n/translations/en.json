@@ -19899,12 +19899,12 @@
   "ed6d7d499e49f776": ", working",
   "e2d530b6975f1016": "Dismiss provider update notice",
   "3cef7762c22f5fb1": "Dismiss until provider status changes",
-  "3c1908fc69e8b3dc": [
+  "ca7407e513edfe38": [
     [
       "count",
       "plural",
       {
-        "one": "Child needs you",
+        "=1": "Child needs you",
         "other": [["count"], " children need you"]
       }
     ]
@@ -20003,7 +20003,6 @@
       }
     ]
   ],
-  "9bd9931c913fc285": ["Waiting · ", ["count"]],
   "3e07f72c15377ee1": [
     [
       "count",
@@ -20014,17 +20013,17 @@
       }
     ]
   ],
-  "436a67f9af336f99": "Waiting on PR",
-  "b8658ebee14ec82c": [
+  "6fe09246a7e0e103": [
     [
       "count",
       "plural",
       {
-        "one": "Waiting on watched PR checks",
+        "=1": "Waiting on watched PR checks",
         "other": ["Waiting on ", ["count"], " watched PRs"]
       }
     ]
   ],
+  "436a67f9af336f99": "Waiting on PR",
   "7117397a1ef2248d": ["Pinned to top of ", ["name"]],
   "0ad235229856a4a8": "Pinned to top of group",
   "7742f7bca5024d2f": ["Unpin from ", ["name"]],

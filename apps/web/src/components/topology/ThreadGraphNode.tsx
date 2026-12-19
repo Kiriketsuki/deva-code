@@ -4,9 +4,10 @@ import {
   resolveThreadListRowStatus,
   type ThreadListStatus,
 } from "@deva/client-runtime/state/thread-status";
-import type {
-  ThreadCoordinationState,
-  TopologyGraphNode,
+import {
+  coordinationOwnStatusThread,
+  type ThreadCoordinationState,
+  type TopologyGraphNode,
 } from "@deva/client-runtime/state/thread-topology";
 import type { ThreadHierarchyRole } from "@deva/contracts";
 import { visibleThreadPullRequests } from "@deva/shared/threadPullRequests";
@@ -52,7 +53,9 @@ function resolveGraphNodeStatus(
   gt: ReturnType<typeof useGT>,
   coordination: ThreadCoordinationState | undefined,
 ): StaticStatusChip {
-  const status: ThreadListStatus = resolveThreadListRowStatus(thread);
+  const status: ThreadListStatus = resolveThreadListRowStatus(
+    coordinationOwnStatusThread(thread, coordination),
+  );
   switch (status) {
     case "input":
     case "action":
@@ -120,7 +123,7 @@ function resolveGraphNodeStatus(
       tooltipHeading: gt`${plural(
         { count: attentionCount },
         {
-          one: "Child needs you",
+          "=1": "Child needs you",
           other: part`${{ count: attentionCount }} children need you`,
         },
       )}`,
@@ -180,7 +183,9 @@ function resolveGraphNodeStatus(
     };
   }
 
-  if (coordination?.status === "waiting_on_pr") {
+  const snoozed = effectiveSnoozed(thread, { now });
+  const settled = thread.settledOverride === "settled";
+  if (coordination?.status === "waiting_on_pr" && !snoozed && !settled) {
     return {
       kind: "waiting_on_pr",
       label: gt`Waiting on PR`,
@@ -189,7 +194,7 @@ function resolveGraphNodeStatus(
       tooltipHeading: gt`${plural(
         { count: coordination.watchedPullRequestCount },
         {
-          one: "Waiting on watched PR checks",
+          "=1": "Waiting on watched PR checks",
           other: part`Waiting on ${{ count: coordination.watchedPullRequestCount }} watched PRs`,
         },
       )}`,
@@ -206,7 +211,7 @@ function resolveGraphNodeStatus(
     };
   }
 
-  if (effectiveSnoozed(thread, { now })) {
+  if (snoozed) {
     return {
       kind: "snoozed",
       label: gt({ context: "thread status" })`Snoozed`,
@@ -214,7 +219,7 @@ function resolveGraphNodeStatus(
       chipClassName: "bg-info/10 text-info-foreground",
     };
   }
-  if (thread.settledOverride === "settled") {
+  if (settled) {
     return {
       kind: "settled",
       label: gt({ context: "thread status" })`Settled`,
@@ -271,13 +276,13 @@ export function ThreadGraphNode({
   const roleLabel =
     node.hierarchyRole !== null ? messages(HIERARCHY_ROLE_LABELS[node.hierarchyRole]) : null;
   const statusChipClassName = cn(
-    "inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-2xs leading-none font-medium tabular-nums",
+    "inline-flex max-w-[132px] min-w-0 items-center gap-1 rounded px-1.5 py-0.5 text-2xs leading-none font-medium tabular-nums",
     status.chipClassName,
   );
   const statusChipInner = (
     <>
       <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", status.dotClassName)} />
-      <span>{status.label}</span>
+      <span className="min-w-0 truncate">{status.label}</span>
     </>
   );
 
@@ -314,7 +319,7 @@ export function ThreadGraphNode({
         transform: `translate3d(${node.x}px, ${node.y}px, 0)`,
       }}
       className={cn(
-        "absolute top-0 left-0 flex cursor-pointer flex-col justify-between gap-1.5 rounded-lg border px-2.5 py-2 text-left outline-none transition-[border-color,opacity,box-shadow] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        "absolute top-0 left-0 flex cursor-pointer flex-col justify-between gap-1.5 overflow-hidden rounded-lg border px-2.5 py-2 text-left outline-none transition-[border-color,opacity,box-shadow] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         isFocused
           ? "z-20 border-primary bg-card shadow-md ring-2 ring-inset ring-primary/35"
           : isInActiveLineage
@@ -358,7 +363,7 @@ export function ThreadGraphNode({
           </SharedTooltipTrigger>
         ) : null}
       </div>
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
         {status.tooltipHeading ? (
           <SharedTooltipTrigger
             render={<span data-testid="topology-node-status" className={statusChipClassName} />}

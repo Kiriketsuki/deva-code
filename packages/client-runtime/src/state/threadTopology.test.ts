@@ -16,17 +16,21 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildThreadGroupTree,
   canNestThreadGroup,
+  coordinationOwnStatusThread,
   flattenGroupTreeForSection,
   formatGroupBreadcrumb,
   groupBreadcrumbPath,
   groupSubtreeIds,
+  hidesOwnWaitingStatus,
   layoutThreadTopologyGraph,
+  resolveCoordinationBadge,
   resolveThreadCoordinationStates,
   resolveThreadHierarchy,
   threadCoordinationStatesEqual,
   wouldCreateGroupCycle,
   type CoordinationThreadLike,
   type HierarchyThreadLike,
+  type ThreadCoordinationState,
 } from "./threadTopology.ts";
 
 const ENV_A = EnvironmentId.make("env-a");
@@ -1009,6 +1013,246 @@ describe("threadTopology", () => {
       expect(threadCoordinationStatesEqual(a, c)).toBe(false);
       expect(threadCoordinationStatesEqual(a, { ...a, status: "idle" })).toBe(false);
       expect(threadCoordinationStatesEqual(a, { ...a, watchedPullRequestCount: 1 })).toBe(false);
+    });
+
+    // regression: #27 review F1, rolled-up child proxy fields made an idle Orch read as its own state.
+    it("keeps an intermediate parent's own status apart from rolled-up child requests", () => {
+      const owner = makeCoordThread("owner", { pendingSubagentRequest: "approval" });
+      const orch = makeCoordThread("orch", {
+        hierarchyParentThreadId: owner.id,
+        pendingSubagentRequest: "approval",
+      });
+      const subagent = makeCoordThread("sub", {
+        title: "Subagent: lint",
+        lineage: { parentThreadId: orch.id, relationshipToParent: "subagent" },
+        hasPendingApprovals: true,
+      });
+
+      const states = resolveThreadCoordinationStates([owner, orch, subagent]);
+
+      const orchState = states.get(`${ENV_A}:orch`)!;
+      expect(orchState.status).toBe("child_needs_attention");
+      expect(orchState.attentionChildCount).toBe(1);
+      const ownerState = states.get(`${ENV_A}:owner`)!;
+      expect(ownerState.attentionChildCount).toBe(1);
+      expect(ownerState.totalActiveChildCount).toBe(1);
+      expect(ownerState.activeChildren.map((child) => child.threadKey)).toEqual([`${ENV_A}:sub`]);
+    });
+
+    it("rolls up an unloaded grandchild request once across every flagged ancestor", () => {
+      const owner = makeCoordThread("owner", { pendingSubagentRequest: "approval" });
+      const orch = makeCoordThread("orch", {
+        hierarchyParentThreadId: owner.id,
+        pendingSubagentRequest: "approval",
+      });
+      const plainOwner = makeCoordThread("plain-owner");
+      const plainOrch = makeCoordThread("plain-orch", {
+        hierarchyParentThreadId: plainOwner.id,
+        pendingSubagentRequest: "user_input",
+      });
+
+      const states = resolveThreadCoordinationStates([owner, orch, plainOwner, plainOrch]);
+
+      expect(states.get(`${ENV_A}:owner`)?.attentionChildCount).toBe(1);
+      expect(states.get(`${ENV_A}:orch`)?.attentionChildCount).toBe(1);
+      expect(states.get(`${ENV_A}:plain-owner`)?.status).toBe("child_needs_attention");
+      expect(states.get(`${ENV_A}:plain-owner`)?.attentionChildCount).toBe(1);
+      expect(states.get(`${ENV_A}:plain-owner`)?.activeChildren).toEqual([]);
+    });
+
+    it("classifies an idle cross-env delegating parent as waiting on its remote child", () => {
+      const owner = makeCoordThread("owner");
+      const orch = makeCoordThread("orch", {
+        hierarchyParentThreadId: owner.id,
+        remoteWorking: true,
+      });
+      const remote = makeCoordThread("remote", {
+        environmentId: ENV_B,
+        title: "Remote: build",
+        delegatedFrom: { environmentId: ENV_A, threadId: orch.id },
+        runtime: makeRuntime("running"),
+      });
+      const lonelyParent = makeCoordThread("lonely", { remoteWorking: true });
+
+      const states = resolveThreadCoordinationStates([owner, orch, remote, lonelyParent]);
+
+      expect(states.get(`${ENV_A}:orch`)?.status).toBe("waiting_on_children");
+      expect(states.get(`${ENV_A}:orch`)?.runningChildCount).toBe(1);
+      expect(states.get(`${ENV_A}:owner`)?.runningChildCount).toBe(1);
+      expect(states.get(`${ENV_A}:owner`)?.activeChildren.map((child) => child.threadKey)).toEqual([
+        `${ENV_B}:remote`,
+      ]);
+      expect(states.get(`${ENV_A}:lonely`)?.status).toBe("waiting_on_children");
+      expect(states.get(`${ENV_A}:lonely`)?.runningChildCount).toBe(1);
+      expect(states.get(`${ENV_A}:lonely`)?.totalActiveChildCount).toBe(1);
+    });
+
+    // regression: #27 review F4, snoozed and settled threads were labeled as waiting.
+    it("never labels a snoozed thread as waiting on a PR", () => {
+      const now = "2026-06-01T12:00:00.000Z";
+      const snoozedWithPr = makeCoordThread("snoozed-pr", {
+        snoozedUntil: "2026-06-02T09:00:00.000Z",
+        snoozedAt: "2026-06-01T11:00:00.000Z",
+        pullRequests: [makePrLink(301, { passed: false })],
+      });
+      const snoozedWithChild = makeCoordThread("snoozed-child", {
+        snoozedUntil: "2026-06-02T09:00:00.000Z",
+        snoozedAt: "2026-06-01T11:00:00.000Z",
+      });
+      const runningChild = makeCoordThread("run-child", {
+        hierarchyParentThreadId: snoozedWithChild.id,
+        runtime: makeRuntime("running"),
+      });
+      const expiredSnooze = makeCoordThread("expired-pr", {
+        snoozedUntil: "2026-06-01T09:00:00.000Z",
+        snoozedAt: "2026-06-01T08:00:00.000Z",
+        pullRequests: [makePrLink(302, { passed: false })],
+      });
+
+      const states = resolveThreadCoordinationStates(
+        [snoozedWithPr, snoozedWithChild, runningChild, expiredSnooze],
+        { now },
+      );
+
+      expect(states.get(`${ENV_A}:snoozed-pr`)?.status).toBe("idle");
+      expect(states.get(`${ENV_A}:snoozed-pr`)?.watchedPullRequestCount).toBe(1);
+      expect(states.get(`${ENV_A}:snoozed-child`)?.status).toBe("waiting_on_children");
+      expect(states.get(`${ENV_A}:expired-pr`)?.status).toBe("waiting_on_pr");
+    });
+
+    it("keeps a settled thread settled while a child runs, but not while one needs the user", () => {
+      const settledParent = makeCoordThread("settled-parent", { settledOverride: "settled" });
+      const runningChild = makeCoordThread("run-child", {
+        hierarchyParentThreadId: settledParent.id,
+        runtime: makeRuntime("running"),
+      });
+      const settledAsking = makeCoordThread("settled-asking", { settledOverride: "settled" });
+      const askingChild = makeCoordThread("ask-child", {
+        hierarchyParentThreadId: settledAsking.id,
+        hasPendingUserInput: true,
+      });
+
+      const states = resolveThreadCoordinationStates([
+        settledParent,
+        runningChild,
+        settledAsking,
+        askingChild,
+      ]);
+
+      expect(states.get(`${ENV_A}:settled-parent`)?.status).toBe("settled");
+      expect(states.get(`${ENV_A}:settled-parent`)?.runningChildCount).toBe(1);
+      expect(states.get(`${ENV_A}:settled-asking`)?.status).toBe("child_needs_attention");
+    });
+
+    it("rolls an active build up through a settled Orch to its Owner", () => {
+      const owner = makeCoordThread("owner");
+      const orch = makeCoordThread("orch", {
+        hierarchyParentThreadId: owner.id,
+        settledOverride: "settled",
+        runtime: makeRuntime("idle"),
+      });
+      const build = makeCoordThread("build", {
+        title: "Build: indicators",
+        hierarchyParentThreadId: orch.id,
+        runtime: makeRuntime("running"),
+      });
+
+      const states = resolveThreadCoordinationStates([owner, orch, build]);
+
+      const ownerState = states.get(`${ENV_A}:owner`)!;
+      expect(ownerState.status).toBe("waiting_on_children");
+      expect(ownerState.runningChildCount).toBe(1);
+      expect(ownerState.activeChildren.map((child) => child.threadKey)).toEqual([`${ENV_A}:build`]);
+      expect(states.get(`${ENV_A}:orch`)?.status).toBe("settled");
+    });
+
+    it("counts a watch held until merge while its PR is still open", () => {
+      const parent = makeCoordThread("p-merge", {
+        pullRequests: [
+          makePrLink(401, { passed: true, until: "merged" }),
+          {
+            ...makePrLink(402, { passed: true, until: "merged" }),
+            snapshot: {
+              state: "merged",
+              title: "Merged PR",
+              headBranch: "feature/402",
+              baseBranch: "main",
+              isDraft: false,
+              updatedAt: null,
+              syncedAt: "2026-06-01T10:00:00.000Z",
+            },
+          } as ThreadPullRequestLink,
+          makePrLink(403, { passed: true }),
+        ],
+      });
+
+      const states = resolveThreadCoordinationStates([parent]);
+
+      expect(states.get(`${ENV_A}:p-merge`)?.status).toBe("waiting_on_pr");
+      expect(states.get(`${ENV_A}:p-merge`)?.watchedPullRequestCount).toBe(1);
+    });
+  });
+
+  describe("coordination row presentation", () => {
+    const state = (overrides: Partial<ThreadCoordinationState> = {}): ThreadCoordinationState => ({
+      status: "idle",
+      runningChildCount: 0,
+      attentionChildCount: 0,
+      totalActiveChildCount: 0,
+      watchedPullRequestCount: 0,
+      activeChildren: [],
+      ...overrides,
+    });
+
+    it("strips rolled-up proxy fields from the own status only when coordination is known", () => {
+      const thread = { pendingSubagentRequest: "approval" as const, remoteWorking: true };
+      expect(coordinationOwnStatusThread(thread, undefined)).toBe(thread);
+      for (const status of ["child_needs_attention", "waiting_on_children", "working"] as const) {
+        expect(coordinationOwnStatusThread(thread, state({ status }))).toEqual({
+          pendingSubagentRequest: null,
+          remoteWorking: false,
+        });
+      }
+      // No child badge shows for these, so the own status keeps the only signal.
+      for (const status of ["settled", "idle", "waiting_on_pr"] as const) {
+        expect(coordinationOwnStatusThread(thread, state({ status }))).toBe(thread);
+      }
+      const plain = { pendingSubagentRequest: null, remoteWorking: false };
+      expect(coordinationOwnStatusThread(plain, state({ status: "child_needs_attention" }))).toBe(
+        plain,
+      );
+    });
+
+    it("hides quiet wait badges behind an urgent own status", () => {
+      const waiting = state({ status: "waiting_on_children", runningChildCount: 2 });
+      const pr = state({ status: "waiting_on_pr", watchedPullRequestCount: 1 });
+      for (const urgent of [
+        "failed",
+        "limited",
+        "approval",
+        "input",
+        "action",
+        "offline",
+      ] as const) {
+        expect(resolveCoordinationBadge(waiting, urgent)).toBeNull();
+        expect(resolveCoordinationBadge(pr, urgent)).toBeNull();
+      }
+      expect(resolveCoordinationBadge(waiting, "ready")).toBe("waiting_on_children");
+      expect(resolveCoordinationBadge(pr, "waiting")).toBe("waiting_on_pr");
+      expect(resolveCoordinationBadge(state({ status: "child_needs_attention" }), "failed")).toBe(
+        "child_needs_attention",
+      );
+      expect(resolveCoordinationBadge(state({ status: "working" }), "working")).toBeNull();
+      expect(
+        resolveCoordinationBadge(state({ status: "working", runningChildCount: 1 }), "working"),
+      ).toBe("working");
+    });
+
+    it("hides the own Waiting status only beside a Waiting on children badge", () => {
+      expect(hidesOwnWaitingStatus("waiting_on_children", "waiting")).toBe(true);
+      expect(hidesOwnWaitingStatus("waiting_on_children", "ready")).toBe(false);
+      expect(hidesOwnWaitingStatus("waiting_on_pr", "waiting")).toBe(false);
+      expect(hidesOwnWaitingStatus(null, "waiting")).toBe(false);
     });
   });
 });

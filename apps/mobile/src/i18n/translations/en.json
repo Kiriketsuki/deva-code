@@ -11669,7 +11669,16 @@
       }
     ]
   ],
-  "6fd6b70e9a4a8bf0": "Child needs you",
+  "ca7407e513edfe38": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Child needs you",
+        "other": [["count"], " children need you"]
+      }
+    ]
+  ],
   "9bd9931c913fc285": ["Waiting · ", ["count"]],
   "436a67f9af336f99": "Waiting on PR",
   "44cce1ae2a0c6181": "Arrange threads…",

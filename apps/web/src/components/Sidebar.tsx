@@ -52,9 +52,6 @@ import { activeSortKeys, sortSettledThreads } from "@deva/client-runtime/state/t
 import {
   buildThreadGroupTree,
   flattenGroupTreeForSection,
-  resolveThreadCoordinationStates,
-  resolveThreadHierarchy,
-  type ThreadCoordinationState,
 } from "@deva/client-runtime/state/thread-topology";
 import {
   filterSearchableThreads,
@@ -298,8 +295,8 @@ import {
   SortableThreadRow,
   type SidebarProviderEntry,
   type SidebarSweepAction,
-  type SidebarThreadHierarchyCue,
 } from "./sidebar/SidebarThreadRow";
+import { createSidebarHierarchyCueCache } from "./sidebar/sidebarHierarchyCues";
 import {
   draftTerminalLabel,
   SidebarDraftBlock,
@@ -375,6 +372,7 @@ export const sidebarProviderEntriesAtom = Atom.make((get) => {
 
 // Most sidebar renders, such as each environment's reconnect, leave a row's props unchanged.
 const MemoSortableThreadRow = memo(SortableThreadRow);
+const readSidebarHierarchyCues = createSidebarHierarchyCueCache();
 
 // Rows call the strategy only while dragging, so between drags one fixed strategy keeps them still.
 const IDLE_SORTING_STRATEGY = () => null;
@@ -463,55 +461,6 @@ function scrollSidebarToTop(content: HTMLElement | null) {
 
 function threadShellKey(thread: Pick<SidebarThreadSummary, "environmentId" | "id">): string {
   return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-}
-
-function hasDisplayableCoordination(coordination: ThreadCoordinationState | undefined): boolean {
-  if (!coordination) return false;
-  return (
-    coordination.status === "child_needs_attention" ||
-    coordination.status === "waiting_on_children" ||
-    coordination.status === "waiting_on_pr" ||
-    (coordination.status === "working" && coordination.runningChildCount > 0)
-  );
-}
-
-function buildSidebarHierarchyCues(
-  threads: readonly EnvironmentThreadShell[],
-  coordinationByThreadKey: ReadonlyMap<string, ThreadCoordinationState>,
-): ReadonlyMap<string, SidebarThreadHierarchyCue> {
-  const index = resolveThreadHierarchy(threads, { includeSubagents: false });
-  const cues = new Map<string, SidebarThreadHierarchyCue>();
-  for (const [key, node] of index.nodesByKey) {
-    const hasParent =
-      node.parentKey !== null && (node.edgeKind === "child" || node.edgeKind === "delegated");
-    const parentTitle = hasParent
-      ? (index.nodesByKey.get(node.parentKey!)?.thread.title ?? null)
-      : null;
-    let childCount = 0;
-    for (const childKey of node.childKeys) {
-      const child = index.nodesByKey.get(childKey);
-      if (child && (child.edgeKind === "child" || child.edgeKind === "delegated")) {
-        childCount += 1;
-      }
-    }
-    const coordination = coordinationByThreadKey.get(key);
-    if (
-      !hasParent &&
-      childCount === 0 &&
-      node.hierarchyRole === null &&
-      !hasDisplayableCoordination(coordination)
-    ) {
-      continue;
-    }
-    cues.set(key, {
-      hasParent,
-      parentTitle,
-      childCount,
-      role: node.hierarchyRole,
-      coordination,
-    });
-  }
-  return cues;
 }
 
 const NO_DRAGGED_ORDER: readonly string[] = [];
@@ -1170,7 +1119,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const projectGroupsRef = useRef(projectGroups);
   const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
-  const localLastVisitedAtById = useUiStateStore((store) => store.threadLastVisitedAtById);
   const allProjectSnapshotsReady = useAllEnvironmentProjectSnapshotsReady();
   const allProjectConfigsReady = useAtomValue(environmentProjects.projectConfigsReadyAtom);
   // Hold dropped rows until server placement is confirmed; block another pickup from replacing the hold.
@@ -4140,12 +4088,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       dragState === null || isContextDrag
                         ? undefined
                         : groupOutlines.get(dragState.activeKey);
-                    const coordinationByThreadKey = resolveThreadCoordinationStates(threads, {
-                      lastVisitedAtByKey: localLastVisitedAtById,
-                    });
-                    const hierarchyCueByKey = buildSidebarHierarchyCues(
-                      filterVisibleThreadListThreads(threads, { delegatedUnderParent }),
-                      coordinationByThreadKey,
+                    const { coordinationByThreadKey, hierarchyCueByKey } = readSidebarHierarchyCues(
+                      { threads, delegatedUnderParent, now: snoozeNow },
                     );
                     const renderThreadRow = (
                       thread: EnvironmentThreadShell,

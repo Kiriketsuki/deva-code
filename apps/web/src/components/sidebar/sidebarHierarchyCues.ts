@@ -1,0 +1,144 @@
+import type { EnvironmentThreadShell } from "@deva/client-runtime/state/models";
+import { filterVisibleThreadListThreads } from "@deva/client-runtime/state/thread-list";
+import {
+  resolveThreadCoordinationStates,
+  resolveThreadHierarchy,
+  threadCoordinationStatesEqual,
+  type ThreadCoordinationState,
+} from "@deva/client-runtime/state/thread-topology";
+
+import type { SidebarThreadHierarchyCue } from "./SidebarThreadRow";
+
+export interface SidebarHierarchyCues {
+  readonly coordinationByThreadKey: ReadonlyMap<string, ThreadCoordinationState>;
+  readonly hierarchyCueByKey: ReadonlyMap<string, SidebarThreadHierarchyCue>;
+}
+
+interface SidebarHierarchyCueInput {
+  readonly threads: readonly EnvironmentThreadShell[];
+  readonly delegatedUnderParent: ReadonlySet<string>;
+  readonly now: string;
+}
+
+function hasDisplayableCoordination(coordination: ThreadCoordinationState | undefined): boolean {
+  if (!coordination) return false;
+  return (
+    coordination.status === "child_needs_attention" ||
+    coordination.status === "waiting_on_children" ||
+    coordination.status === "waiting_on_pr" ||
+    (coordination.status === "working" && coordination.runningChildCount > 0)
+  );
+}
+
+function buildSidebarHierarchyCues(
+  threads: readonly EnvironmentThreadShell[],
+  coordinationByThreadKey: ReadonlyMap<string, ThreadCoordinationState>,
+): Map<string, SidebarThreadHierarchyCue> {
+  const index = resolveThreadHierarchy(threads, { includeSubagents: false });
+  const cues = new Map<string, SidebarThreadHierarchyCue>();
+  for (const [key, node] of index.nodesByKey) {
+    const hasParent =
+      node.parentKey !== null && (node.edgeKind === "child" || node.edgeKind === "delegated");
+    const parentTitle = hasParent
+      ? (index.nodesByKey.get(node.parentKey!)?.thread.title ?? null)
+      : null;
+    let childCount = 0;
+    for (const childKey of node.childKeys) {
+      const child = index.nodesByKey.get(childKey);
+      if (child && (child.edgeKind === "child" || child.edgeKind === "delegated")) {
+        childCount += 1;
+      }
+    }
+    const coordination = coordinationByThreadKey.get(key);
+    if (
+      !hasParent &&
+      childCount === 0 &&
+      node.hierarchyRole === null &&
+      !hasDisplayableCoordination(coordination)
+    ) {
+      continue;
+    }
+    cues.set(key, {
+      hasParent,
+      parentTitle,
+      childCount,
+      role: node.hierarchyRole,
+      coordination,
+    });
+  }
+  return cues;
+}
+
+function cuesEqual(a: SidebarThreadHierarchyCue, b: SidebarThreadHierarchyCue): boolean {
+  return (
+    a.hasParent === b.hasParent &&
+    a.parentTitle === b.parentTitle &&
+    a.childCount === b.childCount &&
+    a.role === b.role &&
+    a.coordination === b.coordination
+  );
+}
+
+/** Keeps each previous value whose content is unchanged, and the previous map when all are. */
+function stabilizeMap<V>(
+  previous: ReadonlyMap<string, V>,
+  next: Map<string, V>,
+  equal: (a: V, b: V) => boolean,
+): ReadonlyMap<string, V> {
+  let changed = previous.size !== next.size;
+  for (const [key, value] of next) {
+    const old = previous.get(key);
+    if (old !== undefined && equal(old, value)) {
+      next.set(key, old);
+    } else {
+      changed = true;
+    }
+  }
+  return changed ? next : previous;
+}
+
+/**
+ * Memoized rows compare their cue by reference. Each render builds new cue objects, so this cache
+ * hands back the previous object for every unchanged row: a thread switch, a Mod hold or a drag
+ * tick then re-renders no row whose cue stayed the same.
+ */
+export function createSidebarHierarchyCueCache() {
+  let previousInput: SidebarHierarchyCueInput | null = null;
+  let previous: SidebarHierarchyCues = {
+    coordinationByThreadKey: new Map(),
+    hierarchyCueByKey: new Map(),
+  };
+  return (input: SidebarHierarchyCueInput): SidebarHierarchyCues => {
+    if (
+      previousInput !== null &&
+      previousInput.threads === input.threads &&
+      previousInput.delegatedUnderParent === input.delegatedUnderParent &&
+      previousInput.now === input.now
+    ) {
+      return previous;
+    }
+    previousInput = input;
+    const coordinationByThreadKey = stabilizeMap(
+      previous.coordinationByThreadKey,
+      new Map(resolveThreadCoordinationStates(input.threads, { now: input.now })),
+      threadCoordinationStatesEqual,
+    );
+    const hierarchyCueByKey = stabilizeMap(
+      previous.hierarchyCueByKey,
+      buildSidebarHierarchyCues(
+        filterVisibleThreadListThreads(input.threads, {
+          delegatedUnderParent: input.delegatedUnderParent,
+        }),
+        coordinationByThreadKey,
+      ),
+      cuesEqual,
+    );
+    if (
+      coordinationByThreadKey !== previous.coordinationByThreadKey ||
+      hierarchyCueByKey !== previous.hierarchyCueByKey
+    ) {
+      previous = { coordinationByThreadKey, hierarchyCueByKey };
+    }
+    return previous;
+  };
+}

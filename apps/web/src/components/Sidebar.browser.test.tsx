@@ -301,6 +301,107 @@ describe("sidebar render isolation", () => {
     expect(jumpLabelsSince(beforeRelease)).toEqual([]);
   });
 
+  // regression: #27 review F2, hierarchy cues were rebuilt each render and broke row memoization
+  it("keeps hierarchy rows still while holding Mod", async () => {
+    const activeProject = project("active");
+    const owner = { ...threadShell(activeProject.id, 0), hierarchyRole: "owner" as const };
+    const threads = [
+      owner,
+      ...[1, 2, 3, 4].map((index) => ({
+        ...threadShell(activeProject.id, index),
+        hierarchyParentThreadId: owner.id,
+      })),
+    ];
+    const routeThreadRef: ScopedThreadRef = {
+      environmentId: activeProject.environmentId,
+      threadId: owner.id,
+    };
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: routeThreadRef });
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: {
+        environmentId: activeProject.environmentId,
+        projectId: activeProject.id,
+      },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef,
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Thread 4").first()).toBeInTheDocument();
+    const calls = () => vi.mocked(SortableThreadRow).mock.calls;
+    expect(
+      calls().some(([props]) => props.hierarchyCue !== undefined),
+      "fixture rows carry no hierarchy cue",
+    ).toBe(true);
+
+    using _timers = fakeTimers();
+    const modifier = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+    const beforeHold = calls().length;
+    await userEvent.keyboard(`{${modifier}>}`);
+    await act(() => vi.advanceTimersByTime(THREAD_JUMP_HINT_SHOW_DELAY_MS));
+    const rendered = calls().slice(beforeHold);
+    await userEvent.keyboard(`{/${modifier}}`);
+    expect(
+      rendered.filter(([props]) => props.jumpLabel === null),
+      "rows without a jump hint re-rendered",
+    ).toEqual([]);
+  });
+
+  // regression: #27 review F3, a child's request showed as the parent's own Approval status.
+  it("shows a child's request as the coordination pill, not as the parent's Approval", async () => {
+    const activeProject = project("active");
+    const parent: EnvironmentThreadShell = {
+      ...threadShell(activeProject.id, 0),
+      pendingSubagentRequest: "approval",
+    };
+    const child = { ...threadShell(activeProject.id, 1), hierarchyParentThreadId: parent.id };
+    const routeThreadRef: ScopedThreadRef = {
+      environmentId: activeProject.environmentId,
+      threadId: child.id,
+    };
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([parent, child]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: routeThreadRef });
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: {
+        environmentId: activeProject.environmentId,
+        projectId: activeProject.id,
+      },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef,
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+    const parentKey = scopedThreadKey(scopeThreadRef(parent.environmentId, parent.id));
+    const parentRow = screen.container.querySelector<HTMLElement>(
+      `[data-sidebar-row="${parentKey}"]`,
+    )!;
+    expect(parentRow).not.toBeNull();
+    const pill = parentRow.querySelector<HTMLElement>('[data-testid="sidebar-coordination-pill"]');
+    expect(pill?.dataset.coordinationStatus).toBe("child_needs_attention");
+    expect(pill?.getAttribute("aria-label")).toBe("Child needs you");
+    expect(parentRow.textContent).not.toContain("Approval");
+  });
+
   it("virtualizes a large projects menu, isolates thread rows, and defers offscreen and flyby favicons", async () => {
     using stack = new DisposableStack();
     const style = document.createElement("style");

@@ -374,4 +374,154 @@ describe("ThreadGraphView", () => {
       { timeout: 2000 },
     );
   });
+
+  // regression: #27 review F1 and F5, rolled-up child fields became the parent's own chip.
+  it("labels parents by their children's state, not by rolled-up proxy fields", async () => {
+    const owner = makeShell("owner", {
+      title: "Owner: release",
+      hierarchyRole: "owner",
+      createdAt: "2026-01-01T00:01:00.000Z",
+    });
+    const approvalOrch: EnvironmentThreadShell = {
+      ...makeShell("orch-approval", {
+        title: "Orch: approvals",
+        hierarchyParentThreadId: owner.id,
+        hierarchyRole: "orch",
+        createdAt: "2026-01-01T00:02:00.000Z",
+      }),
+      pendingSubagentRequest: "approval",
+    };
+    const subagent = makeShell("subagent", {
+      title: "Subagent: lint",
+      lineage: {
+        parentThreadId: approvalOrch.id,
+        relationshipToParent: "subagent",
+        rootThreadId: approvalOrch.id,
+      },
+      hasPendingApprovals: true,
+      createdAt: "2026-01-01T00:03:00.000Z",
+    });
+    const remoteOrch: EnvironmentThreadShell = {
+      ...makeShell("orch-remote", {
+        title: "Orch: remote",
+        hierarchyParentThreadId: owner.id,
+        hierarchyRole: "orch",
+        createdAt: "2026-01-01T00:04:00.000Z",
+      }),
+      remoteWorking: true,
+    };
+    const remoteChild = makeShell("remote-child", {
+      title: "Build: remote",
+      delegatedFrom: { environmentId: ENV_ID, threadId: remoteOrch.id, title: "Orch: remote" },
+      runtime: {
+        status: "running",
+        activeRunId: RunId.make("run-remote"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-06-01T12:00:00.000Z",
+      },
+      createdAt: "2026-01-01T00:05:00.000Z",
+    });
+    const idleRemoteParent: EnvironmentThreadShell = {
+      ...makeShell("idle-remote", {
+        title: "Idle remote parent",
+        createdAt: "2026-01-01T00:06:00.000Z",
+      }),
+      remoteWorking: true,
+    };
+    const idleRequestParent: EnvironmentThreadShell = {
+      ...makeShell("idle-request", {
+        title: "Idle request parent",
+        createdAt: "2026-01-01T00:07:00.000Z",
+      }),
+      pendingSubagentRequest: "approval",
+    };
+
+    await using screen = await render(
+      <StatefulGraphHarness
+        threads={[
+          owner,
+          approvalOrch,
+          subagent,
+          remoteOrch,
+          remoteChild,
+          idleRemoteParent,
+          idleRequestParent,
+        ]}
+      />,
+    );
+    const chip = (thread: EnvironmentThreadShell) =>
+      screen.container.querySelector<HTMLElement>(
+        `[data-topology-node="${scopedThreadKey(scopeThreadRef(ENV_ID, thread.id))}"] [data-testid="topology-node-status"]`,
+      )!;
+
+    expect(chip(approvalOrch).textContent).toBe("Child needs you");
+    expect(chip(remoteOrch).textContent).toBe("Waiting · 1 child");
+    expect(chip(idleRemoteParent).textContent).toBe("Waiting · 1 child");
+    expect(chip(idleRequestParent).textContent).toBe("Child needs you");
+    expect(chip(owner).textContent).toBe("Child needs you");
+
+    for (const thread of [owner, approvalOrch, remoteOrch]) {
+      const card = chip(thread).closest<HTMLElement>("[data-topology-node]")!;
+      expect(chip(thread).getBoundingClientRect().right).toBeLessThanOrEqual(
+        card.getBoundingClientRect().right,
+      );
+    }
+  });
+
+  // regression: #27 review F4, snoozed and settled nodes read "Waiting on PR".
+  it("shows Snoozed and Settled before a watched PR wait", async () => {
+    const watchedPr = {
+      host: "github.com",
+      repository: "deva/deva-code",
+      number: 7,
+      url: "https://github.com/deva/deva-code/pull/7",
+      source: "created" as const,
+      linkedAt: "2026-06-01T10:00:00.000Z",
+      snapshot: null,
+      stack: null,
+      watch: {
+        startedAt: "2026-06-01T10:00:00.000Z",
+        headSha: "abc123",
+        failedChecks: [],
+        passed: false,
+        passedChecks: [],
+        remarksThrough: "2026-06-01T10:00:00.000Z",
+        remarkIds: [],
+        conflicting: false,
+        wakes: 0,
+      },
+    };
+    const snoozed: EnvironmentThreadShell = {
+      ...makeShell("snoozed-pr", { title: "Snoozed PR thread" }),
+      snoozedUntil: "2026-06-02T09:00:00.000Z",
+      snoozedAt: "2026-06-01T11:00:00.000Z",
+      pullRequests: [watchedPr],
+    };
+    const settled: EnvironmentThreadShell = {
+      ...makeShell("settled-pr", { title: "Settled PR thread" }),
+      settledOverride: "settled",
+      pullRequests: [watchedPr],
+    };
+    const waiting: EnvironmentThreadShell = {
+      ...makeShell("waiting-pr", { title: "Waiting PR thread" }),
+      pullRequests: [watchedPr],
+    };
+
+    await using screen = await render(
+      <StatefulGraphHarness
+        threads={[snoozed, settled, waiting]}
+        initialSearch={{ scope: "all" }}
+      />,
+    );
+    const chip = (thread: EnvironmentThreadShell) =>
+      screen.container.querySelector<HTMLElement>(
+        `[data-topology-node="${scopedThreadKey(scopeThreadRef(ENV_ID, thread.id))}"] [data-testid="topology-node-status"]`,
+      )!;
+
+    expect(chip(snoozed).textContent).toBe("Snoozed");
+    expect(chip(settled).textContent).toBe("Settled");
+    expect(chip(waiting).textContent).toBe("Waiting on PR");
+  });
 });
