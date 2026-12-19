@@ -15,7 +15,11 @@ import { part, plural, useGT } from "gt-react";
 
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { cn } from "~/lib/utils";
-import { resolveThreadStatusPresentation, TopStatusIcon } from "./SidebarThreadRow";
+import {
+  resolveThreadStatusPresentation,
+  SIDEBAR_GROUP_DRAG_OFFSET,
+  TopStatusIcon,
+} from "./SidebarThreadRow";
 
 /** Matches the outline rows' rail spacing, so a task rail meets the group rail it sits under. */
 const GROUP_RAIL_BASE_PX = 12;
@@ -36,6 +40,8 @@ interface SidebarDelegatedTaskRowProps {
   readonly expanded: boolean;
   /** This task's own tasks. Stable by reference while their content holds still. */
   readonly childTasks: readonly DelegatedTaskItem<EnvironmentThreadShell>[] | undefined;
+  /** True while the parent group heading is lifted and dragged, so this row rides along. */
+  readonly followsGroupDrag?: boolean | undefined;
   /** The row this task nests under, for arrow-key navigation. */
   readonly navigationParent: string;
   readonly onOpen: (threadRef: ScopedThreadRef) => void;
@@ -119,8 +125,14 @@ export const SidebarDelegatedTaskRow = memo(function SidebarDelegatedTaskRow(
   return (
     <li
       data-delegated-task={threadKey}
-      className="relative list-none py-px"
-      style={{ paddingInlineStart: indent }}
+      className={cn("relative list-none py-px", props.followsGroupDrag && "z-20 bg-sidebar")}
+      style={{
+        paddingInlineStart: indent,
+        transform: props.followsGroupDrag
+          ? `translate3d(0, var(${SIDEBAR_GROUP_DRAG_OFFSET}, 0px), 0)`
+          : undefined,
+        transition: props.followsGroupDrag ? "none" : undefined,
+      }}
     >
       {groupRailOffsets(props.groupDepth, props.lastInGroup).map((offset) => (
         <span

@@ -1642,9 +1642,35 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       input: { threadId: thread.id, visitedAt: props.wokeAt },
     });
   }, [onToggleMultiSelect, props.preview, props.wokeAt, selectionMode, thread, visitThread]);
+  const onToggleDelegatedTasksProp = props.onToggleDelegatedTasks;
+  const delegatedTaskCount = props.delegatedTasks?.summary.totalCount ?? 0;
+  const toggleDelegatedTasksLabel =
+    props.delegatedTasks !== undefined && onToggleDelegatedTasksProp !== undefined && !props.preview
+      ? props.delegatedTasks.expanded
+        ? gt`${plural(
+            { count: delegatedTaskCount },
+            {
+              "=1": part`Hide ${{ count: delegatedTaskCount }} task`,
+              other: part`Hide ${{ count: delegatedTaskCount }} tasks`,
+            },
+          )}`
+        : gt`${plural(
+            { count: delegatedTaskCount },
+            {
+              "=1": part`Show ${{ count: delegatedTaskCount }} task`,
+              other: part`Show ${{ count: delegatedTaskCount }} tasks`,
+            },
+          )}`
+      : null;
+  const handleToggleDelegatedTasks = useCallback(() => {
+    onToggleDelegatedTasksProp?.(`${thread.environmentId}:${thread.id}`);
+  }, [onToggleDelegatedTasksProp, thread.environmentId, thread.id]);
   // VoiceOver cannot focus buttons inside the accessible row.
   const rowAccessibilityActions = useMemo(
     () => [
+      ...(toggleDelegatedTasksLabel !== null
+        ? [{ name: "toggleDelegatedTasks", label: toggleDelegatedTasksLabel }]
+        : []),
       ...(prBadgeLabel && !props.preview
         ? [{ name: "openPullRequests", label: prBadgeLabel }]
         : []),
@@ -1656,7 +1682,16 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         : []),
       ...(hostPressure ? [{ name: "hostPressure", label: hostPressure.title }] : []),
     ],
-    [gt, hostPressure, issueBadgeLabel, pendingSync, prBadgeLabel, props.preview, showsWoke],
+    [
+      gt,
+      hostPressure,
+      issueBadgeLabel,
+      pendingSync,
+      prBadgeLabel,
+      props.preview,
+      showsWoke,
+      toggleDelegatedTasksLabel,
+    ],
   );
 
   const handleDelete = useCallback(() => onDeleteThread(thread), [onDeleteThread, thread]);
@@ -2542,6 +2577,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     Boolean(firstIssue) && !rowLayout.hidden.some((token) => token.id === "issues");
   const slimAccessibilityActions = useMemo(
     () => [
+      ...(toggleDelegatedTasksLabel !== null
+        ? [{ name: "toggleDelegatedTasks", label: toggleDelegatedTasksLabel }]
+        : []),
       ...(showsSlimIssues && issueBadgeLabel && !props.preview
         ? [{ name: "openIssues", label: issueBadgeLabel }]
         : []),
@@ -2559,6 +2597,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       props.preview,
       showsSlimIssues,
       showsWoke,
+      toggleDelegatedTasksLabel,
     ],
   );
 
@@ -2615,6 +2654,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           selectionMode
             ? undefined
             : (event) => {
+                if (event.nativeEvent.actionName === "toggleDelegatedTasks")
+                  handleToggleDelegatedTasks();
                 if (event.nativeEvent.actionName === "openPullRequests") handleOpenPullRequests();
                 if (event.nativeEvent.actionName === "openIssues") handleOpenIssues();
                 if (event.nativeEvent.actionName === "dismissWoke") handleAcknowledgeWoke();
@@ -2662,6 +2703,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           selectionMode
             ? undefined
             : (event) => {
+                if (event.nativeEvent.actionName === "toggleDelegatedTasks")
+                  handleToggleDelegatedTasks();
                 if (event.nativeEvent.actionName === "openIssues") handleOpenIssues();
                 if (event.nativeEvent.actionName === "dismissWoke") handleAcknowledgeWoke();
                 if (event.nativeEvent.actionName === "hostPressure" && hostPressure) {

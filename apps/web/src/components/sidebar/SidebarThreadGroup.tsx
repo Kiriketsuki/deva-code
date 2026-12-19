@@ -415,7 +415,9 @@ export function SidebarThreadGroup(props: {
     for (
       let row = node.current?.nextElementSibling;
       row instanceof HTMLElement &&
-      (keys.has(row.dataset.threadItem ?? "") || childGroupSet.has(row.dataset.groupItem ?? ""));
+      (keys.has(row.dataset.threadItem ?? "") ||
+        childGroupSet.has(row.dataset.groupItem ?? "") ||
+        row.dataset.delegatedTask !== undefined);
       row = row.nextElementSibling
     ) {
       if (offset === null) row.style.removeProperty(SIDEBAR_GROUP_DRAG_OFFSET);

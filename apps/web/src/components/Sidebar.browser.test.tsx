@@ -46,7 +46,8 @@ import {
   useServerConfigs,
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
-import { useEnvironmentIdentities } from "../state/environments";
+import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/environments";
+import { useEnvironmentScope } from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -1836,5 +1837,101 @@ describe("sidebar delegated tasks", () => {
       rendered.filter(([props]) => props.jumpLabel === null),
       "rows without a jump hint re-rendered",
     ).toEqual([]);
+  });
+
+  it("carries expanded task rows and following members on group drag, and hides task rows on single-row drag", async () => {
+    using stack = new DisposableStack();
+    const group = { id: "grp-drag", name: "Drag Group" };
+    const first = { ...parent, group };
+    const second = { ...threadShell(activeProject.id, 4), group };
+    const third = threadShell(activeProject.id, 5);
+    const delegated = task(1, "server");
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([activeProject.environmentId]);
+    vi.mocked(useEnvironmentScope).mockReturnValue(true);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          activeProject.environmentId,
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    stack.defer(() => {
+      vi.mocked(useConnectedEnvironmentIds).mockReset();
+      vi.mocked(useEnvironmentScope).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+    });
+    mountMocks([first, second, third, delegated], null);
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Drag Group").first()).toBeInTheDocument();
+    await userEvent.click(toggleOf(screen.container, first)!);
+    await vi.waitFor(() => expect(rowFor(screen.container, delegated)).not.toBeNull());
+
+    const pointer = (type: string, x: number, y: number, buttons: number) =>
+      new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        isPrimary: true,
+        pointerId: 1,
+        button: 0,
+        buttons,
+        clientX: x,
+        clientY: y,
+      });
+
+    const headingLi = screen.container.querySelector<HTMLElement>(
+      `li[data-group-item="${group.id}"]`,
+    )!;
+    const taskLi = screen.container.querySelector<HTMLElement>(
+      `li[data-delegated-task="${keyOf(delegated)}"]`,
+    )!;
+    const secondLi = screen.container.querySelector<HTMLElement>(
+      `li[data-thread-item="${keyOf(second)}"]`,
+    )!;
+    const headingRect = headingLi.getBoundingClientRect();
+
+    await act(() => {
+      headingLi.dispatchEvent(pointer("pointerdown", headingRect.x + 12, headingRect.y + 12, 1));
+    });
+    await act(() => {
+      document.dispatchEvent(pointer("pointermove", headingRect.x + 12, headingRect.y + 42, 1));
+    });
+    await vi.waitFor(() => {
+      expect(taskLi.style.getPropertyValue("--sidebar-group-drag-y")).not.toBe("");
+      expect(secondLi.style.getPropertyValue("--sidebar-group-drag-y")).not.toBe("");
+    });
+    expect(taskLi.style.transform).toContain("var(--sidebar-group-drag-y, 0px)");
+
+    await act(() => {
+      document.dispatchEvent(pointer("pointercancel", headingRect.x + 12, headingRect.y + 42, 0));
+    });
+    await vi.waitFor(() => {
+      expect(taskLi.style.getPropertyValue("--sidebar-group-drag-y")).toBe("");
+      expect(secondLi.style.getPropertyValue("--sidebar-group-drag-y")).toBe("");
+    });
+
+    // Single-row drag hides the non-sortable task row during drag and restores it after release.
+    const firstLi = screen.container.querySelector<HTMLElement>(
+      `li[data-thread-item="${keyOf(first)}"]`,
+    )!;
+    const firstRect = firstLi.getBoundingClientRect();
+    await act(() => {
+      firstLi.dispatchEvent(pointer("pointerdown", firstRect.x + 12, firstRect.y + 12, 1));
+    });
+    await act(() => {
+      document.dispatchEvent(pointer("pointermove", firstRect.x + 12, firstRect.y + 42, 1));
+    });
+    await vi.waitFor(() => expect(rowFor(screen.container, delegated)).toBeNull());
+    await act(() => {
+      document.dispatchEvent(pointer("pointercancel", firstRect.x + 12, firstRect.y + 42, 0));
+    });
+    await vi.waitFor(() => expect(rowFor(screen.container, delegated)).not.toBeNull());
   });
 });

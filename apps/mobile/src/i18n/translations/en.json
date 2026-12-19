@@ -11699,6 +11699,26 @@
   ],
   "9bd9931c913fc285": ["Waiting · ", ["count"]],
   "436a67f9af336f99": "Waiting on PR",
+  "fdd6a5f1e20d56d1": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": ["Hide ", ["count"], " task"],
+        "other": ["Hide ", ["count"], " tasks"]
+      }
+    ]
+  ],
+  "631dca6272daaea6": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": ["Show ", ["count"], " task"],
+        "other": ["Show ", ["count"], " tasks"]
+      }
+    ]
+  ],
   "44cce1ae2a0c6181": "Arrange threads…",
   "e30618ccf42d52db": "Unpin from sub-group",
   "0f3cec8d9482007d": "Unpin from group",

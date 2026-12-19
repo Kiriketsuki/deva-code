@@ -2421,7 +2421,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         let row = heading.nextElementSibling;
         row instanceof HTMLElement &&
         (members.has(row.dataset.threadItem ?? "") ||
-          descendantGroups.has(row.dataset.groupItem ?? ""));
+          descendantGroups.has(row.dataset.groupItem ?? "") ||
+          row.dataset.delegatedTask !== undefined);
         row = row.nextElementSibling
       ) {
         last = row;
@@ -4130,6 +4131,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       seen: ReadonlySet<string>,
                       groupDepth: number | null,
                       lastInGroup: boolean,
+                      followsGroupDrag: boolean,
                     ): ReactNode[] => {
                       const tasks = delegatedTasksByParentKey.get(parentKey);
                       if (tasks === undefined || depth > SIDEBAR_DELEGATED_TASK_MAX_DEPTH)
@@ -4153,6 +4155,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             isActive={routeThreadKey === item.threadKey}
                             expanded={expanded}
                             childTasks={childTasks}
+                            followsGroupDrag={followsGroupDrag}
                             navigationParent={parentKey}
                             onOpen={openDelegatedTask}
                             onContextMenu={handleThreadContextMenu}
@@ -4167,6 +4170,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               new Set([...seen, item.threadKey]),
                               groupDepth,
                               lastInGroup,
+                              followsGroupDrag,
                             ),
                           );
                         }
@@ -4331,16 +4335,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       );
                       // Task rows are plain siblings of the row. The sortable list never sees them.
                       // The Fragment always wraps, so a first task does not remount its parent row.
+                      // Hide non-carried task rows during pointer drag so they do not stay behind
+                      // shifted sortable rows or a single dragged parent.
+                      const showTaskRows =
+                        rowTasksExpanded &&
+                        (dragState === null || isContextDrag || followsDraggedGroup);
                       return (
                         <Fragment key={threadKey}>
                           {row}
-                          {rowTasksExpanded
+                          {showTaskRows
                             ? renderDelegatedTaskRows(
                                 threadKey,
                                 1,
                                 new Set([threadKey]),
                                 outline === undefined ? null : outline.depth,
                                 rowLastInGroup === true,
+                                followsDraggedGroup,
                               )
                             : null}
                         </Fragment>
