@@ -101,6 +101,7 @@ export const DEVA_TOOLKIT_TOOLS: Readonly<Record<DevaToolkitId, ReadonlyArray<st
     "pull_request_merge",
     "ci_logs",
     "ci_rerun",
+    "deva_pr_watch_refresh",
   ],
   issues: [
     "list_issues",
@@ -122,8 +123,33 @@ export const DEVA_TOOLKIT_TOOLS: Readonly<Record<DevaToolkitId, ReadonlyArray<st
     "deva_import_cli_scan",
     "deva_import_cli_run",
   ],
+  coordinatorQueues: ["deva_wait", "deva_needs_you", "deva_decision"],
   html: ["html_preview", "html_render"],
   message: ["send_to_user"],
+  skills: ["deva_skill"],
+  memory: [
+    "deva_fact_add",
+    "deva_fact_update",
+    "deva_fact_retire",
+    "deva_fact_link",
+    "deva_fact_unlink",
+    "deva_fact_list",
+    "deva_fact_search",
+    "deva_sim_cite",
+    "deva_sim_predict",
+    "deva_sim_observe",
+    "deva_sim_pending",
+    "deva_sim_search",
+    "deva_sim_merge",
+    "deva_sirke_open",
+    "deva_sirke_spoke",
+    "deva_sirke_compare",
+    "deva_sirke_verdict",
+    "deva_sirke_decide",
+    "deva_sirke_escalate",
+    "deva_sirke_status",
+  ],
+  events: ["deva_events"],
 };
 
 export const DEVA_TOOL_TO_TOOLKIT: Readonly<Record<string, DevaToolkitId>> = Object.fromEntries(
@@ -150,11 +176,15 @@ const DEVA_TOOLKIT_ESTIMATED_BYTES: Readonly<Record<DevaToolkitId, number>> = {
   theme: 1_400,
   homeWidgets: 1_800,
   worktree: 1_900,
-  pullRequests: 8_400,
+  pullRequests: 9_100,
   issues: 3_400,
   externalImport: 2_400,
+  coordinatorQueues: 5_300,
   html: 1_900,
   message: 650,
+  skills: 700,
+  memory: 11_500,
+  events: 1_100,
 };
 
 const DEFERRED_TOOLKIT_STARTUP_BYTES = 180;

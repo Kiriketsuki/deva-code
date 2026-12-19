@@ -30,7 +30,7 @@ import {
 } from "./templatesSettings.logic";
 
 describe("templatesSettings.logic", () => {
-  it("covers all 14 Deva toolkits in DEVA_TOOLKIT_META", () => {
+  it("covers every Deva toolkit in DEVA_TOOLKIT_META", () => {
     expect(DEVA_TOOLKIT_META.map((entry) => entry.id)).toEqual([...DEVA_TOOLKIT_IDS]);
     for (const entry of DEVA_TOOLKIT_META) {
       expect(entry.toolCount).toBeGreaterThan(0);

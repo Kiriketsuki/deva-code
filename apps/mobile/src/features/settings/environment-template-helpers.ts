@@ -70,8 +70,12 @@ export const DEVA_TOOLKIT_LABELS: Readonly<Record<DevaToolkitId, string | Msg>> 
   pullRequests: msg({ context: "Deva toolkit name" })`Pull requests`,
   issues: msg({ context: "Deva toolkit name" })`Issues`,
   externalImport: msg({ context: "Deva toolkit name" })`External import`,
+  coordinatorQueues: msg({ context: "Deva toolkit name" })`Coordinator queues`,
   html: msg({ context: "Deva toolkit name" })`HTML preview`,
   message: msg({ context: "Deva toolkit name" })`User message`,
+  skills: msg({ context: "Deva toolkit name" })`Skills`,
+  memory: msg({ context: "Deva toolkit name" })`Kioku memory`,
+  events: msg({ context: "Deva toolkit name" })`Event bus`,
 };
 
 export type ChildTemplatePolicyMode = "attenuated" | "all" | "specific";

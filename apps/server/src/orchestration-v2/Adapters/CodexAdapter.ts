@@ -9632,28 +9632,34 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 backgroundCompactionEnabled,
                 disableNativeProviderMemoryEnabled,
               ]).pipe(
-                Effect.flatMap(([mcpSession, mcpServerNames, backgroundCompaction, disableNativeProviderMemory]) =>
-                  readSkillNames(undefined, mcpSession).pipe(
-                    Effect.flatMap((discoveredSkillNames) =>
-                      resumeNativeThread(
-                        threadId,
-                        mcpServerNames,
-                        {
-                          excludeTurns: true,
-                          ...codexThreadRuntimeParams({
-                            backgroundCompaction,
-                            lateBackgroundCompaction: supportsCompactionThreshold,
-                            disableNativeProviderMemory,
-                            threadId: providerThread.appThreadId,
-                            mcpSession,
-                            mcpServerNames,
-                            discoveredSkillNames,
-                          }),
-                        },
-                        mcpSession?.tools?.fingerprint ?? "",
+                Effect.flatMap(
+                  ([
+                    mcpSession,
+                    mcpServerNames,
+                    backgroundCompaction,
+                    disableNativeProviderMemory,
+                  ]) =>
+                    readSkillNames(undefined, mcpSession).pipe(
+                      Effect.flatMap((discoveredSkillNames) =>
+                        resumeNativeThread(
+                          threadId,
+                          mcpServerNames,
+                          {
+                            excludeTurns: true,
+                            ...codexThreadRuntimeParams({
+                              backgroundCompaction,
+                              lateBackgroundCompaction: supportsCompactionThreshold,
+                              disableNativeProviderMemory,
+                              threadId: providerThread.appThreadId,
+                              mcpSession,
+                              mcpServerNames,
+                              discoveredSkillNames,
+                            }),
+                          },
+                          mcpSession?.tools?.fingerprint ?? "",
+                        ),
                       ),
                     ),
-                  ),
                 ),
                 Effect.andThen(request),
               ),
@@ -9843,43 +9849,53 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   disableNativeProviderMemoryEnabled,
                 ]),
               ),
-              Effect.flatMap(([mcpSession, mcpServerNames, models, backgroundCompaction, disableNativeProviderMemory]) =>
-                readSkillNames(threadInput.runtimePolicy.cwd, mcpSession).pipe(
-                  Effect.flatMap((discoveredSkillNames) =>
-                    client
-                      .request("thread/start", {
-                        ...codexThreadRuntimeParams({
-                          backgroundCompaction,
-                          lateBackgroundCompaction: supportsCompactionThreshold,
-                          disableNativeProviderMemory,
-                          threadId: threadInput.threadId,
-                          mcpSession,
-                          mcpServerNames,
-                          discoveredSkillNames,
-                          modelSelection: threadInput.modelSelection,
-                          runtimePolicy: threadInput.runtimePolicy,
-                          reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
-                        }),
-                        threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
-                          ? "subagent"
-                          : "user",
-                      })
-                      .pipe(
-                        Effect.tap((response) =>
-                          Effect.sync(() => {
-                            recordLoad(
-                              response.thread.id,
-                              mcpServerNames,
-                              backgroundCompaction,
-                              mcpSession !== undefined,
-                              disableNativeProviderMemory,
-                              mcpSession?.tools?.fingerprint ?? "",
-                            );
+              Effect.flatMap(
+                ([
+                  mcpSession,
+                  mcpServerNames,
+                  models,
+                  backgroundCompaction,
+                  disableNativeProviderMemory,
+                ]) =>
+                  readSkillNames(threadInput.runtimePolicy.cwd, mcpSession).pipe(
+                    Effect.flatMap((discoveredSkillNames) =>
+                      client
+                        .request("thread/start", {
+                          ...codexThreadRuntimeParams({
+                            backgroundCompaction,
+                            lateBackgroundCompaction: supportsCompactionThreshold,
+                            disableNativeProviderMemory,
+                            threadId: threadInput.threadId,
+                            mcpSession,
+                            mcpServerNames,
+                            discoveredSkillNames,
+                            modelSelection: threadInput.modelSelection,
+                            runtimePolicy: threadInput.runtimePolicy,
+                            reasoningEffort: codexReasoningEffort(
+                              models,
+                              threadInput.modelSelection,
+                            ),
                           }),
+                          threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
+                            ? "subagent"
+                            : "user",
+                        })
+                        .pipe(
+                          Effect.tap((response) =>
+                            Effect.sync(() => {
+                              recordLoad(
+                                response.thread.id,
+                                mcpServerNames,
+                                backgroundCompaction,
+                                mcpSession !== undefined,
+                                disableNativeProviderMemory,
+                                mcpSession?.tools?.fingerprint ?? "",
+                              );
+                            }),
+                          ),
                         ),
-                      ),
+                    ),
                   ),
-                ),
               ),
               Effect.tap((response) => {
                 appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
