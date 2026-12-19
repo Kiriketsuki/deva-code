@@ -10,6 +10,9 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   checkChildTemplateAllowed,
   estimateTemplateStartupBudget,
+  extractHumanJitSkillMentions,
+  findJitUnlockableComposerSkills,
+  isHumanOriginTurnMessage,
   listEnvironmentTemplates,
   resolveEffectiveEnvironmentTemplate,
   resolveEffectiveEnvironmentTemplateId,
@@ -232,5 +235,89 @@ describe("environmentTemplates shared helpers", () => {
     expect(suggestCustomTemplateId("My Fast Agent!", new Set(["my-fast-agent"]))).toBe(
       "my-fast-agent-2",
     );
+  });
+
+  it("enforces human-origin-only JIT skill mention extraction and composer detection", () => {
+    // Human web & mobile messages extract explicit $skill mentions (ignoring currency like $50k)
+    expect(
+      extractHumanJitSkillMentions({
+        createdBy: "user",
+        creationSource: "web",
+        text: "Budget is $50k — please run $agent-browser and $my_skill:v2 now.",
+      }),
+    ).toEqual(["agent-browser", "my_skill:v2"]);
+    expect(
+      extractHumanJitSkillMentions({
+        createdBy: "user",
+        creationSource: "mobile",
+        text: "Use $test-t3-app please",
+      }),
+    ).toEqual(["test-t3-app"]);
+
+    // Security invariant: agent, MCP, scheduled, system, cross-thread, and peer-linked turns NEVER unlock
+    const blockedSources = [
+      { createdBy: "agent", creationSource: "mcp", text: "Run $agent-browser" },
+      { createdBy: "user", creationSource: "mcp", text: "Run $agent-browser" },
+      { createdBy: "system", creationSource: "server", text: "Run $agent-browser" },
+      { createdBy: "user", creationSource: "server", text: "Run $agent-browser" },
+      { createdBy: "user", creationSource: "provider", text: "Run $agent-browser" },
+      {
+        createdBy: "user",
+        creationSource: "web",
+        scheduledTaskId: "sched-1",
+        text: "Run $agent-browser",
+      },
+      {
+        createdBy: "user",
+        creationSource: "web",
+        senderThreadId: "thread-parent",
+        text: "Run $agent-browser",
+      },
+      {
+        createdBy: "user",
+        creationSource: "web",
+        linkedSender: { environmentId: "env-2", threadId: "t-2", title: "Remote" },
+        text: "Run $agent-browser",
+      },
+      {
+        createdBy: "user",
+        creationSource: "web",
+        delegatedCompletion: { taskId: "node-1" },
+        text: "Run $agent-browser",
+      },
+      {
+        createdBy: "user",
+        creationSource: "web",
+        notification: { kind: "resume" },
+        text: "Run $agent-browser",
+      },
+    ] as const;
+    for (const message of blockedSources) {
+      expect(isHumanOriginTurnMessage(message)).toBe(false);
+      expect(extractHumanJitSkillMentions(message)).toEqual([]);
+    }
+
+    // Composer detection returns only unlisted skills under allowlist templates
+    expect(
+      findJitUnlockableComposerSkills({
+        text: "Check with $test-t3-app and $secret-skill",
+        template: BUILTIN_ENVIRONMENT_TEMPLATES["browser-qa"],
+      }),
+    ).toEqual(["secret-skill"]);
+    // Once pinned in threadOverrides.skills, it is no longer a one-turn JIT unlock
+    expect(
+      findJitUnlockableComposerSkills({
+        text: "Check with $test-t3-app and $secret-skill",
+        template: BUILTIN_ENVIRONMENT_TEMPLATES["browser-qa"],
+        threadOverrides: { skills: { "secret-skill": true } },
+      }),
+    ).toEqual([]);
+    // Inherit templates do not report JIT unlocks
+    expect(
+      findJitUnlockableComposerSkills({
+        text: "Check with $secret-skill",
+        template: BUILTIN_ENVIRONMENT_TEMPLATES.default,
+      }),
+    ).toEqual([]);
   });
 });

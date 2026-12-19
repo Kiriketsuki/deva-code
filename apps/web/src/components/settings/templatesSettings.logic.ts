@@ -421,6 +421,58 @@ export function buildNextThreadToolOverrides(input: {
   };
 }
 
+/**
+ * Returns the next `ThreadToolOverrides` with `skillName` pinned to `true` for the thread.
+ * Preserves existing `templateId`, `mcpServers`, and other `skills` entries without mutating inputs.
+ */
+export function buildNextThreadSkillOverrides(input: {
+  readonly currentOverrides: ThreadToolOverrides | undefined;
+  readonly skillName: string;
+}): ThreadToolOverrides {
+  const normalizedTarget = input.skillName.toLowerCase();
+  const nextSkills: Record<string, boolean> = {};
+  for (const [name, enabled] of Object.entries(input.currentOverrides?.skills ?? {})) {
+    if (name.toLowerCase() !== normalizedTarget) {
+      nextSkills[name] = enabled;
+    }
+  }
+  nextSkills[input.skillName] = true;
+  return {
+    ...(input.currentOverrides?.templateId !== undefined
+      ? { templateId: input.currentOverrides.templateId }
+      : {}),
+    ...(input.currentOverrides?.mcpServers !== undefined
+      ? { mcpServers: { ...input.currentOverrides.mcpServers } }
+      : {}),
+    skills: nextSkills,
+  };
+}
+
+/**
+ * Builds the `ThreadToolOverrides` payload from draft thread state (`templateId` and
+ * `skillOverrides`) for `thread.create` and JIT skill unlock checks. Returns `undefined` when empty.
+ */
+export function buildDraftThreadToolOverrides(
+  draft:
+    | {
+        readonly templateId?: EnvironmentTemplateId | undefined;
+        readonly skillOverrides?: Readonly<Record<string, boolean>> | undefined;
+      }
+    | null
+    | undefined,
+): ThreadToolOverrides | undefined {
+  if (!draft) return undefined;
+  const skillEntries = Object.entries(draft.skillOverrides ?? {});
+  const hasSkills = skillEntries.length > 0;
+  if (draft.templateId === undefined && !hasSkills) {
+    return undefined;
+  }
+  return {
+    ...(draft.templateId !== undefined ? { templateId: draft.templateId } : {}),
+    ...(hasSkills ? { skills: Object.fromEntries(skillEntries) } : {}),
+  };
+}
+
 /** Whether a thread is using a non-`default` environment template (warranting an active badge). */
 export function isNonDefaultTemplate(templateId: EnvironmentTemplateId | undefined): boolean {
   return templateId !== undefined && templateId !== DEFAULT_ENVIRONMENT_TEMPLATE_ID;

@@ -169,6 +169,7 @@ import type { ProviderInstanceEntry } from "../../providerInstances";
 import type { SessionPhase } from "../../types";
 import type { DraftSessionState } from "../../composerDraftStore";
 import { draftSendGroup } from "../../lib/draftThreadGroup";
+import { buildDraftThreadToolOverrides } from "../settings/templatesSettings.logic";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import type { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
 import type { useDraftEnvironmentRouting } from "./useDraftEnvironmentRouting";
@@ -1658,7 +1659,13 @@ export function useComposerSend(input: ComposerSendInput) {
     let turnStartSucceeded = false;
     if (failure === null && turnAttachmentsResult._tag === "Success") {
       const sendGroup = draftSendGroup(draftThread?.group, environmentId);
-      const draftTemplateId = isLocalDraftThread ? draftThread?.templateId : undefined;
+      const liveDraftSession =
+        isLocalDraftThread && draftId !== null
+          ? (useComposerDraftStore.getState().getDraftSession(draftId) ?? draftThread)
+          : draftThread;
+      const draftToolOverrides = isLocalDraftThread
+        ? buildDraftThreadToolOverrides(liveDraftSession)
+        : undefined;
       const bootstrap =
         isLocalDraftThread || prepareWorktree
           ? {
@@ -1674,9 +1681,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       worktreePath: activeThread.worktreePath,
                       createdAt: activeThread.createdAt,
                       ...(sendGroup ? { group: sendGroup } : {}),
-                      ...(draftTemplateId
-                        ? { toolOverrides: { templateId: draftTemplateId } }
-                        : {}),
+                      ...(draftToolOverrides ? { toolOverrides: draftToolOverrides } : {}),
                     },
                   }
                 : {

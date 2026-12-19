@@ -8,10 +8,13 @@ import {
   type EnvironmentTemplate,
   type EnvironmentTemplateId,
   isBuiltInEnvironmentTemplateId,
+  type OrchestrationV2Actor,
+  type OrchestrationV2CreationSource,
   type ProjectId,
   type ServerSettings,
   type ThreadToolOverrides,
 } from "@deva/contracts";
+import { extractInlineSkillMentions } from "./inlineSkills.ts";
 
 /**
  * Maps every registered Deva MCP tool name in `McpHttpServer.layerTools` to its owning toolkit.
@@ -480,4 +483,79 @@ export function suggestCustomTemplateId(
     const candidate = `${base.slice(0, 48 - String(suffix).length - 1)}-${suffix}`;
     if (isAvailable(candidate)) return candidate;
   }
+}
+
+export interface HumanOriginTurnMessage {
+  readonly createdBy: OrchestrationV2Actor;
+  readonly creationSource: OrchestrationV2CreationSource;
+  readonly scheduledTaskId?: unknown;
+  readonly senderThreadId?: unknown;
+  readonly linkedSender?: unknown;
+  readonly delegatedCompletion?: unknown;
+  readonly notification?: unknown;
+}
+
+/**
+ * True only for direct human web/mobile composer sends; rejects agent, MCP, scheduled,
+ * system, cross-thread, and peer-linked turns so prompt injection cannot unlock skills.
+ */
+export function isHumanOriginTurnMessage(
+  message: HumanOriginTurnMessage | null | undefined,
+): boolean {
+  if (message == null) return false;
+  return (
+    message.createdBy === "user" &&
+    (message.creationSource === "web" || message.creationSource === "mobile") &&
+    message.scheduledTaskId === undefined &&
+    message.senderThreadId === undefined &&
+    message.linkedSender === undefined &&
+    message.delegatedCompletion === undefined &&
+    message.notification === undefined
+  );
+}
+
+/** Extracts explicit `$skill` mentions only for direct human web/mobile messages. */
+export function extractHumanJitSkillMentions(
+  message: (HumanOriginTurnMessage & { readonly text: string }) | null | undefined,
+): ReadonlyArray<string> {
+  if (message == null || !isHumanOriginTurnMessage(message)) return [];
+  return extractInlineSkillMentions(message.text);
+}
+
+/**
+ * Returns explicit `$skill` mentions in `text` that are currently blocked by an allowlist
+ * template (and not already enabled via project/thread overrides) so the composer can show
+ * a one-turn JIT unlock notice and a "Keep for this thread" action.
+ */
+export function findJitUnlockableComposerSkills(input: {
+  readonly text: string;
+  readonly template: Pick<EnvironmentTemplate, "mode" | "skills">;
+  readonly baselineDisabledSkills?: ReadonlyArray<string> | undefined;
+  readonly projectDisabledSkills?: Readonly<Record<string, boolean>> | undefined;
+  readonly threadOverrides?: ThreadToolOverrides | undefined;
+}): ReadonlyArray<string> {
+  if (input.template.mode !== "allowlist" || input.template.skills.includeNativeSkills) {
+    return [];
+  }
+  const mentions = extractInlineSkillMentions(input.text);
+  if (mentions.length === 0) return [];
+  const baselineDisabled = new Set(
+    (input.baselineDisabledSkills ?? []).map((name) => name.toLowerCase()),
+  );
+  const allowed = new Set<string>();
+  for (const name of input.template.skills.allowlist) {
+    const key = name.toLowerCase();
+    if (!baselineDisabled.has(key)) allowed.add(key);
+  }
+  for (const [name, off] of Object.entries(input.projectDisabledSkills ?? {})) {
+    const key = name.toLowerCase();
+    if (off) allowed.delete(key);
+    else allowed.add(key);
+  }
+  for (const [name, on] of Object.entries(input.threadOverrides?.skills ?? {})) {
+    const key = name.toLowerCase();
+    if (on) allowed.add(key);
+    else allowed.delete(key);
+  }
+  return mentions.filter((name) => !allowed.has(name.toLowerCase()));
 }

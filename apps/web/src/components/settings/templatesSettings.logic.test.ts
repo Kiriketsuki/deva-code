@@ -4,11 +4,16 @@ import {
   DEVA_TOOLKIT_IDS,
   type EnvironmentTemplate,
 } from "@deva/contracts";
-import { estimateTemplateStartupBudget } from "@deva/shared/environmentTemplates";
+import {
+  estimateTemplateStartupBudget,
+  findJitUnlockableComposerSkills,
+} from "@deva/shared/environmentTemplates";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   DEVA_TOOLKIT_META,
+  buildDraftThreadToolOverrides,
+  buildNextThreadSkillOverrides,
   buildNextThreadToolOverrides,
   countKnownProviderSkills,
   createBlankTemplateDraft,
@@ -237,5 +242,69 @@ describe("templatesSettings.logic", () => {
     expect(isNonDefaultTemplate(undefined)).toBe(false);
     expect(isNonDefaultTemplate(DEFAULT_ENVIRONMENT_TEMPLATE_ID)).toBe(false);
     expect(isNonDefaultTemplate("coder")).toBe(true);
+  });
+
+  it("pins a JIT-unlocked skill onto ThreadToolOverrides while preserving templateId, mcpServers, and base template", () => {
+    const baseTemplate = BUILTIN_ENVIRONMENT_TEMPLATES.minimal;
+    const baseAllowlistBefore = [...baseTemplate.skills.allowlist];
+    const currentOverrides = {
+      templateId: "minimal",
+      mcpServers: { github: true },
+      skills: { existing: false, Playwright: false },
+    };
+
+    const beforePin = findJitUnlockableComposerSkills({
+      text: "Run $playwright and $agent-browser against this page",
+      template: baseTemplate,
+      threadOverrides: currentOverrides,
+    });
+    expect(beforePin).toEqual(["playwright", "agent-browser"]);
+
+    const nextOverrides = buildNextThreadSkillOverrides({
+      currentOverrides,
+      skillName: "playwright",
+    });
+
+    expect(nextOverrides).toEqual({
+      templateId: "minimal",
+      mcpServers: { github: true },
+      skills: { existing: false, playwright: true },
+    });
+    // Neither the previous overrides object nor the base template is mutated.
+    expect(currentOverrides.skills).toEqual({ existing: false, Playwright: false });
+    expect(nextOverrides.mcpServers).not.toBe(currentOverrides.mcpServers);
+    expect(baseTemplate.skills.allowlist).toEqual(baseAllowlistBefore);
+
+    // Once pinned, findJitUnlockableComposerSkills immediately excludes the pinned skill.
+    const afterPin = findJitUnlockableComposerSkills({
+      text: "Run $playwright and $agent-browser against this page",
+      template: baseTemplate,
+      threadOverrides: nextOverrides,
+    });
+    expect(afterPin).toEqual(["agent-browser"]);
+  });
+
+  it("builds draft ThreadToolOverrides including both templateId and pinned skills", () => {
+    expect(buildDraftThreadToolOverrides(null)).toBeUndefined();
+    expect(buildDraftThreadToolOverrides({})).toBeUndefined();
+    expect(buildDraftThreadToolOverrides({ templateId: "coder" })).toEqual({
+      templateId: "coder",
+    });
+    expect(
+      buildDraftThreadToolOverrides({
+        skillOverrides: { "agent-browser": true },
+      }),
+    ).toEqual({
+      skills: { "agent-browser": true },
+    });
+    expect(
+      buildDraftThreadToolOverrides({
+        templateId: "minimal",
+        skillOverrides: { "agent-browser": true, playwright: true },
+      }),
+    ).toEqual({
+      templateId: "minimal",
+      skills: { "agent-browser": true, playwright: true },
+    });
   });
 });

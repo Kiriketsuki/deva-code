@@ -62,6 +62,7 @@ export function usePendingTaskListActions(
                     clearComposerDraftContent(pendingTask.draftKey, {
                       clearModelSelection: true,
                       clearWorkspaceSelection: true,
+                      clearToolOverrides: true,
                     }),
                   () => true,
                 );

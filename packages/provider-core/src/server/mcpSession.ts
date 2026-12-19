@@ -43,6 +43,8 @@ export interface McpProviderSessionSkillPolicy {
   readonly allowedSkills: ReadonlyArray<string>;
   readonly allowedSkillTags: ReadonlyArray<string>;
   readonly includeNativeSkills: boolean;
+  /** Human-invoked `$skill` names temporarily unlocked for this turn only (never mutates template). */
+  readonly jitUnlockedSkills?: ReadonlyArray<string>;
 }
 
 /**

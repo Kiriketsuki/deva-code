@@ -5,6 +5,7 @@ import {
 } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@deva/shared/model";
 import { projectComposerContextForProvider } from "@deva/shared/composerContextReferences";
+import { extractHumanJitSkillMentions } from "@deva/shared/environmentTemplates";
 import { expandAssistantCitationsForProvider } from "@deva/shared/assistantCitations";
 import {
   CommandId,
@@ -1569,6 +1570,7 @@ export const layer: Layer.Layer<
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
+      const jitUnlockedSkills = extractHumanJitSkillMentions(providerMessage);
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
@@ -1576,6 +1578,7 @@ export const layer: Layer.Layer<
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
           expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
+          ...(jitUnlockedSkills.length === 0 ? {} : { jitUnlockedSkills }),
           ...(existingSessionProjection === undefined
             ? {}
             : { resumeFromSession: existingSessionProjection }),

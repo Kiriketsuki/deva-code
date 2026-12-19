@@ -270,6 +270,8 @@ export interface ProviderSessionManagerV2Shape {
     readonly resumeFromSession?: OrchestrationV2ProviderSession;
     readonly initialNativeThreadId?: string;
     readonly initialProviderItemIdentityVersion?: 2;
+    /** Explicit `$skill` mentions from a direct human turn to unlock for this turn only. */
+    readonly jitUnlockedSkills?: ReadonlyArray<string>;
   }) => Effect.Effect<ProviderAdapter.ProviderAdapterSessionRuntime, ProviderSessionManagerV2Error>;
   /** Refuses, before any workspace change, a session `open` would refuse for its driver. */
   readonly checkCompatible: (input: {
@@ -591,7 +593,7 @@ export const layerWithOptions = (
             Effect.orElseSucceed(() => false),
           );
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
-        function* (threadId: ThreadId) {
+        function* (threadId: ThreadId, jitUnlockedSkills?: ReadonlyArray<string>) {
           if (Option.isNone(serverSettings))
             return {
               mcpProject: undefined,
@@ -614,7 +616,9 @@ export const layerWithOptions = (
               mcpProject,
               tools: yield* withEnvironmentReferences(
                 threadId,
-                resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
+                resolveAgentTools(settings, thread.projectId, thread.toolOverrides, {
+                  jitUnlockedSkills,
+                }),
               ),
             };
           }).pipe(
@@ -641,9 +645,30 @@ export const layerWithOptions = (
                   ),
                   Effect.orElseSucceed(() => []),
                 );
+                // Fail closed: strip any one-turn JIT unlocks from cached policy on read errors.
+                const fallbackMeta =
+                  lastTools?.skillPolicy?.jitUnlockedSkills !== undefined &&
+                  lastTools.skillPolicy.jitUnlockedSkills.length > 0
+                    ? (() => {
+                        const jitSet = new Set(
+                          lastTools.skillPolicy.jitUnlockedSkills.map((name) => name.toLowerCase()),
+                        );
+                        const { jitUnlockedSkills: _dropped, ...basePolicy } =
+                          lastTools.skillPolicy;
+                        return {
+                          ...lastTools,
+                          skillPolicy: {
+                            ...basePolicy,
+                            allowedSkills: basePolicy.allowedSkills.filter(
+                              (name) => !jitSet.has(name.toLowerCase()),
+                            ),
+                          },
+                        };
+                      })()
+                    : lastTools;
                 return {
                   mcpProject: undefined,
-                  tools: agentTools([], [...lastKnown, ...threadOff], serversOff, lastTools),
+                  tools: agentTools([], [...lastKnown, ...threadOff], serversOff, fallbackMeta),
                 };
               }),
             ),
@@ -807,12 +832,13 @@ export const layerWithOptions = (
       const prepareMcpSession = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
+        jitUnlockedSkills?: ReadonlyArray<string>,
       ): Effect.Effect<PreparedMcpCredential> =>
         mcpPrepareLock.withLock(
           threadId,
           Effect.gen(function* () {
             // Live providers build MCP clients once; reuse credentials across workspace handoffs.
-            const { mcpProject, tools } = yield* agentAccessSettings(threadId);
+            const { mcpProject, tools } = yield* agentAccessSettings(threadId, jitUnlockedSkills);
             const capabilities = new Set<import("../mcp/McpInvocationContext.ts").McpCapability>([
               "orchestration",
               "worktree",
@@ -2219,6 +2245,7 @@ export const layerWithOptions = (
         readonly providerSessionId: ProviderSessionId;
         readonly threadId: ThreadId;
         readonly providerInstanceId: ProviderInstanceId;
+        readonly jitUnlockedSkills?: ReadonlyArray<string>;
       }) =>
         Effect.suspend(() => {
           let attachedTo: ProviderAdapter.ProviderAdapterSessionRuntime | undefined;
@@ -2238,7 +2265,11 @@ export const layerWithOptions = (
               Effect.uninterruptible,
             );
             if (attached !== undefined) {
-              const prepared = yield* prepareMcpSession(input.threadId, input.providerInstanceId);
+              const prepared = yield* prepareMcpSession(
+                input.threadId,
+                input.providerInstanceId,
+                input.jitUnlockedSkills,
+              );
               preparedForCleanup = prepared;
               const recorded = yield* Ref.modify(sessions, (current) => {
                 const key = sessionKey(input.providerSessionId);
@@ -3690,7 +3721,8 @@ export const layerWithOptions = (
                 const previousFingerprint = existing.toolsFingerprintByThread.get(input.threadId);
                 const currentToolsFingerprint =
                   attached && previousFingerprint !== undefined
-                    ? (yield* agentAccessSettings(input.threadId)).tools.fingerprint
+                    ? (yield* agentAccessSettings(input.threadId, input.jitUnlockedSkills)).tools
+                        .fingerprint
                     : undefined;
                 const toolsStale =
                   previousFingerprint !== undefined &&
@@ -3722,6 +3754,7 @@ export const layerWithOptions = (
                     const refreshed = yield* prepareMcpSession(
                       input.threadId,
                       existing.runtime.instanceId,
+                      input.jitUnlockedSkills,
                     );
                     if (refreshed.mcpCredentialId !== undefined) {
                       dropMcpCredentialReservation(input.threadId, refreshed.mcpCredentialId);
@@ -3749,6 +3782,9 @@ export const layerWithOptions = (
                     providerSessionId: input.providerSessionId,
                     threadId: input.threadId,
                     providerInstanceId: existing.runtime.instanceId,
+                    ...(input.jitUnlockedSkills === undefined
+                      ? {}
+                      : { jitUnlockedSkills: input.jitUnlockedSkills }),
                   });
                   yield* touchActivity(input.providerSessionId);
                   return existing.exposedRuntime;
@@ -3760,6 +3796,7 @@ export const layerWithOptions = (
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,
+                input.jitUnlockedSkills,
               );
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;

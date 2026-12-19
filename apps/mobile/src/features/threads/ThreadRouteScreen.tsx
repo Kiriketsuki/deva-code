@@ -1387,6 +1387,8 @@ function ThreadRouteContent(
   };
   const startLocalThread = useAtomCommand(threadEnvironment.startTurn, "work locally");
   const localResendBusy = useRef(false);
+  const currentToolOverrides =
+    selectedThreadDetail?.thread.toolOverrides ?? selectedThread?.source.toolOverrides;
   const setupMessage = selectedThreadDetail?.messages.find((message) => message.role === "user");
   const handleWorkLocally = async () => {
     if (!selectedThread || !selectedThreadProject || !setupMessage || localResendBusy.current)
@@ -1416,9 +1418,7 @@ function ThreadRouteContent(
           modelSelection: selectedThread.modelSelection,
           runtimeMode: selectedThread.runtimeMode,
           interactionMode: selectedThread.interactionMode,
-          ...(selectedThread.source.toolOverrides === undefined
-            ? {}
-            : { toolOverrides: selectedThread.source.toolOverrides }),
+          ...(currentToolOverrides === undefined ? {} : { toolOverrides: currentToolOverrides }),
           workspaceMode: "local",
           branch: null,
           worktreePath: null,
@@ -1693,6 +1693,7 @@ function ThreadRouteContent(
         activePendingUserInputAnswers={requests.activePendingUserInputAnswers}
         respondingUserInputId={requests.respondingUserInputId}
         connectionStateLabel={routeConnectionState}
+        threadToolOverrides={currentToolOverrides}
         historyControls={historyControls}
         activeThreadBusy={composer.activeThreadBusy}
         canStopThread={stopTarget !== null}
