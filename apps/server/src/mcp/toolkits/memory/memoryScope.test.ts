@@ -267,6 +267,103 @@ it.effect("R2: a write without an account lands in the session account, never `p
   }),
 );
 
+it.effect("R2: a write by id needs a session account and refuses a record of another account", () =>
+  Effect.gen(function* () {
+    const repoDir = makeTempDir("deva-mcp-scope-by-id-");
+    try {
+      yield* Effect.gen(function* () {
+        const bare = makeScope(true);
+        const aurrigo = makeScope(true, { cwd: null, configDir: null, envAccount: "aurrigo" });
+        const personal = makeScope(true, { cwd: null, configDir: null, envAccount: "personal" });
+
+        const addFact = (name: string) =>
+          callTool(
+            "deva_fact_add",
+            { type: "project", name, body: "b", account: "personal", repo: "RepoQ" },
+            bare,
+          ).pipe(Effect.map((result) => body<{ fact: { id: string } }>(result).fact.id));
+        const predict = (name: string) =>
+          callTool(
+            "deva_sim_predict",
+            {
+              problem: name,
+              newProblemName: name,
+              author: "a@host",
+              what: "Guess the cause",
+              account: "personal",
+              repo: "RepoQ",
+            },
+            bare,
+          ).pipe(
+            Effect.map(
+              (result) => body<{ attempt: { id: string; problem: string } }>(result).attempt,
+            ),
+          );
+        const factA = yield* addFact("Fact A");
+        const factB = yield* addFact("Fact B");
+        const attempt = yield* predict("problem one");
+        const other = yield* predict("problem two");
+        const { sirkeId } = body<{ loop: { sirkeId: string } }>(
+          yield* callTool(
+            "deva_sirke_open",
+            { title: "t", author: "a@host", summary: "s", account: "personal", repo: "RepoQ" },
+            bare,
+          ),
+        ).loop;
+
+        const sirkeBase = { sirkeId, depth: 1, author: "j@host", summary: "s", evidence: ["e"] };
+        const byId = [
+          ["deva_fact_retire", { id: factA, reason: "r" }],
+          ["deva_fact_link", { fromId: factA, toId: factB, edgeType: "relates_to" }],
+          [
+            "deva_sim_observe",
+            { attempt: attempt.id, judge: "j@host", evidence: "e", passed: 1, total: 1 },
+          ],
+          ["deva_sim_merge", { from: other.problem, into: attempt.problem }],
+          ["deva_sirke_verdict", { ...sirkeBase, depth: 0, status: "no-go", findings: ["f"] }],
+          ["deva_sirke_spoke", { ...sirkeBase, axis: "A", status: "passed" }],
+          ["deva_sirke_compare", { ...sirkeBase, scores: { A: 1 } }],
+          ["deva_sirke_decide", { ...sirkeBase, status: "winner", winnerRecordId: "x" }],
+          ["deva_sirke_escalate", { ...sirkeBase, bestRecordId: "x" }],
+        ] as const;
+
+        for (const [tool, args] of byId) {
+          const noSession = declaredFailure(yield* callTool(tool, args, bare));
+          expect(JSON.stringify(noSession), `${tool} bare`).toContain("No Kioku account");
+          const foreign = declaredFailure(yield* callTool(tool, args, aurrigo));
+          expect(JSON.stringify(foreign), `${tool} foreign`).toContain("another Kioku account");
+        }
+
+        // The refusals changed nothing.
+        const facts = body<{ facts: ReadonlyArray<Scoped> }>(
+          yield* callTool("deva_fact_list", {}, personal),
+        );
+        expect(facts.facts).toHaveLength(2);
+        const status = body<{ records: ReadonlyArray<unknown> }>(
+          yield* callTool("deva_sirke_status", { sirkeId }, personal),
+        );
+        expect(status.records).toHaveLength(1);
+
+        // The owning account still writes by id, and the record keeps its own scope.
+        const retired = body<{ fact: Scoped & { status: string } }>(
+          yield* callTool("deva_fact_retire", { id: factA, reason: "r" }, personal),
+        );
+        expect(retired.fact).toMatchObject({ account: "personal", status: "retired" });
+        const spoke = yield* callTool(
+          "deva_sirke_spoke",
+          { ...sirkeBase, axis: "A", status: "passed" },
+          personal,
+        );
+        expect(spoke.isError).toBe(false);
+      }).pipe(
+        Effect.provide(makeMemoryMcpLayer({ kiokuRepoDir: repoDir, kiokuMemoryEnabled: true })),
+      );
+    } finally {
+      NodeFS.rmSync(repoDir, { recursive: true, force: true });
+    }
+  }),
+);
+
 it.effect("R1: a CLAUDE_CONFIG_DIR session in a personal checkout gets only aurrigo facts", () =>
   Effect.gen(function* () {
     const root = makeTempDir("deva-mcp-scope-r1-");
@@ -305,12 +402,23 @@ it.effect("R1: a CLAUDE_CONFIG_DIR session in a personal checkout gets only aurr
         );
         expect(added.fact).toMatchObject({ account: "aurrigo", repo: "RepoQ" });
 
+        // Account and repo default independently: an explicit account keeps the checkout repo.
+        const explicit = body<{ fact: Scoped }>(
+          yield* callTool(
+            "deva_fact_add",
+            { type: "project", name: "Explicit account", body: "b", account: "personal" },
+            viaConfigDir,
+          ),
+        );
+        expect(explicit.fact).toMatchObject({ account: "personal", repo: "RepoQ" });
+
         // Control: the same checkout with no config directory is the personal account.
         const personal = body<{ facts: ReadonlyArray<Scoped> }>(
           yield* callTool("deva_fact_list", {}, session(null)),
         );
         expect(accounts(personal.facts)).toEqual(["personal"]);
         expect(personal.facts.map((fact) => fact.name).toSorted()).toEqual([
+          "Explicit account",
           "Shared topic personal",
           "Shared topic personal global",
         ]);

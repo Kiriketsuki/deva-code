@@ -9092,7 +9092,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     .getKiokuMemoryContext({
                       cwd: turnInput.runtimePolicy.cwd,
                       providerInstanceId: adapterOptions.instanceId,
-                      configDir: adapterOptions.settings.homePath.trim() || null,
+                      // `settings.homePath` is the effective home, which a managed or shadow
+                      // layout changes. The host reads the configured one, like the MCP tools.
                       envAccount: kiokuEnvAccount(adapterOptions.environment),
                     })
                     .pipe(Effect.orElseSucceed(() => undefined))

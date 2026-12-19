@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import type { KiokuMemoryError } from "../../../memory/KiokuMemoryError.ts";
 import * as KiokuMemoryService from "../../../memory/KiokuMemoryService.ts";
 import * as SirkeEngineService from "../../../memory/SirkeEngineService.ts";
+import { resolveProblemAlias, type FoldedKiokuState } from "../../../memory/kiokuState.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { MemoryToolkit } from "./tools.ts";
@@ -84,8 +85,8 @@ const noAccount = new OrchestratorMcpFailure({
 
 /**
  * The calling thread's own scope, or `null` when no account resolves.
- * An explicit `account` argument wins and leaves the repo to the caller, because the caller's
- * checkout says nothing about another account's repos.
+ * An explicit `account` argument wins. The account and the repo default independently, so the
+ * repo still comes from the caller's checkout unless `repo` is passed.
  */
 const callerScope = Effect.fn("MemoryHandlers.callerScope")(function* (args: ScopeArguments) {
   const invocation = yield* McpInvocationContext.McpInvocationContext;
@@ -97,7 +98,7 @@ const callerScope = Effect.fn("MemoryHandlers.callerScope")(function* (args: Sco
       repo: args.repo,
       envAccount: session?.envAccount ?? null,
       configDir: session?.configDir ?? null,
-      cwd: args.account === undefined ? (session?.cwd ?? null) : null,
+      cwd: session?.cwd ?? null,
     })
     .pipe(Effect.mapError(toFailure));
 });
@@ -143,6 +144,66 @@ const withReadScope = <
       return scope === null ? Effect.succeed(empty) : run(applyScope(input, scope));
     }),
   );
+
+const foreignRecord = (kind: string, id: string) =>
+  new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message: `${kind} ${id} belongs to another Kioku account than this session.`,
+  });
+
+/**
+ * A write by id keeps the scope of the record it changes. It still needs a session account,
+ * and that account must own every record it names, or an id would reach across accounts.
+ * An id that does not exist passes through, so the service reports its own `not_found`.
+ */
+const withOwnedRecords = <A, R>(
+  args: ScopeArguments,
+  owned: (state: FoldedKiokuState) => ReadonlyArray<{
+    readonly kind: string;
+    readonly id: string;
+    readonly account: string | undefined;
+  }>,
+  run: Effect.Effect<A, OrchestratorMcpFailure, R>,
+) =>
+  kiokuMemoryOn.pipe(
+    Effect.andThen(callerScope(args)),
+    Effect.flatMap((scope) =>
+      scope === null
+        ? Effect.fail(noAccount)
+        : KiokuMemoryService.KiokuMemoryService.pipe(
+            Effect.flatMap((memory) => memory.loadFoldedState()),
+            Effect.mapError(toFailure),
+            Effect.flatMap((loaded) => {
+              const foreign = (loaded === null ? [] : owned(loaded.state)).find(
+                (record) => record.account !== undefined && record.account !== scope.account,
+              );
+              return foreign === undefined
+                ? run
+                : Effect.fail(foreignRecord(foreign.kind, foreign.id));
+            }),
+          ),
+    ),
+  );
+
+const factOwner = (state: FoldedKiokuState, id: string) => ({
+  kind: "Fact",
+  id,
+  account: state.facts.get(id)?.account,
+});
+
+const problemOwner = (state: FoldedKiokuState, id: string) => {
+  const resolved = resolveProblemAlias(state.aliases, id.trim());
+  return { kind: "Problem", id, account: state.problems.get(resolved)?.account };
+};
+
+const sirkeOwner = (state: FoldedKiokuState, id: string) => ({
+  kind: "Sirke loop",
+  id,
+  account: state.sirkeLoops.get(id)?.account,
+});
+
+const withSirkeOwner = <A, R>(sirkeId: string, run: Effect.Effect<A, OrchestratorMcpFailure, R>) =>
+  withOwnedRecords({}, (state) => [sirkeOwner(state, sirkeId)], run);
 
 const sirkeNotFound = (sirkeId: string) =>
   new OrchestratorMcpFailure({
@@ -236,12 +297,20 @@ export const layer = McpToolAccess.toLayer(MemoryToolkit, {
   ),
   deva_fact_retire: McpToolAccess.writes(
     (input) =>
-      withMemory((memory) => memory.retireFact(input)).pipe(Effect.map((fact) => ({ fact }))),
+      withOwnedRecords(
+        input,
+        (state) => [factOwner(state, input.id)],
+        withMemory((memory) => memory.retireFact(input)),
+      ).pipe(Effect.map((fact) => ({ fact }))),
     { linkedCallers },
   ),
   deva_fact_link: McpToolAccess.writes(
     (input) =>
-      withMemory((memory) => memory.linkFacts(input)).pipe(Effect.map((link) => ({ link }))),
+      withOwnedRecords(
+        input,
+        (state) => [factOwner(state, input.fromId), factOwner(state, input.toId)],
+        withMemory((memory) => memory.linkFacts(input)),
+      ).pipe(Effect.map((link) => ({ link }))),
     { linkedCallers },
   ),
   deva_fact_unlink: McpToolAccess.writes(
@@ -270,9 +339,17 @@ export const layer = McpToolAccess.toLayer(MemoryToolkit, {
   ),
   deva_sim_observe: McpToolAccess.writes(
     (input) =>
-      withMemory((memory) => memory.observeAttempt(input)).pipe(
-        Effect.map((attempt) => ({ attempt })),
-      ),
+      withOwnedRecords(
+        input,
+        (state) => [
+          {
+            kind: "Attempt",
+            id: input.attempt,
+            account: state.attempts.get(input.attempt)?.account,
+          },
+        ],
+        withMemory((memory) => memory.observeAttempt(input)),
+      ).pipe(Effect.map((attempt) => ({ attempt }))),
     { linkedCallers },
   ),
   deva_sim_pending: McpToolAccess.reads((input) =>
@@ -282,9 +359,11 @@ export const layer = McpToolAccess.toLayer(MemoryToolkit, {
   ),
   deva_sim_merge: McpToolAccess.writes(
     (input) =>
-      withMemory((memory) => memory.mergeProblems(input)).pipe(
-        Effect.map((problem) => ({ problem })),
-      ),
+      withOwnedRecords(
+        input,
+        (state) => [problemOwner(state, input.from), problemOwner(state, input.into)],
+        withMemory((memory) => memory.mergeProblems(input)),
+      ).pipe(Effect.map((problem) => ({ problem }))),
     { linkedCallers },
   ),
   deva_sirke_open: McpToolAccess.writes(
@@ -308,25 +387,42 @@ export const layer = McpToolAccess.toLayer(MemoryToolkit, {
   ),
   deva_sirke_verdict: McpToolAccess.writes(
     (input) =>
-      withSirke((sirke) => sirke.verdict(input)).pipe(Effect.map((record) => ({ record }))),
+      withSirkeOwner(
+        input.sirkeId,
+        withSirke((sirke) => sirke.verdict(input)),
+      ).pipe(Effect.map((record) => ({ record }))),
     { linkedCallers },
   ),
   deva_sirke_spoke: McpToolAccess.writes(
-    (input) => withSirke((sirke) => sirke.spoke(input)).pipe(Effect.map((record) => ({ record }))),
+    (input) =>
+      withSirkeOwner(
+        input.sirkeId,
+        withSirke((sirke) => sirke.spoke(input)),
+      ).pipe(Effect.map((record) => ({ record }))),
     { linkedCallers },
   ),
   deva_sirke_compare: McpToolAccess.writes(
     (input) =>
-      withSirke((sirke) => sirke.compare(input)).pipe(Effect.map((record) => ({ record }))),
+      withSirkeOwner(
+        input.sirkeId,
+        withSirke((sirke) => sirke.compare(input)),
+      ).pipe(Effect.map((record) => ({ record }))),
     { linkedCallers },
   ),
   deva_sirke_decide: McpToolAccess.writes(
-    (input) => withSirke((sirke) => sirke.decide(input)).pipe(Effect.map((record) => ({ record }))),
+    (input) =>
+      withSirkeOwner(
+        input.sirkeId,
+        withSirke((sirke) => sirke.decide(input)),
+      ).pipe(Effect.map((record) => ({ record }))),
     { linkedCallers },
   ),
   deva_sirke_escalate: McpToolAccess.writes(
     (input) =>
-      withSirke((sirke) => sirke.escalate(input)).pipe(Effect.map((record) => ({ record }))),
+      withSirkeOwner(
+        input.sirkeId,
+        withSirke((sirke) => sirke.escalate(input)),
+      ).pipe(Effect.map((record) => ({ record }))),
     { linkedCallers },
   ),
   deva_sirke_status: McpToolAccess.reads(sirkeStatus),
