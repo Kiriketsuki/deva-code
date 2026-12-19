@@ -8,7 +8,12 @@ import {
   threadTitleActions,
   threadTitleDeadline,
 } from "@deva/client-runtime/state/thread-list";
-import { AuthOrchestrationOperateScope, EnvironmentId } from "@deva/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
+  EnvironmentId,
+} from "@deva/contracts";
+import { resolveEffectiveEnvironmentTemplate } from "@deva/shared/environmentTemplates";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 
@@ -163,11 +168,26 @@ export function ThreadHeader(props: {
       : (gitMenu ?? props.activityMenu);
   const menus = [threadMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu != null);
 
+  const activeTemplate =
+    props.thread && serverConfig
+      ? resolveEffectiveEnvironmentTemplate(
+          serverConfig.settings,
+          props.thread.projectId,
+          props.thread.source.toolOverrides,
+        )
+      : null;
+  const headerSubtitle =
+    !props.subtitleAccent &&
+    activeTemplate !== null &&
+    activeTemplate.id !== DEFAULT_ENVIRONMENT_TEMPLATE_ID
+      ? [props.subtitle, activeTemplate.name].filter(Boolean).join(" · ")
+      : props.subtitle;
+
   const bar = (
     <AppBar
       title={props.title}
       titleMenu={{ items: titleMenu, paneWidth: panes.contentPaneWidth }}
-      subtitle={props.subtitle}
+      subtitle={headerSubtitle}
       subtitleAccent={props.subtitleAccent}
       onBackToList={goBack}
       backInSplitView={

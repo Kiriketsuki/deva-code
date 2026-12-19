@@ -4,13 +4,17 @@ import type { ProviderInstanceEntry } from "../../providerInstances";
 import { type AppModelOption } from "../../modelSelection";
 import { useGT, useMessages } from "gt-react";
 import { CircleAlertIcon } from "lucide-react";
-import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
+import {
+  CompactComposerControlsMenu,
+  type ComposerTemplatePickerConfig,
+} from "./CompactComposerControlsMenu";
 import { ComposerControl } from "./ComposerControl";
 import {
   ComposerFooterModeControls,
   ComposerModelPicker,
   type RuntimeModeOption,
 } from "./ComposerFooterControls";
+import { TemplatePickerControl } from "./TemplatePickerControl";
 import {
   type EnvironmentId,
   type ModelSelection,
@@ -88,6 +92,7 @@ export function ComposerControlsBar(props: {
   onModelPickerOpenChange: (open: boolean) => void;
   modelPickerIconClassName: string | undefined;
   getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
+  templatePicker?: ComposerTemplatePickerConfig | undefined;
 }) {
   const {
     environmentId,
@@ -133,16 +138,10 @@ export function ComposerControlsBar(props: {
     onModelPickerOpenChange,
     modelPickerIconClassName,
     getModelDisabledReason,
+    templatePicker,
   } = props;
   const accessMatchesDefault = compatibleRuntimeMode === defaultRuntimeMode;
-  const {
-    accessDisplay,
-    showModeBlock,
-    hiddenBlockCount: restingHiddenBlockCount,
-    hiddenBlockIds: hiddenRestingBlockIds,
-    overflowShowsPermissions,
-    pickerOwnsModeShortcut,
-  } = resolveComposerControlsOwnership({
+  const { accessDisplay, showModeBlock } = resolveComposerControlsOwnership({
     matchesDefault: accessMatchesDefault || props.permissionsShownInStrip,
     collapsed: composerControlsCollapsed,
     measuredHiddenBlockCount,
@@ -167,24 +166,64 @@ export function ComposerControlsBar(props: {
     onPromptEdit,
   });
   const effort = describeComposerEffort(traitsInput, props.effortDisplay, controlSize, m);
-  const restingBlockDefs = showModeBlock
-    ? [
-        {
-          id: "mode",
-          content: (
-            <ComposerFooterModeControls
-              runtimeMode={compatibleRuntimeMode}
-              runtimeModeOptions={compatibleRuntimeModeOptions}
-              size={controlSize}
-              hidden={composerControlsHidden || restingHiddenBlockCount > 0}
-              accessDisplay={accessDisplay}
-              emphasized={!accessMatchesDefault}
-              onRuntimeModeChange={handleRuntimeModeChange}
-            />
-          ),
-        },
-      ]
-    : [];
+  const blockCount = (showModeBlock ? 1 : 0) + (templatePicker ? 1 : 0);
+  const restingHiddenBlockCount = Math.min(measuredHiddenBlockCount, blockCount);
+  const modeBlockIndex = showModeBlock ? 0 : -1;
+  const templateBlockIndex = templatePicker ? (showModeBlock ? 1 : 0) : -1;
+  const modeHidden = showModeBlock && modeBlockIndex >= blockCount - restingHiddenBlockCount;
+  const templateHidden =
+    templatePicker !== undefined && templateBlockIndex >= blockCount - restingHiddenBlockCount;
+  const hiddenRestingBlockIds = [
+    ...(modeHidden ? (["mode"] as const) : []),
+    ...(templateHidden ? (["template"] as const) : []),
+  ];
+  const overflowShowsPermissions = modeHidden;
+  const pickerOwnsModeShortcut =
+    !overflowShowsPermissions && (accessDisplay === "hidden" || modeHidden);
+  const restingBlockDefs = [
+    ...(showModeBlock
+      ? [
+          {
+            id: "mode",
+            content: (
+              <ComposerFooterModeControls
+                runtimeMode={compatibleRuntimeMode}
+                runtimeModeOptions={compatibleRuntimeModeOptions}
+                size={controlSize}
+                hidden={composerControlsHidden || modeHidden}
+                accessDisplay={accessDisplay}
+                emphasized={!accessMatchesDefault}
+                onRuntimeModeChange={handleRuntimeModeChange}
+              />
+            ),
+          },
+        ]
+      : []),
+    ...(templatePicker
+      ? [
+          {
+            id: "template",
+            content: (
+              <TemplatePickerControl
+                templates={templatePicker.templates}
+                configuredMcpServerNames={templatePicker.configuredMcpServerNames}
+                knownSkillCount={templatePicker.knownSkillCount}
+                effectiveTemplateId={templatePicker.effectiveTemplateId}
+                size={controlSize}
+                hidden={composerControlsHidden || templateHidden}
+                {...(templatePicker.disabled !== undefined
+                  ? { disabled: templatePicker.disabled }
+                  : {})}
+                {...(templatePicker.disabledReason !== undefined
+                  ? { disabledReason: templatePicker.disabledReason }
+                  : {})}
+                onSelectTemplate={templatePicker.onSelectTemplate}
+              />
+            ),
+          },
+        ]
+      : []),
+  ];
   // Its own element, so typing (which rebuilds the controls around it) leaves it cached.
   const composerModelPicker = (
     <ComposerModelPicker
@@ -309,6 +348,8 @@ export function ComposerControlsBar(props: {
             hidden={composerControlsHidden || hiddenRestingBlockIds.length === 0}
             // Permissions join the overflow only when their normal home is in it.
             showPermissions={overflowShowsPermissions}
+            showTemplate={templateHidden}
+            templatePicker={templatePicker}
             onRuntimeModeChange={handleRuntimeModeChange}
           />
         </div>

@@ -1,0 +1,241 @@
+import {
+  BUILTIN_ENVIRONMENT_TEMPLATES,
+  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
+  DEVA_TOOLKIT_IDS,
+  type EnvironmentTemplate,
+} from "@deva/contracts";
+import { estimateTemplateStartupBudget } from "@deva/shared/environmentTemplates";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  DEVA_TOOLKIT_META,
+  buildNextThreadToolOverrides,
+  countKnownProviderSkills,
+  createBlankTemplateDraft,
+  createClonedTemplateDraft,
+  draftFromTemplate,
+  formatCompactTemplateBudget,
+  formatTemplateBudget,
+  isNonDefaultTemplate,
+  parseTokenList,
+  summarizeTemplateToolkits,
+  templateFromDraft,
+  validateTemplateDraft,
+} from "./templatesSettings.logic";
+
+describe("templatesSettings.logic", () => {
+  it("covers all 14 Deva toolkits in DEVA_TOOLKIT_META", () => {
+    expect(DEVA_TOOLKIT_META.map((entry) => entry.id)).toEqual([...DEVA_TOOLKIT_IDS]);
+    for (const entry of DEVA_TOOLKIT_META) {
+      expect(entry.toolCount).toBeGreaterThan(0);
+    }
+  });
+
+  it("formats startup token and byte budgets clearly", () => {
+    expect(formatTemplateBudget({ totalTokens: 640, totalBytes: 2_560 })).toBe(
+      "~640 tokens · 2.5 KB",
+    );
+    expect(formatTemplateBudget({ totalTokens: 2_450, totalBytes: 9_800 })).toBe(
+      "~2.5k tokens · 9.6 KB",
+    );
+    expect(formatCompactTemplateBudget({ totalTokens: 420 })).toBe("~420 tok");
+    expect(formatCompactTemplateBudget({ totalTokens: 1_550 })).toBe("~1.6k tok");
+
+    const minimalBudget = estimateTemplateStartupBudget({
+      template: BUILTIN_ENVIRONMENT_TEMPLATES.minimal,
+      configuredMcpServerNames: ["github", "linear"],
+      knownSkillCount: 20,
+    });
+    const defaultBudget = estimateTemplateStartupBudget({
+      template: BUILTIN_ENVIRONMENT_TEMPLATES.default,
+      configuredMcpServerNames: ["github", "linear"],
+      knownSkillCount: 20,
+    });
+    expect(minimalBudget.totalTokens).toBeLessThan(defaultBudget.totalTokens);
+  });
+
+  it("summarizes eager, deferred, and hidden toolkits accurately", () => {
+    const minimal = summarizeTemplateToolkits(BUILTIN_ENVIRONMENT_TEMPLATES.minimal);
+    expect(minimal.eager).toBe(1);
+    expect(minimal.deferred).toBe(0);
+    expect(minimal.hidden).toBe(DEVA_TOOLKIT_IDS.length - 1);
+    expect(minimal.eagerIds).toEqual(["message"]);
+
+    const inherited = summarizeTemplateToolkits(BUILTIN_ENVIRONMENT_TEMPLATES.default);
+    expect(inherited.eager).toBe(0);
+    expect(inherited.deferred).toBe(DEVA_TOOLKIT_IDS.length);
+    expect(inherited.hidden).toBe(0);
+  });
+
+  it("deduplicates known skills across providers and workspace snapshots", () => {
+    expect(
+      countKnownProviderSkills([
+        {
+          skills: [
+            { name: "test-t3-app", path: "/a", description: "", enabled: true },
+            { name: "Agent-Browser", path: "/b", description: "", enabled: true },
+          ],
+          workspaceSnapshots: [
+            {
+              cwd: "/repo",
+              checkedAt: "2026-01-01T00:00:00Z",
+              slashCommands: [],
+              skills: [
+                { name: "agent-browser", path: "/c", description: "", enabled: true },
+                { name: "custom-skill", path: "/d", description: "", enabled: true },
+              ],
+            },
+          ],
+        },
+      ]),
+    ).toBe(3);
+  });
+
+  it("creates non-colliding clone drafts from built-in templates", () => {
+    const existing = new Set<string>(["coder-custom"]);
+    const cloned = createClonedTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder, existing);
+    expect(cloned.id).toBe("coder-custom-2");
+    expect(cloned.name).toBe("Coder Copy");
+    expect(cloned.mode).toBe("allowlist");
+    expect(cloned.suppressNativeMcps).toBe(true);
+    expect(cloned.devaToolkits.worktree).toBe("deferred");
+    expect(cloned.devaToolkits.message).toBe("eager");
+    expect(cloned.devaToolkits.orchestrator).toBe("hidden");
+    expect(cloned.skillTagsText).toBe("coding, testing");
+    expect(cloned.defaultRole).toBe("implementation");
+  });
+
+  it("validates custom template drafts for name, ID format, built-in collision, and duplicates", () => {
+    const existing = new Set<string>(["my-profile"]);
+    const blank = createBlankTemplateDraft(existing);
+
+    expect(validateTemplateDraft(blank, existing, "create")).toEqual({
+      field: "name",
+      reason: "empty",
+    });
+
+    expect(
+      validateTemplateDraft({ ...blank, name: "Sec", id: "coder" }, existing, "create"),
+    ).toEqual({
+      field: "id",
+      reason: "built-in",
+    });
+
+    expect(
+      validateTemplateDraft({ ...blank, name: "Sec", id: "my-profile" }, existing, "create"),
+    ).toEqual({
+      field: "id",
+      reason: "duplicate",
+    });
+
+    expect(
+      validateTemplateDraft({ ...blank, name: "Sec", id: "my-profile" }, existing, "edit"),
+    ).toBeUndefined();
+
+    expect(
+      validateTemplateDraft({ ...blank, name: "Sec", id: "Invalid ID!" }, existing, "create"),
+    ).toEqual({
+      field: "id",
+      reason: "invalid-format",
+    });
+
+    expect(
+      validateTemplateDraft(
+        { ...blank, name: "Security Reviewer", id: "security-reviewer" },
+        existing,
+        "create",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("serializes and round-trips drafts cleanly with sparse toolkit maps", () => {
+    const existing = new Set<string>();
+    const draft = {
+      ...createBlankTemplateDraft(existing),
+      id: "qa-custom",
+      name: "QA Custom",
+      description: "Focused QA profile",
+      mcpServers: ["playwright"],
+      skillAllowlistText: "test-t3-app, agent-browser, test-t3-app",
+      skillTagsText: "qa\nbrowser",
+      childPolicyKind: "explicit" as const,
+      explicitChildTemplateIds: ["minimal", "research"],
+      defaultRole: "test" as const,
+    };
+
+    const template: EnvironmentTemplate = templateFromDraft(draft);
+    expect(template).toEqual({
+      id: "qa-custom",
+      name: "QA Custom",
+      description: "Focused QA profile",
+      builtIn: false,
+      mode: "allowlist",
+      mcpServers: ["playwright"],
+      devaToolkits: { message: "eager" },
+      skills: {
+        allowlist: ["test-t3-app", "agent-browser"],
+        tags: ["qa", "browser"],
+        includeNativeSkills: false,
+      },
+      suppressNativeMcps: true,
+      allowChildTemplates: ["minimal", "research"],
+      defaultRole: "test",
+    });
+
+    const roundTripped = draftFromTemplate(template);
+    expect(roundTripped.childPolicyKind).toBe("explicit");
+    expect(roundTripped.explicitChildTemplateIds).toEqual(["minimal", "research"]);
+    expect(roundTripped.mcpServers).toEqual(["playwright"]);
+    expect(parseTokenList("a, b\nA, c")).toEqual(["a", "b", "c"]);
+  });
+
+  it("computes thread toolOverrides updates cleanly when switching or reverting templates", () => {
+    // Switching from default to coder preserves existing mcpServers/skills overrides.
+    expect(
+      buildNextThreadToolOverrides({
+        currentOverrides: { mcpServers: { github: true }, skills: { review: false } },
+        nextTemplateId: "coder",
+        inheritedDefaultTemplateId: DEFAULT_ENVIRONMENT_TEMPLATE_ID,
+      }),
+    ).toEqual({
+      mcpServers: { github: true },
+      skills: { review: false },
+      templateId: "coder",
+    });
+
+    // Reverting to default when inherited default is default clears templateId cleanly.
+    expect(
+      buildNextThreadToolOverrides({
+        currentOverrides: { templateId: "coder", mcpServers: { github: true } },
+        nextTemplateId: DEFAULT_ENVIRONMENT_TEMPLATE_ID,
+        inheritedDefaultTemplateId: DEFAULT_ENVIRONMENT_TEMPLATE_ID,
+      }),
+    ).toEqual({
+      mcpServers: { github: true },
+    });
+
+    // Reverting to default when project default is "coder" explicitly pins templateId: "default".
+    expect(
+      buildNextThreadToolOverrides({
+        currentOverrides: { templateId: "minimal" },
+        nextTemplateId: DEFAULT_ENVIRONMENT_TEMPLATE_ID,
+        inheritedDefaultTemplateId: "coder",
+      }),
+    ).toEqual({
+      templateId: DEFAULT_ENVIRONMENT_TEMPLATE_ID,
+    });
+
+    // Passing null always clears templateId.
+    expect(
+      buildNextThreadToolOverrides({
+        currentOverrides: { templateId: "minimal" },
+        nextTemplateId: null,
+        inheritedDefaultTemplateId: "coder",
+      }),
+    ).toEqual({});
+
+    expect(isNonDefaultTemplate(undefined)).toBe(false);
+    expect(isNonDefaultTemplate(DEFAULT_ENVIRONMENT_TEMPLATE_ID)).toBe(false);
+    expect(isNonDefaultTemplate("coder")).toBe(true);
+  });
+});

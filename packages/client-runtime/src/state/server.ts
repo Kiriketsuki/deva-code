@@ -1244,7 +1244,7 @@ export function createServerEnvironmentAtoms<R, E>(
       Atom.withLabel(`environment-data:server:providers:${environmentId}`),
     ),
   );
-  // Changes only when what `tools.list` reads does: MCP/skill settings or providers' skill scans.
+  // Changes only when what `tools.list` reads does: MCP/skill/template settings or providers' skill scans.
   const toolsListInputs = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
       const settings = get(settingsValueAtom(environmentId));
@@ -1252,12 +1252,16 @@ export function createServerEnvironmentAtoms<R, E>(
       return {
         mcpServers: settings?.mcpServers ?? null,
         disabledSkills: settings?.disabledSkills ?? null,
+        environmentTemplates: settings?.environmentTemplates ?? null,
+        defaultEnvironmentTemplateId: settings?.defaultEnvironmentTemplateId ?? null,
         projectToolOverrides:
           settings === null
             ? null
             : Object.fromEntries(
                 Object.entries(settings.projectSettingsOverrides).flatMap(([projectId, override]) =>
-                  override.mcpServers === undefined && override.disabledSkills === undefined
+                  override.mcpServers === undefined &&
+                  override.disabledSkills === undefined &&
+                  override.defaultEnvironmentTemplateId === undefined
                     ? []
                     : [
                         [
@@ -1265,6 +1269,7 @@ export function createServerEnvironmentAtoms<R, E>(
                           {
                             mcpServers: override.mcpServers,
                             disabledSkills: override.disabledSkills,
+                            defaultEnvironmentTemplateId: override.defaultEnvironmentTemplateId,
                           },
                         ],
                       ],

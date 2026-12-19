@@ -6,6 +6,7 @@ import type {
   ModelSelection,
   RuntimeMode,
   ProviderInteractionMode,
+  ThreadToolOverrides,
 } from "@deva/contracts";
 import * as DateTime from "effect/DateTime";
 import { mSource, msg } from "gt-react-native";
@@ -20,6 +21,7 @@ export function draftThreadShell(
     readonly modelSelection: ModelSelection;
     readonly runtimeMode: RuntimeMode;
     readonly interactionMode: ProviderInteractionMode;
+    readonly toolOverrides?: ThreadToolOverrides;
     readonly branch: string | null;
     readonly worktreePath: string | null;
     readonly createdAt: string;
@@ -35,6 +37,7 @@ export function draftThreadShell(
     modelSelection: input.modelSelection,
     runtimeMode: input.runtimeMode,
     interactionMode: input.interactionMode,
+    ...(input.toolOverrides ? { toolOverrides: input.toolOverrides } : {}),
     branch: input.branch,
     pullRequests: [],
     worktreePath: input.worktreePath,

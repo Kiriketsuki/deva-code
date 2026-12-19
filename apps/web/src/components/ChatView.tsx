@@ -3,8 +3,19 @@ import {
   composerShortcutEmpty,
 } from "@deva/client-runtime/composer-shortcut-context";
 import { thrownErrorMessage } from "@deva/client-runtime/errors";
+import { threadRuntimeCanArchive } from "@deva/client-runtime/state/models";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
+import type { EnvironmentTemplateId } from "@deva/contracts";
+import {
+  listEnvironmentTemplates,
+  resolveEffectiveEnvironmentTemplateId,
+} from "@deva/shared/environmentTemplates";
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
+import {
+  buildNextThreadToolOverrides,
+  countKnownProviderSkills,
+} from "./settings/templatesSettings.logic";
+import type { ComposerTemplatePickerConfig } from "./chat/CompactComposerControlsMenu";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
   draftRuntimeModeLimitsInstance,
@@ -647,6 +658,9 @@ export default function ChatView(props: ChatViewProps) {
     reportFailure: false,
   });
   const setThreadInteractionMode = useOrchestrationCommand(threadEnvironment.setInteractionMode, {
+    reportFailure: false,
+  });
+  const setThreadToolOverrides = useOrchestrationCommand(threadEnvironment.setToolOverrides, {
     reportFailure: false,
   });
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
@@ -3582,6 +3596,74 @@ export default function ChatView(props: ChatViewProps) {
     setPendingServerThreadStartFromOriginByThreadId,
     scheduleComposerFocus: scheduleComposerFocusStable,
   });
+  const templateSettingsSource = serverConfig?.settings ?? settings;
+  const availableTemplates = listEnvironmentTemplates(templateSettingsSource);
+  const templateConfiguredMcpServerNames = Object.keys(templateSettingsSource.mcpServers ?? {});
+  const templateKnownSkillCount = countKnownProviderSkills(providerStatuses);
+  const inheritedDefaultTemplateId = resolveEffectiveEnvironmentTemplateId(
+    templateSettingsSource,
+    activeProject?.id ?? null,
+  );
+  const effectiveTemplateId = resolveEffectiveEnvironmentTemplateId(
+    templateSettingsSource,
+    activeProject?.id ?? null,
+    isServerThread
+      ? activeThreadShell?.toolOverrides
+      : draftThread?.templateId
+        ? { templateId: draftThread.templateId }
+        : undefined,
+  );
+  const isTemplateSwitchBlockedByRunningWork =
+    isServerThread &&
+    (phase === "running" ||
+      (activeThreadShell != null && !threadRuntimeCanArchive(activeThreadShell.runtime)));
+  const templateChangeDisabledReason = !canOperateThread
+    ? gt`This connection cannot change threads.`
+    : isTemplateSwitchBlockedByRunningWork
+      ? gt`Environment template can be changed once current work finishes.`
+      : undefined;
+  const handleSelectTemplate = (nextTemplateId: EnvironmentTemplateId) => {
+    if (!canOperateThread) return;
+    if (!isServerThread) {
+      setDraftThreadContext(composerDraftTarget, {
+        templateId: nextTemplateId === inheritedDefaultTemplateId ? null : nextTemplateId,
+      });
+      return;
+    }
+    if (isTemplateSwitchBlockedByRunningWork || activeThreadId === null) return;
+    const nextOverrides = buildNextThreadToolOverrides({
+      currentOverrides: activeThreadShell?.toolOverrides,
+      nextTemplateId,
+      inheritedDefaultTemplateId,
+    });
+    void setThreadToolOverrides({
+      environmentId,
+      input: {
+        threadId: activeThreadId,
+        toolOverrides: nextOverrides,
+      },
+    }).then((result) => {
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: gt`Failed to switch environment template`,
+          description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+        });
+      }
+    });
+  };
+  const handleSelectTemplateStable = useStableCallback(handleSelectTemplate);
+  const templatePicker: ComposerTemplatePickerConfig = {
+    templates: availableTemplates,
+    configuredMcpServerNames: templateConfiguredMcpServerNames,
+    knownSkillCount: templateKnownSkillCount,
+    effectiveTemplateId,
+    disabled: templateChangeDisabledReason !== undefined,
+    disabledReason: templateChangeDisabledReason,
+    onSelectTemplate: handleSelectTemplateStable,
+  };
+
   const { onResume, isResuming } = useComposerResume({
     environmentId,
     routeThreadKey,
@@ -4143,6 +4225,7 @@ export default function ChatView(props: ChatViewProps) {
                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
+              templatePicker={templatePicker}
             />
           </header>
         )}
@@ -4566,6 +4649,7 @@ export default function ChatView(props: ChatViewProps) {
                                 onOpenProviderSetup={openProviderSetupStable}
                                 getModelDisabledReason={getModelDisabledReason}
                                 handleRuntimeModeChange={handleRuntimeModeChangeStable}
+                                templatePicker={templatePicker}
                                 focusComposer={focusComposerStable}
                                 scheduleComposerFocus={scheduleComposerFocusStable}
                                 setThreadError={setThreadError}

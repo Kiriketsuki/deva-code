@@ -1072,6 +1072,9 @@ export function NewTaskDraftScreen(props: {
       modelSelection: flow.selectedModel,
       runtimeMode: flow.runtimeMode,
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      ...(flow.selectedTemplateId === undefined
+        ? {}
+        : { toolOverrides: { templateId: flow.selectedTemplateId } }),
       branch: flow.selectedBranchName,
       worktreePath: flow.selectedWorktreePath,
       createdAt: creationMetadata.createdAt,

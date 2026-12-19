@@ -13,6 +13,7 @@ import { clampFileAttachmentUploadBytes } from "@deva/client-runtime/state/attac
 import { pastedTextDisposition, replaceTextSelection } from "@deva/client-runtime/text-paste";
 import {
   AuthOrchestrationOperateScope,
+  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type EnvironmentId,
@@ -21,6 +22,7 @@ import {
   type ServerConfig as T3ServerConfig,
   type UsageLimitsReport,
 } from "@deva/contracts";
+import { resolveEffectiveEnvironmentTemplate } from "@deva/shared/environmentTemplates";
 import {
   collectProviderUsageLimits,
   hasProviderUsageLimits,
@@ -772,6 +774,29 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     </View>
   );
 
+  const activeTemplate = props.serverConfig
+    ? resolveEffectiveEnvironmentTemplate(
+        props.serverConfig.settings,
+        props.selectedThread.projectId,
+        props.selectedThread.source.toolOverrides,
+      )
+    : null;
+  const templateControl =
+    activeTemplate !== null && activeTemplate.id !== DEFAULT_ENVIRONMENT_TEMPLATE_ID ? (
+      <ComposerInlineControl
+        size={usesLargeControls ? "large" : "regular"}
+        icon="square.grid.2x2"
+        label={activeTemplate.name}
+        iconOnly={!compactEditor.isExpanded}
+        selected
+        showChevron={false}
+        maxWidth={130}
+        accessibilityLabel={gt`Environment template: ${{ name: activeTemplate.name }}`}
+        accessibilityHint={gt`Opens thread settings to change the template`}
+        onPress={openSettings}
+      />
+    ) : null;
+
   const compactBeforeSend =
     props.compactBeforeSend && !showResumeAction && queuedEdit === null
       ? props.compactBeforeSend
@@ -917,7 +942,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     minWidth:
                       compactEditor.isExpanded ||
                       stripAttachments.length > 0 ||
-                      compactControl !== null
+                      compactControl !== null ||
+                      templateControl !== null
                         ? 0
                         : INLINE_EDITOR_MIN_WIDTH,
                   },
@@ -1105,6 +1131,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   className="min-w-0 shrink flex-row items-center"
                   entering={compactEditor.toolbarControlsEntering}
                 >
+                  {templateControl}
                   {compactControl}
                   {modelControl}
                 </Animated.View>

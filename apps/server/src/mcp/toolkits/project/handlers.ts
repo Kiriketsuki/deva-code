@@ -56,6 +56,7 @@ import {
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
+import { resolveChildSpawnTemplate } from "../../resolveAgentTools.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
@@ -564,16 +565,25 @@ const makeLaunchesThread = (
                 ),
               );
         }
+        const currentSettings = replaying
+          ? undefined
+          : yield* ServerSettings.ServerSettingsService.pipe(
+              Effect.flatMap((settings) => settings.getSettings),
+              Effect.mapError(unavailable),
+            );
         const projectSettings =
-          replaying || project === undefined
+          currentSettings === undefined || project === undefined
             ? undefined
-            : yield* ServerSettings.ServerSettingsService.pipe(
-                Effect.flatMap((settings) => settings.getSettings),
-                Effect.mapError(unavailable),
-                Effect.map(
-                  (settings) => resolveProjectSettings(settings, projectId, project).settings,
-                ),
-              );
+            : resolveProjectSettings(currentSettings, projectId, project).settings;
+        const spawnedTemplate =
+          currentSettings === undefined
+            ? { childTemplate: undefined, toolOverrides: caller?.toolOverrides }
+            : yield* resolveChildSpawnTemplate({
+                settings: currentSettings,
+                parentThread: caller,
+                targetProjectId: projectId,
+                requestedTemplateId: input.templateId,
+              });
         // An outside caller that names no workspace follows the new-threads-in-a-worktree
         // default, as the composer does.
         const requestedStrategy =
@@ -663,8 +673,10 @@ const makeLaunchesThread = (
           modelSelection,
           runtimeMode: startedRuntimeMode,
           interactionMode,
-          // A worker gets its caller's tools as they are now; later changes stay with the caller.
-          ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
+          // A worker gets its caller's tools (or an attenuated template) as they are now; later changes stay with the caller.
+          ...(spawnedTemplate.toolOverrides === undefined
+            ? {}
+            : { toolOverrides: spawnedTemplate.toolOverrides }),
           workspaceStrategy: strategy ?? { type: "root" },
           // A blank message is no message: clients that fill every optional field send "".
           ...(!input.message?.trim() && attachments.length === 0

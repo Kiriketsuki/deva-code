@@ -269,6 +269,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
         serverPage("SettingsSkills", "doc.text", gt`Skills`),
         serverPage("SettingsMemory", "brain", gt`Memory`),
         serverPage("SettingsThreads", "text.bubble", gt`Threads`),
+        serverPage("SettingsTemplates", "square.grid.2x2", gt`Templates`),
         page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
       ],
     },

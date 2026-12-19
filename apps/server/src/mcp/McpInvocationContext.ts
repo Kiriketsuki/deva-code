@@ -1,6 +1,9 @@
 import {
   type AuthMcpClientAccess,
+  type DevaToolkitId,
+  type DevaToolkitVisibility,
   type EnvironmentId,
+  type EnvironmentTemplateId,
   McpCapabilityUnavailableError,
   OrchestratorMcpFailure,
   type ProviderInstanceId,
@@ -195,6 +198,10 @@ export interface McpInvocationScope {
   readonly forge?: boolean;
   /** Set from `t3-tool-exposure` when an ACP client defers optional T3 MCP tools. */
   readonly toolExposure?: McpToolExposureMode | undefined;
+  /** Active environment template id for the calling thread session, when resolved. */
+  readonly templateId?: EnvironmentTemplateId | undefined;
+  /** Resolved Deva MCP toolkit visibility for the calling thread session. */
+  readonly toolkitVisibility?: Readonly<Record<DevaToolkitId, DevaToolkitVisibility>> | undefined;
 }
 
 /**
