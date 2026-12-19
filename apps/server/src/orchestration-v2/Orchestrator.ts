@@ -4692,7 +4692,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.constitution === undefined
         ? undefined
         : yield* threadConstitution
-            .initializeForThread(command.threadId, command.constitution)
+            .initializeForThread(
+              command.threadId,
+              command.constitution,
+              // Only a user-created thread can start with authority above the default.
+              command.createdBy === "user" ? { kind: "user" } : { kind: "agent" },
+            )
             .pipe(mapDispatchError(command));
     const constitutionSummary =
       initializedConstitution === undefined

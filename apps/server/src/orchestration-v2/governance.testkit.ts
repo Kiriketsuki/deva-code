@@ -1,0 +1,217 @@
+import { GovernanceOperationError, ThreadId } from "@deva/contracts";
+import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import { runMigrations } from "../persistence/Migrations.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import {
+  GateReviewRunner,
+  type GateReviewRunResult,
+  type GateReviewVerdictPayload,
+  type ModelFamily,
+} from "./GateReviewRunner.ts";
+import * as GovernanceEventSink from "./GovernanceEventSink.ts";
+import {
+  GovernanceForgeGateway,
+  type GovernanceBranchProtection,
+  type GovernanceChangedFile,
+  type GovernanceCheck,
+  type GovernancePullRequest,
+  type GovernanceTestMetrics,
+} from "./GovernanceForgeGateway.ts";
+import * as MainMergeGateService from "./MainMergeGateService.ts";
+import * as ThreadConstitutionService from "./ThreadConstitutionService.ts";
+import * as ThreadGovernanceService from "./ThreadGovernanceService.ts";
+
+export const HEAD_SHA = "a".repeat(40);
+export const BASE_SHA = "b".repeat(40);
+export const PR_URL = "https://github.com/acme/widgets/pull/7";
+export const CHECK_APP_ID = 15368;
+
+/** A forge whose state each test edits. Set `fail` to make one operation fail. */
+export interface FakeForge {
+  pr: GovernancePullRequest;
+  files: ReadonlyArray<GovernanceChangedFile>;
+  checks: ReadonlyArray<GovernanceCheck>;
+  protection: Record<string, GovernanceBranchProtection>;
+  fileContents: Record<string, string | null>;
+  metrics: Record<string, GovernanceTestMetrics | null>;
+  fail: ReadonlySet<string>;
+  merges: Array<{ readonly prUrl: string; readonly headSha: string }>;
+  reverts: Array<string>;
+}
+
+export interface FakeReviewer {
+  family: ModelFamily;
+  payload: (prompt: string) => GateReviewVerdictPayload;
+  prompts: Array<string>;
+  fail: boolean;
+}
+
+export const makeFakeForge = (): FakeForge => ({
+  pr: {
+    prUrl: PR_URL,
+    repository: "acme/widgets",
+    number: 7,
+    title: "Add the widget cache",
+    body: "Adds a cache.",
+    state: "open",
+    baseRef: "main",
+    headRef: "feature/7-widget-cache",
+    headSha: HEAD_SHA,
+    baseSha: BASE_SHA,
+    defaultBranch: "main",
+    isDraft: false,
+    mergeableState: "clean",
+    openReviewThreads: 0,
+    additions: 40,
+    deletions: 10,
+  },
+  files: [
+    { path: "src/cache.ts", status: "modified", patch: "@@ -1 +1 @@\n-old\n+new" },
+    { path: "src/cache.test.ts", status: "modified", patch: "@@ -1 +1 @@\n-it('a')\n+it('b')" },
+  ],
+  checks: [
+    {
+      kind: "check_run",
+      name: "ci",
+      appId: CHECK_APP_ID,
+      status: "completed",
+      conclusion: "success",
+      startedAt: "2026-12-19T10:00:00Z",
+    },
+  ],
+  protection: {
+    main: {
+      protected: true,
+      requiredCheckNames: ["ci"],
+      enforceAdmins: true,
+      allowsForcePushes: false,
+    },
+  },
+  fileContents: {},
+  metrics: {
+    [BASE_SHA]: { testCount: 100, coveragePct: 80, appId: CHECK_APP_ID },
+    [HEAD_SHA]: { testCount: 101, coveragePct: 80.5, appId: CHECK_APP_ID },
+  },
+  fail: new Set(),
+  merges: [],
+  reverts: [],
+});
+
+export const makeFakeReviewer = (): FakeReviewer => ({
+  family: "openai",
+  payload: () => ({ verdict: "GO", headSha: HEAD_SHA, testQualityOk: true, findings: [] }),
+  prompts: [],
+  fail: false,
+});
+
+const forgeError = (operation: string) =>
+  Effect.fail(new GovernanceOperationError({ operation, cause: new Error("forge down") }));
+
+const fakeForgeLayer = (forge: FakeForge) =>
+  Layer.succeed(
+    GovernanceForgeGateway,
+    GovernanceForgeGateway.of({
+      readPullRequest: (prUrl) =>
+        forge.fail.has("readPullRequest")
+          ? forgeError("readPullRequest")
+          : Effect.succeed({ ...forge.pr, prUrl }),
+      listChangedFiles: () =>
+        forge.fail.has("listChangedFiles")
+          ? forgeError("listChangedFiles")
+          : Effect.succeed(forge.files),
+      listChecks: () =>
+        forge.fail.has("listChecks") ? forgeError("listChecks") : Effect.succeed(forge.checks),
+      readBranchProtection: (_repository, branch) =>
+        forge.fail.has("readBranchProtection")
+          ? forgeError("readBranchProtection")
+          : Effect.succeed(
+              forge.protection[branch] ?? {
+                protected: false,
+                requiredCheckNames: [],
+                enforceAdmins: false,
+                allowsForcePushes: true,
+              },
+            ),
+      readFileAt: (_repository, path, sha) =>
+        Effect.succeed(forge.fileContents[`${sha}:${path}`] ?? null),
+      readTestMetrics: (_repository, sha) =>
+        forge.fail.has("readTestMetrics")
+          ? forgeError("readTestMetrics")
+          : Effect.succeed(forge.metrics[sha] ?? null),
+      merge: (pr, headSha) => {
+        if (forge.fail.has("merge")) return forgeError("merge");
+        forge.merges.push({ prUrl: pr.prUrl, headSha });
+        return Effect.succeed({ mergeCommitSha: "c".repeat(40) });
+      },
+      revert: (prUrl) => {
+        if (forge.fail.has("revert")) return forgeError("revert");
+        forge.reverts.push(prUrl);
+        return Effect.succeed({ revertPrUrl: "https://github.com/acme/widgets/pull/8" });
+      },
+    }),
+  );
+
+const fakeReviewerLayer = (reviewer: FakeReviewer) =>
+  Layer.succeed(
+    GateReviewRunner,
+    GateReviewRunner.of({
+      run: ({ prompt }) => {
+        reviewer.prompts.push(prompt);
+        if (reviewer.fail) {
+          return Effect.fail(
+            new GovernanceOperationError({ operation: "gateReview.run", cause: new Error("down") }),
+          );
+        }
+        return Effect.succeed({
+          reviewerFamily: reviewer.family,
+          reviewerProvider: "test-reviewer",
+          reviewerModel: "test-model",
+          payload: reviewer.payload(prompt),
+        } satisfies GateReviewRunResult);
+      },
+    }),
+  );
+
+const fakeDirectoryLayer = (model = "claude-opus-5-5") =>
+  Layer.succeed(
+    ThreadGovernanceService.GovernanceThreadDirectory,
+    ThreadGovernanceService.GovernanceThreadDirectory.of({
+      read: () =>
+        Effect.succeed({
+          modelSelection: { instanceId: "claude-default" as never, model: model as never },
+          pullRequestUrls: [PR_URL],
+        }),
+    }),
+  );
+
+/** A migrated in-memory database with the full governance stack over fakes. */
+export const makeGovernanceLayer = (input: {
+  readonly forge: FakeForge;
+  readonly reviewer: FakeReviewer;
+  readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+}) => {
+  const database = Layer.effectDiscard(runMigrations()).pipe(
+    Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+  );
+  const base = Layer.mergeAll(
+    database,
+    ServerSettings.layerTest(input.settings ?? {}),
+    fakeForgeLayer(input.forge),
+    fakeReviewerLayer(input.reviewer),
+    fakeDirectoryLayer(),
+    GovernanceEventSink.layer,
+  );
+  const constitutions = ThreadConstitutionService.layer.pipe(Layer.provideMerge(base));
+  const gate = MainMergeGateService.layer.pipe(Layer.provideMerge(constitutions));
+  return ThreadGovernanceService.layer.pipe(Layer.provideMerge(gate));
+};
+
+export const OWNER = ThreadId.make("thread-owner");
+export const OWNER_B = ThreadId.make("thread-owner-b");
+export const ORCH = ThreadId.make("thread-orch");
+export const WORKER = ThreadId.make("thread-worker");
+export const USER = { kind: "user" } as const;
+export const agent = (threadId: ThreadId) => ({ kind: "agent", threadId }) as const;

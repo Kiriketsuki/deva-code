@@ -176,7 +176,7 @@ describe("governance grants and stakeholders", () => {
     expect(widened.maxAutoMergesPerDay).toBe(1);
     expect(widened.requireTestsForNonDoc).toBe(true);
     expect(widened.protectedPaths).toContain("apps/server/**");
-    expect(widened.protectedPaths).toContain(".github/**");
+    expect(widened.protectedPaths).toContain(".github/workflows/**");
   });
 });
 

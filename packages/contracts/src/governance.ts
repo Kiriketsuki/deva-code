@@ -1,10 +1,10 @@
 import * as Schema from "effect/Schema";
 import { IsoDateTime, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
-export const OWNER_SCOPE_TARGET_MAX_LENGTH = 200;
-export const OWNER_SCOPE_PATHS_MAX_ITEMS = 50;
-export const OWNER_SCOPE_PATH_MAX_LENGTH = 300;
-export const THREAD_STAKEHOLDERS_MAX_ITEMS = 16;
+const OWNER_SCOPE_TARGET_MAX_LENGTH = 200;
+const OWNER_SCOPE_PATHS_MAX_ITEMS = 50;
+const OWNER_SCOPE_PATH_MAX_LENGTH = 300;
+const THREAD_STAKEHOLDERS_MAX_ITEMS = 16;
 
 export const OwnerScopeKind = Schema.Literals(["product", "repo", "subproduct"]);
 export type OwnerScopeKind = typeof OwnerScopeKind.Type;
@@ -50,19 +50,49 @@ export const MainMergeGrantPreset = Schema.Literals(["human_only", "standard", "
 export type MainMergeGrantPreset = typeof MainMergeGrantPreset.Type;
 
 /**
- * Checks every automatic main merge must pass under the `standard` and `strict` presets.
+ * The anti-gaming checks every automatic main merge must pass under `standard` and `strict`.
+ * The server verifies each one against `(headSha, baseSha, diffHash)` and fails closed.
  * `human_only` allows no automatic main merge, so it needs none of them.
  */
 export const MAIN_MERGE_INVARIANTS = [
-  "checks_green_at_head",
-  "independent_review_go_at_head",
-  "head_sha_pinned",
+  /** First-run green required checks from allowlisted GitHub App ids, never agent output. */
+  "first_run_green_checks",
+  /** No protected path changes, and no change to the `scripts` of a `package.json`. */
   "protected_paths_untouched",
-  "branch_protection_intact",
+  /** No deleted tests, no new `.skip`/`.only`, and no drop in test count or coverage. */
+  "monotonic_test_ratchet",
+  /** A read-only reviewer of a different model family returns GO bound to `headSha`. */
+  "independent_gate_review",
+  /** Clean mergeable state, not a draft, no open review threads, within the caps. */
+  "pr_hygiene",
 ] as const;
 export type MainMergeInvariant = (typeof MAIN_MERGE_INVARIANTS)[number];
 
-export const DEFAULT_MAIN_MERGE_PROTECTED_PATHS: ReadonlyArray<string> = [".github/**"];
+/**
+ * CI, lint, type and coverage configuration, and the role, policy and gate files. A pattern without a
+ * slash matches the file name at any depth. Matching ignores case.
+ */
+export const DEFAULT_MAIN_MERGE_PROTECTED_PATHS: ReadonlyArray<string> = [
+  ".github/workflows/**",
+  ".github/CODEOWNERS",
+  "CODEOWNERS",
+  "evals/**",
+  "tsconfig*.json",
+  "*vitest*",
+  "*vite.config*",
+  "*oxlint*",
+  "knip*",
+  "biome*",
+  "eslint*",
+  ".prettierrc*",
+  "**/*threadConstitution*",
+  "**/governance*",
+  "**/ThreadGovernance*",
+  "**/MainMergeGate*",
+  "**/GateReviewRunner*",
+  "**/RpcAuthorization*",
+  "**/clientRpcPermissions*",
+];
 
 export const MainMergeGrant = Schema.Struct({
   preset: MainMergeGrantPreset,
@@ -151,6 +181,15 @@ export function resolveMainMergeGrant(
   };
 }
 
+/**
+ * Who asks for a governance change. The server sets it from the transport: a WebSocket RPC is the
+ * user, and an MCP call is the agent of the calling thread. A client never supplies it.
+ */
+export interface GovernanceActor {
+  readonly kind: "user" | "agent";
+  readonly threadId?: ThreadId;
+}
+
 export const GovernanceMergeDecision = Schema.Literals(["allowed", "approval_required", "denied"]);
 export type GovernanceMergeDecision = typeof GovernanceMergeDecision.Type;
 
@@ -189,11 +228,26 @@ export const GovernanceMergeAuthorizeInput = Schema.Struct({
 });
 export type GovernanceMergeAuthorizeInput = typeof GovernanceMergeAuthorizeInput.Type;
 
+export const GovernanceBaseBranchClass = Schema.Literals(["main", "integration"]);
+export type GovernanceBaseBranchClass = typeof GovernanceBaseBranchClass.Type;
+
+export const MainMergeInvariantSchema = Schema.Literals(MAIN_MERGE_INVARIANTS);
+
+export const MainMergeInvariantResult = Schema.Struct({
+  invariant: MainMergeInvariantSchema,
+  passed: Schema.Boolean,
+  reason: Schema.String,
+});
+export type MainMergeInvariantResult = typeof MainMergeInvariantResult.Type;
+
 export const GovernanceMergeAuthorizeResult = Schema.Struct({
   decision: GovernanceMergeDecision,
   reasons: Schema.Array(Schema.String),
   cappingOwnerThreadIds: Schema.Array(ThreadId),
   approvalId: Schema.optional(TrimmedNonEmptyString),
+  /** The base class the server read from the forge. An agent's `baseRef` claim never sets it. */
+  baseBranchClass: Schema.optional(GovernanceBaseBranchClass),
+  invariantResults: Schema.optional(Schema.Array(MainMergeInvariantResult)),
 });
 export type GovernanceMergeAuthorizeResult = typeof GovernanceMergeAuthorizeResult.Type;
 

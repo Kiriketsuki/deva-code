@@ -8,6 +8,7 @@ import {
   MainMergeGrantInput,
   MainMergeGrantPreset,
   OwnerScope,
+  ThreadConstitutionEscalationForbiddenError,
   ThreadStakeholders,
   resolveStrictestOrchMergeMode,
 } from "./governance.ts";
@@ -29,7 +30,7 @@ export const THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES = 4_000;
 export const THREAD_CONSTITUTION_SOFT_WARN_BYTES = 3_200;
 export const THREAD_CONSTITUTION_HARD_MAX_BYTES = 16_000;
 /** The header bounds every field it prints, so it always fits one provider section. */
-export const THREAD_CONSTITUTION_AUTHORITY_HEADER_MAX_BYTES = 2_000;
+const THREAD_CONSTITUTION_AUTHORITY_HEADER_MAX_BYTES = 2_000;
 export const THREAD_CONSTITUTION_AUTHORITY_HEADING = "## Effective Authority (enforced)";
 
 export const ThreadConstitution = Schema.Struct({
@@ -192,6 +193,7 @@ export const ThreadConstitutionError = Schema.Union([
   ThreadConstitutionRevisionConflictError,
   ThreadConstitutionValidationError,
   ThreadConstitutionOperationError,
+  ThreadConstitutionEscalationForbiddenError,
 ]);
 export type ThreadConstitutionError = typeof ThreadConstitutionError.Type;
 

@@ -23,6 +23,8 @@ import { BUILD_MIGRATION_HEAD, runMigrations } from "../persistence/Migrations.t
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadConstitutionService from "./ThreadConstitutionService.ts";
 
+const USER_ACTOR = { kind: "user" } as const;
+
 const makeTestLayer = () => {
   const database = NodeSqliteClient.layer({ filename: ":memory:" });
   const digest = NodeCrypto.layerDigest;
@@ -34,15 +36,15 @@ const makeTestLayer = () => {
 };
 
 it.effect(
-  "Migration 165 upgrades from 164 cleanly and preserves backward compatibility for existing threads",
+  "Migration 166 upgrades from 165 cleanly and preserves backward compatibility for existing threads",
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 165);
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 166);
 
-      // Run through 164 first, insert a legacy thread row without any constitution row.
-      yield* runMigrations({ toMigrationInclusive: 164 });
-      const legacyThreadId = ThreadId.make("thread-legacy-164");
+      // Run through 165 first, insert a legacy thread row without any constitution row.
+      yield* runMigrations({ toMigrationInclusive: 165 });
+      const legacyThreadId = ThreadId.make("thread-legacy-165");
       const now = yield* DateTime.now;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       yield* projections.apply({
@@ -83,9 +85,9 @@ it.effect(
         },
       });
 
-      // Apply Migration 165
+      // Apply Migration 166
       const applied = yield* runMigrations();
-      assert.deepStrictEqual(applied, [[165, "ThreadConstitutions"]]);
+      assert.deepStrictEqual(applied, [[166, "ThreadConstitutions"]]);
 
       const columns = yield* sql<{ readonly name: string }>`
       PRAGMA table_info(thread_constitutions)
@@ -128,14 +130,17 @@ it.effect(
       assert.isUndefined(legacyShell?.constitutionSummary);
 
       // Updating constitution hydrates constitutionSummary on ProjectionStore without leaking threadDoc
-      const updated = yield* constitutions.update({
-        threadId: legacyThreadId,
-        threadRole: "owner",
-        customRoleId: "wave-a-builder",
-        ownerScope: { kind: "repo", target: "deva-code" },
-        mainMergeGrant: { preset: "strict" },
-        threadDoc: "Secret detailed thread constitution doc.",
-      });
+      const updated = yield* constitutions.update(
+        {
+          threadId: legacyThreadId,
+          threadRole: "owner",
+          customRoleId: "wave-a-builder",
+          ownerScope: { kind: "repo", target: "deva-code" },
+          mainMergeGrant: { preset: "strict" },
+          threadDoc: "Secret detailed thread constitution doc.",
+        },
+        USER_ACTOR,
+      );
       assert.strictEqual(updated.revision, 1);
 
       const hydratedThread = yield* projections.getThread(legacyThreadId);
@@ -179,41 +184,55 @@ it.effect(
       const threadId = ThreadId.make("thread-crud-1");
 
       // initializeForThread creates revision 1 idempotently
-      const init1 = yield* service.initializeForThread(threadId, {
-        threadRole: "orch",
-        threadDoc: "Coordinate Wave A and Wave B.",
-      });
+      const init1 = yield* service.initializeForThread(
+        threadId,
+        {
+          threadRole: "orch",
+          threadDoc: "Coordinate Wave A and Wave B.",
+        },
+        USER_ACTOR,
+      );
       assert.isDefined(init1);
       assert.strictEqual(init1?.revision, 1);
       assert.strictEqual(init1?.threadRole, "orch");
       assert.strictEqual(init1?.promptSnapshot, GOVERNANCE_ROLE_DEFAULT_PROMPTS.orch);
 
       // Repeated initializeForThread is idempotent and does not overwrite
-      const initAgain = yield* service.initializeForThread(threadId, {
-        threadRole: "worker",
-        threadDoc: "Should be ignored.",
-      });
+      const initAgain = yield* service.initializeForThread(
+        threadId,
+        {
+          threadRole: "worker",
+          threadDoc: "Should be ignored.",
+        },
+        USER_ACTOR,
+      );
       assert.strictEqual(initAgain?.threadRole, "orch");
       assert.strictEqual(initAgain?.revision, 1);
 
       // Optimistic lock succeeds with expectedRevision = 1
-      const rev2 = yield* service.update({
-        threadId,
-        threadRole: "reviewer",
-        threadDoc: "Check every adapter.\n\n" + "🚀中文ルール ".repeat(1_500),
-        expectedRevision: NonNegativeInt.make(1),
-      });
+      const rev2 = yield* service.update(
+        {
+          threadId,
+          threadRole: "reviewer",
+          threadDoc: "Check every adapter.\n\n" + "🚀中文ルール ".repeat(1_500),
+          expectedRevision: NonNegativeInt.make(1),
+        },
+        USER_ACTOR,
+      );
       assert.strictEqual(rev2.revision, 2);
       assert.strictEqual(rev2.threadRole, "reviewer");
       assert.strictEqual(rev2.promptRevision, 2);
 
       // Stale expectedRevision fails with ThreadConstitutionRevisionConflictError
       const conflictExit = yield* Effect.exit(
-        service.update({
-          threadId,
-          threadRole: "worker",
-          expectedRevision: NonNegativeInt.make(1),
-        }),
+        service.update(
+          {
+            threadId,
+            threadRole: "worker",
+            expectedRevision: NonNegativeInt.make(1),
+          },
+          USER_ACTOR,
+        ),
       );
       assert.isTrue(Exit.isFailure(conflictExit));
       assert.include(String(conflictExit), "ThreadConstitutionRevisionConflictError");
@@ -236,12 +255,15 @@ it.effect(
       }
 
       // Clearing back to none + empty doc yields cleared=true for provider turns, undefined for reseed
-      const rev3 = yield* service.update({
-        threadId,
-        threadRole: "none",
-        threadDoc: "",
-        expectedRevision: NonNegativeInt.make(2),
-      });
+      const rev3 = yield* service.update(
+        {
+          threadId,
+          threadRole: "none",
+          threadDoc: "",
+          expectedRevision: NonNegativeInt.make(2),
+        },
+        USER_ACTOR,
+      );
       assert.strictEqual(rev3.revision, 3);
       const providerAfterClear = yield* service.forProvider(threadId);
       assert.isDefined(providerAfterClear);
@@ -257,18 +279,24 @@ it.effect("ThreadConstitutionService syncDefault restores the role default promp
     const service = yield* ThreadConstitutionService.ThreadConstitutionService;
     const threadId = ThreadId.make("thread-sync-default");
 
-    const edited = yield* service.update({
-      threadId,
-      threadRole: "worker",
-      promptSnapshot: "Hand-edited worker prompt.",
-    });
+    const edited = yield* service.update(
+      {
+        threadId,
+        threadRole: "worker",
+        promptSnapshot: "Hand-edited worker prompt.",
+      },
+      USER_ACTOR,
+    );
     assert.strictEqual(edited.promptSnapshot, "Hand-edited worker prompt.");
     assert.strictEqual(edited.promptRevision, 1);
 
-    const synced = yield* service.syncDefault({
-      threadId,
-      expectedRevision: edited.revision,
-    });
+    const synced = yield* service.syncDefault(
+      {
+        threadId,
+        expectedRevision: edited.revision,
+      },
+      USER_ACTOR,
+    );
     assert.strictEqual(synced.promptSnapshot, GOVERNANCE_ROLE_DEFAULT_PROMPTS.worker);
     assert.strictEqual(synced.promptRevision, 2);
     assert.strictEqual(
@@ -278,7 +306,7 @@ it.effect("ThreadConstitutionService syncDefault restores the role default promp
     assert.strictEqual(synced.revision, edited.revision + 1);
 
     const stale = yield* Effect.exit(
-      service.syncDefault({ threadId, expectedRevision: edited.revision }),
+      service.syncDefault({ threadId, expectedRevision: edited.revision }, USER_ACTOR),
     );
     assert.isTrue(Exit.isFailure(stale));
     assert.include(String(stale), "ThreadConstitutionRevisionConflictError");

@@ -1,5 +1,7 @@
 import {
   type CommandId,
+  computePromptSourceHash,
+  type GovernanceActor,
   NonNegativeInt,
   hasActiveThreadConstitution,
   type OrchestrationV2ServerCommand,
@@ -15,6 +17,7 @@ import {
   type ThreadConstitutionSyncDefaultInput,
   type ThreadConstitutionUpdateInput,
   type ThreadId,
+  ThreadConstitutionEscalationForbiddenError,
 } from "@deva/contracts";
 import type { ProviderThreadConstitutionInput } from "@deva/provider-core/server/ProviderAdapter";
 import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
@@ -27,6 +30,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerSettings from "../serverSettings.ts";
+import { assertConstitutionChangeAllowed } from "./ThreadGovernanceEscalationGuard.ts";
 import {
   applyConstitutionInput,
   decodeConstitutionRow,
@@ -42,15 +46,15 @@ import {
 } from "./threadConstitutionRecord.ts";
 
 export {
-  summaryFromConstitutionRow,
   type ThreadConstitutionRow,
   type ThreadConstitutionSummaryRow,
 } from "./threadConstitutionRecord.ts";
 
-/** Wave 1 has no actor context yet. The governance service stamps the real actor. */
-const DEFAULT_ACTOR = "user";
-
 const isRevisionConflict = Schema.is(ThreadConstitutionRevisionConflictError);
+const isEscalationForbidden = Schema.is(ThreadConstitutionEscalationForbiddenError);
+
+const stampActor = (actor: GovernanceActor) =>
+  actor.kind === "user" ? "user" : `agent:${actor.threadId ?? "unknown"}`;
 
 type Operation = ThreadConstitutionOperationError["operation"];
 
@@ -69,15 +73,20 @@ export class ThreadConstitutionService extends Context.Service<
     readonly getSummary: (
       threadId: ThreadId,
     ) => Effect.Effect<ThreadConstitutionSummary | undefined, ThreadConstitutionError>;
+    /** Only a user actor can widen authority. An agent actor can narrow it. */
     readonly update: (
       input: ThreadConstitutionUpdateInput,
+      actor: GovernanceActor,
     ) => Effect.Effect<ThreadConstitution, ThreadConstitutionError>;
     readonly syncDefault: (
       input: ThreadConstitutionSyncDefaultInput,
+      actor: GovernanceActor,
     ) => Effect.Effect<ThreadConstitution, ThreadConstitutionError>;
+    /** Snapshots the role prompt from settings, so a later settings edit does not drift it. */
     readonly initializeForThread: (
       threadId: ThreadId,
       input: ThreadConstitutionInput | undefined,
+      actor: GovernanceActor,
     ) => Effect.Effect<ThreadConstitution | undefined, ThreadConstitutionError>;
     readonly forProvider: (
       threadId: ThreadId,
@@ -206,6 +215,7 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     operation: Operation,
     expectedRevision: typeof NonNegativeInt.Type | undefined,
+    actor: GovernanceActor,
     next: (
       current: ThreadConstitution,
       sources: ThreadRolePromptSources,
@@ -226,13 +236,16 @@ const make = Effect.gen(function* () {
             });
           }
           const updated = next(current, sources, now);
+          yield* assertConstitutionChangeAllowed(actor, current, updated, sources);
           yield* writeConstitution(updated, "upsert");
           return updated;
         }),
       )
       .pipe(
         Effect.mapError((error) =>
-          isRevisionConflict(error) ? error : fail(threadId, operation)(error),
+          isRevisionConflict(error) || isEscalationForbidden(error)
+            ? error
+            : fail(threadId, operation)(error),
         ),
       );
   });
@@ -261,41 +274,49 @@ const make = Effect.gen(function* () {
 
   const update: ThreadConstitutionService["Service"]["update"] = Effect.fn(
     "ThreadConstitutionService.update",
-  )(function* (input) {
+  )(function* (input, actor) {
     const { threadId, expectedRevision, ...fields } = input;
-    return yield* transition(threadId, "update", expectedRevision, (current, sources, now) =>
+    return yield* transition(threadId, "update", expectedRevision, actor, (current, sources, now) =>
       applyConstitutionInput(current, fields, sources, {
         updatedAt: now,
-        updatedBy: DEFAULT_ACTOR,
+        updatedBy: stampActor(actor),
       }),
     );
   });
 
   const syncDefault: ThreadConstitutionService["Service"]["syncDefault"] = Effect.fn(
     "ThreadConstitutionService.syncDefault",
-  )(function* (input) {
+  )(function* (input, actor) {
     return yield* transition(
       input.threadId,
       "syncDefault",
       input.expectedRevision,
+      actor,
       (current, sources, now) =>
         syncConstitutionDefaultPrompt(current, sources, {
           updatedAt: now,
-          updatedBy: DEFAULT_ACTOR,
+          updatedBy: stampActor(actor),
         }),
     );
   });
 
   const initializeForThread: ThreadConstitutionService["Service"]["initializeForThread"] =
-    Effect.fn("ThreadConstitutionService.initializeForThread")(function* (threadId, input) {
+    Effect.fn("ThreadConstitutionService.initializeForThread")(function* (threadId, input, actor) {
       if (input === undefined || !hasConstitutionFields(input)) return undefined;
       const sources = yield* promptSources;
       const now = DateTime.formatIso(yield* DateTime.now);
-      const initial = applyConstitutionInput(defaultConstitution(threadId), input, sources, {
+      const base = defaultConstitution(threadId);
+      const applied = applyConstitutionInput(base, input, sources, {
         updatedAt: now,
-        updatedBy: DEFAULT_ACTOR,
+        updatedBy: stampActor(actor),
       });
-      if (!hasActiveThreadConstitution(initial)) return undefined;
+      if (!hasActiveThreadConstitution(applied)) return undefined;
+      yield* assertConstitutionChangeAllowed(actor, base, applied, sources);
+      const initial: ThreadConstitution = {
+        ...applied,
+        promptRevision: NonNegativeInt.make(1),
+        promptSourceHash: computePromptSourceHash(applied.promptSnapshot),
+      };
       return yield* sql
         .withTransaction(
           writeConstitution(initial, "insertIfAbsent").pipe(

@@ -2837,6 +2837,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         }),
       );
 
+    type PayloadWithConstitutionRow = {
+      readonly payload_json: string;
+      readonly constitution_thread_id: string | null;
+    } & {
+      readonly [K in Exclude<keyof ShellConstitutionRow, "thread_id">]:
+        | ShellConstitutionRow[K]
+        | null;
+    };
+
+    const withJoinedConstitutionSummary = (
+      thread: OrchestrationV2AppThread,
+      row: PayloadWithConstitutionRow,
+    ): OrchestrationV2AppThread => {
+      if (row.constitution_thread_id === null || row.thread_role === null) return thread;
+      return {
+        ...thread,
+        constitutionSummary: summaryFromConstitutionRow({
+          thread_id: row.constitution_thread_id,
+          thread_role: row.thread_role,
+          custom_role_id: row.custom_role_id,
+          owner_scope_json: row.owner_scope_json,
+          main_merge_grant_json: row.main_merge_grant_json,
+          prompt_revision: row.prompt_revision ?? 0,
+          revision: row.revision ?? 0,
+          has_thread_doc: row.has_thread_doc ?? 0,
+        }),
+      };
+    };
+
     // SQLite uses the partial conversation index of migration 082 only for this exact predicate.
     const CONVERSATION_INDEX_EXCLUDED_TYPES = sql.literal(
       `(${DEFERRED_WORK_ITEM_TYPES.map((type) => `'${type}'`).join(", ")})`,
@@ -5210,10 +5239,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         fields?: ReadonlyArray<ProjectionRecordField>,
         filter?: ProjectionRecordFilter,
       ) {
-        const threadRows = yield* sql<PayloadRow>`
-          SELECT payload_json
-          FROM orchestration_v2_projection_threads
-          WHERE thread_id = ${threadId}
+        // The join keeps the summary in the same round trip. An extra query reorders run scheduling.
+        const threadRows = yield* sql<PayloadWithConstitutionRow>`
+          SELECT
+            t.payload_json,
+            c.thread_id AS constitution_thread_id,
+            c.thread_role,
+            c.custom_role_id,
+            c.owner_scope_json,
+            c.main_merge_grant_json,
+            c.prompt_revision,
+            c.revision,
+            length(trim(c.thread_doc)) > 0 AS has_thread_doc
+          FROM orchestration_v2_projection_threads AS t
+          LEFT JOIN thread_constitutions AS c ON c.thread_id = t.thread_id
+          WHERE t.thread_id = ${threadId}
           LIMIT 1
         `;
         const threadRow = threadRows[0];
@@ -5490,7 +5530,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               `;
 
         const rawThread = yield* decodeThreadPayload(threadRow.payload_json);
-        const thread = yield* hydrateThreadConstitutionSummary(rawThread);
+        const thread = withJoinedConstitutionSummary(rawThread, threadRow);
         const pruneWindowMessages =
           window?.pruneOffWindowMessages === true &&
           (fields === undefined || fields.includes("messages"));

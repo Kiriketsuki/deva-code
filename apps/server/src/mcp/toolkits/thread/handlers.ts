@@ -35,6 +35,7 @@ import type * as ThreadManagement from "../../../orchestration-v2/ThreadManageme
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ThreadConstitutionService from "../../../orchestration-v2/ThreadConstitutionService.ts";
+import * as ThreadGovernanceService from "../../../orchestration-v2/ThreadGovernanceService.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
@@ -197,6 +198,25 @@ const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
         ),
   ),
 );
+
+/** The calling agent's own thread. Governance never takes the acting thread from the input. */
+const governanceCaller = Effect.gen(function* () {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  if (scope.thread === undefined) return yield* unavailable();
+  const threadId = scope.thread.threadId;
+  return { threadId, actor: { kind: "agent", threadId } as const };
+});
+
+const governanceFailure = (error: { readonly _tag: string; readonly message: string }) =>
+  error._tag === "GovernanceOperationError"
+    ? unavailable()
+    : new OrchestratorMcpFailure({
+        code:
+          error._tag === "GovernanceApprovalRequiredError"
+            ? "invalid_request"
+            : "capability_denied",
+        message: error.message,
+      });
 
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
@@ -603,26 +623,64 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       };
     }),
   ),
+  deva_governance_merge_authorize: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { threadId, actor } = yield* governanceCaller;
+      const governance = yield* ThreadGovernanceService.ThreadGovernanceService;
+      return yield* governance
+        .authorizeMerge(actor, {
+          threadId,
+          prUrl: input.prUrl,
+          headSha: input.headSha,
+          baseRef: "unknown",
+        })
+        .pipe(Effect.mapError(governanceFailure));
+    }),
+  ),
+  deva_governance_merge_execute: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { threadId, actor } = yield* governanceCaller;
+      const governance = yield* ThreadGovernanceService.ThreadGovernanceService;
+      return yield* governance
+        .executeMerge(actor, {
+          threadId,
+          prUrl: input.prUrl,
+          headSha: input.headSha,
+          ...(input.approvalId === undefined ? {} : { approvalId: input.approvalId }),
+        })
+        .pipe(Effect.mapError(governanceFailure));
+    }),
+  ),
   deva_thread_constitution_update: writesThread((input) =>
     Effect.gen(function* () {
       const { threads, projection } = yield* readThread(input.threadId);
       const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const actor = {
+        kind: "agent",
+        ...(scope.thread === undefined ? {} : { threadId: scope.thread.threadId }),
+      } as const;
       const constitution = yield* constitutions
-        .update({
-          threadId: projection.thread.id,
-          ...(input.threadRole === undefined ? {} : { threadRole: input.threadRole }),
-          ...(input.promptSnapshot === undefined ? {} : { promptSnapshot: input.promptSnapshot }),
-          ...(input.threadDoc === undefined ? {} : { threadDoc: input.threadDoc }),
-          ...(input.expectedRevision === undefined
-            ? {}
-            : { expectedRevision: input.expectedRevision }),
-        })
+        .update(
+          {
+            threadId: projection.thread.id,
+            ...(input.threadRole === undefined ? {} : { threadRole: input.threadRole }),
+            ...(input.promptSnapshot === undefined ? {} : { promptSnapshot: input.promptSnapshot }),
+            ...(input.threadDoc === undefined ? {} : { threadDoc: input.threadDoc }),
+            ...(input.expectedRevision === undefined
+              ? {}
+              : { expectedRevision: input.expectedRevision }),
+          },
+          actor,
+        )
         .pipe(
           Effect.mapError((error) =>
-            error._tag === "ThreadConstitutionRevisionConflictError" ||
-            error._tag === "ThreadConstitutionValidationError"
-              ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
-              : unavailable(),
+            error._tag === "ThreadConstitutionEscalationForbiddenError"
+              ? new OrchestratorMcpFailure({ code: "capability_denied", message: error.message })
+              : error._tag === "ThreadConstitutionRevisionConflictError" ||
+                  error._tag === "ThreadConstitutionValidationError"
+                ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
+                : unavailable(),
           ),
         );
       yield* ThreadConstitutionService.publishThreadConstitutionSummary({
