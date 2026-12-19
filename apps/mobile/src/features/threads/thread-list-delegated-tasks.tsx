@@ -11,7 +11,10 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { THREAD_LIST_SIDEBAR_ROW_STYLE } from "./thread-list-row-appearance";
+import {
+  THREAD_LIST_ROW_DIVIDERS,
+  THREAD_LIST_SIDEBAR_ROW_STYLE,
+} from "./thread-list-row-appearance";
 import type { ThreadListDelegatedTaskPill } from "./threadList";
 
 type TaskTone = "attention" | "running" | "done";
@@ -96,6 +99,7 @@ export const ThreadListDelegatedTaskRow = memo(function ThreadListDelegatedTaskR
   readonly subTasks: ThreadListDelegatedTaskPill | undefined;
   readonly selected: boolean;
   readonly pane?: "screen" | "sidebar";
+  readonly showTrailingDivider: boolean;
   readonly onOpen: (thread: EnvironmentThreadShell) => void;
   readonly onToggleSubTasks: (threadKey: string) => void;
 }) {
@@ -112,46 +116,51 @@ export const ThreadListDelegatedTaskRow = memo(function ThreadListDelegatedTaskR
     (sidebarPane ? THREAD_LIST_SIDEBAR_ROW_STYLE.paddingHorizontal : 16) +
     props.depth * NESTED_INDENT;
   return (
-    <View
-      testID="thread-delegated-task-row"
-      className="min-h-[40px] flex-row items-center pr-2"
-      style={{ paddingLeft }}
-    >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={gt`${{ title }}, ${{ status: statusLabel }}`}
-        accessibilityState={{ selected: props.selected }}
-        className="min-h-[40px] min-w-0 flex-1 flex-row items-center gap-2"
-        onPress={() => props.onOpen(thread)}
-        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+    <View>
+      <View
+        testID="thread-delegated-task-row"
+        className="min-h-[40px] flex-row items-center pr-2"
+        style={{ paddingLeft }}
       >
-        <View className={cn("h-1.5 w-1.5 shrink-0 rounded-full", DOT_CLASS_NAMES[tone])} />
-        <Text
-          className={cn(
-            "min-w-0 flex-1 text-sm",
-            props.selected ? "font-t3-semibold" : "font-t3-medium",
-            sidebarPane ? "text-drawer-foreground" : "text-foreground",
-          )}
-          numberOfLines={1}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`${{ title }}, ${{ status: statusLabel }}`}
+          accessibilityState={{ selected: props.selected }}
+          className="min-h-[40px] min-w-0 flex-1 flex-row items-center gap-2"
+          onPress={() => props.onOpen(thread)}
+          style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
         >
-          {title}
-        </Text>
-        <View
-          testID="thread-delegated-task-status"
-          className={cn("max-w-[96px] shrink-0 rounded-md px-1.5 py-0.5", colors.bg)}
-        >
-          <Text className={cn("text-3xs font-t3-semibold", colors.text)} numberOfLines={1}>
-            {statusLabel}
+          <View className={cn("h-1.5 w-1.5 shrink-0 rounded-full", DOT_CLASS_NAMES[tone])} />
+          <Text
+            className={cn(
+              "min-w-0 flex-1 text-sm",
+              props.selected ? "font-t3-semibold" : "font-t3-medium",
+              sidebarPane ? "text-drawer-foreground" : "text-foreground",
+            )}
+            numberOfLines={1}
+          >
+            {title}
           </Text>
-        </View>
-      </Pressable>
-      {props.subTasks !== undefined ? (
-        <View className="ml-2 shrink-0">
-          <ThreadDelegatedTasksPill
-            pill={props.subTasks}
-            onToggle={() => props.onToggleSubTasks(threadKey)}
-          />
-        </View>
+          <View
+            testID="thread-delegated-task-status"
+            className={cn("max-w-[96px] shrink-0 rounded-md px-1.5 py-0.5", colors.bg)}
+          >
+            <Text className={cn("text-3xs font-t3-semibold", colors.text)} numberOfLines={1}>
+              {statusLabel}
+            </Text>
+          </View>
+        </Pressable>
+        {props.subTasks !== undefined ? (
+          <View className="ml-2 shrink-0">
+            <ThreadDelegatedTasksPill
+              pill={props.subTasks}
+              onToggle={() => props.onToggleSubTasks(threadKey)}
+            />
+          </View>
+        ) : null}
+      </View>
+      {THREAD_LIST_ROW_DIVIDERS && props.showTrailingDivider ? (
+        <View className="ml-5 h-px bg-border-subtle" />
       ) : null}
     </View>
   );

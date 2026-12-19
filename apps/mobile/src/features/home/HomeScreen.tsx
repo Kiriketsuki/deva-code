@@ -278,6 +278,8 @@ export function HomeScreen(props: HomeScreenProps) {
   const activeNewTask = useActiveNewTask();
   const sidebarRowThreadKey = useSidebarRowThreadKey(primaryColumn?.selectedThreadKey ?? null);
   const selectedThreadKey = activeNewTask ? null : sidebarRowThreadKey;
+  // A task has no list row of its own, so the open thread itself, not its row, picks the row to open.
+  const openThreadKey = activeNewTask ? null : (primaryColumn?.selectedThreadKey ?? null);
   const fullSwipeWidth = primaryColumn && columnMetrics ? columnMetrics.width - 20 : undefined;
   const queuedThreadKeys = useQueuedThreadKeys();
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
@@ -529,7 +531,7 @@ export function HomeScreen(props: HomeScreenProps) {
     tasksByParentKey: delegatedTasksByParentKey,
     expandedKeys: expandedDelegatedTaskKeys,
     toggle: toggleDelegatedTasks,
-  } = useDelegatedTaskExpansion(selectedThreadKey);
+  } = useDelegatedTaskExpansion(openThreadKey);
   const {
     layout: threadListLayout,
     items: threadListItems,
@@ -785,8 +787,9 @@ export function HomeScreen(props: HomeScreenProps) {
           item={item.item}
           depth={item.depth}
           subTasks={item.subTasks}
-          selected={item.item.threadKey === selectedThreadKey}
+          selected={item.item.threadKey === openThreadKey}
           pane={sidebarSurface ? "sidebar" : "screen"}
+          showTrailingDivider={item.showTrailingDivider}
           onOpen={selectThread}
           onToggleSubTasks={toggleDelegatedTasks}
         />
@@ -909,6 +912,7 @@ export function HomeScreen(props: HomeScreenProps) {
     environmentLabelsById,
     searchQuery: props.searchQuery,
     selectedThreadKey,
+    openThreadKey,
     selectionMode,
     selectedThreadKeys,
     preferredFolderProjectKey,

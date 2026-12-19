@@ -370,7 +370,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     tasksByParentKey: delegatedTasksByParentKey,
     expandedKeys: expandedDelegatedTaskKeys,
     toggle: toggleDelegatedTasks,
-  } = useDelegatedTaskExpansion(selectedThreadKey);
+  } = useDelegatedTaskExpansion(activeNewTask ? null : props.selectedThreadKey);
   const {
     layout: threadListLayout,
     items: threadListItems,
@@ -520,6 +520,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     snoozeMenuLocale,
     activeNewTask,
     selectedThreadKey: selectedThreadKey ?? "",
+    openThreadKey: activeNewTask ? null : props.selectedThreadKey,
     selectionMode,
     selectedThreadKeys,
     preferredFolderProjectKey,
@@ -601,8 +602,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             item={item.item}
             depth={item.depth}
             subTasks={item.subTasks}
-            selected={!activeNewTask && item.item.threadKey === selectedThreadKey}
+            selected={!activeNewTask && item.item.threadKey === props.selectedThreadKey}
             pane="sidebar"
+            showTrailingDivider={item.showTrailingDivider}
             onOpen={handleSelectThread}
             onToggleSubTasks={toggleDelegatedTasks}
           />

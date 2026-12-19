@@ -3,7 +3,7 @@ import { resolveOwnCoordinationRowStatus } from "./threadCoordination.ts";
 import type { CoordinationThreadLike, ThreadCoordinationState } from "./threadCoordination.ts";
 import type { ThreadListStatus } from "./threadStatus.ts";
 
-/** Same chain cap the sidebar uses for nested task rows. */
+/** The longest delegation chain the ancestor walk follows. Lists nest fewer levels than this. */
 const DELEGATED_TASK_MAX_DEPTH = 8;
 
 export type DelegatedTaskStatusBucket = "needs_attention" | "working" | "waiting" | "done" | "idle";
