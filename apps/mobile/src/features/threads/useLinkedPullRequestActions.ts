@@ -16,6 +16,7 @@ import {
 import { sourceControlClients } from "@deva/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
 import { AuthOrchestrationOperateScope, type ThreadPullRequestLink } from "@deva/contracts";
+import { useAtomValue } from "@effect/atom-react";
 import * as Clipboard from "expo-clipboard";
 import { useMessages, useGT, select } from "gt-react-native";
 
@@ -25,6 +26,7 @@ import { notifyClipboardWriteStart } from "../../lib/clipboardWriteObserver";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import type { MenuProps } from "../../components/ui/Menu.types";
 import type { EnvironmentRuntimeState } from "../../state/remote-runtime-types";
+import { composerPullRequests } from "../../state/pull-requests";
 import { useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -51,6 +53,12 @@ export function useLinkedPullRequestActions(input: {
   const link = useAtomCommand(threadEnvironment.linkPullRequest, { reportFailure: false });
   const unlink = useAtomCommand(threadEnvironment.unlinkPullRequest, { reportFailure: false });
   const watch = useAtomCommand(threadEnvironment.watchPullRequest, { reportFailure: false });
+  const canRefreshWatch = useAtomValue(
+    composerPullRequests.refreshWatch.permissionAtom(thread?.environmentId ?? null),
+  );
+  const refreshWatch = useAtomCommand(composerPullRequests.refreshWatch, {
+    reportFailure: false,
+  });
 
   const run = async (
     failureTitle: string,
@@ -183,6 +191,17 @@ export function useLinkedPullRequestActions(input: {
     return [
       { id: "copy", title: gt`Copy link`, image: "link" },
       { id: "browser", title: gt`Open in browser`, image: "safari" },
+      ...(watching && canWatch && canRefreshWatch && open
+        ? [
+            {
+              id: "refresh-watch",
+              title: gt({
+                context: "menu action, check a watched pull request now",
+              })`Refresh watch`,
+              image: "arrow.clockwise",
+            },
+          ]
+        : []),
       ...((watching ? canWatch : canStartWatch) && open
         ? [
             {
@@ -249,6 +268,19 @@ export function useLinkedPullRequestActions(input: {
             repository: link.repository,
             number: link.number,
             watching: link.watch === undefined,
+          },
+        }),
+      );
+    else if (action === "refresh-watch" && thread !== null)
+      void run(
+        gt`Could not refresh the watch`,
+        refreshWatch({
+          environmentId: thread.environmentId,
+          input: {
+            threadId: thread.id,
+            host: link.host,
+            repository: link.repository,
+            number: link.number,
           },
         }),
       );

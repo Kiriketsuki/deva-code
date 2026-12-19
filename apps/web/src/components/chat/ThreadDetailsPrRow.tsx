@@ -9,7 +9,12 @@ import { preloadPullRequestDetailPanel } from "./rightPanelSurfacePreload";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { selectEnvironmentQueryData } from "@deva/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@deva/client-runtime/state/shell";
-import type { EnvironmentId, ProjectId, PullRequestRef } from "@deva/contracts";
+import type {
+  EnvironmentId,
+  ProjectId,
+  PullRequestRef,
+  ThreadPullRequestWatch,
+} from "@deva/contracts";
 import {
   ArrowUpRightIcon,
   EyeIcon,
@@ -45,6 +50,7 @@ import {
   resolveThreadPanelPullRequestAction,
 } from "../pullRequest/pullRequestDetail.logic";
 import { PullRequestChecksPopover } from "../pullRequest/PullRequestChecksPopover";
+import { isUnhealthyWatch } from "../pullRequest/PullRequestWatchHealth";
 import {
   pullRequestChecksState,
   PullRequestCheckStatusIcon,
@@ -99,6 +105,7 @@ export function ThreadDetailsPrRow({
   onOpen,
   onActed,
   onStopWatching,
+  watchState,
   composerTarget,
 }: {
   environmentId: EnvironmentId;
@@ -111,6 +118,8 @@ export function ThreadDetailsPrRow({
   onOpen: (event: ReactMouseEvent<HTMLElement>) => void;
   onActed?: () => void;
   onStopWatching?: (() => void) | undefined;
+  /** Health of the linked watch. A degraded or conflicting one tints the watch icon. */
+  watchState?: ThreadPullRequestWatch | undefined;
   /** Fix and Resolve write here instead of checking the pull request out in a new thread. */
   composerTarget?: ComposerThreadTarget | undefined;
 }) {
@@ -515,6 +524,7 @@ export function ThreadDetailsPrRow({
 
   const watching =
     onStopWatching !== undefined && (detail?.state ?? pr?.state ?? "open") === "open";
+  const watchUnhealthy = isUnhealthyWatch(watchState);
   const watchControl = (part: "secondary" | "icon") =>
     watching ? (
       <SharedTooltipTrigger
@@ -530,17 +540,32 @@ export function ThreadDetailsPrRow({
           />
         }
         label={
-          <>
+          <span className="flex max-w-72 flex-col gap-0.5 text-left wrap-anywhere whitespace-normal">
             <T>
               Watching: the agent wakes when checks finish, someone comments, or the branch
               conflicts. Click to stop.
             </T>
-          </>
+            {watchUnhealthy ? (
+              <span>
+                {watchState?.health === "conflicting"
+                  ? gt({ context: "watch health state of a pull request" })`Conflicting`
+                  : gt({ context: "watch health state of a pull request" })`Degraded`}
+                {watchState?.lastErrorSummary ? `: ${watchState.lastErrorSummary}` : null}
+              </span>
+            ) : null}
+          </span>
         }
       >
         <EyeIcon
           aria-hidden
-          className={cn(part === "icon" ? "size-3.5" : "size-4", "group-hover/watch:hidden")}
+          className={cn(
+            part === "icon" ? "size-3.5" : "size-4",
+            watchUnhealthy &&
+              (watchState?.health === "conflicting"
+                ? "text-destructive-foreground"
+                : "text-warning-foreground"),
+            "group-hover/watch:hidden",
+          )}
         />
         <EyeOffIcon
           aria-hidden

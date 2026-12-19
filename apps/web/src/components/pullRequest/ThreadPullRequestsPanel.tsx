@@ -32,6 +32,7 @@ import {
   LinkIcon,
   MoreHorizontalIcon,
   PlusIcon,
+  RefreshCwIcon,
 } from "lucide-react";
 import { LegendList } from "@legendapp/list/react";
 import { msg, T, useGT, useMessages, Var, select, plural, part, type Msg } from "gt-react";
@@ -59,6 +60,11 @@ import { useShortcutModifierState } from "~/shortcutModifierState";
 import { useProjects, useServerConfigs, useQuietThreadShell } from "~/state/entities";
 import { PullRequestChangeBreakdownStat } from "./PullRequestChangeBreakdownStat";
 import { PullRequestsUnavailableState } from "./PullRequestsUnavailableState";
+import {
+  isUnhealthyWatch,
+  PullRequestWatchHealthBadge,
+  useRefreshPullRequestWatch,
+} from "./PullRequestWatchHealth";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { RelativeTime } from "~/components/RelativeTime";
@@ -176,6 +182,11 @@ function LinkRowImpl({
   const { checksState, reviewDecision, additions, deletions, author, updatedAt } =
     linkedPullRequestRowDetails(summary, snapshot);
   const watching = link.watch !== undefined;
+  const {
+    canRefresh: canRefreshWatch,
+    refreshing: refreshingWatch,
+    refresh: refreshWatch,
+  } = useRefreshPullRequestWatch(threadRef);
   const linkHost =
     sourceControlClients.findByChangeRequestUrl(link.url) ?? UNKNOWN_SOURCE_CONTROL_CLIENT;
   const linkHostActions = linkHost.changeRequestActions;
@@ -290,7 +301,9 @@ function LinkRowImpl({
           signals={
             open ? (
               <>
-                {watching ? (
+                {watching && isUnhealthyWatch(link.watch) ? (
+                  <PullRequestWatchHealthBadge watch={link.watch} />
+                ) : watching ? (
                   <SharedTooltipTrigger
                     render={<span className="inline-flex shrink-0" />}
                     label={
@@ -447,6 +460,15 @@ function LinkRowImpl({
               <ArrowUpRightIcon className="size-3.5" />
               <T context="verb, open a link">Open</T>
             </MenuItem>
+            {watching ? (
+              <MenuItem
+                disabled={!canRefreshWatch || refreshingWatch}
+                onClick={() => void refreshWatch(link)}
+              >
+                <RefreshCwIcon className="size-3.5" />
+                <T context="menu action, check a watched pull request now">Refresh watch</T>
+              </MenuItem>
+            ) : null}
             {onSetWatching !== null && open && (watching || canStartWatch) ? (
               <MenuItem onClick={() => onSetWatching(link, !watching)}>
                 {watching ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}

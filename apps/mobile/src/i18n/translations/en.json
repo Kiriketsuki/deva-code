@@ -3086,12 +3086,14 @@
       }
     ]
   ],
+  "80d197b4f711e9bb": "Refresh watch",
   "7160327ea6c0726c": "Open in browser",
   "37cf0f199f9afac1": "Stop watching",
   "7d81dfc4935197f7": "Watch for changes",
   "4b45e056cfaefaf6": "Dismiss from thread",
   "3891abbe6d922b98": "Unlink from thread",
   "4f605ca23f5b9a99": "Couldn't change watching",
+  "9b47dedd9346382e": "Could not refresh the watch",
   "b5140c5243da2f01": [
     [
       "term",
@@ -10709,6 +10711,11 @@
   ],
   "29f0824614831f53": "Overview",
   "62c3b9089374dccf": "More activity is available on the provider.",
+  "b97d21e37b03e16f": "watching",
+  "6908f0afa5956f48": "watching, degraded",
+  "17a845aab5ba2a31": "Degraded",
+  "57ba0600cdc36994": "watching, conflicting",
+  "1d6d0b1412e7f7db": "Conflicting",
   "627487be0e11d5fd": "Environment",
   "a33449919483e344": "Loading more pull requests",
   "a589406d363b1dd7": "Retry loading more pull requests",
@@ -11259,7 +11266,6 @@
       }
     ]
   ],
-  "9f88f92f3dc304d1": "watching",
   "97210a58e2dd7845": "Touch and hold for actions.",
   "d9154846aa52a7cf": [
     [

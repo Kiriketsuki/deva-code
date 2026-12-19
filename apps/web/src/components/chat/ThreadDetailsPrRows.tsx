@@ -76,6 +76,7 @@ function ThreadDetailsPrLinkRow({
       label={`#${link.number}${pr?.title ? `: ${pr.title}` : ""}`}
       onOpen={onOpen}
       onStopWatching={onStopWatching}
+      watchState={link.watch}
       composerTarget={composerTarget}
       {...(onActed ? { onActed } : {})}
     />
@@ -112,7 +113,13 @@ function ThreadDetailsPrRows({
               watching: false,
             },
           });
-  const currentRow = <ThreadDetailsPrRow {...row} onStopWatching={stopWatching(currentLink)} />;
+  const currentRow = (
+    <ThreadDetailsPrRow
+      {...row}
+      onStopWatching={stopWatching(currentLink)}
+      watchState={currentLink?.watch}
+    />
+  );
   const rest =
     currentLink === null
       ? []
