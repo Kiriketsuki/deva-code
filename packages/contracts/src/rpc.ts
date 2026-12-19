@@ -484,6 +484,21 @@ import {
   HomeWidgetListResult,
 } from "./homeWidget.ts";
 import {
+  CoordinatorQueueError,
+  CoordinatorQueueSnapshot,
+  CoordinatorQueuesDismissNeedsYouInput,
+  CoordinatorQueuesDismissNeedsYouResult,
+  CoordinatorQueuesOverrideDecisionInput,
+  CoordinatorQueuesOverrideDecisionResult,
+  CoordinatorQueuesQueryInput,
+  CoordinatorQueuesResolveNeedsYouInput,
+  CoordinatorQueuesResolveNeedsYouResult,
+  CoordinatorQueuesResolveWaitInput,
+  CoordinatorQueuesResolveWaitResult,
+  CoordinatorQueuesRetrySteerInput,
+  CoordinatorQueuesRetrySteerResult,
+} from "./coordinatorQueues.ts";
+import {
   SecretRequestAnswerInput,
   SecretRequestError,
   SecretStorePastedInput,
@@ -691,6 +706,13 @@ export const WS_METHODS = {
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
+  coordinatorQueuesSubscribe: "coordinatorQueues.subscribe",
+  coordinatorQueuesGet: "coordinatorQueues.get",
+  coordinatorQueuesResolveNeedsYou: "coordinatorQueues.resolveNeedsYou",
+  coordinatorQueuesDismissNeedsYou: "coordinatorQueues.dismissNeedsYou",
+  coordinatorQueuesOverrideDecision: "coordinatorQueues.overrideDecision",
+  coordinatorQueuesResolveWait: "coordinatorQueues.resolveWait",
+  coordinatorQueuesRetrySteer: "coordinatorQueues.retrySteer",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2639,6 +2661,58 @@ const WsHomeWidgetsApplyEditsRpc = Rpc.make(WS_METHODS.homeWidgetsApplyEdits, {
   error: Schema.Union([HomeWidgetError, EnvironmentAuthorizationError]),
 });
 
+const WsCoordinatorQueuesSubscribeRpc = Rpc.make(WS_METHODS.coordinatorQueuesSubscribe, {
+  payload: CoordinatorQueuesQueryInput,
+  success: CoordinatorQueueSnapshot,
+  error: Schema.Union([CoordinatorQueueError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsCoordinatorQueuesGetRpc = Rpc.make(WS_METHODS.coordinatorQueuesGet, {
+  payload: CoordinatorQueuesQueryInput,
+  success: CoordinatorQueueSnapshot,
+  error: Schema.Union([CoordinatorQueueError, EnvironmentAuthorizationError]),
+});
+
+const WsCoordinatorQueuesResolveNeedsYouRpc = Rpc.make(
+  WS_METHODS.coordinatorQueuesResolveNeedsYou,
+  {
+    payload: CoordinatorQueuesResolveNeedsYouInput,
+    success: CoordinatorQueuesResolveNeedsYouResult,
+    error: Schema.Union([CoordinatorQueueError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsCoordinatorQueuesDismissNeedsYouRpc = Rpc.make(
+  WS_METHODS.coordinatorQueuesDismissNeedsYou,
+  {
+    payload: CoordinatorQueuesDismissNeedsYouInput,
+    success: CoordinatorQueuesDismissNeedsYouResult,
+    error: Schema.Union([CoordinatorQueueError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsCoordinatorQueuesOverrideDecisionRpc = Rpc.make(
+  WS_METHODS.coordinatorQueuesOverrideDecision,
+  {
+    payload: CoordinatorQueuesOverrideDecisionInput,
+    success: CoordinatorQueuesOverrideDecisionResult,
+    error: Schema.Union([CoordinatorQueueError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsCoordinatorQueuesResolveWaitRpc = Rpc.make(WS_METHODS.coordinatorQueuesResolveWait, {
+  payload: CoordinatorQueuesResolveWaitInput,
+  success: CoordinatorQueuesResolveWaitResult,
+  error: Schema.Union([CoordinatorQueueError, EnvironmentAuthorizationError]),
+});
+
+const WsCoordinatorQueuesRetrySteerRpc = Rpc.make(WS_METHODS.coordinatorQueuesRetrySteer, {
+  payload: CoordinatorQueuesRetrySteerInput,
+  success: CoordinatorQueuesRetrySteerResult,
+  error: Schema.Union([CoordinatorQueueError, EnvironmentAuthorizationError]),
+});
+
 const WsSecretsAnswerRequestRpc = Rpc.make(WS_METHODS.secretsAnswerRequest, {
   payload: SecretRequestAnswerInput,
   error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
@@ -2788,6 +2862,13 @@ export const WsRpcGroup = RpcGroup.make(
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,
+  WsCoordinatorQueuesSubscribeRpc,
+  WsCoordinatorQueuesGetRpc,
+  WsCoordinatorQueuesResolveNeedsYouRpc,
+  WsCoordinatorQueuesDismissNeedsYouRpc,
+  WsCoordinatorQueuesOverrideDecisionRpc,
+  WsCoordinatorQueuesResolveWaitRpc,
+  WsCoordinatorQueuesRetrySteerRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

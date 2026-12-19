@@ -691,6 +691,10 @@
       "types": "./src/state/mcpApps.ts",
       "default": "./src/state/mcpApps.ts"
     },
+    "./state/coordinator-queues": {
+      "types": "./src/state/coordinatorQueues.ts",
+      "default": "./src/state/coordinatorQueues.ts"
+    },
     "./state/externalThreadImport": {
       "types": "./src/state/externalThreadImport.ts",
       "default": "./src/state/externalThreadImport.ts"

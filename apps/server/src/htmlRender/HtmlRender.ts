@@ -221,6 +221,20 @@ export interface HtmlPreview {
   readonly missingImages?: ReadonlyArray<string>;
 }
 
+export type HtmlRenderPublishInput = HtmlRenderSource & {
+  readonly threadId: ThreadId;
+  readonly title: string;
+  readonly height: number;
+  readonly localImages: boolean;
+};
+
+export type HtmlRenderPublishError =
+  | HtmlRenderFileError
+  | HtmlRenderFileNotFoundError
+  | HtmlRenderFileTooLargeError
+  | HtmlRenderPrepareError
+  | HtmlRenderStoreError;
+
 export class HtmlRender extends Context.Service<
   HtmlRender,
   {
@@ -230,20 +244,12 @@ export class HtmlRender extends Context.Service<
       localImages: boolean,
     ) => Effect.Effect<string, HtmlRenderPrepareError>;
     readonly publish: (
-      input: HtmlRenderSource & {
-        readonly threadId: ThreadId;
-        readonly title: string;
-        readonly height: number;
-        readonly localImages: boolean;
-      },
-    ) => Effect.Effect<
-      HtmlRenderReference,
-      | HtmlRenderFileError
-      | HtmlRenderFileNotFoundError
-      | HtmlRenderFileTooLargeError
-      | HtmlRenderPrepareError
-      | HtmlRenderStoreError
-    >;
+      input: HtmlRenderPublishInput,
+    ) => Effect.Effect<HtmlRenderReference, HtmlRenderPublishError>;
+    /** Publishes a validated HTML attachment without recording an `html_render` tool result. */
+    readonly publishAttachment: (
+      input: HtmlRenderPublishInput,
+    ) => Effect.Effect<HtmlRenderReference, HtmlRenderPublishError>;
     readonly preview: (
       input: HtmlRenderSource & {
         readonly threadId?: ThreadId | undefined;
@@ -672,13 +678,10 @@ const make = Effect.gen(function* () {
     return inlined.html;
   });
 
-  const publish = Effect.fn("HtmlRender.publish")(function* (
-    input: HtmlRenderSource & {
-      readonly threadId: ThreadId;
-      readonly title: string;
-      readonly height: number;
-      readonly localImages: boolean;
-    },
+  // Untraced: callers (`publish` and `publishAttachment`) open their own named spans.
+  const publishCore = Effect.fnUntraced(function* (
+    input: HtmlRenderPublishInput,
+    options: { readonly recordSession: boolean },
   ) {
     const source = yield* readSource(input);
     const html = yield* prepare(source, input.localImages);
@@ -708,30 +711,48 @@ const make = Effect.gen(function* () {
           ...baseReference,
           ...(heights === undefined ? {} : { heights }),
         };
-        return mcpSessions
-          .recordHtmlRender(
-            input.threadId,
-            {
-              html: source,
-              path: "path" in input ? input.path : undefined,
-              title: input.title,
-              height: input.height,
-            },
-            reference,
-          )
-          .pipe(Effect.as(reference));
+        return options.recordSession
+          ? mcpSessions
+              .recordHtmlRender(
+                input.threadId,
+                {
+                  html: source,
+                  path: "path" in input ? input.path : undefined,
+                  title: input.title,
+                  height: input.height,
+                },
+                reference,
+              )
+              .pipe(Effect.as(reference))
+          : Effect.succeed(reference);
       }),
       // An interrupted publish must leave neither an attachment nor a recoverable reference.
       Effect.onError(() =>
         Effect.all(
           [
             fileSystem.remove(filePath, { force: true }).pipe(Effect.ignore),
-            mcpSessions.takeHtmlRender(input.threadId, input, baseReference).pipe(Effect.ignore),
+            ...(options.recordSession
+              ? [
+                  mcpSessions
+                    .takeHtmlRender(input.threadId, input, baseReference)
+                    .pipe(Effect.ignore),
+                ]
+              : []),
           ],
           { discard: true },
         ),
       ),
     );
+  });
+
+  const publish = Effect.fn("HtmlRender.publish")(function* (input: HtmlRenderPublishInput) {
+    return yield* publishCore(input, { recordSession: true });
+  });
+
+  const publishAttachment = Effect.fn("HtmlRender.publishAttachment")(function* (
+    input: HtmlRenderPublishInput,
+  ) {
+    return yield* publishCore(input, { recordSession: false });
   });
 
   const preview = Effect.fn("HtmlRender.preview")(function* (
@@ -789,7 +810,7 @@ const make = Effect.gen(function* () {
     } satisfies HtmlPreview;
   });
 
-  return HtmlRender.of({ prepare, publish, preview });
+  return HtmlRender.of({ prepare, publish, publishAttachment, preview });
 });
 
 export const layer = Layer.effect(HtmlRender, make);
