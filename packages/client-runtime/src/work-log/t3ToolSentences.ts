@@ -2025,4 +2025,72 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
         )}`,
     },
   ],
+  [
+    "List\nListing\nListed\nskills",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Listing skills",
+            completed: "Listed skills",
+            failed: "Failed to list skills",
+            declined: "Declined to list skills",
+            stopped: "Stopped listing skills",
+            other: "Listing skills",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Search\nSearching\nSearched\nskills",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Searching skills",
+            completed: "Searched skills",
+            failed: "Failed to search skills",
+            declined: "Declined to search skills",
+            stopped: "Stopped searching skills",
+            other: "Searching skills",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Read\nReading\nRead\na skill",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Reading a skill",
+            completed: "Read a skill",
+            failed: "Failed to read a skill",
+            declined: "Declined to read a skill",
+            stopped: "Stopped reading a skill",
+            other: "Reading a skill",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Read\nReading\nRead\na skill file",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Reading a skill file",
+            completed: "Read a skill file",
+            failed: "Failed to read a skill file",
+            declined: "Declined to read a skill file",
+            stopped: "Stopped reading a skill file",
+            other: "Reading a skill file",
+          },
+        )}`,
+    },
+  ],
 ]);

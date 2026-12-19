@@ -14,6 +14,7 @@ import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequ
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import { listAgentTools } from "./mcp/resolveAgentTools.ts";
+import * as SkillsRegistryService from "./skills/SkillsRegistryService.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import { CanRememberProjectApproval } from "./orchestration-v2/CommandPolicy.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
@@ -45,12 +46,15 @@ import {
   authScopeResponse,
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
+  AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   type AuthEnvironmentScope,
+  type CentralSkillSummary,
   ProviderDriverKind,
+  type ProviderInstanceId,
   type RpcScopeAuthorization,
   type ScheduledTaskListResult,
   WorkflowRequestError,
@@ -593,6 +597,67 @@ function machineCatalogNames(provider: Pick<ServerProvider, "slashCommands" | "s
     slashCommands: provider.slashCommands.map(({ name }) => ({ name })),
     skills: provider.skills.map(({ description: _d, shortDescription: _s, ...skill }) => skill),
   };
+}
+
+function collectNativeSkills(
+  providers: ReadonlyArray<ServerProvider>,
+  cwd: string | undefined,
+): CentralSkillSummary[] {
+  const nativeByKey = new Map<
+    string,
+    {
+      name: string;
+      description?: string;
+      path: string;
+      userInvocable?: boolean;
+      userInvocationOnly?: boolean;
+      providers: ProviderInstanceId[];
+    }
+  >();
+  for (const provider of providers) {
+    if (!provider.enabled) continue;
+    const workspace =
+      cwd === undefined
+        ? undefined
+        : provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
+    for (const skill of workspace?.skills ?? provider.skills) {
+      if (!skill.enabled) continue;
+      const key = skill.name.trim().toLowerCase();
+      const existing = nativeByKey.get(key);
+      if (existing === undefined) {
+        nativeByKey.set(key, {
+          name: skill.name,
+          ...(skill.description === undefined ? {} : { description: skill.description }),
+          path: skill.path,
+          ...(skill.userInvocable === undefined ? {} : { userInvocable: skill.userInvocable }),
+          ...(skill.userInvocationOnly === undefined
+            ? {}
+            : { userInvocationOnly: skill.userInvocationOnly }),
+          providers: [provider.instanceId],
+        });
+      } else if (!existing.providers.includes(provider.instanceId)) {
+        existing.providers.push(provider.instanceId);
+      }
+    }
+  }
+  return [...nativeByKey.values()].map((entry) => ({
+    id: entry.name.trim().toLowerCase(),
+    name: entry.name,
+    ...(entry.description === undefined ? {} : { description: entry.description }),
+    tags: [],
+    triggers: [],
+    source: "native",
+    skillPath: entry.path,
+    companionFiles: [],
+    shadowedSources: [],
+    settingsEnabled: true,
+    enabled: true,
+    ...(entry.userInvocable === undefined ? {} : { userInvocable: entry.userInvocable }),
+    ...(entry.userInvocationOnly === undefined
+      ? {}
+      : { userInvocationOnly: entry.userInvocationOnly }),
+    providers: entry.providers,
+  }));
 }
 
 // Stable across restarts, so a client's cached lists stay current until the catalog changes.
@@ -3246,6 +3311,7 @@ const layerWsRpc = (
         const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
         const mcpSignIn = yield* McpSignIn.McpSignIn;
         const agentMcpServers = yield* AgentMcpServers.AgentMcpServers;
+        const skillsRegistry = yield* SkillsRegistryService.SkillsRegistryService;
         const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
         const threadViewers = yield* ThreadViewers.ThreadViewers;
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -4157,6 +4223,67 @@ const layerWsRpc = (
               Effect.andThen(peerLinkRequests.answer(input)),
             ),
           [WS_METHODS.toolsAgentMcpServers]: () => agentMcpServers.list,
+          [WS_METHODS.skillsRegistryList]: Effect.fnUntraced(function* (input) {
+            const projectCwd =
+              input.projectId === undefined
+                ? undefined
+                : Option.getOrUndefined(
+                    Option.map(
+                      yield* projectService
+                        .getById(input.projectId)
+                        .pipe(Effect.orElseSucceed(() => Option.none())),
+                      (project) => project.workspaceRoot,
+                    ),
+                  );
+            // Only honor a client-supplied cwd outside the resolved project when the session holds filesystem:read.
+            const cwd =
+              input.cwd !== undefined &&
+              (currentSession.scopes.includes(AuthFilesystemReadScope) || input.cwd === projectCwd)
+                ? input.cwd
+                : projectCwd;
+            const nativeSkills = collectNativeSkills(yield* providerRegistry.getProviders, cwd);
+            return yield* skillsRegistry.listCatalog({
+              cwd,
+              projectId: input.projectId,
+              reload: input.reload,
+              nativeSkills,
+            });
+          }),
+          [WS_METHODS.skillsRootsUpdate]: (input) => skillsRegistry.updateRoots(input.roots),
+          [WS_METHODS.skillsRead]: Effect.fnUntraced(function* (input) {
+            const cwd =
+              input.cwd ??
+              (input.projectId === undefined
+                ? undefined
+                : Option.getOrUndefined(
+                    Option.map(
+                      yield* projectService
+                        .getById(input.projectId)
+                        .pipe(Effect.orElseSucceed(() => Option.none())),
+                      (project) => project.workspaceRoot,
+                    ),
+                  ));
+            const nativeSkills = collectNativeSkills(yield* providerRegistry.getProviders, cwd);
+            // WS clients inspect skills read-only across local, Tailscale, relay, and peer connections.
+            return input.relativePath === undefined
+              ? yield* skillsRegistry.readSkill({
+                  id: input.id,
+                  cwd,
+                  projectId: input.projectId,
+                  isRemoteSession: true,
+                  includeDisabled: true,
+                  nativeSkills,
+                })
+              : yield* skillsRegistry.readCompanionFile({
+                  id: input.id,
+                  relativePath: input.relativePath,
+                  cwd,
+                  projectId: input.projectId,
+                  isRemoteSession: true,
+                  includeDisabled: true,
+                  nativeSkills,
+                });
+          }),
           [WS_METHODS.toolsList]: Effect.fnUntraced(function* (input) {
             const thread =
               input.threadId === undefined
@@ -4197,12 +4324,20 @@ const layerWsRpc = (
                 { concurrency: "unbounded", discard: true },
               );
             }
+            const registryCatalog = yield* skillsRegistry
+              .listCatalog({
+                cwd,
+                projectId: projectId ?? undefined,
+                threadOverrides: thread?.toolOverrides,
+              })
+              .pipe(Effect.orElseSucceed(() => undefined));
             return listAgentTools({
               settings: yield* serverSettings.getSettings,
               projectId,
               overrides: thread?.toolOverrides,
               providers: yield* providerRegistry.getProviders,
               cwd,
+              registrySkills: registryCatalog?.skills,
             });
           }),
           [WS_METHODS.threadHandoffOptions]: ({ threadId }) =>

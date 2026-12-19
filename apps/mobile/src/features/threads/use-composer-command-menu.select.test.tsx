@@ -47,6 +47,10 @@ vi.mock("../../state/server", async () => {
         label: "refresh-providers",
         run: () => Effect.succeed({ providers: [] }),
       },
+      skillsRegistryList: {
+        permissionAtom: () => ReactivityAtom.make(false),
+      },
+      skillsRegistryCatalog: () => ReactivityAtom.make({ _tag: "Initial" }),
     },
   };
 });

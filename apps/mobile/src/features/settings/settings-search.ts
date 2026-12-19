@@ -98,6 +98,12 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`recurring`,
     msg({ context: "settings search keyword" })`webhook`,
   ],
+  SettingsSkills: [
+    msg({ context: "settings search keyword" })`skills`,
+    msg({ context: "settings search keyword" })`central`,
+    msg({ context: "settings search keyword" })`roots`,
+    "SKILL.md",
+  ],
   SettingsProjectOverview: [
     msg({ context: "settings search keyword" })`project`,
     msg({ context: "settings search keyword" })`overview`,
