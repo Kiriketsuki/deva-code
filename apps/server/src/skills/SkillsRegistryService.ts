@@ -16,7 +16,9 @@ import {
 } from "@deva/contracts";
 import { expandHomePath } from "@deva/provider-core/server/pathExpansion";
 import { applyThreadToolOverrides, isSkillDisabled } from "@deva/shared/agentTools";
+import { SKILL_MENTION_PATTERN } from "@deva/shared/composerInlineTokens";
 import * as HostProcess from "@deva/shared/HostProcess";
+import { matchInlineSkills } from "@deva/shared/inlineSkills";
 import { resolveProjectSettings } from "@deva/shared/projectSettings";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -46,10 +48,14 @@ import {
   watchDirectoryReplacements,
 } from "../watchDirectoryReplacements.ts";
 import {
+  type JitSkillUnlockScope,
+  type JitSkillUnlockTarget,
   matchesSkillFilter,
   type SkillFilter,
   type SkillFilterContext,
   SkillSessionFilter,
+  type SkillUnlockProvenance,
+  withJitUnlockedSkills,
 } from "./SkillFilter.ts";
 
 const MAX_SKILLS_PER_ROOT = 500;
@@ -111,6 +117,46 @@ export interface SkillsRegistryServiceOptions {
   readonly debounceDuration?: Duration.Input | undefined;
   readonly disableNativeFsWatch?: boolean | undefined;
 }
+
+export interface ExplicitHumanSkillUnlockResult {
+  readonly unlockedNames: ReadonlyArray<string>;
+  readonly documents: ReadonlyArray<SkillsReadResult>;
+}
+
+interface TargetJitUnlocks {
+  readonly turn: ReadonlySet<string>;
+  readonly thread: ReadonlySet<string>;
+}
+
+const SLASH_SKILL_INLINE_PATTERN =
+  /(?:^|\s)\/skill:([a-zA-Z0-9][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*)(?=\s|$|[~.,;:!?)])/gu;
+const LEADING_SLASH_SKILL_PATTERN =
+  /^\s*\/([a-zA-Z0-9][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*)(?=\s|$)/u;
+
+const jitUnlockKeysForTarget = (target: JitSkillUnlockTarget): ReadonlyArray<string> => {
+  const keys: string[] = [];
+  if (target.threadId !== undefined && target.threadId.trim().length > 0) {
+    keys.push(`thread:${target.threadId.trim()}`);
+  }
+  if (target.sessionId !== undefined && target.sessionId.trim().length > 0) {
+    keys.push(`session:${target.sessionId.trim()}`);
+  }
+  return keys;
+};
+
+const readJitUnlockedSet = (
+  store: ReadonlyMap<string, TargetJitUnlocks>,
+  target: JitSkillUnlockTarget,
+): ReadonlySet<string> => {
+  const unlocked = new Set<string>();
+  for (const key of jitUnlockKeysForTarget(target)) {
+    const entry = store.get(key);
+    if (entry === undefined) continue;
+    for (const name of entry.turn) unlocked.add(name);
+    for (const name of entry.thread) unlocked.add(name);
+  }
+  return unlocked;
+};
 
 const sha256Hex = (value: string | Uint8Array): string =>
   NodeCrypto.createHash("sha256").update(value).digest("hex");
@@ -544,6 +590,7 @@ export class SkillsRegistryService extends Context.Service<
       readonly filterContext?: Partial<SkillFilterContext> | undefined;
       readonly nativeSkills?: ReadonlyArray<CentralSkillSummary> | undefined;
       readonly reload?: boolean | undefined;
+      readonly includeTemplateLocked?: boolean | undefined;
     }) => Effect.Effect<SkillsRegistryListResult, ServerSettingsError>;
     readonly searchSkills: (input: {
       readonly query: string;
@@ -567,6 +614,7 @@ export class SkillsRegistryService extends Context.Service<
       readonly filterContext?: Partial<SkillFilterContext> | undefined;
       readonly nativeSkills?: ReadonlyArray<CentralSkillSummary> | undefined;
       readonly includeDisabled?: boolean | undefined;
+      readonly includeTemplateLocked?: boolean | undefined;
     }) => Effect.Effect<SkillsReadResult, SkillsRegistryError | ServerSettingsError>;
     readonly readCompanionFile: (input: {
       readonly id: string;
@@ -579,10 +627,23 @@ export class SkillsRegistryService extends Context.Service<
       readonly filterContext?: Partial<SkillFilterContext> | undefined;
       readonly nativeSkills?: ReadonlyArray<CentralSkillSummary> | undefined;
       readonly includeDisabled?: boolean | undefined;
+      readonly includeTemplateLocked?: boolean | undefined;
     }) => Effect.Effect<SkillsReadResult, SkillsRegistryError | ServerSettingsError>;
     readonly updateRoots: (
       roots: ReadonlyArray<CentralSkillRoot>,
     ) => Effect.Effect<SkillsRootsUpdateResult, SkillsRegistryError | ServerSettingsError>;
+    /**
+     * Elevates explicit skills past the active session filter for a thread or session.
+     * Fails closed unless invoked with server-verified human provenance (`"human"`).
+     */
+    readonly grantJitSkillUnlock: (input: {
+      readonly target: JitSkillUnlockTarget;
+      readonly skillNames: ReadonlyArray<string>;
+      readonly scope: JitSkillUnlockScope;
+      readonly provenance: SkillUnlockProvenance;
+    }) => Effect.Effect<ReadonlyArray<string>, SkillsRegistryError>;
+    /** Clears turn-scoped JIT skill unlocks while preserving thread-scoped unlocks. */
+    readonly clearTurnJitSkillUnlocks: (target: JitSkillUnlockTarget) => Effect.Effect<void>;
     readonly reload: Effect.Effect<SkillsRegistryListResult, ServerSettingsError>;
     readonly changes: Stream.Stream<SkillsCatalogChange>;
     readonly subscribeChanges: Effect.Effect<
@@ -619,6 +680,7 @@ const makeWithOptions = Effect.fn("SkillsRegistryService.make")(function* (
   const pendingReloadFiber = yield* Ref.make<Fiber.Fiber<void> | undefined>(undefined);
   const watcherFibers = yield* Ref.make<ReadonlyArray<Fiber.Fiber<void>>>([]);
   const watchedRootsKey = yield* Ref.make<string>("");
+  const jitUnlocksRef = yield* Ref.make<ReadonlyMap<string, TargetJitUnlocks>>(new Map());
   const cacheRef = yield* Ref.make<CentralCacheSnapshot>({
     roots: [],
     skills: [],
@@ -1004,6 +1066,7 @@ const makeWithOptions = Effect.fn("SkillsRegistryService.make")(function* (
       readonly filterContext?: Partial<SkillFilterContext> | undefined;
       readonly nativeSkills?: ReadonlyArray<CentralSkillSummary> | undefined;
       readonly reload?: boolean | undefined;
+      readonly includeTemplateLocked?: boolean | undefined;
     }) {
       const settings = yield* serverSettings.getSettings;
       const centralSnapshot =
@@ -1054,26 +1117,37 @@ const makeWithOptions = Effect.fn("SkillsRegistryService.make")(function* (
       const filterContext: SkillFilterContext = {
         projectId: input.filterContext?.projectId ?? input.projectId,
         threadId: input.filterContext?.threadId,
+        sessionId: input.filterContext?.sessionId,
         providerInstanceId: input.filterContext?.providerInstanceId,
         isRemoteSession: input.filterContext?.isRemoteSession ?? false,
       };
       const resolvedSessionFilter = Option.isSome(sessionFilter)
         ? yield* sessionFilter.value.resolveFilter(filterContext)
         : undefined;
-      const pairs = merged
-        .map((discovered) => ({
+      const jitStore = yield* Ref.get(jitUnlocksRef);
+      const jitUnlocked = readJitUnlockedSet(jitStore, {
+        threadId: filterContext.threadId,
+        sessionId: filterContext.sessionId,
+      });
+      const effectiveSessionFilter = withJitUnlockedSkills(resolvedSessionFilter, jitUnlocked);
+      const effectiveInputFilter = withJitUnlockedSkills(input.filter, jitUnlocked);
+      const pairs = merged.flatMap((discovered) => {
+        const summary = toSummary(
           discovered,
-          summary: toSummary(
-            discovered,
-            projectSettings.disabledSkills,
-            effectiveSettings.disabledSkills,
-          ),
-        }))
-        .filter(
-          ({ summary }) =>
-            matchesSkillFilter(summary, resolvedSessionFilter, filterContext) &&
-            matchesSkillFilter(summary, input.filter, filterContext),
+          projectSettings.disabledSkills,
+          effectiveSettings.disabledSkills,
         );
+        const allowed =
+          matchesSkillFilter(summary, effectiveSessionFilter, filterContext) &&
+          matchesSkillFilter(summary, effectiveInputFilter, filterContext);
+        if (allowed) {
+          return [{ discovered, summary }];
+        }
+        if (input.includeTemplateLocked === true) {
+          return [{ discovered, summary: { ...summary, templateLocked: true } }];
+        }
+        return [];
+      });
       return {
         roots: centralSnapshot.roots,
         catalogHash: centralSnapshot.catalogHash,
@@ -1090,6 +1164,7 @@ const makeWithOptions = Effect.fn("SkillsRegistryService.make")(function* (
     readonly filterContext?: Partial<SkillFilterContext> | undefined;
     readonly nativeSkills?: ReadonlyArray<CentralSkillSummary> | undefined;
     readonly reload?: boolean | undefined;
+    readonly includeTemplateLocked?: boolean | undefined;
   }): Effect.fn.Return<SkillsRegistryListResult, ServerSettingsError> {
     const resolved = yield* resolveEffectiveSkills(input ?? {});
     return {
@@ -1140,6 +1215,7 @@ const makeWithOptions = Effect.fn("SkillsRegistryService.make")(function* (
     readonly filterContext?: Partial<SkillFilterContext> | undefined;
     readonly nativeSkills?: ReadonlyArray<CentralSkillSummary> | undefined;
     readonly includeDisabled?: boolean | undefined;
+    readonly includeTemplateLocked?: boolean | undefined;
   }) {
     const resolved = yield* resolveEffectiveSkills({
       cwd: input.cwd,
@@ -1148,6 +1224,7 @@ const makeWithOptions = Effect.fn("SkillsRegistryService.make")(function* (
       filter: input.filter,
       filterContext: { ...input.filterContext, isRemoteSession: input.isRemoteSession },
       nativeSkills: input.nativeSkills,
+      includeTemplateLocked: input.includeTemplateLocked,
     });
     const target = normalizeSkillName(input.id);
     const match = resolved.entries.find(
@@ -1214,6 +1291,7 @@ const makeWithOptions = Effect.fn("SkillsRegistryService.make")(function* (
     readonly filterContext?: Partial<SkillFilterContext> | undefined;
     readonly nativeSkills?: ReadonlyArray<CentralSkillSummary> | undefined;
     readonly includeDisabled?: boolean | undefined;
+    readonly includeTemplateLocked?: boolean | undefined;
   }): Effect.fn.Return<SkillsReadResult, SkillsRegistryError | ServerSettingsError> {
     const { discovered, summary } = yield* findAccessibleSkill(input);
     const file = yield* readConfinedFile({
@@ -1242,6 +1320,7 @@ const makeWithOptions = Effect.fn("SkillsRegistryService.make")(function* (
     readonly filterContext?: Partial<SkillFilterContext> | undefined;
     readonly nativeSkills?: ReadonlyArray<CentralSkillSummary> | undefined;
     readonly includeDisabled?: boolean | undefined;
+    readonly includeTemplateLocked?: boolean | undefined;
   }): Effect.fn.Return<SkillsReadResult, SkillsRegistryError | ServerSettingsError> {
     const { discovered, summary } = yield* findAccessibleSkill(input);
     const file = yield* readConfinedFile({
@@ -1293,6 +1372,67 @@ const makeWithOptions = Effect.fn("SkillsRegistryService.make")(function* (
     };
   });
 
+  const grantJitSkillUnlock = Effect.fn("SkillsRegistryService.grantJitSkillUnlock")(
+    function* (input: {
+      readonly target: JitSkillUnlockTarget;
+      readonly skillNames: ReadonlyArray<string>;
+      readonly scope: JitSkillUnlockScope;
+      readonly provenance: SkillUnlockProvenance;
+    }): Effect.fn.Return<ReadonlyArray<string>, SkillsRegistryError> {
+      if (input.provenance !== "human") {
+        return yield* new SkillsRegistryError({ code: "unauthorized_unlock" });
+      }
+      const keys = jitUnlockKeysForTarget(input.target);
+      if (keys.length === 0) {
+        return yield* new SkillsRegistryError({ code: "unauthorized_unlock" });
+      }
+      const normalized = [
+        ...new Set(input.skillNames.map(normalizeSkillName).filter((name) => name.length > 0)),
+      ];
+      if (normalized.length === 0) {
+        return [];
+      }
+      yield* Ref.update(jitUnlocksRef, (current) => {
+        const next = new Map(current);
+        for (const key of keys) {
+          const existing = next.get(key) ?? { turn: new Set<string>(), thread: new Set<string>() };
+          const turn = new Set(existing.turn);
+          const thread = new Set(existing.thread);
+          for (const name of normalized) {
+            if (input.scope === "thread") {
+              thread.add(name);
+            } else {
+              turn.add(name);
+            }
+          }
+          next.set(key, { turn, thread });
+        }
+        return next;
+      });
+      return normalized;
+    },
+  );
+
+  const clearTurnJitSkillUnlocks = Effect.fn("SkillsRegistryService.clearTurnJitSkillUnlocks")(
+    function* (target: JitSkillUnlockTarget): Effect.fn.Return<void> {
+      const keys = jitUnlockKeysForTarget(target);
+      if (keys.length === 0) return;
+      yield* Ref.update(jitUnlocksRef, (current) => {
+        const next = new Map(current);
+        for (const key of keys) {
+          const existing = next.get(key);
+          if (existing === undefined) continue;
+          if (existing.thread.size === 0) {
+            next.delete(key);
+          } else {
+            next.set(key, { turn: new Set<string>(), thread: existing.thread });
+          }
+        }
+        return next;
+      });
+    },
+  );
+
   const reload: Effect.Effect<SkillsRegistryListResult, ServerSettingsError> = listCatalog({
     reload: true,
   });
@@ -1303,12 +1443,120 @@ const makeWithOptions = Effect.fn("SkillsRegistryService.make")(function* (
     readSkill,
     readCompanionFile,
     updateRoots,
+    grantJitSkillUnlock,
+    clearTurnJitSkillUnlocks,
     reload,
     changes: Stream.fromPubSub(changesPubSub),
     subscribeChanges: PubSub.subscribe(changesPubSub).pipe(
       Effect.map((subscription) => Stream.fromSubscription(subscription)),
     ),
   });
+});
+
+/**
+ * Extracts explicit `$skill` / `/skill:<name>` / leading `/<name>` mentions from a human prompt,
+ * grants JIT skill unlocks for any mentioned skills filtered out by the active session/template
+ * filter, and immediately reads their `SKILL.md` documents for injection.
+ * Rejects any non-human provenance without mutating unlocks.
+ */
+export const resolveExplicitHumanSkillUnlocks = Effect.fn(
+  "SkillsRegistryService.resolveExplicitHumanSkillUnlocks",
+)(function* (
+  text: string,
+  registry: SkillsRegistryService["Service"],
+  options: {
+    readonly target: JitSkillUnlockTarget;
+    readonly provenance: SkillUnlockProvenance;
+    readonly scope?: JitSkillUnlockScope | undefined;
+    readonly cwd?: string | undefined;
+    readonly projectId?: ProjectId | undefined;
+    readonly threadOverrides?: ThreadToolOverrides | undefined;
+    readonly isRemoteSession?: boolean | undefined;
+    readonly nativeSkills?: ReadonlyArray<CentralSkillSummary> | undefined;
+  },
+): Effect.fn.Return<ExplicitHumanSkillUnlockResult, SkillsRegistryError | ServerSettingsError> {
+  if (options.provenance !== "human" || jitUnlockKeysForTarget(options.target).length === 0) {
+    return yield* new SkillsRegistryError({ code: "unauthorized_unlock" });
+  }
+  const filterContext: Partial<SkillFilterContext> = {
+    threadId: options.target.threadId,
+    sessionId: options.target.sessionId,
+    projectId: options.projectId,
+    isRemoteSession: options.isRemoteSession ?? false,
+  };
+  const catalog = yield* registry.listCatalog({
+    cwd: options.cwd,
+    projectId: options.projectId,
+    threadOverrides: options.threadOverrides,
+    filterContext,
+    nativeSkills: options.nativeSkills,
+    includeTemplateLocked: true,
+  });
+  const lockedSkills = catalog.skills.filter(
+    (skill) => skill.enabled && skill.templateLocked === true,
+  );
+  if (lockedSkills.length === 0) {
+    return { unlockedNames: [], documents: [] };
+  }
+
+  const byKey = new Map<string, CentralSkillSummary>();
+  for (const skill of lockedSkills) {
+    byKey.set(normalizeSkillName(skill.id), skill);
+    byKey.set(normalizeSkillName(skill.name), skill);
+  }
+
+  const matched = new Map<string, CentralSkillSummary>();
+  const recordMatch = (candidate: CentralSkillSummary | undefined) => {
+    if (candidate === undefined) return;
+    matched.set(normalizeSkillName(candidate.id), candidate);
+  };
+
+  for (const hit of matchInlineSkills(
+    text,
+    lockedSkills.map((skill) => ({ name: skill.name, summary: skill })),
+  )) {
+    recordMatch(hit.skill.summary);
+  }
+  for (const match of text.matchAll(SKILL_MENTION_PATTERN)) {
+    const raw = match[2];
+    if (raw) recordMatch(byKey.get(normalizeSkillName(raw)));
+  }
+  for (const match of text.matchAll(SLASH_SKILL_INLINE_PATTERN)) {
+    const raw = match[1];
+    if (raw) recordMatch(byKey.get(normalizeSkillName(raw)));
+  }
+  const leadingSlash = LEADING_SLASH_SKILL_PATTERN.exec(text);
+  if (leadingSlash?.[1]) {
+    recordMatch(byKey.get(normalizeSkillName(leadingSlash[1])));
+  }
+
+  const toUnlock = [...matched.values()];
+  if (toUnlock.length === 0) {
+    return { unlockedNames: [], documents: [] };
+  }
+
+  const unlockedNames = yield* registry.grantJitSkillUnlock({
+    target: options.target,
+    skillNames: toUnlock.flatMap((skill) => [skill.id, skill.name]),
+    scope: options.scope ?? "turn",
+    provenance: options.provenance,
+  });
+
+  const documents: SkillsReadResult[] = [];
+  for (const skill of toUnlock) {
+    const doc = yield* registry.readSkill({
+      id: skill.id,
+      cwd: options.cwd,
+      projectId: options.projectId,
+      threadOverrides: options.threadOverrides,
+      isRemoteSession: options.isRemoteSession ?? false,
+      filterContext,
+      nativeSkills: options.nativeSkills,
+      includeDisabled: false,
+    });
+    documents.push(doc);
+  }
+  return { unlockedNames, documents };
 });
 
 export const layer = Layer.effect(SkillsRegistryService, makeWithOptions());

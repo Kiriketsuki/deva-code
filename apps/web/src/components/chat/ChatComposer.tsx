@@ -1235,6 +1235,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           input: {
             ...(gitCwd ? { cwd: gitCwd } : {}),
             ...(activeProjectId ? { projectId: activeProjectId } : {}),
+            ...(activeThreadId ? { threadId: activeThreadId } : {}),
           },
         })
       : IDLE_SKILLS_REGISTRY_ATOM,

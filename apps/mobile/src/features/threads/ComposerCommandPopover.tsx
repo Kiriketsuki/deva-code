@@ -134,6 +134,10 @@ const SKILL_SOURCE_LABEL_BY_KIND: Record<ProviderSkillSourceKind, string | Msg> 
   other: msg({ context: "skill source badge" })`Native`,
 };
 
+const SKILL_UNLOCK_ON_SEND_LABEL = msg({
+  context: "skill composer badge",
+})`Unlock on send`;
+
 function itemIcon(item: ComposerCommandItem, m: M): AppSymbolName | null {
   switch (item.type) {
     case "pull-request":
@@ -254,10 +258,19 @@ const CommandRow = memo(function CommandRow(props: {
         </Text>
       ) : null}
       {props.item.type === "skill" ? (
-        <View className="ms-auto rounded-sm bg-secondary px-1.5 py-0.5">
-          <Text className="text-3xs font-t3-medium text-secondary-foreground">
-            {m(SKILL_SOURCE_LABEL_BY_KIND[resolveProviderSkillSourceKind(props.item.skill)])}
-          </Text>
+        <View className="ms-auto flex-row items-center gap-1.5">
+          {props.item.skill.templateLocked === true ? (
+            <View className="rounded-sm border border-border px-1.5 py-0.5">
+              <Text className="text-3xs font-t3-medium text-foreground-muted">
+                {m(SKILL_UNLOCK_ON_SEND_LABEL)}
+              </Text>
+            </View>
+          ) : null}
+          <View className="rounded-sm bg-secondary px-1.5 py-0.5">
+            <Text className="text-3xs font-t3-medium text-secondary-foreground">
+              {m(SKILL_SOURCE_LABEL_BY_KIND[resolveProviderSkillSourceKind(props.item.skill)])}
+            </Text>
+          </View>
         </View>
       ) : null}
     </Pressable>

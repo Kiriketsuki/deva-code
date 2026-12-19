@@ -4247,6 +4247,12 @@ const layerWsRpc = (
               projectId: input.projectId,
               reload: input.reload,
               nativeSkills,
+              filterContext: {
+                threadId: input.threadId,
+                projectId: input.projectId,
+                isRemoteSession: false,
+              },
+              includeTemplateLocked: true,
             });
           }),
           [WS_METHODS.skillsRootsUpdate]: (input) => skillsRegistry.updateRoots(input.roots),
@@ -4265,6 +4271,7 @@ const layerWsRpc = (
                   ));
             const nativeSkills = collectNativeSkills(yield* providerRegistry.getProviders, cwd);
             // WS clients inspect skills read-only across local, Tailscale, relay, and peer connections.
+            const filterContext = { projectId: input.projectId, isRemoteSession: true };
             return input.relativePath === undefined
               ? yield* skillsRegistry.readSkill({
                   id: input.id,
@@ -4272,6 +4279,8 @@ const layerWsRpc = (
                   projectId: input.projectId,
                   isRemoteSession: true,
                   includeDisabled: true,
+                  includeTemplateLocked: true,
+                  filterContext,
                   nativeSkills,
                 })
               : yield* skillsRegistry.readCompanionFile({
@@ -4281,6 +4290,8 @@ const layerWsRpc = (
                   projectId: input.projectId,
                   isRemoteSession: true,
                   includeDisabled: true,
+                  includeTemplateLocked: true,
+                  filterContext,
                   nativeSkills,
                 });
           }),

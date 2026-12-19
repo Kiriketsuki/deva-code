@@ -5,6 +5,7 @@ import {
   ForwardCompatibleArray,
   NonNegativeInt,
   ProjectId,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
@@ -56,6 +57,8 @@ export const CentralSkillSummary = Schema.Struct({
   enabled: Schema.Boolean,
   userInvocable: Schema.optionalKey(Schema.Boolean),
   userInvocationOnly: Schema.optionalKey(Schema.Boolean),
+  /** True when filtered out by the active thread's session/template policy and unlockable on human send. */
+  templateLocked: Schema.optionalKey(Schema.Boolean),
   providers: Schema.Array(ProviderInstanceId).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });
 export type CentralSkillSummary = typeof CentralSkillSummary.Type;
@@ -63,6 +66,7 @@ export type CentralSkillSummary = typeof CentralSkillSummary.Type;
 export const SkillsRegistryListInput = Schema.Struct({
   cwd: Schema.optional(TrimmedNonEmptyString),
   projectId: Schema.optional(ProjectId),
+  threadId: Schema.optional(ThreadId),
   reload: Schema.optional(Schema.Boolean),
 });
 export type SkillsRegistryListInput = typeof SkillsRegistryListInput.Type;
@@ -113,6 +117,7 @@ export const SkillsRegistryErrorCode = Schema.Literals([
   "file_too_large",
   "invalid_root",
   "read_failed",
+  "unauthorized_unlock",
 ]);
 export type SkillsRegistryErrorCode = typeof SkillsRegistryErrorCode.Type;
 
@@ -150,6 +155,8 @@ export class SkillsRegistryError extends Schema.TaggedError<SkillsRegistryError>
         return this.relativePath
           ? `Failed to read skill file '${this.relativePath}'.`
           : "Failed to read skill content.";
+      case "unauthorized_unlock":
+        return "Only server-verified human invocations may grant JIT skill unlocks.";
     }
   }
 }

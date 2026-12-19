@@ -214,9 +214,58 @@ it.effect(
           expect(fileRead.content).toBe("Guide text");
           expect(fileRead.readOnly).toBe(true);
 
-          // Filtered skill is blocked on read.
+          // Filtered skill is blocked on read and on skill:// resource before JIT human unlock.
           const filteredRead = yield* call("deva_skill_read", { id: "secret-skill" }, localScope);
           expect(filteredRead.isError).toBe(true);
+          const filteredResource = yield* server
+            .findResource("skill://secret-skill/SKILL.md")
+            .pipe(
+              Effect.provideService(McpSchema.McpServerClient, testClient),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, localScope),
+              Effect.exit,
+            );
+          expect(Exit.isFailure(filteredResource)).toBe(true);
+
+          // MCP server exposes zero unlock tools so agents cannot self-unlock filtered skills.
+          expect(server.tools.some(({ tool }) => tool.name.includes("unlock"))).toBe(false);
+
+          // Server-verified human JIT unlock exposes the filtered skill to deva_skill_read and skill:// resource.
+          const registry = yield* SkillsRegistryService.SkillsRegistryService;
+          yield* registry.grantJitSkillUnlock({
+            target: { threadId: localScope.thread!.threadId },
+            skillNames: ["secret-skill"],
+            scope: "turn",
+            provenance: "human",
+          });
+          const unlockedToolRead = yield* call(
+            "deva_skill_read",
+            { id: "secret-skill" },
+            localScope,
+          );
+          expect(unlockedToolRead.isError).toBe(false);
+          expect(parseStructured(unlockedToolRead).content).toContain("# Secret");
+          const unlockedResource = yield* server
+            .findResource("skill://secret-skill/SKILL.md")
+            .pipe(
+              Effect.provideService(McpSchema.McpServerClient, testClient),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, localScope),
+            );
+          expect((unlockedResource.contents[0] as McpSchema.TextResourceContents).text).toContain(
+            "# Secret",
+          );
+
+          // Turn-scoped unlock expires cleanly once the turn finishes.
+          yield* registry.clearTurnJitSkillUnlocks({ threadId: localScope.thread!.threadId });
+          const expiredRead = yield* call("deva_skill_read", { id: "secret-skill" }, localScope);
+          expect(expiredRead.isError).toBe(true);
+          const expiredResource = yield* server
+            .findResource("skill://secret-skill/SKILL.md")
+            .pipe(
+              Effect.provideService(McpSchema.McpServerClient, testClient),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, localScope),
+              Effect.exit,
+            );
+          expect(Exit.isFailure(expiredResource)).toBe(true);
 
           // Resource templates: SKILL.md and companion file.
           const docResource = yield* server
