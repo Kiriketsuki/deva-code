@@ -477,12 +477,13 @@ const T3_MCP_TOOL_DEFINITIONS = {
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
-  deva_event_subscribe: tool(
+  deva_events: tool(["Use", "Using", "Used", "event subscriptions"], "event-list"),
+  deva_events_subscribe: tool(
     ["Subscribe", "Subscribing", "Subscribed", "to orchestration events"],
     "event-subscribe",
   ),
-  deva_event_list: tool(["List", "Listing", "Listed", "event subscriptions"], "event-list"),
-  deva_event_unsubscribe: tool(
+  deva_events_list: tool(["List", "Listing", "Listed", "event subscriptions"], "event-list"),
+  deva_events_unsubscribe: tool(
     ["Unsubscribe", "Unsubscribing", "Unsubscribed", "from an event"],
     "event-unsubscribe",
   ),
@@ -619,6 +620,7 @@ const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefin
   deva_needs_you: (action) => `deva_needs_you_${action}`,
   deva_decision: (action) => `deva_decision_${action}`,
   deva_skill: (action) => `deva_skill_${action}`,
+  deva_events: (action) => `deva_events_${action}`,
   deva_thread_transfer: (action) =>
     ({
       fork: "deva_thread_fork",

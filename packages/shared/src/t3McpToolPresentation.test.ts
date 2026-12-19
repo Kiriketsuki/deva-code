@@ -55,6 +55,12 @@ describe("resolveT3McpSummaryAction", () => {
       "thread-transfers",
     );
     expect(resolveT3McpSummaryAction("deva_wait", { action: "list" })).toBe("queue-list");
+    expect(resolveT3McpSummaryAction("deva_events", { action: "subscribe" })).toBe(
+      "event-subscribe",
+    );
+    expect(resolveT3McpSummaryAction("deva_events", { action: "unsubscribe" })).toBe(
+      "event-unsubscribe",
+    );
     expect(resolveT3McpSummaryAction("deva_needs_you", { action: "list" })).toBe("question-list");
     expect(resolveT3McpToolPresentation("deva_decision", { action: "log" })?.displayName).toBe(
       "Log a coordinator decision",

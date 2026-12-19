@@ -4,6 +4,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
   EventId,
+  type EventSubscriptionRecord,
   NonNegativeInt,
   ProjectId,
   ProviderInstanceId,
@@ -126,14 +127,30 @@ function expectToolSuccess<R>(item: {
   >;
 }
 
+type EventsResult =
+  | { readonly subscription: EventSubscriptionRecord }
+  | {
+      readonly subscriptions: ReadonlyArray<EventSubscriptionRecord>;
+    }
+  | { readonly subscriptionId: string; readonly unsubscribed: boolean };
+
+const subscribed = (result: EventsResult) => {
+  if (!("subscription" in result)) throw new Error("Expected a subscribe result.");
+  return result.subscription;
+};
+const listed = (result: EventsResult) => {
+  if (!("subscriptions" in result)) throw new Error("Expected a list result.");
+  return result.subscriptions;
+};
+const unsubscribed = (result: EventsResult) => {
+  if (!("unsubscribed" in result)) throw new Error("Expected an unsubscribe result.");
+  return result.unsubscribed;
+};
+
 describe("EventToolkit handlers", () => {
-  it("exposes only canonical deva_event_* tools and hides them from outside clients", () => {
+  it("exposes one action-based deva_events tool hidden from outside clients", () => {
     const toolNames = Object.keys(EventToolkit.tools).toSorted();
-    assert.deepStrictEqual(toolNames, [
-      "deva_event_list",
-      "deva_event_subscribe",
-      "deva_event_unsubscribe",
-    ]);
+    assert.deepStrictEqual(toolNames, ["deva_events"]);
     for (const tool of Object.values(EventToolkit.tools)) {
       const enabledWhen = Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen);
       assert.strictEqual(enabledWhen, McpInvocationContext.hiddenFromOutsideClients);
@@ -184,50 +201,78 @@ describe("EventToolkit handlers", () => {
           Effect.map((items) => items[0]!),
         );
 
-      const createdA = expectToolSuccess(
-        yield* callAs(callerA, "deva_event_subscribe", {
-          eventTypes: ["thread.settled", "thread.failed"],
-          sourceThreadId: sourceThread,
-          oneShot: true,
-          coalesceWindowMs: NonNegativeInt.make(100),
-        }),
+      const createdA = subscribed(
+        expectToolSuccess(
+          yield* callAs(callerA, "deva_events", {
+            action: "subscribe",
+            eventTypes: ["thread.settled", "thread.failed"],
+            sourceThreadId: sourceThread,
+            oneShot: true,
+            coalesceWindowMs: NonNegativeInt.make(100),
+          }),
+        ),
       );
-      assert.strictEqual(createdA.subscription.subscriberThreadId, callerA);
-      assert.strictEqual(createdA.subscription.sourceThreadId, sourceThread);
-      assert.isTrue(createdA.subscription.oneShot);
+      assert.strictEqual(createdA.subscriberThreadId, callerA);
+      assert.strictEqual(createdA.sourceThreadId, sourceThread);
+      assert.isTrue(createdA.oneShot);
 
       // Caller B cannot see caller A's subscriptions.
-      const listedB = expectToolSuccess(yield* callAs(callerB, "deva_event_list", {}));
-      assert.deepStrictEqual(listedB.subscriptions, []);
+      const listedB = listed(
+        expectToolSuccess(yield* callAs(callerB, "deva_events", { action: "list" })),
+      );
+      assert.deepStrictEqual(listedB, []);
 
       // Caller B cannot cancel caller A's subscription.
-      const wrongCancel = expectToolSuccess(
-        yield* callAs(callerB, "deva_event_unsubscribe", {
-          subscriptionId: createdA.subscription.subscriptionId,
-        }),
+      const wrongCancel = unsubscribed(
+        expectToolSuccess(
+          yield* callAs(callerB, "deva_events", {
+            action: "unsubscribe",
+            subscriptionId: createdA.subscriptionId,
+          }),
+        ),
       );
-      assert.isFalse(wrongCancel.unsubscribed);
+      assert.isFalse(wrongCancel);
 
-      const listedA = expectToolSuccess(
-        yield* callAs(callerA, "deva_event_list", { status: "active" }),
+      const listedA = listed(
+        expectToolSuccess(
+          yield* callAs(callerA, "deva_events", { action: "list", status: "active" }),
+        ),
       );
-      assert.strictEqual(listedA.subscriptions.length, 1);
-      assert.strictEqual(
-        listedA.subscriptions[0]!.subscriptionId,
-        createdA.subscription.subscriptionId,
-      );
+      assert.strictEqual(listedA.length, 1);
+      assert.strictEqual(listedA[0]!.subscriptionId, createdA.subscriptionId);
 
-      const cancelledA = expectToolSuccess(
-        yield* callAs(callerA, "deva_event_unsubscribe", {
-          subscriptionId: createdA.subscription.subscriptionId,
-        }),
+      const cancelledA = unsubscribed(
+        expectToolSuccess(
+          yield* callAs(callerA, "deva_events", {
+            action: "unsubscribe",
+            subscriptionId: createdA.subscriptionId,
+          }),
+        ),
       );
-      assert.isTrue(cancelledA.unsubscribed);
+      assert.isTrue(cancelledA);
 
-      const activeAfter = expectToolSuccess(
-        yield* callAs(callerA, "deva_event_list", { status: "active" }),
+      const activeAfter = listed(
+        expectToolSuccess(
+          yield* callAs(callerA, "deva_events", { action: "list", status: "active" }),
+        ),
       );
-      assert.deepStrictEqual(activeAfter.subscriptions, []);
+      assert.deepStrictEqual(activeAfter, []);
+
+      // Each write action names the field it is missing.
+      const missingEventTypes = yield* callAs(callerA, "deva_events", { action: "subscribe" });
+      assert.isTrue(missingEventTypes.isFailure);
+      assert.include(missingEventTypes.result, {
+        code: "invalid_request",
+        message: "Action subscribe needs `eventTypes`.",
+      });
+      const missingSubscriptionId = yield* callAs(callerA, "deva_events", {
+        action: "unsubscribe",
+      });
+      assert.isTrue(missingSubscriptionId.isFailure);
+      assert.include(missingSubscriptionId.result, {
+        code: "invalid_request",
+        message: "Action unsubscribe needs `subscriptionId`.",
+      });
     }),
   );
 
