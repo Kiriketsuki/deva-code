@@ -483,3 +483,44 @@ it("saves the effort chosen in the picker over the previously remembered effort"
     options,
   });
 });
+
+it("stores pinned draft skills and forwards templateId + skills in pending task toolOverrides", async () => {
+  using screen = setup();
+  mocks.serverConfig.mockReturnValue({
+    settings: DEFAULT_SERVER_SETTINGS,
+    providers: [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: "test-model", name: "Test Model", isCustom: false, capabilities: null }],
+      },
+    ],
+  });
+  await screen.render(true);
+  act(() => screen.current.setPrompt("Use $secret-skill on this task"));
+  act(() => screen.current.setTemplateId("browser-qa"));
+  act(() => screen.current.pinSkill("secret-skill"));
+
+  expect(screen.snapshot(screen.current.draftKey).skillOverrides).toEqual({
+    "secret-skill": true,
+  });
+  expect(screen.current.selectedToolOverrides).toEqual({
+    templateId: "browser-qa",
+    skills: { "secret-skill": true },
+  });
+
+  const queued = screen.current.buildPendingTaskMessage({
+    threadId: "thread-draft-jit",
+    messageId: "message-draft-jit",
+    commandId: "command-draft-jit",
+    createdAt: "2026-09-04T00:00:00Z",
+  });
+  expect(queued?.toolOverrides).toEqual({
+    templateId: "browser-qa",
+    skills: { "secret-skill": true },
+  });
+});

@@ -28,3 +28,18 @@ export function* matchInlineSkills<Skill extends InlineSkill>(
     yield { start, end: match.index + match[0].length, skill, rawText: `$${name}` };
   }
 }
+
+/** Extracts unique explicit `$skill` names from prompt text, preserving first-seen casing. */
+export function extractInlineSkillMentions(text: string): ReadonlyArray<string> {
+  if (!/\p{Sc}/u.test(text)) return [];
+  const seen = new Map<string, string>();
+  for (const match of text.matchAll(SKILL_MENTION_PATTERN)) {
+    const name = match[2]?.trim() ?? "";
+    if (name.length === 0) continue;
+    const key = name.toLowerCase();
+    if (!seen.has(key)) {
+      seen.set(key, name);
+    }
+  }
+  return [...seen.values()];
+}

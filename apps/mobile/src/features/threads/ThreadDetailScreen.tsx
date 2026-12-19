@@ -233,7 +233,7 @@ import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
-import type { OrchestrationV2ProviderSession } from "@deva/contracts";
+import type { OrchestrationV2ProviderSession, ThreadToolOverrides } from "@deva/contracts";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
 
 export interface ThreadDetailScreenProps {
@@ -248,10 +248,12 @@ export interface ThreadDetailScreenProps {
     readonly editorRef: React.RefObject<ComposerEditorHandle | null>;
     readonly sendBlockedReason: string | null;
     readonly interactionLocked: boolean;
+    readonly onPinSkill?: (skillName: string) => void;
   };
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly canOperateThread: boolean;
   readonly selectedThread: EnvironmentThreadShell;
+  readonly threadToolOverrides?: ThreadToolOverrides;
   /** Use this for detail reads; it stays null until queued creation reaches the server. */
   readonly selectedThreadDetailRef: ScopedThreadRef | null;
   readonly sideChats?: ReadonlyArray<EnvironmentThreadShell>;
@@ -2037,6 +2039,9 @@ function ThreadDetailBody(
                         connectionState={props.connectionStateLabel}
                         environmentLabel={props.environmentLabel}
                         selectedThread={props.selectedThread}
+                        threadToolOverrides={props.threadToolOverrides}
+                        onPinDraftSkill={props.draftMode?.onPinSkill}
+                        disableKeepJitSkill={!props.draftMode && props.creationState !== null}
                         compactBeforeSend={props.compactBeforeSend ?? null}
                         hasCompactableConversation={
                           hasCompactableConversation && !props.isCompacting

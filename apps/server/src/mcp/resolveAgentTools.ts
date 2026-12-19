@@ -60,6 +60,7 @@ function resolveEffectiveSkillPolicy(
   projectId: ProjectId | null,
   template: EnvironmentTemplate,
   threadOverrides: ThreadToolOverrides | undefined,
+  jitUnlockedSkills?: ReadonlyArray<string>,
 ): McpProviderSessionSkillPolicy {
   if (template.mode !== "allowlist") {
     return {
@@ -69,7 +70,7 @@ function resolveEffectiveSkillPolicy(
       includeNativeSkills: template.skills.includeNativeSkills,
     };
   }
-  // Server baseline -> Template allowlist -> Project overrides -> Thread overrides.
+  // Server baseline -> Template allowlist -> Project overrides -> Thread overrides -> Human JIT turn unlock.
   const allowed = new Map<string, string>();
   for (const name of template.skills.allowlist) {
     if (!isSkillDisabled(settings.disabledSkills, name)) {
@@ -92,11 +93,24 @@ function resolveEffectiveSkillPolicy(
       else allowed.delete(key);
     }
   }
+  const resolvedJit = new Map<string, string>();
+  if (!template.skills.includeNativeSkills && jitUnlockedSkills !== undefined) {
+    for (const rawName of jitUnlockedSkills) {
+      const name = rawName.trim();
+      if (name.length === 0) continue;
+      const key = name.toLowerCase();
+      if (allowed.has(key)) continue;
+      allowed.set(key, name);
+      resolvedJit.set(key, name);
+    }
+  }
+  const sortedJit = [...resolvedJit.values()].toSorted();
   return {
     mode: template.mode,
     allowedSkills: [...allowed.values()].toSorted(),
     allowedSkillTags: [...template.skills.tags],
     includeNativeSkills: template.skills.includeNativeSkills,
+    ...(sortedJit.length === 0 ? {} : { jitUnlockedSkills: sortedJit }),
   };
 }
 
@@ -138,11 +152,16 @@ function canonicalSkillPolicy(
   policy: McpProviderSessionSkillPolicy | undefined,
 ): McpProviderSessionSkillPolicy | null {
   if (policy === undefined) return null;
+  const jitUnlockedSkills =
+    policy.jitUnlockedSkills === undefined || policy.jitUnlockedSkills.length === 0
+      ? undefined
+      : [...new Set(policy.jitUnlockedSkills)].toSorted();
   return {
     mode: policy.mode,
     allowedSkills: [...new Set(policy.allowedSkills)].toSorted(),
     allowedSkillTags: [...new Set(policy.allowedSkillTags)].toSorted(),
     includeNativeSkills: policy.includeNativeSkills,
+    ...(jitUnlockedSkills === undefined ? {} : { jitUnlockedSkills }),
   };
 }
 
@@ -159,7 +178,8 @@ function isDefaultInheritMeta(meta: TemplateSessionMeta | undefined): boolean {
     (policy.mode !== "inherit" ||
       policy.includeNativeSkills !== true ||
       policy.allowedSkills.length > 0 ||
-      policy.allowedSkillTags.length > 0)
+      policy.allowedSkillTags.length > 0 ||
+      (policy.jitUnlockedSkills !== undefined && policy.jitUnlockedSkills.length > 0))
   ) {
     return false;
   }
@@ -175,6 +195,7 @@ export function resolveAgentTools(
   settings: ServerSettings,
   projectId: ProjectId | null,
   threadOverrides?: ThreadToolOverrides,
+  options?: { readonly jitUnlockedSkills?: ReadonlyArray<string> | undefined },
 ): McpProviderSessionTools {
   const template = resolveEffectiveEnvironmentTemplate(settings, projectId, threadOverrides);
   const baseline = applyTemplateMcpAllowlist(settings, template);
@@ -190,14 +211,25 @@ export function resolveAgentTools(
   const agentServersOff = settings.disabledAgentMcpServers.filter(
     (name) => !isT3McpServer(settings, name),
   );
+  const skillPolicy = resolveEffectiveSkillPolicy(
+    settings,
+    projectId,
+    template,
+    threadOverrides,
+    options?.jitUnlockedSkills,
+  );
+  const jitLowered = new Set(
+    (skillPolicy.jitUnlockedSkills ?? []).map((name) => name.toLowerCase()),
+  );
+  const disabledSkills =
+    jitLowered.size === 0
+      ? effective.disabledSkills
+      : effective.disabledSkills.filter((name) => !jitLowered.has(name.toLowerCase()));
   return agentTools(
     servers,
-    effective.disabledSkills,
+    disabledSkills,
     agentServersOff,
-    templateSessionMeta(
-      template,
-      resolveEffectiveSkillPolicy(settings, projectId, template, threadOverrides),
-    ),
+    templateSessionMeta(template, skillPolicy),
   );
 }
 

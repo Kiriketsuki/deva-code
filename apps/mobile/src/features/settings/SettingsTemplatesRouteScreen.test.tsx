@@ -11,9 +11,11 @@ import {
 } from "@deva/contracts";
 import {
   estimateTemplateStartupBudget,
+  findJitUnlockableComposerSkills,
   listEnvironmentTemplates,
 } from "@deva/shared/environmentTemplates";
 import { describe, expect, it } from "vite-plus/test";
+import { pinSkillInToolOverrides } from "../../lib/threadToolOverrides";
 
 import {
   createCloneTemplateDraft,
@@ -354,5 +356,41 @@ describe("SettingsTemplatesRouteScreen logic", () => {
       canWriteDefaultTemplate: false,
       canWriteCustomTemplates: true,
     });
+  });
+
+  it("pins a JIT-unlocked skill for the thread without mutating the base template", () => {
+    const baseTemplate = BUILTIN_ENVIRONMENT_TEMPLATES["browser-qa"];
+    const baseAllowlistBefore = [...baseTemplate.skills.allowlist];
+    const existingOverrides = {
+      templateId: baseTemplate.id,
+      mcpServers: { playwright: true },
+    };
+
+    expect(
+      findJitUnlockableComposerSkills({
+        text: "Run $test-t3-app and $secret-skill",
+        template: baseTemplate,
+        threadOverrides: existingOverrides,
+      }),
+    ).toEqual(["secret-skill"]);
+
+    const updatedOverrides = pinSkillInToolOverrides(existingOverrides, "secret-skill");
+    expect(updatedOverrides).toEqual({
+      templateId: baseTemplate.id,
+      mcpServers: { playwright: true },
+      skills: { "secret-skill": true },
+    });
+    expect(existingOverrides).toEqual({
+      templateId: baseTemplate.id,
+      mcpServers: { playwright: true },
+    });
+    expect(baseTemplate.skills.allowlist).toEqual(baseAllowlistBefore);
+    expect(
+      findJitUnlockableComposerSkills({
+        text: "Run $test-t3-app and $secret-skill",
+        template: baseTemplate,
+        threadOverrides: updatedOverrides,
+      }),
+    ).toEqual([]);
   });
 });

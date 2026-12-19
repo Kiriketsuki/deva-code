@@ -1868,4 +1868,33 @@ describe("mobile composer drafts", () => {
     });
     expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
   });
+
+  it("persists and clears draft skillOverrides alongside templateId", () => {
+    const draftKey = "new-task:jit-skills";
+    const decoded = decodePersistedComposerState({
+      schemaVersion: 1,
+      drafts: {
+        [draftKey]: {
+          text: "",
+          attachments: [],
+          templateId: "browser-qa",
+          skillOverrides: { "secret-skill": true },
+        },
+      },
+    });
+    expect(decoded.drafts[draftKey]).toEqual({
+      text: "",
+      attachments: [],
+      templateId: "browser-qa",
+      skillOverrides: { "secret-skill": true },
+    });
+
+    expect(
+      clearComposerDraftContentState(decoded.drafts, draftKey, {
+        clearModelSelection: true,
+        clearWorkspaceSelection: true,
+        clearToolOverrides: true,
+      }),
+    ).toEqual({});
+  });
 });

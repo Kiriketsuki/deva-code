@@ -25,6 +25,7 @@ import type { buildMessageContext } from "../../lib/composerContextRecords";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { threadEnvironment } from "../../state/threads";
 import { draftSendGroup } from "../../lib/draftThreadGroup";
+import { buildDraftThreadToolOverrides } from "../settings/templatesSettings.logic";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { DEFAULT_INTERACTION_MODE } from "../../types";
@@ -165,7 +166,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
         ? useComposerDraftStore.getState().getDraftSession(draftId)
         : undefined;
       const group = draftSendGroup(draftSession?.group, environmentId);
-      const draftTemplateId = draftSession?.templateId;
+      const draftToolOverrides = buildDraftThreadToolOverrides(draftSession);
       const starts = Promise.all(
         targets.map(async (target) => {
           const started = await startFanoutThread({
@@ -208,9 +209,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                       worktreePath: null,
                       createdAt: createdAt,
                       ...(group ? { group } : {}),
-                      ...(draftTemplateId
-                        ? { toolOverrides: { templateId: draftTemplateId } }
-                        : {}),
+                      ...(draftToolOverrides ? { toolOverrides: draftToolOverrides } : {}),
                     },
                     prepareWorktree: {
                       projectCwd: project.workspaceRoot,
