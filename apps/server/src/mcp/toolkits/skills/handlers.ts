@@ -3,6 +3,7 @@ import {
   OrchestratorMcpFailure,
   type ProjectId,
   type ServerSettingsError,
+  type SkillSourceKind,
   type SkillsRegistryError,
   type ThreadToolOverrides,
 } from "@deva/contracts";
@@ -68,6 +69,17 @@ export const resolveCallerSkillContext = Effect.fn("SkillsToolkit.resolveCallerS
   },
 );
 
+/** A field the chosen action needs. */
+const required = <A>(value: A | undefined, name: string) =>
+  value === undefined
+    ? Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `This action needs \`${name}\`.`,
+        }),
+      )
+    : Effect.succeed(value);
+
 const mapSkillError = (
   error: SkillsRegistryError | ServerSettingsError,
 ): OrchestratorMcpFailure => {
@@ -110,116 +122,118 @@ export const layer = McpToolAccess.toLayer(
       };
     });
 
+    const list = Effect.fnUntraced(function* (source: SkillSourceKind | undefined) {
+      const skills = yield* SkillsRegistryService.SkillsRegistryService;
+      const context = yield* resolveContext();
+      const catalog = yield* skills
+        .listCatalog({
+          cwd: context.cwd,
+          projectId: context.projectId,
+          threadOverrides: context.threadOverrides,
+          filterContext: context.filterContext,
+        })
+        .pipe(Effect.mapError(mapSkillError));
+      return {
+        skills: catalog.skills
+          .filter((skill) => skill.enabled && (source === undefined || skill.source === source))
+          .map(toCompactSkillSummary),
+        catalogHash: catalog.catalogHash,
+      };
+    });
+
+    const search = Effect.fnUntraced(function* (input: {
+      readonly query: string;
+      readonly source: SkillSourceKind | undefined;
+      readonly limit: number | undefined;
+    }) {
+      const skills = yield* SkillsRegistryService.SkillsRegistryService;
+      const context = yield* resolveContext();
+      const matched = yield* skills
+        .searchSkills({
+          query: input.query,
+          source: input.source,
+          limit: input.limit,
+          cwd: context.cwd,
+          projectId: context.projectId,
+          threadOverrides: context.threadOverrides,
+          filterContext: context.filterContext,
+          includeDisabled: false,
+        })
+        .pipe(Effect.mapError(mapSkillError));
+      return { skills: matched.map(toCompactSkillSummary) };
+    });
+
+    const read = Effect.fnUntraced(function* (id: string) {
+      const skills = yield* SkillsRegistryService.SkillsRegistryService;
+      const context = yield* resolveContext();
+      const result = yield* skills
+        .readSkill({
+          id,
+          cwd: context.cwd,
+          projectId: context.projectId,
+          threadOverrides: context.threadOverrides,
+          isRemoteSession: context.isRemoteSession,
+          filterContext: context.filterContext,
+          includeDisabled: false,
+        })
+        .pipe(Effect.mapError(mapSkillError));
+      return {
+        skill: toCompactSkillSummary(result.skill),
+        content: result.content,
+        sizeBytes: result.sizeBytes,
+        truncated: result.truncated,
+        ...(context.isRemoteSession || result.localRootPath === undefined
+          ? {}
+          : { localRootPath: result.localRootPath }),
+        companionFilesReadOnly: result.companionFilesReadOnly,
+      };
+    });
+
+    const readFile = Effect.fnUntraced(function* (id: string, relativePath: string) {
+      const skills = yield* SkillsRegistryService.SkillsRegistryService;
+      const context = yield* resolveContext();
+      const result = yield* skills
+        .readCompanionFile({
+          id,
+          relativePath,
+          cwd: context.cwd,
+          projectId: context.projectId,
+          threadOverrides: context.threadOverrides,
+          isRemoteSession: context.isRemoteSession,
+          filterContext: context.filterContext,
+          includeDisabled: false,
+        })
+        .pipe(Effect.mapError(mapSkillError));
+      return {
+        id: result.skill.id,
+        relativePath: result.relativePath ?? relativePath,
+        content: result.content,
+        sizeBytes: result.sizeBytes,
+        truncated: result.truncated,
+        readOnly: result.companionFilesReadOnly,
+      };
+    });
+
     return {
-      deva_skill_list: McpToolAccess.reads(
-        Effect.fn("SkillsToolkit.deva_skill_list")(function* ({ source, query }) {
-          const skills = yield* SkillsRegistryService.SkillsRegistryService;
-          const context = yield* resolveContext();
-          const catalog = yield* skills
-            .listCatalog({
-              cwd: context.cwd,
-              projectId: context.projectId,
-              threadOverrides: context.threadOverrides,
-              filterContext: context.filterContext,
-            })
-            .pipe(Effect.mapError(mapSkillError));
-          if (query !== undefined && query.trim().length > 0) {
-            const matched = yield* skills
-              .searchSkills({
-                query,
-                source,
-                limit: 100,
-                cwd: context.cwd,
-                projectId: context.projectId,
-                threadOverrides: context.threadOverrides,
-                filterContext: context.filterContext,
-                includeDisabled: false,
-              })
-              .pipe(Effect.mapError(mapSkillError));
-            return {
-              skills: matched.map(toCompactSkillSummary),
-              catalogHash: catalog.catalogHash,
-            };
+      deva_skill: McpToolAccess.reads(
+        Effect.fn("SkillsToolkit.deva_skill")(function* (input) {
+          switch (input.action) {
+            case "list":
+              return yield* list(input.source);
+            case "search":
+              return yield* search({
+                query: yield* required(input.query, "query"),
+                source: input.source,
+                limit: input.limit,
+              });
+            case "read":
+              return yield* read(yield* required(input.id, "id"));
+            case "read_file":
+              return yield* readFile(
+                yield* required(input.id, "id"),
+                yield* required(input.relativePath, "relativePath"),
+              );
           }
-          return {
-            skills: catalog.skills
-              .filter((skill) => skill.enabled && (source === undefined || skill.source === source))
-              .map(toCompactSkillSummary),
-            catalogHash: catalog.catalogHash,
-          };
-        }),
-      ),
-      deva_skill_search: McpToolAccess.reads(
-        Effect.fn("SkillsToolkit.deva_skill_search")(function* ({ query, limit }) {
-          const skills = yield* SkillsRegistryService.SkillsRegistryService;
-          const context = yield* resolveContext();
-          const matched = yield* skills
-            .searchSkills({
-              query,
-              limit,
-              cwd: context.cwd,
-              projectId: context.projectId,
-              threadOverrides: context.threadOverrides,
-              filterContext: context.filterContext,
-              includeDisabled: false,
-            })
-            .pipe(Effect.mapError(mapSkillError));
-          return {
-            skills: matched.map(toCompactSkillSummary),
-          };
-        }),
-      ),
-      deva_skill_read: McpToolAccess.reads(
-        Effect.fn("SkillsToolkit.deva_skill_read")(function* ({ id }) {
-          const skills = yield* SkillsRegistryService.SkillsRegistryService;
-          const context = yield* resolveContext();
-          const result = yield* skills
-            .readSkill({
-              id,
-              cwd: context.cwd,
-              projectId: context.projectId,
-              threadOverrides: context.threadOverrides,
-              isRemoteSession: context.isRemoteSession,
-              filterContext: context.filterContext,
-              includeDisabled: false,
-            })
-            .pipe(Effect.mapError(mapSkillError));
-          return {
-            skill: toCompactSkillSummary(result.skill),
-            content: result.content,
-            sizeBytes: result.sizeBytes,
-            truncated: result.truncated,
-            ...(context.isRemoteSession || result.localRootPath === undefined
-              ? {}
-              : { localRootPath: result.localRootPath }),
-            companionFilesReadOnly: result.companionFilesReadOnly,
-          };
-        }),
-      ),
-      deva_skill_read_file: McpToolAccess.reads(
-        Effect.fn("SkillsToolkit.deva_skill_read_file")(function* ({ id, relativePath }) {
-          const skills = yield* SkillsRegistryService.SkillsRegistryService;
-          const context = yield* resolveContext();
-          const result = yield* skills
-            .readCompanionFile({
-              id,
-              relativePath,
-              cwd: context.cwd,
-              projectId: context.projectId,
-              threadOverrides: context.threadOverrides,
-              isRemoteSession: context.isRemoteSession,
-              filterContext: context.filterContext,
-              includeDisabled: false,
-            })
-            .pipe(Effect.mapError(mapSkillError));
-          return {
-            id: result.skill.id,
-            relativePath: result.relativePath ?? relativePath,
-            content: result.content,
-            sizeBytes: result.sizeBytes,
-            truncated: result.truncated,
-            readOnly: result.companionFilesReadOnly,
-          };
         }),
       ),
     };

@@ -176,14 +176,16 @@ it.effect(
                 Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
               );
 
-          // deva_skill_list hides filtered skills.
-          const listResult = parseStructured(yield* call("deva_skill_list", {}, localScope));
+          // deva_skill list hides filtered skills.
+          const listResult = parseStructured(
+            yield* call("deva_skill", { action: "list" }, localScope),
+          );
           const listedSkills = listResult.skills as Array<{ id: string; name: string }>;
           expect(listedSkills.map((skill) => skill.id)).toEqual(["alpha"]);
 
-          // deva_skill_search returns matching skill.
+          // deva_skill search returns matching skill.
           const searchResult = parseStructured(
-            yield* call("deva_skill_search", { query: "ops" }, localScope),
+            yield* call("deva_skill", { action: "search", query: "ops" }, localScope),
           );
           expect((searchResult.skills as Array<{ id: string }>).map((s) => s.id)).toEqual([
             "alpha",
@@ -191,31 +193,54 @@ it.effect(
 
           // Same-host read includes localRootPath and companionFilesReadOnly: false.
           const localRead = parseStructured(
-            yield* call("deva_skill_read", { id: "alpha" }, localScope),
+            yield* call("deva_skill", { action: "read", id: "alpha" }, localScope),
           );
           expect(localRead.localRootPath).toBe(yield* fs.realPath(alphaDir));
           expect(localRead.companionFilesReadOnly).toBe(false);
 
           // Remote read omits localRootPath and sets companionFilesReadOnly: true.
           const remoteRead = parseStructured(
-            yield* call("deva_skill_read", { id: "alpha" }, remoteScope),
+            yield* call("deva_skill", { action: "read", id: "alpha" }, remoteScope),
           );
           expect("localRootPath" in remoteRead).toBe(false);
           expect(remoteRead.companionFilesReadOnly).toBe(true);
 
-          // deva_skill_read_file reads companion file and sets readOnly flag per caller.
+          // deva_skill read_file reads companion file and sets readOnly flag per caller.
           const fileRead = parseStructured(
             yield* call(
-              "deva_skill_read_file",
-              { id: "alpha", relativePath: "references/guide.md" },
+              "deva_skill",
+              { action: "read_file", id: "alpha", relativePath: "references/guide.md" },
               remoteScope,
             ),
           );
           expect(fileRead.content).toBe("Guide text");
           expect(fileRead.readOnly).toBe(true);
 
+          // deva_skill fails closed when the action misses a required field.
+          const missingId = yield* call("deva_skill", { action: "read" }, localScope);
+          expect(missingId.isError).toBe(true);
+          const missingPath = yield* call(
+            "deva_skill",
+            { action: "read_file", id: "alpha" },
+            localScope,
+          );
+          expect(missingPath.isError).toBe(true);
+          const missingQuery = yield* call("deva_skill", { action: "search" }, localScope);
+          expect(missingQuery.isError).toBe(true);
+
+          // The four skill actions fold into one deferred tool.
+          expect(
+            server.tools
+              .filter(({ tool }) => tool.name.startsWith("deva_skill"))
+              .map(({ tool }) => tool.name),
+          ).toEqual(["deva_skill"]);
+
           // Filtered skill is blocked on read and on skill:// resource before JIT human unlock.
-          const filteredRead = yield* call("deva_skill_read", { id: "secret-skill" }, localScope);
+          const filteredRead = yield* call(
+            "deva_skill",
+            { action: "read", id: "secret-skill" },
+            localScope,
+          );
           expect(filteredRead.isError).toBe(true);
           const filteredResource = yield* server
             .findResource("skill://secret-skill/SKILL.md")
@@ -229,7 +254,7 @@ it.effect(
           // MCP server exposes zero unlock tools so agents cannot self-unlock filtered skills.
           expect(server.tools.some(({ tool }) => tool.name.includes("unlock"))).toBe(false);
 
-          // Server-verified human JIT unlock exposes the filtered skill to deva_skill_read and skill:// resource.
+          // Server-verified human JIT unlock exposes the filtered skill to deva_skill read and skill:// resource.
           const registry = yield* SkillsRegistryService.SkillsRegistryService;
           yield* registry.grantJitSkillUnlock({
             target: { threadId: localScope.thread!.threadId },
@@ -238,8 +263,8 @@ it.effect(
             provenance: "human",
           });
           const unlockedToolRead = yield* call(
-            "deva_skill_read",
-            { id: "secret-skill" },
+            "deva_skill",
+            { action: "read", id: "secret-skill" },
             localScope,
           );
           expect(unlockedToolRead.isError).toBe(false);
@@ -256,7 +281,11 @@ it.effect(
 
           // Turn-scoped unlock expires cleanly once the turn finishes.
           yield* registry.clearTurnJitSkillUnlocks({ threadId: localScope.thread!.threadId });
-          const expiredRead = yield* call("deva_skill_read", { id: "secret-skill" }, localScope);
+          const expiredRead = yield* call(
+            "deva_skill",
+            { action: "read", id: "secret-skill" },
+            localScope,
+          );
           expect(expiredRead.isError).toBe(true);
           const expiredResource = yield* server
             .findResource("skill://secret-skill/SKILL.md")

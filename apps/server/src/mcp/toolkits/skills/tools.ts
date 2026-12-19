@@ -26,79 +26,43 @@ const shared = {
   ],
 };
 
-const SkillListTool = Tool.make("deva_skill_list", {
+const SkillTool = Tool.make("deva_skill", {
   ...shared,
-  description: "List available skills (project > central > native).",
+  description:
+    "Skills (project > central > native). list: enabled skills, optional `source`. search: `query`, optional `source` and `limit`. read: SKILL.md by `id`. read_file: companion file by `id` and `relativePath`.",
   parameters: Schema.Struct({
-    source: Schema.optional(SkillSourceKind),
+    action: Schema.Literals(["list", "search", "read", "read_file"]),
+    id: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
+    relativePath: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
     query: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
-  }),
-  success: Schema.Struct({
-    skills: Schema.Array(CompactSkillSummary),
-    catalogHash: Schema.String,
-  }),
-})
-  .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
-
-const SkillSearchTool = Tool.make("deva_skill_search", {
-  ...shared,
-  description: "Search skills by name, tag, trigger, or description.",
-  parameters: Schema.Struct({
-    query: Schema.String.check(Schema.isMaxLength(200)),
+    source: Schema.optional(SkillSourceKind),
     limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
   }),
-  success: Schema.Struct({
-    skills: Schema.Array(CompactSkillSummary),
-  }),
+  success: Schema.Union([
+    Schema.Struct({
+      skills: Schema.Array(CompactSkillSummary),
+      catalogHash: Schema.optionalKey(Schema.String),
+    }),
+    Schema.Struct({
+      skill: CompactSkillSummary,
+      content: Schema.String,
+      sizeBytes: Schema.Number,
+      truncated: Schema.Boolean,
+      localRootPath: Schema.optionalKey(Schema.String),
+      companionFilesReadOnly: Schema.Boolean,
+    }),
+    Schema.Struct({
+      id: Schema.String,
+      relativePath: Schema.String,
+      content: Schema.String,
+      sizeBytes: Schema.Number,
+      truncated: Schema.Boolean,
+      readOnly: Schema.Boolean,
+    }),
+  ]),
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
 
-const SkillReadTool = Tool.make("deva_skill_read", {
-  ...shared,
-  description: "Read a skill's SKILL.md and metadata by id.",
-  parameters: Schema.Struct({
-    id: Schema.String.check(Schema.isMaxLength(200)),
-  }),
-  success: Schema.Struct({
-    skill: CompactSkillSummary,
-    content: Schema.String,
-    sizeBytes: Schema.Number,
-    truncated: Schema.Boolean,
-    localRootPath: Schema.optionalKey(Schema.String),
-    companionFilesReadOnly: Schema.Boolean,
-  }),
-})
-  .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
-
-const SkillReadFileTool = Tool.make("deva_skill_read_file", {
-  ...shared,
-  description: "Read a companion file inside a skill directory.",
-  parameters: Schema.Struct({
-    id: Schema.String.check(Schema.isMaxLength(200)),
-    relativePath: Schema.String.check(Schema.isMaxLength(500)),
-  }),
-  success: Schema.Struct({
-    id: Schema.String,
-    relativePath: Schema.String,
-    content: Schema.String,
-    sizeBytes: Schema.Number,
-    truncated: Schema.Boolean,
-    readOnly: Schema.Boolean,
-  }),
-})
-  .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
-
-export const SkillsToolkit = Toolkit.make(
-  SkillListTool,
-  SkillSearchTool,
-  SkillReadTool,
-  SkillReadFileTool,
-);
+export const SkillsToolkit = Toolkit.make(SkillTool);
