@@ -1024,6 +1024,26 @@
       }
     ]
   ],
+  "42d183f9e75caac0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Refreshed ", ["count"], " pull request watch"],
+        "other": ["Refreshed ", ["count"], " pull request watches"]
+      }
+    ]
+  ],
+  "577b98991d7ab7e4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to refresh ", ["count"], " pull request watch"],
+        "other": ["Tried to refresh ", ["count"], " pull request watches"]
+      }
+    ]
+  ],
   "d5a3e620a8c7c609": [
     [
       "count",

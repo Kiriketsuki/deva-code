@@ -315,6 +315,7 @@ import { listLinkedPullRequestThreads } from "./pullRequest/linkedThreads.ts";
 import { pullRequestSyncKey } from "./pullRequest/pullRequestSyncKey.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
+import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as SourceControlDiscovery from "./sourceControl/SourceControlDiscovery.ts";
 import * as OtlpEndpointCheck from "./observability/OtlpEndpointCheck.ts";
 import * as TextGenerators from "./textGeneration/TextGenerators.ts";
@@ -3540,6 +3541,7 @@ const layerWsRpc = (
         const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
         const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
         const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
+        const pullRequestWatchReactor = yield* PullRequestWatchReactor.PullRequestWatchReactor;
         const orchestrationEngine = yield* Orchestrator.OrchestratorV2;
         const random = yield* SecureRandom.SecureRandom;
         const serverCommandId = (tag: string) =>
@@ -4755,20 +4757,33 @@ const layerWsRpc = (
           [WS_METHODS.pullRequestsSetReaction]: (input) =>
             withPullRequestViewer(input, pullRequests.setReaction(input)),
           [WS_METHODS.pullRequestsReportState]: (input) => pullRequests.reportState(input),
+          [WS_METHODS.pullRequestsRefreshWatch]: (input) =>
+            pullRequestWatchReactor.refreshWatch(input),
           [WS_METHODS.pullRequestsInvalidate]: (input) =>
-            pullRequests
-              .invalidate(input, { notifyReaders: true })
-              .pipe(
-                Effect.andThen(
-                  input.reference === undefined || input.filesViewedOnly === true
-                    ? Effect.void
-                    : resolvePullRequestSyncKey(input.reference).pipe(
-                        Effect.flatMap((key) =>
-                          key === null ? Effect.void : pullRequestSync.requestSync(key),
-                        ),
+            pullRequests.invalidate(input, { notifyReaders: true }).pipe(
+              Effect.andThen(
+                input.reference === undefined || input.filesViewedOnly === true
+                  ? Effect.void
+                  : resolvePullRequestSyncKey(input.reference).pipe(
+                      Effect.flatMap((key) =>
+                        key === null
+                          ? Effect.void
+                          : pullRequestSync.requestSync(key).pipe(
+                              Effect.andThen(
+                                pullRequestWatchReactor
+                                  .refreshWatch({
+                                    projectId: input.reference!.projectId,
+                                    host: key.host,
+                                    repository: key.repository,
+                                    number: key.number,
+                                  })
+                                  .pipe(Effect.asVoid),
+                              ),
+                            ),
                       ),
-                ),
+                    ),
               ),
+            ),
           [WS_METHODS.pullRequestsSubscribeRefreshes]: (input) =>
             input.scoped === true
               ? pullRequests.subscribeRefreshEvents

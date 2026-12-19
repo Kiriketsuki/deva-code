@@ -33,6 +33,7 @@ import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as HumanPresenceService from "./HumanPresenceService.ts";
 import * as OrchestrationEventBus from "./OrchestrationEventBus.ts";
+import * as PullRequestWatchStateStore from "./PullRequestWatchStateStore.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
@@ -414,6 +415,7 @@ export const layerCore = Layer.mergeAll(
   BackgroundCompactionService.layer,
   layerOrchestratorProvided,
   layerOrchestrationEventBusProvided,
+  PullRequestWatchStateStore.layer,
   layerMcpAppRequestsProvided,
   layerMcpSignInProvided,
   layerThreadManagementProvided,

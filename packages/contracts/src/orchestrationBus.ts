@@ -329,6 +329,66 @@ export function formatTurnMessageWithEnvelope(input: FormatTurnMessageWithEnvelo
   return formatTurnMessageWithEnvelopeDetails(input).promptText;
 }
 
+export const PullRequestWatchHealth = Schema.Literals(["healthy", "conflicting", "degraded"]);
+export type PullRequestWatchHealth = typeof PullRequestWatchHealth.Type;
+
+export const PullRequestWatchChecksTally = Schema.Struct({
+  passed: NonNegativeInt,
+  failed: NonNegativeInt,
+  pending: NonNegativeInt,
+});
+export type PullRequestWatchChecksTally = typeof PullRequestWatchChecksTally.Type;
+
+export const PullRequestWatchFailingJob = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  status: TrimmedNonEmptyString,
+  url: Schema.NullOr(TrimmedNonEmptyString),
+  required: Schema.optional(Schema.Boolean),
+});
+export type PullRequestWatchFailingJob = typeof PullRequestWatchFailingJob.Type;
+
+export const PullRequestWatchStatusRecord = Schema.Struct({
+  watchKey: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  host: TrimmedNonEmptyString,
+  repository: TrimmedNonEmptyString,
+  number: PositiveInt,
+  url: TrimmedNonEmptyString,
+  headSha: Schema.NullOr(TrimmedNonEmptyString),
+  prState: TrimmedNonEmptyString,
+  mergeableState: Schema.NullOr(TrimmedNonEmptyString),
+  rebaseRequired: Schema.Boolean,
+  checksDigest: Schema.NullOr(TrimmedNonEmptyString),
+  checksState: Schema.NullOr(TrimmedNonEmptyString),
+  checksTally: PullRequestWatchChecksTally,
+  reviewState: Schema.NullOr(TrimmedNonEmptyString),
+  health: PullRequestWatchHealth,
+  consecutiveErrors: NonNegativeInt,
+  lastError: Schema.NullOr(Schema.String),
+  lastErrorCode: Schema.NullOr(TrimmedNonEmptyString),
+  lastCheckedAt: Schema.NullOr(IsoDateTime),
+  lastWebhookAt: Schema.NullOr(IsoDateTime),
+  nextPollAt: Schema.NullOr(IsoDateTime),
+  nextRetryAt: Schema.NullOr(IsoDateTime),
+  updatedAt: IsoDateTime,
+});
+export type PullRequestWatchStatusRecord = typeof PullRequestWatchStatusRecord.Type;
+
+export const PullRequestRefreshWatchInput = Schema.Struct({
+  threadId: Schema.optional(ThreadId),
+  host: Schema.optional(TrimmedNonEmptyString),
+  repository: Schema.optional(TrimmedNonEmptyString),
+  number: Schema.optional(PositiveInt),
+  projectId: Schema.optional(ProjectId),
+});
+export type PullRequestRefreshWatchInput = typeof PullRequestRefreshWatchInput.Type;
+
+export const PullRequestRefreshWatchResult = Schema.Struct({
+  refreshed: NonNegativeInt,
+  watches: Schema.Array(PullRequestWatchStatusRecord),
+});
+export type PullRequestRefreshWatchResult = typeof PullRequestRefreshWatchResult.Type;
+
 export const OrchestrationBusEventType = Schema.Literals([
   "thread.run_completed",
   "thread.settled",
@@ -337,6 +397,11 @@ export const OrchestrationBusEventType = Schema.Literals([
   "thread.pr_opened",
   "pr.checks_passed",
   "pr.checks_failed",
+  "pr.conflict_detected",
+  "pr.head_updated",
+  "pr.merged",
+  "pr.review_updated",
+  "pr.watch_degraded",
   "wait.resolved",
 ]);
 export type OrchestrationBusEventType = typeof OrchestrationBusEventType.Type;
@@ -402,6 +467,10 @@ export const OrchestrationBusEvent = Schema.Union([
     number: PositiveInt,
     url: TrimmedNonEmptyString,
     headSha: Schema.NullOr(TrimmedNonEmptyString),
+    passedCount: Schema.optional(NonNegativeInt),
+    totalCount: Schema.optional(NonNegativeInt),
+    requiredOnly: Schema.optional(Schema.Boolean),
+    checksDigest: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   }),
   Schema.Struct({
     ...OrchestrationBusEventBase,
@@ -412,6 +481,77 @@ export const OrchestrationBusEvent = Schema.Union([
     url: TrimmedNonEmptyString,
     headSha: Schema.NullOr(TrimmedNonEmptyString),
     failedChecks: Schema.Array(TrimmedNonEmptyString),
+    failingJobs: Schema.optional(Schema.Array(PullRequestWatchFailingJob)),
+    passedCount: Schema.optional(NonNegativeInt),
+    pendingCount: Schema.optional(NonNegativeInt),
+    totalCount: Schema.optional(NonNegativeInt),
+    checksDigest: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  }),
+  Schema.Struct({
+    ...OrchestrationBusEventBase,
+    type: Schema.Literal("pr.conflict_detected"),
+    sourceThreadId: ThreadId,
+    prKey: TrimmedNonEmptyString,
+    number: PositiveInt,
+    url: TrimmedNonEmptyString,
+    headSha: Schema.NullOr(TrimmedNonEmptyString),
+    baseBranch: TrimmedNonEmptyString,
+    mergeableState: Schema.Literal("conflicting"),
+    rebaseRequired: Schema.Boolean,
+  }),
+  Schema.Struct({
+    ...OrchestrationBusEventBase,
+    type: Schema.Literal("pr.head_updated"),
+    sourceThreadId: ThreadId,
+    prKey: TrimmedNonEmptyString,
+    number: PositiveInt,
+    url: TrimmedNonEmptyString,
+    previousHeadSha: Schema.NullOr(TrimmedNonEmptyString),
+    headSha: TrimmedNonEmptyString,
+    headBranch: TrimmedNonEmptyString,
+    trigger: Schema.Literals(["push", "webhook", "poll"]),
+  }),
+  Schema.Struct({
+    ...OrchestrationBusEventBase,
+    type: Schema.Literal("pr.merged"),
+    sourceThreadId: ThreadId,
+    prKey: TrimmedNonEmptyString,
+    number: PositiveInt,
+    url: TrimmedNonEmptyString,
+    headSha: Schema.NullOr(TrimmedNonEmptyString),
+    baseBranch: TrimmedNonEmptyString,
+    mergeCommitSha: Schema.NullOr(TrimmedNonEmptyString),
+    mergedBy: Schema.NullOr(TrimmedNonEmptyString),
+    mergedAt: Schema.NullOr(IsoDateTime),
+  }),
+  Schema.Struct({
+    ...OrchestrationBusEventBase,
+    type: Schema.Literal("pr.review_updated"),
+    sourceThreadId: ThreadId,
+    prKey: TrimmedNonEmptyString,
+    number: PositiveInt,
+    url: TrimmedNonEmptyString,
+    headSha: Schema.NullOr(TrimmedNonEmptyString),
+    reviewDecision: Schema.NullOr(TrimmedNonEmptyString),
+    reviewerLogin: Schema.NullOr(TrimmedNonEmptyString),
+    reviewState: Schema.NullOr(TrimmedNonEmptyString),
+    summary: Schema.NullOr(Schema.String),
+    reviewUrl: Schema.NullOr(TrimmedNonEmptyString),
+    reviewId: Schema.NullOr(TrimmedNonEmptyString),
+  }),
+  Schema.Struct({
+    ...OrchestrationBusEventBase,
+    type: Schema.Literal("pr.watch_degraded"),
+    sourceThreadId: ThreadId,
+    prKey: TrimmedNonEmptyString,
+    number: PositiveInt,
+    url: TrimmedNonEmptyString,
+    headSha: Schema.NullOr(TrimmedNonEmptyString),
+    health: Schema.Literal("degraded"),
+    consecutiveErrors: PositiveInt,
+    errorCode: Schema.NullOr(TrimmedNonEmptyString),
+    lastError: Schema.NullOr(Schema.String),
+    nextRetryAt: Schema.NullOr(IsoDateTime),
   }),
   Schema.Struct({
     ...OrchestrationBusEventBase,

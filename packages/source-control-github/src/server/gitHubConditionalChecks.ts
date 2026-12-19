@@ -142,7 +142,7 @@ export const makeChecksRevalidator = Effect.gen(function* () {
           if ((yield* get(`${root}/pulls/${input.number}`, true)) === null) return yield* read;
           const head = entry.head;
           if (head === null) return yield* fail(200);
-          const runsEndpoint = `${root}/actions/runs?head_sha=${head.head.sha}&event=pull_request`;
+          const runsEndpoint = `${root}/actions/runs?head_sha=${head.head.sha}`;
           const endpoints = [
             `${root}/commits/${head.head.sha}/check-runs?filter=all`,
             `${root}/commits/${head.head.sha}/status`,
