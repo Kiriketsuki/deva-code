@@ -416,7 +416,7 @@ it.live("deva_worktree_handoff neither runs nor approves a layout command nobody
 );
 
 it.live(
-  "t3_worktree_handoff in a plain folder with more than 8 repositories checks out all of them",
+  "deva_worktree_handoff in a plain folder with more than 8 repositories checks out all of them",
   () =>
     handoffFrom(
       fullAccess,

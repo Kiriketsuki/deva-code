@@ -1145,7 +1145,7 @@ it.effect("replays an attachment send after the client loses the reply", () => {
           Effect.provideService(McpSchema.McpServerClient, client),
         );
     const upload = { type: "image", name: "shot.png", mimeType: "image/png", sizeBytes: 4 };
-    const prepared = yield* call("t3_attachment_prepare_upload", { upload });
+    const prepared = yield* call("deva_attachment_prepare_upload", { upload });
     const { attachmentId } = prepared.structuredContent as { readonly attachmentId: string };
     yield* fs.writeFile(path.join(config.attachmentsDir, `${attachmentId}.png`), new Uint8Array(4));
     const input = {
@@ -1155,13 +1155,13 @@ it.effect("replays an attachment send after the client loses the reply", () => {
       attachments: [{ ...upload, id: attachmentId }],
     };
     const send = (args: Record<string, unknown>, caller = clientScope("full-access")) =>
-      call("t3_thread_send_attachments", args, caller);
+      call("deva_thread_send_attachments", args, caller);
     const [original, concurrent] = yield* Effect.all([send(input), send(input)], {
       concurrency: 2,
     });
     expect(original.isError).toBe(false);
     expect(concurrent.structuredContent).toEqual(original.structuredContent);
-    expect((yield* call("t3_attachment_discard", { attachmentId })).isError).toBe(false);
+    expect((yield* call("deva_attachment_discard", { attachmentId })).isError).toBe(false);
 
     const retry = yield* send(input);
     expect(retry.structuredContent).toEqual(original.structuredContent);

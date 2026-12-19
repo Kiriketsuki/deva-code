@@ -195,14 +195,14 @@ it.effect("list --json lists every pull request linked to a thread, not the 5-en
       baseDir,
     ]).pipe(
       provideToolSession((tool) => {
-        if (tool === "t3_project_list")
+        if (tool === "deva_project_list")
           return Effect.succeed({
             structuredContent: {
               projects: [{ id: projectId, title: "Project", workspaceRoot: baseDir }],
               nextCursor: null,
             },
           });
-        if (tool === "t3_thread_list")
+        if (tool === "deva_thread_list")
           return Effect.succeed({
             structuredContent: {
               projectId,
@@ -238,7 +238,7 @@ it.effect("list --json lists every pull request linked to a thread, not the 5-en
         NodeServices.layer,
         NodeCrypto.layer,
         NetService.layer,
-        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { DEVA_PORT: "3773" } })),
       ),
     ),
   ),
@@ -486,9 +486,9 @@ it.effect("list resolves external tracked folders without overriding registered 
         ...(project === undefined ? [] : ["--project", project]),
       ]).pipe(
         provideToolSession((tool, args) => {
-          if (tool === "t3_project_list")
+          if (tool === "deva_project_list")
             return Effect.succeed({ structuredContent: { projects, nextCursor: null } });
-          if (tool === "t3_thread_list") {
+          if (tool === "deva_thread_list") {
             calls.push(args.projectId);
             return Effect.succeed({
               structuredContent: {
@@ -509,7 +509,7 @@ it.effect("list resolves external tracked folders without overriding registered 
     yield* list(path.join(external, "src", "not-created.ts"));
     assert.deepStrictEqual(calls, [first.id, first.id]);
     const notFound = yield* Effect.flip(list(unrelated));
-    assert.include(notFound.message, "No T3 Code project matches");
+    assert.include(notFound.message, "No Deva Code project matches");
 
     projects = [first, other];
     const ambiguous = yield* Effect.flip(list());

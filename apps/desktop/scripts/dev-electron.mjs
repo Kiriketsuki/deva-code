@@ -98,8 +98,8 @@ function log(message) {
   console.error(`[dev-electron] ${message}`);
 }
 
-// Side-by-side dev windows (each with its own T3CODE_DESKTOP_USER_DATA_DIR) keep each other.
-const keepOtherDevApps = process.env.T3CODE_DESKTOP_KEEP_OTHER_DEV_APPS === "1";
+// Side-by-side dev windows (each with its own DEVA_DESKTOP_USER_DATA_DIR) keep each other.
+const keepOtherDevApps = process.env.DEVA_DESKTOP_KEEP_OTHER_DEV_APPS === "1";
 
 // Checkout-scoped cleanup; Windows has no pgrep/pkill, as before.
 function findDevApps() {
@@ -123,7 +123,7 @@ function startApp() {
     devSupervisedLaunchFlag,
     ...(remoteDebuggingPort ? [`--remote-debugging-port=${remoteDebuggingPort}`] : []),
     // e.g. --use-mock-keychain, so a test instance never touches the login keychain.
-    ...(process.env.T3CODE_DESKTOP_EXTRA_ELECTRON_ARGS?.trim().split(/\s+/).filter(Boolean) ?? []),
+    ...(process.env.DEVA_DESKTOP_EXTRA_ELECTRON_ARGS?.trim().split(/\s+/).filter(Boolean) ?? []),
   ];
   const launchArgs = devProtocolClient
     ? electronArgs
