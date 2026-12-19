@@ -37,7 +37,7 @@ export function isBuiltInEnvironmentTemplateId(id: string): id is BuiltInEnviron
 export const EnvironmentTemplateMode = Schema.Literals(["inherit", "allowlist"]);
 export type EnvironmentTemplateMode = typeof EnvironmentTemplateMode.Type;
 
-/** All 14 non-search Deva MCP toolkits registered in McpHttpServer.layerTools. */
+/** All 18 non-search Deva MCP toolkits registered in McpHttpServer.layerTools. */
 export const DEVA_TOOLKIT_IDS = [
   "orchestrator",
   "thread",
@@ -51,8 +51,12 @@ export const DEVA_TOOLKIT_IDS = [
   "pullRequests",
   "issues",
   "externalImport",
+  "coordinatorQueues",
   "html",
   "message",
+  "skills",
+  "memory",
+  "events",
 ] as const;
 
 export const DevaToolkitId = Schema.Literals(DEVA_TOOLKIT_IDS);
@@ -74,8 +78,12 @@ export const EnvironmentTemplateToolkitMap = Schema.Struct({
   pullRequests: Schema.optionalKey(DevaToolkitVisibility),
   issues: Schema.optionalKey(DevaToolkitVisibility),
   externalImport: Schema.optionalKey(DevaToolkitVisibility),
+  coordinatorQueues: Schema.optionalKey(DevaToolkitVisibility),
   html: Schema.optionalKey(DevaToolkitVisibility),
   message: Schema.optionalKey(DevaToolkitVisibility),
+  skills: Schema.optionalKey(DevaToolkitVisibility),
+  memory: Schema.optionalKey(DevaToolkitVisibility),
+  events: Schema.optionalKey(DevaToolkitVisibility),
 } satisfies Record<DevaToolkitId, unknown>);
 export type EnvironmentTemplateToolkitMap = typeof EnvironmentTemplateToolkitMap.Type;
 
@@ -224,6 +232,8 @@ export const BUILTIN_ENVIRONMENT_TEMPLATES: Readonly<
       pullRequests: "deferred",
       issues: "deferred",
       attachment: "deferred",
+      coordinatorQueues: "deferred",
+      events: "deferred",
       html: "deferred",
       message: "eager",
     },

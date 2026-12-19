@@ -454,7 +454,7 @@ function TemplateEditorForm({
             {draft.mode === "inherit" ? (
               <p className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
                 <T>
-                  In Inherit mode, all 14 Deva toolkits stay available on demand (deferred) unless
+                  In Inherit mode, every Deva toolkit stays available on demand (deferred) unless
                   you switch to Allowlist mode.
                 </T>
               </p>

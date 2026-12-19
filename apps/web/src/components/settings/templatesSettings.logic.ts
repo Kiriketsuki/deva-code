@@ -110,6 +110,12 @@ export const DEVA_TOOLKIT_META: ReadonlyArray<DevaToolkitMeta> = [
     toolCount: DEVA_TOOLKIT_TOOLS.externalImport.length,
   },
   {
+    id: "coordinatorQueues",
+    label: msg("Coordinator queues"),
+    description: msg("Wait for events, flag the user, and record decisions."),
+    toolCount: DEVA_TOOLKIT_TOOLS.coordinatorQueues.length,
+  },
+  {
     id: "html",
     label: msg("HTML preview & render"),
     description: msg("Render interactive HTML previews and visual diagrams inline."),
@@ -120,6 +126,24 @@ export const DEVA_TOOLKIT_META: ReadonlyArray<DevaToolkitMeta> = [
     label: msg("Direct messaging"),
     description: msg("Send progress updates directly to the user."),
     toolCount: DEVA_TOOLKIT_TOOLS.message.length,
+  },
+  {
+    id: "skills",
+    label: msg("Skills"),
+    description: msg("List, search, and read skills from the central skills registry."),
+    toolCount: DEVA_TOOLKIT_TOOLS.skills.length,
+  },
+  {
+    id: "memory",
+    label: msg("Kioku memory"),
+    description: msg("Record facts, track problems, and run Sirke review loops."),
+    toolCount: DEVA_TOOLKIT_TOOLS.memory.length,
+  },
+  {
+    id: "events",
+    label: msg("Event bus"),
+    description: msg("Subscribe to and read thread, PR, and check events."),
+    toolCount: DEVA_TOOLKIT_TOOLS.events.length,
   },
 ];
 

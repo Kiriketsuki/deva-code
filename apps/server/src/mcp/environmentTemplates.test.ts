@@ -66,6 +66,8 @@ import * as EnvironmentThemeService from "../environmentTheme.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as HomeWidgets from "../homeWidgets.ts";
+import * as KiokuMemoryService from "../memory/KiokuMemoryService.ts";
+import * as SirkeEngineService from "../memory/SirkeEngineService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerConnections from "../issue/IssueTrackerConnections.ts";
@@ -83,6 +85,8 @@ import * as ProjectionStoreV2 from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderEventIngestor from "../orchestration-v2/ProviderEventIngestor.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
+import * as PullRequestWatchReactor from "../orchestration-v2/PullRequestWatchReactor.ts";
 import { isStarterPromptTurn } from "../orchestration-v2/ProviderTurnStartService.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
@@ -125,6 +129,7 @@ import * as PullRequestProviderRegistry from "../pullRequest/PullRequestProvider
 import * as PullRequestReadCache from "../pullRequest/PullRequestReadCache.ts";
 import * as PullRequestReviewGuideService from "../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as SkillsRegistryService from "../skills/SkillsRegistryService.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
@@ -329,6 +334,7 @@ const makeLayerAllAdvertisedTools = () => {
     DocumentText.layer,
     EnvironmentThemeService.layer,
     HomeWidgets.layer,
+    SirkeEngineService.layer.pipe(Layer.provideMerge(KiokuMemoryService.layer)),
     HostResources.layer,
     ProjectStore.layer,
     ProjectionStoreV2.layer,
@@ -346,6 +352,7 @@ const makeLayerAllAdvertisedTools = () => {
     IssueTrackerBindings.layer,
     ProjectFaviconResolver.layer,
     RepositoryIdentityResolver.layer,
+    SkillsRegistryService.layer,
   ).pipe(Layer.provideMerge(layerSecrets));
   const layerVcs = Layer.mergeAll(
     GitVcsDriver.layer,
@@ -399,8 +406,11 @@ const makeLayerAllAdvertisedTools = () => {
   const layerRuntime = RuntimeLayer.layerProduction.pipe(
     Layer.provideMerge(layerVcsStatusAndTasks),
   );
-  const layerPeerCore = Layer.mergeAll(PeerLinks.layer, HandoffGit.layer).pipe(
+  const layerPullRequestWatchReactor = PullRequestWatchReactor.layer.pipe(
     Layer.provideMerge(layerRuntime),
+  );
+  const layerPeerCore = Layer.mergeAll(PeerLinks.layer, HandoffGit.layer).pipe(
+    Layer.provideMerge(layerPullRequestWatchReactor),
   );
   const layerPeerClients = PeerMcpClient.layer.pipe(Layer.provideMerge(layerPeerCore));
   const layerPeerForwarding = PeerForwarding.layer.pipe(Layer.provideMerge(layerPeerClients));
@@ -414,6 +424,7 @@ const makeLayerAllAdvertisedTools = () => {
   ).pipe(Layer.provideMerge(layerPeerForwarding));
   return McpHttpServer.layerTools.pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(PullRequestSyncReactor.layer),
     Layer.provide(layerPeersAndHandoff),
   );
 };
