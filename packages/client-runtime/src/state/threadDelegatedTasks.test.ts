@@ -12,6 +12,7 @@ import {
   isProviderNativeSubagentLike,
   resolveDelegatedTaskSummary,
   resolveDelegatedTasksByParent,
+  withDelegatedTaskDescendants,
 } from "./threadDelegatedTasks.ts";
 
 const ENV_A = EnvironmentId.make("env-a");
@@ -307,5 +308,45 @@ describe("collectDelegatedTaskAncestorKeys", () => {
     ];
     expect(collectDelegatedTaskAncestorKeys(keyOf("below"), threads)).toEqual([keyOf("lookup")]);
     expect(collectDelegatedTaskAncestorKeys(keyOf("lookup"), threads)).toEqual([]);
+  });
+});
+
+describe("withDelegatedTaskDescendants", () => {
+  const group = (id: string) =>
+    ({ id, name: id }) as unknown as NonNullable<EnvironmentThreadShell["group"]>;
+
+  it("adds ungrouped delegated descendants of the selected threads, in input order", () => {
+    const parent = shell("parent", { group: group("g1") });
+    const child = subagentShell("child", "parent", { creationSource: "server" });
+    const grandchild = subagentShell("grandchild", "child", { creationSource: "server" });
+    const lookup = subagentShell("lookup", "parent", { creationSource: "provider" });
+    const stranger = shell("stranger");
+    const all = [stranger, grandchild, lookup, child, parent];
+    const result = withDelegatedTaskDescendants(all, [parent]);
+    expect(result.map((thread) => thread.id)).toEqual(["grandchild", "child", "parent"]);
+  });
+
+  it("leaves a task that sits in another group out", () => {
+    const parent = shell("parent", { group: group("g1") });
+    const elsewhere = subagentShell("elsewhere", "parent", {
+      creationSource: "server",
+      group: group("g2"),
+    });
+    expect(withDelegatedTaskDescendants([parent, elsewhere], [parent])).toEqual([parent]);
+  });
+
+  it("returns the selection itself when nothing is added", () => {
+    const parent = shell("parent");
+    const selected = [parent];
+    expect(withDelegatedTaskDescendants([parent], selected)).toBe(selected);
+  });
+
+  it("is cycle safe", () => {
+    const a = subagentShell("a", "b", { creationSource: "server" });
+    const b = subagentShell("b", "a", { creationSource: "server" });
+    expect(withDelegatedTaskDescendants([a, b], [a]).map((thread) => thread.id)).toEqual([
+      "a",
+      "b",
+    ]);
   });
 });

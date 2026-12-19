@@ -6,6 +6,8 @@ import {
 } from "@deva/client-runtime/state/thread-status";
 import {
   coordinationOwnStatusThread,
+  isAppOwnedDelegatedThread,
+  isProviderNativeSubagentLike,
   type ThreadCoordinationState,
   type TopologyGraphNode,
 } from "@deva/client-runtime/state/thread-topology";
@@ -275,6 +277,12 @@ export function ThreadGraphNode({
   const pullRequestCount = visibleThreadPullRequests(thread.pullRequests).length;
   const roleLabel =
     node.hierarchyRole !== null ? messages(HIERARCHY_ROLE_LABELS[node.hierarchyRole]) : null;
+  // The classifier, not edgeKind, decides: edgeKind "subagent" covers tasks and lookups.
+  const originKind = isAppOwnedDelegatedThread(thread)
+    ? "task"
+    : isProviderNativeSubagentLike(thread)
+      ? "lookup"
+      : null;
   const statusChipClassName = cn(
     "inline-flex max-w-[132px] min-w-0 items-center gap-1 rounded px-1.5 py-0.5 text-2xs leading-none font-medium tabular-nums",
     status.chipClassName,
@@ -392,6 +400,20 @@ export function ThreadGraphNode({
             className="inline-flex shrink-0 items-center rounded border border-border/60 bg-muted/50 px-1 py-0.5 text-3xs leading-none font-medium text-secondary-label"
           >
             {roleLabel}
+          </span>
+        ) : null}
+        {originKind !== null ? (
+          <span
+            data-testid="topology-node-origin"
+            data-origin-kind={originKind}
+            className={cn(
+              "inline-flex shrink-0 items-center rounded border px-1 py-0.5 text-3xs leading-none font-medium",
+              originKind === "task"
+                ? "border-border/60 bg-muted/50 text-secondary-label"
+                : "border-border/40 text-muted-foreground",
+            )}
+          >
+            {originKind === "task" ? gt`Task` : gt`Lookup`}
           </span>
         ) : null}
         <span className="min-w-0 flex-1" />

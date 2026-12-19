@@ -1750,6 +1750,7 @@ export {
   isProviderNativeSubagentLike,
   resolveDelegatedTaskSummary,
   resolveDelegatedTasksByParent,
+  withDelegatedTaskDescendants,
   type DelegatedTaskItem,
   type DelegatedTaskStatusBucket,
   type DelegatedTaskSummary,

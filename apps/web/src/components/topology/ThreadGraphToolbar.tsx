@@ -194,10 +194,10 @@ export function ThreadGraphToolbar({
         size="sm"
         pressed={showSubagents}
         onPressedChange={onShowSubagentsChange}
-        aria-label={gt`Show subagents`}
+        aria-label={gt`Show provider lookups`}
       >
         <BotIcon />
-        <T>Subagents</T>
+        <T>Lookups</T>
       </Toggle>
 
       {showEnvironmentFilter ? (

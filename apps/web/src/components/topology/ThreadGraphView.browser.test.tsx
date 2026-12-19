@@ -524,4 +524,89 @@ describe("ThreadGraphView", () => {
     expect(chip(settled).textContent).toBe("Settled");
     expect(chip(waiting).textContent).toBe("Waiting on PR");
   });
+
+  describe("delegated tasks versus provider lookups", () => {
+    const keyOf = (thread: EnvironmentThreadShell) =>
+      scopedThreadKey(scopeThreadRef(ENV_ID, thread.id));
+
+    function makeChild(
+      id: string,
+      parent: EnvironmentThreadShell,
+      creationSource: "server" | "provider",
+      overrides: ThreadFixtureOverrides = {},
+    ): EnvironmentThreadShell {
+      const base = makeShell(id, {
+        lineage: {
+          rootThreadId: parent.id,
+          parentThreadId: parent.id,
+          relationshipToParent: "subagent",
+        },
+        ...overrides,
+      });
+      return { ...base, source: { ...base.source, creationSource } };
+    }
+
+    it("shows tasks by default, hides lookups until the toggle is on, and labels each", async () => {
+      const parent = makeShell("parent", { title: "Orch: parent", hierarchyRole: "orch" });
+      const task = makeChild("task", parent, "server", { title: "Task child" });
+      const lookup = makeChild("lookup", parent, "provider", { title: "Lookup child" });
+
+      await using screen = await render(<StatefulGraphHarness threads={[parent, task, lookup]} />);
+      const node = (thread: EnvironmentThreadShell) =>
+        screen.container.querySelector<HTMLElement>(`[data-topology-node="${keyOf(thread)}"]`);
+
+      expect(node(task)).not.toBeNull();
+      expect(node(lookup)).toBeNull();
+      const taskBadge = node(task)!.querySelector<HTMLElement>(
+        '[data-testid="topology-node-origin"]',
+      );
+      expect(taskBadge?.dataset.originKind).toBe("task");
+      expect(taskBadge?.textContent).toBe("Task");
+
+      await userEvent.click(screen.getByRole("button", { name: "Show provider lookups" }));
+
+      const lookupBadge = node(lookup)?.querySelector<HTMLElement>(
+        '[data-testid="topology-node-origin"]',
+      );
+      expect(lookupBadge?.dataset.originKind).toBe("lookup");
+      expect(lookupBadge?.textContent).toBe("Lookup");
+      expect(node(task)).not.toBeNull();
+    });
+
+    it("opens a task node when it is clicked", async () => {
+      const parent = makeShell("parent", { title: "Orch: parent" });
+      const task = makeChild("task", parent, "server", { title: "Task child" });
+      const onOpenThread = vi.fn();
+
+      await using screen = await render(
+        <StatefulGraphHarness threads={[parent, task]} onOpenThread={onOpenThread} />,
+      );
+      await userEvent.click(
+        screen.container.querySelector<HTMLButtonElement>(`[data-topology-node="${keyOf(task)}"]`)!,
+      );
+
+      expect(onOpenThread).toHaveBeenCalledWith(expect.objectContaining({ id: task.id }));
+    });
+
+    it("keeps ungrouped tasks and their descendants inside a group filter", async () => {
+      const member = makeShell("member", { title: "Orch: member", group: ROOT_GROUP });
+      const task = makeChild("task", member, "server", { title: "Task child" });
+      const subTask = makeChild("sub-task", task, "server", { title: "Task grandchild" });
+      const outsider = makeShell("outsider", { title: "Outside the group" });
+
+      await using screen = await render(
+        <StatefulGraphHarness
+          threads={[member, task, subTask, outsider]}
+          initialSearch={{ group: ROOT_GROUP.id }}
+        />,
+      );
+      const has = (thread: EnvironmentThreadShell) =>
+        screen.container.querySelector(`[data-topology-node="${keyOf(thread)}"]`) !== null;
+
+      expect(has(member)).toBe(true);
+      expect(has(task)).toBe(true);
+      expect(has(subTask)).toBe(true);
+      expect(has(outsider)).toBe(false);
+    });
+  });
 });

@@ -244,3 +244,30 @@ export function collectDelegatedTaskAncestorKeys(
   }
   return ancestors;
 }
+
+/**
+ * `selected` plus the app-owned delegated descendants of its threads, in `candidates` order. A
+ * group filter uses it: a task with no group of its own follows its parent into the view. A task
+ * that sits in another group stays out, because that group is not part of the view.
+ */
+export function withDelegatedTaskDescendants<T extends DelegatedTaskThreadLike>(
+  candidates: readonly T[],
+  selected: readonly T[],
+): readonly T[] {
+  const byParent = resolveDelegatedTasksByParent(candidates);
+  if (byParent.size === 0) return selected;
+  const included = new Set<string>();
+  for (const thread of selected) included.add(threadKeyOf(thread));
+  const queue = [...included];
+  let added = false;
+  for (let head = 0; head < queue.length; head += 1) {
+    for (const item of byParent.get(queue[head]!) ?? []) {
+      if (included.has(item.threadKey) || item.thread.group != null) continue;
+      included.add(item.threadKey);
+      queue.push(item.threadKey);
+      added = true;
+    }
+  }
+  if (!added) return selected;
+  return candidates.filter((thread) => included.has(threadKeyOf(thread)));
+}

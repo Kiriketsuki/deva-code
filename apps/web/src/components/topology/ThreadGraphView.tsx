@@ -7,6 +7,7 @@ import {
   groupSubtreeIds,
   layoutThreadTopologyGraph,
   resolveThreadCoordinationStates,
+  withDelegatedTaskDescendants,
   type ThreadTopologyGraphLayout,
   type TopologyGraphDirection,
   type TopologyGraphNode,
@@ -258,14 +259,20 @@ export function ThreadGraphView({
       : (() => {
           const allowedGroupIds = new Set(groupSubtreeIds(fullGroupTree, activeGroupId));
           if (allowedGroupIds.size === 0) return [];
-          return baseThreads.filter(
-            (thread) => thread.group != null && allowedGroupIds.has(thread.group.id),
+          // A delegated task with no group follows its parent into the filtered view.
+          return withDelegatedTaskDescendants(
+            baseThreads,
+            baseThreads.filter(
+              (thread) => thread.group != null && allowedGroupIds.has(thread.group.id),
+            ),
           );
         })();
 
+  // Tasks show by default. The Subagents toggle adds provider-native lookups only.
   const layout = layoutThreadTopologyGraph(filteredThreads, {
     direction,
     includeSubagents: showSubagents,
+    includeDelegatedTasks: true,
     groupPadding: GRAPH_GROUP_PADDING,
   });
   const coordinationByThreadKey = resolveThreadCoordinationStates(threads, { now });
