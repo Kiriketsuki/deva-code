@@ -150,6 +150,26 @@ export function resolveEffectiveAuthority(
   };
 }
 
+/** The authority of a thread whose custom role no longer exists in settings. */
+export const NO_GOVERNANCE_AUTHORITY: GovernanceAuthority = {
+  canWrite: false,
+  canMerge: false,
+  canSpawn: false,
+};
+
+/**
+ * Resolves the authority of a stored constitution. A `customRoleId` without a matching role in
+ * settings fails closed to no authority, so deleting a custom role never restores the base role.
+ */
+export function resolveConstitutionAuthority(
+  threadRole: GovernanceRoleId,
+  customRoleId: string | null | undefined,
+  customRole: Pick<RoleDefinition, "baseRole" | "deny"> | null | undefined,
+): GovernanceAuthority {
+  if (customRoleId != null && customRole == null) return NO_GOVERNANCE_AUTHORITY;
+  return resolveEffectiveAuthority(threadRole, customRole ?? null);
+}
+
 /** Settings override first, then the built-in default prompt. */
 export function resolveGovernanceRoleDefaultPrompt(
   threadRole: GovernanceRoleId,

@@ -5,7 +5,9 @@ import {
   NonNegativeInt,
   type ProviderUserInputAnswers,
   renderThreadConstitutionPrompt,
+  resolveConstitutionAuthority,
   type RuntimeRequestId,
+  type ThreadConstitution,
   ThreadId,
   type OrchestrationV2ThreadProjection,
   type RunId,
@@ -37,6 +39,7 @@ import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ThreadConstitutionService from "../../../orchestration-v2/ThreadConstitutionService.ts";
 import * as ThreadGovernanceService from "../../../orchestration-v2/ThreadGovernanceService.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
@@ -217,6 +220,59 @@ const governanceFailure = (error: { readonly _tag: string; readonly message: str
             : "capability_denied",
         message: error.message,
       });
+
+/** The settings custom role a constitution names, so MCP output matches the provider header. */
+const customRoleFor = Effect.fn("mcp.customRoleFor")(function* (constitution: ThreadConstitution) {
+  if (constitution.customRoleId === undefined) return null;
+  // Missing settings leave the role unresolved, so the authority fails closed.
+  const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  if (Option.isNone(settings)) return null;
+  const current = yield* settings.value.getSettings.pipe(Effect.mapError(unavailable));
+  return current.threadCustomRoles.find((role) => role.id === constitution.customRoleId) ?? null;
+});
+
+/** Lineage walks stop here, so a corrupt parent cycle cannot loop. */
+const MAX_LINEAGE_DEPTH = 64;
+
+/**
+ * An agent edits another thread's constitution only when that thread descends from the caller and
+ * the caller is an Owner or Orch that can spawn. A sibling, a parent, or an unrelated thread is
+ * refused, so one thread cannot inject a prompt into another.
+ */
+const assertConstitutionTarget = Effect.fn("mcp.assertConstitutionTarget")(function* (
+  targetThreadId: ThreadId,
+) {
+  const { scope, threads } = yield* readCaller();
+  const callerThreadId = scope.thread?.threadId;
+  // An outside client acts on a user-granted token. The escalation guard still limits it.
+  if (callerThreadId === undefined || callerThreadId === targetThreadId) return;
+  const refuse = (message: string) =>
+    new OrchestratorMcpFailure({ code: "capability_denied", message });
+  const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
+  const callerConstitution = yield* constitutions
+    .get(callerThreadId)
+    .pipe(Effect.mapError(unavailable));
+  const authority = resolveConstitutionAuthority(
+    callerConstitution.threadRole,
+    callerConstitution.customRoleId,
+    yield* customRoleFor(callerConstitution),
+  );
+  const role = callerConstitution.threadRole;
+  if (!authority.canSpawn || (role !== "owner" && role !== "orch")) {
+    return yield* refuse(
+      "Only an Owner or Orch that can spawn edits another thread's constitution.",
+    );
+  }
+  let current: ThreadId | null = targetThreadId;
+  for (let depth = 0; current !== null && depth < MAX_LINEAGE_DEPTH; depth += 1) {
+    const lookup: ThreadId = current;
+    const shell = yield* threads.getThreadShell(lookup).pipe(Effect.mapError(unavailable));
+    const parent: ThreadId | null = shell?.lineage.parentThreadId ?? null;
+    if (parent === callerThreadId) return;
+    current = parent;
+  }
+  return yield* refuse("The target thread does not descend from the calling thread.");
+});
 
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
@@ -613,7 +669,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const constitution = yield* constitutions
         .get(projection.thread.id)
         .pipe(Effect.mapError(unavailable));
-      const rendered = renderThreadConstitutionPrompt(constitution);
+      const rendered = renderThreadConstitutionPrompt(constitution, {
+        customRole: yield* customRoleFor(constitution),
+      });
       return {
         constitution,
         renderedText: rendered.text,
@@ -654,6 +712,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   deva_thread_constitution_update: writesThread((input) =>
     Effect.gen(function* () {
       const { threads, projection } = yield* readThread(input.threadId);
+      yield* assertConstitutionTarget(projection.thread.id);
       const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const actor = {
@@ -688,7 +747,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         commandId: yield* newCommandId(),
         constitution,
       });
-      const rendered = renderThreadConstitutionPrompt(constitution);
+      const rendered = renderThreadConstitutionPrompt(constitution, {
+        customRole: yield* customRoleFor(constitution),
+      });
       return {
         constitution,
         byteLength: NonNegativeInt.make(rendered.byteLength),

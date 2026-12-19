@@ -12,7 +12,7 @@ import {
   type GovernanceEvent,
   type GovernanceKillSwitchSetInput,
   type GovernanceKillSwitchSetResult,
-  GovernanceMergeApproval,
+  type GovernanceMergeApproval,
   type GovernanceMergeAuthorizeInput,
   type GovernanceMergeAuthorizeResult,
   GovernanceMergeDeniedError,
@@ -22,12 +22,12 @@ import {
   type GovernanceMergeRevertResult,
   GovernanceOperationError,
   IsoDateTime,
+  type MainMergeGrant,
   type ModelSelection,
-  type ServerSettings as ServerSettingsValue,
   type ThreadConstitution,
   ThreadConstitutionEscalationForbiddenError,
   ThreadId,
-  resolveEffectiveAuthority,
+  resolveConstitutionAuthority,
   resolveStrictestOrchMergeMode,
 } from "@deva/contracts";
 import * as Context from "effect/Context";
@@ -35,13 +35,21 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerSettings from "../serverSettings.ts";
-import { modelFamilyOf } from "./GateReviewRunner.ts";
+import { type ModelFamily, modelFamilyOf } from "./GateReviewRunner.ts";
+import {
+  actorLabel,
+  applyApprovalDecision,
+  approvalFromRow,
+  type ApprovalRow,
+  encodeDecisions,
+  encodeIds,
+} from "./governanceApprovalStore.ts";
 import { GovernanceEventSink } from "./GovernanceEventSink.ts";
 import {
+  canonicalPullRequestUrl,
   GovernanceForgeGateway,
   type GovernancePullRequest,
   parseGitHubPullRequestUrl,
@@ -50,10 +58,26 @@ import { MainMergeGateService } from "./MainMergeGateService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { ThreadConstitutionService } from "./ThreadConstitutionService.ts";
 
-/** The thread facts governance needs: the model that wrote the work and its linked PR URLs. */
+/** The thread facts governance needs: the models that wrote the work and its linked PR URLs. */
 export interface GovernanceThreadFacts {
   readonly modelSelection: ModelSelection | null;
+  /** Every model the thread's runs used, so a model switch cannot hide an author family. */
+  readonly runModels: ReadonlyArray<{ readonly instanceId: string; readonly model: string }>;
   readonly pullRequestUrls: ReadonlyArray<string>;
+}
+
+/**
+ * The model families that wrote on a thread: every run model plus the current selection. A thread
+ * with no known model gives `unknown`, which fails the review closed.
+ */
+function authorFamiliesOf(facts: GovernanceThreadFacts): ReadonlyArray<ModelFamily> {
+  const families = new Set<ModelFamily>(
+    facts.runModels.map((run) => modelFamilyOf(run.instanceId, run.model)),
+  );
+  if (facts.modelSelection !== null) {
+    families.add(modelFamilyOf(facts.modelSelection.instanceId, facts.modelSelection.model));
+  }
+  return families.size === 0 ? ["unknown"] : [...families];
 }
 
 export class GovernanceThreadDirectory extends Context.Service<
@@ -65,12 +89,30 @@ export const layerThreadDirectory = Layer.effect(
   GovernanceThreadDirectory,
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
     const read = Effect.fn("GovernanceThreadDirectory.read")(function* (threadId: ThreadId) {
       const shell = yield* projections
         .getThreadShell(threadId)
         .pipe(Effect.orElseSucceed(() => null));
+      // An unreadable run history reads as an unknown author, so the review fails closed.
+      const runModels = yield* sql<{
+        readonly instance_id: string | null;
+        readonly model: string | null;
+      }>`
+        SELECT DISTINCT
+          json_extract(payload_json, '$.modelSelection.instanceId') AS instance_id,
+          json_extract(payload_json, '$.modelSelection.model') AS model
+        FROM orchestration_v2_projection_runs
+        WHERE thread_id = ${threadId}
+      `.pipe(
+        Effect.map((rows) =>
+          rows.map((row) => ({ instanceId: row.instance_id ?? "", model: row.model ?? "" })),
+        ),
+        Effect.orElseSucceed(() => [{ instanceId: "", model: "" }]),
+      );
       return {
         modelSelection: shell?.modelSelection ?? null,
+        runModels,
         pullRequestUrls: shell?.pullRequests?.map((link) => link.url) ?? [],
       } satisfies GovernanceThreadFacts;
     });
@@ -112,74 +154,6 @@ export class ThreadGovernanceService extends Context.Service<ThreadGovernanceSer
   "deva/orchestration-v2/ThreadGovernanceService",
 ) {}
 
-const GH_MERGE = /\bgh\s+(?:pr\s+merge\b|api\b[^\n]*\/pulls\/\d+\/merge\b)/;
-
-/**
- * Checks one local shell command. It blocks `gh pr merge` into the default or a protected branch
- * while the thread has no automatic main merge grant. An unknown base counts as protected.
- * @public
- */
-export function evaluateLocalShellMergeGuard(input: {
-  readonly command: string;
-  readonly constitution: Pick<ThreadConstitution, "mainMergeGrant">;
-  readonly settings: Pick<ServerSettingsValue, "governanceLocalShellGuardEnabled">;
-  readonly defaultBranch: string;
-  readonly baseRef?: string | undefined;
-  readonly protectedBranches?: ReadonlyArray<string> | undefined;
-}): { readonly blocked: boolean; readonly reason: string | null } {
-  if (!input.settings.governanceLocalShellGuardEnabled) return { blocked: false, reason: null };
-  if (!GH_MERGE.test(input.command)) return { blocked: false, reason: null };
-  const grant = input.constitution.mainMergeGrant;
-  if (grant !== null && grant.preset !== "human_only") return { blocked: false, reason: null };
-  const base = input.baseRef;
-  const protectedBase =
-    base === undefined ||
-    base === input.defaultBranch ||
-    (input.protectedBranches ?? []).includes(base);
-  return protectedBase
-    ? {
-        blocked: true,
-        reason: `Only a human merges into ${base ?? input.defaultBranch}. Use the governance merge tools.`,
-      }
-    : { blocked: false, reason: null };
-}
-
-interface ApprovalRow {
-  readonly id: string;
-  readonly thread_id: string;
-  readonly pr_url: string;
-  readonly head_sha: string;
-  readonly base_ref: string;
-  readonly capping_owner_thread_ids_json: string;
-  readonly status: string;
-  readonly decided_by_actor: string | null;
-  readonly decision_note: string | null;
-  readonly created_at: string;
-  readonly decided_at: string | null;
-}
-
-const decodeApproval = Schema.decodeUnknownOption(GovernanceMergeApproval);
-const decodeIds = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(ThreadId)));
-const encodeIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(ThreadId)));
-
-const approvalFromRow = (row: ApprovalRow) =>
-  decodeApproval({
-    id: row.id,
-    threadId: row.thread_id,
-    prUrl: row.pr_url,
-    headSha: row.head_sha,
-    baseRef: row.base_ref,
-    cappingOwnerThreadIds: Option.getOrElse(decodeIds(row.capping_owner_thread_ids_json), () => []),
-    status: row.status,
-    decidedByActor: row.decided_by_actor,
-    decisionNote: row.decision_note,
-    createdAt: row.created_at,
-    decidedAt: row.decided_at,
-  });
-
-const actorLabel = (actor: GovernanceActor) =>
-  actor.kind === "user" ? "user" : `agent:${actor.threadId ?? "unknown"}`;
-
 const denied = (
   reasons: ReadonlyArray<string>,
   extra?: Partial<GovernanceMergeAuthorizeResult>,
@@ -220,6 +194,10 @@ const make = Effect.gen(function* () {
     actor: GovernanceActor,
     input: { readonly threadId: ThreadId; readonly prUrl: string; readonly headSha: string },
     reasons: ReadonlyArray<string>,
+    extra?: {
+      readonly baseBranchClass?: GovernanceBaseBranchClass | undefined;
+      readonly mergeCommitSha?: string | null;
+    },
   ) =>
     nowIso.pipe(
       Effect.flatMap((occurredAt) =>
@@ -228,9 +206,13 @@ const make = Effect.gen(function* () {
           occurredAt,
           actor: actorLabel(actor),
           threadId: input.threadId,
-          prUrl: input.prUrl,
+          prUrl: canonicalPullRequestUrl(input.prUrl),
           headSha: input.headSha,
           reasons,
+          ...(extra?.baseBranchClass === undefined
+            ? {}
+            : { baseBranchClass: extra.baseBranchClass }),
+          ...(extra?.mergeCommitSha === undefined ? {} : { mergeCommitSha: extra.mergeCommitSha }),
         }),
       ),
     );
@@ -251,8 +233,9 @@ const make = Effect.gen(function* () {
     pr.baseRef === pr.defaultBranch
       ? Effect.succeed<GovernanceBaseBranchClass>("main")
       : forge.readBranchProtection(pr.repository, pr.baseRef).pipe(
+          // Only a clear "not protected" answer makes an integration branch.
           Effect.map((protection): GovernanceBaseBranchClass =>
-            protection.protected ? "main" : "integration",
+            protection.status === "unprotected" ? "integration" : "main",
           ),
           // An unreadable protection state takes the stricter main path.
           Effect.orElseSucceed((): GovernanceBaseBranchClass => "main"),
@@ -266,9 +249,10 @@ const make = Effect.gen(function* () {
   const authority = (constitution: ThreadConstitution) =>
     readSources.pipe(
       Effect.map((sources) =>
-        resolveEffectiveAuthority(
+        resolveConstitutionAuthority(
           constitution.threadRole,
-          sources.customRoles.find((role) => role.id === constitution.customRoleId) ?? null,
+          constitution.customRoleId,
+          sources.customRoles.find((role) => role.id === constitution.customRoleId),
         ),
       ),
     );
@@ -309,10 +293,11 @@ const make = Effect.gen(function* () {
     const createdAt = yield* nowIso;
     yield* sql`
       INSERT INTO governance_merge_approvals (
-        id, thread_id, pr_url, head_sha, base_ref, capping_owner_thread_ids_json, status, created_at
+        id, thread_id, pr_url, head_sha, base_ref, capping_owner_thread_ids_json,
+        owner_decisions_json, status, created_at
       ) VALUES (
         ${id}, ${input.threadId}, ${pr.prUrl}, ${pr.headSha}, ${pr.baseRef},
-        ${encodeIds(capping)}, 'pending', ${createdAt}
+        ${encodeIds(capping)}, '{}', 'pending', ${createdAt}
       )
     `.pipe(Effect.mapError(opError("governance.requestApproval")));
     return id;
@@ -406,15 +391,11 @@ const make = Effect.gen(function* () {
       return denied([`Only an Owner with a main merge grant can merge into ${pr.baseRef}.`], base);
     }
     const facts = yield* directory.read(input.threadId);
-    const authorFamily = modelFamilyOf(
-      facts.modelSelection?.instanceId,
-      facts.modelSelection?.model,
-    );
     const result = yield* gate.evaluate({
       ownerThreadId: input.threadId,
       grant: constitution.mainMergeGrant,
       pr,
-      authorFamily,
+      authorFamilies: authorFamiliesOf(facts),
     });
     return result.passed
       ? ({
@@ -428,7 +409,8 @@ const make = Effect.gen(function* () {
   });
 
   const evaluateAuthorization = Effect.fn("ThreadGovernanceService.evaluateAuthorization")(
-    function* (actor: GovernanceActor, input: GovernanceMergeAuthorizeInput) {
+    function* (actor: GovernanceActor, rawInput: GovernanceMergeAuthorizeInput) {
+      const input = { ...rawInput, prUrl: canonicalPullRequestUrl(rawInput.prUrl) };
       yield* checkActorThread(actor, input.threadId);
       // The server reads the PR itself. It never trusts the base or head the caller names.
       const read = yield* forge.readPullRequest(input.prUrl).pipe(Effect.option);
@@ -451,7 +433,7 @@ const make = Effect.gen(function* () {
         baseClass === "main"
           ? yield* authorizeMain(actor, input, pr, constitution)
           : yield* authorizeIntegration(actor, input, pr, constitution);
-      return { pr, result };
+      return { pr, result, constitution };
     },
   );
 
@@ -469,12 +451,33 @@ const make = Effect.gen(function* () {
     return result;
   });
 
+  /** The executing thread must still be an Orch or Owner that can merge. A role can change after approval. */
+  const recheckMergeRole = Effect.fn("ThreadGovernanceService.recheckMergeRole")(function* (
+    actor: GovernanceActor,
+    input: GovernanceMergeExecuteInput,
+  ) {
+    if (actor.kind === "user") return;
+    const constitution = yield* constitutions
+      .get(input.threadId)
+      .pipe(Effect.mapError(opError("governance.readConstitution")));
+    const { canMerge } = yield* authority(constitution);
+    const role = constitution.threadRole;
+    if (!canMerge || (role !== "orch" && role !== "owner")) {
+      return yield* new GovernanceMergeDeniedError({
+        threadId: input.threadId,
+        prUrl: input.prUrl,
+        reasons: [`The ${role} role can no longer merge. The approval does not carry over.`],
+      });
+    }
+  });
+
   const executeWithApproval = Effect.fn("ThreadGovernanceService.executeWithApproval")(function* (
     actor: GovernanceActor,
     input: GovernanceMergeExecuteInput,
     approvalId: string,
   ) {
     yield* checkActorThread(actor, input.threadId);
+    yield* recheckMergeRole(actor, input);
     const [approval] = yield* readApprovals({ id: approvalId });
     const matches =
       approval !== undefined &&
@@ -498,7 +501,7 @@ const make = Effect.gen(function* () {
         reasons: ["The pull request changed since the approval. Ask again."],
       });
     }
-    return { pr, baseClass };
+    return { pr, baseClass, grant: null as MainMergeGrant | null };
   });
 
   const executeTarget = Effect.fn("ThreadGovernanceService.executeTarget")(function* (
@@ -508,7 +511,10 @@ const make = Effect.gen(function* () {
     if (input.approvalId !== undefined) {
       return yield* executeWithApproval(actor, input, input.approvalId);
     }
-    const { pr, result } = yield* evaluateAuthorization(actor, { ...input, baseRef: "unused" });
+    const { pr, result, constitution } = yield* evaluateAuthorization(actor, {
+      ...input,
+      baseRef: "unused",
+    });
     if (result.decision === "approval_required" && result.approvalId !== undefined) {
       return yield* new GovernanceApprovalRequiredError({
         threadId: input.threadId,
@@ -524,43 +530,74 @@ const make = Effect.gen(function* () {
       });
     }
     const baseClass: GovernanceBaseBranchClass = result.baseBranchClass ?? "main";
-    return { pr, baseClass };
+    return { pr, baseClass, grant: constitution?.mainMergeGrant ?? null };
   });
 
+  /**
+   * Takes today's cap slot before the forge call. Two parallel merges both pass the read-only
+   * hygiene check, so only this one-statement reservation enforces the cap.
+   */
+  const reserveMainSlot = Effect.fn("ThreadGovernanceService.reserveMainSlot")(function* (
+    input: GovernanceMergeExecuteInput,
+    grant: MainMergeGrant | null,
+  ) {
+    const date = yield* gate.reserveMerge(input.threadId, grant?.maxAutoMergesPerDay ?? 0);
+    if (date === null) {
+      return yield* new GovernanceMergeDeniedError({
+        threadId: input.threadId,
+        prUrl: input.prUrl,
+        reasons: ["The daily cap of automatic main merges is used up."],
+      });
+    }
+    return date;
+  });
+
+  /** Gives the slot back unless the forge merged the PR after all, as a timeout can hide. */
+  const releaseMainSlot = (input: GovernanceMergeExecuteInput, date: string) =>
+    forge.readPullRequest(input.prUrl).pipe(
+      Effect.map((pr) => pr.state === "merged"),
+      Effect.orElseSucceed(() => false),
+      Effect.flatMap((merged) =>
+        merged ? Effect.void : gate.releaseMerge(input.threadId, date).pipe(Effect.ignore),
+      ),
+    );
+
   const executeMerge: Service["executeMerge"] = Effect.fn("ThreadGovernanceService.executeMerge")(
-    function* (actor, input) {
+    function* (actor, rawInput) {
+      const input = { ...rawInput, prUrl: canonicalPullRequestUrl(rawInput.prUrl) };
       const target = yield* executeTarget(actor, input);
+      const slot =
+        target.baseClass === "main" && actor.kind === "agent"
+          ? yield* reserveMainSlot(input, target.grant)
+          : null;
       // The forge merges only while the head is still the authorized one.
-      const merged = yield* forge.merge(target.pr, input.headSha);
-      if (target.baseClass === "main" && actor.kind === "agent") {
-        yield* gate.recordMerge(input.threadId);
-      }
-      yield* mergeEvent("governance.merge.executed", actor, input, [
-        `Merged at ${merged.mergeCommitSha ?? "an unknown commit"}.`,
-      ]);
+      const merged = yield* forge
+        .merge(target.pr, input.headSha)
+        .pipe(Effect.tapError(() => (slot === null ? Effect.void : releaseMainSlot(input, slot))));
+      yield* mergeEvent(
+        "governance.merge.executed",
+        actor,
+        input,
+        [`Merged at ${merged.mergeCommitSha ?? "an unknown commit"}.`],
+        { baseBranchClass: target.baseClass, mergeCommitSha: merged.mergeCommitSha },
+      );
       return { merged: true, mergeCommitSha: merged.mergeCommitSha };
     },
   );
 
   const revertMerge: Service["revertMerge"] = Effect.fn("ThreadGovernanceService.revertMerge")(
-    function* (actor, input) {
+    function* (actor, rawInput) {
+      const input = { ...rawInput, prUrl: canonicalPullRequestUrl(rawInput.prUrl) };
       yield* userOnly(actor, input.threadId, "revert a merge");
       // Reset the grant first. If the revert then fails, the Owner still has no automatic merges.
-      const constitution = yield* constitutions
+      // The constitution service emits governance.grant.updated for this reset.
+      yield* constitutions
         .update({ threadId: input.threadId, mainMergeGrant: { preset: "human_only" } }, actor)
         .pipe(Effect.mapError(opError("governance.resetGrant")));
       const reverted = yield* forge.revert(input.prUrl);
-      const occurredAt = yield* nowIso;
       yield* mergeEvent("governance.merge.reverted", actor, { ...input, headSha: "" }, [
         input.reason,
       ]);
-      yield* emit({
-        type: "governance.grant.updated",
-        occurredAt,
-        actor: actorLabel(actor),
-        threadId: input.threadId,
-        grant: constitution.mainMergeGrant,
-      });
       return reverted;
     },
   );
@@ -574,15 +611,17 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const notPending = new GovernanceOperationError({
+    operation: "governance.decideApproval",
+    cause: new Error("The approval is not pending."),
+  });
+
   const decideApproval: Service["decideApproval"] = Effect.fn(
     "ThreadGovernanceService.decideApproval",
   )(function* (actor, input) {
     const [approval] = yield* readApprovals({ id: input.approvalId });
     if (approval === undefined || approval.status !== "pending") {
-      return yield* new GovernanceOperationError({
-        operation: "governance.decideApproval",
-        cause: new Error("The approval is not pending."),
-      });
+      return yield* notPending;
     }
     if (actor.kind !== "user") {
       const decider = actor.threadId;
@@ -602,19 +641,39 @@ const make = Effect.gen(function* () {
       }
     }
     const decidedAt = yield* nowIso;
-    yield* sql`
-      UPDATE governance_merge_approvals
-      SET status = ${input.decision}, decided_by_actor = ${actorLabel(actor)},
-        decision_note = ${input.note ?? null}, decided_at = ${decidedAt}
-      WHERE id = ${approval.id} AND status = 'pending'
-    `.pipe(Effect.mapError(opError("governance.decideApproval")));
-    return {
-      ...approval,
-      status: input.decision,
-      decidedByActor: actorLabel(actor),
-      decisionNote: input.note ?? null,
-      decidedAt,
-    };
+    // Read and write in one transaction, so two Owners deciding at once cannot lose a vote.
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const [current] = yield* readApprovals({ id: approval.id });
+          if (current === undefined || current.status !== "pending") return yield* notPending;
+          const next = applyApprovalDecision(current, actor, input.decision);
+          const final = next.status !== "pending";
+          yield* sql`
+          UPDATE governance_merge_approvals
+          SET status = ${next.status}, owner_decisions_json = ${encodeDecisions(next.ownerDecisions)},
+            decided_by_actor = ${final ? actorLabel(actor) : null},
+            decision_note = ${final ? (input.note ?? null) : null},
+            decided_at = ${final ? decidedAt : null}
+          WHERE id = ${current.id} AND status = 'pending'
+        `;
+          return {
+            ...current,
+            status: next.status,
+            ownerDecisions: next.ownerDecisions,
+            decidedByActor: final ? actorLabel(actor) : null,
+            decisionNote: final ? (input.note ?? null) : null,
+            decidedAt: final ? decidedAt : null,
+          } satisfies GovernanceMergeApproval;
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "GovernanceOperationError"
+            ? error
+            : opError("governance.decideApproval")(error),
+        ),
+      );
   });
 
   const checkBranchProtection: Service["checkBranchProtection"] = Effect.fn(
@@ -626,11 +685,21 @@ const make = Effect.gen(function* () {
       .find((value) => value !== undefined);
     if (repository === undefined) {
       return {
+        status: "unknown",
         protected: false,
         issues: ["No linked GitHub pull request names the repository, so the check cannot run."],
       };
     }
     const protection = yield* forge.readBranchProtection(repository, baseRef);
+    if (protection.status === "unknown") {
+      return {
+        status: "unknown",
+        protected: false,
+        issues: [
+          `GitHub gave no clear protection state for ${baseRef}. Governance treats it as main. Check the token scope.`,
+        ],
+      };
+    }
     const issues = [
       ...(protection.protected ? [] : [`Branch ${baseRef} has no GitHub branch protection.`]),
       ...(protection.protected && protection.requiredCheckNames.length === 0
@@ -641,7 +710,7 @@ const make = Effect.gen(function* () {
         : []),
       ...(protection.allowsForcePushes ? [`Branch ${baseRef} allows force pushes.`] : []),
     ];
-    return { protected: protection.protected, issues };
+    return { status: protection.status, protected: protection.protected, issues };
   });
 
   const setKillSwitch: Service["setKillSwitch"] = Effect.fn(

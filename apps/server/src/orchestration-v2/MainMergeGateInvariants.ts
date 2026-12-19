@@ -56,8 +56,22 @@ export function matchesProtectedPath(path: string, patterns: ReadonlyArray<strin
 const TEST_FILE =
   /(^|\/)(__tests__|tests?)\/|\.(test|spec)\.[cm]?[jt]sx?$|(_test\.(go|py)|(^|\/)test_[^/]*\.py)$/;
 const DOC_FILE = /(\.(md|mdx|txt|rst)$)|(^|\/)docs\//i;
-const SKIP_OR_ONLY =
-  /\.(skip|only|todo)\s*\(|\b(xit|xdescribe|xtest|fit|fdescribe)\s*\(|@pytest\.mark\.skip|\bt\.Skip\(/;
+/**
+ * Test-muting forms in an added line. `.skip`, `.only`, `.todo`, `.skipIf`, and `.runIf` count
+ * when a call, a chain, or a tagged template follows, so `it.skipIf(c)(`, `describe.skip.each(`,
+ * and `test.only.each(` all match. The `\b` before `x` and `f` keeps `process.exit(` out.
+ * A node:test options object with a truthy `skip`, `only`, or `todo` also counts.
+ */
+const SKIP_OR_ONLY = new RegExp(
+  [
+    String.raw`\.(?:skip|only|todo|skipIf|runIf)\b(?=\s*[.(\x60])`,
+    String.raw`\bx(?:it|test|describe)\s*[.(\x60]`,
+    String.raw`\bf(?:it|test|describe)\s*[.(\x60]`,
+    String.raw`[{,]\s*(?:skip|only|todo)\s*:\s*(?:true\b|['"\x60])`,
+    String.raw`@pytest\.mark\.(?:skip|skipif|xfail)\b`,
+    String.raw`\bt\.Skip(?:Now|f)?\(`,
+  ].join("|"),
+);
 
 const isTestFile = (path: string) => TEST_FILE.test(path);
 const isDocFile = (path: string) => DOC_FILE.test(path);
@@ -292,7 +306,7 @@ export interface GateReviewOutcome {
 }
 
 export function evaluateGateReview(input: {
-  readonly authorFamily: ModelFamily;
+  readonly authorFamilies: ReadonlyArray<ModelFamily>;
   readonly reviewerFamily: ModelFamily;
   readonly headSha: string;
   readonly verdict: "GO" | "NO GO";
@@ -301,7 +315,12 @@ export function evaluateGateReview(input: {
   readonly findings: ReadonlyArray<string>;
 }): GateReviewOutcome {
   const invariant = "independent_gate_review";
-  if (input.reviewerFamily === "unknown" || input.reviewerFamily === input.authorFamily) {
+  if (
+    input.reviewerFamily === "unknown" ||
+    input.authorFamilies.length === 0 ||
+    input.authorFamilies.includes("unknown") ||
+    input.authorFamilies.includes(input.reviewerFamily)
+  ) {
     return {
       result: fail(
         invariant,

@@ -4,25 +4,48 @@ import type { MessageResolver } from "../../i18n/messages";
 import { toastManager } from "../ui/toast";
 
 /** Recorded on the revert event. Server-side records stay English. */
-export const ONE_CLICK_REVERT_REASON = "Reverted from the Owner Main Merge panel.";
+export const ONE_CLICK_REVERT_REASON = "Reverted from the main merge toast.";
 
 /**
- * Announces a governed merge with a one-click Revert action. Revert also resets the Owner's
- * grant to `human_only` on the server, so the toast says so.
+ * Announces a governed merge. Only a merge into the default branch offers a one-click Revert,
+ * and that Revert also resets the Owner's grant to `human_only` on the server.
  */
-export function showGovernanceMergedToast(input: {
-  readonly m: MessageResolver;
-  readonly prUrl: string;
-  readonly onRevert: () => void;
-}): void {
+export function showGovernanceMergedToast(
+  input:
+    | {
+        readonly m: MessageResolver;
+        readonly prUrl: string;
+        readonly baseBranchClass: "main";
+        /** Unset when the caller may not revert, so the toast shows no action. */
+        readonly onRevert?: (() => void) | undefined;
+      }
+    | {
+        readonly m: MessageResolver;
+        readonly prUrl: string;
+        readonly baseBranchClass: "integration";
+        readonly baseRef: string;
+      },
+): void {
+  if (input.baseBranchClass === "integration") {
+    toastManager.add({
+      type: "success",
+      title: input.m(msg`Merged into ${{ branch: input.baseRef }}`),
+      description: input.prUrl,
+    });
+    return;
+  }
   toastManager.add({
     type: "success",
     title: input.m(msg("Merged into the default branch")),
     description: input.prUrl,
-    actionProps: {
-      children: input.m(msg({ context: "verb, reverts a merge" })`Revert`),
-      onClick: input.onRevert,
-    },
+    ...(input.onRevert === undefined
+      ? {}
+      : {
+          actionProps: {
+            children: input.m(msg({ context: "verb, reverts a merge" })`Revert`),
+            onClick: input.onRevert,
+          },
+        }),
   });
 }
 

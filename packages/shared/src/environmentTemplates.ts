@@ -56,6 +56,10 @@ export const DEVA_TOOLKIT_TOOLS: Readonly<Record<DevaToolkitId, ReadonlyArray<st
     "deva_thread_search",
     "run_scheduled_task_now",
     "deva_submit_output",
+    "deva_thread_constitution_read",
+    "deva_thread_constitution_update",
+    "deva_governance_merge_authorize",
+    "deva_governance_merge_execute",
   ],
   workflow: ["deva_workflow"],
   attachment: [

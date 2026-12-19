@@ -84,6 +84,7 @@ export const makeFakeForge = (): FakeForge => ({
   ],
   protection: {
     main: {
+      status: "protected",
       protected: true,
       requiredCheckNames: ["ci"],
       enforceAdmins: true,
@@ -129,6 +130,7 @@ const fakeForgeLayer = (forge: FakeForge) =>
           ? forgeError("readBranchProtection")
           : Effect.succeed(
               forge.protection[branch] ?? {
+                status: "unprotected",
                 protected: false,
                 requiredCheckNames: [],
                 enforceAdmins: false,
@@ -141,11 +143,14 @@ const fakeForgeLayer = (forge: FakeForge) =>
         forge.fail.has("readTestMetrics")
           ? forgeError("readTestMetrics")
           : Effect.succeed(forge.metrics[sha] ?? null),
-      merge: (pr, headSha) => {
-        if (forge.fail.has("merge")) return forgeError("merge");
-        forge.merges.push({ prUrl: pr.prUrl, headSha });
-        return Effect.succeed({ mergeCommitSha: "c".repeat(40) });
-      },
+      // The merge yields first, so parallel merges interleave the way slow forge calls do.
+      merge: (pr, headSha) =>
+        Effect.gen(function* () {
+          for (let turn = 0; turn < 5; turn += 1) yield* Effect.yieldNow;
+          if (forge.fail.has("merge")) return yield* forgeError("merge");
+          forge.merges.push({ prUrl: pr.prUrl, headSha });
+          return { mergeCommitSha: "c".repeat(40) };
+        }),
       revert: (prUrl) => {
         if (forge.fail.has("revert")) return forgeError("revert");
         forge.reverts.push(prUrl);
@@ -175,13 +180,25 @@ const fakeReviewerLayer = (reviewer: FakeReviewer) =>
     }),
   );
 
-const fakeDirectoryLayer = (model = "claude-opus-5-5") =>
+/** The run models each thread used. A test edits it to model a mid-thread model switch. */
+export interface FakeDirectory {
+  model: string;
+  runModels: Array<{ readonly instanceId: string; readonly model: string }>;
+}
+
+export const makeFakeDirectory = (): FakeDirectory => ({ model: "claude-opus-5-5", runModels: [] });
+
+const fakeDirectoryLayer = (directory: FakeDirectory) =>
   Layer.succeed(
     ThreadGovernanceService.GovernanceThreadDirectory,
     ThreadGovernanceService.GovernanceThreadDirectory.of({
       read: () =>
         Effect.succeed({
-          modelSelection: { instanceId: "claude-default" as never, model: model as never },
+          modelSelection: {
+            instanceId: "claude-default" as never,
+            model: directory.model as never,
+          },
+          runModels: directory.runModels,
           pullRequestUrls: [PR_URL],
         }),
     }),
@@ -191,6 +208,7 @@ const fakeDirectoryLayer = (model = "claude-opus-5-5") =>
 export const makeGovernanceLayer = (input: {
   readonly forge: FakeForge;
   readonly reviewer: FakeReviewer;
+  readonly directory?: FakeDirectory;
   readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
 }) => {
   const database = Layer.effectDiscard(runMigrations()).pipe(
@@ -201,7 +219,7 @@ export const makeGovernanceLayer = (input: {
     ServerSettings.layerTest(input.settings ?? {}),
     fakeForgeLayer(input.forge),
     fakeReviewerLayer(input.reviewer),
-    fakeDirectoryLayer(),
+    fakeDirectoryLayer(input.directory ?? makeFakeDirectory()),
     GovernanceEventSink.layer,
   );
   const constitutions = ThreadConstitutionService.layer.pipe(Layer.provideMerge(base));

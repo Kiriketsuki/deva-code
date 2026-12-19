@@ -547,7 +547,6 @@ export function ThreadConstitutionDrawer({
                       busy={saving}
                       governanceEnvironment={governanceEnvironment}
                       onPresetChange={(preset) => void handlePresetChange(preset)}
-                      onGrantReset={() => void handleReloadLatest()}
                     />
                   ) : null}
 

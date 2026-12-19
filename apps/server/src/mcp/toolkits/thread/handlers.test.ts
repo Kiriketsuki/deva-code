@@ -4,6 +4,7 @@ import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   MessageId,
+  ProviderInstanceId,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadProjection,
   RunId,
@@ -19,6 +20,7 @@ import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementSer
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import { runMigrations } from "../../../persistence/Migrations.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
@@ -164,4 +166,120 @@ it.effect(
         });
       }).pipe(Effect.provide(fullLayer));
     }),
+);
+
+it.effect("thread callers edit only descendant constitutions and read-only roles are refused", () =>
+  Effect.gen(function* () {
+    const orch = ThreadId.make("thread:orch");
+    const child = ThreadId.make("thread:child");
+    const sibling = ThreadId.make("thread:sibling");
+    const reviewer = ThreadId.make("thread:reviewer");
+    const shellOf = (id: ThreadId, parentThreadId: ThreadId | null = null) => {
+      const shell = McpToolAccessTestkit.liveThreadShell(id);
+      return { ...shell, lineage: { ...shell.lineage, parentThreadId } };
+    };
+    const shells = new Map([
+      [orch, shellOf(orch)],
+      [child, shellOf(child, orch)],
+      [sibling, shellOf(sibling)],
+      [reviewer, shellOf(reviewer, orch)],
+    ]);
+    const database = NodeSqliteClient.layer({ filename: ":memory:" });
+    const settings = ServerSettings.layerTest({
+      threadCustomRoles: [
+        { id: "release-lead", name: "Release Lead", baseRole: "worker", deny: [], prompt: "" },
+      ],
+    });
+    const constitutionsLayer = ThreadConstitutionService.layer.pipe(
+      Layer.provide(Layer.merge(database, settings)),
+    );
+    const threadManagementLayer = Layer.succeed(ThreadManagement.ThreadManagementService, {
+      getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
+      getThreadRecords: (id: ThreadId) =>
+        Effect.succeed(McpToolAccessTestkit.idleThreadProjection(shells.get(id)!)),
+      getProjectThreadRecords: (input: { readonly threadId: ThreadId }) =>
+        Effect.succeed(McpToolAccessTestkit.idleThreadProjection(shells.get(input.threadId)!)),
+      dispatch: () => Effect.succeed({ sequence: 1 }),
+    } as unknown as ThreadManagement.ThreadManagementService["Service"]);
+    const baseDeps = Layer.mergeAll(
+      database,
+      settings,
+      constitutionsLayer,
+      threadManagementLayer,
+      NodeCrypto.layerSecureRandom,
+      Layer.succeed(
+        ThreadSearch.ThreadSearch,
+        {} as unknown as ThreadSearch.ThreadSearch["Service"],
+      ),
+      Layer.succeed(
+        ProviderRegistry.ProviderRegistry,
+        {} as unknown as ProviderRegistry.ProviderRegistry["Service"],
+      ),
+      Layer.succeed(
+        ScheduledTasks.ScheduledTaskService,
+        {} as unknown as ScheduledTasks.ScheduledTaskService["Service"],
+      ),
+    );
+    const fullLayer = Layer.merge(
+      baseDeps,
+      McpToolAccess.HandlersLayer.layer(ThreadHandlersLayer).pipe(Layer.provide(baseDeps)),
+    );
+    const scopeOf = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+      environmentId: EnvironmentId.make("env:mcp-constitution"),
+      requestNamespace: `thread:${threadId}`,
+      thread: {
+        threadId,
+        providerSessionId: `session:${threadId}`,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+      client: undefined,
+      capabilities: new Set(["orchestration"]),
+      issuedAt: 1,
+    });
+
+    yield* Effect.gen(function* () {
+      yield* runMigrations();
+      const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
+      const user = { kind: "user" } as const;
+      yield* constitutions.update({ threadId: orch, threadRole: "orch" }, user);
+      yield* constitutions.update({ threadId: reviewer, threadRole: "reviewer" }, user);
+      yield* constitutions.update(
+        { threadId: child, threadRole: "worker", customRoleId: "release-lead" },
+        user,
+      );
+      const handlers = yield* ThreadToolkit;
+      const call = (caller: ThreadId, name: "update" | "read", params: object) =>
+        handlers
+          .handle(
+            name === "update" ? "deva_thread_constitution_update" : "deva_thread_constitution_read",
+            params as never,
+          )
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((parts) => parts.at(-1)!),
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scopeOf(caller)),
+          );
+
+      // P2: an Orch edits a descendant, but not a sibling.
+      const descendant = yield* call(orch, "update", {
+        threadId: child,
+        threadDoc: "Child notes.",
+      });
+      expect(descendant.isFailure).toBe(false);
+      const unrelated = yield* call(orch, "update", { threadId: sibling, threadDoc: "Injected." });
+      expect(unrelated.isFailure).toBe(true);
+      expect(JSON.stringify(unrelated.result)).toContain("does not descend");
+
+      // F4: the gate refuses a write tool to a read-only reviewer, even on its own thread.
+      const readOnly = yield* call(reviewer, "update", { threadId: reviewer, threadDoc: "x" });
+      expect(readOnly.isFailure).toBe(true);
+      expect(JSON.stringify(readOnly.result)).toContain("read-only");
+
+      // N2: the rendered text names the custom role from settings.
+      const read = yield* call(orch, "read", { threadId: child });
+      expect(read.isFailure).toBe(false);
+      expect(JSON.stringify(read.result)).toContain("Release Lead");
+    }).pipe(Effect.provide(fullLayer));
+  }),
 );

@@ -5,7 +5,7 @@ import {
   type StakeholderEdge,
   type ThreadConstitution,
   ThreadConstitutionEscalationForbiddenError,
-  resolveEffectiveAuthority,
+  resolveConstitutionAuthority,
 } from "@deva/contracts";
 import * as Effect from "effect/Effect";
 
@@ -42,13 +42,16 @@ function roleEscalations(
   if (ROLE_RANK[next.threadRole] > ROLE_RANK[current.threadRole]) {
     reasons.push(`it raises the role from ${current.threadRole} to ${next.threadRole}`);
   }
-  const before = resolveEffectiveAuthority(
+  // A dangling custom role holds no authority, so clearing it is a widening only the user makes.
+  const before = resolveConstitutionAuthority(
     current.threadRole,
-    findCustomRole(sources, current.customRoleId) ?? null,
+    current.customRoleId,
+    findCustomRole(sources, current.customRoleId),
   );
-  const after = resolveEffectiveAuthority(
+  const after = resolveConstitutionAuthority(
     next.threadRole,
-    findCustomRole(sources, next.customRoleId) ?? null,
+    next.customRoleId,
+    findCustomRole(sources, next.customRoleId),
   );
   for (const capability of ["canWrite", "canMerge", "canSpawn"] as const) {
     if (after[capability] && !before[capability]) {

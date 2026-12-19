@@ -598,6 +598,7 @@ import {
   GovernanceBranchProtectionCheckInput,
   GovernanceBranchProtectionCheckResult,
   GovernanceError,
+  GovernanceEvent,
   GovernanceKillSwitchSetInput,
   GovernanceKillSwitchSetResult,
   GovernanceMergeAuthorizeInput,
@@ -630,6 +631,7 @@ export const WS_METHODS = {
   governanceApprovalsDecide: "governance.approvals.decide",
   governanceBranchProtectionCheck: "governance.branchProtection.check",
   governanceKillSwitchSet: "governance.killSwitch.set",
+  governanceEventsSubscribe: "governance.events.subscribe",
 
   shellOpenInEditor: "shell.openInEditor",
 
@@ -999,6 +1001,13 @@ const GovernanceRpcs = [
     payload: GovernanceKillSwitchSetInput,
     success: GovernanceKillSwitchSetResult,
     error: GovernanceRpcError,
+  }),
+  /** Live governance events, so a client shows the revert toast when a main merge lands. */
+  Rpc.make(WS_METHODS.governanceEventsSubscribe, {
+    payload: Schema.Struct({}),
+    success: GovernanceEvent,
+    error: GovernanceRpcError,
+    stream: true,
   }),
 ] as const;
 

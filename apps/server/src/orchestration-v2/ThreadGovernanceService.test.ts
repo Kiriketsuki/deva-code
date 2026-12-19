@@ -31,10 +31,7 @@ import {
 import { GovernanceEventSink } from "./GovernanceEventSink.ts";
 import { MainMergeGateService } from "./MainMergeGateService.ts";
 import { ThreadConstitutionService } from "./ThreadConstitutionService.ts";
-import {
-  ThreadGovernanceService,
-  evaluateLocalShellMergeGuard,
-} from "./ThreadGovernanceService.ts";
+import { ThreadGovernanceService } from "./ThreadGovernanceService.ts";
 
 interface Setup {
   readonly forge: FakeForge;
@@ -581,13 +578,13 @@ describe("main merges", () => {
         const governance = yield* ThreadGovernanceService;
         const constitutions = yield* ThreadConstitutionService;
         const sink = yield* GovernanceEventSink;
+        yield* ownerWithGrant(OWNER);
         const collected = yield* sink.subscribe.pipe(
           Stream.take(2),
           Stream.runCollect,
           Effect.forkChild,
         );
         yield* Effect.yieldNow;
-        yield* ownerWithGrant(OWNER);
         const result = yield* governance.revertMerge(USER, {
           threadId: OWNER,
           prUrl: PR_URL,
@@ -598,7 +595,8 @@ describe("main merges", () => {
         const events: ReadonlyArray<GovernanceEvent> = yield* Fiber.join(collected);
         assert.deepStrictEqual(
           events.map((event) => event.type),
-          ["governance.merge.reverted", "governance.grant.updated"],
+          // The constitution service resets the grant first, so a failed revert stays capped.
+          ["governance.grant.updated", "governance.merge.reverted"],
         );
       }),
     ),
@@ -617,73 +615,4 @@ describe("main merges", () => {
       },
     ),
   );
-});
-
-describe("evaluateLocalShellMergeGuard", () => {
-  const settings = { governanceLocalShellGuardEnabled: true };
-  const humanOnly = { mainMergeGrant: null };
-
-  it("blocks gh pr merge into the default or an unknown base under human_only", () => {
-    assert.isTrue(
-      evaluateLocalShellMergeGuard({
-        command: "gh pr merge 7 --squash",
-        constitution: humanOnly,
-        settings,
-        defaultBranch: "main",
-      }).blocked,
-    );
-    assert.isTrue(
-      evaluateLocalShellMergeGuard({
-        command: "gh api -X PUT repos/a/b/pulls/7/merge",
-        constitution: humanOnly,
-        settings,
-        defaultBranch: "main",
-        baseRef: "main",
-      }).blocked,
-    );
-    assert.isTrue(
-      evaluateLocalShellMergeGuard({
-        command: "gh pr merge 7",
-        constitution: humanOnly,
-        settings,
-        defaultBranch: "main",
-        baseRef: "release",
-        protectedBranches: ["release"],
-      }).blocked,
-    );
-  });
-
-  it("allows integration merges, other commands, an active grant, and a disabled guard", () => {
-    const base = { constitution: humanOnly, settings, defaultBranch: "main" };
-    assert.isFalse(
-      evaluateLocalShellMergeGuard({ ...base, command: "gh pr merge 7", baseRef: "feature/x" })
-        .blocked,
-    );
-    assert.isFalse(evaluateLocalShellMergeGuard({ ...base, command: "gh pr view 7" }).blocked);
-    assert.isFalse(
-      evaluateLocalShellMergeGuard({
-        ...base,
-        command: "gh pr merge 7",
-        settings: { governanceLocalShellGuardEnabled: false },
-      }).blocked,
-    );
-    assert.isFalse(
-      evaluateLocalShellMergeGuard({
-        ...base,
-        command: "gh pr merge 7",
-        constitution: {
-          mainMergeGrant: {
-            preset: "strict",
-            maxChangedLines: 1 as never,
-            maxAutoMergesPerDay: 1 as never,
-            requireTestsForNonDoc: true,
-            allowedCheckAppIds: [],
-            protectedPaths: [],
-            updatedAt: "2026-12-19T00:00:00.000Z" as never,
-            updatedBy: "user" as never,
-          },
-        },
-      }).blocked,
-    );
-  });
 });

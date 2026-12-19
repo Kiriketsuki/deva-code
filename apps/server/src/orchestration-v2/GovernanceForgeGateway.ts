@@ -45,7 +45,14 @@ export interface GovernanceCheck {
   readonly startedAt: string | null;
 }
 
+/**
+ * `unknown` covers a bare 404. GitHub also answers 404 when the token lacks admin scope or the
+ * plan has no protection, so only an explicit "Branch not protected" body reads as `unprotected`.
+ */
+export type GovernanceProtectionStatus = "protected" | "unprotected" | "unknown";
+
 export interface GovernanceBranchProtection {
+  readonly status: GovernanceProtectionStatus;
   readonly protected: boolean;
   readonly requiredCheckNames: ReadonlyArray<string>;
   readonly enforceAdmins: boolean;
@@ -99,16 +106,54 @@ export class GovernanceForgeGateway extends Context.Service<
 >()("deva/orchestration-v2/GovernanceForgeGateway") {}
 
 /** The check name a CI job uses to publish `{"testCount":n,"coveragePct":n}` in its summary. */
+const NO_PROTECTION = {
+  protected: false,
+  requiredCheckNames: [],
+  enforceAdmins: false,
+  allowsForcePushes: true,
+} as const;
+
+/**
+ * Reads a failed protection request. Only GitHub's explicit "Branch not protected" body means no
+ * protection. A bare 404 also comes back when the token cannot read the rules, so it stays
+ * unknown and the caller treats the base as main. Null means a real error.
+ */
+export function classifyProtectionFailure(
+  stdout: string,
+  stderr: string,
+): GovernanceBranchProtection | null {
+  if (/Branch not protected/i.test(`${stdout}\n${stderr}`)) {
+    return { status: "unprotected", ...NO_PROTECTION };
+  }
+  if (/HTTP 404/i.test(stderr)) return { status: "unknown", ...NO_PROTECTION };
+  return null;
+}
+
 const TEST_METRICS_CHECK_NAME = "deva-test-metrics";
 
-const GITHUB_PR_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)\/?$/;
+const GITHUB_PR_URL = /^https:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)\/?$/i;
 
-export function parseGitHubPullRequestUrl(
-  prUrl: string,
-): { readonly repository: string; readonly number: number } | undefined {
+/**
+ * Parses a github.com PR URL into its canonical form. GitHub names are case-insensitive, so the
+ * repository is lower case and the URL has one shape. Governance keys every record on this form.
+ */
+export function parseGitHubPullRequestUrl(prUrl: string):
+  | {
+      readonly repository: string;
+      readonly number: number;
+      readonly canonicalUrl: string;
+    }
+  | undefined {
   const match = GITHUB_PR_URL.exec(prUrl.trim());
   if (match === null) return undefined;
-  return { repository: `${match[1]}/${match[2]}`, number: Number(match[3]) };
+  const repository = `${match[1]}/${match[2]}`.toLowerCase();
+  const number = Number(match[3]);
+  return { repository, number, canonicalUrl: `https://github.com/${repository}/pull/${number}` };
+}
+
+/** The canonical PR URL, or the trimmed input when it is not a github.com PR URL. */
+export function canonicalPullRequestUrl(prUrl: string): string {
+  return parseGitHubPullRequestUrl(prUrl)?.canonicalUrl ?? prUrl.trim();
 }
 
 const PullJson = Schema.Struct({
@@ -260,7 +305,7 @@ const makeGitHubCli = Effect.gen(function* () {
     prUrl: string,
   ) {
     const operation = "forge.readPullRequest";
-    const { repository, number } = yield* locate(operation, prUrl);
+    const { repository, number, canonicalUrl } = yield* locate(operation, prUrl);
     const pull = yield* gh(operation, ["api", `repos/${repository}/pulls/${number}`]).pipe(
       Effect.flatMap(decodeJson(operation, PullJson)),
     );
@@ -279,9 +324,9 @@ const makeGitHubCli = Effect.gen(function* () {
     ]).pipe(Effect.flatMap(decodeJson(operation, ReviewThreadsJson)));
     const reviewThreads = threads.data.repository.pullRequest.reviewThreads;
     const unresolved = reviewThreads.nodes.filter((thread) => !thread.isResolved).length;
-    nodeIds.set(prUrl, pull.node_id);
+    nodeIds.set(canonicalUrl, pull.node_id);
     return {
-      prUrl,
+      prUrl: canonicalUrl,
       repository,
       number,
       title: pull.title,
@@ -371,15 +416,8 @@ const makeGitHubCli = Effect.gen(function* () {
       })
       .pipe(Effect.mapError((cause) => new GovernanceOperationError({ operation, cause })));
     if (output.code !== 0) {
-      // GitHub answers 404 "Branch not protected" for a branch without protection.
-      if (/Branch not protected|HTTP 404/i.test(output.stderr)) {
-        return {
-          protected: false,
-          requiredCheckNames: [],
-          enforceAdmins: false,
-          allowsForcePushes: true,
-        } satisfies GovernanceBranchProtection;
-      }
+      const classified = classifyProtectionFailure(output.stdout, output.stderr);
+      if (classified !== null) return classified;
       return yield* new GovernanceOperationError({
         operation,
         cause: new Error(output.stderr.trim() || `gh exited with code ${output.code}`),
@@ -387,6 +425,7 @@ const makeGitHubCli = Effect.gen(function* () {
     }
     const protection = yield* decodeJson(operation, ProtectionJson)(output.stdout);
     return {
+      status: "protected",
       protected: true,
       requiredCheckNames:
         protection.required_status_checks?.checks.map((check) => check.context) ?? [],
@@ -469,7 +508,8 @@ const makeGitHubCli = Effect.gen(function* () {
 
   const revert = Effect.fn("GovernanceForgeGateway.revert")(function* (prUrl: string) {
     const operation = "forge.revert";
-    const nodeId = nodeIds.get(prUrl) ?? (yield* readPullRequest(prUrl), nodeIds.get(prUrl));
+    const key = canonicalPullRequestUrl(prUrl);
+    const nodeId = nodeIds.get(key) ?? (yield* readPullRequest(prUrl), nodeIds.get(key));
     if (nodeId === undefined) {
       return yield* new GovernanceOperationError({
         operation,

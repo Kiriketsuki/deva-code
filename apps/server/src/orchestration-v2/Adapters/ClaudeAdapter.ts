@@ -43,6 +43,10 @@ import {
   isUnusedClaudeCompaction,
   parseUnusedClaudeCompaction,
 } from "./claudePreparedCompaction.ts";
+import {
+  CLAUDE_SHELL_TOOL_MATCHER,
+  claudeShellMergeGuardOutput,
+} from "./governanceClaudeShellHook.ts";
 
 import { imageMimeTypeFromBytes } from "@deva/shared/image";
 import { viewedImagePreviewPath } from "@deva/shared/mediaPreview";
@@ -2723,6 +2727,8 @@ export function makeClaudeQueryOptions(input: {
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
   readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
   readonly onStop?: HookCallback;
+  /** Runs before each shell call. It blocks raw GitHub merges in every permission mode. */
+  readonly onPreToolUse?: HookCallback;
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly appendSystemPromptFileText?: string;
@@ -2921,10 +2927,15 @@ export function makeClaudeQueryOptions(input: {
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
-    ...(input.onStop !== undefined
+    ...(input.onStop !== undefined || input.onPreToolUse !== undefined
       ? {
           hooks: {
-            Stop: [{ hooks: [input.onStop] }],
+            ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
+            ...(input.onPreToolUse === undefined
+              ? {}
+              : {
+                  PreToolUse: [{ matcher: CLAUDE_SHELL_TOOL_MATCHER, hooks: [input.onPreToolUse] }],
+                }),
           },
         }
       : {}),
@@ -15392,6 +15403,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 return pendingWake !== undefined && (yield* pendingWake) ? { continue: false } : {};
               }),
             );
+          const onPreToolUse: HookCallback = (hookInput) =>
+            runPromise(
+              Effect.gen(function* () {
+                // An unreadable setting keeps the guard on.
+                const enabled = Option.isSome(serverSettings)
+                  ? yield* serverSettings.value.getSettings.pipe(
+                      Effect.map((current) => current.governanceLocalShellGuardEnabled),
+                      Effect.orElseSucceed(() => true),
+                    )
+                  : true;
+                return claudeShellMergeGuardOutput(hookInput, enabled);
+              }),
+            );
           const managedMcpConfig =
             mcpSession?.tools?.suppressNativeMcps === true
               ? yield* hasClaudeManagedMcpConfig().pipe(
@@ -15751,6 +15775,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             onUserDialog,
             onElicitation,
             onStop,
+            onPreToolUse,
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(turnInput.threadConstitution === undefined

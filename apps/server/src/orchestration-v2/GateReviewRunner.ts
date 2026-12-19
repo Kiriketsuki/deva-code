@@ -47,14 +47,15 @@ export interface GateReviewRunResult {
 
 /**
  * Runs one review prompt on a model with zero write, shell, or network tools. The runner picks a
- * model outside `authorFamily`. It fails when it cannot, and the gate then denies the merge.
+ * model outside every family in `authorFamilies`. It fails when it cannot, and the gate then denies the merge.
  */
 export class GateReviewRunner extends Context.Service<
   GateReviewRunner,
   {
     readonly run: (input: {
       readonly prompt: string;
-      readonly authorFamily: ModelFamily;
+      /** Every family that wrote on the thread, current and past. */
+      readonly authorFamilies: ReadonlyArray<ModelFamily>;
     }) => Effect.Effect<GateReviewRunResult, GovernanceOperationError>;
   }
 >()("deva/orchestration-v2/GateReviewRunner") {}
@@ -76,7 +77,7 @@ const makeTextGeneratorRunner = Effect.gen(function* () {
 
   const candidates = Effect.fn("GateReviewRunner.candidates")(function* (
     generators: TextGenerators.TextGenerators["Service"],
-    authorFamily: ModelFamily,
+    authorFamilies: ReadonlyArray<ModelFamily>,
   ) {
     const current = yield* settings.getSettings.pipe(
       Effect.mapError((cause) => unavailable("Settings are unreadable.", cause)),
@@ -90,7 +91,7 @@ const makeTextGeneratorRunner = Effect.gen(function* () {
         .pipe(Effect.orElseSucceed(() => ({ models: [] })));
       for (const model of listed.models) {
         const family = config.kind === "anthropic" ? "claude" : modelFamilyOf(model.id, model.name);
-        if (family === "unknown" || family === authorFamily) continue;
+        if (family === "unknown" || authorFamilies.includes(family)) continue;
         found.push({
           selection: { instanceId, model: TrimmedNonEmptyString.make(model.id) },
           family,
@@ -102,16 +103,18 @@ const makeTextGeneratorRunner = Effect.gen(function* () {
 
   const run: GateReviewRunner["Service"]["run"] = Effect.fn("GateReviewRunner.run")(
     function* (input) {
-      if (input.authorFamily === "unknown") {
-        return yield* unavailable("The author model family is unknown.");
+      if (input.authorFamilies.length === 0 || input.authorFamilies.includes("unknown")) {
+        return yield* unavailable("An author model family is unknown.");
       }
       if (maybeGenerators._tag === "None") {
         return yield* unavailable("No text generator service runs on this server.");
       }
       const generators = maybeGenerators.value;
-      const [candidate] = yield* candidates(generators, input.authorFamily);
+      const [candidate] = yield* candidates(generators, input.authorFamilies);
       if (candidate === undefined) {
-        return yield* unavailable("No read-only reviewer from another model family is set up.");
+        return yield* unavailable(
+          "No read-only reviewer outside every model family that wrote on the thread is set up.",
+        );
       }
       const runner = yield* generators.runner(candidate.selection.instanceId);
       if (runner === undefined) return yield* unavailable("The reviewer is no longer set up.");

@@ -167,6 +167,11 @@ const layerProviderSessionManagerProvided = ProviderSessionManager.layer.pipe(
   ),
 );
 
+/** One constitution service with the governance sink, so every grant edit reaches live clients. */
+const layerThreadConstitutionProvided = ThreadConstitutionService.layer.pipe(
+  Layer.provideMerge(GovernanceEventSink.layer),
+);
+
 const layerProviderAuthServiceProvided = ProviderAuthService.layer.pipe(
   Layer.provide(layerProviderSessionManagerProvided),
 );
@@ -176,7 +181,7 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
     Layer.mergeAll(
       DelegateLaunches.layer,
       McpAppModelContext.layer,
-      ThreadConstitutionService.layer,
+      layerThreadConstitutionProvided,
       layerCheckpointServiceProvided,
       layerEventSink,
       ThreadViewers.layer,
@@ -256,7 +261,7 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       layerProviderSessionManagerProvided,
       ProviderSwitchService.layer,
       layerRunExecutionServiceProvided,
-      ThreadConstitutionService.layer,
+      layerThreadConstitutionProvided,
       ThreadForkService.layer,
     ),
   ),
@@ -417,7 +422,7 @@ const layerGovernanceInfra = Layer.mergeAll(
   GateReviewRunner.layerTextGenerators,
   GovernanceEventSink.layer,
   ThreadGovernanceService.layerThreadDirectory,
-  ThreadConstitutionService.layer,
+  layerThreadConstitutionProvided,
 );
 
 const layerThreadGovernanceProvided = ThreadGovernanceService.layer.pipe(
@@ -434,7 +439,7 @@ const layerThreadGovernanceProvided = ThreadGovernanceService.layer.pipe(
 export const layerCore = Layer.mergeAll(
   DelegateLaunches.layer,
   BackgroundCompactionService.layer,
-  ThreadConstitutionService.layer,
+  layerThreadConstitutionProvided,
   layerThreadGovernanceProvided,
   layerOrchestratorProvided,
   layerOrchestrationEventBusProvided,
