@@ -248,6 +248,33 @@ async function setup() {
   return renderUi(null);
 }
 
+it.each([
+  ["degraded", "text-warning-foreground"],
+  ["conflicting", "text-destructive-foreground"],
+  [undefined, null],
+] as const)("tints the watch icon for health %s", async (health, tone) => {
+  await using screen = await setup();
+  await act(async () => {
+    await screen.rerender(
+      <ThreadDetailsPrRow
+        environmentId={EnvironmentId.make("environment")}
+        pr={null}
+        number={1}
+        status={null}
+        project={repositoryProject}
+        label="Test PR"
+        onOpen={vi.fn()}
+        onStopWatching={vi.fn()}
+        watchState={health === undefined ? undefined : ({ health } as never)}
+      />,
+    );
+  });
+  const eye = screen.container.querySelector('button[aria-label^="Stop watching"] svg')!;
+  for (const candidate of ["text-warning-foreground", "text-destructive-foreground"]) {
+    expect(eye.classList.contains(candidate)).toBe(candidate === tone);
+  }
+});
+
 it("adds the failing checks to a given composer instead of opening a new thread", async () => {
   await using screen = await setup();
   state.status = "failure";

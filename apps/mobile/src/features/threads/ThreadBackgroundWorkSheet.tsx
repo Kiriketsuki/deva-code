@@ -32,6 +32,7 @@ import { useReconciledThreadPullRequests } from "../../state/pull-request-observ
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
 import { PullRequestDiffStats } from "../pull-requests/PullRequestPresentation";
 import { pullRequestListReviewStatus } from "../pull-requests/pullRequestList";
+import { pullRequestWatchHealthStatus } from "../pull-requests/pullRequestWatchHealth";
 import {
   pullRequestChecksStatus,
   pullRequestConflict,
@@ -374,6 +375,7 @@ function WatchRow({
   const reviewLabel =
     pr?.reviewDecision === "changes-requested" ? review?.accessibleLabel : review?.label;
   const title = pr?.title ?? `${link.repository} #${link.number}`;
+  const watchHealth = pullRequestWatchHealthStatus(link.watch, m);
   return (
     <Pressable
       accessibilityRole="button"
@@ -384,6 +386,7 @@ function WatchRow({
         state?.label,
         conflict?.label,
         review?.accessibleLabel,
+        watchHealth.badge,
         checks
           ? pr?.checksState === "passing"
             ? gt`checks passing`
@@ -422,6 +425,22 @@ function WatchRow({
             >
               {conflict?.label ?? reviewLabel}
             </Text>
+          ) : null}
+          {watchHealth.badge ? (
+            <View className="flex-row items-center gap-1">
+              <SymbolView name={watchHealth.icon} size={12} tintColorClassName={watchHealth.tint} />
+              <Text
+                numberOfLines={1}
+                className={cn(
+                  "shrink text-2xs",
+                  link.watch?.health === "conflicting"
+                    ? "text-danger-foreground"
+                    : "text-warning-foreground",
+                )}
+              >
+                {watchHealth.badge}
+              </Text>
+            </View>
           ) : null}
         </View>
       </View>

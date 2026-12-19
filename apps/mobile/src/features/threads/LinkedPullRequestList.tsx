@@ -23,6 +23,7 @@ import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import type { LinkedPullRequestActions } from "./useLinkedPullRequestActions";
 import { pullRequestListReviewStatus } from "../pull-requests/pullRequestList";
+import { pullRequestWatchHealthStatus } from "../pull-requests/pullRequestWatchHealth";
 import {
   PullRequestAvatar,
   PullRequestConflictBadge,
@@ -82,6 +83,7 @@ export const LinkedPullRequestRow = memo(function LinkedPullRequestRow(props: {
         )
       : null;
   const watching = open && link.watch !== undefined;
+  const watchHealth = pullRequestWatchHealthStatus(link.watch, messages);
   const additions = snapshot?.additions ?? 0;
   const deletions = snapshot?.deletions ?? 0;
   const term = changeRequestTermKind(
@@ -117,7 +119,7 @@ export const LinkedPullRequestRow = memo(function LinkedPullRequestRow(props: {
               },
             )}`
           : undefined,
-        watching ? gt`watching` : undefined,
+        watching ? watchHealth.label : undefined,
         checks === null
           ? undefined
           : snapshot?.checksState === "passing"
@@ -189,7 +191,7 @@ export const LinkedPullRequestRow = memo(function LinkedPullRequestRow(props: {
             </View>
           ) : null}
           {watching ? (
-            <SymbolView name="eye" size={13} tintColorClassName="accent-foreground-muted" />
+            <SymbolView name={watchHealth.icon} size={13} tintColorClassName={watchHealth.tint} />
           ) : null}
           {checks ? (
             <SymbolView name={checks.icon} size={13} tintColorClassName={checks.tint} />

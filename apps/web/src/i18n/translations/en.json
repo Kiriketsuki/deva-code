@@ -10522,6 +10522,8 @@
     ")"
   ],
   "29271645ae45d161": ["Stop watching #", ["number"]],
+  "1d6d0b1412e7f7db": "Conflicting",
+  "17a845aab5ba2a31": "Degraded",
   "4d9d14fdf6313400": [
     "Merge ",
     [
@@ -14586,6 +14588,11 @@
     ],
     " title"
   ],
+  "ceceae7b4dbc75f9": [["passed"], " passed, ", ["failed"], " failed, ", ["pending"], " pending"],
+  "eca86ea785e5b349": [["count"], " errors in a row"],
+  "9821e4c4943418dd": "The branch conflicts with its base, so the watch waits for a fix.",
+  "91f1b16dc60f45de": "The last checks of this pull request failed to load.",
+  "7a9f1462b1ba6de6": "Checks passed / failed / pending:",
   "ccf87bd521a6262a": "Pull request scope",
   "4414a8cc89aee2a4": "Filter by state",
   "f2fd6e03515d9abc": "Filter by involvement",
@@ -14699,6 +14706,7 @@
   ],
   "106c1bf3308a8c33": "Watching: the agent wakes when checks finish, someone comments, or the branch conflicts",
   "15a560968264b0ed": "Open",
+  "f5b691ed17606b9f": "Refresh watch",
   "a4e0e1e0bad3dcd8": "No linked pull requests",
   "973b668999e33451": "Pull requests the agent opens from this thread land here. Link one yourself from a URL or a number.",
   "24303a7d08e18647": "Issues",
@@ -14798,6 +14806,8 @@
   "6e494a3d9c29d14a": "Smallest shown",
   "331f996f662b518c": "Awaiting review",
   "4fc09b0b8e318d50": ["Conflicts with ", ["baseBranch"]],
+  "200ed3fce15ff73d": ["Refresh watch for #", ["number"]],
+  "7a380bb61ab7a034": "Refresh watch",
   "d967b0104ee266d8": "Has conflicts",
   "00fa39796ba143d1": "Running",
   "9ebfbb25fac124f7": "Awaiting action",
