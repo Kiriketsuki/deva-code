@@ -192,20 +192,27 @@ const withOwnedRecords = <A, R>(
     ),
   );
 
-const factOwner = (state: FoldedKiokuState, id: string) => ({
-  kind: "Fact",
-  id,
-  account: state.facts.get(id)?.account,
-});
+const factOwner = (state: FoldedKiokuState, id: string) => {
+  const trimmed = id.trim();
+  return {
+    kind: "Fact",
+    id: trimmed,
+    account: state.facts.get(trimmed)?.account,
+  };
+};
 
 const problemOwner = (state: FoldedKiokuState, id: string) => {
-  const resolved = resolveProblemAlias(state.aliases, id.trim());
-  return { kind: "Problem", id, account: state.problems.get(resolved)?.account };
+  const trimmed = id.trim();
+  const resolved = resolveProblemAlias(state.aliases, trimmed);
+  return { kind: "Problem", id: trimmed, account: state.problems.get(resolved)?.account };
 };
 
 const nodeOwner = (state: FoldedKiokuState, id: string) => {
-  const fact = state.facts.get(id);
-  return fact !== undefined ? { kind: "Fact", id, account: fact.account } : problemOwner(state, id);
+  const trimmed = id.trim();
+  const fact = state.facts.get(trimmed);
+  return fact !== undefined
+    ? { kind: "Fact", id: trimmed, account: fact.account }
+    : problemOwner(state, trimmed);
 };
 
 const linkOwner = (
@@ -214,19 +221,26 @@ const linkOwner = (
   toId: string,
   edgeType: KiokuFactEdgeType,
 ) => {
-  const resolvedFrom = state.facts.has(fromId)
-    ? fromId
-    : resolveProblemAlias(state.aliases, fromId.trim());
-  const resolvedTo = state.facts.has(toId) ? toId : resolveProblemAlias(state.aliases, toId.trim());
+  const trimmedFrom = fromId.trim();
+  const trimmedTo = toId.trim();
+  const resolvedFrom = state.facts.has(trimmedFrom)
+    ? trimmedFrom
+    : resolveProblemAlias(state.aliases, trimmedFrom);
+  const resolvedTo = state.facts.has(trimmedTo)
+    ? trimmedTo
+    : resolveProblemAlias(state.aliases, trimmedTo);
   const link = state.factLinks.get(factLinkKey(resolvedFrom, resolvedTo, edgeType));
-  return { kind: "Fact link", id: `${fromId}->${toId}`, account: link?.account };
+  return { kind: "Fact link", id: `${trimmedFrom}->${trimmedTo}`, account: link?.account };
 };
 
-const sirkeOwner = (state: FoldedKiokuState, id: string) => ({
-  kind: "Sirke loop",
-  id,
-  account: state.sirkeLoops.get(id)?.account,
-});
+const sirkeOwner = (state: FoldedKiokuState, id: string) => {
+  const trimmed = id.trim();
+  return {
+    kind: "Sirke loop",
+    id: trimmed,
+    account: state.sirkeLoops.get(trimmed)?.account,
+  };
+};
 
 const withSirkeOwner = <A, R>(sirkeId: string, run: Effect.Effect<A, OrchestratorMcpFailure, R>) =>
   withOwnedRecords({}, (state) => [sirkeOwner(state, sirkeId)], run);
@@ -378,13 +392,16 @@ export const layer = McpToolAccess.toLayer(MemoryToolkit, {
     (input) =>
       withOwnedRecords(
         input,
-        (state) => [
-          {
-            kind: "Attempt",
-            id: input.attempt,
-            account: state.attempts.get(input.attempt)?.account,
-          },
-        ],
+        (state) => {
+          const trimmed = input.attempt.trim();
+          return [
+            {
+              kind: "Attempt",
+              id: trimmed,
+              account: state.attempts.get(trimmed)?.account,
+            },
+          ];
+        },
         withMemory((memory) => memory.observeAttempt(input)),
       ).pipe(Effect.map((attempt) => ({ attempt }))),
     { linkedCallers },
