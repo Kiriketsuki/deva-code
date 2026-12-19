@@ -10,7 +10,8 @@ import type {
 } from "@deva/contracts";
 import { pullRequestWatchTaskId } from "@deva/shared/orchestrationV2PendingBackgroundWork";
 import { Atom } from "effect/reactivity";
-import { useGT, useMessages, plural, part } from "gt-react";
+import { RefreshCwIcon } from "lucide-react";
+import { T, useGT, useMessages, plural, part } from "gt-react";
 import { useState, type MouseEvent } from "react";
 
 import { cn } from "~/lib/utils";
@@ -28,8 +29,13 @@ import {
   resolvePullRequestState,
   reviewDecisionPresentation,
 } from "../pullRequest/pullRequestPresentation";
+import {
+  PullRequestWatchChecksTally,
+  PullRequestWatchHealthBadge,
+  useRefreshPullRequestWatch,
+} from "../pullRequest/PullRequestWatchHealth";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { InlineButton } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import {
   BACKGROUND_WORK_TOOLTIP,
@@ -87,6 +93,7 @@ function WatchedPullRequest({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const { canRefresh, refreshing, refresh } = useRefreshPullRequestWatch(threadRef);
   const title = pr.title ?? `${link.repository} #${link.number}`;
   const state = resolvePullRequestState(pr, m);
   const checksState = pr.state === "open" ? pr.checksState : null;
@@ -152,8 +159,26 @@ function WatchedPullRequest({
               />
             ) : null}
             {status ? <span className="truncate">{status}</span> : null}
+            <PullRequestWatchHealthBadge watch={link.watch} />
+            {link.watch?.checksTally ? (
+              <PullRequestWatchChecksTally tally={link.watch.checksTally} className="text-xs" />
+            ) : null}
           </span>
         </span>
+      </SharedTooltipTrigger>
+      <SharedTooltipTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon-micro"
+            aria-label={gt`Refresh watch for #${{ number: link.number }}`}
+            disabled={!canRefresh || refreshing}
+            onClick={() => void refresh(link)}
+          />
+        }
+        label={<T context="button, check a watched pull request now">Refresh watch</T>}
+      >
+        <RefreshCwIcon aria-hidden className="size-3.5" />
       </SharedTooltipTrigger>
       {checksState && reference ? (
         <PullRequestChecksPopover

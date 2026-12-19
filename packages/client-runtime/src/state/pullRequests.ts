@@ -2336,5 +2336,13 @@ export function createPullRequestEnvironmentAtoms<R, E>(
       scheduler: commandScheduler,
       concurrency: serialPerEnvironment,
     }),
+    /** Asks the host to poll the watched pull requests now. Thread shells carry the new health. */
+    refreshWatch: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:pull-requests:refresh-watch",
+      tag: WS_METHODS.pullRequestsRefreshWatch,
+      execute: (input) => routedRequest(WS_METHODS.pullRequestsRefreshWatch, input),
+      scheduler: commandScheduler,
+      concurrency: serialPerEnvironment,
+    }),
   };
 }
