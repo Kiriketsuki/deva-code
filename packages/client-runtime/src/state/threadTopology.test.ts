@@ -29,6 +29,7 @@ import {
   threadCoordinationStatesEqual,
   wouldCreateGroupCycle,
   type CoordinationThreadLike,
+  type DelegatedTaskThreadLike,
   type HierarchyThreadLike,
   type ThreadCoordinationState,
 } from "./threadTopology.ts";
@@ -564,6 +565,100 @@ describe("threadTopology", () => {
       expect(layout.bounds.width).toBeGreaterThan(0);
       expect(layout.bounds.height).toBeGreaterThan(0);
       expect(elapsedMs).toBeLessThan(50);
+    });
+  });
+
+  describe("delegated tasks versus provider lookups", () => {
+    function makeSubagent(
+      id: string,
+      parentId: string,
+      creationSource: "provider" | "server",
+    ): DelegatedTaskThreadLike {
+      return {
+        ...makeThread(id),
+        lineage: {
+          parentThreadId: ThreadId.make(parentId),
+          relationshipToParent: "subagent",
+        },
+        source: { pendingRuntimeRequest: null, creationSource },
+      };
+    }
+
+    const parent = makeThread("parent");
+    const task = makeSubagent("task", "parent", "server");
+    const lookup = makeSubagent("lookup", "parent", "provider");
+    const grandTask = makeSubagent("grand", "task", "server");
+    const all = [parent, task, lookup, grandTask];
+    const keys = (index: { readonly nodesByKey: ReadonlyMap<string, unknown> }) =>
+      [...index.nodesByKey.keys()].sort();
+
+    it("keeps legacy behavior when includeSubagents is false and no task flag is set", () => {
+      expect(keys(resolveThreadHierarchy(all, { includeSubagents: false }))).toEqual([
+        `${ENV_A}:parent`,
+      ]);
+    });
+
+    it("shows tasks but not lookups when only includeDelegatedTasks is set", () => {
+      const index = resolveThreadHierarchy(all, {
+        includeSubagents: false,
+        includeDelegatedTasks: true,
+      });
+      expect(keys(index)).toEqual([`${ENV_A}:grand`, `${ENV_A}:parent`, `${ENV_A}:task`]);
+      expect(index.nodesByKey.get(`${ENV_A}:task`)!.parentKey).toBe(`${ENV_A}:parent`);
+      expect(index.nodesByKey.get(`${ENV_A}:grand`)!.parentKey).toBe(`${ENV_A}:task`);
+    });
+
+    it("shows everything when includeSubagents is true and the task flag is omitted", () => {
+      expect(keys(resolveThreadHierarchy(all, { includeSubagents: true }))).toEqual([
+        `${ENV_A}:grand`,
+        `${ENV_A}:lookup`,
+        `${ENV_A}:parent`,
+        `${ENV_A}:task`,
+      ]);
+      expect(keys(resolveThreadHierarchy(all))).toHaveLength(4);
+    });
+
+    it("hides tasks but shows lookups when only includeDelegatedTasks is false", () => {
+      expect(
+        keys(resolveThreadHierarchy(all, { includeSubagents: true, includeDelegatedTasks: false })),
+      ).toEqual([`${ENV_A}:lookup`, `${ENV_A}:parent`]);
+    });
+
+    it("lays out tasks by default and adds lookups when the lookup toggle is on", () => {
+      const withoutLookups = layoutThreadTopologyGraph(all, {
+        includeSubagents: false,
+        includeDelegatedTasks: true,
+      });
+      expect(withoutLookups.nodes.map((node) => node.threadKey).sort()).toEqual([
+        `${ENV_A}:grand`,
+        `${ENV_A}:parent`,
+        `${ENV_A}:task`,
+      ]);
+      expect(withoutLookups.edges.map((edge) => edge.kind)).toEqual(["subagent", "subagent"]);
+
+      const withLookups = layoutThreadTopologyGraph(all, {
+        includeSubagents: true,
+        includeDelegatedTasks: true,
+      });
+      expect(withLookups.nodes).toHaveLength(4);
+    });
+
+    it("lays out the legacy way without the task flag", () => {
+      const legacy = layoutThreadTopologyGraph(all, { includeSubagents: false });
+      expect(legacy.nodes.map((node) => node.threadKey)).toEqual([`${ENV_A}:parent`]);
+    });
+
+    it("keeps a cross-environment delegated thread when subagents are off", () => {
+      const delegated = makeThread("del", {
+        environmentId: ENV_B,
+        delegatedFrom: { environmentId: ENV_A, threadId: ThreadId.make("parent") },
+      });
+      const layout = layoutThreadTopologyGraph([parent, delegated], {
+        includeSubagents: false,
+        includeDelegatedTasks: true,
+      });
+      expect(layout.nodes).toHaveLength(2);
+      expect(layout.edges.map((edge) => edge.kind)).toEqual(["delegated"]);
     });
   });
 

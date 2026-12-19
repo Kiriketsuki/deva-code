@@ -114,7 +114,7 @@ export function coordinationOwnStatusThread<
   return { ...thread, pendingSubagentRequest: null, remoteWorking: false };
 }
 
-function resolveOwnCoordinationRowStatus(
+export function resolveOwnCoordinationRowStatus(
   thread: CoordinationThreadLike,
   threadKey: string,
   lastVisitedAtByKey: Readonly<Record<string, string>> | undefined,

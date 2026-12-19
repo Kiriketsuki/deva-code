@@ -13,6 +13,7 @@ import {
 
 import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
+import { isAppOwnedDelegatedThread, type DelegatedTaskThreadLike } from "./threadDelegatedTasks.ts";
 
 export interface GroupedThreadLike {
   readonly group?: ThreadGroup | null | undefined;
@@ -686,6 +687,24 @@ export interface ThreadHierarchyIndex<T extends HierarchyThreadLike = HierarchyT
 export interface ResolveThreadHierarchyOptions {
   /** Whether to include provider-native/subagent threads (default: true). */
   readonly includeSubagents?: boolean | undefined;
+  /**
+   * Whether to include app-owned `delegate_task` children (default: `includeSubagents`). Set it
+   * with `includeSubagents: false` to show tasks and hide provider-native lookups.
+   */
+  readonly includeDelegatedTasks?: boolean | undefined;
+}
+
+/**
+ * A subagent-lineage thread is a task, a provider lookup, or another side thread. Each kind
+ * follows its own flag. Threads without subagent lineage always pass.
+ */
+function includesThread(
+  thread: DelegatedTaskThreadLike,
+  includeSubagents: boolean,
+  includeDelegatedTasks: boolean,
+): boolean {
+  if (thread.lineage?.relationshipToParent !== "subagent") return true;
+  return isAppOwnedDelegatedThread(thread) ? includeDelegatedTasks : includeSubagents;
 }
 
 function threadKeyOf(thread: Pick<HierarchyThreadLike, "environmentId" | "id">): string {
@@ -712,11 +731,12 @@ export function resolveThreadHierarchy<T extends HierarchyThreadLike>(
   options?: ResolveThreadHierarchyOptions,
 ): ThreadHierarchyIndex<T> {
   const includeSubagents = options?.includeSubagents !== false;
+  const includeDelegatedTasks = options?.includeDelegatedTasks ?? includeSubagents;
   const threadByKey = new Map<string, T>();
   const orderedKeys: string[] = [];
 
   for (const thread of threads) {
-    if (!includeSubagents && thread.lineage?.relationshipToParent === "subagent") continue;
+    if (!includesThread(thread, includeSubagents, includeDelegatedTasks)) continue;
     const key = threadKeyOf(thread);
     if (threadByKey.has(key)) continue;
     threadByKey.set(key, thread);
@@ -886,6 +906,8 @@ export interface TopologyGraphLayoutOptions {
   readonly componentGap?: number | undefined;
   readonly groupPadding?: number | undefined;
   readonly includeSubagents?: boolean | undefined;
+  /** Defaults to `includeSubagents`. See `ResolveThreadHierarchyOptions`. */
+  readonly includeDelegatedTasks?: boolean | undefined;
   readonly collapsedGroupIds?: ReadonlySet<string> | undefined;
 }
 
@@ -997,21 +1019,24 @@ export function layoutThreadTopologyGraph<T extends HierarchyThreadLike>(
   const componentGap = options?.componentGap ?? 44;
   const groupPadding = options?.groupPadding ?? 20;
   const includeSubagents = options?.includeSubagents !== false;
+  const includeDelegatedTasks = options?.includeDelegatedTasks ?? includeSubagents;
   const collapsedGroupIds = options?.collapsedGroupIds;
 
-  const filteredThreads = (
-    includeSubagents
-      ? [...threads]
-      : threads.filter((thread) => thread.lineage?.relationshipToParent !== "subagent")
-  ).sort((a, b) =>
-    compareThreadTieBreak(
-      { createdAt: a.createdAt, key: threadKeyOf(a) },
-      { createdAt: b.createdAt, key: threadKeyOf(b) },
-    ),
-  );
+  const filteredThreads = threads
+    .filter((thread) => includesThread(thread, includeSubagents, includeDelegatedTasks))
+    .sort((a, b) =>
+      compareThreadTieBreak(
+        { createdAt: a.createdAt, key: threadKeyOf(a) },
+        { createdAt: b.createdAt, key: threadKeyOf(b) },
+      ),
+    );
 
   const groupTree = buildThreadGroupTree(filteredThreads);
-  const hierarchy = resolveThreadHierarchy(filteredThreads, { includeSubagents });
+  // The layout forwards both flags: dropping `includeDelegatedTasks` here would hide the tasks again.
+  const hierarchy = resolveThreadHierarchy(filteredThreads, {
+    includeSubagents,
+    includeDelegatedTasks,
+  });
 
   if (hierarchy.nodesByKey.size === 0) {
     return {
@@ -1716,6 +1741,21 @@ export function layoutThreadTopologyGraph<T extends HierarchyThreadLike>(
   };
 }
 
+export {
+  DELEGATED_TASK_MAX_DEPTH,
+  collectDelegatedTaskAncestorKeys,
+  delegatedTaskParentKeyOf,
+  delegatedTasksEqual,
+  isAppOwnedDelegatedThread,
+  isProviderNativeSubagentLike,
+  resolveDelegatedTaskSummary,
+  resolveDelegatedTasksByParent,
+  type DelegatedTaskItem,
+  type DelegatedTaskStatusBucket,
+  type DelegatedTaskSummary,
+  type DelegatedTaskThreadLike,
+  type ResolveDelegatedTasksOptions,
+} from "./threadDelegatedTasks.ts";
 export {
   coordinationOwnStatusThread,
   hidesOwnWaitingStatus,
