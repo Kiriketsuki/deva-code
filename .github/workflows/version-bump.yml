@@ -1,0 +1,85 @@
+name: Version Bump
+
+on:
+  pull_request:
+    types: [closed]
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: version-bump-main
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    name: Bump Release Version
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.base.ref == 'main' &&
+      !startsWith(github.event.pull_request.head.ref, 'chore/release-bump') &&
+      github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: true
+
+      - id: bump
+        name: Compute and apply semver bump
+        shell: bash
+        env:
+          PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          node scripts/bump-release-version.mjs
+
+      - name: Commit and push version bump
+        if: steps.bump.outputs.changed == 'true'
+        shell: bash
+        env:
+          NEW_VERSION: ${{ steps.bump.outputs.new_version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add apps/server/package.json apps/desktop/package.json apps/web/package.json packages/contracts/package.json
+          git commit -m "chore(release): bump version to ${NEW_VERSION} [skip ci]"
+          git pull --rebase origin main
+          git push origin HEAD:main
+
+      - name: Write step summary
+        shell: bash
+        env:
+          OLD_VERSION: ${{ steps.bump.outputs.old_version }}
+          NEW_VERSION: ${{ steps.bump.outputs.new_version }}
+          BUMP_LEVEL: ${{ steps.bump.outputs.bump_level }}
+          BUMP_REASON: ${{ steps.bump.outputs.reason }}
+          CHANGED: ${{ steps.bump.outputs.changed }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Release Version Bump"
+            echo ""
+            if [[ "$CHANGED" == "true" ]]; then
+              echo "- Version: \`${OLD_VERSION}\` -> \`${NEW_VERSION}\` (\`${BUMP_LEVEL}\`)"
+              echo "- Reason: ${BUMP_REASON}"
+              echo ""
+              echo "Tag manually when ready to release:"
+              echo ""
+              echo '```bash'
+              echo "git tag v${NEW_VERSION} && git push origin v${NEW_VERSION}"
+              echo '```'
+            else
+              echo "- Skipped: \`${OLD_VERSION}\` unchanged (\`${BUMP_LEVEL}\`: ${BUMP_REASON})"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
