@@ -6,6 +6,18 @@ import {
 } from "./runtimeInstructions.ts";
 
 describe("buildRuntimeInstructions", () => {
+  it("names the harness, model and effort and shows how to embed media and link files", () => {
+    assert.equal(
+      buildRuntimeInstructions({
+        harness: "Claude Code",
+        model: "claude-opus-5-5",
+        modelName: "Opus 5.5",
+        reasoningEffort: "high",
+      }),
+      "<runtime_info>If asked: you run in Deva Code via the Claude Code harness, as Opus 5.5 (model slug: claude-opus-5-5) with high reasoning effort. Embed media as ![...](/abs/path). Link files by absolute path: [http.ts:42](/abs/path/http.ts:42).</runtime_info>",
+    );
+  });
+
   it("lists a multi-folder thread's folders and leaves single-folder text unchanged", () => {
     const base = { runtimeMode: "full-access", interactionMode: "default" } as const;
     const single = buildRuntimeInstructions({ harness: "Codex" });

@@ -204,12 +204,14 @@ describe("Deva orchestration instructions", () => {
       "PR #123 checks failed.\nPlease fix them.",
     );
     assert.equal(stripDevaPromptInstructions(runtimeBlock), "");
-    assert.equal(
-      stripDevaPromptInstructions(
-        "<runtime_info>In case you're asked: you are running in T3 Code</runtime_info>",
-      ),
-      "",
-    );
+    for (const legacy of ["T3", "Deva"]) {
+      assert.equal(
+        stripDevaPromptInstructions(
+          `<runtime_info>In case you're asked: you are running in ${legacy} Code</runtime_info>`,
+        ),
+        "",
+      );
+    }
 
     const prose = "Why does <deva_code_instructions> show up in chat?";
     assert.isFalse(startsWithDevaPromptInstructions(prose));
