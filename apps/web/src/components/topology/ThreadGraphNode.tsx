@@ -4,10 +4,13 @@ import {
   resolveThreadListRowStatus,
   type ThreadListStatus,
 } from "@deva/client-runtime/state/thread-status";
-import type { TopologyGraphNode } from "@deva/client-runtime/state/thread-topology";
+import type {
+  ThreadCoordinationState,
+  TopologyGraphNode,
+} from "@deva/client-runtime/state/thread-topology";
 import type { ThreadHierarchyRole } from "@deva/contracts";
 import { visibleThreadPullRequests } from "@deva/shared/threadPullRequests";
-import { msg, useGT, useMessages, type Msg } from "gt-react";
+import { msg, part, plural, useGT, useMessages, type Msg } from "gt-react";
 import { FolderCodeIcon, PinIcon } from "lucide-react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 
@@ -16,6 +19,7 @@ import { textDirection } from "~/textDirection";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { CoordinationTooltipContent } from "./coordinationPresentation";
 
 const HIERARCHY_ROLE_LABELS: Record<ThreadHierarchyRole, string | Msg> = {
   owner: msg({ context: "thread hierarchy role badge" })`Owner`,
@@ -38,30 +42,18 @@ interface StaticStatusChip {
   readonly label: string;
   readonly dotClassName: string;
   readonly chipClassName: string;
+  readonly tooltipHeading?: string | undefined;
+  readonly showChildrenTooltip?: boolean | undefined;
 }
 
 function resolveGraphNodeStatus(
   thread: EnvironmentThreadShell,
   now: string,
   gt: ReturnType<typeof useGT>,
+  coordination: ThreadCoordinationState | undefined,
 ): StaticStatusChip {
   const status: ThreadListStatus = resolveThreadListRowStatus(thread);
   switch (status) {
-    case "working":
-    case "preparing":
-      return {
-        kind: "working",
-        label: status === "preparing" ? gt`Setting up` : gt({ context: "thread status" })`Working`,
-        dotClassName: "bg-info",
-        chipClassName: "bg-info/10 text-info-foreground",
-      };
-    case "waiting":
-      return {
-        kind: "waiting",
-        label: gt({ context: "thread status" })`Waiting`,
-        dotClassName: "bg-muted-foreground",
-        chipClassName: "bg-muted text-muted-foreground",
-      };
     case "input":
     case "action":
       return {
@@ -108,35 +100,139 @@ function resolveGraphNodeStatus(
         dotClassName: "bg-muted-foreground/70",
         chipClassName: "bg-muted text-muted-foreground",
       };
-    case "ready": {
-      if (effectiveSnoozed(thread, { now })) {
-        return {
-          kind: "snoozed",
-          label: gt({ context: "thread status" })`Snoozed`,
-          dotClassName: "bg-info/80",
-          chipClassName: "bg-info/10 text-info-foreground",
-        };
-      }
-      if (thread.settledOverride === "settled") {
-        return {
-          kind: "settled",
-          label: gt({ context: "thread status" })`Settled`,
-          dotClassName: "bg-muted-foreground/60",
-          chipClassName: "bg-muted/80 text-muted-foreground",
-        };
-      }
-      return {
-        kind: "ready",
-        label: gt({ context: "thread status" })`Ready`,
-        dotClassName: "bg-success",
-        chipClassName: "bg-success/10 text-success-foreground",
-      };
-    }
+    case "working":
+    case "preparing":
+    case "waiting":
+    case "ready":
+      break;
   }
+
+  if (coordination?.status === "child_needs_attention") {
+    const attentionCount = Math.max(1, coordination.attentionChildCount);
+    return {
+      kind: "child_needs_attention",
+      label:
+        attentionCount > 1
+          ? gt`Child needs you · ${{ count: attentionCount }}`
+          : gt`Child needs you`,
+      dotClassName: "bg-warning",
+      chipClassName: "bg-warning/15 text-warning-foreground",
+      tooltipHeading: gt`${plural(
+        { count: attentionCount },
+        {
+          one: "Child needs you",
+          other: part`${{ count: attentionCount }} children need you`,
+        },
+      )}`,
+      showChildrenTooltip: true,
+    };
+  }
+
+  if (status === "working" || status === "preparing") {
+    const activeChildCount = coordination?.totalActiveChildCount ?? 0;
+    return {
+      kind: "working",
+      label: status === "preparing" ? gt`Setting up` : gt({ context: "thread status" })`Working`,
+      dotClassName: "bg-info",
+      chipClassName: "bg-info/10 text-info-foreground",
+      ...(activeChildCount > 0
+        ? {
+            tooltipHeading: gt`${plural(
+              { count: activeChildCount },
+              {
+                one: part`Working alongside ${{ count: activeChildCount }} active child`,
+                other: part`Working alongside ${{ count: activeChildCount }} active children`,
+              },
+            )}`,
+            showChildrenTooltip: true,
+          }
+        : {}),
+    };
+  }
+
+  if (coordination?.status === "waiting_on_children") {
+    const runningCount = coordination.runningChildCount;
+    return {
+      kind: "waiting_on_children",
+      label:
+        runningCount > 0
+          ? gt`${plural(
+              { count: runningCount },
+              {
+                one: part`Waiting · ${{ count: runningCount }} child`,
+                other: part`Waiting · ${{ count: runningCount }} children`,
+              },
+            )}`
+          : gt`Waiting on children`,
+      dotClassName: "bg-info",
+      chipClassName: "bg-info/12 text-info-foreground",
+      tooltipHeading:
+        runningCount > 0
+          ? gt`${plural(
+              { count: runningCount },
+              {
+                one: part`Waiting on ${{ count: runningCount }} active child`,
+                other: part`Waiting on ${{ count: runningCount }} active children`,
+              },
+            )}`
+          : gt`Waiting on child threads`,
+      showChildrenTooltip: true,
+    };
+  }
+
+  if (coordination?.status === "waiting_on_pr") {
+    return {
+      kind: "waiting_on_pr",
+      label: gt`Waiting on PR`,
+      dotClassName: "bg-muted-foreground",
+      chipClassName: "bg-muted text-secondary-label",
+      tooltipHeading: gt`${plural(
+        { count: coordination.watchedPullRequestCount },
+        {
+          one: "Waiting on watched PR checks",
+          other: part`Waiting on ${{ count: coordination.watchedPullRequestCount }} watched PRs`,
+        },
+      )}`,
+      showChildrenTooltip: false,
+    };
+  }
+
+  if (status === "waiting") {
+    return {
+      kind: "waiting",
+      label: gt({ context: "thread status" })`Waiting`,
+      dotClassName: "bg-muted-foreground",
+      chipClassName: "bg-muted text-muted-foreground",
+    };
+  }
+
+  if (effectiveSnoozed(thread, { now })) {
+    return {
+      kind: "snoozed",
+      label: gt({ context: "thread status" })`Snoozed`,
+      dotClassName: "bg-info/80",
+      chipClassName: "bg-info/10 text-info-foreground",
+    };
+  }
+  if (thread.settledOverride === "settled") {
+    return {
+      kind: "settled",
+      label: gt({ context: "thread status" })`Settled`,
+      dotClassName: "bg-muted-foreground/60",
+      chipClassName: "bg-muted/80 text-muted-foreground",
+    };
+  }
+  return {
+    kind: "ready",
+    label: gt({ context: "thread status" })`Ready`,
+    dotClassName: "bg-success",
+    chipClassName: "bg-success/10 text-success-foreground",
+  };
 }
 
 export interface ThreadGraphNodeProps {
   readonly node: TopologyGraphNode<EnvironmentThreadShell>;
+  readonly coordination?: ThreadCoordinationState | undefined;
   readonly project: EnvironmentProject | null;
   readonly environmentLabel: string | null;
   readonly showEnvironmentBadge: boolean;
@@ -154,6 +250,7 @@ export interface ThreadGraphNodeProps {
 
 export function ThreadGraphNode({
   node,
+  coordination,
   project,
   environmentLabel,
   showEnvironmentBadge,
@@ -169,10 +266,20 @@ export function ThreadGraphNode({
   const messages = useMessages();
   const { thread } = node;
   const title = thread.title || gt`Untitled thread`;
-  const status = resolveGraphNodeStatus(thread, now, gt);
+  const status = resolveGraphNodeStatus(thread, now, gt, coordination);
   const pullRequestCount = visibleThreadPullRequests(thread.pullRequests).length;
   const roleLabel =
     node.hierarchyRole !== null ? messages(HIERARCHY_ROLE_LABELS[node.hierarchyRole]) : null;
+  const statusChipClassName = cn(
+    "inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-2xs leading-none font-medium tabular-nums",
+    status.chipClassName,
+  );
+  const statusChipInner = (
+    <>
+      <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", status.dotClassName)} />
+      <span>{status.label}</span>
+    </>
+  );
 
   const handleContextMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -191,6 +298,7 @@ export function ThreadGraphNode({
       data-topology-node={node.threadKey}
       data-thread-id={thread.id}
       data-node-status={status.kind}
+      data-coordination-status={coordination?.status ?? "idle"}
       data-focused={isFocused ? "true" : "false"}
       data-lineage-highlighted={isInActiveLineage ? "true" : "false"}
       aria-label={gt`${{ title }} (${{ status: status.label }})`}
@@ -251,15 +359,28 @@ export function ThreadGraphNode({
         ) : null}
       </div>
       <div className="flex min-w-0 items-center gap-1.5">
-        <span
-          className={cn(
-            "inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-2xs leading-none font-medium",
-            status.chipClassName,
-          )}
-        >
-          <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", status.dotClassName)} />
-          <span>{status.label}</span>
-        </span>
+        {status.tooltipHeading ? (
+          <SharedTooltipTrigger
+            render={<span data-testid="topology-node-status" className={statusChipClassName} />}
+            side="top"
+            label={
+              status.showChildrenTooltip ? (
+                <CoordinationTooltipContent
+                  heading={status.tooltipHeading}
+                  activeChildren={coordination?.activeChildren}
+                />
+              ) : (
+                status.tooltipHeading
+              )
+            }
+          >
+            {statusChipInner}
+          </SharedTooltipTrigger>
+        ) : (
+          <span data-testid="topology-node-status" className={statusChipClassName}>
+            {statusChipInner}
+          </span>
+        )}
         {roleLabel !== null ? (
           <span
             data-testid="topology-node-role"

@@ -3,6 +3,8 @@ import { scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environmen
 import {
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
+  RunId,
   ThreadGroupId,
   ThreadId,
   type ThreadGroup,
@@ -14,6 +16,7 @@ import { userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { render } from "../../../test/render";
 import { makeThreadFixture, type ThreadFixtureOverrides } from "../../test-fixtures";
+import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import { ThreadGraphView, type TopologySearch } from "./ThreadGraphView";
 
 const ENV_ID = EnvironmentId.make("env-local");
@@ -58,17 +61,19 @@ function StatefulGraphHarness(props: {
 }) {
   const [search, setSearch] = useState<TopologySearch>(props.initialSearch ?? {});
   return (
-    <div style={{ width: 960, height: 640, display: "flex", flexDirection: "column" }}>
-      <ThreadGraphView
-        threads={props.threads}
-        projects={[PROJECT]}
-        environments={[{ environmentId: ENV_ID, label: "Local" }]}
-        search={search}
-        onSearchChange={setSearch}
-        onOpenThread={props.onOpenThread}
-        now="2026-06-01T12:00:00.000Z"
-      />
-    </div>
+    <SharedTooltipProvider>
+      <div style={{ width: 960, height: 640, display: "flex", flexDirection: "column" }}>
+        <ThreadGraphView
+          threads={props.threads}
+          projects={[PROJECT]}
+          environments={[{ environmentId: ENV_ID, label: "Local" }]}
+          search={search}
+          onSearchChange={setSearch}
+          onOpenThread={props.onOpenThread}
+          now="2026-06-01T12:00:00.000Z"
+        />
+      </div>
+    </SharedTooltipProvider>
   );
 }
 
@@ -276,5 +281,97 @@ describe("ThreadGraphView", () => {
     expect(pinBadge?.textContent).toBe("Pinned to top of Release v1");
     expect(workerNode.querySelector('[data-testid="topology-node-pinned"]')).toBeNull();
     expect(staleNode.querySelector('[data-testid="topology-node-pinned"]')).toBeNull();
+  });
+
+  it("displays Waiting · N children and Child needs you coordination chips with child details tooltip", async () => {
+    const runningRuntime = {
+      status: "running" as const,
+      activeRunId: RunId.make("run-active"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerName: "Codex",
+      lastError: null,
+      updatedAt: "2026-06-01T12:00:00.000Z",
+    };
+
+    const waitingParent = makeShell("parent-waiting", {
+      title: "Orch: waiting parent",
+      hierarchyRole: "orch",
+      createdAt: "2026-01-01T00:01:00.000Z",
+    });
+    const workingChildA = makeShell("child-work-a", {
+      title: "Build: api worker",
+      hierarchyParentThreadId: waitingParent.id,
+      hierarchyRole: "build",
+      runtime: runningRuntime,
+      createdAt: "2026-01-01T00:02:00.000Z",
+    });
+    const workingChildB = makeShell("child-work-b", {
+      title: "Test: integration suite",
+      hierarchyParentThreadId: waitingParent.id,
+      hierarchyRole: "test",
+      runtime: runningRuntime,
+      createdAt: "2026-01-01T00:03:00.000Z",
+    });
+
+    const attentionParent = makeShell("parent-attention", {
+      title: "Owner: release",
+      hierarchyRole: "owner",
+      createdAt: "2026-01-01T00:04:00.000Z",
+    });
+    const approvalChild = makeShell("child-approval", {
+      title: "Build: deploy gate",
+      hierarchyParentThreadId: attentionParent.id,
+      hierarchyRole: "build",
+      hasPendingApprovals: true,
+      createdAt: "2026-01-01T00:05:00.000Z",
+    });
+
+    await using screen = await render(
+      <StatefulGraphHarness
+        threads={[waitingParent, workingChildA, workingChildB, attentionParent, approvalChild]}
+      />,
+    );
+
+    const waitingParentKey = scopedThreadKey(scopeThreadRef(ENV_ID, waitingParent.id));
+    const attentionParentKey = scopedThreadKey(scopeThreadRef(ENV_ID, attentionParent.id));
+
+    const waitingStatusChip = screen.container.querySelector<HTMLElement>(
+      `[data-topology-node="${waitingParentKey}"] [data-testid="topology-node-status"]`,
+    )!;
+    expect(waitingStatusChip).not.toBeNull();
+    expect(waitingStatusChip.textContent).toBe("Waiting · 2 children");
+
+    const attentionStatusChip = screen.container.querySelector<HTMLElement>(
+      `[data-topology-node="${attentionParentKey}"] [data-testid="topology-node-status"]`,
+    )!;
+    expect(attentionStatusChip).not.toBeNull();
+    expect(attentionStatusChip.textContent).toBe("Child needs you");
+
+    // Hovering the waiting parent's chip opens the shared tooltip with active child titles & states.
+    await userEvent.hover(waitingStatusChip);
+    await vi.waitFor(
+      () => {
+        const tooltipPopup = document.querySelector('[data-slot="tooltip-popup"]');
+        const tooltipText = tooltipPopup?.textContent ?? "";
+        expect(tooltipText).toContain("Waiting on 2 active children");
+        expect(tooltipText).toContain("Build: api worker");
+        expect(tooltipText).toContain("Test: integration suite");
+        expect(tooltipText).toContain("Working");
+      },
+      { timeout: 2000 },
+    );
+
+    // Hovering the attention parent's chip updates the tooltip to show the child awaiting approval.
+    await userEvent.hover(attentionStatusChip);
+    await vi.waitFor(
+      () => {
+        const tooltipPopup = document.querySelector('[data-slot="tooltip-popup"]');
+        const tooltipText = tooltipPopup?.textContent ?? "";
+        expect(tooltipText).toContain("Child needs you");
+        expect(tooltipText).toContain("Build: deploy gate");
+        expect(tooltipText).toContain("Approval");
+      },
+      { timeout: 2000 },
+    );
   });
 });

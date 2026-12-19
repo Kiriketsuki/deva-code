@@ -9,10 +9,13 @@ import {
   type ThreadGroupParentMap,
   type ThreadHierarchyRole,
   type ThreadId,
+  type ThreadPullRequestLink,
 } from "@deva/contracts";
+import { visibleThreadPullRequests } from "@deva/shared/threadPullRequests";
 
 import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
+import { resolveThreadListRowStatus, type ThreadListRowStatusInput } from "./threadStatus.ts";
 
 export interface GroupedThreadLike {
   readonly group?: ThreadGroup | null | undefined;
@@ -1714,4 +1717,322 @@ export function layoutThreadTopologyGraph<T extends HierarchyThreadLike>(
     structuredComponentCount: structuredComponents.length,
     singletonCount: isolatedSingletons.length,
   };
+}
+
+export type ThreadCoordinationStatus =
+  | "child_needs_attention"
+  | "working"
+  | "waiting_on_children"
+  | "waiting_on_pr"
+  | "settled"
+  | "idle";
+
+export type ThreadCoordinationChildReason =
+  | "approval"
+  | "input"
+  | "action"
+  | "failed"
+  | "limited"
+  | "working"
+  | "waiting";
+
+export interface ThreadCoordinationChildSummary {
+  readonly threadKey: string;
+  readonly title: string;
+  readonly status: "needs_attention" | "working" | "waiting";
+  readonly reason: ThreadCoordinationChildReason;
+}
+
+export interface ThreadCoordinationState {
+  readonly status: ThreadCoordinationStatus;
+  readonly runningChildCount: number;
+  readonly attentionChildCount: number;
+  readonly totalActiveChildCount: number;
+  readonly watchedPullRequestCount: number;
+  readonly activeChildren: readonly ThreadCoordinationChildSummary[];
+}
+
+export interface CoordinationThreadLike extends HierarchyThreadLike {
+  readonly archivedAt?: string | null | undefined;
+  readonly deletedAt?: string | null | undefined;
+  readonly settledOverride?: "settled" | "active" | null | undefined;
+  readonly hasPendingApprovals?: boolean | undefined;
+  readonly hasPendingUserInput?: boolean | undefined;
+  readonly pendingSubagentRequest?: EnvironmentThreadShell["pendingSubagentRequest"] | undefined;
+  readonly runtime?: EnvironmentThreadShell["runtime"] | undefined;
+  readonly blockedOnThreadWait?: boolean | undefined;
+  readonly connectionPhase?: EnvironmentThreadShell["connectionPhase"] | undefined;
+  readonly remoteWorking?: boolean | undefined;
+  readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
+  readonly latestRun?: EnvironmentThreadShell["latestRun"] | undefined;
+  readonly lastVisitedAt?: string | null | undefined;
+  readonly source?: ThreadListRowStatusInput["source"] | undefined;
+  readonly runningSubagentCount?: number | undefined;
+  readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink> | undefined;
+}
+
+export interface ResolveThreadCoordinationOptions {
+  readonly now?: string | undefined;
+  readonly lastVisitedAtByKey?: Readonly<Record<string, string>> | undefined;
+}
+
+const COORDINATION_CHILD_STATUS_RANK: Record<ThreadCoordinationChildSummary["status"], number> = {
+  needs_attention: 0,
+  working: 1,
+  waiting: 2,
+};
+
+function resolveCoordinationRowStatus(
+  thread: CoordinationThreadLike,
+  threadKey: string,
+  lastVisitedAtByKey: Readonly<Record<string, string>> | undefined,
+) {
+  const lastVisitedAt =
+    thread.lastVisitedAt === undefined
+      ? lastVisitedAtByKey?.[threadKey]
+      : (thread.lastVisitedAt ?? undefined);
+  return resolveThreadListRowStatus({
+    hasPendingApprovals: thread.hasPendingApprovals ?? false,
+    hasPendingUserInput: thread.hasPendingUserInput ?? false,
+    pendingSubagentRequest: thread.pendingSubagentRequest ?? null,
+    runtime: thread.runtime ?? null,
+    latestRun: thread.latestRun ?? null,
+    ...(thread.blockedOnThreadWait !== undefined
+      ? { blockedOnThreadWait: thread.blockedOnThreadWait }
+      : {}),
+    ...(thread.connectionPhase !== undefined ? { connectionPhase: thread.connectionPhase } : {}),
+    ...(thread.remoteWorking !== undefined ? { remoteWorking: thread.remoteWorking } : {}),
+    ...(thread.pendingBackgroundTasks !== undefined
+      ? { pendingBackgroundTasks: thread.pendingBackgroundTasks }
+      : {}),
+    ...(lastVisitedAt !== undefined ? { lastVisitedAt } : {}),
+    ...(thread.source !== undefined ? { source: thread.source } : {}),
+  });
+}
+
+function coordinatedParentKeyOf(thread: CoordinationThreadLike): string | null {
+  if (thread.hierarchyParentThreadId != null) {
+    return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.hierarchyParentThreadId));
+  }
+  if (
+    thread.lineage?.parentThreadId != null &&
+    thread.lineage.relationshipToParent === "subagent"
+  ) {
+    return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.lineage.parentThreadId));
+  }
+  if (thread.delegatedFrom != null) {
+    return scopedThreadKey(
+      scopeThreadRef(thread.delegatedFrom.environmentId, thread.delegatedFrom.threadId),
+    );
+  }
+  return null;
+}
+
+function countWatchedPullRequests(
+  pullRequests: ReadonlyArray<ThreadPullRequestLink> | undefined,
+): number {
+  if (!pullRequests || pullRequests.length === 0) return 0;
+  let count = 0;
+  for (const link of visibleThreadPullRequests(pullRequests)) {
+    const watch = link.watch;
+    if (
+      watch != null &&
+      (watch.passed !== true || watch.failedChecks.length > 0 || watch.conflicting === true)
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Resolves cycle-safe, deterministic parent/child coordination state for every unarchived,
+ * non-deleted thread, rolling up active and attention-needing coordinated descendants
+ * (excluding independent forks and settled/archived children).
+ */
+export function resolveThreadCoordinationStates<T extends CoordinationThreadLike>(
+  threads: readonly T[],
+  options?: ResolveThreadCoordinationOptions,
+): ReadonlyMap<string, ThreadCoordinationState> {
+  const lastVisitedAtByKey = options?.lastVisitedAtByKey;
+  const threadByKey = new Map<string, T>();
+  const orderedKeys: string[] = [];
+
+  for (const thread of threads) {
+    if (thread.archivedAt != null || thread.deletedAt != null) continue;
+    const key = threadKeyOf(thread);
+    if (threadByKey.has(key)) continue;
+    threadByKey.set(key, thread);
+    orderedKeys.push(key);
+  }
+
+  if (orderedKeys.length === 0) {
+    return new Map();
+  }
+
+  const childrenByParentKey = new Map<string, string[]>();
+  const rowStatusByKey = new Map<string, ReturnType<typeof resolveThreadListRowStatus>>();
+
+  for (const key of orderedKeys) {
+    const thread = threadByKey.get(key)!;
+    rowStatusByKey.set(key, resolveCoordinationRowStatus(thread, key, lastVisitedAtByKey));
+    const parentKey = coordinatedParentKeyOf(thread);
+    if (parentKey === null || parentKey === key || !threadByKey.has(parentKey)) continue;
+    const list = childrenByParentKey.get(parentKey);
+    if (list) list.push(key);
+    else childrenByParentKey.set(parentKey, [key]);
+  }
+
+  const result = new Map<string, ThreadCoordinationState>();
+
+  for (const rootKey of orderedKeys) {
+    const rootThread = threadByKey.get(rootKey)!;
+    const parentStatus = rowStatusByKey.get(rootKey)!;
+    let attentionChildCount = 0;
+    let runningChildCount = 0;
+    const activeChildren: ThreadCoordinationChildSummary[] = [];
+
+    const directChildren = childrenByParentKey.get(rootKey);
+    if (directChildren && directChildren.length > 0) {
+      const visited = new Set<string>([rootKey]);
+      const queue: string[] = [];
+      for (const childKey of directChildren) {
+        if (visited.has(childKey)) continue;
+        visited.add(childKey);
+        queue.push(childKey);
+      }
+
+      let head = 0;
+      while (head < queue.length) {
+        const childKey = queue[head++]!;
+        const child = threadByKey.get(childKey)!;
+        if (child.settledOverride === "settled") continue;
+
+        const childRowStatus = rowStatusByKey.get(childKey)!;
+        const childTitle = child.title?.trim() || child.id;
+        if (
+          childRowStatus === "approval" ||
+          childRowStatus === "input" ||
+          childRowStatus === "action" ||
+          childRowStatus === "failed" ||
+          childRowStatus === "limited"
+        ) {
+          attentionChildCount += 1;
+          activeChildren.push({
+            threadKey: childKey,
+            title: childTitle,
+            status: "needs_attention",
+            reason: childRowStatus,
+          });
+        } else if (childRowStatus === "preparing" || childRowStatus === "working") {
+          runningChildCount += 1;
+          activeChildren.push({
+            threadKey: childKey,
+            title: childTitle,
+            status: "working",
+            reason: "working",
+          });
+        } else if (childRowStatus === "waiting") {
+          runningChildCount += 1;
+          activeChildren.push({
+            threadKey: childKey,
+            title: childTitle,
+            status: "waiting",
+            reason: "waiting",
+          });
+        }
+
+        const grandChildren = childrenByParentKey.get(childKey);
+        if (grandChildren) {
+          for (const grandChildKey of grandChildren) {
+            if (visited.has(grandChildKey)) continue;
+            visited.add(grandChildKey);
+            queue.push(grandChildKey);
+          }
+        }
+      }
+    }
+
+    if (rootThread.pendingSubagentRequest != null) {
+      attentionChildCount = Math.max(attentionChildCount, 1);
+    }
+    const shellRunningSubagents = rootThread.runningSubagentCount ?? 0;
+    if (shellRunningSubagents > runningChildCount) {
+      runningChildCount = Math.max(runningChildCount, shellRunningSubagents);
+    }
+    const totalActiveChildCount = Math.max(
+      attentionChildCount + runningChildCount,
+      runningChildCount,
+    );
+
+    if (activeChildren.length > 1) {
+      activeChildren.sort((a, b) => {
+        const rankDiff =
+          COORDINATION_CHILD_STATUS_RANK[a.status] - COORDINATION_CHILD_STATUS_RANK[b.status];
+        if (rankDiff !== 0) return rankDiff;
+        const titleDiff = a.title.localeCompare(b.title);
+        if (titleDiff !== 0) return titleDiff;
+        return a.threadKey.localeCompare(b.threadKey);
+      });
+    }
+
+    const watchedPullRequestCount = countWatchedPullRequests(rootThread.pullRequests);
+
+    let status: ThreadCoordinationStatus;
+    if (attentionChildCount > 0) {
+      status = "child_needs_attention";
+    } else if (parentStatus === "working" || parentStatus === "preparing") {
+      status = "working";
+    } else if (runningChildCount > 0 || rootThread.blockedOnThreadWait === true) {
+      status = "waiting_on_children";
+    } else if (watchedPullRequestCount > 0 && rootThread.settledOverride !== "settled") {
+      status = "waiting_on_pr";
+    } else if (rootThread.settledOverride === "settled") {
+      status = "settled";
+    } else {
+      status = "idle";
+    }
+
+    result.set(rootKey, {
+      status,
+      runningChildCount,
+      attentionChildCount,
+      totalActiveChildCount,
+      watchedPullRequestCount,
+      activeChildren,
+    });
+  }
+
+  return result;
+}
+
+export function threadCoordinationStatesEqual(
+  a: ThreadCoordinationState | null | undefined,
+  b: ThreadCoordinationState | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a == null || b == null) return false;
+  if (
+    a.status !== b.status ||
+    a.runningChildCount !== b.runningChildCount ||
+    a.attentionChildCount !== b.attentionChildCount ||
+    a.totalActiveChildCount !== b.totalActiveChildCount ||
+    a.watchedPullRequestCount !== b.watchedPullRequestCount ||
+    a.activeChildren.length !== b.activeChildren.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.activeChildren.length; i += 1) {
+    const left = a.activeChildren[i]!;
+    const right = b.activeChildren[i]!;
+    if (
+      left.threadKey !== right.threadKey ||
+      left.title !== right.title ||
+      left.status !== right.status ||
+      left.reason !== right.reason
+    ) {
+      return false;
+    }
+  }
+  return true;
 }

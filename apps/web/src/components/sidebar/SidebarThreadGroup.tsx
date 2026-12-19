@@ -2,6 +2,8 @@ import { scopedThreadKey, scopeThreadRef } from "@deva/client-runtime/environmen
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/models";
 import {
   buildThreadGroupTree,
+  type ThreadCoordinationChildSummary,
+  type ThreadCoordinationState,
   type ThreadGroupTree,
 } from "@deva/client-runtime/state/thread-topology";
 import { threadGroupPullRequestCount } from "@deva/client-runtime/state/thread-groups";
@@ -32,11 +34,12 @@ import {
   type ScopedProjectRef,
   type ThreadGroup,
 } from "@deva/contracts";
-import { T, useGT, useMessages } from "gt-react";
+import { T, part, plural, useGT, useMessages } from "gt-react";
 import {
   AlarmClockOffIcon,
   ClockIcon,
   ChevronDownIcon,
+  CircleAlertIcon,
   CircleCheckIcon,
   EllipsisIcon,
   FolderPlusIcon,
@@ -68,6 +71,7 @@ import {
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
+import { CoordinationTooltipContent } from "../topology/coordinationPresentation";
 import {
   Menu,
   MenuItem,
@@ -136,6 +140,84 @@ function resolveHeadingStatus(
     }
   }
   return best;
+}
+
+const GROUP_CHILD_STATUS_RANK: Record<ThreadCoordinationChildSummary["status"], number> = {
+  needs_attention: 0,
+  working: 1,
+  waiting: 2,
+};
+
+function summarizeGroupCoordination(
+  members: readonly Thread[],
+  coordinationByThreadKey: ReadonlyMap<string, ThreadCoordinationState> | undefined,
+): {
+  readonly status: "child_needs_attention" | "waiting_on_children";
+  readonly count: number;
+  readonly activeChildren: readonly ThreadCoordinationChildSummary[];
+} | null {
+  if (!coordinationByThreadKey) return null;
+  let hasAttention = false;
+  let hasWaiting = false;
+  let fallbackAttentionCount = 0;
+  let fallbackWaitingCount = 0;
+  const childByKey = new Map<string, ThreadCoordinationChildSummary>();
+
+  for (const member of members) {
+    const key = scopedThreadKey(scopeThreadRef(member.environmentId, member.id));
+    const state = coordinationByThreadKey.get(key);
+    if (!state) continue;
+    if (state.status === "child_needs_attention") {
+      hasAttention = true;
+      if (state.activeChildren.length === 0) {
+        fallbackAttentionCount = Math.max(fallbackAttentionCount, state.attentionChildCount);
+      }
+    } else if (state.status === "waiting_on_children") {
+      hasWaiting = true;
+      if (state.activeChildren.length === 0) {
+        fallbackWaitingCount = Math.max(fallbackWaitingCount, state.runningChildCount);
+      }
+    } else {
+      continue;
+    }
+    for (const child of state.activeChildren) {
+      const existing = childByKey.get(child.threadKey);
+      if (
+        !existing ||
+        GROUP_CHILD_STATUS_RANK[child.status] < GROUP_CHILD_STATUS_RANK[existing.status]
+      ) {
+        childByKey.set(child.threadKey, child);
+      }
+    }
+  }
+
+  if (!hasAttention && !hasWaiting) return null;
+
+  const activeChildren = [...childByKey.values()].sort((a, b) => {
+    const rankDiff = GROUP_CHILD_STATUS_RANK[a.status] - GROUP_CHILD_STATUS_RANK[b.status];
+    if (rankDiff !== 0) return rankDiff;
+    const titleDiff = a.title.localeCompare(b.title);
+    if (titleDiff !== 0) return titleDiff;
+    return a.threadKey.localeCompare(b.threadKey);
+  });
+
+  if (hasAttention) {
+    const attentionChildren = activeChildren.filter((child) => child.status === "needs_attention");
+    return {
+      status: "child_needs_attention",
+      count: Math.max(attentionChildren.length, fallbackAttentionCount),
+      activeChildren,
+    };
+  }
+
+  const runningChildren = activeChildren.filter(
+    (child) => child.status === "working" || child.status === "waiting",
+  );
+  return {
+    status: "waiting_on_children",
+    count: Math.max(runningChildren.length, fallbackWaitingCount),
+    activeChildren,
+  };
 }
 
 /** The group of a heading's row id. Undefined for a thread row. */
@@ -317,6 +399,7 @@ export function SidebarThreadGroup(props: {
   newThreadDestinations: () => readonly ThreadGroupDestination[];
   onNewThread: (projectRef: ScopedProjectRef) => void;
   tint: ProjectIconColor | undefined;
+  coordinationByThreadKey?: ReadonlyMap<string, ThreadCoordinationState> | undefined;
 }) {
   const gt = useGT();
   const {
@@ -363,6 +446,27 @@ export function SidebarThreadGroup(props: {
     : null;
   const pullRequestCount = threadGroupPullRequestCount(members);
   const pullRequestLabel = `${pullRequestCount}${props.outline.partial ? "+" : ""}`;
+  const groupCoordination = summarizeGroupCoordination(members, props.coordinationByThreadKey);
+  const groupCoordinationTooltipHeading =
+    groupCoordination?.status === "child_needs_attention"
+      ? gt`${plural(
+          { count: Math.max(1, groupCoordination.count) },
+          {
+            one: "Child needs you",
+            other: part`${{ count: Math.max(1, groupCoordination.count) }} children need you`,
+          },
+        )}`
+      : groupCoordination?.status === "waiting_on_children"
+        ? groupCoordination.count > 0
+          ? gt`${plural(
+              { count: groupCoordination.count },
+              {
+                one: part`Waiting on ${{ count: groupCoordination.count }} active child`,
+                other: part`Waiting on ${{ count: groupCoordination.count }} active children`,
+              },
+            )}`
+          : gt`Waiting on child threads`
+        : null;
   const { listeners, node, setNodeRef, transform, transition, isDragging } = useSortable({
     id,
     disabled: props.draggable ? SIDEBAR_SORTABLE_DRAG_ENABLED : SIDEBAR_SORTABLE_DRAG_DISABLED,
@@ -513,6 +617,40 @@ export function SidebarThreadGroup(props: {
             <span aria-hidden>{pullRequestLabel}</span>
             <span className="sr-only">{gt`Pull requests: ${{ count: pullRequestLabel }}`}</span>
           </span>
+        ) : null}
+        {groupCoordination && groupCoordinationTooltipHeading ? (
+          <SharedTooltipTrigger
+            render={
+              <span
+                role="img"
+                aria-label={groupCoordinationTooltipHeading}
+                data-testid="sidebar-group-coordination-indicator"
+                data-coordination-status={groupCoordination.status}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-px text-3xs leading-tight font-medium tabular-nums",
+                  groupCoordination.status === "child_needs_attention"
+                    ? "bg-warning/15 text-warning-foreground"
+                    : "bg-info/12 text-info-foreground",
+                )}
+              />
+            }
+            side="top"
+            label={
+              <CoordinationTooltipContent
+                heading={groupCoordinationTooltipHeading}
+                activeChildren={groupCoordination.activeChildren}
+              />
+            }
+          >
+            {groupCoordination.status === "child_needs_attention" ? (
+              <CircleAlertIcon aria-hidden className="size-2.5 shrink-0" />
+            ) : (
+              <ClockIcon aria-hidden className="size-2.5 shrink-0" />
+            )}
+            {groupCoordination.count > 0 ? (
+              <span aria-hidden>{groupCoordination.count}</span>
+            ) : null}
+          </SharedTooltipTrigger>
         ) : null}
         <span
           className={cn(

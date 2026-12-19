@@ -6,6 +6,7 @@ import {
   formatGroupBreadcrumb,
   groupSubtreeIds,
   layoutThreadTopologyGraph,
+  resolveThreadCoordinationStates,
   type ThreadTopologyGraphLayout,
   type TopologyGraphDirection,
   type TopologyGraphNode,
@@ -267,6 +268,7 @@ export function ThreadGraphView({
     includeSubagents: showSubagents,
     groupPadding: GRAPH_GROUP_PADDING,
   });
+  const coordinationByThreadKey = resolveThreadCoordinationStates(threads, { now });
 
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const [viewport, setViewport] = useState<ViewportState>({
@@ -732,6 +734,7 @@ export function ThreadGraphView({
                 <ThreadGraphNode
                   key={node.threadKey}
                   node={node}
+                  coordination={coordinationByThreadKey.get(node.threadKey)}
                   project={project}
                   environmentLabel={environmentLabel}
                   showEnvironmentBadge={showEnvironmentBadge}

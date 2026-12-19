@@ -1579,3 +1579,100 @@ describe("thread multi-select state and bulk action planning", () => {
     ]);
   });
 });
+
+describe("thread list coordination state", () => {
+  const runningRuntime = {
+    status: "running" as const,
+    activeRunId: RunId.make("run-working"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerName: "Codex",
+    lastError: null,
+    updatedAt: NOW,
+  };
+
+  it("attaches coordination state to parent items and detects coordination changes in threadListRowsAreEqual", () => {
+    const parent = makeThread({
+      id: ThreadId.make("parent-orch"),
+      title: "Orch: parent",
+    });
+    const workingChild = makeThread({
+      id: ThreadId.make("child-build"),
+      title: "Build: worker",
+      hierarchyParentThreadId: parent.id,
+      runtime: runningRuntime,
+    });
+    const attentionChild = makeThread({
+      id: ThreadId.make("child-build"),
+      title: "Build: worker",
+      hierarchyParentThreadId: parent.id,
+      hasPendingApprovals: true,
+    });
+    const forkChild = makeThread({
+      id: ThreadId.make("fork-branch"),
+      title: "Independent fork",
+      lineage: {
+        parentThreadId: parent.id,
+        rootThreadId: parent.id,
+        relationshipToParent: "fork",
+      },
+      hasPendingApprovals: true,
+    });
+
+    const layoutWaiting = buildThreadListItems({
+      threads: [parent, workingChild, forkChild],
+      environmentId,
+      searchQuery: "",
+      now: NOW,
+    });
+    const waitingParentItem = layoutWaiting.items.find((item) => item.thread.id === parent.id)!;
+    expect(waitingParentItem.coordination?.status).toBe("waiting_on_children");
+    expect(waitingParentItem.coordination?.runningChildCount).toBe(1);
+    expect(waitingParentItem.coordination?.attentionChildCount).toBe(0);
+
+    // Identical rebuild compares equal.
+    const rowsWaitingA = buildThreadListRowItems({
+      items: layoutWaiting.items,
+      pendingTasks: [],
+      snoozeLabelNow: NOW,
+    });
+    const rowsWaitingB = buildThreadListRowItems({
+      items: buildThreadListItems({
+        threads: [parent, workingChild, forkChild],
+        environmentId,
+        searchQuery: "",
+        now: NOW,
+      }).items,
+      pendingTasks: [],
+      snoozeLabelNow: NOW,
+    });
+    const rowA = rowsWaitingA.find(
+      (row) => row.key === `list-thread:${environmentId}:${parent.id}`,
+    )!;
+    const rowB = rowsWaitingB.find(
+      (row) => row.key === `list-thread:${environmentId}:${parent.id}`,
+    )!;
+    expect(threadListRowsAreEqual(rowA, rowB)).toBe(true);
+
+    // When the child needs approval (while parent shell object reference stays identical!),
+    // threadListRowsAreEqual MUST detect the coordination change.
+    const layoutAttention = buildThreadListItems({
+      threads: [parent, attentionChild, forkChild],
+      environmentId,
+      searchQuery: "",
+      now: NOW,
+    });
+    const attentionParentItem = layoutAttention.items.find((item) => item.thread.id === parent.id)!;
+    expect(attentionParentItem.coordination?.status).toBe("child_needs_attention");
+    expect(attentionParentItem.coordination?.attentionChildCount).toBe(1);
+
+    const rowsAttention = buildThreadListRowItems({
+      items: layoutAttention.items,
+      pendingTasks: [],
+      snoozeLabelNow: NOW,
+    });
+    const rowC = rowsAttention.find(
+      (row) => row.key === `list-thread:${environmentId}:${parent.id}`,
+    )!;
+    expect(threadListRowsAreEqual(rowA, rowC)).toBe(false);
+  });
+});

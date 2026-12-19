@@ -1,8 +1,14 @@
+import { scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environment";
 import {
   adjacentGroupMembers,
   groupRowsEqual,
   type ThreadGroupRow,
 } from "@deva/client-runtime/state/thread-groups";
+import {
+  resolveThreadCoordinationStates,
+  threadCoordinationStatesEqual,
+  type ThreadCoordinationState,
+} from "@deva/client-runtime/state/thread-topology";
 import { type M, mSource, msg, plural, part as gtPart } from "gt-react-native";
 import {
   canSnooze,
@@ -336,6 +342,7 @@ export interface ThreadListItem {
   readonly groupEnd?: boolean;
   /** Its group holds the selected thread. */
   readonly groupActive?: boolean;
+  readonly coordination?: ThreadCoordinationState | undefined;
   readonly thread: EnvironmentThreadShell;
   readonly variant: ThreadListVariant;
   readonly snoozed: boolean;
@@ -450,6 +457,7 @@ export function threadListRowsAreEqual(
         previous.item.groupDepth === item.item.groupDepth &&
         previous.item.groupEnd === item.item.groupEnd &&
         previous.item.groupActive === item.item.groupActive &&
+        threadCoordinationStatesEqual(previous.item.coordination, item.item.coordination) &&
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
         previous.item.pinned === item.item.pinned &&
@@ -732,6 +740,7 @@ export function buildThreadListItems(input: {
     : null;
   const projectFolders = input.projectFolders ?? null;
   const workingShelfEnabled = input.workingShelfEnabled === true && projectFolders === null;
+  const coordinationByThreadKey = resolveThreadCoordinationStates(input.threads, { now });
   const partition = partitionThreadList({
     threads: input.threads,
     now,
@@ -782,6 +791,9 @@ export function buildThreadListItems(input: {
     return {
       items: results.map((thread, index) => ({
         thread,
+        coordination: coordinationByThreadKey.get(
+          scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+        ),
         variant: slim.has(thread) ? "slim" : "card",
         snoozed: snoozedThreads.has(thread),
         pinned: pinnedThreads.has(thread),
@@ -853,12 +865,16 @@ export function buildThreadListItems(input: {
     );
     for (const thread of grouped.threads) {
       const groupDepth = thread.group ? depthByGroupId.get(thread.group.id) : undefined;
+      const coordination = coordinationByThreadKey.get(
+        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+      );
       items.push({
         thread,
         outline: grouped.outlines?.get(thread),
         ...(groupDepth !== undefined ? { groupDepth } : {}),
         ...(grouped.ends?.has(thread) ? { groupEnd: true } : {}),
         ...(thread.group && grouped.activeIds?.has(thread.group.id) ? { groupActive: true } : {}),
+        ...(coordination !== undefined ? { coordination } : {}),
         ...shape,
         // A pinned group brings its unpinned members into Pinned.
         pinned: shape.pinned && thread.pinnedAt != null,

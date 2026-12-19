@@ -1,11 +1,15 @@
 import {
   EnvironmentId,
+  ProviderInstanceId,
+  RunId,
   THREAD_GROUP_MAX_DEPTH,
   ThreadGroupId,
   ThreadGroupName,
   ThreadId,
   type ThreadGroup,
   type ThreadHierarchyRole,
+  type ThreadPullRequestLink,
+  type ThreadPullRequestWatch,
 } from "@deva/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -17,8 +21,11 @@ import {
   groupBreadcrumbPath,
   groupSubtreeIds,
   layoutThreadTopologyGraph,
+  resolveThreadCoordinationStates,
   resolveThreadHierarchy,
+  threadCoordinationStatesEqual,
   wouldCreateGroupCycle,
+  type CoordinationThreadLike,
   type HierarchyThreadLike,
 } from "./threadTopology.ts";
 
@@ -553,6 +560,455 @@ describe("threadTopology", () => {
       expect(layout.bounds.width).toBeGreaterThan(0);
       expect(layout.bounds.height).toBeGreaterThan(0);
       expect(elapsedMs).toBeLessThan(50);
+    });
+  });
+
+  describe("resolveThreadCoordinationStates", () => {
+    const PROVIDER_ID = ProviderInstanceId.make("codex");
+    const RUN_ID = RunId.make("run-1");
+
+    function makeRuntime(
+      status: NonNullable<CoordinationThreadLike["runtime"]>["status"],
+      overrides: Partial<NonNullable<CoordinationThreadLike["runtime"]>> = {},
+    ): NonNullable<CoordinationThreadLike["runtime"]> {
+      return {
+        status,
+        activeRunId: status === "running" || status === "preparing" ? RUN_ID : null,
+        providerInstanceId: PROVIDER_ID,
+        providerName: "Codex",
+        lastError: status === "failed" ? "boom" : null,
+        updatedAt: "2026-06-01T12:00:00.000Z",
+        ...overrides,
+      };
+    }
+
+    function makePrLink(
+      number: number,
+      watch?: Partial<ThreadPullRequestWatch>,
+      source: ThreadPullRequestLink["source"] = "created",
+    ): ThreadPullRequestLink {
+      return {
+        host: "github.com",
+        repository: "deva/deva-code",
+        number,
+        url: `https://github.com/deva/deva-code/pull/${number}`,
+        source,
+        linkedAt: "2026-06-01T10:00:00.000Z",
+        snapshot: null,
+        stack: null,
+        ...(watch
+          ? {
+              watch: {
+                startedAt: "2026-06-01T10:00:00.000Z",
+                headSha: "abc123",
+                failedChecks: [],
+                passed: false,
+                passedChecks: [],
+                remarksThrough: "2026-06-01T10:00:00.000Z",
+                remarkIds: [],
+                conflicting: false,
+                wakes: 0,
+                ...watch,
+              },
+            }
+          : {}),
+      };
+    }
+
+    function makeCoordThread(
+      id: string,
+      overrides: Partial<CoordinationThreadLike> = {},
+    ): CoordinationThreadLike {
+      return {
+        environmentId: ENV_A,
+        id: ThreadId.make(id),
+        title: `Thread ${id}`,
+        createdAt: "2026-06-01T10:00:00.000Z",
+        archivedAt: null,
+        deletedAt: null,
+        settledOverride: null,
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        pendingSubagentRequest: null,
+        runtime: null,
+        latestRun: null,
+        pullRequests: [],
+        ...overrides,
+      };
+    }
+
+    it("resolves all 6 coordination statuses with exact precedence", () => {
+      const parentAttention = makeCoordThread("p-attn", {
+        runtime: makeRuntime("running"),
+      });
+      const childApproval = makeCoordThread("c-approval", {
+        hierarchyParentThreadId: parentAttention.id,
+        hasPendingApprovals: true,
+      });
+
+      const parentWorking = makeCoordThread("p-working", {
+        runtime: makeRuntime("running"),
+      });
+      const childWorkingForParent = makeCoordThread("c-working", {
+        hierarchyParentThreadId: parentWorking.id,
+        runtime: makeRuntime("running"),
+      });
+
+      const parentWaitingOnChild = makeCoordThread("p-waiting");
+      const childBusy = makeCoordThread("c-busy", {
+        hierarchyParentThreadId: parentWaitingOnChild.id,
+        runtime: makeRuntime("preparing"),
+      });
+
+      const parentBlockedWait = makeCoordThread("p-blocked", {
+        blockedOnThreadWait: true,
+      });
+
+      const parentWaitingOnPr = makeCoordThread("p-pr", {
+        pullRequests: [
+          makePrLink(101, { passed: false }),
+          makePrLink(102, { passed: true, failedChecks: ["ci/test"] }),
+          makePrLink(103, { passed: true, conflicting: true }),
+          makePrLink(104, { passed: true }),
+          makePrLink(105, { passed: false }, "stack-dismissed"),
+        ],
+      });
+
+      const settledWithPr = makeCoordThread("p-settled", {
+        settledOverride: "settled",
+        pullRequests: [makePrLink(201, { passed: false })],
+      });
+
+      const idleThread = makeCoordThread("p-idle");
+
+      const states = resolveThreadCoordinationStates([
+        parentAttention,
+        childApproval,
+        parentWorking,
+        childWorkingForParent,
+        parentWaitingOnChild,
+        childBusy,
+        parentBlockedWait,
+        parentWaitingOnPr,
+        settledWithPr,
+        idleThread,
+      ]);
+
+      // 1. child_needs_attention beats parent working
+      expect(states.get(`${ENV_A}:p-attn`)).toEqual({
+        status: "child_needs_attention",
+        runningChildCount: 0,
+        attentionChildCount: 1,
+        totalActiveChildCount: 1,
+        watchedPullRequestCount: 0,
+        activeChildren: [
+          {
+            threadKey: `${ENV_A}:c-approval`,
+            title: "Thread c-approval",
+            status: "needs_attention",
+            reason: "approval",
+          },
+        ],
+      });
+
+      // 2. parent working beats waiting_on_children while still tracking runningChildCount
+      expect(states.get(`${ENV_A}:p-working`)).toEqual({
+        status: "working",
+        runningChildCount: 1,
+        attentionChildCount: 0,
+        totalActiveChildCount: 1,
+        watchedPullRequestCount: 0,
+        activeChildren: [
+          {
+            threadKey: `${ENV_A}:c-working`,
+            title: "Thread c-working",
+            status: "working",
+            reason: "working",
+          },
+        ],
+      });
+
+      // 3. waiting_on_children via running child or blockedOnThreadWait
+      expect(states.get(`${ENV_A}:p-waiting`)?.status).toBe("waiting_on_children");
+      expect(states.get(`${ENV_A}:p-waiting`)?.runningChildCount).toBe(1);
+      expect(states.get(`${ENV_A}:p-blocked`)?.status).toBe("waiting_on_children");
+
+      // 4. waiting_on_pr counts only visible pending/failing/conflicting watched PRs (101, 102, 103)
+      expect(states.get(`${ENV_A}:p-pr`)?.status).toBe("waiting_on_pr");
+      expect(states.get(`${ENV_A}:p-pr`)?.watchedPullRequestCount).toBe(3);
+
+      // 5. settled ignores waiting_on_pr
+      expect(states.get(`${ENV_A}:p-settled`)?.status).toBe("settled");
+      expect(states.get(`${ENV_A}:p-settled`)?.watchedPullRequestCount).toBe(1);
+
+      // 6. idle
+      expect(states.get(`${ENV_A}:p-idle`)?.status).toBe("idle");
+    });
+
+    it("rolls up transitively across Owner -> Orch -> Build tiers, subagents, and cross-env delegations", () => {
+      const owner = makeCoordThread("owner", { title: "Owner: release" });
+      const orch = makeCoordThread("orch", {
+        title: "Orch: topology",
+        hierarchyParentThreadId: owner.id,
+      });
+      const build = makeCoordThread("build", {
+        title: "Build: indicators",
+        hierarchyParentThreadId: orch.id,
+        runtime: makeRuntime("running"),
+      });
+      const subagent = makeCoordThread("sub", {
+        title: "Subagent: lint",
+        lineage: { parentThreadId: build.id, relationshipToParent: "subagent" },
+        hasPendingUserInput: true,
+      });
+      const delegated = makeCoordThread("del", {
+        environmentId: ENV_B,
+        title: "Remote: test",
+        delegatedFrom: { environmentId: ENV_A, threadId: orch.id },
+        runtime: makeRuntime("idle"),
+      });
+
+      const states = resolveThreadCoordinationStates([owner, orch, build, subagent, delegated]);
+
+      const ownerState = states.get(`${ENV_A}:owner`)!;
+      expect(ownerState.status).toBe("child_needs_attention");
+      expect(ownerState.attentionChildCount).toBe(1);
+      expect(ownerState.runningChildCount).toBe(2);
+      expect(ownerState.totalActiveChildCount).toBe(3);
+      expect(ownerState.activeChildren).toEqual([
+        {
+          threadKey: `${ENV_A}:sub`,
+          title: "Subagent: lint",
+          status: "needs_attention",
+          reason: "input",
+        },
+        {
+          threadKey: `${ENV_A}:build`,
+          title: "Build: indicators",
+          status: "working",
+          reason: "working",
+        },
+        {
+          threadKey: `${ENV_B}:del`,
+          title: "Remote: test",
+          status: "waiting",
+          reason: "waiting",
+        },
+      ]);
+
+      const orchState = states.get(`${ENV_A}:orch`)!;
+      expect(orchState.status).toBe("child_needs_attention");
+      expect(orchState.totalActiveChildCount).toBe(3);
+    });
+
+    it("excludes forks, settled children, archived children, and deleted children", () => {
+      const parent = makeCoordThread("parent");
+      const lineageFork = makeCoordThread("fork-1", {
+        lineage: { parentThreadId: parent.id, relationshipToParent: "fork" },
+        hasPendingApprovals: true,
+      });
+      const runFork = makeCoordThread("fork-2", {
+        forkedFrom: { type: "run", threadId: parent.id, runId: RUN_ID },
+        runtime: makeRuntime("running"),
+      });
+      const settledChild = makeCoordThread("settled-child", {
+        hierarchyParentThreadId: parent.id,
+        settledOverride: "settled",
+        hasPendingApprovals: true,
+      });
+      const archivedChild = makeCoordThread("archived-child", {
+        hierarchyParentThreadId: parent.id,
+        archivedAt: "2026-06-01T11:00:00.000Z",
+        runtime: makeRuntime("running"),
+      });
+      const deletedChild = makeCoordThread("deleted-child", {
+        hierarchyParentThreadId: parent.id,
+        deletedAt: "2026-06-01T11:00:00.000Z",
+        hasPendingUserInput: true,
+      });
+
+      const states = resolveThreadCoordinationStates([
+        parent,
+        lineageFork,
+        runFork,
+        settledChild,
+        archivedChild,
+        deletedChild,
+      ]);
+
+      expect(states.has(`${ENV_A}:archived-child`)).toBe(false);
+      expect(states.has(`${ENV_A}:deleted-child`)).toBe(false);
+      expect(states.get(`${ENV_A}:parent`)).toEqual({
+        status: "idle",
+        runningChildCount: 0,
+        attentionChildCount: 0,
+        totalActiveChildCount: 0,
+        watchedPullRequestCount: 0,
+        activeChildren: [],
+      });
+    });
+
+    it("applies pendingSubagentRequest and runningSubagentCount shell-summary fallbacks", () => {
+      const withPendingSubagent = makeCoordThread("p-sub-req", {
+        pendingSubagentRequest: "approval",
+      });
+      const withRunningSubagents = makeCoordThread("p-sub-run", {
+        runningSubagentCount: 3,
+      });
+      const withPartialChildren = makeCoordThread("p-partial", {
+        runningSubagentCount: 4,
+      });
+      const visibleChild = makeCoordThread("c-vis", {
+        hierarchyParentThreadId: withPartialChildren.id,
+        runtime: makeRuntime("running"),
+      });
+
+      const states = resolveThreadCoordinationStates([
+        withPendingSubagent,
+        withRunningSubagents,
+        withPartialChildren,
+        visibleChild,
+      ]);
+
+      expect(states.get(`${ENV_A}:p-sub-req`)?.status).toBe("child_needs_attention");
+      expect(states.get(`${ENV_A}:p-sub-req`)?.attentionChildCount).toBe(1);
+      expect(states.get(`${ENV_A}:p-sub-req`)?.totalActiveChildCount).toBe(1);
+
+      expect(states.get(`${ENV_A}:p-sub-run`)?.status).toBe("waiting_on_children");
+      expect(states.get(`${ENV_A}:p-sub-run`)?.runningChildCount).toBe(3);
+      expect(states.get(`${ENV_A}:p-sub-run`)?.totalActiveChildCount).toBe(3);
+
+      expect(states.get(`${ENV_A}:p-partial`)?.status).toBe("waiting_on_children");
+      expect(states.get(`${ENV_A}:p-partial`)?.runningChildCount).toBe(4);
+      expect(states.get(`${ENV_A}:p-partial`)?.totalActiveChildCount).toBe(4);
+    });
+
+    it("survives parent cycles safely without self-counting or infinite recursion", () => {
+      const cycA = makeCoordThread("cyc-a", {
+        hierarchyParentThreadId: ThreadId.make("cyc-b"),
+        runtime: makeRuntime("running"),
+      });
+      const cycB = makeCoordThread("cyc-b", {
+        hierarchyParentThreadId: ThreadId.make("cyc-a"),
+      });
+      const selfCyc = makeCoordThread("self-cyc", {
+        hierarchyParentThreadId: ThreadId.make("self-cyc"),
+        runtime: makeRuntime("running"),
+      });
+
+      const states = resolveThreadCoordinationStates([cycA, cycB, selfCyc]);
+
+      expect(states.get(`${ENV_A}:cyc-b`)?.status).toBe("waiting_on_children");
+      expect(states.get(`${ENV_A}:cyc-b`)?.runningChildCount).toBe(1);
+      expect(states.get(`${ENV_A}:cyc-a`)?.status).toBe("working");
+      expect(states.get(`${ENV_A}:cyc-a`)?.runningChildCount).toBe(0);
+      expect(states.get(`${ENV_A}:self-cyc`)?.status).toBe("working");
+      expect(states.get(`${ENV_A}:self-cyc`)?.runningChildCount).toBe(0);
+    });
+
+    it("orders activeChildren deterministically and respects lastVisitedAtByKey for seen failures", () => {
+      const parent = makeCoordThread("parent");
+      const waitingZ = makeCoordThread("w-z", {
+        title: "Zeta wait",
+        hierarchyParentThreadId: parent.id,
+        runtime: makeRuntime("idle"),
+      });
+      const workingB = makeCoordThread("work-b", {
+        title: "Beta build",
+        hierarchyParentThreadId: parent.id,
+        runtime: makeRuntime("running"),
+      });
+      const workingA = makeCoordThread("work-a", {
+        title: "Alpha build",
+        hierarchyParentThreadId: parent.id,
+        runtime: makeRuntime("running"),
+      });
+      const attentionUnseenFail = makeCoordThread("fail-unseen", {
+        title: "Omega failed",
+        hierarchyParentThreadId: parent.id,
+        runtime: makeRuntime("failed"),
+        latestRun: {
+          runId: RUN_ID,
+          status: "failed",
+          requestedAt: "2026-06-01T11:00:00.000Z",
+          startedAt: "2026-06-01T11:00:00.000Z",
+          completedAt: "2026-06-01T11:05:00.000Z",
+          assistantMessageId: null,
+        },
+      });
+      const attentionLimited = makeCoordThread("limit-a", {
+        title: "Alpha limited",
+        hierarchyParentThreadId: parent.id,
+        runtime: makeRuntime("failed", { lastErrorClass: "usage_limit" }),
+      });
+
+      const beforeVisit = resolveThreadCoordinationStates(
+        [parent, waitingZ, workingB, workingA, attentionUnseenFail, attentionLimited],
+        {
+          lastVisitedAtByKey: {
+            [`${ENV_A}:fail-unseen`]: "2026-06-01T11:00:00.000Z",
+          },
+        },
+      );
+      expect(
+        beforeVisit.get(`${ENV_A}:parent`)?.activeChildren.map((c) => [c.title, c.reason]),
+      ).toEqual([
+        ["Alpha limited", "limited"],
+        ["Omega failed", "failed"],
+        ["Alpha build", "working"],
+        ["Beta build", "working"],
+        ["Zeta wait", "waiting"],
+      ]);
+
+      // Once visited after failure completedAt, the seen failure settles out of attentionChildren.
+      const afterVisit = resolveThreadCoordinationStates(
+        [parent, waitingZ, workingB, workingA, attentionUnseenFail, attentionLimited],
+        {
+          lastVisitedAtByKey: {
+            [`${ENV_A}:fail-unseen`]: "2026-06-01T11:10:00.000Z",
+          },
+        },
+      );
+      expect(afterVisit.get(`${ENV_A}:parent`)?.attentionChildCount).toBe(1);
+      expect(afterVisit.get(`${ENV_A}:parent`)?.activeChildren.map((c) => c.title)).toEqual([
+        "Alpha limited",
+        "Alpha build",
+        "Beta build",
+        "Zeta wait",
+      ]);
+    });
+
+    it("compares coordination states accurately with threadCoordinationStatesEqual", () => {
+      const a = {
+        status: "waiting_on_children" as const,
+        runningChildCount: 1,
+        attentionChildCount: 0,
+        totalActiveChildCount: 1,
+        watchedPullRequestCount: 0,
+        activeChildren: [
+          {
+            threadKey: `${ENV_A}:c1`,
+            title: "Child 1",
+            status: "working" as const,
+            reason: "working" as const,
+          },
+        ],
+      };
+      const b = {
+        ...a,
+        activeChildren: [{ ...a.activeChildren[0]! }],
+      };
+      const c = {
+        ...a,
+        activeChildren: [{ ...a.activeChildren[0]!, title: "Child 1 renamed" }],
+      };
+
+      expect(threadCoordinationStatesEqual(undefined, undefined)).toBe(true);
+      expect(threadCoordinationStatesEqual(a, undefined)).toBe(false);
+      expect(threadCoordinationStatesEqual(a, b)).toBe(true);
+      expect(threadCoordinationStatesEqual(a, c)).toBe(false);
+      expect(threadCoordinationStatesEqual(a, { ...a, status: "idle" })).toBe(false);
+      expect(threadCoordinationStatesEqual(a, { ...a, watchedPullRequestCount: 1 })).toBe(false);
     });
   });
 });

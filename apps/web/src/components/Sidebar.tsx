@@ -52,7 +52,9 @@ import { activeSortKeys, sortSettledThreads } from "@deva/client-runtime/state/t
 import {
   buildThreadGroupTree,
   flattenGroupTreeForSection,
+  resolveThreadCoordinationStates,
   resolveThreadHierarchy,
+  type ThreadCoordinationState,
 } from "@deva/client-runtime/state/thread-topology";
 import {
   filterSearchableThreads,
@@ -463,8 +465,19 @@ function threadShellKey(thread: Pick<SidebarThreadSummary, "environmentId" | "id
   return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
 }
 
+function hasDisplayableCoordination(coordination: ThreadCoordinationState | undefined): boolean {
+  if (!coordination) return false;
+  return (
+    coordination.status === "child_needs_attention" ||
+    coordination.status === "waiting_on_children" ||
+    coordination.status === "waiting_on_pr" ||
+    (coordination.status === "working" && coordination.runningChildCount > 0)
+  );
+}
+
 function buildSidebarHierarchyCues(
   threads: readonly EnvironmentThreadShell[],
+  coordinationByThreadKey: ReadonlyMap<string, ThreadCoordinationState>,
 ): ReadonlyMap<string, SidebarThreadHierarchyCue> {
   const index = resolveThreadHierarchy(threads, { includeSubagents: false });
   const cues = new Map<string, SidebarThreadHierarchyCue>();
@@ -481,12 +494,21 @@ function buildSidebarHierarchyCues(
         childCount += 1;
       }
     }
-    if (!hasParent && childCount === 0 && node.hierarchyRole === null) continue;
+    const coordination = coordinationByThreadKey.get(key);
+    if (
+      !hasParent &&
+      childCount === 0 &&
+      node.hierarchyRole === null &&
+      !hasDisplayableCoordination(coordination)
+    ) {
+      continue;
+    }
     cues.set(key, {
       hasParent,
       parentTitle,
       childCount,
       role: node.hierarchyRole,
+      coordination,
     });
   }
   return cues;
@@ -1148,6 +1170,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const projectGroupsRef = useRef(projectGroups);
   const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
+  const localLastVisitedAtById = useUiStateStore((store) => store.threadLastVisitedAtById);
   const allProjectSnapshotsReady = useAllEnvironmentProjectSnapshotsReady();
   const allProjectConfigsReady = useAtomValue(environmentProjects.projectConfigsReadyAtom);
   // Hold dropped rows until server placement is confirmed; block another pickup from replacing the hold.
@@ -4117,8 +4140,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       dragState === null || isContextDrag
                         ? undefined
                         : groupOutlines.get(dragState.activeKey);
+                    const coordinationByThreadKey = resolveThreadCoordinationStates(threads, {
+                      lastVisitedAtByKey: localLastVisitedAtById,
+                    });
                     const hierarchyCueByKey = buildSidebarHierarchyCues(
                       filterVisibleThreadListThreads(threads, { delegatedUnderParent }),
+                      coordinationByThreadKey,
                     );
                     const renderThreadRow = (
                       thread: EnvironmentThreadShell,
@@ -4332,6 +4359,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           <SidebarThreadGroup
                             key={outline.id}
                             outline={outline}
+                            coordinationByThreadKey={coordinationByThreadKey}
                             tint={groupTintEnabled ? groupIconColor(outline.group.icon) : undefined}
                             canEdit={canOperateThreads(outline.members)}
                             canSettle={canOperateThreads(outline.members, true)}

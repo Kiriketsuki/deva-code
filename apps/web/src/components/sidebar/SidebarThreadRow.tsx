@@ -31,6 +31,7 @@ import {
   workingDurationShownMs,
 } from "@deva/client-runtime/state/models";
 import { scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environment";
+import type { ThreadCoordinationState } from "@deva/client-runtime/state/thread-topology";
 import { secondTick, toServerClock } from "@deva/client-runtime/clock";
 import {
   AuthOrchestrationOperateScope,
@@ -154,6 +155,8 @@ import { InlineButton } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
+import { CoordinationTooltipContent } from "../topology/coordinationPresentation";
 import {
   SidebarThreadHostPressureIcon,
   SidebarThreadHostPressureLine,
@@ -870,6 +873,7 @@ export interface SidebarThreadHierarchyCue {
   readonly parentTitle: string | null;
   readonly childCount: number;
   readonly role: ThreadHierarchyRole | null;
+  readonly coordination?: ThreadCoordinationState | undefined;
 }
 
 const HIERARCHY_ROLE_LABELS: Record<ThreadHierarchyRole, string | Msg> = {
@@ -1545,6 +1549,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         ) : null}
       </span>
     ) : null;
+  const coordination = hierarchyCue?.coordination;
   const hierarchyChildrenLabel =
     hierarchyCue && hierarchyCue.childCount > 0
       ? gt`${plural(
@@ -1555,8 +1560,144 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           },
         )}`
       : null;
+  const coordinationAttentionLabel =
+    coordination?.status === "child_needs_attention"
+      ? gt`${plural(
+          { count: coordination.attentionChildCount },
+          {
+            one: "Child needs you",
+            other: part`${{ count: coordination.attentionChildCount }} children need you`,
+          },
+        )}`
+      : null;
+  const coordinationWaitingLabel =
+    coordination?.status === "waiting_on_children"
+      ? coordination.runningChildCount > 0
+        ? gt`Waiting · ${{ count: coordination.runningChildCount }}`
+        : gt`Waiting`
+      : null;
+  const coordinationWaitingTooltipHeading =
+    coordination?.status === "waiting_on_children"
+      ? coordination.runningChildCount > 0
+        ? gt`${plural(
+            { count: coordination.runningChildCount },
+            {
+              one: part`Waiting on ${{ count: coordination.runningChildCount }} active child`,
+              other: part`Waiting on ${{ count: coordination.runningChildCount }} active children`,
+            },
+          )}`
+        : gt`Waiting on child threads`
+      : null;
+  const coordinationWorkingTooltipHeading =
+    coordination?.status === "working" && coordination.runningChildCount > 0
+      ? gt`${plural(
+          { count: coordination.totalActiveChildCount },
+          {
+            one: part`Working alongside ${{ count: coordination.totalActiveChildCount }} active child`,
+            other: part`Working alongside ${{ count: coordination.totalActiveChildCount }} active children`,
+          },
+        )}`
+      : null;
+  const coordinationPrLabel = coordination?.status === "waiting_on_pr" ? gt`Waiting on PR` : null;
+  const coordinationPrTooltip =
+    coordination?.status === "waiting_on_pr"
+      ? gt`${plural(
+          { count: coordination.watchedPullRequestCount },
+          {
+            one: "Waiting on watched PR checks",
+            other: part`Waiting on ${{ count: coordination.watchedPullRequestCount }} watched PRs`,
+          },
+        )}`
+      : null;
   const hierarchyChildrenPill =
-    hierarchyCue && hierarchyCue.childCount > 0 && hierarchyChildrenLabel ? (
+    coordination?.status === "child_needs_attention" && coordinationAttentionLabel ? (
+      <SharedTooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={coordinationAttentionLabel}
+            data-testid="sidebar-coordination-pill"
+            data-coordination-status="child_needs_attention"
+            className="inline-flex shrink-0 items-center gap-1 rounded bg-warning/15 px-1.5 py-px text-3xs leading-tight font-medium text-warning-foreground tabular-nums"
+          />
+        }
+        side="top"
+        label={
+          <CoordinationTooltipContent
+            heading={coordinationAttentionLabel}
+            activeChildren={coordination.activeChildren}
+          />
+        }
+      >
+        <CircleAlertIcon aria-hidden className="size-2.5 shrink-0" />
+        <span aria-hidden>{coordinationAttentionLabel}</span>
+      </SharedTooltipTrigger>
+    ) : coordination?.status === "waiting_on_children" &&
+      coordinationWaitingLabel &&
+      coordinationWaitingTooltipHeading ? (
+      <SharedTooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={coordinationWaitingTooltipHeading}
+            data-testid="sidebar-coordination-pill"
+            data-coordination-status="waiting_on_children"
+            className="inline-flex shrink-0 items-center gap-1 rounded bg-info/12 px-1.5 py-px text-3xs leading-tight font-medium text-info-foreground tabular-nums"
+          />
+        }
+        side="top"
+        label={
+          <CoordinationTooltipContent
+            heading={coordinationWaitingTooltipHeading}
+            activeChildren={coordination.activeChildren}
+          />
+        }
+      >
+        <ClockIcon aria-hidden className="size-2.5 shrink-0" />
+        <span aria-hidden>{coordinationWaitingLabel}</span>
+      </SharedTooltipTrigger>
+    ) : coordination?.status === "working" &&
+      coordination.runningChildCount > 0 &&
+      coordinationWorkingTooltipHeading ? (
+      <SharedTooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={coordinationWorkingTooltipHeading}
+            data-testid="sidebar-coordination-pill"
+            data-coordination-status="working"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-info/12 px-1 py-px text-3xs leading-tight font-medium text-info-foreground tabular-nums"
+          />
+        }
+        side="top"
+        label={
+          <CoordinationTooltipContent
+            heading={coordinationWorkingTooltipHeading}
+            activeChildren={coordination.activeChildren}
+          />
+        }
+      >
+        <GitForkIcon aria-hidden className="size-2.5 shrink-0" />
+        <span aria-hidden>{coordination.totalActiveChildCount}</span>
+      </SharedTooltipTrigger>
+    ) : coordination?.status === "waiting_on_pr" && coordinationPrLabel && coordinationPrTooltip ? (
+      <SharedTooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={coordinationPrTooltip}
+            data-testid="sidebar-coordination-pill"
+            data-coordination-status="waiting_on_pr"
+            className="inline-flex shrink-0 items-center gap-1 rounded bg-muted/70 px-1.5 py-px text-3xs leading-tight font-medium text-secondary-label tabular-nums"
+          />
+        }
+        side="top"
+        label={coordinationPrTooltip}
+      >
+        <PullRequestGlyph.pullRequest aria-hidden className="size-2.5 shrink-0" />
+        <span aria-hidden>{coordinationPrLabel}</span>
+      </SharedTooltipTrigger>
+    ) : hierarchyCue && hierarchyCue.childCount > 0 && hierarchyChildrenLabel ? (
       <SharedTooltipTrigger
         render={
           <span

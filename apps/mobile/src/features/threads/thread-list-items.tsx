@@ -1,5 +1,8 @@
 import type { ThreadGroupRow } from "@deva/client-runtime/state/thread-groups";
-import { formatGroupBreadcrumb } from "@deva/client-runtime/state/thread-topology";
+import {
+  formatGroupBreadcrumb,
+  type ThreadCoordinationState,
+} from "@deva/client-runtime/state/thread-topology";
 import { useAtomValue } from "@effect/atom-react";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ThreadRowProviderInstance } from "./thread-provider-instance";
@@ -1293,12 +1296,69 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
   );
 });
 
+/** Static coordination badge for parent rows (no looping animations). */
+function ThreadCoordinationBadge(props: {
+  readonly status: "child_needs_attention" | "waiting_on_children" | "waiting_on_pr";
+  readonly label: string;
+  readonly selected: boolean;
+}) {
+  const { status, label, selected } = props;
+  const icon: AppSymbolName =
+    status === "child_needs_attention"
+      ? "exclamationmark.circle.fill"
+      : status === "waiting_on_children"
+        ? "clock"
+        : PullRequestGlyph.pullRequest;
+  const bgClassName = selected
+    ? "bg-user-bubble-foreground/15"
+    : status === "child_needs_attention"
+      ? "bg-warning-foreground/15"
+      : status === "waiting_on_children"
+        ? "bg-adaptive-sky-600-400/15"
+        : "bg-foreground-muted/15";
+  const textClassName = selected
+    ? selectedThreadRowColors.foregroundClassName
+    : status === "child_needs_attention"
+      ? "text-warning-foreground"
+      : status === "waiting_on_children"
+        ? "text-adaptive-sky-600-400"
+        : "text-foreground-muted";
+  const tintClassName = selected
+    ? selectedThreadRowColors.iconTintClassName
+    : status === "child_needs_attention"
+      ? "accent-warning-foreground"
+      : status === "waiting_on_children"
+        ? "accent-adaptive-sky-600-400"
+        : "accent-foreground-muted";
+  return (
+    <View
+      testID={`thread-coordination-badge-${status}`}
+      className={cn("flex-row items-center gap-1 rounded-md px-1.5 py-0.5", bgClassName)}
+    >
+      <SymbolView
+        name={icon}
+        size={11}
+        tintColorClassName={tintClassName}
+        type="monochrome"
+        weight="semibold"
+      />
+      <Text
+        className={cn("text-3xs font-t3-semibold tabular-nums", textClassName)}
+        numberOfLines={1}
+      >
+        {label}
+      </Text>
+    </View>
+  );
+}
+
 export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly outline?: ThreadGroupRow | undefined;
   /** The last row under its group's heading: the connector ends here. */
   readonly groupEnd?: boolean;
   /** The group holds the selected thread, which brightens its connector. */
   readonly groupActive?: boolean;
+  readonly coordination?: ThreadCoordinationState | undefined;
   readonly thread: EnvironmentThreadShell;
   readonly variant: ThreadListVariant;
   readonly hasQueuedMessages?: boolean;
@@ -1498,6 +1558,22 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             },
           )}`
         : null;
+  const coordinationStatus =
+    props.coordination?.status === "child_needs_attention" ||
+    props.coordination?.status === "waiting_on_children" ||
+    props.coordination?.status === "waiting_on_pr"
+      ? props.coordination.status
+      : null;
+  const coordinationBadgeLabel =
+    coordinationStatus === "child_needs_attention"
+      ? gt`Child needs you`
+      : coordinationStatus === "waiting_on_children"
+        ? (props.coordination?.runningChildCount ?? 0) > 0
+          ? gt`Waiting · ${{ count: props.coordination!.runningChildCount }}`
+          : gt`Waiting`
+        : coordinationStatus === "waiting_on_pr"
+          ? gt`Waiting on PR`
+          : null;
   const baseAccessibilityLabel = threadListRowAccessibilityLabel(
     {
       title: thread.title,
@@ -1512,10 +1588,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     },
     m,
   );
-  const rowAccessibilityLabel =
-    hostPressure === null
-      ? baseAccessibilityLabel
-      : `${baseAccessibilityLabel}, ${hostPressure.title}`;
+  const rowAccessibilityLabel = [
+    baseAccessibilityLabel,
+    coordinationBadgeLabel,
+    hostPressure?.title ?? null,
+  ]
+    .filter(Boolean)
+    .join(", ");
 
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const markThreadUnread = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
@@ -2244,7 +2323,19 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   };
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
-  const hasTopTrailing = Boolean(props.hasQueuedMessages || showPinIndicator || hostPressure);
+  const coordinationBadge =
+    !pendingSync && coordinationStatus !== null && coordinationBadgeLabel !== null ? (
+      <ThreadCoordinationBadge
+        status={coordinationStatus}
+        label={coordinationBadgeLabel}
+        selected={selected}
+      />
+    ) : null;
+  const hideDuplicateWaitingStatus =
+    coordinationStatus === "waiting_on_children" && status === "waiting";
+  const hasTopTrailing = Boolean(
+    coordinationBadge || props.hasQueuedMessages || showPinIndicator || hostPressure,
+  );
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
   ) : showsWoke ? (
@@ -2253,7 +2344,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       selected={selected}
       value={{ kind: "woke", onDismiss: handleAcknowledgeWoke }}
     />
-  ) : statusEntry ? (
+  ) : statusEntry && !hideDuplicateWaitingStatus ? (
     <ThreadRowStatus
       environmentId={thread.environmentId}
       selected={selected}
@@ -2333,6 +2424,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       topTrailing={
         hasTopTrailing ? (
           <>
+            {coordinationBadge}
             {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
             {showPinIndicator ? (
               <SymbolView
@@ -2605,6 +2697,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
               />
             ) : null}
           </View>
+          {coordinationBadge}
           {showPinIndicator ? (
             <SymbolView
               name="pin"

@@ -19899,6 +19899,27 @@
   "ed6d7d499e49f776": ", working",
   "e2d530b6975f1016": "Dismiss provider update notice",
   "3cef7762c22f5fb1": "Dismiss until provider status changes",
+  "3c1908fc69e8b3dc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Child needs you",
+        "other": [["count"], " children need you"]
+      }
+    ]
+  ],
+  "024296ff46346f62": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Waiting on ", ["count"], " active child"],
+        "other": ["Waiting on ", ["count"], " active children"]
+      }
+    ]
+  ],
+  "415f02059dc90169": "Waiting on child threads",
   "47369da9d8cd311e": "Pinned to top of parent group",
   "0d3c18666db35887": ["Group actions for ", ["name"]],
   "517ae0d5956ec359": "Pinned to top of parent group",
@@ -19979,6 +20000,28 @@
       {
         "one": [["count"], " child thread"],
         "other": [["count"], " child threads"]
+      }
+    ]
+  ],
+  "9bd9931c913fc285": ["Waiting · ", ["count"]],
+  "3e07f72c15377ee1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Working alongside ", ["count"], " active child"],
+        "other": ["Working alongside ", ["count"], " active children"]
+      }
+    ]
+  ],
+  "436a67f9af336f99": "Waiting on PR",
+  "b8658ebee14ec82c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Waiting on watched PR checks",
+        "other": ["Waiting on ", ["count"], " watched PRs"]
       }
     ]
   ],
@@ -20484,7 +20527,37 @@
     " again from the update button."
   ],
   "9e415f0ae5ad30e1": "Provider update interrupted",
+  "346f99d10a7809bc": "Approval",
+  "0b65c0e029ad4005": "Input",
+  "fd002c63d36eab79": "Needs you",
+  "8ab62bc4102e401c": "Failed",
+  "8c2e383b2b132e30": "Limited",
+  "e2f49e782ec9fb6f": "Working",
+  "9c9a1d28712e2839": "Waiting",
+  "91df5cdc9f347427": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["+", ["count"], " more child"],
+        "other": ["+", ["count"], " more children"]
+      }
+    ]
+  ],
   "05067e246fb1c71e": [["title"], " (", ["status"], ")"],
+  "60e714ac123f91fd": ["Child needs you · ", ["count"]],
+  "6fd6b70e9a4a8bf0": "Child needs you",
+  "a3220694b3fc4e35": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Waiting · ", ["count"], " child"],
+        "other": ["Waiting · ", ["count"], " children"]
+      }
+    ]
+  ],
+  "80d9bd73a4cd5cb5": "Waiting on children",
   "0a5ad5a705e64c32": "Ready",
   "30ff4bdce0b555f6": "All groups",
   "d5d6d66bbd43a0e3": [
