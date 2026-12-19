@@ -408,7 +408,9 @@ export function resolveSidebarDropTarget(
       firstUnpinned += 1;
     }
     const clampedAt = activeInTargetPinned
-      ? Math.min(Math.max(at, groupStart), firstUnpinned)
+      ? section === "active"
+        ? activeIndex
+        : Math.min(Math.max(at, groupStart), firstUnpinned)
       : Math.min(Math.max(at, firstUnpinned), groupEnd);
     if (clampedAt !== at) {
       at = clampedAt;
