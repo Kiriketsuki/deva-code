@@ -8,14 +8,18 @@ import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
 import type { EnvironmentTemplateId } from "@deva/contracts";
 import {
   listEnvironmentTemplates,
+  resolveEffectiveEnvironmentTemplate,
   resolveEffectiveEnvironmentTemplateId,
 } from "@deva/shared/environmentTemplates";
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import {
+  buildDraftThreadToolOverrides,
+  buildNextThreadSkillOverrides,
   buildNextThreadToolOverrides,
   countKnownProviderSkills,
 } from "./settings/templatesSettings.logic";
 import type { ComposerTemplatePickerConfig } from "./chat/CompactComposerControlsMenu";
+import type { ComposerJitSkillUnlockConfig } from "./chat/JitSkillUnlockBar";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
   draftRuntimeModeLimitsInstance,
@@ -3604,15 +3608,15 @@ export default function ChatView(props: ChatViewProps) {
     templateSettingsSource,
     activeProject?.id ?? null,
   );
-  const effectiveTemplateId = resolveEffectiveEnvironmentTemplateId(
+  const effectiveThreadToolOverrides = isServerThread
+    ? activeThreadShell?.toolOverrides
+    : buildDraftThreadToolOverrides(draftThread);
+  const effectiveTemplate = resolveEffectiveEnvironmentTemplate(
     templateSettingsSource,
     activeProject?.id ?? null,
-    isServerThread
-      ? activeThreadShell?.toolOverrides
-      : draftThread?.templateId
-        ? { templateId: draftThread.templateId }
-        : undefined,
+    effectiveThreadToolOverrides,
   );
+  const effectiveTemplateId = effectiveTemplate.id;
   const isTemplateSwitchBlockedByRunningWork =
     isServerThread &&
     (phase === "running" ||
@@ -3621,6 +3625,11 @@ export default function ChatView(props: ChatViewProps) {
     ? gt`This connection cannot change threads.`
     : isTemplateSwitchBlockedByRunningWork
       ? gt`Environment template can be changed once current work finishes.`
+      : undefined;
+  const jitSkillPinDisabledReason = !canOperateThread
+    ? gt`This connection cannot change threads.`
+    : isTemplateSwitchBlockedByRunningWork
+      ? gt`Thread skills can be pinned once current work finishes.`
       : undefined;
   const handleSelectTemplate = (nextTemplateId: EnvironmentTemplateId) => {
     if (!canOperateThread) return;
@@ -3654,6 +3663,43 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const handleSelectTemplateStable = useStableCallback(handleSelectTemplate);
+  const handleKeepJitSkillForThread = (skillName: string) => {
+    if (!canOperateThread) return;
+    if (!isServerThread) {
+      const currentDraft =
+        useComposerDraftStore.getState().getDraftThread(composerDraftTarget) ?? draftThread;
+      const nextOverrides = buildNextThreadSkillOverrides({
+        currentOverrides: buildDraftThreadToolOverrides(currentDraft),
+        skillName,
+      });
+      setDraftThreadContext(composerDraftTarget, {
+        skillOverrides: nextOverrides.skills ?? null,
+      });
+      return;
+    }
+    if (isTemplateSwitchBlockedByRunningWork || activeThreadId === null) return;
+    const nextOverrides = buildNextThreadSkillOverrides({
+      currentOverrides: activeThreadShell?.toolOverrides,
+      skillName,
+    });
+    void setThreadToolOverrides({
+      environmentId,
+      input: {
+        threadId: activeThreadId,
+        toolOverrides: nextOverrides,
+      },
+    }).then((result) => {
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: gt`Failed to keep skill for this thread`,
+          description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+        });
+      }
+    });
+  };
+  const handleKeepJitSkillForThreadStable = useStableCallback(handleKeepJitSkillForThread);
   const templatePicker: ComposerTemplatePickerConfig = {
     templates: availableTemplates,
     configuredMcpServerNames: templateConfiguredMcpServerNames,
@@ -3662,6 +3708,19 @@ export default function ChatView(props: ChatViewProps) {
     disabled: templateChangeDisabledReason !== undefined,
     disabledReason: templateChangeDisabledReason,
     onSelectTemplate: handleSelectTemplateStable,
+  };
+  const projectDisabledSkills =
+    activeProject?.id !== undefined
+      ? templateSettingsSource.projectSettingsOverrides[activeProject.id]?.disabledSkills
+      : undefined;
+  const jitSkillUnlock: ComposerJitSkillUnlockConfig = {
+    template: effectiveTemplate,
+    baselineDisabledSkills: templateSettingsSource.disabledSkills,
+    projectDisabledSkills,
+    threadOverrides: effectiveThreadToolOverrides,
+    disabled: jitSkillPinDisabledReason !== undefined,
+    disabledReason: jitSkillPinDisabledReason,
+    onKeepForThread: handleKeepJitSkillForThreadStable,
   };
 
   const { onResume, isResuming } = useComposerResume({
@@ -4650,6 +4709,7 @@ export default function ChatView(props: ChatViewProps) {
                                 getModelDisabledReason={getModelDisabledReason}
                                 handleRuntimeModeChange={handleRuntimeModeChangeStable}
                                 templatePicker={templatePicker}
+                                jitSkillUnlock={jitSkillUnlock}
                                 focusComposer={focusComposerStable}
                                 scheduleComposerFocus={scheduleComposerFocusStable}
                                 setThreadError={setThreadError}

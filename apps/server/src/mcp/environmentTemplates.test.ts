@@ -636,6 +636,49 @@ describe("resolveAgentTools and listAgentTools with environment templates", () =
     expect(withThread.skillPolicy?.allowedSkills).toEqual(["project-on", "thread-on"]);
     expect(withThread.fingerprint).not.toBe(withProject.fingerprint);
   });
+
+  it("supports one-turn human JIT skill unlock without mutating the base template and preserves fingerprint on already-allowed skills", () => {
+    const baseSettings: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      disabledSkills: ["globally-off"],
+    };
+    const baseSnapshot = JSON.stringify(BUILTIN_ENVIRONMENT_TEMPLATES.minimal);
+
+    // Base minimal turn: zero allowed skills, no jitUnlockedSkills
+    const baseTurn = resolveAgentTools(baseSettings, null, { templateId: "minimal" });
+    expect(baseTurn.skillPolicy?.allowedSkills).toEqual([]);
+    expect(baseTurn.skillPolicy?.jitUnlockedSkills).toBeUndefined();
+
+    // Human explicitly invokes $globally-off and $special-qa on minimal template
+    const jitTurn = resolveAgentTools(
+      baseSettings,
+      null,
+      { templateId: "minimal" },
+      { jitUnlockedSkills: ["special-qa", "globally-off"] },
+    );
+    expect(jitTurn.skillPolicy?.jitUnlockedSkills).toEqual(["globally-off", "special-qa"]);
+    expect(jitTurn.skillPolicy?.allowedSkills).toEqual(["globally-off", "special-qa"]);
+    expect(jitTurn.disabledSkills).not.toContain("globally-off");
+    expect(jitTurn.fingerprint).not.toBe(baseTurn.fingerprint);
+
+    // Base template is untouched and next turn without JIT reverts cleanly to base fingerprint
+    expect(JSON.stringify(BUILTIN_ENVIRONMENT_TEMPLATES.minimal)).toBe(baseSnapshot);
+    const nextTurn = resolveAgentTools(baseSettings, null, { templateId: "minimal" });
+    expect(nextTurn.skillPolicy?.jitUnlockedSkills).toBeUndefined();
+    expect(nextTurn.skillPolicy?.allowedSkills).toEqual([]);
+    expect(nextTurn.fingerprint).toBe(baseTurn.fingerprint);
+
+    // Mentioning a skill ALREADY allowed by browser-qa produces no JIT unlock and no fingerprint churn
+    const browserQaBase = resolveAgentTools(baseSettings, null, { templateId: "browser-qa" });
+    const browserQaSame = resolveAgentTools(
+      baseSettings,
+      null,
+      { templateId: "browser-qa" },
+      { jitUnlockedSkills: ["test-t3-app"] },
+    );
+    expect(browserQaSame.skillPolicy?.jitUnlockedSkills).toBeUndefined();
+    expect(browserQaSame.fingerprint).toBe(browserQaBase.fingerprint);
+  });
 });
 
 // ── 3. Hard 3-point enforcement for hidden toolkits & eager listing ──────────
@@ -1160,6 +1203,33 @@ describe("ProviderSessionManager session fingerprint staleness", () => {
           expect((yield* mcpSessions.read(threadId))?.tools?.toolkitVisibility?.issues).toBe(
             "eager",
           );
+
+          // Turn 4: Human-origin JIT unlock for $extra-skill exposes ONLY extra-skill for this turn!
+          const fourthRuntime = yield* manager.open({
+            threadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy,
+            jitUnlockedSkills: ["extra-skill"],
+          });
+          expect(fourthRuntime).not.toBe(thirdRuntime);
+          expect(yield* Ref.get(openCount)).toBe(3);
+          const turn4Policy = (yield* mcpSessions.read(threadId))?.tools?.skillPolicy;
+          expect(turn4Policy?.jitUnlockedSkills).toEqual(["extra-skill"]);
+          expect(turn4Policy?.allowedSkills).toEqual(["extra-skill", "review", "testing"]);
+
+          // Turn 5: Next turn without JIT unlock cleanly reverts back to base allowlist!
+          const fifthRuntime = yield* manager.open({
+            threadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy,
+          });
+          expect(fifthRuntime).not.toBe(fourthRuntime);
+          expect(yield* Ref.get(openCount)).toBe(4);
+          const turn5Policy = (yield* mcpSessions.read(threadId))?.tools?.skillPolicy;
+          expect(turn5Policy?.jitUnlockedSkills).toBeUndefined();
+          expect(turn5Policy?.allowedSkills).toEqual(["review", "testing"]);
         }),
       ),
   );

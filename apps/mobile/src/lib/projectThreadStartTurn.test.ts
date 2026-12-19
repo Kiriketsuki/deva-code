@@ -7,6 +7,11 @@ import {
   buildProjectThreadStartTurnInput,
   type ProjectThreadStartTurnSpec,
 } from "./projectThreadStartTurn";
+import {
+  buildDraftToolOverrides,
+  extractDraftToolOverrides,
+  pinSkillInToolOverrides,
+} from "./threadToolOverrides";
 
 describe("project thread title", () => {
   it.each([
@@ -105,5 +110,63 @@ describe("project thread title", () => {
     });
 
     expect(input.bootstrap.createThread.toolOverrides).toEqual({ templateId: "browser-qa" });
+  });
+
+  it("forwards pinned draft skills and templateId in toolOverrides to bootstrap.createThread", () => {
+    const toolOverrides = buildDraftToolOverrides({
+      templateId: "browser-qa",
+      skillOverrides: { "secret-skill": true, "extra-skill": true },
+    });
+    expect(toolOverrides).toEqual({
+      templateId: "browser-qa",
+      skills: { "secret-skill": true, "extra-skill": true },
+    });
+
+    const input = buildProjectThreadStartTurnInput({
+      projectId: ProjectId.make("project"),
+      projectCwd: "/workspace",
+      threadId: "thread-jit",
+      commandId: "command-jit",
+      messageId: "message-jit",
+      createdAt: "2026-09-04T00:00:00Z",
+      text: "Check with $secret-skill",
+      uploadedAttachments: [],
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      ...(toolOverrides === undefined ? {} : { toolOverrides }),
+      workspaceMode: "local",
+      branch: null,
+      worktreePath: null,
+      startFromOrigin: false,
+    });
+
+    expect(input.bootstrap.createThread.toolOverrides).toEqual({
+      templateId: "browser-qa",
+      skills: { "secret-skill": true, "extra-skill": true },
+    });
+    expect(extractDraftToolOverrides(input.bootstrap.createThread.toolOverrides)).toEqual({
+      templateId: "browser-qa",
+      skillOverrides: { "secret-skill": true, "extra-skill": true },
+    });
+  });
+
+  it("forwards skill-only draft toolOverrides and omits undefined keys", () => {
+    const toolOverrides = buildDraftToolOverrides({
+      skillOverrides: { "secret-skill": true },
+    });
+    expect(toolOverrides).toEqual({ skills: { "secret-skill": true } });
+    expect("templateId" in (toolOverrides ?? {})).toBe(false);
+    expect(buildDraftToolOverrides({ skillOverrides: {} })).toBeUndefined();
+
+    const pinned = pinSkillInToolOverrides(
+      { templateId: "coder", mcpServers: { github: true }, skills: { existing: false } },
+      "secret-skill",
+    );
+    expect(pinned).toEqual({
+      templateId: "coder",
+      mcpServers: { github: true },
+      skills: { existing: false, "secret-skill": true },
+    });
   });
 });

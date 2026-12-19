@@ -8,6 +8,10 @@ import {
   type EnvironmentShellStatus,
 } from "@deva/client-runtime/state/shell";
 import { makeThreadProjectionFixture } from "./test-fixtures";
+import {
+  buildDraftThreadToolOverrides,
+  buildNextThreadSkillOverrides,
+} from "./components/settings/templatesSettings.logic";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import {
@@ -2117,5 +2121,61 @@ describe("composerDraftStore checkout pull request", () => {
     liveBranchSync("main");
 
     expect(toLink()).toBeNull();
+  });
+});
+
+describe("draft templateId and JIT skillOverrides", () => {
+  const environmentId = EnvironmentId.make("env-jit");
+  const projectRef = scopeProjectRef(environmentId, ProjectId.make("project-jit"));
+  const draftId = DraftId.make("draft-jit-skills");
+  const threadId = ThreadId.make("thread-jit-skills");
+
+  beforeEach(() => {
+    resetComposerDraftStore();
+  });
+
+  it("persists pinned skills alongside templateId and produces combined draft toolOverrides", () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId, branch: "main" });
+    store.setDraftThreadContext(draftId, { templateId: "minimal" });
+
+    const firstPin = buildNextThreadSkillOverrides({
+      currentOverrides: buildDraftThreadToolOverrides(store.getDraftSession(draftId)),
+      skillName: "playwright",
+    });
+    store.setDraftThreadContext(draftId, { skillOverrides: firstPin.skills ?? null });
+
+    const secondPin = buildNextThreadSkillOverrides({
+      currentOverrides: buildDraftThreadToolOverrides(
+        useComposerDraftStore.getState().getDraftSession(draftId),
+      ),
+      skillName: "agent-browser",
+    });
+    store.setDraftThreadContext(draftId, { skillOverrides: secondPin.skills ?? null });
+
+    // Unrelated context updates preserve both templateId and skillOverrides.
+    store.setDraftThreadContext(draftId, { branch: "feature/jit" });
+
+    const draft = useComposerDraftStore.getState().getDraftSession(draftId);
+    expect(draft?.templateId).toBe("minimal");
+    expect(draft?.skillOverrides).toEqual({
+      playwright: true,
+      "agent-browser": true,
+    });
+    expect(buildDraftThreadToolOverrides(draft)).toEqual({
+      templateId: "minimal",
+      skills: {
+        playwright: true,
+        "agent-browser": true,
+      },
+    });
+
+    // Clearing skillOverrides with null preserves templateId.
+    store.setDraftThreadContext(draftId, { skillOverrides: null });
+    const clearedDraft = useComposerDraftStore.getState().getDraftSession(draftId);
+    expect(clearedDraft?.skillOverrides).toBeUndefined();
+    expect(buildDraftThreadToolOverrides(clearedDraft)).toEqual({
+      templateId: "minimal",
+    });
   });
 });
