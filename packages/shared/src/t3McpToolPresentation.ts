@@ -376,19 +376,19 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Delete", "Deleting", "Deleted", "a Home Screen widget"],
     "widget-delete",
   ),
+  deva_wait: tool(["Use", "Using", "Used", "coordinator waits"], "queue-edit"),
   deva_wait_add: tool(["Add", "Adding", "Added", "a coordinator wait"], "queue-edit"),
   deva_wait_resolve: tool(["Resolve", "Resolving", "Resolved", "a coordinator wait"], "queue-edit"),
   deva_wait_list: tool(["List", "Listing", "Listed", "coordinator waits"], "queue-list"),
+  deva_needs_you: tool(["Use", "Using", "Used", "needs-you items"], "question-respond"),
   deva_needs_you_add: tool(["Add", "Adding", "Added", "a needs-you item"], "question-respond"),
-  deva_needs_you_resolve: tool(
-    ["Resolve", "Resolving", "Resolved", "a needs-you item"],
+  deva_needs_you_dismiss: tool(
+    ["Dismiss", "Dismissing", "Dismissed", "a needs-you item"],
     "question-respond",
   ),
   deva_needs_you_list: tool(["List", "Listing", "Listed", "needs-you items"], "question-list"),
-  deva_decision_record: tool(
-    ["Record", "Recording", "Recorded", "a coordinator decision"],
-    "thread-update",
-  ),
+  deva_decision: tool(["Use", "Using", "Used", "coordinator decisions"], "thread-update"),
+  deva_decision_log: tool(["Log", "Logging", "Logged", "a coordinator decision"], "thread-update"),
   deva_decision_override: tool(
     ["Override", "Overriding", "Overrode", "a coordinator decision"],
     "thread-update",
@@ -564,6 +564,9 @@ const asSummaryInput = (input: unknown): SummaryInput | undefined =>
 const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefined>> = {
   deva_queue: (action) => `deva_queue_${action}`,
   deva_pending_request: (action) => `deva_pending_request_${action}`,
+  deva_wait: (action) => `deva_wait_${action}`,
+  deva_needs_you: (action) => `deva_needs_you_${action}`,
+  deva_decision: (action) => `deva_decision_${action}`,
   deva_thread_transfer: (action) =>
     ({
       fork: "deva_thread_fork",

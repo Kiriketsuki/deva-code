@@ -31,17 +31,7 @@ import * as CoordinatorQueueService from "../../../orchestration-v2/CoordinatorQ
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
-const sharedRead = {
-  failure: OrchestratorMcpFailure,
-  failureMode: "return" as const,
-  dependencies: [
-    McpInvocationContext.McpInvocationContext,
-    ThreadManagementService.ThreadManagementService,
-    CoordinatorQueueService.CoordinatorQueueService,
-  ],
-};
-
-const sharedWrite = {
+const sharedQueue = {
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
   dependencies: [
@@ -94,170 +84,88 @@ export const CoordinatorVisualArtifactInput = Schema.Union([
 ]);
 export type CoordinatorVisualArtifactInput = typeof CoordinatorVisualArtifactInput.Type;
 
-const WaitAddTool = Tool.make("deva_wait_add", {
-  ...sharedWrite,
+const WaitTool = Tool.make("deva_wait", {
+  ...sharedQueue,
   description:
-    "Add a structured wait to the coordinator queue (thread, pr, external, or event). Deduplicates open waits by (threadId, kind, targetKey).",
+    "Track what a thread waits for. Omit `threadId` for this thread. add: `label`, `kind`, `targetKey`; one open wait per target. resolve: `id`, `status` resolved or cancelled; `wakeOwner` wakes its thread. list: filter by `threadId` and `status`.",
   parameters: Schema.Struct({
+    action: Schema.Literals(["add", "resolve", "list"]),
     threadId: Schema.optionalKey(ThreadId),
-    label: TrimmedNonEmptyString,
-    kind: CoordinatorWaitKind,
-    targetKey: TrimmedNonEmptyString,
+    id: Schema.optionalKey(CoordinatorWaitId),
+    label: Schema.optionalKey(TrimmedNonEmptyString),
+    kind: Schema.optionalKey(CoordinatorWaitKind),
+    targetKey: Schema.optionalKey(TrimmedNonEmptyString),
     targetThreadId: Schema.optionalKey(ThreadId),
     targetUrl: Schema.optionalKey(TrimmedNonEmptyString),
     summary: Schema.optionalKey(Schema.String),
     wakeOnResolve: Schema.optionalKey(Schema.Boolean),
-  }),
-  success: Schema.Struct({ wait: CoordinatorWaitItem }),
-})
-  .annotate(Tool.Title, "Add coordinator wait")
-  .annotate(Tool.Destructive, false);
-
-const WaitResolveTool = Tool.make("deva_wait_resolve", {
-  ...sharedWrite,
-  description:
-    "Resolve or cancel an open wait in the coordinator queue, optionally waking its owning thread.",
-  parameters: Schema.Struct({
-    id: CoordinatorWaitId,
-    status: Schema.optionalKey(Schema.Literals(["resolved", "cancelled"])),
+    status: Schema.optionalKey(CoordinatorWaitStatus),
     resolutionSummary: Schema.optionalKey(Schema.String),
     wakeOwner: Schema.optionalKey(Schema.Boolean),
   }),
-  success: Schema.Struct({ wait: CoordinatorWaitItem }),
+  success: Schema.Union([
+    Schema.Struct({ wait: CoordinatorWaitItem }),
+    Schema.Struct({ waits: Schema.Array(CoordinatorWaitItem) }),
+  ]),
 })
-  .annotate(Tool.Title, "Resolve coordinator wait")
+  .annotate(Tool.Title, "Coordinator waits")
   .annotate(Tool.Destructive, false);
 
-const WaitListTool = Tool.make("deva_wait_list", {
-  ...sharedRead,
-  description: "List waits in the coordinator queue, optionally filtered by threadId or status.",
-  parameters: Schema.Struct({
-    threadId: Schema.optionalKey(ThreadId),
-    status: Schema.optionalKey(CoordinatorWaitStatus),
-  }),
-  success: Schema.Struct({ waits: Schema.Array(CoordinatorWaitItem) }),
-})
-  .annotate(Tool.Title, "List coordinator waits")
-  .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
-
-const NeedsYouAddTool = Tool.make("deva_needs_you_add", {
+const NeedsYouTool = Tool.make("deva_needs_you", {
   ...sharedVisualWrite,
   description:
-    'Add an item to the coordinator queue that needs a human decision. visualArtifact (html or image) is required for category "ui", recommended for "architecture" comparisons, and optional for simple questions.',
+    'Ask the user for a decision. Omit `threadId` for this thread. add: `title`, `summary`, `category`, optional `options`. `visualArtifact` (html or image) is required for category "ui". dismiss: `id`, optional `humanNote`. list: filter by `threadId`, `status`, `category`.',
   parameters: Schema.Struct({
+    action: Schema.Literals(["add", "dismiss", "list"]),
     threadId: Schema.optionalKey(ThreadId),
-    title: TrimmedNonEmptyString,
-    summary: Schema.String,
-    category: CoordinatorNeedsYouCategory,
+    id: Schema.optionalKey(CoordinatorNeedsYouId),
+    title: Schema.optionalKey(TrimmedNonEmptyString),
+    summary: Schema.optionalKey(Schema.String),
+    category: Schema.optionalKey(CoordinatorNeedsYouCategory),
     priority: Schema.optionalKey(CoordinatorNeedsYouPriority),
     options: Schema.optionalKey(Schema.Array(CoordinatorNeedsYouOption)),
     allowCustomAnswer: Schema.optionalKey(Schema.Boolean),
     defaultTaken: Schema.optionalKey(Schema.String),
     visualArtifact: Schema.optionalKey(CoordinatorVisualArtifactInput),
-  }),
-  success: Schema.Struct({ item: CoordinatorNeedsYouItem }),
-})
-  .annotate(Tool.Title, "Add needs-you item")
-  .annotate(Tool.Destructive, false);
-
-const NeedsYouResolveTool = Tool.make("deva_needs_you_resolve", {
-  ...sharedWrite,
-  description:
-    'Resolve (with optionId/chosenOptionId and/or humanNote) or dismiss (status "dismissed") an open needs-you item in the coordinator queue.',
-  parameters: Schema.Struct({
-    id: CoordinatorNeedsYouId,
-    status: Schema.optionalKey(Schema.Literals(["resolved", "dismissed"])),
-    optionId: Schema.optionalKey(TrimmedNonEmptyString),
-    chosenOptionId: Schema.optionalKey(TrimmedNonEmptyString),
     humanNote: Schema.optionalKey(Schema.String),
-    steerThread: Schema.optionalKey(Schema.Boolean),
+    status: Schema.optionalKey(CoordinatorNeedsYouStatus),
   }),
-  success: Schema.Struct({
-    item: CoordinatorNeedsYouItem,
-    decision: Schema.optionalKey(CoordinatorDecisionItem),
-  }),
+  success: Schema.Union([
+    Schema.Struct({ item: CoordinatorNeedsYouItem }),
+    Schema.Struct({ items: Schema.Array(CoordinatorNeedsYouItem) }),
+  ]),
 })
-  .annotate(Tool.Title, "Resolve needs-you item")
+  .annotate(Tool.Title, "Needs-you items")
   .annotate(Tool.Destructive, false);
 
-const NeedsYouListTool = Tool.make("deva_needs_you_list", {
-  ...sharedRead,
-  description:
-    "List needs-you items in the coordinator queue, optionally filtered by threadId, status, or category.",
-  parameters: Schema.Struct({
-    threadId: Schema.optionalKey(ThreadId),
-    status: Schema.optionalKey(CoordinatorNeedsYouStatus),
-    category: Schema.optionalKey(CoordinatorNeedsYouCategory),
-  }),
-  success: Schema.Struct({ items: Schema.Array(CoordinatorNeedsYouItem) }),
-})
-  .annotate(Tool.Title, "List needs-you items")
-  .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
-
-const DecisionRecordTool = Tool.make("deva_decision_record", {
+const DecisionTool = Tool.make("deva_decision", {
   ...sharedVisualWrite,
   description:
-    "Record a decision in the coordinator queue (optionally with a visualArtifact) for user visibility and override.",
+    "Keep a ledger of decisions the user can see and override. Omit `threadId` for this thread. log: `title`, `chosenOption`, `rationale`, optional `visualArtifact`. override: `id`, `overrideChoice`, optional `expectedVersion`. list: filter by `threadId`, `status`, `category`.",
   parameters: Schema.Struct({
+    action: Schema.Literals(["log", "override", "list"]),
     threadId: Schema.optionalKey(ThreadId),
+    id: Schema.optionalKey(CoordinatorDecisionId),
     actor: Schema.optionalKey(CoordinatorDecisionActor),
     category: Schema.optionalKey(CoordinatorNeedsYouCategory),
-    title: TrimmedNonEmptyString,
-    chosenOption: TrimmedNonEmptyString,
-    rationale: Schema.String,
+    title: Schema.optionalKey(TrimmedNonEmptyString),
+    chosenOption: Schema.optionalKey(TrimmedNonEmptyString),
+    rationale: Schema.optionalKey(Schema.String),
     alternatives: Schema.optionalKey(Schema.Array(Schema.String)),
     reversible: Schema.optionalKey(Schema.Boolean),
     visualArtifact: Schema.optionalKey(CoordinatorVisualArtifactInput),
-  }),
-  success: Schema.Struct({ decision: CoordinatorDecisionItem }),
-})
-  .annotate(Tool.Title, "Record coordinator decision")
-  .annotate(Tool.Destructive, false);
-
-const DecisionOverrideTool = Tool.make("deva_decision_override", {
-  ...sharedWrite,
-  description:
-    "Override a recorded decision in the coordinator queue with optimistic version checking and optional thread steering.",
-  parameters: Schema.Struct({
-    id: CoordinatorDecisionId,
     expectedVersion: Schema.optionalKey(PositiveInt),
-    overrideChoice: TrimmedNonEmptyString,
+    overrideChoice: Schema.optionalKey(TrimmedNonEmptyString),
     overrideNote: Schema.optionalKey(Schema.String),
     steerThread: Schema.optionalKey(Schema.Boolean),
+    status: Schema.optionalKey(CoordinatorDecisionStatus),
   }),
-  success: Schema.Struct({ decision: CoordinatorDecisionItem }),
+  success: Schema.Union([
+    Schema.Struct({ decision: CoordinatorDecisionItem }),
+    Schema.Struct({ decisions: Schema.Array(CoordinatorDecisionItem) }),
+  ]),
 })
-  .annotate(Tool.Title, "Override coordinator decision")
+  .annotate(Tool.Title, "Coordinator decisions")
   .annotate(Tool.Destructive, false);
 
-const DecisionListTool = Tool.make("deva_decision_list", {
-  ...sharedRead,
-  description:
-    "List recorded decisions in the coordinator queue, optionally filtered by threadId, status, or category.",
-  parameters: Schema.Struct({
-    threadId: Schema.optionalKey(ThreadId),
-    status: Schema.optionalKey(CoordinatorDecisionStatus),
-    category: Schema.optionalKey(CoordinatorNeedsYouCategory),
-  }),
-  success: Schema.Struct({ decisions: Schema.Array(CoordinatorDecisionItem) }),
-})
-  .annotate(Tool.Title, "List coordinator decisions")
-  .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
-
-export const CoordinatorQueuesToolkit = Toolkit.make(
-  WaitAddTool,
-  WaitResolveTool,
-  WaitListTool,
-  NeedsYouAddTool,
-  NeedsYouResolveTool,
-  NeedsYouListTool,
-  DecisionRecordTool,
-  DecisionOverrideTool,
-  DecisionListTool,
-);
+export const CoordinatorQueuesToolkit = Toolkit.make(WaitTool, NeedsYouTool, DecisionTool);
