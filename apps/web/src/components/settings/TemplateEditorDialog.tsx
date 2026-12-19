@@ -1,4 +1,5 @@
 import {
+  ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS,
   McpServerName,
   PROVIDER_TEMPLATE_SUPPRESSION_MATRIX,
   type DevaToolkitId,
@@ -373,6 +374,31 @@ function TemplateEditorForm({
               aria-invalid={problem?.field === "description"}
               onChange={(event) => update({ description: event.target.value })}
             />
+          </Field>
+
+          <Field
+            label={<T>Starter prompt</T>}
+            problem={problem?.field === "starterPrompt" ? problem : undefined}
+          >
+            <Textarea
+              value={draft.starterPrompt}
+              disabled={readOnly}
+              rows={4}
+              placeholder={gt`Optional guidance for how threads using this template should begin`}
+              aria-invalid={problem?.field === "starterPrompt"}
+              onChange={(event) => update({ starterPrompt: event.target.value })}
+            />
+            <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+              <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+                <T>
+                  Advisory context added to the first turn of a thread. It never changes tools,
+                  skills, or permissions.
+                </T>
+              </p>
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                {gt`${{ count: draft.starterPrompt.trim().length.toLocaleString() }} / ${{ max: ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS.toLocaleString() }}`}
+              </span>
+            </div>
           </Field>
 
           <div className="grid gap-2">
@@ -876,6 +902,9 @@ function ProblemMessage({ problem }: { readonly problem: TemplateDraftProblem })
   }
   if (problem.field === "description") {
     return <T>Description must be 500 characters or fewer.</T>;
+  }
+  if (problem.field === "starterPrompt") {
+    return <T>Starter prompt must be 2,000 characters or fewer.</T>;
   }
   switch (problem.reason) {
     case "empty":

@@ -1022,12 +1022,16 @@ function ThreadSettingsOptionsItem(props: {
               template,
               configuredMcpServerNames: session.configuredMcpServerNames,
             });
+            const baseDescription =
+              session.templateSwitchDisabledReason ??
+              `${m(TEMPLATE_MODE_LABELS[template.mode])} · ${formatTemplateStartupBudget(estimate, m)}`;
+            const hasStarterPrompt = (template.starterPrompt?.trim().length ?? 0) > 0;
             return {
               id: template.id,
               label: template.name,
-              description:
-                session.templateSwitchDisabledReason ??
-                `${m(TEMPLATE_MODE_LABELS[template.mode])} · ${formatTemplateStartupBudget(estimate, m)}`,
+              description: hasStarterPrompt
+                ? `${baseDescription} · ${gt`Starter prompt`}`
+                : baseDescription,
               disabled: session.templateSwitchDisabled,
               selected: template.id === session.activeTemplate.id,
               onPress: () => session.onSelectTemplate(template.id),

@@ -1,6 +1,7 @@
 import {
   DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   DEVA_TOOLKIT_IDS,
+  ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS,
   isBuiltInEnvironmentTemplateId,
   PROVIDER_TEMPLATE_SUPPRESSION_MATRIX,
   type AllowChildTemplates,
@@ -81,6 +82,7 @@ export interface CustomTemplateDraft {
   readonly idTouched: boolean;
   readonly name: string;
   readonly description: string;
+  readonly starterPrompt: string;
   readonly mode: EnvironmentTemplateMode;
   readonly devaToolkits: Readonly<Record<DevaToolkitId, DevaToolkitVisibility>>;
   readonly mcpServers: ReadonlyArray<string>;
@@ -143,6 +145,7 @@ export function createEmptyCustomTemplateDraft(
     idTouched: false,
     name: "",
     description: "",
+    starterPrompt: "",
     mode: "allowlist",
     devaToolkits,
     mcpServers: [],
@@ -177,6 +180,7 @@ export function createCloneTemplateDraft(
     idTouched: false,
     name: copyName,
     description: source.description,
+    starterPrompt: source.starterPrompt ?? "",
     mode: source.mode,
     devaToolkits: resolveTemplateToolkitVisibility(source),
     mcpServers: knownMcps,
@@ -215,6 +219,7 @@ export function createEditTemplateDraft(
     idTouched: true,
     name: source.name,
     description: source.description,
+    starterPrompt: source.starterPrompt ?? "",
     mode: source.mode,
     devaToolkits: resolveTemplateToolkitVisibility(source),
     mcpServers: knownMcps,
@@ -250,10 +255,12 @@ export function draftToPreviewTemplate(draft: CustomTemplateDraft): EnvironmentT
       : draft.childPolicyMode === "attenuated"
         ? "attenuated"
         : [...draft.allowedChildTemplateIds];
+  const starterPrompt = draft.starterPrompt.trim();
   return {
     id: (draft.id.trim() || "custom") as EnvironmentTemplateId,
     name: draft.name.trim() || "Custom",
     description: draft.description.trim(),
+    ...(starterPrompt.length === 0 ? {} : { starterPrompt }),
     builtIn: false,
     mode: draft.mode,
     mcpServers: combinedMcps,
@@ -323,6 +330,13 @@ export function validateCustomTemplateDraft(
   const trimmedDescription = draft.description.trim();
   if (trimmedDescription.length > 500) {
     return { ok: false, error: resolve(msg("Description must be 500 characters or fewer.")) };
+  }
+  if (draft.starterPrompt.trim().length > ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS) {
+    const max = ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS.toLocaleString("en-US");
+    return {
+      ok: false,
+      error: resolve(msg`Starter prompt must be ${{ max }} characters or fewer.`),
+    };
   }
   const mcpServers = mergeMcpServerNames(draft.mcpServers, draft.extraMcpServersText);
   for (const server of mcpServers) {

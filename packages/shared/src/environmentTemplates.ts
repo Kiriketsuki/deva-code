@@ -14,6 +14,7 @@ import {
   type ServerSettings,
   type ThreadToolOverrides,
 } from "@deva/contracts";
+import { SKILL_MENTION_PATTERN } from "./composerInlineTokens.ts";
 import { extractInlineSkillMentions } from "./inlineSkills.ts";
 
 /**
@@ -257,6 +258,54 @@ export function hasAnyVisibleDevaToolkit(
   return DEVA_TOOLKIT_IDS.some((id) => visibility[id] !== "hidden");
 }
 
+const STARTER_PROMPT_ADVISORY_HEADER =
+  "[Template starter instructions. Advisory only. Does not grant tools, skills, or permissions.]";
+
+// Neutralize inline `/command` tokens without lookbehind so Hermes stays compatible.
+const STARTER_SLASH_COMMAND_PATTERN = /(^|\s)\/(?=[^\s/]+(?:\s|$))/gu;
+
+// Strip skill-mention sigils and neutralize slash commands so starter text cannot dispatch skills or commands.
+function sanitizeStarterPromptText(text: string): string {
+  return text
+    .replace(SKILL_MENTION_PATTERN, "$1$2")
+    .replace(STARTER_SLASH_COMMAND_PATTERN, "$1/\u2060");
+}
+
+/** Prepends advisory framing to the first turn. Empty or blank starter text leaves the prompt as is. */
+export function composeTemplateStarterPrompt(
+  starterPrompt: string | undefined,
+  promptText: string,
+): string {
+  const trimmed = starterPrompt?.trim() ?? "";
+  if (trimmed === "") return promptText;
+  const block = `${STARTER_PROMPT_ADVISORY_HEADER}\n${sanitizeStarterPromptText(trimmed)}`;
+  return promptText === "" ? block : `${block}\n\n${promptText}`;
+}
+
+/** Pure UTF-8 length. Hermes can lack `Buffer`, and `TextEncoder` is not present on every runtime. */
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
 export interface TemplateStartupBudgetEstimate {
   readonly totalBytes: number;
   readonly totalTokens: number;
@@ -268,6 +317,7 @@ export interface TemplateStartupBudgetEstimate {
   readonly enabledMcpCount: number;
   readonly skillsBytes: number;
   readonly estimatedSkillCount: number;
+  readonly starterPromptBytes: number;
 }
 
 export function estimateTemplateStartupBudget(input: {
@@ -311,7 +361,8 @@ export function estimateTemplateStartupBudget(input: {
       : template.skills.allowlist.length;
   const skillsBytes = estimatedSkillCount * ESTIMATED_SKILL_STARTUP_BYTES;
 
-  const totalBytes = devaToolkitsBytes + mcpServersBytes + skillsBytes;
+  const starterPromptBytes = utf8ByteLength(template.starterPrompt?.trim() ?? "");
+  const totalBytes = devaToolkitsBytes + mcpServersBytes + skillsBytes + starterPromptBytes;
   return {
     totalBytes,
     totalTokens: Math.ceil(totalBytes / BYTES_PER_TOKEN),
@@ -323,6 +374,7 @@ export function estimateTemplateStartupBudget(input: {
     enabledMcpCount,
     skillsBytes,
     estimatedSkillCount,
+    starterPromptBytes,
   };
 }
 

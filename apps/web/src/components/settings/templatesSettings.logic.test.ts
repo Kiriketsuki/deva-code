@@ -2,6 +2,7 @@ import {
   BUILTIN_ENVIRONMENT_TEMPLATES,
   DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   DEVA_TOOLKIT_IDS,
+  ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS,
   type EnvironmentTemplate,
 } from "@deva/contracts";
 import {
@@ -192,6 +193,77 @@ describe("templatesSettings.logic", () => {
     expect(roundTripped.explicitChildTemplateIds).toEqual(["minimal", "research"]);
     expect(roundTripped.mcpServers).toEqual(["playwright"]);
     expect(parseTokenList("a, b\nA, c")).toEqual(["a", "b", "c"]);
+  });
+
+  describe("starterPrompt", () => {
+    const existing = new Set<string>();
+    const validDraft = () => ({
+      ...createBlankTemplateDraft(existing),
+      id: "starter-custom",
+      name: "Starter Custom",
+    });
+
+    it("starts blank and omits the field from the wire shape when empty or whitespace", () => {
+      const blank = validDraft();
+      expect(blank.starterPrompt).toBe("");
+      expect(Object.hasOwn(templateFromDraft(blank), "starterPrompt")).toBe(false);
+      expect(
+        Object.hasOwn(templateFromDraft({ ...blank, starterPrompt: " \n\t " }), "starterPrompt"),
+      ).toBe(false);
+    });
+
+    it("trims and round-trips a non-empty starter prompt through draft and clone", () => {
+      const template = templateFromDraft({
+        ...validDraft(),
+        starterPrompt: "  Review for security issues first.  ",
+      });
+      expect(template.starterPrompt).toBe("Review for security issues first.");
+
+      const roundTripped = draftFromTemplate(template);
+      expect(roundTripped.starterPrompt).toBe("Review for security issues first.");
+
+      const cloned = createClonedTemplateDraft(template, new Set<string>());
+      expect(cloned.starterPrompt).toBe("Review for security issues first.");
+
+      expect(draftFromTemplate(BUILTIN_ENVIRONMENT_TEMPLATES.coder).starterPrompt).toBe("");
+    });
+
+    it("validates the maximum length on the trimmed value", () => {
+      const atLimit = "a".repeat(ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS);
+      expect(ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS).toBe(2_000);
+      expect(
+        validateTemplateDraft({ ...validDraft(), starterPrompt: atLimit }, existing, "create"),
+      ).toBeUndefined();
+      expect(
+        validateTemplateDraft(
+          { ...validDraft(), starterPrompt: ` ${atLimit} ` },
+          existing,
+          "create",
+        ),
+      ).toBeUndefined();
+      expect(
+        validateTemplateDraft(
+          { ...validDraft(), starterPrompt: `${atLimit}a` },
+          existing,
+          "create",
+        ),
+      ).toEqual({ field: "starterPrompt", reason: "too-long" });
+    });
+
+    it("grows the live startup budget when a starter prompt is present", () => {
+      const budgetFor = (starterPrompt: string) =>
+        estimateTemplateStartupBudget({
+          template: templateFromDraft({ ...validDraft(), starterPrompt }),
+          configuredMcpServerNames: [],
+          knownSkillCount: 0,
+        });
+      const without = budgetFor("");
+      const withPrompt = budgetFor("Always run the tests before you report back.");
+      expect(without.starterPromptBytes).toBe(0);
+      expect(withPrompt.starterPromptBytes).toBeGreaterThan(0);
+      expect(withPrompt.totalBytes).toBe(without.totalBytes + withPrompt.starterPromptBytes);
+      expect(withPrompt.totalTokens).toBeGreaterThanOrEqual(without.totalTokens);
+    });
   });
 
   it("computes thread toolOverrides updates cleanly when switching or reverting templates", () => {

@@ -1,6 +1,7 @@
 import {
   DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   DEVA_TOOLKIT_IDS,
+  ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS,
   EnvironmentTemplateId,
   PROVIDER_TEMPLATE_SUPPRESSION_MATRIX,
   type AllowChildTemplates,
@@ -160,6 +161,7 @@ export interface TemplateEditorDraft {
   readonly childPolicyKind: ChildTemplatesPolicyKind;
   readonly explicitChildTemplateIds: ReadonlyArray<string>;
   readonly defaultRole: EnvironmentTemplateRole | null;
+  readonly starterPrompt: string;
   readonly defaultProviderModel?: EnvironmentTemplateDefaultProviderModel | undefined;
 }
 
@@ -169,7 +171,8 @@ export type TemplateDraftProblem =
       readonly field: "id";
       readonly reason: "empty" | "invalid-format" | "built-in" | "duplicate";
     }
-  | { readonly field: "description"; readonly reason: "too-long" };
+  | { readonly field: "description"; readonly reason: "too-long" }
+  | { readonly field: "starterPrompt"; readonly reason: "too-long" };
 
 /** Formats a startup budget estimate as `~X tokens · Y KB`. */
 export function formatTemplateBudget(
@@ -284,6 +287,7 @@ export function draftFromTemplate(template: EnvironmentTemplate): TemplateEditor
       ? [...template.allowChildTemplates]
       : [],
     defaultRole: template.defaultRole ?? null,
+    starterPrompt: template.starterPrompt ?? "",
     ...(template.defaultProviderModel === undefined
       ? {}
       : { defaultProviderModel: template.defaultProviderModel }),
@@ -310,6 +314,7 @@ export function createBlankTemplateDraft(existingIds: ReadonlySet<string>): Temp
     childPolicyKind: "attenuated",
     explicitChildTemplateIds: [],
     defaultRole: null,
+    starterPrompt: "",
   };
 }
 
@@ -349,6 +354,9 @@ export function validateTemplateDraft(
   if (draft.description.trim().length > 500) {
     return { field: "description", reason: "too-long" };
   }
+  if (draft.starterPrompt.trim().length > ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS) {
+    return { field: "starterPrompt", reason: "too-long" };
+  }
   return undefined;
 }
 
@@ -367,6 +375,8 @@ export function templateFromDraft(draft: TemplateEditorDraft): EnvironmentTempla
       : draft.childPolicyKind === "attenuated"
         ? "attenuated"
         : draft.explicitChildTemplateIds;
+
+  const starterPrompt = draft.starterPrompt.trim();
 
   return {
     id: draft.id.trim(),
@@ -387,6 +397,7 @@ export function templateFromDraft(draft: TemplateEditorDraft): EnvironmentTempla
       ? {}
       : { defaultProviderModel: draft.defaultProviderModel }),
     ...(draft.defaultRole !== null ? { defaultRole: draft.defaultRole } : {}),
+    ...(starterPrompt.length > 0 ? { starterPrompt } : {}),
   };
 }
 

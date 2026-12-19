@@ -1,6 +1,7 @@
 import {
   AuthSettingsWriteScope,
   DEVA_TOOLKIT_IDS,
+  ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS,
   PROVIDER_TEMPLATE_SUPPRESSION_MATRIX,
   type DevaToolkitId,
   type DevaToolkitVisibility,
@@ -161,6 +162,7 @@ function TemplateListRow(props: {
   const gt = useGT();
   const m = useMessages();
   const modeLabel = m(TEMPLATE_MODE_LABELS[props.template.mode]);
+  const starterPrompt = props.template.starterPrompt?.trim() ?? "";
   return (
     <Pressable
       accessibilityRole="button"
@@ -190,6 +192,11 @@ function TemplateListRow(props: {
             {props.template.description}
           </Text>
         ) : null}
+        {starterPrompt.length > 0 ? (
+          <Text textRole="footnote" className="text-foreground-muted" numberOfLines={1}>
+            {gt`Starter prompt: ${{ preview: starterPrompt }}`}
+          </Text>
+        ) : null}
       </View>
       <SymbolView
         name="chevron.right"
@@ -204,6 +211,7 @@ function TemplateListRow(props: {
 function FormInputRow(props: {
   readonly label: string;
   readonly value: string;
+  readonly counter?: string;
   readonly placeholder?: string;
   readonly onChangeText: (value: string) => void;
   readonly disabled?: boolean;
@@ -213,9 +221,16 @@ function FormInputRow(props: {
 }) {
   return (
     <View className={cn("gap-1.5 px-4 py-3", props.separated && "border-t border-border-subtle")}>
-      <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
-        {props.label}
-      </Text>
+      <View className="flex-row items-center justify-between gap-2">
+        <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+          {props.label}
+        </Text>
+        {props.counter !== undefined ? (
+          <Text textRole="footnote" className="text-foreground-muted">
+            {props.counter}
+          </Text>
+        ) : null}
+      </View>
       <RNTextInput
         accessibilityLabel={props.label}
         value={props.value}
@@ -660,6 +675,7 @@ function TemplateInspectorBody(props: {
   const gt = useGT();
   const m = useMessages();
   const { template, budget } = props;
+  const starterPrompt = template.starterPrompt?.trim() ?? "";
   const visibility = resolveTemplateToolkitVisibility(template);
   const childPolicyLabel =
     template.allowChildTemplates === "all"
@@ -751,6 +767,19 @@ function TemplateInspectorBody(props: {
           ) : null}
         </View>
       </SettingsSection>
+
+      {starterPrompt.length > 0 ? (
+        <SettingsSection
+          title={gt`Starter prompt`}
+          footer={gt`Advisory only. Deva prepends this text on the first turn of a thread. It never grants tools, skills, or permissions.`}
+        >
+          <View className="px-4 py-3">
+            <Text textRole="footnote" className="text-foreground" selectable>
+              {starterPrompt}
+            </Text>
+          </View>
+        </SettingsSection>
+      ) : null}
 
       <SettingsSection title={gt`Deva toolkits`}>
         {DEVA_TOOLKIT_IDS.map((toolkitId, index) => {
@@ -965,6 +994,23 @@ function TemplateEditorBody(props: {
           separated
           onChangeText={(description) =>
             props.onChangeDraft((current) => ({ ...current, description }))
+          }
+        />
+      </SettingsSection>
+
+      <SettingsSection
+        title={gt`Starter prompt`}
+        footer={gt`Advisory only. Deva prepends this text on the first turn of a thread. It never grants tools, skills, or permissions.`}
+      >
+        <FormInputRow
+          label={gt`Starter prompt (optional)`}
+          value={draft.starterPrompt}
+          counter={gt`${{ count: draft.starterPrompt.trim().length.toLocaleString("en-US") }} / ${{ max: ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS.toLocaleString("en-US") }}`}
+          placeholder={gt`Guidance for the agent at the start of each thread`}
+          multiline
+          disabled={props.disabled}
+          onChangeText={(starterPrompt) =>
+            props.onChangeDraft((current) => ({ ...current, starterPrompt }))
           }
         />
       </SettingsSection>
