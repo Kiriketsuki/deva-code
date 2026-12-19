@@ -430,9 +430,12 @@ export function knownPullRequestSummary(
     for (const link of thread.pullRequests) {
       const snapshot = link.snapshot;
       if (snapshot?.updatedAt == null || threadPullRequestKeyOf(link) !== key) continue;
+      // Summaries omit an unknown head instead of carrying null.
+      const { headSha, ...rest } = snapshot;
       consider(
         {
-          ...snapshot,
+          ...rest,
+          ...(headSha == null ? {} : { headSha }),
           updatedAt: snapshot.updatedAt,
           provider: (
             sourceControlClients.findByChangeRequestUrl(link.url) ??

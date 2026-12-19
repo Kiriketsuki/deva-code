@@ -598,8 +598,11 @@ export function threadPullRequestLinkToSummary(
   projectId: ProjectId,
 ): PullRequestSummary | null {
   if (link.snapshot === null) return null;
+  // Summaries omit an unknown head instead of carrying null.
+  const { headSha, ...snapshot } = link.snapshot;
   return {
-    ...link.snapshot,
+    ...snapshot,
+    ...(headSha == null ? {} : { headSha }),
     provider: (
       sourceControlClients.findByChangeRequestUrl(link.url) ?? sourceControlClients.get(undefined)
     ).kind,

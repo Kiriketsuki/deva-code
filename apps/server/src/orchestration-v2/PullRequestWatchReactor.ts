@@ -41,6 +41,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -247,6 +248,13 @@ type WatchEndReason =
 
 type ReconcileTrigger = "poll" | "webhook" | "push";
 
+interface ReadOptions {
+  readonly trigger: ReconcileTrigger;
+  readonly force: boolean;
+  /** Set only inside an adaptive retry fiber, which must never interrupt itself. */
+  readonly fromAdaptiveRetry?: boolean;
+}
+
 interface WatchLife {
   readonly threadId: string;
   readonly pullRequest: string;
@@ -424,6 +432,9 @@ const checksBeforeOf = ({ watch }: WatchTarget) => ({
   ...(watch.pushedAt !== undefined && { pushedAtBefore: watch.pushedAt }),
 });
 
+const tallyKey = (tally: ThreadPullRequestWatch["checksTally"]) =>
+  tally === undefined ? "" : `${tally.passed}/${tally.failed}/${tally.pending}`;
+
 function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatch): boolean {
   return (
     left.startedAt === right.startedAt &&
@@ -447,7 +458,9 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     left.health === right.health &&
     (left.lastErrorSummary ?? null) === (right.lastErrorSummary ?? null) &&
     (left.consecutiveErrors ?? 0) === (right.consecutiveErrors ?? 0) &&
-    (left.nextRetryAt ?? null) === (right.nextRetryAt ?? null)
+    (left.nextRetryAt ?? null) === (right.nextRetryAt ?? null) &&
+    // `lastCheckedAt` is left out: comparing it would record every read of an unchanged watch.
+    tallyKey(left.checksTally) === tallyKey(right.checksTally)
   );
 }
 
@@ -583,9 +596,13 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
 
-  let reactorScope: Scope.Scope | null = null;
   let webhookReconciles: FiberMap.FiberMap<string> | null = null;
   let adaptiveRetries: FiberMap.FiberMap<string> | null = null;
+  // Webhook reconciles forked before start, so drain can still wait for them.
+  const detachedReconciles = new Set<Fiber.Fiber<void>>();
+  // A retry fiber that still sees the old head asks for one more round here. A FiberMap call
+  // on its own key would interrupt the retry fiber before it saves what it read.
+  const adaptiveRetryRequested = new Set<string>();
 
   const publishBusEvent = (event: OrchestrationBusEvent) =>
     Option.isNone(eventBusOption)
@@ -952,23 +969,46 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       ),
     );
 
-  const scheduleAdaptiveRetry = (prKey: string, delayMs: number): Effect.Effect<void> => {
+  const adaptiveRetryLoop = Effect.fn("PullRequestWatchReactor.adaptiveRetry")(
+    function* (prKey: string, delayMs: number) {
+      while (true) {
+        yield* Effect.sleep(Duration.millis(delayMs));
+        adaptiveRetryRequested.delete(prKey);
+        yield* readOnChange(prKey, { trigger: "push", force: true, fromAdaptiveRetry: true });
+        if (!adaptiveRetryRequested.delete(prKey)) return;
+      }
+    },
+    (effect, prKey) =>
+      effect.pipe(
+        Effect.catchCause(logFailure("pull request watch adaptive retry failed", { prKey })),
+      ),
+  );
+
+  const scheduleAdaptiveRetry = (
+    prKey: string,
+    delayMs: number,
+    options: ReadOptions,
+  ): Effect.Effect<void> => {
+    if (options.fromAdaptiveRetry === true) {
+      return Effect.sync(() => void adaptiveRetryRequested.add(prKey));
+    }
     if (adaptiveRetries === null) return Effect.void;
     return FiberMap.run(
       adaptiveRetries,
       prKey,
-    )(
-      Effect.sleep(Duration.millis(delayMs)).pipe(
-        Effect.andThen(readOnChange(prKey, { trigger: "push", force: true })),
-        Effect.catchCause(logFailure("pull request watch adaptive retry failed", { prKey })),
-      ),
-    ).pipe(Effect.asVoid);
+    )(adaptiveRetryLoop(prKey, delayMs)).pipe(Effect.asVoid);
   };
+
+  // The retry fiber ends by itself, so only another caller may remove it.
+  const cancelAdaptiveRetry = (prKey: string, options: ReadOptions): Effect.Effect<void> =>
+    options.fromAdaptiveRetry === true || adaptiveRetries === null
+      ? Effect.void
+      : FiberMap.remove(adaptiveRetries, prKey);
 
   const readGroup = Effect.fn("PullRequestWatchReactor.readGroup")(function* (
     group: WatchGroup,
     fingerprint: ProviderChangeRequestWatchFingerprint | null,
-    options: { readonly trigger: ReconcileTrigger; readonly force: boolean },
+    options: ReadOptions,
   ) {
     const now = yield* Clock.currentTimeMillis;
     const nowIso = isoFromMillis(now);
@@ -1139,9 +1179,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
 
     if (detail.state !== "open") {
       lastReads.delete(group.key);
-      if (adaptiveRetries !== null) {
-        yield* FiberMap.remove(adaptiveRetries, prKey);
-      }
+      yield* cancelAdaptiveRetry(prKey, options);
       const closedRecord: PullRequestWatchStateStore.PullRequestWatchStateRecord = {
         watchKey: group.key,
         projectId: firstTarget.thread.projectId,
@@ -1301,9 +1339,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     );
     const hasStalePushGrace = targets.length < group.targets.length;
     if (hasStalePushGrace) {
-      yield* scheduleAdaptiveRetry(prKey, PUSH_RETRY_MS);
-    } else if (adaptiveRetries !== null) {
-      yield* FiberMap.remove(adaptiveRetries, prKey);
+      yield* scheduleAdaptiveRetry(prKey, PUSH_RETRY_MS, options);
+    } else {
+      yield* cancelAdaptiveRetry(prKey, options);
     }
 
     const nextHealth: PullRequestWatchHealth =
@@ -1396,6 +1434,12 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         }
 
         const report = evaluatePullRequestWatch(target.watch, detail, remarks, now);
+        // The tally and read time let clients show live checks without a host read of their own.
+        const next: ThreadPullRequestWatch = {
+          ...report.next,
+          checksTally,
+          lastCheckedAt: nowIso,
+        };
         let emittedChecksFailed = false;
         let emittedReviewUpdated = false;
         for (const change of report.changes) {
@@ -1446,7 +1490,8 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           } else if (change.kind === "conflicting") {
             yield* publishBusEvent({
               type: "pr.conflict_detected",
-              busEventId: `prw:conflict:${prKey}:${report.next.headSha ?? "unknown"}:${nowIso}`,
+              // A pass interrupted after this publish repeats it with the same id, so the bus drops it.
+              busEventId: `pr.conflict_detected:${target.thread.id}:${prKey}:${report.next.headSha ?? "unknown"}`,
               occurredAt: nowIso,
               projectId: target.thread.projectId,
               sourceThreadId: target.thread.id,
@@ -1533,16 +1578,14 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
                   groupKey: group.key,
                   target,
                   next: null,
-                  endedWatch: report.next,
+                  endedWatch: next,
                   wake,
                   reason: "comment-limit",
                 }
-              : { groupKey: group.key, target, next: report.next, wake },
+              : { groupKey: group.key, target, next, wake },
           );
         }
-        return yield* watchesEqual(report.next, target.watch)
-          ? Effect.void
-          : record(target, report.next);
+        return yield* watchesEqual(next, target.watch) ? Effect.void : record(target, next);
       }),
     );
   });
@@ -1551,10 +1594,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   // The sweep and change reads each name their own span.
   const pass = Effect.fnUntraced(function* (
     changed: string | undefined,
-    options: { readonly trigger: ReconcileTrigger; readonly force: boolean } = {
-      trigger: "poll",
-      force: false,
-    },
+    options: ReadOptions = { trigger: "poll", force: false },
   ) {
     held = [];
     const threads = yield* projections.getThreadsWithPullRequests();
@@ -1644,7 +1684,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
               ? endMergedSnapshots(group).pipe(Effect.asVoid)
               : reads.withPermit(
                   readGroup(group, fingerprint === "paused" ? null : fingerprint, {
-                    trigger: options.trigger,
+                    ...options,
                     force: forceRead,
                   }).pipe(
                     Effect.catchCause(
@@ -1666,10 +1706,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
 
   const readOnChange = (
     pullRequest: string,
-    options: { readonly trigger: ReconcileTrigger; readonly force: boolean } = {
-      trigger: "poll",
-      force: true,
-    },
+    options: ReadOptions = { trigger: "poll", force: true },
   ) =>
     pass(pullRequest, options).pipe(
       Effect.catchCause(logFailure("pull request watch change read failed", { pullRequest })),
@@ -1767,6 +1804,19 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     };
   });
 
+  const forkWebhookReconcile = (prKey: string, reconcile: Effect.Effect<void>) =>
+    webhookReconciles !== null
+      ? FiberMap.run(webhookReconciles, prKey)(reconcile).pipe(Effect.asVoid)
+      : Effect.forkDetach(reconcile).pipe(
+          Effect.tap((fiber) =>
+            Effect.sync(() => {
+              detachedReconciles.add(fiber);
+              fiber.addObserver(() => detachedReconciles.delete(fiber));
+            }),
+          ),
+          Effect.asVoid,
+        );
+
   const ingestGitHubWebhook: PullRequestWatchReactor["Service"]["ingestGitHubWebhook"] = Effect.fn(
     "PullRequestWatchReactor.ingestGitHubWebhook",
   )(function* (input) {
@@ -1843,31 +1893,26 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         .pipe(
           Effect.catchCause(logFailure("pull request watch webhook timestamp save failed", {})),
         );
-      yield* passes.withPermit(
-        Effect.sync(() => {
-          for (const key of matchedWatchKeys) {
-            lastReads.delete(key);
-          }
-        }),
+      // GitHub waits at most 10s for the reply, so the reconcile runs in its own fiber
+      // and never waits for a sweep on the request path.
+      yield* Effect.forEach(
+        matchedPrKeys,
+        (prKey) =>
+          forkWebhookReconcile(
+            prKey,
+            // After any pass in flight, which could record a read from before the delivery.
+            passes
+              .withPermit(
+                Effect.sync(() => {
+                  for (const key of matchedWatchKeys) {
+                    if (key.endsWith(` ${prKey}`)) lastReads.delete(key);
+                  }
+                }),
+              )
+              .pipe(Effect.andThen(readOnChange(prKey, { trigger: "webhook", force: true }))),
+          ),
+        { discard: true },
       );
-      if (reactorScope !== null && webhookReconciles !== null) {
-        const map = webhookReconciles;
-        yield* Effect.forEach(
-          matchedPrKeys,
-          (prKey) =>
-            FiberMap.run(
-              map,
-              prKey,
-            )(readOnChange(prKey, { trigger: "webhook", force: true })).pipe(Effect.asVoid),
-          { discard: true },
-        );
-      } else {
-        yield* Effect.forEach(
-          matchedPrKeys,
-          (prKey) => readOnChange(prKey, { trigger: "webhook", force: true }),
-          { discard: true },
-        );
-      }
     }
 
     return { duplicate: false, matchedWatchKeys };
@@ -1877,18 +1922,17 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     if (webhookReconciles !== null) {
       yield* FiberMap.awaitEmpty(webhookReconciles).pipe(Effect.ignore);
     }
+    yield* Fiber.awaitAll([...detachedReconciles]);
     yield* passes.withPermit(Effect.void);
   }).pipe(Effect.withSpan("PullRequestWatchReactor.drain"));
 
   const start: PullRequestWatchReactor["Service"]["start"] = Effect.fn(
     "PullRequestWatchReactor.start",
   )(function* () {
-    reactorScope = yield* Scope.Scope;
     webhookReconciles = yield* FiberMap.make<string>();
     adaptiveRetries = yield* FiberMap.make<string>();
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
-        reactorScope = null;
         webhookReconciles = null;
         adaptiveRetries = null;
       }),

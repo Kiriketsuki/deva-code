@@ -35,7 +35,7 @@ import {
   useRefreshPullRequestWatch,
 } from "../pullRequest/PullRequestWatchHealth";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { Button, InlineButton } from "../ui/button";
+import { InlineButton } from "../ui/button";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import {
   BACKGROUND_WORK_TOOLTIP,
@@ -159,18 +159,18 @@ function WatchedPullRequest({
               />
             ) : null}
             {status ? <span className="truncate">{status}</span> : null}
-            <PullRequestWatchHealthBadge watch={link.watch} />
             {link.watch?.checksTally ? (
               <PullRequestWatchChecksTally tally={link.watch.checksTally} className="text-xs" />
             ) : null}
           </span>
         </span>
       </SharedTooltipTrigger>
+      {/* The badge keeps its own tooltip, so it sits beside the row trigger, not inside it. */}
+      <PullRequestWatchHealthBadge watch={link.watch} className="mx-1" />
       <SharedTooltipTrigger
         render={
-          <Button
-            variant="ghost"
-            size="icon-micro"
+          <ThreadDetailsControl
+            part="inlineMeta"
             aria-label={gt`Refresh watch for #${{ number: link.number }}`}
             disabled={!canRefresh || refreshing}
             onClick={() => void refresh(link)}

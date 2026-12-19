@@ -68,7 +68,13 @@ export function PullRequestWatchHealthBadge({
   const Icon = conflicting ? PullRequestGlyph.conflicting : TriangleAlertIcon;
   return (
     <SharedTooltipTrigger
-      render={<span className="inline-flex shrink-0" />}
+      // Focusable, so keyboard users can open the tooltip too.
+      render={
+        <span
+          tabIndex={0}
+          className="inline-flex shrink-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        />
+      }
       label={
         <span className="flex max-w-72 flex-col gap-0.5 text-left wrap-anywhere whitespace-normal">
           <span className="font-medium">{label}</span>

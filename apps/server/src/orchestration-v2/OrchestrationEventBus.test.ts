@@ -679,7 +679,8 @@ describe("OrchestrationEventBus", () => {
         const updatedSubs = yield* bus.listSubscriptions({ subscriberThreadId: waiterId });
         assert.strictEqual(updatedSubs[0]!.status, "fired");
 
-        // Subscribe waiter to PR checks on worker and verify watch + snapshot update do not double-fire.
+        // Subscribe waiter to PR checks on worker. The watch publishes the pass itself, and
+        // neither the watch end nor a later snapshot of the same head may wake the waiter again.
         yield* bus.subscribe({
           subscriberThreadId: waiterId,
           sourceThreadId: workerId,
@@ -702,7 +703,8 @@ describe("OrchestrationEventBus", () => {
             isDraft: false,
             updatedAt: IsoDateTime.make("2026-12-19T12:00:02.000Z"),
             syncedAt: IsoDateTime.make("2026-12-19T12:00:02.000Z"),
-            checksState: "passing",
+            headSha: "deadbeef1234",
+            checksState: "pending",
           },
           stack: null,
           watch: {
@@ -719,6 +721,24 @@ describe("OrchestrationEventBus", () => {
           },
         };
 
+        // PullRequestWatchReactor publishes the pass for the watched pull request.
+        yield* bus.publish({
+          type: "pr.checks_passed",
+          busEventId: "prw:checks_passed:github.com/acme/repo#42:deadbeef1234:t1:digest",
+          occurredAt: IsoDateTime.make("2026-12-19T12:00:02.000Z"),
+          projectId,
+          sourceThreadId: workerId,
+          prKey: "github.com/acme/repo#42",
+          number: PositiveInt.make(42),
+          url: "https://github.com/acme/repo/pull/42",
+          headSha: "deadbeef1234",
+        });
+        yield* bus.drain;
+        yield* TestClock.adjust(Duration.millis(50));
+        yield* bus.drain;
+        assert.strictEqual(recorder.dispatched.length, 2);
+        assert.include(recorder.dispatched[1]!.text, "pr.checks_passed");
+
         yield* sink.write({
           events: [
             {
@@ -729,6 +749,7 @@ describe("OrchestrationEventBus", () => {
               payload: prLink,
             },
             {
+              // The watch ends while the snapshot still shows the checks pending.
               id: EventId.make("pr-link-pass-2"),
               type: "thread.pull-request-link-updated",
               threadId: workerId,
@@ -739,15 +760,158 @@ describe("OrchestrationEventBus", () => {
                 endedWatch: prLink.watch,
               },
             },
+            {
+              // A later snapshot sync catches up to the result the watch already reported.
+              id: EventId.make("pr-link-pass-3"),
+              type: "thread.pull-request-link-updated",
+              threadId: workerId,
+              occurredAt: DateTime.add(baseTime, { seconds: 4 }),
+              payload: {
+                ...prLink,
+                snapshot: { ...prLink.snapshot!, checksState: "passing" },
+                watch: undefined,
+                endedWatch: prLink.watch,
+              },
+            },
           ],
         });
         yield* bus.drain;
         yield* TestClock.adjust(Duration.millis(50));
         yield* bus.drain;
 
-        // Only 1 pr.checks_passed wake emitted across both watch and snapshot updates for same headSha.
+        // Exactly 1 pr.checks_passed wake across the watch, its end, and the snapshot sync.
         assert.strictEqual(recorder.dispatched.length, 2);
-        assert.include(recorder.dispatched[1]!.text, "pr.checks_passed");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          OrchestrationEventBus.layer.pipe(
+            Layer.provideMerge(makeBaseInfra()),
+            Layer.provideMerge(recorder.layer),
+            Layer.provide(
+              Layer.succeed(OrchestrationEventBus.OrchestrationEventBusConfig, {
+                coalesceWindowMs: 20,
+                maxCoalesceWaitMs: 500,
+                maxChainDepth: 5,
+                pingPongWindowMs: 60_000,
+                pingPongThreshold: 4,
+              }),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "skips only direct-watch PR events for a non-source subscriber that also watches the pull request",
+    () => {
+      const recorder = makeRecordingOrchestrator();
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+        const sink = yield* EventSink.EventSinkV2;
+        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+        yield* bus.start();
+
+        const observerId = ThreadId.make("thread-co-watch-observer");
+        const workerId = ThreadId.make("thread-co-watch-worker");
+        const projectId = ProjectId.make("project-default");
+        const prKey = "github.com/acme/co-watch#77";
+        const at = IsoDateTime.make("2026-12-19T12:00:02.000Z");
+        const observerLink: ThreadPullRequestLink = {
+          host: "github.com",
+          repository: "acme/co-watch",
+          number: PositiveInt.make(77),
+          url: "https://github.com/acme/co-watch/pull/77",
+          source: "agent",
+          linkedAt: at,
+          snapshot: null,
+          stack: null,
+          watch: {
+            startedAt: at,
+            headSha: "aaaa1111",
+            failedChecks: [],
+            passed: false,
+            passedChecks: [],
+            remarksThrough: at,
+            remarkIds: [],
+            conflicting: false,
+            wakes: 0,
+          },
+        };
+        yield* sink.write({
+          events: [
+            threadCreatedEvent("create-co-watch-observer", makeThread(observerId, baseTime)),
+            threadCreatedEvent("create-co-watch-worker", makeThread(workerId, baseTime)),
+            {
+              id: EventId.make("co-watch-observer-link"),
+              type: "thread.pull-request-synced",
+              threadId: observerId,
+              occurredAt: DateTime.add(baseTime, { seconds: 1 }),
+              payload: { ...makeThread(observerId, baseTime), pullRequests: [observerLink] },
+            },
+          ],
+        });
+        yield* bus.drain;
+
+        yield* bus.subscribe({
+          subscriberThreadId: observerId,
+          sourceThreadId: workerId,
+          eventTypes: ["pr.checks_passed", "pr.head_updated", "pr.watch_degraded"],
+          coalesceWindowMs: 20,
+        });
+        const common = {
+          occurredAt: at,
+          projectId,
+          sourceThreadId: workerId,
+          prKey,
+          number: PositiveInt.make(77),
+          url: "https://github.com/acme/co-watch/pull/77",
+        };
+        const settle = Effect.gen(function* () {
+          yield* bus.drain;
+          yield* TestClock.adjust(Duration.millis(50));
+          yield* bus.drain;
+        });
+
+        // FM-7: the observer's own watch wakes it for checks, so the bus stays quiet.
+        yield* bus.publish({
+          ...common,
+          type: "pr.checks_passed",
+          busEventId: "co-watch-checks-passed",
+          headSha: "aaaa1111",
+        });
+        yield* settle;
+        assert.strictEqual(recorder.dispatched.length, 0);
+
+        // A watch never wakes its thread for a new head or a degraded read, so the bus does.
+        yield* bus.publish({
+          ...common,
+          type: "pr.head_updated",
+          busEventId: "co-watch-head-updated",
+          previousHeadSha: "aaaa1111",
+          headSha: "bbbb2222",
+          headBranch: "feature/co-watch",
+          trigger: "push",
+        });
+        yield* settle;
+        assert.strictEqual(recorder.dispatched.length, 1);
+        assert.strictEqual(recorder.dispatched[0]!.threadId, observerId);
+        assert.include(recorder.dispatched[0]!.text, "pr.head_updated");
+
+        yield* bus.publish({
+          ...common,
+          type: "pr.watch_degraded",
+          busEventId: "co-watch-degraded",
+          headSha: "bbbb2222",
+          health: "degraded",
+          consecutiveErrors: PositiveInt.make(3),
+          errorCode: "failed",
+          lastError: "GitHub 502 Bad Gateway",
+          nextRetryAt: null,
+        });
+        yield* settle;
+        assert.strictEqual(recorder.dispatched.length, 2);
+        assert.include(recorder.dispatched[1]!.text, "pr.watch_degraded");
       }).pipe(
         Effect.scoped,
         Effect.provide(

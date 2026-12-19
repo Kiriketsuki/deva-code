@@ -7,6 +7,7 @@ import {
   IssueTrackerKind,
   MessageId,
   type ModelSelection,
+  type OrchestrationBusEvent,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -21,6 +22,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -2123,6 +2125,8 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
           });
           assert.isFalse(firstDelivery.duplicate);
           assert.lengthOf(firstDelivery.matchedWatchKeys, 1);
+          // The reconcile runs in its own fiber, after the webhook reply.
+          yield* reactor.drain;
           assert.isAbove(invalidations, 0);
 
           // Duplicate delivery is dropped immediately.
@@ -2166,6 +2170,331 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
             threadId: workerThreadId,
             host: "github.com",
             repository: webhookRepo,
+            number: prNumber,
+            watching: false,
+          });
+        }),
+      ),
+  );
+  const createPairWithWatch = Effect.fnUntraced(function* (input: {
+    readonly name: string;
+    readonly repository: string;
+    readonly number: number;
+  }) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projectId = ProjectId.make(`${input.name}-project`);
+    const workerThreadId = ThreadId.make(`${input.name}-worker`);
+    const observerThreadId = ThreadId.make(`${input.name}-observer`);
+    yield* seedProject({
+      projectId,
+      title: input.name,
+      workspaceRoot: `/workspace/${input.name}`,
+      defaultModelSelection: null,
+      createdAt: "2026-10-01T00:00:00.000Z",
+    });
+    for (const threadId of [workerThreadId, observerThreadId]) {
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`create-${threadId}`),
+        threadId,
+        projectId,
+        title: threadId,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+    }
+    yield* orchestrator.dispatch({
+      type: "thread.pull-request.watch",
+      commandId: CommandId.make(`${input.name}-watch-start`),
+      threadId: workerThreadId,
+      host: "github.com",
+      repository: input.repository,
+      number: input.number,
+      watching: true,
+      link: {
+        url: `https://github.com/${input.repository}/pull/${input.number}`,
+        source: "agent",
+      },
+    });
+    return {
+      projectId,
+      workerThreadId,
+      observerThreadId,
+      watchKey: `${projectId} github.com/${input.repository}#${input.number}`,
+    };
+  });
+
+  it.effect(
+    "finishes the 15s adaptive retry after a push without interrupting itself, then saves, publishes, and wakes",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+          const stateStore = yield* PullRequestWatchStateStore.PullRequestWatchStateStore;
+          yield* bus.start();
+
+          const repository = "pingdotgg/adaptive-retry-repo";
+          const prNumber = 31;
+          const { workerThreadId, observerThreadId, watchKey } = yield* createPairWithWatch({
+            name: "pr-watch-adaptive",
+            repository,
+            number: prNumber,
+          });
+          yield* bus.subscribe({
+            subscriberThreadId: observerThreadId,
+            sourceThreadId: workerThreadId,
+            eventTypes: ["pr.head_updated"],
+            coalesceWindowMs: 20,
+          });
+
+          let headSha = "1111aaaa11";
+          let checks: PullRequestDetail["checks"] = [
+            { name: "ci", status: "pending", description: null, url: null, required: true },
+          ];
+          const detailReads = yield* Queue.unbounded<void>();
+          const host = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: (input) =>
+                Queue.offer(detailReads, undefined).pipe(
+                  Effect.as({
+                    ...watchedPullRequestDetail({
+                      projectId: input.projectId,
+                      number: input.number,
+                      at: "2026-10-02T12:00:00.000Z",
+                    }),
+                    repository,
+                    url: `https://github.com/${repository}/pull/${prNumber}`,
+                    headSha,
+                    checks,
+                  }),
+                ),
+            }),
+          );
+          const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
+          // `start` makes the adaptive retry FiberMap live.
+          yield* reactor.start();
+          yield* Queue.take(detailReads);
+          yield* reactor.drain;
+
+          // The push reads at once, but the host still serves the previous commit.
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request-watch.checks-reopen",
+            commandId: CommandId.make("pr-watch-adaptive-push"),
+            threadId: workerThreadId,
+            afterPush: true,
+          });
+          yield* Queue.take(detailReads);
+          yield* reactor.drain;
+          assert.equal(
+            Option.getOrUndefined(yield* stateStore.get(watchKey))?.headSha,
+            "1111aaaa11",
+          );
+
+          // The 15s retry reads the new head and must finish its whole pass.
+          headSha = "2222bbbb22";
+          checks = [
+            { name: "ci", status: "success", description: null, url: null, required: true },
+          ];
+          yield* TestClock.adjust("15 seconds");
+          yield* Queue.take(detailReads);
+          yield* reactor.drain;
+
+          const stored = Option.getOrUndefined(yield* stateStore.get(watchKey));
+          assert.equal(stored?.headSha, "2222bbbb22");
+          assert.equal(stored?.checksState, "passing");
+          const watch = (yield* orchestrator.getThreadShell(workerThreadId))?.pullRequests?.[0]
+            ?.watch;
+          assert.equal(watch?.headSha, "2222bbbb22");
+          assert.deepEqual(watch?.checksTally, { passed: 1, failed: 0, pending: 0 });
+          assert.isDefined(watch?.lastCheckedAt);
+
+          yield* TestClock.adjust(Duration.millis(50));
+          yield* bus.drain;
+          yield* worker.drain();
+          const observerMessages = (yield* orchestrator.getThreadRecords(observerThreadId, [
+            "messages",
+          ])).messages;
+          assert.lengthOf(observerMessages, 1);
+          assert.include(observerMessages[0]!.text, "[pr.head_updated]");
+          const wakes = (yield* orchestrator.getThreadRecords(workerThreadId, [
+            "messages",
+          ])).messages.filter((message) => message.notification != null);
+          assert.lengthOf(wakes, 1);
+          assert.include(wakes[0]!.notification?.summary ?? "", "passed");
+
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("pr-watch-adaptive-stop"),
+            threadId: workerThreadId,
+            host: "github.com",
+            repository,
+            number: prNumber,
+            watching: false,
+          });
+        }),
+      ),
+  );
+
+  it.effect(
+    "answers a webhook at once while a sweep holds the pass, then reconciles after the sweep",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const repository = "pingdotgg/webhook-blocked-repo";
+          const prNumber = 32;
+          const { workerThreadId } = yield* createPairWithWatch({
+            name: "pr-watch-webhook-blocked",
+            repository,
+            number: prNumber,
+          });
+
+          let detailCalls = 0;
+          let invalidations = 0;
+          const sweepEntered = yield* Deferred.make<void>();
+          const releaseSweep = yield* Deferred.make<void>();
+          const host = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              invalidate: ({ reference }) =>
+                Effect.sync(() => {
+                  if (reference?.repository === repository) invalidations += 1;
+                }),
+              detail: (input) =>
+                Effect.gen(function* () {
+                  if (input.repository === repository) {
+                    detailCalls += 1;
+                    // The first read is the sweep. It holds the pass until the test lets it go.
+                    if (detailCalls === 1) {
+                      yield* Deferred.succeed(sweepEntered, undefined);
+                      yield* Deferred.await(releaseSweep);
+                    }
+                  }
+                  return {
+                    ...watchedPullRequestDetail({
+                      projectId: input.projectId,
+                      number: input.number,
+                      at: "2026-10-02T12:00:00.000Z",
+                    }),
+                    repository: input.repository,
+                    headSha: "blocked-sha-1",
+                    checks: [],
+                  };
+                }),
+            }),
+          );
+          const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
+          const sweeping = yield* Effect.forkChild(reactor.sweep);
+          yield* Deferred.await(sweepEntered);
+
+          const delivery = yield* reactor.ingestGitHubWebhook({
+            host: "github.com",
+            repository,
+            eventName: "pull_request",
+            deliveryKey: "gh:blocked-delivery-1",
+            payload: {
+              repository: { full_name: repository },
+              pull_request: { number: prNumber, head: { sha: "blocked-sha-1" } },
+            },
+          });
+          // The reply came back while the sweep still holds the pass.
+          assert.isFalse(delivery.duplicate);
+          assert.lengthOf(delivery.matchedWatchKeys, 1);
+          assert.equal(detailCalls, 1);
+          assert.equal(invalidations, 0);
+
+          yield* Deferred.succeed(releaseSweep, undefined);
+          yield* Fiber.join(sweeping);
+          yield* reactor.drain;
+          // The reconcile ran after the sweep and bypassed the cache.
+          assert.equal(detailCalls, 2);
+          assert.isAbove(invalidations, 0);
+
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("pr-watch-webhook-blocked-stop"),
+            threadId: workerThreadId,
+            host: "github.com",
+            repository,
+            number: prNumber,
+            watching: false,
+          });
+        }),
+      ),
+  );
+  it.effect(
+    "names a conflict bus event by thread, pull request, and head, never by read time",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const repository = "pingdotgg/conflict-id-repo";
+          const prNumber = 33;
+          const { workerThreadId } = yield* createPairWithWatch({
+            name: "pr-watch-conflict-id",
+            repository,
+            number: prNumber,
+          });
+
+          const published: Array<OrchestrationBusEvent> = [];
+          const recordingBus = Layer.succeed(OrchestrationEventBus.OrchestrationEventBus, {
+            publish: (event: OrchestrationBusEvent) =>
+              Effect.sync(() => void published.push(event)),
+          } as unknown as OrchestrationEventBus.OrchestrationEventBus["Service"]);
+          let mergeability: PullRequestDetail["mergeability"] = "mergeable";
+          const host = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            recordingBus,
+            layerWatchSource({
+              detail: (input) =>
+                Effect.sync(() => ({
+                  ...watchedPullRequestDetail({
+                    projectId: input.projectId,
+                    number: input.number,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  repository: input.repository,
+                  headSha: "conflict-sha-1",
+                  mergeability,
+                  checks: [],
+                })),
+            }),
+          );
+          const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
+          yield* reactor.sweep;
+          mergeability = "conflicting";
+          yield* TestClock.adjust("10 minutes");
+          yield* reactor.sweep;
+
+          // The shared layer keeps other tests' watches, so only this thread's events count.
+          const conflicts = published.filter(
+            (event) =>
+              event.type === "pr.conflict_detected" && event.sourceThreadId === workerThreadId,
+          );
+          assert.lengthOf(conflicts, 1);
+          // A pass interrupted after the publish repeats this id, so the bus drops the repeat.
+          assert.equal(
+            conflicts[0]!.busEventId,
+            `pr.conflict_detected:${workerThreadId}:github.com/${repository}#${prNumber}:conflict-sha-1`,
+          );
+
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("pr-watch-conflict-id-stop"),
+            threadId: workerThreadId,
+            host: "github.com",
+            repository,
             number: prNumber,
             watching: false,
           });
