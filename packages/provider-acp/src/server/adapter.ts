@@ -505,6 +505,11 @@ export interface AcpAdapterFlavor {
     text: string,
     turnInput: ProviderAdapter.ProviderAdapterTurnInput,
   ) => Effect.Effect<string, never, ChildProcessSpawner.ChildProcessSpawner>;
+  /** Optional flavor-specific guidance appended to ACP prompt instructions when non-empty. */
+  readonly extraPromptInstructions?: (input: {
+    readonly turnInput: ProviderAdapter.ProviderAdapterTurnInput;
+    readonly initializeResult: EffectAcpSchema.InitializeResponse | undefined;
+  }) => Effect.Effect<string | undefined>;
   readonly driver: ProviderDriverKind;
   readonly capabilities: OrchestrationV2ProviderCapabilities;
   readonly supportsNativeGoals?: Effect.Effect<boolean>;
@@ -12264,11 +12269,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         ) {
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
-          const instructionState = {
-            interactionMode: turnInput.runtimePolicy.interactionMode,
-            hasT3Mcp: mcpSession !== undefined,
-            ...(toolExposure === undefined ? {} : { toolExposure }),
-          } satisfies T3AcpInstructionState;
           const userText =
             flavor.rewriteUserText === undefined
               ? turnInput.message.text
@@ -12291,6 +12291,32 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             messageText,
             turnInput.message.attachments,
           );
+          const sessionSetup = yield* Ref.get(activeSessionSetup);
+          const [hostKiokuContext, flavorExtraInstructions] = yield* Effect.all([
+            host.getKiokuMemoryContext === undefined
+              ? Effect.undefined
+              : host
+                  .getKiokuMemoryContext({ cwd: turnInput.runtimePolicy.cwd })
+                  .pipe(Effect.orElseSucceed(() => undefined)),
+            flavor.extraPromptInstructions === undefined
+              ? Effect.undefined
+              : flavor
+                  .extraPromptInstructions({
+                    turnInput,
+                    initializeResult: sessionSetup?.initializeResult,
+                  })
+                  .pipe(Effect.orElseSucceed(() => undefined)),
+          ]);
+          const kiokuMemoryContext =
+            [hostKiokuContext?.trim(), flavorExtraInstructions?.trim()]
+              .filter((part): part is string => typeof part === "string" && part.length > 0)
+              .join("\n\n") || undefined;
+          const instructionState = {
+            interactionMode: turnInput.runtimePolicy.interactionMode,
+            hasT3Mcp: mcpSession !== undefined,
+            ...(toolExposure === undefined ? {} : { toolExposure }),
+            ...(kiokuMemoryContext === undefined ? {} : { kiokuMemoryContext }),
+          } satisfies T3AcpInstructionState;
           // Read delivery state after the awaits above, so a compaction that lands
           // while the prompt is prepared still resends the notes in this prompt.
           const previousInstructionState = (yield* Ref.get(promptInstructionStates)).get(sessionId);
@@ -12308,7 +12334,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               ? {}
               : { previousState: previousInstructionState }),
           });
-          const sessionSetup = yield* Ref.get(activeSessionSetup);
           const runtimeInstructions = buildRuntimeInstructions({
             harness: flavor.runtimeHarness ?? driver,
             model: turnInput.modelSelection.model,

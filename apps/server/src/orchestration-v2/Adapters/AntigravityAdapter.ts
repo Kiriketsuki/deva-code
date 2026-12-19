@@ -17,6 +17,7 @@ import * as Scope from "effect/Scope";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@deva/provider-core/server/ProviderHost";
+import { KIOKU_NATIVE_MEMORY_DIRECTIVE } from "@deva/provider-core/server/orchestrationInstructions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@deva/provider-core/server/runtimeInstructions";
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
 import type * as AcpSessionRuntime from "@deva/provider-acp/server/AcpSessionRuntime";
@@ -165,6 +166,14 @@ export function makeAntigravityAcpAdapterFlavor(
   options: AntigravityAdapterOptions & AntigravityFlavorServices,
 ): AcpAdapterFlavor {
   const { profileDirectory } = options;
+  const runtimeCarriedKiokuDirective = new WeakMap<
+    AcpSessionRuntime.AcpSessionRuntimeStartResult["initializeResult"],
+    boolean
+  >();
+  const disableNativeProviderMemory = options.host.settings.get.pipe(
+    Effect.map((settings) => settings.kiokuMemoryEnabled && settings.disableNativeProviderMemory),
+    Effect.orElseSucceed(() => false),
+  );
   const antigravityClientFileRoots = (cwd: string | null, extraRoots: ReadonlyArray<string>) => [
     ...(cwd === null ? [] : [cwd]),
     ...extraRoots,
@@ -173,6 +182,10 @@ export function makeAntigravityAcpAdapterFlavor(
   const makeRuntime = Effect.fn("AntigravityAdapter.makeRuntime")(
     function* (input: AcpAdapterRuntimeInput) {
       const scope = yield* Scope.fork(yield* Effect.scope);
+      const suppressNativeMemory = yield* disableNativeProviderMemory;
+      const sessionSystemPromptAppend = suppressNativeMemory
+        ? `${PULL_REQUEST_LINKING_INSTRUCTIONS}\n\n${KIOKU_NATIVE_MEMORY_DIRECTIVE}`
+        : PULL_REQUEST_LINKING_INSTRUCTIONS;
       const profileMcpLogFile =
         profileDirectory === undefined
           ? undefined
@@ -191,7 +204,7 @@ export function makeAntigravityAcpAdapterFlavor(
             ...input,
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
-            sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
+            sessionSystemPromptAppend,
             eagerMcpServers: ["deva-code"],
           }),
         )
@@ -353,6 +366,14 @@ export function makeAntigravityAcpAdapterFlavor(
             }
             return yield* runtime.start();
           },
+          Effect.tap((started) =>
+            Effect.sync(() => {
+              runtimeCarriedKiokuDirective.set(
+                started.initializeResult,
+                suppressNativeMemory && antigravityAppendsSystemPrompt(started.initializeResult),
+              );
+            }),
+          ),
           Effect.tap(
             (started) =>
               options.onSessionStarted?.(started, input.cwd, {
@@ -382,6 +403,19 @@ export function makeAntigravityAcpAdapterFlavor(
     // Antigravity freezes its toolbox per turn, so optional T3 tools run through `tool_call`.
     deferMcpTools: "proxy",
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
+    extraPromptInstructions: ({ initializeResult }) =>
+      disableNativeProviderMemory.pipe(
+        Effect.map((suppress) => {
+          if (!suppress) return undefined;
+          if (
+            initializeResult !== undefined &&
+            runtimeCarriedKiokuDirective.get(initializeResult) === true
+          ) {
+            return undefined;
+          }
+          return KIOKU_NATIVE_MEMORY_DIRECTIVE;
+        }),
+      ),
     makeRuntime,
     buildAttachmentPrompt: ({ text, attachments, resolveAttachmentPath, promptCapabilities }) =>
       buildAntigravityPrompt({

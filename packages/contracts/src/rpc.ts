@@ -516,6 +516,39 @@ import {
   SourceControlSignInPrompt,
   SourceControlSignInResult,
 } from "./sourceControl.ts";
+import {
+  KiokuAttempt,
+  KiokuFact,
+  KiokuFactLink,
+  KiokuGitSyncResult,
+  KiokuGitSyncStatus,
+  KiokuGraphSnapshot,
+  KiokuMemoryRpcError,
+  KiokuProblem,
+  MemoryFactLinkInput,
+  MemoryFactRetireInput,
+  MemoryFactUnlinkInput,
+  MemoryFactUnlinkResult,
+  MemoryFactUpsertInput,
+  MemoryGitSyncInput,
+  MemoryGraphGetInput,
+  MemoryProblemMergeInput,
+  MemorySimCiteInput,
+  MemorySimObserveInput,
+  MemorySimPredictInput,
+  MemorySirkeCompareInput,
+  MemorySirkeDecideInput,
+  MemorySirkeEscalateInput,
+  MemorySirkeGetInput,
+  MemorySirkeGetResult,
+  MemorySirkeListInput,
+  MemorySirkeListResult,
+  MemorySirkeOpenInput,
+  MemorySirkeSpokeInput,
+  MemorySirkeVerdictInput,
+  SirkeLoop,
+  SirkeRecord,
+} from "./kiokuMemory.ts";
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
@@ -695,6 +728,26 @@ export const WS_METHODS = {
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
   scheduledTasksRunNow: "scheduledTasks.runNow",
+
+  memoryGraphGet: "memory.graph.get",
+  memoryFactUpsert: "memory.fact.upsert",
+  memoryFactRetire: "memory.fact.retire",
+  memoryFactLink: "memory.fact.link",
+  memoryFactUnlink: "memory.fact.unlink",
+  memorySimCite: "memory.sim.cite",
+  memorySimPredict: "memory.sim.predict",
+  memorySimObserve: "memory.sim.observe",
+  memoryProblemMerge: "memory.problem.merge",
+  memorySirkeOpen: "memory.sirke.open",
+  memorySirkeVerdict: "memory.sirke.verdict",
+  memorySirkeSpoke: "memory.sirke.spoke",
+  memorySirkeCompare: "memory.sirke.compare",
+  memorySirkeDecide: "memory.sirke.decide",
+  memorySirkeEscalate: "memory.sirke.escalate",
+  memorySirkeList: "memory.sirke.list",
+  memorySirkeGet: "memory.sirke.get",
+  memoryGitStatus: "memory.git.status",
+  memoryGitSync: "memory.git.sync",
   scheduledTasksRotateWebhookToken: "scheduledTasks.rotateWebhookToken",
   secretsAnswerRequest: "secrets.answerRequest",
   secretsStorePasted: "secrets.storePasted",
@@ -2681,6 +2734,119 @@ const WsSubscribeResourceTelemetryRpc = Rpc.make(WS_METHODS.subscribeResourceTel
   stream: true,
 });
 
+const WsMemoryGraphGetRpc = Rpc.make(WS_METHODS.memoryGraphGet, {
+  payload: MemoryGraphGetInput,
+  success: KiokuGraphSnapshot,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemoryFactUpsertRpc = Rpc.make(WS_METHODS.memoryFactUpsert, {
+  payload: MemoryFactUpsertInput,
+  success: KiokuFact,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemoryFactRetireRpc = Rpc.make(WS_METHODS.memoryFactRetire, {
+  payload: MemoryFactRetireInput,
+  success: KiokuFact,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemoryFactLinkRpc = Rpc.make(WS_METHODS.memoryFactLink, {
+  payload: MemoryFactLinkInput,
+  success: KiokuFactLink,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemoryFactUnlinkRpc = Rpc.make(WS_METHODS.memoryFactUnlink, {
+  payload: MemoryFactUnlinkInput,
+  success: MemoryFactUnlinkResult,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemorySimCiteRpc = Rpc.make(WS_METHODS.memorySimCite, {
+  payload: MemorySimCiteInput,
+  success: KiokuProblem,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemorySimPredictRpc = Rpc.make(WS_METHODS.memorySimPredict, {
+  payload: MemorySimPredictInput,
+  success: KiokuAttempt,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemorySimObserveRpc = Rpc.make(WS_METHODS.memorySimObserve, {
+  payload: MemorySimObserveInput,
+  success: KiokuAttempt,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemoryProblemMergeRpc = Rpc.make(WS_METHODS.memoryProblemMerge, {
+  payload: MemoryProblemMergeInput,
+  success: KiokuProblem,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemorySirkeOpenRpc = Rpc.make(WS_METHODS.memorySirkeOpen, {
+  payload: MemorySirkeOpenInput,
+  success: SirkeLoop,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemorySirkeVerdictRpc = Rpc.make(WS_METHODS.memorySirkeVerdict, {
+  payload: MemorySirkeVerdictInput,
+  success: SirkeRecord,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemorySirkeSpokeRpc = Rpc.make(WS_METHODS.memorySirkeSpoke, {
+  payload: MemorySirkeSpokeInput,
+  success: SirkeRecord,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemorySirkeCompareRpc = Rpc.make(WS_METHODS.memorySirkeCompare, {
+  payload: MemorySirkeCompareInput,
+  success: SirkeRecord,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemorySirkeDecideRpc = Rpc.make(WS_METHODS.memorySirkeDecide, {
+  payload: MemorySirkeDecideInput,
+  success: SirkeRecord,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemorySirkeEscalateRpc = Rpc.make(WS_METHODS.memorySirkeEscalate, {
+  payload: MemorySirkeEscalateInput,
+  success: SirkeRecord,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemorySirkeListRpc = Rpc.make(WS_METHODS.memorySirkeList, {
+  payload: MemorySirkeListInput,
+  success: MemorySirkeListResult,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemorySirkeGetRpc = Rpc.make(WS_METHODS.memorySirkeGet, {
+  payload: MemorySirkeGetInput,
+  success: MemorySirkeGetResult,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemoryGitStatusRpc = Rpc.make(WS_METHODS.memoryGitStatus, {
+  success: KiokuGitSyncStatus,
+  error: KiokuMemoryRpcError,
+});
+
+const WsMemoryGitSyncRpc = Rpc.make(WS_METHODS.memoryGitSync, {
+  payload: MemoryGitSyncInput,
+  success: KiokuGitSyncResult,
+  error: KiokuMemoryRpcError,
+});
+
 export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthorization>()(
   "t3/contracts/RpcScopeAuthorization",
   { error: EnvironmentAuthorizationError },
@@ -2958,4 +3124,23 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
+  WsMemoryGraphGetRpc,
+  WsMemoryFactUpsertRpc,
+  WsMemoryFactRetireRpc,
+  WsMemoryFactLinkRpc,
+  WsMemoryFactUnlinkRpc,
+  WsMemorySimCiteRpc,
+  WsMemorySimPredictRpc,
+  WsMemorySimObserveRpc,
+  WsMemoryProblemMergeRpc,
+  WsMemorySirkeOpenRpc,
+  WsMemorySirkeVerdictRpc,
+  WsMemorySirkeSpokeRpc,
+  WsMemorySirkeCompareRpc,
+  WsMemorySirkeDecideRpc,
+  WsMemorySirkeEscalateRpc,
+  WsMemorySirkeListRpc,
+  WsMemorySirkeGetRpc,
+  WsMemoryGitStatusRpc,
+  WsMemoryGitSyncRpc,
 ).middleware(RpcScopeAuthorization);

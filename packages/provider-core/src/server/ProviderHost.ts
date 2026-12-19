@@ -52,6 +52,10 @@ export class ProviderHost extends Context.Service<
     /** Absolute attachment path, or null if the ID does not resolve inside attachmentsDir. */
     readonly resolveAttachmentPath: (attachment: ChatAttachment) => string | null;
     readonly resolveExtractedTextPath?: (path: string) => Effect.Effect<string | undefined>;
+    /** Returns the compact scoped `[Kioku Memory Index]` context block for a workspace cwd, when enabled. */
+    readonly getKiokuMemoryContext?: (input: {
+      readonly cwd: string | null;
+    }) => Effect.Effect<string | undefined>;
     /**
      * Counts a running agent for local server discovery, so listeners carrying its
      * DEVA_THREAD_ID show under its thread. Call the returned function when it stops.

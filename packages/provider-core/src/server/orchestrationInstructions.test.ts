@@ -65,6 +65,7 @@ describe("T3 orchestration instructions", () => {
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
   });
 
+<<<<<<< HEAD
   it("strips echoed Deva prompt-instruction envelopes without mangling normal prose", () => {
     const wrappedAcp = t3AcpPromptWithInstructions({
       prompt: "PR #123 checks failed.\nPlease fix them.",
@@ -101,5 +102,39 @@ describe("T3 orchestration instructions", () => {
 
     const prose = "Why does <deva_code_instructions> show up in chat?";
     assert.equal(stripT3PromptInstructions(prose), prose);
+  });
+
+  it("injects kiokuMemoryContext for ACP agents only when non-empty and re-injects on change", () => {
+    const baseState = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+    } as const;
+    const withoutMemory = t3AcpPromptWithInstructions({ prompt: "Hi.", state: baseState });
+    const withEmptyMemory = t3AcpPromptWithInstructions({
+      prompt: "Hi.",
+      state: { ...baseState, kiokuMemoryContext: "   " },
+    });
+    assert.equal(withEmptyMemory, withoutMemory);
+
+    const memoryState = {
+      ...baseState,
+      kiokuMemoryContext: "[Kioku Memory Index]\n- fact: alpha",
+    } as const;
+    const withMemory = t3AcpPromptWithInstructions({ prompt: "Hi.", state: memoryState });
+    assert.include(withMemory, "[Kioku Memory Index]\n- fact: alpha");
+    assert.equal(
+      t3AcpPromptWithInstructions({
+        prompt: "Next.",
+        state: memoryState,
+        previousState: memoryState,
+      }),
+      "Next.",
+    );
+    const updatedMemory = t3AcpPromptWithInstructions({
+      prompt: "Next.",
+      state: { ...baseState, kiokuMemoryContext: "[Kioku Memory Index]\n- fact: beta" },
+      previousState: memoryState,
+    });
+    assert.include(updatedMemory, "[Kioku Memory Index]\n- fact: beta");
   });
 });

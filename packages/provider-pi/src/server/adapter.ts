@@ -89,6 +89,7 @@ import {
   PI_T3_COMPACTION_EXTENSION_SOURCE,
   PI_T3_SUGGESTION_GUARD_EXTENSION_SOURCE,
   T3_PI_CACHE_SESSION_ID_ENV,
+  T3_PI_KIOKU_MEMORY_CONTEXT_ENV,
   PI_T3_COMPACTION_POINT_COMMAND,
   PI_T3_COMPACTION_POINT_STATUS,
   PI_T3_PREPARED_COMPACTION_COMMAND,
@@ -492,17 +493,40 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         (yield* sessionHeaderNamesCwd(input.initialNativeThreadId))
           ? input.initialNativeThreadId
           : undefined;
+      let activeKiokuMemoryContext: string | undefined;
+      const withPiKiokuEnv = (
+        base: NodeJS.ProcessEnv,
+        kiokuContext: string | undefined,
+      ): NodeJS.ProcessEnv => {
+        const next: NodeJS.ProcessEnv = { ...base };
+        if (kiokuContext !== undefined && kiokuContext.length > 0) {
+          next[T3_PI_KIOKU_MEMORY_CONTEXT_ENV] = kiokuContext;
+        } else {
+          delete next[T3_PI_KIOKU_MEMORY_CONTEXT_ENV];
+        }
+        return next;
+      };
       const startConnection = Effect.fnUntraced(function* (sessionPath?: string) {
         const connectionScope = yield* Scope.fork(scope, "sequential");
         return yield* Effect.gen(function* () {
+          const kiokuMemoryContext =
+            host.getKiokuMemoryContext === undefined
+              ? undefined
+              : yield* host
+                  .getKiokuMemoryContext({ cwd })
+                  .pipe(Effect.orElseSucceed(() => undefined));
+          activeKiokuMemoryContext = kiokuMemoryContext?.trim() || undefined;
           const launch = buildPiRpcLaunch({
             launchArgs: resolvedLaunchArgs.args,
             // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
-            environment: {
-              ...options.environment,
-              ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
-              DEVA_THREAD_ID: input.threadId,
-            },
+            environment: withPiKiokuEnv(
+              {
+                ...options.environment,
+                ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
+                DEVA_THREAD_ID: input.threadId,
+              },
+              activeKiokuMemoryContext,
+            ),
             mcpSession,
             extensionPath,
             sessionPath,
@@ -3319,11 +3343,14 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           shortLived: true,
           ...(copyInput.liveLike === true
             ? {
-                environment: {
-                  ...options.environment,
-                  ...copyInput.environment,
-                  DEVA_THREAD_ID: input.threadId,
-                },
+                environment: withPiKiokuEnv(
+                  {
+                    ...options.environment,
+                    ...copyInput.environment,
+                    DEVA_THREAD_ID: input.threadId,
+                  },
+                  activeKiokuMemoryContext,
+                ),
                 mcpSession,
                 extensionPath,
                 // Approvals would wait on a user no one asks; the guard blocks every call instead.
