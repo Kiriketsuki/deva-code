@@ -49,6 +49,7 @@ import { ChatAttachment } from "./chatAttachment.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
+import { ThreadConstitutionInput, ThreadConstitutionSummary } from "./threadConstitution.ts";
 import {
   OrchestrationSearchThreadsInput,
   OrchestrationSearchThreadsResult,
@@ -637,6 +638,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** Lightweight summary of the thread's role and constitution doc (never includes full threadDoc). */
+  constitutionSummary: Schema.optional(ThreadConstitutionSummary),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -1370,6 +1373,8 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
   ),
   /** MCP app notes already in the Claude session's history: note key to a digest of its text. */
   claudeDeliveredAppContext: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  /** Last thread constitution revision delivered to this Claude session. */
+  claudeDeliveredConstitutionRevision: Schema.optional(NonNegativeInt),
 });
 export type OrchestrationV2ProviderThreadNativeMetadata =
   typeof OrchestrationV2ProviderThreadNativeMetadata.Type;
@@ -2760,6 +2765,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** Lightweight summary of the thread's role and constitution doc (never includes full threadDoc). */
+  constitutionSummary: Schema.optional(ThreadConstitutionSummary),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   opens: Schema.optional(LenientThreadOpens),
   titleRegeneration: Schema.optional(
@@ -2849,6 +2856,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   tags: OrchestrationV2ThreadShell.fields.tags,
   group: OrchestrationV2ThreadShell.fields.group,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
+  constitutionSummary: OrchestrationV2ThreadShell.fields.constitutionSummary,
   lastVisitedAt: OrchestrationV2ThreadShell.fields.lastVisitedAt,
   opens: OrchestrationV2ThreadShell.fields.opens,
   titleRegeneration: OrchestrationV2ThreadShell.fields.titleRegeneration,
@@ -3527,6 +3535,8 @@ export const OrchestrationV2Command = Schema.Union([
         url: TrimmedNonEmptyString,
       }),
     ),
+    /** Initial role and persistent constitution document for the new thread. */
+    constitution: Schema.optional(ThreadConstitutionInput),
     /** The group the new thread starts in. Ignored while Thread groups is off. */
     group: Schema.optional(ThreadGroup),
     /** Only the server sets this; a client's thread.create never carries one. */
@@ -4346,6 +4356,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
       }),
     ),
   }),
+  /** Internal so shell summaries only advance after ThreadConstitutionService commits. */
+  Schema.Struct({
+    type: Schema.Literal("thread.constitution-summary.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    constitutionSummary: ThreadConstitutionSummary,
+  }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;
 
@@ -4459,6 +4476,8 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   ]),
   /** The group a new thread starts in. Ignored for an existing thread or while Thread groups is off. */
   group: Schema.optional(ThreadGroup),
+  /** Initial role and persistent constitution document for the new thread. */
+  constitution: Schema.optional(ThreadConstitutionInput),
   initialMessage: Schema.optional(
     Schema.Struct({
       messageId: Schema.optional(MessageId),

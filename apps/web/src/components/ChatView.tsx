@@ -371,7 +371,11 @@ import {
   buildComposerPromptHistoryEntries,
   type ComposerPromptHistory,
 } from "./chat/composerPromptHistory";
+import { resolveThreadConstitutionSummary } from "@deva/client-runtime/state/thread-constitution";
+import type { ThreadConstitution } from "@deva/contracts";
+import { threadConstitutionEnvironment } from "../state/threadConstitution";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
+import { ThreadConstitutionDrawer } from "./chat/ThreadConstitutionDrawer";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import { pendingDraftWork } from "./chat/pendingDraftWork";
 import {
@@ -1333,8 +1337,18 @@ export default function ChatView(props: ChatViewProps) {
   })();
   const activeThreadRef = useActiveThreadRef(activeThread);
   const activeThreadKey = activeThreadRef ? scopedThreadKey(activeThreadRef) : null;
+  const cachedConstitution = useAtomValue(
+    activeThreadRef
+      ? threadConstitutionEnvironment.cachedAtom(activeThreadRef)
+      : EMPTY_CACHED_CONSTITUTION_ATOM,
+  );
+  const [constitutionDrawerOpen, setConstitutionDrawerOpen] = useState(false);
+  const openConstitutionDrawerStable = useStableCallback(() => setConstitutionDrawerOpen(true));
   const browserAvailable = isPreviewSupportedInRuntime();
   const activeThreadShell = serverThread;
+  const activeConstitutionSummary = isServerThread
+    ? resolveThreadConstitutionSummary(cachedConstitution, activeThreadShell?.constitutionSummary)
+    : null;
   const limitRecoveryRun =
     serverRuntime?.status === "failed" && serverRuntime.lastErrorClass === "usage_limit"
       ? (activeThreadShell?.latestRun ?? null)
@@ -4285,6 +4299,8 @@ export default function ChatView(props: ChatViewProps) {
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
               templatePicker={templatePicker}
+              constitutionSummary={activeConstitutionSummary}
+              {...(isServerThread ? { onOpenConstitution: openConstitutionDrawerStable } : {})}
             />
           </header>
         )}
@@ -5038,6 +5054,16 @@ export default function ChatView(props: ChatViewProps) {
         threadKey={routeThreadKey}
         onAttachFile={canAttachPreviewFile ? onAttachPreviewFile : undefined}
       />
+      {isServerThread ? (
+        <ThreadConstitutionDrawer
+          open={constitutionDrawerOpen}
+          onOpenChange={setConstitutionDrawerOpen}
+          environmentId={activeThread.environmentId}
+          threadId={activeThread.id}
+          workspaceCwd={activeWorkspaceRoot ?? undefined}
+          shellRevision={activeThreadShell?.constitutionSummary?.revision}
+        />
+      ) : null}
     </div>
   );
   return (
@@ -5078,6 +5104,8 @@ function usePendingHandoffRow(
     </div>
   );
 }
+
+const EMPTY_CACHED_CONSTITUTION_ATOM = Atom.make<ThreadConstitution | null>(null);
 
 // Chromium on Linux pastes PRIMARY into the focused editable unless the middle mouseup is cancelled.
 function preventMiddleClickPasteOutsideEditable(event: ReactMouseEvent) {

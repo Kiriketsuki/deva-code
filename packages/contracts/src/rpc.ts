@@ -581,6 +581,13 @@ import {
 } from "./kiokuMemory.ts";
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
+import {
+  ThreadConstitutionError,
+  ThreadConstitutionGetInput,
+  ThreadConstitutionGetResult,
+  ThreadConstitutionUpdateInput,
+  ThreadConstitutionUpdateResult,
+} from "./threadConstitution.ts";
 
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
@@ -594,6 +601,8 @@ export const WS_METHODS = {
   projectsCreateNew: "projects.createNew",
   projectsCreateFromThread: "projects.createFromThread",
   threadsMoveWorkspace: "threads.moveWorkspace",
+  threadConstitutionGet: "thread.constitution.get",
+  threadConstitutionUpdate: "thread.constitution.update",
 
   shellOpenInEditor: "shell.openInEditor",
 
@@ -901,6 +910,18 @@ const WsServerProbeRpc = Rpc.make(WS_METHODS.serverProbe, {
     serverTime: Schema.optionalKey(IsoDateTime),
   }),
   error: EnvironmentAuthorizationError,
+});
+
+const WsThreadConstitutionGetRpc = Rpc.make(WS_METHODS.threadConstitutionGet, {
+  payload: ThreadConstitutionGetInput,
+  success: ThreadConstitutionGetResult,
+  error: Schema.Union([ThreadConstitutionError, EnvironmentAuthorizationError]),
+});
+
+const WsThreadConstitutionUpdateRpc = Rpc.make(WS_METHODS.threadConstitutionUpdate, {
+  payload: ThreadConstitutionUpdateInput,
+  success: ThreadConstitutionUpdateResult,
+  error: Schema.Union([ThreadConstitutionError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
@@ -3162,6 +3183,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsCreateNewRpc,
   WsProjectsCreateFromThreadRpc,
   WsThreadsMoveWorkspaceRpc,
+  WsThreadConstitutionGetRpc,
+  WsThreadConstitutionUpdateRpc,
   WsProjectsWriteFileRpc,
   WsProjectsMutateRpc,
   WsShellOpenInEditorRpc,

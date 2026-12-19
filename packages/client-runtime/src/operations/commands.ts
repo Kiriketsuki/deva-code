@@ -27,6 +27,7 @@ import {
   type RunId,
   type RuntimeMode,
   type RuntimeRequestId,
+  type ThreadConstitutionInput,
   type ThreadGroup,
   type ThreadId,
   type ThreadToolOverrides,
@@ -108,6 +109,7 @@ export interface CreateThreadInput extends CommandMetadata {
   readonly worktreePath: string | null;
   readonly toolOverrides?: ThreadToolOverrides;
   readonly group?: ThreadGroup;
+  readonly constitution?: ThreadConstitutionInput;
 }
 
 export interface ThreadCommandInput extends CommandMetadata {
@@ -200,6 +202,8 @@ interface StartThreadBootstrap {
     readonly group?: ThreadGroup;
     /** Initial tool/template overrides applied when creating the thread. */
     readonly toolOverrides?: ThreadToolOverrides;
+    /** Initial role and persistent constitution document for the new thread. */
+    readonly constitution?: ThreadConstitutionInput;
   };
   /**
    * Avoids a round trip to fetch thread metadata when preparing a worktree for a loaded thread.
@@ -594,6 +598,7 @@ export const createThread = Effect.fn("EnvironmentCommands.createThread")(functi
     worktreePath: input.worktreePath,
     ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
     ...(input.group === undefined ? {} : { group: input.group }),
+    ...(input.constitution === undefined ? {} : { constitution: input.constitution }),
   });
 });
 
@@ -925,6 +930,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       interactionMode: input.interactionMode,
       workspaceStrategy,
       ...(bootstrap?.group === undefined ? {} : { group: bootstrap.group }),
+      ...(bootstrap?.constitution === undefined ? {} : { constitution: bootstrap.constitution }),
       initialMessage: {
         messageId: input.message.messageId,
         text: input.message.text,

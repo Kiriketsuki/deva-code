@@ -249,6 +249,7 @@ export interface EnvironmentThreadShell {
   readonly activeOrderAt?: string | null;
   readonly group?: OrchestrationV2ThreadShell["group"];
   readonly toolOverrides?: OrchestrationV2ThreadShell["toolOverrides"];
+  readonly constitutionSummary?: OrchestrationV2ThreadShell["constitutionSummary"];
   readonly pullRequests: ReadonlyArray<import("@deva/contracts").ThreadPullRequestLink>;
   readonly linkedPullRequest?: ThreadLinkedPullRequest | null;
   readonly branchPullRequest?: ThreadLinkedPullRequest | null;
@@ -439,6 +440,7 @@ export function presentThreadShell(
       : { activeOrderAt: nullableIso(thread.activeOrderAt) }),
     ...(thread.group ? { group: thread.group } : {}),
     ...(thread.toolOverrides ? { toolOverrides: thread.toolOverrides } : {}),
+    ...(thread.constitutionSummary ? { constitutionSummary: thread.constitutionSummary } : {}),
     ...(thread.lastVisitedAt === undefined
       ? {}
       : { lastVisitedAt: nullableIso(thread.lastVisitedAt) }),

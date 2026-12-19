@@ -1,5 +1,6 @@
 import type { ProviderInteractionMode } from "@deva/contracts";
 import type { McpToolExposureMode } from "./mcpSession.ts";
+import type { ProviderThreadConstitutionInput } from "./ProviderAdapter.ts";
 
 /** Codex silently truncates additionalContext values over 1,000 tokens (UTF-8 bytes / 4). */
 export const DEVA_ORCHESTRATION_SECTION_MAX_BYTES = 4_000;
@@ -90,12 +91,24 @@ const DEVA_CODE_ACP_PLAN_MODE_INSTRUCTIONS = `## Deva Code interaction mode: Pla
 
 Stay read-only and do not edit files or execute implementations. Return a concrete plan once decisions are settled.`;
 
+export function wrapThreadConstitutionBlock(constitution: ProviderThreadConstitutionInput): string {
+  const trimmed = constitution.renderedText.trim();
+  if (trimmed.length === 0) {
+    if (constitution.cleared === true) {
+      return `<deva_thread_constitution revision="${constitution.revision}" role="${constitution.role}" cleared="true">\nThe previous thread constitution was cleared. Follow only the active workspace and user instructions.\n</deva_thread_constitution>`;
+    }
+    return "";
+  }
+  return `<deva_thread_constitution revision="${constitution.revision}" role="${constitution.role}">\n${trimmed}\n</deva_thread_constitution>`;
+}
+
 export interface DevaAcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
   readonly hasDevaMcp: boolean;
   readonly nativeSubagents?: boolean | undefined;
   readonly toolExposure?: McpToolExposureMode | undefined;
   readonly kiokuMemoryContext?: string | undefined;
+  readonly constitutionRevision?: number | undefined;
 }
 
 /** ACP lacks system/developer fields; inject full context first or post-compaction, minimal deltas on change. */
@@ -104,6 +117,7 @@ export function devaAcpPromptWithInstructions(input: {
   readonly state: DevaAcpInstructionState;
   readonly previousState?: DevaAcpInstructionState;
   readonly isWindows?: boolean;
+  readonly constitutionBlock?: string | undefined;
 }): string {
   // Native slash commands must remain at the start of the prompt.
   if (input.prompt.trimStart().startsWith("/")) return input.prompt;
@@ -123,6 +137,12 @@ export function devaAcpPromptWithInstructions(input: {
   const kiokuMemoryChanged =
     kiokuMemoryContext !== undefined &&
     kiokuMemoryContext !== (previous?.kiokuMemoryContext?.trim() || undefined);
+  const constitutionChanged =
+    previous === undefined || previous.constitutionRevision !== input.state.constitutionRevision;
+  const constitutionBlock =
+    constitutionChanged && input.constitutionBlock && input.constitutionBlock.trim().length > 0
+      ? input.constitutionBlock.trim()
+      : undefined;
 
   const instructions: Array<string> = [];
   if (modeChanged) {
@@ -150,8 +170,18 @@ export function devaAcpPromptWithInstructions(input: {
   if (kiokuMemoryChanged) {
     instructions.push(kiokuMemoryContext);
   }
-  if (instructions.length === 0) return input.prompt;
-  return `<deva_code_instructions>\n${instructions.join("\n\n")}\n</deva_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+  if (instructions.length === 0 && constitutionBlock === undefined) return input.prompt;
+
+  const sections: Array<string> = [];
+  if (instructions.length > 0) {
+    sections.push(
+      `<deva_code_instructions>\n${instructions.join("\n\n")}\n</deva_code_instructions>`,
+    );
+  }
+  if (constitutionBlock !== undefined) {
+    sections.push(constitutionBlock);
+  }
+  return `${sections.join("\n\n")}\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 
 const DEVA_PROMPT_INSTRUCTIONS_ENVELOPE =

@@ -71,6 +71,7 @@ import { loadMcpBridge } from "./mcpBridge.testkit.ts";
 import {
   PI_T3_COMPACTION_POINT_COMMAND,
   PI_T3_COMPACTION_POINT_STATUS,
+  PI_T3_CONSTITUTION_COMMAND,
   PI_T3_PREPARED_COMPACTION_COMMAND,
   PI_T3_SERVICE_TIER_COMMAND,
 } from "./mcpExtensionSource.ts";
@@ -1151,6 +1152,166 @@ describe("PiAdapter", () => {
           .flatMap((r) => (String(r["message"]).startsWith(tierCmd) ? [r["message"]] : [])),
         [`${tierCmd} priority`, `${tierCmd} priority`, `${tierCmd} ultrafast`, tierCmd],
       );
+    }),
+  );
+
+  piTest(
+    "syncs thread constitution via PI_T3_CONSTITUTION_COMMAND on first turn, revision change, and post-compaction",
+    Effect.gen(function* () {
+      const { fake, thread } = yield* openPi();
+      const cmd = `/${PI_T3_CONSTITUTION_COMMAND}`;
+      const rev1Text = "## Thread Role: Build\n\nRule v1.";
+      const rev2Text = "## Thread Role: Review\n\nRule v2.";
+      const rev1 = {
+        role: "build" as const,
+        revision: 1,
+        renderedText: rev1Text,
+        sections: [rev1Text],
+        truncated: false,
+      };
+      const rev2 = {
+        role: "review" as const,
+        revision: 2,
+        renderedText: rev2Text,
+        sections: [rev2Text],
+        truncated: false,
+      };
+
+      const runWithConstitution = Effect.fn("pi.constitution.turn")(function* (
+        text: string,
+        threadConstitution: typeof rev1 | typeof rev2,
+        compactBeforeEnd = false,
+      ) {
+        const turn = yield* thread.startTurn(text, { threadConstitution });
+        while (String((yield* fake.takeRequest("prompt"))["message"]).startsWith("/")) {}
+        if (compactBeforeEnd) {
+          yield* fake.emit({ type: "compaction_start", reason: "threshold" });
+          yield* fake.emit({
+            type: "compaction_end",
+            aborted: false,
+            result: { summary: "compacted", tokensBefore: 10000, estimatedTokensAfter: 1000 },
+          });
+        }
+        yield* fake.emitTurnEnd();
+        yield* turn.awaitTerminal();
+      });
+
+      yield* runWithConstitution("Turn 1", rev1);
+      yield* runWithConstitution("Turn 2 unchanged", rev1);
+      yield* runWithConstitution("Turn 3 updated + compact", rev2, true);
+      yield* runWithConstitution("Turn 4 post-compaction", rev2);
+
+      const sent = fake
+        .allRequests()
+        .flatMap((r) => (String(r["message"]).startsWith(cmd) ? [String(r["message"])] : []));
+      assert.deepEqual(sent, [
+        `${cmd} ${Buffer.from(rev1Text, "utf8").toString("base64")}`,
+        `${cmd} ${Buffer.from(rev2Text, "utf8").toString("base64")}`,
+        `${cmd} ${Buffer.from(rev2Text, "utf8").toString("base64")}`,
+      ]);
+    }),
+  );
+
+  piTest(
+    "re-installs active thread constitution on next turn after replaceConnection respawns Pi",
+    Effect.gen(function* () {
+      const first = yield* makeFakePi();
+      const replacement = yield* makeFakePi();
+      let spawnCount = 0;
+      const spawner = ChildProcessSpawner.make((command) =>
+        ++spawnCount === 1 ? first.spawner.spawn(command) : replacement.spawner.spawn(command),
+      );
+      const { harness, thread } = yield* openPi({ fake: first, spawner });
+      const cmd = `/${PI_T3_CONSTITUTION_COMMAND}`;
+      const rev1Text = "## Thread Role: Build\n\nPersist across Pi respawn.";
+      const rev1 = {
+        role: "build" as const,
+        revision: 1,
+        renderedText: rev1Text,
+        sections: [rev1Text],
+        truncated: false,
+      };
+      const expectedCmd = `${cmd} ${Buffer.from(rev1Text, "utf8").toString("base64")}`;
+
+      // Turn 1 installs rev 1 on the first Pi child process.
+      const turn1 = yield* thread.startTurn("Turn 1", { threadConstitution: rev1 });
+      while (String((yield* first.takeRequest("prompt"))["message"]).startsWith("/")) {}
+      yield* first.emitTurnEnd();
+      yield* turn1.awaitTerminal();
+
+      assert.deepEqual(
+        first
+          .allRequests()
+          .flatMap((r) => (String(r["message"]).startsWith(cmd) ? [String(r["message"])] : [])),
+        [expectedCmd],
+      );
+
+      // Kill the first Pi child during a new_session lifecycle call so replaceConnection() respawns Pi.
+      const currentProviderThread = thread.currentProviderThread();
+      first.deferNextLifecycle("new_session");
+      const resumeFiber = yield* harness.session
+        .resumeThread({ providerThread: { ...currentProviderThread, nativeThreadRef: null } })
+        .pipe(Effect.exit, Effect.forkChild);
+      yield* first.takeRequest("new_session");
+      yield* first.closeStdout;
+      const resumeExit = yield* Fiber.join(resumeFiber);
+      assert.equal(resumeExit._tag, "Failure");
+      assert.equal(spawnCount, 2);
+
+      // Re-attach on the respawned Pi child and run Turn 2 with the SAME revision 1.
+      const resumed = yield* harness.session.resumeThread({
+        providerThread: currentProviderThread,
+      });
+      const respawnedThread = yield* harness.ensureThread({ existingProviderThread: resumed });
+      const turn2 = yield* respawnedThread.startTurn("Turn 2 after respawn", {
+        threadConstitution: rev1,
+      });
+      while (String((yield* replacement.takeRequest("prompt"))["message"]).startsWith("/")) {}
+      yield* replacement.emitTurnEnd();
+      yield* turn2.awaitTerminal();
+
+      const replacementSent = replacement
+        .allRequests()
+        .flatMap((r) => (String(r["message"]).startsWith(cmd) ? [String(r["message"])] : []));
+      assert.deepEqual(replacementSent, [expectedCmd]);
+    }),
+  );
+
+  piTest(
+    "falls back to prompt-prepend constitution when extension command is unhandled and preserves leading slash commands",
+    Effect.gen(function* () {
+      const { fake, thread } = yield* openPi({
+        fake: yield* makeFakePi({ rejectConstitutionCommand: true }),
+      });
+      const rev1Text = "## Thread Role: Fix\n\nMinimal patch only.";
+      const rev1 = {
+        role: "fix" as const,
+        revision: 1,
+        renderedText: rev1Text,
+        sections: [rev1Text],
+        truncated: false,
+      };
+
+      const slashTurn = yield* thread.startTurn("/help", { threadConstitution: rev1 });
+      const slashCmdReq = yield* fake.takeRequest("prompt");
+      assert.isTrue(String(slashCmdReq["message"]).startsWith(`/${PI_T3_CONSTITUTION_COMMAND}`));
+      const slashPrompt = yield* fake.takeRequest("prompt");
+      assert.strictEqual(slashPrompt["message"], "/help");
+      yield* fake.emit(pi.promptAck());
+      yield* slashTurn.awaitTerminal();
+
+      const realTurn = yield* thread.startTurn("Fix the bug", { threadConstitution: rev1 });
+      const retryCmdReq = yield* fake.takeRequest("prompt");
+      assert.isTrue(String(retryCmdReq["message"]).startsWith(`/${PI_T3_CONSTITUTION_COMMAND}`));
+      const realPrompt = yield* fake.takeRequest("prompt");
+      assert.include(
+        String(realPrompt["message"]),
+        '<deva_thread_constitution revision="1" role="fix">',
+      );
+      assert.include(String(realPrompt["message"]), rev1Text);
+      assert.include(String(realPrompt["message"]), "<user_request>\nFix the bug\n</user_request>");
+      yield* fake.emitTurnEnd();
+      yield* realTurn.awaitTerminal();
     }),
   );
 

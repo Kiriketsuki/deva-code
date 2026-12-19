@@ -2179,3 +2179,35 @@ describe("draft templateId and JIT skillOverrides", () => {
     });
   });
 });
+
+describe("composerDraftStore constitution", () => {
+  const projectId = ProjectId.make("project-constitution");
+  const projectRef = scopeProjectRef(TEST_ENVIRONMENT_ID, projectId);
+  const threadId = ThreadId.make("thread-constitution");
+  const draftId = DraftId.make("draft-constitution");
+
+  beforeEach(() => {
+    resetComposerDraftStore();
+  });
+
+  it("persists and clears optional draft constitution without breaking drafts without one", async () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId, branch: "main" });
+    expect(useComposerDraftStore.getState().getDraftSession(draftId)?.constitution).toBeUndefined();
+
+    const constitution = {
+      role: "review" as const,
+      threadDoc: "Check edge cases.",
+    };
+    store.setDraftThreadContext(draftId, { constitution });
+    expect(useComposerDraftStore.getState().getDraftSession(draftId)?.constitution).toEqual(
+      constitution,
+    );
+
+    const persisted = partializeComposerDraftStoreState(useComposerDraftStore.getState());
+    expect(persisted.draftThreadsByThreadKey[draftId]?.constitution).toEqual(constitution);
+
+    store.setDraftThreadContext(draftId, { constitution: null });
+    expect(useComposerDraftStore.getState().getDraftSession(draftId)?.constitution).toBeUndefined();
+  });
+});

@@ -15,6 +15,7 @@ export const T3_PI_RUNTIME_MODE_ENV = "DEVA_PI_RUNTIME_MODE";
 export const T3_PI_MCP_EXTENSION_PATH_ENV = "DEVA_PI_MCP_EXTENSION_PATH";
 export const T3_PI_KIOKU_MEMORY_CONTEXT_ENV = "DEVA_KIOKU_MEMORY_CONTEXT";
 export const PI_T3_SERVICE_TIER_COMMAND = "t3-service-tier";
+export const PI_T3_CONSTITUTION_COMMAND = "t3-constitution";
 export const PI_T3_PREPARED_COMPACTION_COMMAND = "t3-prepared-compaction";
 // Pi reports no compaction settings over RPC, so the extension reports its model's compaction
 // point as this status whenever a turn starts or the model changes.
@@ -114,6 +115,7 @@ const ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(DEVA_CODE_ORCHESTRATION_INST
 const DELEGATE_ONLY_INSTRUCTIONS = ${JSON.stringify(devaCodeOrchestrationSections({ nativeSubagents: false }).join("\n\n"))};
 const PULL_REQUEST_LINKING_INSTRUCTIONS = ${JSON.stringify(PULL_REQUEST_LINKING_INSTRUCTIONS)};
 const SERVICE_TIER_COMMAND = ${JSON.stringify(PI_T3_SERVICE_TIER_COMMAND)};
+const CONSTITUTION_COMMAND = ${JSON.stringify(PI_T3_CONSTITUTION_COMMAND)};
 const PREPARED_COMPACTION_COMMAND = ${JSON.stringify(PI_T3_PREPARED_COMPACTION_COMMAND)};
 const COMPACTION_POINT_STATUS = ${JSON.stringify(PI_T3_COMPACTION_POINT_STATUS)};
 const COMPACTION_POINT_COMMAND = ${JSON.stringify(PI_T3_COMPACTION_POINT_COMMAND)};
@@ -686,6 +688,32 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     if (!approved) {
       return { block: true, reason: \`\${event.toolName} was declined in T3 Code.\` };
     }
+  });
+
+  let threadConstitutionText: string | undefined;
+  pi.registerCommand(CONSTITUTION_COMMAND, {
+    description: "Set or clear the thread constitution section for before_agent_start",
+    handler: async (args) => {
+      const encoded = args.trim();
+      threadConstitutionText = encoded
+        ? Buffer.from(encoded, "base64").toString("utf8")
+        : undefined;
+    },
+  });
+  pi.on("before_agent_start", (event) => {
+    const sections = event.systemPromptOptions?.sections;
+    if (sections && typeof sections === "object" && event.systemPromptOptions?.forceSystemPrompt === undefined) {
+      if (threadConstitutionText !== undefined && threadConstitutionText.length > 0) {
+        sections.deva_code_constitution = threadConstitutionText;
+      } else {
+        delete sections.deva_code_constitution;
+      }
+      return undefined;
+    }
+    if (threadConstitutionText !== undefined && threadConstitutionText.length > 0) {
+      return { systemPrompt: event.systemPrompt + "\\n\\n" + threadConstitutionText };
+    }
+    return undefined;
   });
 
   const endpoint = env(URL_ENV);

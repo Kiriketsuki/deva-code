@@ -41,6 +41,7 @@ import {
   type ModelSelection,
   type OrchestrationV2Run,
   type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ShellStreamItem,
   type OrchestrationV2RuntimeRequest,
   ProjectId,
   ProviderDriverKind,
@@ -101,7 +102,12 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
-import { shellStreamItemFromThreadShell } from "./ShellStream.ts";
+import {
+  applyShellStreamWireOptions,
+  shellStreamItemFromThreadShell,
+  toShellApplicationEvent,
+} from "./ShellStream.ts";
+import * as ThreadConstitutionService from "./ThreadConstitutionService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
@@ -5389,6 +5395,158 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
       `;
       assert.equal(retiredWrites[0]?.count, 0);
     }),
+  );
+
+  it.effect(
+    "publishes live thread.patched constitutionSummary shell deltas without leaking threadDoc",
+    () =>
+      Effect.gen(function* () {
+        const projects = yield* ProjectService.ProjectService;
+        const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
+        const projectId = ProjectId.make("runtime-layer-constitution-project");
+        const threadId = ThreadId.make("runtime-layer-constitution-thread");
+
+        yield* projects.create({
+          commandId: CommandId.make("runtime-layer-constitution-project-create"),
+          projectId,
+          title: "Constitution shell project",
+          workspaceRoot: "/tmp/runtime-layer-constitution-project",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("runtime-layer-constitution-thread-create"),
+          threadId,
+          projectId,
+          title: "Constitution live shell thread",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+
+        const initialShell = yield* orchestrator.getThreadShell(threadId);
+        assert.isNotNull(initialShell);
+        assert.isUndefined(initialShell?.constitutionSummary);
+        const startSeq = yield* applicationEvents.latestApplicationSequence;
+
+        const initialSnapshotItem = {
+          kind: "snapshot" as const,
+          snapshot: {
+            schemaVersion: ProjectionStore.ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
+            snapshotSequence: startSeq,
+            projects: [],
+            threads: [initialShell!],
+            archivedThreads: [],
+          },
+        };
+
+        const rawLive = applicationEvents.streamApplicationEvents({ afterSequence: startSeq }).pipe(
+          Stream.filter(
+            (stored): stored is Extract<ApplicationStoredEvent, { readonly event: unknown }> =>
+              "event" in stored && stored.event.threadId === threadId,
+          ),
+          Stream.mapEffect((stored) =>
+            Effect.map(orchestrator.getThreadShell(threadId), (shell) =>
+              shellStreamItemFromThreadShell({
+                stored: toShellApplicationEvent(stored) as Extract<
+                  ReturnType<typeof toShellApplicationEvent>,
+                  { readonly event: unknown }
+                >,
+                shell,
+              }),
+            ),
+          ),
+        );
+
+        const delivered = yield* Queue.unbounded<OrchestrationV2ShellStreamItem>();
+        yield* applyShellStreamWireOptions(
+          Stream.concat(Stream.make(initialSnapshotItem), rawLive),
+          { acceptShellDeltas: true },
+        ).pipe(
+          Stream.take(3),
+          Stream.runForEach((item) => Queue.offer(delivered, item)),
+          Effect.forkScoped,
+        );
+
+        const snapshotFrame = yield* Queue.take(delivered);
+        assert.equal(snapshotFrame.kind, "snapshot");
+
+        // Update 1: set role + custom label + secret threadDoc -> live thread.patched delta with summary only
+        const rev1 = yield* constitutions.update({
+          threadId,
+          role: "custom",
+          rolePresetOverrides: { customLabel: "Security Auditor" },
+          threadDoc: "Secret constitution body that must never leak to shell.",
+        });
+        yield* ThreadConstitutionService.publishThreadConstitutionSummary({
+          dispatch: orchestrator.dispatch,
+          commandId: CommandId.make("runtime-layer-constitution-publish-1"),
+          constitution: rev1,
+        });
+
+        const patch1 = yield* Queue.take(delivered);
+        assert.equal(patch1.kind, "thread.patched");
+        if (patch1.kind === "thread.patched") {
+          assert.equal(patch1.threadId, threadId);
+          assert.deepEqual(patch1.patch, {
+            constitutionSummary: {
+              role: "custom",
+              customLabel: "Security Auditor",
+              revision: 1,
+              hasThreadDoc: true,
+            },
+          });
+          assert.notInclude(
+            JSON.stringify(patch1),
+            "Secret constitution body that must never leak to shell.",
+          );
+        }
+
+        // Update 2: clear constitution -> live thread.patched delta with cleared summary rev 2
+        const rev2 = yield* constitutions.update({
+          threadId,
+          role: "none",
+          rolePresetOverrides: null,
+          threadDoc: "",
+          expectedRevision: rev1.revision,
+        });
+        yield* ThreadConstitutionService.publishThreadConstitutionSummary({
+          dispatch: orchestrator.dispatch,
+          commandId: CommandId.make("runtime-layer-constitution-publish-2"),
+          constitution: rev2,
+        });
+
+        const patch2 = yield* Queue.take(delivered);
+        assert.equal(patch2.kind, "thread.patched");
+        if (patch2.kind === "thread.patched") {
+          assert.equal(patch2.threadId, threadId);
+          assert.deepEqual(patch2.patch, {
+            constitutionSummary: {
+              role: "none",
+              revision: 2,
+              hasThreadDoc: false,
+            },
+          });
+        }
+
+        // Stale revision publish is a no-op and never regresses the summary
+        yield* ThreadConstitutionService.publishThreadConstitutionSummary({
+          dispatch: orchestrator.dispatch,
+          commandId: CommandId.make("runtime-layer-constitution-publish-stale"),
+          constitution: rev1,
+        });
+        const finalShell = yield* orchestrator.getThreadShell(threadId);
+        assert.deepEqual(finalShell?.constitutionSummary, {
+          role: "none",
+          revision: 2,
+          hasThreadDoc: false,
+        });
+      }),
   );
 });
 
