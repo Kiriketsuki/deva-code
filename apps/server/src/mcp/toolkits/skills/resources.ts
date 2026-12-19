@@ -69,6 +69,7 @@ const mapResourceError = (
     case "path_traversal":
     case "file_too_large":
     case "invalid_root":
+    case "unauthorized_unlock":
       return new McpSchema.InvalidParams({ message: error.message });
     case "read_failed":
       return new McpSchema.InternalError({ message: error.message });
@@ -95,6 +96,7 @@ const resolveResourceCaller = Effect.fn("SkillsResources.resolveCaller")(functio
     ...caller,
     filterContext: {
       threadId: scope.thread?.threadId,
+      sessionId: scope.thread?.providerSessionId ?? scope.client?.sessionId,
       projectId: caller.projectId,
       providerInstanceId: scope.thread?.providerInstanceId,
       isRemoteSession: caller.isRemoteSession,

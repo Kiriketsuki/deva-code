@@ -55,6 +55,7 @@ export function centralSkillSummaryToProviderSkill(
     ...(summary.userInvocationOnly !== undefined
       ? { userInvocationOnly: summary.userInvocationOnly }
       : {}),
+    ...(summary.templateLocked === true ? { templateLocked: true } : {}),
   };
 }
 

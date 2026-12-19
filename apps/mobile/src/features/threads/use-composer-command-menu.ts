@@ -375,6 +375,7 @@ export function useComposerCommandMenu({
           input: {
             ...(projectCwd ? { cwd: projectCwd } : {}),
             ...(pullRequestProjectId ? { projectId: pullRequestProjectId } : {}),
+            ...(hasThread && currentThreadId ? { threadId: currentThreadId } : {}),
           },
         })
       : IDLE_SKILLS_CATALOG_ATOM,

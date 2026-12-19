@@ -486,4 +486,27 @@ describe("mergeRegistryAndProviderSkills and resolveProviderSkillSourceKind", ()
       enabled: false,
     });
   });
+
+  it("preserves templateLocked on central/project skills for Unlock on send composer badges", () => {
+    const merged = mergeRegistryAndProviderSkills(
+      [
+        summary({
+          id: "deploy-prod",
+          name: "deploy-prod",
+          source: "central",
+          skillPath: "/central/deploy-prod/SKILL.md",
+          templateLocked: true,
+        }),
+        summary({
+          id: "active-skill",
+          name: "active-skill",
+          source: "project",
+          skillPath: "/repo/.agents/skills/active-skill/SKILL.md",
+        }),
+      ],
+      [],
+    );
+    expect(merged.find((skill) => skill.name === "deploy-prod")?.templateLocked).toBe(true);
+    expect(merged.find((skill) => skill.name === "active-skill")?.templateLocked).toBeUndefined();
+  });
 });
