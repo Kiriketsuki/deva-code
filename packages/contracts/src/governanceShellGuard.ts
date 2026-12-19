@@ -3,7 +3,7 @@
  * agents must use `deva_governance_merge_execute` instead. The check is pure, so any provider hook
  * can call it.
  */
-import { shellWords } from "./governanceShellWords.ts";
+import { type ShellWord, shellWords } from "./governanceShellWords.ts";
 
 /** Separators that start a new command inside one shell line, for the loose fallback scan. */
 const COMMAND_SEPARATOR = /&&|\|\||[;|\n]|\$\(|`/;
@@ -52,6 +52,22 @@ const SHELLS = new Set([
   "eval",
   "iex",
   "invoke-expression",
+  "ssh",
+]);
+
+/**
+ * Commands that only print or search their arguments, so a `gh` word after them is data. Any other
+ * program may run a later unquoted `gh` word, as `find -exec` and `wsl` do.
+ */
+const INERT = new Set([
+  "echo",
+  "printf",
+  "grep",
+  "rg",
+  "git",
+  "write-output",
+  "write-host",
+  "select-string",
 ]);
 
 /** Deep nesting fails closed, so a crafted line cannot exhaust the check. */
@@ -100,46 +116,88 @@ function ghArgsMerge(args: ReadonlyArray<string>): boolean {
   return REST_MERGE_PATH.test(rest) || GRAPHQL_MERGE.test(rest);
 }
 
-/** True when one simple command, given as its words, runs a raw merge. */
-function commandMerges(words: ReadonlyArray<string>, depth: number): boolean {
+/** A word that runs `gh` or a shell when it starts a command. */
+const startsCommand = (word: ShellWord) => {
+  const program = programName(word.text);
+  return program === "gh" || SHELLS.has(program);
+};
+
+/** The command word index after leading keywords and variable assignments. */
+function commandStart(words: ReadonlyArray<ShellWord>): number {
   let start = 0;
   while (
     start < words.length &&
-    (COMMAND_PREFIXES.has(words[start]!) || ASSIGNMENT.test(words[start]!))
+    (COMMAND_PREFIXES.has(words[start]!.text) || ASSIGNMENT.test(words[start]!.text))
   ) {
     start += 1;
   }
+  return start;
+}
+
+/** True when one simple command, given as its words, runs a raw merge. */
+function commandMerges(words: ReadonlyArray<ShellWord>, depth: number): boolean {
+  if (depth > MAX_DEPTH) return true;
+  const start = commandStart(words);
   const head = words[start];
   if (head === undefined) return false;
-  const program = programName(head);
+  const program = programName(head.text);
   const args = words.slice(start + 1);
-  if (program === "gh") return ghArgsMerge(args);
-  if (WRAPPERS.has(program)) {
-    // A wrapper's own flags and values come first, so any later word may start the command.
-    return args.some((_, index) => commandMerges(args.slice(index), depth));
-  }
+  const texts = args.map((word) => word.text);
+  if (program === "gh") return ghArgsMerge(texts);
+  // The first word that is not a flag or an assignment is the likely command or script.
+  const first = args.findIndex((word) => !word.text.startsWith("-") && !ASSIGNMENT.test(word.text));
   if (SHELLS.has(program)) {
-    // `bash -c "..."`, `pwsh -Command ...`, and `cmd /c ...` run the rest as a script.
-    return args.some((_, index) => scriptMerges(args.slice(index).join(" "), depth + 1));
+    // `bash -c "..."` passes one script word. `pwsh -Command gh ...` and `cmd /c gh ...` pass the
+    // script as the rest of the line.
+    return (
+      args.some((word) => scriptMerges(word.text, depth + 1)) ||
+      (first !== -1 && scriptMerges(texts.slice(first).join(" "), depth + 1))
+    );
   }
-  return false;
+  if (WRAPPERS.has(program)) {
+    // A wrapper's own flags come first. `env -S "..."` and `xargs sh -c` pass a quoted script.
+    return (
+      args.some(
+        (word, index) =>
+          (index === first || startsCommand(word)) && commandMerges(args.slice(index), depth + 1),
+      ) || args.some((word) => word.quoted && scriptMerges(word.text, depth + 1))
+    );
+  }
+  if (INERT.has(program)) return false;
+  return args.some(
+    (word, index) =>
+      !word.quoted && startsCommand(word) && commandMerges(args.slice(index), depth + 1),
+  );
 }
 
 /** The old scan: any `gh` token in a separator-split segment. It never misses a merge. */
-function looseSegmentMerges(segment: string): boolean {
-  const tokens = segment.trim().split(/\s+/).filter(Boolean);
-  const ghIndex = tokens.findIndex(isGhToken);
-  return ghIndex !== -1 && ghArgsMerge(tokens.slice(ghIndex + 1));
+function looseScriptMerges(script: string): boolean {
+  return script.split(COMMAND_SEPARATOR).some((segment) => {
+    const tokens = segment.trim().split(/\s+/).filter(Boolean);
+    const ghIndex = tokens.findIndex(isGhToken);
+    return ghIndex !== -1 && ghArgsMerge(tokens.slice(ghIndex + 1));
+  });
+}
+
+/** A shell that reads a pipe, a redirect, or a substitution runs text the parser cannot see. */
+function feedsShell(script: string, words: ReadonlyArray<ShellWord>, substituted: boolean) {
+  const head = words[commandStart(words)];
+  return (
+    head !== undefined && SHELLS.has(programName(head.text)) && (substituted || /[|<]/.test(script))
+  );
 }
 
 function scriptMerges(script: string, depth: number): boolean {
   if (depth > MAX_DEPTH) return true;
   const parsed = shellWords(script);
   // An unterminated quote or substitution cannot be read safely, so the loose scan decides.
-  if (parsed === undefined) return script.split(COMMAND_SEPARATOR).some(looseSegmentMerges);
+  if (parsed === undefined) return looseScriptMerges(script);
+  const substituted = parsed.substitutions.length > 0;
   return (
     parsed.commands.some((words) => commandMerges(words, depth)) ||
-    parsed.substitutions.some((inner) => scriptMerges(inner, depth + 1))
+    parsed.substitutions.some((inner) => scriptMerges(inner, depth + 1)) ||
+    (parsed.commands.some((words) => feedsShell(script, words, substituted)) &&
+      looseScriptMerges(script))
   );
 }
 

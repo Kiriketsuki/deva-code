@@ -4,9 +4,16 @@
  * literal, double quotes still expand `$(...)` and backticks, and `;`, `&&`, `||`, `|`, `&`,
  * parentheses, and newlines end a command. It is not a full shell parser.
  */
+export interface ShellWord {
+  /** The word with its quotes removed. */
+  readonly text: string;
+  /** Part of the word came from quotes or a substitution, so the shell did not split it. */
+  readonly quoted: boolean;
+}
+
 export interface ShellWords {
-  /** Each simple command, as its words with quotes removed. */
-  readonly commands: ReadonlyArray<ReadonlyArray<string>>;
+  /** Each simple command, as its words. */
+  readonly commands: ReadonlyArray<ReadonlyArray<ShellWord>>;
   /** The scripts inside `$(...)` and backtick substitutions, which the shell also runs. */
   readonly substitutions: ReadonlyArray<string>;
 }
@@ -36,15 +43,17 @@ function closingParen(text: string, start: number): number {
 
 /** The words of `text`, or undefined when a quote or substitution never closes. */
 export function shellWords(text: string): ShellWords | undefined {
-  const commands: Array<Array<string>> = [];
+  const commands: Array<Array<ShellWord>> = [];
   const substitutions: Array<string> = [];
-  let words: Array<string> = [];
+  let words: Array<ShellWord> = [];
   let word = "";
   let inWord = false;
+  let quoted = false;
   const endWord = () => {
-    if (inWord) words.push(word);
+    if (inWord) words.push({ text: word, quoted });
     word = "";
     inWord = false;
+    quoted = false;
   };
   const endCommand = () => {
     endWord();
@@ -73,15 +82,18 @@ export function shellWords(text: string): ShellWords | undefined {
       const after = substitution(index);
       if (after === undefined) return undefined;
       inWord = true;
+      quoted = true;
       index = after;
     } else if (char === "'") {
       const end = text.indexOf("'", index + 1);
       if (end === -1) return undefined;
       word += text.slice(index + 1, end);
       inWord = true;
+      quoted = true;
       index = end + 1;
     } else if (char === '"') {
       inWord = true;
+      quoted = true;
       index += 1;
       for (;;) {
         if (index >= text.length) return undefined;

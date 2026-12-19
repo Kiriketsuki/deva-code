@@ -56,6 +56,15 @@ const MERGES = [
   "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
   // An unterminated quote falls back to the loose scan, so it still blocks.
   'echo "oops && gh pr merge 7',
+  // A shell that reads a pipe or a substitution runs text the parser cannot see.
+  'echo "gh pr merge 7" | bash',
+  "echo gh pr merge 7 | sh",
+  'eval "$(echo gh pr merge 7)"',
+  // Programs outside the inert set may run a later unquoted `gh` word.
+  "find . -exec gh pr merge 7 \\;",
+  "wsl gh pr merge 7",
+  'env -S "gh pr merge 7"',
+  'ssh host "gh pr merge 7"',
 ];
 
 const SAFE = [
