@@ -1627,6 +1627,7 @@ export function useComposerSend(input: ComposerSendInput) {
     let turnStartSucceeded = false;
     if (failure === null && turnAttachmentsResult._tag === "Success") {
       const sendGroup = draftSendGroup(draftThread?.group, environmentId);
+      const draftTemplateId = isLocalDraftThread ? draftThread?.templateId : undefined;
       const bootstrap =
         isLocalDraftThread || prepareWorktree
           ? {
@@ -1642,6 +1643,9 @@ export function useComposerSend(input: ComposerSendInput) {
                       worktreePath: activeThread.worktreePath,
                       createdAt: activeThread.createdAt,
                       ...(sendGroup ? { group: sendGroup } : {}),
+                      ...(draftTemplateId
+                        ? { toolOverrides: { templateId: draftTemplateId } }
+                        : {}),
                     },
                   }
                 : {

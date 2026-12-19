@@ -83,4 +83,27 @@ describe("project thread title", () => {
     // The server names an unnamed worktree's branch with the project's naming settings.
     expect(input.bootstrap.prepareWorktree).not.toHaveProperty("branch");
   });
+
+  it("forwards environment template toolOverrides to bootstrap.createThread when set", () => {
+    const input = buildProjectThreadStartTurnInput({
+      projectId: ProjectId.make("project"),
+      projectCwd: "/workspace",
+      threadId: "thread-tpl",
+      commandId: "command-tpl",
+      messageId: "message-tpl",
+      createdAt: "2026-09-04T00:00:00Z",
+      text: "Run browser QA",
+      uploadedAttachments: [],
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      toolOverrides: { templateId: "browser-qa" },
+      workspaceMode: "local",
+      branch: null,
+      worktreePath: null,
+      startFromOrigin: false,
+    });
+
+    expect(input.bootstrap.createThread.toolOverrides).toEqual({ templateId: "browser-qa" });
+  });
 });

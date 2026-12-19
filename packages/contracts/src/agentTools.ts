@@ -9,6 +9,12 @@ import {
 } from "./baseSchemas.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 
+const THREAD_TEMPLATE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const ThreadEnvironmentTemplateId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(48),
+  Schema.isPattern(THREAD_TEMPLATE_ID_PATTERN),
+);
+
 /**
  * MCP servers and skill switches that T3 applies to every provider session.
  *
@@ -151,6 +157,7 @@ export type DisabledSkillsProjectOverride = typeof DisabledSkillsProjectOverride
  * skipped: a thread switches servers, it never defines one.
  */
 export const ThreadToolOverrides = Schema.Struct({
+  templateId: Schema.optionalKey(ThreadEnvironmentTemplateId),
   mcpServers: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, Schema.Boolean)),
   skills: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, Schema.Boolean)),
 });
@@ -214,6 +221,7 @@ export const AgentToolsSkill = Schema.Struct({
 export type AgentToolsSkill = typeof AgentToolsSkill.Type;
 
 export const AgentToolsList = Schema.Struct({
+  templateId: Schema.optionalKey(ThreadEnvironmentTemplateId),
   mcpServers: Schema.Array(AgentToolsMcpServer),
   skills: Schema.Array(AgentToolsSkill),
 });

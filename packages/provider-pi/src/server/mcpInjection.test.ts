@@ -16,6 +16,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   buildPiRpcLaunch,
   materializePiT3McpExtension,
+  resolvePiAllowedSkillPaths,
   resolvePiLaunchArgs,
 } from "./mcpInjection.ts";
 import { PI_T3_MCP_EXTENSION_SOURCE } from "./mcpExtensionSource.ts";
@@ -143,6 +144,67 @@ describe("pi T3 MCP injection", () => {
     assert.deepInclude(resolvePiLaunchArgs("prompt pi immediately"), { ok: false });
     assert.deepInclude(resolvePiLaunchArgs("--plan @instructions.md"), { ok: false });
   });
+
+  it("appends --no-mcp and --no-skills after launchArgs when template suppression is active", () => {
+    const suppressed = buildPiRpcLaunch({
+      launchArgs: ["--provider", "anthropic", "--model", "claude-sonnet", "--skill", "/user/extra"],
+      environment: {},
+      mcpSession: {
+        ...mcpSession,
+        tools: {
+          servers: [],
+          disabledSkills: [],
+          suppressNativeMcps: true,
+          skillPolicy: {
+            mode: "allowlist",
+            allowedSkills: ["test-t3-app"],
+            allowedSkillTags: [],
+            includeNativeSkills: false,
+          },
+          fingerprint: "fp-suppressed",
+        },
+      },
+      allowedSkillPaths: ["/workspace/.agents/skills/test-t3-app/SKILL.md"],
+      extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
+    });
+    assert.deepEqual(suppressed.args, [
+      "--mode",
+      "rpc",
+      "--provider",
+      "anthropic",
+      "--model",
+      "claude-sonnet",
+      "--no-mcp",
+      "--no-skills",
+      "--skill",
+      "/workspace/.agents/skills/test-t3-app/SKILL.md",
+      "--extension",
+      "/tmp/cache/pi-t3-mcp-extension.ts",
+    ]);
+
+    const defaultTemplate = buildPiRpcLaunch({
+      launchArgs: ["--provider", "anthropic", "--model", "claude-sonnet"],
+      environment: {},
+      mcpSession: {
+        ...mcpSession,
+        tools: {
+          servers: [],
+          disabledSkills: [],
+          suppressNativeMcps: false,
+          skillPolicy: {
+            mode: "inherit",
+            allowedSkills: [],
+            allowedSkillTags: [],
+            includeNativeSkills: true,
+          },
+          fingerprint: "fp-default",
+        },
+      },
+      extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
+    });
+    assert.notInclude(defaultTemplate.args, "--no-mcp");
+    assert.notInclude(defaultTemplate.args, "--no-skills");
+  });
 });
 
 describe("materializePiT3McpExtension", () => {
@@ -192,5 +254,76 @@ describe("materializePiT3McpExtension", () => {
       yield* Fiber.interrupt(reader);
       expect(anomalies).toEqual([]);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("resolvePiAllowedSkillPaths", () => {
+  it.effect(
+    "resolves allowlisted skill directories and files on disk while excluding disabled or unlisted skills",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* NodeFS.FileSystem;
+          const path = yield* NodePath.Path;
+          const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pi-skills-" });
+          const cwd = path.join(root, "workspace");
+          const home = path.join(root, "home");
+
+          const projectSkill = path.join(cwd, ".agents", "skills", "test-t3-app", "SKILL.md");
+          const userSkill = path.join(home, ".pi", "agent", "skills", "agent-browser.md");
+          const disabledSkill = path.join(cwd, ".pi", "skills", "disabled-one", "SKILL.md");
+          const unlistedSkill = path.join(home, ".pi", "agent", "skills", "unlisted", "SKILL.md");
+
+          for (const file of [projectSkill, userSkill, disabledSkill, unlistedSkill]) {
+            yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+            yield* fs.writeFileString(file, "# skill\n");
+          }
+
+          const resolved = yield* resolvePiAllowedSkillPaths({
+            cwd,
+            environment: { HOME: home },
+            launchArgs: [],
+            tools: {
+              servers: [],
+              disabledSkills: ["disabled-one"],
+              skillPolicy: {
+                mode: "allowlist",
+                allowedSkills: ["test-t3-app", "agent-browser", "disabled-one"],
+                allowedSkillTags: [],
+                includeNativeSkills: false,
+              },
+              fingerprint: "fp-pi-skills",
+            },
+          });
+
+          expect(resolved).toEqual([projectSkill, userSkill].sort());
+
+          const launch = buildPiRpcLaunch({
+            launchArgs: [],
+            environment: { HOME: home },
+            mcpSession,
+            tools: {
+              servers: [],
+              disabledSkills: ["disabled-one"],
+              suppressNativeMcps: true,
+              skillPolicy: {
+                mode: "allowlist",
+                allowedSkills: ["test-t3-app", "agent-browser", "disabled-one"],
+                allowedSkillTags: [],
+                includeNativeSkills: false,
+              },
+              fingerprint: "fp-pi-skills",
+            },
+            allowedSkillPaths: resolved,
+            extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
+          });
+          expect(launch.args).toContain("--no-mcp");
+          expect(launch.args).toContain("--no-skills");
+          expect(launch.args).toContain(projectSkill);
+          expect(launch.args).toContain(userSkill);
+          expect(launch.args).not.toContain(disabledSkill);
+          expect(launch.args).not.toContain(unlistedSkill);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

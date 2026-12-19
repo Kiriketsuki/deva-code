@@ -1,8 +1,10 @@
 import { idleCompactionModeLabel } from "@deva/client-runtime/contract-labels";
 import {
+  BUILTIN_ENVIRONMENT_TEMPLATES,
   DEFAULT_SERVER_SETTINGS,
   globalIdleCompaction,
   IdleCompactionMode,
+  isBuiltInEnvironmentTemplateId,
   PROJECT_FILE_BACKED_SETTINGS,
   type ProjectFileBackedSettingKey,
   resolveEnvironmentMachineKind,
@@ -102,6 +104,11 @@ function formatValue(
       return resolve(
         PULL_REQUEST_MERGE_METHOD_LABELS[value as keyof typeof PULL_REQUEST_MERGE_METHOD_LABELS],
       );
+    }
+    if (key === "defaultEnvironmentTemplateId") {
+      return isBuiltInEnvironmentTemplateId(value)
+        ? BUILTIN_ENVIRONMENT_TEMPLATES[value].name
+        : value;
     }
     if (key === "idleCompaction" || key === "compactIdleThreads") {
       const mode = IdleCompactionMode.literals.find((candidate) => candidate === value);

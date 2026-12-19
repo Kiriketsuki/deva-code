@@ -1388,6 +1388,9 @@ function ThreadRouteContent(
           modelSelection: selectedThread.modelSelection,
           runtimeMode: selectedThread.runtimeMode,
           interactionMode: selectedThread.interactionMode,
+          ...(selectedThread.source.toolOverrides === undefined
+            ? {}
+            : { toolOverrides: selectedThread.source.toolOverrides }),
           workspaceMode: "local",
           branch: null,
           worktreePath: null,

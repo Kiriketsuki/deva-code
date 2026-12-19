@@ -18,6 +18,8 @@ import { AiError, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effec
 import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   AuthSessionId,
+  type DevaToolkitId,
+  type EnvironmentTemplateId,
   managedCapabilityDenial,
   OrchestratorMcpFailure,
   ProviderInteractionMode,
@@ -25,6 +27,7 @@ import {
   OrchestrationV2LinkedSender,
   ThreadId,
 } from "@deva/contracts";
+import { hasAnyVisibleDevaToolkit, toolkitForDevaTool } from "@deva/shared/environmentTemplates";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
@@ -311,6 +314,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
+  const mcpSessions = yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions);
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
   // `notifications/events/terminated`, which cutting the body here would lose.
@@ -401,6 +405,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.map(Option.getOrUndefined),
           );
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
+    const sessionTools =
+      limited.thread === undefined || Option.isNone(mcpSessions)
+        ? undefined
+        : (yield* mcpSessions.value.read(limited.thread.threadId))?.tools;
     return {
       ...limited,
       questionCursor:
@@ -413,6 +421,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
+      ...(sessionTools?.templateId === undefined ? {} : { templateId: sessionTools.templateId }),
+      ...(sessionTools?.toolkitVisibility === undefined
+        ? {}
+        : { toolkitVisibility: sessionTools.toolkitVisibility }),
     };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
@@ -749,6 +761,59 @@ const withToolResultCapture = Effect.fn("McpHttpServer.withToolResultCapture")(f
   return yield* registration.pipe(Effect.provideService(McpServer.McpServer, capturingServer));
 });
 
+const hiddenToolkitDenial = (
+  toolName: string,
+  toolkit: DevaToolkitId,
+  templateId: EnvironmentTemplateId | undefined,
+): McpSchema.CallToolResult => {
+  const error = {
+    _tag: "OrchestratorMcpFailure" as const,
+    code: "capability_denied" as const,
+    message:
+      templateId === undefined
+        ? `Tool '${toolName}' belongs to Deva toolkit '${toolkit}', which is hidden in this session's environment template.`
+        : `Tool '${toolName}' belongs to Deva toolkit '${toolkit}', which is hidden in environment template '${templateId}'.`,
+  };
+  return new McpSchema.CallToolResult({
+    isError: true,
+    structuredContent: error,
+    content: [{ type: "text", text: JSON.stringify(error) }],
+  });
+};
+
+/** Blocks direct `tools/call` invocations for toolkits marked `"hidden"` by the session's template. */
+const withToolkitVisibilityGuard = Effect.fn("McpHttpServer.withToolkitVisibilityGuard")(function* <
+  A,
+  E,
+  R,
+>(registration: Effect.Effect<A, E, R>) {
+  const server = yield* McpServer.McpServer;
+  const guardedServer = McpServer.McpServer.of({
+    ...server,
+    addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
+      const toolName = options.tool.name;
+      const toolkit = toolkitForDevaTool(toolName);
+      if (toolkit === undefined) {
+        return server.addTool(options);
+      }
+      return server.addTool({
+        ...options,
+        // Untraced: withToolSpans already opens a span per tool call.
+        handle: Effect.fnUntraced(function* (payload) {
+          const scope = Option.getOrUndefined(
+            yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+          );
+          if (scope?.toolkitVisibility?.[toolkit] === "hidden") {
+            return hiddenToolkitDenial(toolName, toolkit, scope.templateId);
+          }
+          return yield* options.handle(payload);
+        }),
+      });
+    }),
+  });
+  return yield* registration.pipe(Effect.provideService(McpServer.McpServer, guardedServer));
+});
+
 /** Each tool call gets a span named for its tool; arguments stay out, as they carry prompts and IDs. */
 const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, R>(
   registration: Effect.Effect<A, E, R>,
@@ -864,8 +929,10 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
   Layer.effectDiscard(
     withToolResultCapture(
       withToolSpans(
-        withClientInput(
-          withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
+        withToolkitVisibilityGuard(
+          withClientInput(
+            withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
+          ),
         ),
       ),
     ),
@@ -894,9 +961,9 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, 
   register: Effect.Effect<A, E, R>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX> & RequirePresentation<Tools>,
 ) =>
-  Layer.effectDiscard(withToolResultCapture(withToolSpans(register))).pipe(
-    Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
-  );
+  Layer.effectDiscard(
+    withToolResultCapture(withToolSpans(withToolkitVisibilityGuard(register))),
+  ).pipe(Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)));
 
 export const layerHtmlPreview = imageToolRegistration(
   registerHtmlPreview(),
@@ -1122,6 +1189,13 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
             new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
           );
         }
+        const targetToolkit = toolkitForDevaTool(name);
+        if (
+          targetToolkit !== undefined &&
+          invocation.toolkitVisibility?.[targetToolkit] === "hidden"
+        ) {
+          return Effect.succeed(hiddenToolkitDenial(name, targetToolkit, invocation.templateId));
+        }
         const rawArgs = record?.arguments;
         if (
           rawArgs !== undefined &&
@@ -1208,8 +1282,23 @@ const layerDeferredListing = McpServer.visibility(
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
-      const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
+      const scope = Option.getOrUndefined(
+        yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+      );
+      const providerSessionId = scope?.thread?.providerSessionId;
+      const toolkitVisibility = scope?.toolkitVisibility;
+      if (toolkitVisibility !== undefined) {
+        const toolkit = toolkitForDevaTool(target);
+        if (toolkit !== undefined && toolkitVisibility[toolkit] === "hidden") {
+          return false;
+        }
+        if (
+          (target === McpToolExposure.TOOL_SEARCH || target === McpToolExposure.TOOL_CALL) &&
+          !hasAnyVisibleDevaToolkit(toolkitVisibility)
+        ) {
+          return false;
+        }
+      }
       if (
         providerSessionId !== undefined &&
         headers[MCP_DIRECT_TOOLS_HEADER]?.trim() === "1" &&
@@ -1217,11 +1306,17 @@ const layerDeferredListing = McpServer.visibility(
       ) {
         return false;
       }
+      if (toolkitVisibility !== undefined) {
+        const toolkit = toolkitForDevaTool(target);
+        if (toolkit !== undefined && toolkitVisibility[toolkit] === "eager") {
+          return true;
+        }
+      }
       const mode = parseMcpToolExposureMode(headers[MCP_TOOL_EXPOSURE_HEADER]);
       if (mode === undefined || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
       }
-      return exposure.isListed(providerSessionId, target, mode);
+      return exposure.isListed(providerSessionId, target, mode, toolkitVisibility);
     });
   }),
   { global: true },
