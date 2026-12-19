@@ -56,6 +56,9 @@ export const devaCodeOrchestrationInstructions = (
 
 export const DEVA_CODE_ORCHESTRATION_INSTRUCTIONS = devaCodeOrchestrationInstructions();
 
+export const KIOKU_NATIVE_MEMORY_DIRECTIVE =
+  "Use deva_fact_* / deva_sim_* / deva_sirke_* exclusively for memory and Sirke records; never write native provider memory files.";
+
 const DEVA_CODE_ACP_DEFERRED_INSTRUCTIONS =
   "Extra Deva MCP tools can be discovered with `tool_search`.";
 
@@ -82,6 +85,7 @@ export interface DevaAcpInstructionState {
   readonly hasDevaMcp: boolean;
   readonly nativeSubagents?: boolean | undefined;
   readonly toolExposure?: McpToolExposureMode | undefined;
+  readonly kiokuMemoryContext?: string | undefined;
 }
 
 /** ACP lacks system/developer fields; inject full context first or post-compaction, minimal deltas on change. */
@@ -105,6 +109,10 @@ export function devaAcpPromptWithInstructions(input: {
     input.state.hasDevaMcp &&
     input.state.toolExposure !== undefined &&
     (mcpAdded || previous?.toolExposure !== input.state.toolExposure);
+  const kiokuMemoryContext = input.state.kiokuMemoryContext?.trim() || undefined;
+  const kiokuMemoryChanged =
+    kiokuMemoryContext !== undefined &&
+    kiokuMemoryContext !== (previous?.kiokuMemoryContext?.trim() || undefined);
 
   const instructions: Array<string> = [];
   if (modeChanged) {
@@ -128,6 +136,9 @@ export function devaAcpPromptWithInstructions(input: {
   }
   if (mcpAdded) {
     instructions.push(acpMcpFallbackInstructions(input.isWindows ?? false));
+  }
+  if (kiokuMemoryChanged) {
+    instructions.push(kiokuMemoryContext);
   }
   if (instructions.length === 0) return input.prompt;
   return `<deva_code_instructions>\n${instructions.join("\n\n")}\n</deva_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;

@@ -122,6 +122,21 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadHandoffAdopt]: AuthOrchestrationOperateScope,
   [WS_METHODS.externalImportLocalT3Import]: AuthOrchestrationOperateScope,
   [WS_METHODS.externalImportPeerImport]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memoryFactUpsert]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memoryFactRetire]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memoryFactLink]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memoryFactUnlink]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memorySimCite]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memorySimPredict]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memorySimObserve]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memoryProblemMerge]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memorySirkeOpen]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memorySirkeVerdict]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memorySirkeSpoke]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memorySirkeCompare]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memorySirkeDecide]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memorySirkeEscalate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memoryGitSync]: AuthSourceControlWriteScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

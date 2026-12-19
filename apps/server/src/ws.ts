@@ -154,6 +154,8 @@ import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as CoordinatorQueueService from "./orchestration-v2/CoordinatorQueueService.ts";
+import * as KiokuMemoryService from "./memory/KiokuMemoryService.ts";
+import * as SirkeEngineService from "./memory/SirkeEngineService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
@@ -3318,6 +3320,8 @@ const layerWsRpc = (
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const coordinatorQueues = yield* CoordinatorQueueService.CoordinatorQueueService;
+        const kiokuMemory = yield* KiokuMemoryService.KiokuMemoryService;
+        const sirkeEngine = yield* SirkeEngineService.SirkeEngineService;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -3916,6 +3920,44 @@ const layerWsRpc = (
               "coordinator_retry.kind": input.targetKind,
               "coordinator_retry.id": input.id,
             }).pipe(Effect.andThen(coordinatorQueues.retrySteer(input))),
+          [WS_METHODS.memoryGraphGet]: (input) =>
+            kiokuMemory.getGraph(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memoryFactUpsert]: (input) =>
+            kiokuMemory.upsertFact(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memoryFactRetire]: (input) =>
+            kiokuMemory.retireFact(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memoryFactLink]: (input) =>
+            kiokuMemory.linkFacts(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memoryFactUnlink]: (input) =>
+            kiokuMemory.unlinkFacts(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memorySimCite]: (input) =>
+            kiokuMemory.citeProblem(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memorySimPredict]: (input) =>
+            kiokuMemory.predictAttempt(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memorySimObserve]: (input) =>
+            kiokuMemory.observeAttempt(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memoryProblemMerge]: (input) =>
+            kiokuMemory.mergeProblems(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memorySirkeOpen]: (input) =>
+            sirkeEngine.open(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memorySirkeVerdict]: (input) =>
+            sirkeEngine.verdict(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memorySirkeSpoke]: (input) =>
+            sirkeEngine.spoke(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memorySirkeCompare]: (input) =>
+            sirkeEngine.compare(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memorySirkeDecide]: (input) =>
+            sirkeEngine.decide(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memorySirkeEscalate]: (input) =>
+            sirkeEngine.escalate(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memorySirkeList]: (input) =>
+            sirkeEngine.list(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memorySirkeGet]: (input) =>
+            sirkeEngine.get(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memoryGitStatus]: () =>
+            kiokuMemory.getGitSyncStatus().pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.memoryGitSync]: (input) =>
+            kiokuMemory.syncGit(input).pipe(Effect.mapError((error) => error.toRpcError())),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.delete(input)),

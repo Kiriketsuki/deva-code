@@ -217,4 +217,39 @@ describe("Deva orchestration instructions", () => {
     const proseExample = `Explain ${wrappedAcp}`;
     assert.equal(stripDevaPromptInstructions(proseExample), proseExample);
   });
+
+  it("injects kiokuMemoryContext for ACP agents only when non-empty and re-injects on change", () => {
+    const baseState = {
+      interactionMode: "default",
+      hasDevaMcp: true,
+    } as const;
+    const withoutMemory = devaAcpPromptWithInstructions({ prompt: "Hi.", state: baseState });
+    const withEmptyMemory = devaAcpPromptWithInstructions({
+      prompt: "Hi.",
+      state: { ...baseState, kiokuMemoryContext: "   " },
+    });
+    assert.equal(withEmptyMemory, withoutMemory);
+
+    const memoryState = {
+      ...baseState,
+      kiokuMemoryContext: "[Kioku Memory Index]\n- fact: alpha",
+    } as const;
+    const withMemory = devaAcpPromptWithInstructions({ prompt: "Hi.", state: memoryState });
+    assert.include(withMemory, "[Kioku Memory Index]\n- fact: alpha");
+    assert.equal(
+      devaAcpPromptWithInstructions({
+        prompt: "Next.",
+        state: memoryState,
+        previousState: memoryState,
+      }),
+      "Next.",
+    );
+    const updatedMemory = devaAcpPromptWithInstructions({
+      prompt: "Next.",
+      state: { ...baseState, kiokuMemoryContext: "[Kioku Memory Index]\n- fact: beta" },
+      previousState: memoryState,
+    });
+    assert.include(updatedMemory, "[Kioku Memory Index]\n- fact: beta");
+    assert.notInclude(updatedMemory, DEVA_CODE_ORCHESTRATION_INSTRUCTIONS.trim());
+  });
 });

@@ -13,6 +13,7 @@ export const T3_MCP_URL_ENV = "DEVA_MCP_URL";
 export const T3_MCP_BEARER_ENV = "DEVA_MCP_BEARER_TOKEN";
 export const T3_PI_RUNTIME_MODE_ENV = "DEVA_PI_RUNTIME_MODE";
 export const T3_PI_MCP_EXTENSION_PATH_ENV = "DEVA_PI_MCP_EXTENSION_PATH";
+export const T3_PI_KIOKU_MEMORY_CONTEXT_ENV = "DEVA_KIOKU_MEMORY_CONTEXT";
 export const PI_T3_SERVICE_TIER_COMMAND = "t3-service-tier";
 export const PI_T3_PREPARED_COMPACTION_COMMAND = "t3-prepared-compaction";
 // Pi reports no compaction settings over RPC, so the extension reports its model's compaction
@@ -108,6 +109,7 @@ const URL_ENV = ${JSON.stringify(T3_MCP_URL_ENV)};
 const TOKEN_ENV = ${JSON.stringify(T3_MCP_BEARER_ENV)};
 const RUNTIME_MODE_ENV = ${JSON.stringify(T3_PI_RUNTIME_MODE_ENV)};
 const EXTENSION_PATH_ENV = ${JSON.stringify(T3_PI_MCP_EXTENSION_PATH_ENV)};
+const KIOKU_MEMORY_CONTEXT_ENV = ${JSON.stringify(T3_PI_KIOKU_MEMORY_CONTEXT_ENV)};
 const ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(DEVA_CODE_ORCHESTRATION_INSTRUCTIONS.trim())};
 const DELEGATE_ONLY_INSTRUCTIONS = ${JSON.stringify(devaCodeOrchestrationSections({ nativeSubagents: false }).join("\n\n"))};
 const PULL_REQUEST_LINKING_INSTRUCTIONS = ${JSON.stringify(PULL_REQUEST_LINKING_INSTRUCTIONS)};
@@ -868,9 +870,10 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   pi.on("before_agent_start", (event, ctx) => {
     reconcileDiscovery(ctx);
     const orchestration = pi.getActiveTools().includes("subagent") ? ORCHESTRATION_INSTRUCTIONS : DELEGATE_ONLY_INSTRUCTIONS;
-    const instructions = PULL_REQUEST_LINKING_INSTRUCTIONS === ""
-      ? orchestration
-      : orchestration + "\\n\\n" + PULL_REQUEST_LINKING_INSTRUCTIONS;
+    const kiokuMemoryContext = env(KIOKU_MEMORY_CONTEXT_ENV)?.trim();
+    const instructions = [orchestration, PULL_REQUEST_LINKING_INSTRUCTIONS, kiokuMemoryContext ?? ""]
+      .filter((part) => part !== "")
+      .join("\\n\\n");
     const sections = event.systemPromptOptions?.sections;
     if (sections && typeof sections === "object" && event.systemPromptOptions?.forceSystemPrompt === undefined) {
       // A full prompt override bypasses Pi's later section rendering.

@@ -101,7 +101,11 @@ export type T3McpToolSummaryAction =
   | "skill-list"
   | "skill-search"
   | "skill-read"
-  | "skill-read-file";
+  | "skill-read-file"
+  | "memory-read"
+  | "memory-write"
+  | "sirke-read"
+  | "sirke-write";
 
 export interface T3McpToolDefinition {
   readonly displayName: string;
@@ -470,6 +474,26 @@ const T3_MCP_TOOL_DEFINITIONS = {
   deva_skill_search: tool(["Search", "Searching", "Searched", "skills"], "skill-search"),
   deva_skill_read: tool(["Read", "Reading", "Read", "a skill"], "skill-read"),
   deva_skill_read_file: tool(["Read", "Reading", "Read", "a skill file"], "skill-read-file"),
+  deva_fact_add: tool(["Save", "Saving", "Saved", "a memory fact"], "memory-write"),
+  deva_fact_update: tool(["Update", "Updating", "Updated", "a memory fact"], "memory-write"),
+  deva_fact_search: tool(["Search", "Searching", "Searched", "memory facts"], "memory-read"),
+  deva_fact_list: tool(["List", "Listing", "Listed", "memory facts"], "memory-read"),
+  deva_fact_retire: tool(["Retire", "Retiring", "Retired", "a memory fact"], "memory-write"),
+  deva_fact_link: tool(["Link", "Linking", "Linked", "memory records"], "memory-write"),
+  deva_fact_unlink: tool(["Unlink", "Unlinking", "Unlinked", "memory records"], "memory-write"),
+  deva_sim_search: tool(["Search", "Searching", "Searched", "SIM problems"], "memory-read"),
+  deva_sim_cite: tool(["Cite", "Citing", "Cited", "a SIM problem"], "memory-write"),
+  deva_sim_predict: tool(["Record", "Recording", "Recorded", "a SIM prediction"], "memory-write"),
+  deva_sim_observe: tool(["Observe", "Observing", "Observed", "a SIM attempt"], "memory-write"),
+  deva_sim_pending: tool(["List", "Listing", "Listed", "pending SIM attempts"], "memory-read"),
+  deva_sim_merge: tool(["Merge", "Merging", "Merged", "SIM problems"], "memory-write"),
+  deva_sirke_open: tool(["Open", "Opening", "Opened", "a Sirke loop"], "sirke-write"),
+  deva_sirke_verdict: tool(["Record", "Recording", "Recorded", "a Sirke verdict"], "sirke-write"),
+  deva_sirke_spoke: tool(["Record", "Recording", "Recorded", "a Sirke spoke"], "sirke-write"),
+  deva_sirke_compare: tool(["Compare", "Comparing", "Compared", "Sirke spokes"], "sirke-write"),
+  deva_sirke_decide: tool(["Decide", "Deciding", "Decided", "a Sirke winner"], "sirke-write"),
+  deva_sirke_escalate: tool(["Escalate", "Escalating", "Escalated", "a Sirke loop"], "sirke-write"),
+  deva_sirke_status: tool(["Check", "Checking", "Checked", "Sirke loop status"], "sirke-read"),
 } satisfies Record<string, T3McpToolDefinition>;
 
 /** Every T3 MCP tool with row and summary copy; the server type-checks its toolkits against it. */

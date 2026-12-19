@@ -1583,6 +1583,16 @@ export const ServerSettings = Schema.Struct({
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /** Additional central skill directories watched alongside the built-in skills folder. */
   centralSkillRoots: CentralSkillRoots.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** Enables Deva Code's native Kioku memory and Sirke loop integration. */
+  kiokuMemoryEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Optional local directory of the user's private Kioku git repository. */
+  kiokuRepoDir: Schema.NullOr(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Suppresses native provider auto-memory when Kioku memory is active. */
+  disableNativeProviderMemory: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2282,6 +2292,9 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   disabledSkills: Schema.optionalKey(DisabledSkills),
   centralSkillRoots: Schema.optionalKey(CentralSkillRoots),
+  kiokuMemoryEnabled: Schema.optionalKey(Schema.Boolean),
+  kiokuRepoDir: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  disableNativeProviderMemory: Schema.optionalKey(Schema.Boolean),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 
