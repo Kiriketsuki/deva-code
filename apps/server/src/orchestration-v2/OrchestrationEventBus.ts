@@ -20,7 +20,9 @@ import {
   type MessageEnvelope,
   type OrchestrationV2AppThread,
   type OrchestrationV2StoredEvent,
+  type PullRequestChecksState,
   type ThreadPullRequestLink,
+  type ThreadPullRequestWatch,
 } from "@deva/contracts";
 import * as KeyedLock from "@deva/shared/KeyedLock";
 import * as Clock from "effect/Clock";
@@ -56,6 +58,25 @@ const AUTO_HIERARCHY_EVENT_TYPES: ReadonlySet<OrchestrationBusEventType> = new S
   "thread.blocked",
   "thread.failed",
 ]);
+
+/** The events PullRequestWatchReactor also sends as a wake to every thread watching the PR. */
+const DIRECT_WATCH_WAKE_EVENT_TYPES: ReadonlySet<OrchestrationBusEventType> = new Set([
+  "pr.checks_passed",
+  "pr.checks_failed",
+  "pr.conflict_detected",
+  "pr.merged",
+  "pr.review_updated",
+]);
+
+// The checks a watch last saw. A snapshot after the watch ends repeats them for the same head.
+const watchedChecksState = (watch: ThreadPullRequestWatch): PullRequestChecksState | null =>
+  watch.checksPending === true
+    ? "pending"
+    : watch.failedChecks.length > 0
+      ? "failing"
+      : watch.passed
+        ? "passing"
+        : null;
 
 export interface OrchestrationEventBusConfigValue {
   readonly coalesceWindowMs: number;
@@ -756,9 +777,9 @@ const make = Effect.gen(function* () {
         if (event.type !== "wait.resolved" && sub.subscriberThreadId === sourceThreadId) {
           continue;
         }
-        // Skip bus wake delivery if the subscriber already holds an active PR watch on the same PR
-        // (PullRequestWatchReactor wakes watching threads directly; this prevents double-wakes).
-        if (prKeyForDedupe !== null) {
+        // Skip bus wake delivery if the subscriber already holds an active PR watch on the same PR.
+        // PullRequestWatchReactor wakes watching threads directly, but only for these event types.
+        if (prKeyForDedupe !== null && DIRECT_WATCH_WAKE_EVENT_TYPES.has(event.type)) {
           const subscriberThreads = yield* projections
             .getThreadsWithPullRequests(sub.subscriberThreadId)
             .pipe(Effect.orElseSucceed(() => []));
@@ -1113,18 +1134,31 @@ const make = Effect.gen(function* () {
 
       case "thread.pull-request-link-updated": {
         const link: ThreadPullRequestLink = event.payload;
-        // Watched PRs emit rich typed bus events directly from PullRequestWatchReactor.
-        if (link.watch !== undefined) return [];
-
         const prKey = threadPullRequestKeyOf(link);
         const stateKey = `${event.threadId}:${prKey}`;
         const checksState = link.snapshot?.checksState ?? null;
+        // Watched PRs emit rich typed bus events directly from PullRequestWatchReactor. The
+        // state they saw is still recorded, so the snapshot after the watch ends is not news.
+        if (link.watch !== undefined) {
+          const observed = watchedChecksState(link.watch) ?? checksState;
+          if (observed !== null) lastPrChecksStateByKey.set(stateKey, observed);
+          return [];
+        }
         if (checksState === null) return [];
         const previousState = lastPrChecksStateByKey.get(stateKey);
         lastPrChecksStateByKey.set(stateKey, checksState);
         if (previousState === checksState) return [];
 
         const headSha = link.snapshot?.headSha ?? link.endedWatch?.headSha ?? null;
+        // The ended watch already sent this result for this head, even across a restart.
+        const ended = link.endedWatch;
+        if (
+          ended !== undefined &&
+          (headSha === null || headSha === ended.headSha) &&
+          watchedChecksState(ended) === checksState
+        ) {
+          return [];
+        }
         const shaKey = headSha ?? link.snapshot?.headBranch ?? "unknown";
         if (checksState === "passing") {
           const busEvent: OrchestrationBusEvent = {
