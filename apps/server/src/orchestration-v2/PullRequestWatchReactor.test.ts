@@ -20,22 +20,27 @@ import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapte
 import { fakePullRequestProvider } from "@deva/source-control-testing/fakeSourceControlDriver";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { PullRequestProviderError } from "@deva/source-control-core/server/PullRequestProvider";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
+import * as OrchestrationEventBus from "./OrchestrationEventBus.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as PullRequestWatchReactor from "./PullRequestWatchReactor.ts";
+import * as PullRequestWatchStateStore from "./PullRequestWatchStateStore.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -1568,5 +1573,768 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
           deliverable ? [wakeMessageId] : [],
         );
       }),
+  );
+
+  it.effect(
+    "proof 1: resumes durable SQLite watch state across restarts with zero lost wakes and zero double-wakes",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+          const stateStore = yield* PullRequestWatchStateStore.PullRequestWatchStateStore;
+          yield* bus.start();
+
+          const projectId = ProjectId.make("pr-watch-durable-restart-project");
+          const workerThreadId = ThreadId.make("pr-watch-durable-restart-worker");
+          const observerThreadId = ThreadId.make("pr-watch-durable-restart-observer");
+          yield* seedProject({
+            projectId,
+            title: "Durable restart",
+            workspaceRoot: "/workspace/durable-restart",
+            defaultModelSelection: null,
+            createdAt: "2026-10-01T00:00:00.000Z",
+          });
+          for (const threadId of [workerThreadId, observerThreadId]) {
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`create-${threadId}`),
+              threadId,
+              projectId,
+              title: threadId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+            });
+          }
+
+          const prNumber = 201;
+          const prUrl = `https://github.com/pingdotgg/t3code/pull/${prNumber}`;
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("durable-restart-watch-start"),
+            threadId: workerThreadId,
+            host: "github.com",
+            repository: "pingdotgg/t3code",
+            number: prNumber,
+            watching: true,
+            link: { url: prUrl, source: "agent" },
+          });
+
+          // Both observer and worker subscribe to PR events; worker must NOT get double-woken by the bus.
+          const observerSub = yield* bus.subscribe({
+            subscriberThreadId: observerThreadId,
+            sourceThreadId: workerThreadId,
+            eventTypes: ["pr.checks_passed", "pr.checks_failed"],
+            coalesceWindowMs: 20,
+          });
+          const selfSub = yield* bus.subscribe({
+            subscriberThreadId: workerThreadId,
+            sourceThreadId: workerThreadId,
+            eventTypes: ["pr.checks_passed", "pr.checks_failed"],
+            coalesceWindowMs: 20,
+          });
+
+          let status: "pending" | "success" = "pending";
+          const host = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: () =>
+                Effect.sync(() => ({
+                  ...watchedPullRequestDetail({
+                    projectId,
+                    number: prNumber,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  headSha: "sha-restart-1",
+                  checks: [
+                    {
+                      name: "ci/build",
+                      status,
+                      description: null,
+                      url: "https://github.com/pingdotgg/t3code/actions/runs/501",
+                      required: true,
+                    },
+                  ],
+                })),
+            }),
+          );
+
+          const reactor1 = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
+          yield* reactor1.sweep;
+          yield* TestClock.adjust(Duration.millis(50));
+          yield* bus.drain;
+          yield* worker.drain();
+
+          const watchKey = `${projectId} github.com/pingdotgg/t3code#${prNumber}`;
+          const persistedBeforeRestart = yield* stateStore.get(watchKey);
+          assert.isTrue(Option.isSome(persistedBeforeRestart));
+          assert.equal(Option.getOrThrow(persistedBeforeRestart).headSha, "sha-restart-1");
+
+          // Simulate server restart with a fresh reactor over the same SQLite database.
+          const reactor2 = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
+          yield* reactor2.sweep;
+          yield* TestClock.adjust(Duration.millis(50));
+          yield* bus.drain;
+          yield* worker.drain();
+
+          const workerMessagesBefore = (yield* orchestrator.getThreadRecords(workerThreadId, [
+            "messages",
+          ])).messages;
+          const observerMessagesBefore = (yield* orchestrator.getThreadRecords(observerThreadId, [
+            "messages",
+          ])).messages;
+          assert.lengthOf(workerMessagesBefore, 0);
+          assert.lengthOf(observerMessagesBefore, 0);
+
+          // Now CI passes after restart -> exactly 1 direct wake for worker, 1 bus event for observer.
+          status = "success";
+          yield* TestClock.adjust("2 minutes");
+          yield* reactor2.sweep;
+          yield* TestClock.adjust(Duration.millis(50));
+          yield* bus.drain;
+          yield* worker.drain();
+
+          // A third reactor restart immediately after must emit zero duplicate wakes.
+          const reactor3 = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
+          yield* reactor3.sweep;
+          yield* TestClock.adjust(Duration.millis(50));
+          yield* bus.drain;
+          yield* worker.drain();
+
+          const workerMessagesAfter = (yield* orchestrator.getThreadRecords(workerThreadId, [
+            "messages",
+          ])).messages;
+          const observerMessagesAfter = (yield* orchestrator.getThreadRecords(observerThreadId, [
+            "messages",
+          ])).messages;
+          assert.lengthOf(workerMessagesAfter, 1);
+          assert.include(workerMessagesAfter[0]!.notification?.summary ?? "", "checks passed");
+          assert.lengthOf(observerMessagesAfter, 1);
+          assert.include(observerMessagesAfter[0]!.text, "[pr.checks_passed]");
+
+          yield* bus.unsubscribe({ subscriptionId: observerSub.subscriptionId });
+          yield* bus.unsubscribe({ subscriptionId: selfSub.subscriptionId });
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("durable-restart-watch-stop"),
+            threadId: workerThreadId,
+            host: "github.com",
+            repository: "pingdotgg/t3code",
+            number: prNumber,
+            watching: false,
+          });
+        }),
+      ),
+  );
+
+  it.effect(
+    "proof 2: emits pr.head_updated on force-push and preserves same-SHA failed -> passed -> failed reruns",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+          yield* bus.start();
+
+          const projectId = ProjectId.make("pr-watch-rerun-project");
+          const workerThreadId = ThreadId.make("pr-watch-rerun-worker");
+          const observerThreadId = ThreadId.make("pr-watch-rerun-observer");
+          yield* seedProject({
+            projectId,
+            title: "Force-push and reruns",
+            workspaceRoot: "/workspace/rerun",
+            defaultModelSelection: null,
+            createdAt: "2026-10-01T00:00:00.000Z",
+          });
+          for (const threadId of [workerThreadId, observerThreadId]) {
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`create-${threadId}`),
+              threadId,
+              projectId,
+              title: threadId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+            });
+          }
+
+          const prNumber = 202;
+          const prUrl = `https://github.com/pingdotgg/t3code/pull/${prNumber}`;
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("rerun-watch-start"),
+            threadId: workerThreadId,
+            host: "github.com",
+            repository: "pingdotgg/t3code",
+            number: prNumber,
+            watching: true,
+            link: { url: prUrl, source: "agent" },
+          });
+
+          const sub = yield* bus.subscribe({
+            subscriberThreadId: observerThreadId,
+            sourceThreadId: workerThreadId,
+            eventTypes: ["pr.head_updated", "pr.checks_failed", "pr.checks_passed"],
+            coalesceWindowMs: 20,
+          });
+
+          let headSha = "sha-old-111";
+          let status: "pending" | "failure" | "success" = "pending";
+          const host = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: () =>
+                Effect.sync(() => ({
+                  ...watchedPullRequestDetail({
+                    projectId,
+                    number: prNumber,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  headSha,
+                  checks: [
+                    {
+                      name: "unit-tests",
+                      status,
+                      description: null,
+                      url: "https://github.com/pingdotgg/t3code/actions/runs/777/job/1",
+                      required: true,
+                    },
+                  ],
+                })),
+            }),
+          );
+
+          const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
+          const step = Effect.gen(function* () {
+            yield* reactor.sweep;
+            yield* TestClock.adjust(Duration.millis(50));
+            yield* bus.drain;
+            yield* worker.drain();
+          });
+
+          // Baseline on sha-old-111.
+          yield* step;
+
+          // Force-push rollover to sha-new-222 with failing check.
+          headSha = "sha-new-222";
+          status = "failure";
+          yield* TestClock.adjust("2 minutes");
+          yield* step;
+
+          // Rerun 1 on SAME sha-new-222 -> passes.
+          status = "success";
+          yield* TestClock.adjust("2 minutes");
+          yield* step;
+
+          // Rerun 2 on SAME sha-new-222 -> fails again (flaky rerun must NOT be dropped by dedupe!).
+          status = "failure";
+          yield* TestClock.adjust("2 minutes");
+          yield* step;
+
+          const observerMessages = (yield* orchestrator.getThreadRecords(observerThreadId, [
+            "messages",
+          ])).messages;
+          const allText = observerMessages.map((m) => m.text);
+          assert.isTrue(allText.some((text) => text.includes("[pr.head_updated]")));
+          const failCount = allText.filter((text) => text.includes("[pr.checks_failed]")).length;
+          const passCount = allText.filter((text) => text.includes("[pr.checks_passed]")).length;
+          assert.equal(failCount, 2);
+          assert.equal(passCount, 1);
+          assert.isTrue(
+            allText.some((text) =>
+              text.includes("https://github.com/pingdotgg/t3code/actions/runs/777/job/1"),
+            ),
+          );
+
+          yield* bus.unsubscribe({ subscriptionId: sub.subscriptionId });
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("rerun-watch-stop"),
+            threadId: workerThreadId,
+            host: "github.com",
+            repository: "pingdotgg/t3code",
+            number: prNumber,
+            watching: false,
+          });
+        }),
+      ),
+  );
+
+  it.effect(
+    "proof 3: emits pr.conflict_detected immediately with 0 checks and sets health=conflicting without 15m hang",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+          const stateStore = yield* PullRequestWatchStateStore.PullRequestWatchStateStore;
+          yield* bus.start();
+
+          const projectId = ProjectId.make("pr-watch-conflict-project");
+          const workerThreadId = ThreadId.make("pr-watch-conflict-worker");
+          const observerThreadId = ThreadId.make("pr-watch-conflict-observer");
+          yield* seedProject({
+            projectId,
+            title: "Immediate conflict",
+            workspaceRoot: "/workspace/conflict",
+            defaultModelSelection: null,
+            createdAt: "2026-10-01T00:00:00.000Z",
+          });
+          for (const threadId of [workerThreadId, observerThreadId]) {
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`create-${threadId}`),
+              threadId,
+              projectId,
+              title: threadId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+            });
+          }
+
+          const prNumber = 203;
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("conflict-watch-start"),
+            threadId: workerThreadId,
+            host: "github.com",
+            repository: "pingdotgg/t3code",
+            number: prNumber,
+            watching: true,
+            link: { url: `https://github.com/pingdotgg/t3code/pull/${prNumber}`, source: "agent" },
+          });
+
+          const sub = yield* bus.subscribe({
+            subscriberThreadId: observerThreadId,
+            sourceThreadId: workerThreadId,
+            eventTypes: ["pr.conflict_detected"],
+            coalesceWindowMs: 20,
+          });
+
+          const host = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: () =>
+                Effect.succeed({
+                  ...watchedPullRequestDetail({
+                    projectId,
+                    number: prNumber,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  headSha: "sha-conflict-1",
+                  mergeability: "conflicting" as const,
+                  checks: [],
+                }),
+            }),
+          );
+
+          const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
+          yield* reactor.sweep;
+          yield* TestClock.adjust(Duration.millis(50));
+          yield* bus.drain;
+          yield* worker.drain();
+
+          const watch = (yield* orchestrator.getThreadShell(workerThreadId))?.pullRequests?.[0]
+            ?.watch;
+          assert.isTrue(watch?.conflicting);
+          assert.isFalse(watch?.checksPending);
+          assert.isNull(watch?.checksAwaitedSince);
+          assert.equal(watch?.health, "conflicting");
+
+          const durable = yield* stateStore.get(
+            `${projectId} github.com/pingdotgg/t3code#${prNumber}`,
+          );
+          assert.equal(Option.getOrUndefined(durable)?.health, "conflicting");
+
+          const observerMessages = (yield* orchestrator.getThreadRecords(observerThreadId, [
+            "messages",
+          ])).messages;
+          assert.lengthOf(observerMessages, 1);
+          assert.include(observerMessages[0]!.text, "[pr.conflict_detected]");
+
+          yield* bus.unsubscribe({ subscriptionId: sub.subscriptionId });
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("conflict-watch-stop"),
+            threadId: workerThreadId,
+            host: "github.com",
+            repository: "pingdotgg/t3code",
+            number: prNumber,
+            watching: false,
+          });
+        }),
+      ),
+  );
+
+  it.effect(
+    "proof 4: backs off on transient errors, emits pr.watch_degraded once at 3 errors without dropping watch, and recovers via refreshWatch",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+          const stateStore = yield* PullRequestWatchStateStore.PullRequestWatchStateStore;
+          yield* bus.start();
+
+          const projectId = ProjectId.make("pr-watch-degraded-project");
+          const workerThreadId = ThreadId.make("pr-watch-degraded-worker");
+          const observerThreadId = ThreadId.make("pr-watch-degraded-observer");
+          yield* seedProject({
+            projectId,
+            title: "Degraded recovery",
+            workspaceRoot: "/workspace/degraded",
+            defaultModelSelection: null,
+            createdAt: "2026-10-01T00:00:00.000Z",
+          });
+          for (const threadId of [workerThreadId, observerThreadId]) {
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`create-${threadId}`),
+              threadId,
+              projectId,
+              title: threadId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+            });
+          }
+
+          const prNumber = 204;
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("degraded-watch-start"),
+            threadId: workerThreadId,
+            host: "github.com",
+            repository: "pingdotgg/t3code",
+            number: prNumber,
+            watching: true,
+            link: { url: `https://github.com/pingdotgg/t3code/pull/${prNumber}`, source: "agent" },
+          });
+
+          const sub = yield* bus.subscribe({
+            subscriberThreadId: observerThreadId,
+            sourceThreadId: workerThreadId,
+            eventTypes: ["pr.watch_degraded"],
+            coalesceWindowMs: 20,
+          });
+
+          let shouldFail = true;
+          let detailCalls = 0;
+          let invalidations = 0;
+          const host = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              invalidate: ({ reference }) =>
+                Effect.sync(() => {
+                  if (reference?.number === prNumber) invalidations += 1;
+                }),
+              detail: (input) =>
+                Effect.suspend((): Effect.Effect<PullRequestDetail, PullRequestOperationError> => {
+                  if (input.number !== prNumber) {
+                    return Effect.succeed({
+                      ...watchedPullRequestDetail({
+                        projectId: input.projectId,
+                        number: input.number,
+                        at: "2026-10-02T12:00:00.000Z",
+                      }),
+                      checks: [],
+                    });
+                  }
+                  detailCalls += 1;
+                  if (shouldFail) {
+                    return Effect.fail(
+                      new PullRequestOperationError({
+                        operation: "detail",
+                        detail: "GitHub 502 Bad Gateway",
+                        cause: new PullRequestProviderError({
+                          provider: SourceControlProviderKind.make("github"),
+                          operation: "getChangeRequest",
+                          reason: "failed",
+                          detail: "GitHub 502 Bad Gateway",
+                        }),
+                      }),
+                    );
+                  }
+                  return Effect.succeed({
+                    ...watchedPullRequestDetail({
+                      projectId,
+                      number: prNumber,
+                      at: "2026-10-02T12:00:00.000Z",
+                    }),
+                    headSha: "sha-recovered-1",
+                    checks: [
+                      {
+                        name: "lint",
+                        status: "success",
+                        description: null,
+                        url: null,
+                        required: true,
+                      },
+                    ],
+                  });
+                }),
+            }),
+          );
+
+          const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
+          const watchKey = `${projectId} github.com/pingdotgg/t3code#${prNumber}`;
+
+          // Error 1 -> 30s backoff.
+          yield* reactor.sweep;
+          assert.equal(detailCalls, 1);
+          assert.equal(
+            Option.getOrUndefined(yield* stateStore.get(watchKey))?.consecutiveErrors,
+            1,
+          );
+
+          // Sweep at +10s is skipped by backoff.
+          yield* TestClock.adjust("10 seconds");
+          yield* reactor.sweep;
+          assert.equal(detailCalls, 1);
+
+          // Error 2 at +30s -> 60s backoff.
+          yield* TestClock.adjust("20 seconds");
+          yield* reactor.sweep;
+          assert.equal(detailCalls, 2);
+          assert.equal(Option.getOrUndefined(yield* stateStore.get(watchKey))?.health, "healthy");
+
+          // Error 3 at +60s -> degraded! Emits pr.watch_degraded once and syncs health to watch.
+          yield* TestClock.adjust("60 seconds");
+          yield* reactor.sweep;
+          yield* TestClock.adjust(Duration.millis(50));
+          yield* bus.drain;
+          yield* worker.drain();
+          assert.equal(detailCalls, 3);
+          assert.equal(Option.getOrUndefined(yield* stateStore.get(watchKey))?.health, "degraded");
+          const degradedWatch = (yield* orchestrator.getThreadShell(workerThreadId))
+            ?.pullRequests?.[0]?.watch;
+          assert.isDefined(degradedWatch);
+          assert.equal(degradedWatch?.health, "degraded");
+          assert.equal(degradedWatch?.consecutiveErrors, 3);
+          assert.isNotNull(degradedWatch?.nextRetryAt);
+
+          // Error 4 at +2m -> still degraded, watch NOT dropped, pr.watch_degraded NOT emitted twice.
+          yield* TestClock.adjust("2 minutes");
+          yield* reactor.sweep;
+          yield* TestClock.adjust(Duration.millis(50));
+          yield* bus.drain;
+          yield* worker.drain();
+          assert.equal(detailCalls, 4);
+          const degradedMessages = (yield* orchestrator.getThreadRecords(observerThreadId, [
+            "messages",
+          ])).messages;
+          assert.lengthOf(degradedMessages, 1);
+          assert.include(degradedMessages[0]!.text, "[pr.watch_degraded]");
+
+          // refreshWatch clears backoff immediately (even before 4m backoff expires) and invalidates cache.
+          shouldFail = false;
+          const refreshed = yield* reactor.refreshWatch({ threadId: workerThreadId });
+          assert.equal(refreshed.refreshed, 1);
+          assert.isAbove(invalidations, 0);
+          assert.equal(refreshed.watches[0]?.health, "healthy");
+          assert.equal(refreshed.watches[0]?.consecutiveErrors, 0);
+
+          // Healthy watch strips degraded fields so wire budget adds 0 bytes.
+          const recoveredWatch = (yield* orchestrator.getThreadShell(workerThreadId))
+            ?.pullRequests?.[0]?.watch;
+          assert.isDefined(recoveredWatch);
+          assert.isUndefined(recoveredWatch?.health);
+          assert.isUndefined(recoveredWatch?.lastErrorSummary);
+          assert.isUndefined(recoveredWatch?.consecutiveErrors);
+          assert.isUndefined(recoveredWatch?.nextRetryAt);
+
+          yield* bus.unsubscribe({ subscriptionId: sub.subscriptionId });
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("degraded-watch-stop"),
+            threadId: workerThreadId,
+            host: "github.com",
+            repository: "pingdotgg/t3code",
+            number: prNumber,
+            watching: false,
+          });
+        }),
+      ),
+  );
+
+  it.effect(
+    "proof 5: hybrid webhook push reconciles immediately bypassing cache and fallback poll produces zero double-wakes",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+          yield* bus.start();
+
+          const projectId = ProjectId.make("pr-watch-webhook-hybrid-project");
+          const workerThreadId = ThreadId.make("pr-watch-webhook-hybrid-worker");
+          const observerThreadId = ThreadId.make("pr-watch-webhook-hybrid-observer");
+          yield* seedProject({
+            projectId,
+            title: "Hybrid webhook",
+            workspaceRoot: "/workspace/webhook-hybrid",
+            defaultModelSelection: null,
+            createdAt: "2026-10-01T00:00:00.000Z",
+          });
+          for (const threadId of [workerThreadId, observerThreadId]) {
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`create-${threadId}`),
+              threadId,
+              projectId,
+              title: threadId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+            });
+          }
+
+          const prNumber = 205;
+          const webhookRepo = "pingdotgg/webhook-hybrid-repo";
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("webhook-hybrid-watch-start"),
+            threadId: workerThreadId,
+            host: "github.com",
+            repository: webhookRepo,
+            number: prNumber,
+            watching: true,
+            link: { url: `https://github.com/${webhookRepo}/pull/${prNumber}`, source: "agent" },
+          });
+
+          const sub = yield* bus.subscribe({
+            subscriberThreadId: observerThreadId,
+            sourceThreadId: workerThreadId,
+            eventTypes: ["pr.checks_passed"],
+            coalesceWindowMs: 20,
+          });
+
+          let status: "pending" | "success" = "pending";
+          let invalidations = 0;
+          const host = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              // Fingerprint returns null; webhook must STILL unconditionally invalidate cache.
+              watchFingerprint: () => Effect.succeed(null),
+              invalidate: ({ reference }) =>
+                Effect.sync(() => {
+                  if (reference?.repository === webhookRepo) invalidations += 1;
+                }),
+              detail: (input) =>
+                Effect.sync(() => ({
+                  ...watchedPullRequestDetail({
+                    projectId: input.projectId,
+                    number: input.number,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  repository: input.repository,
+                  headSha: input.repository === webhookRepo ? "sha-webhook-1" : "sha-other",
+                  checks:
+                    input.repository === webhookRepo
+                      ? [{ name: "ci/test", status, description: null, url: null, required: true }]
+                      : [],
+                })),
+            }),
+          );
+
+          const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
+          yield* reactor.sweep;
+          invalidations = 0;
+
+          // Webhook check_run arrives with matching head_sha -> immediate cache-bypassed reconcile!
+          status = "success";
+          const firstDelivery = yield* reactor.ingestGitHubWebhook({
+            host: "github.com",
+            repository: webhookRepo,
+            eventName: "check_run",
+            deliveryKey: "gh:hybrid-delivery-1",
+            payload: {
+              repository: { full_name: webhookRepo },
+              check_run: { head_sha: "sha-webhook-1", pull_requests: [] },
+            },
+          });
+          assert.isFalse(firstDelivery.duplicate);
+          assert.lengthOf(firstDelivery.matchedWatchKeys, 1);
+          assert.isAbove(invalidations, 0);
+
+          // Duplicate delivery is dropped immediately.
+          const duplicateDelivery = yield* reactor.ingestGitHubWebhook({
+            host: "github.com",
+            repository: webhookRepo,
+            eventName: "check_run",
+            deliveryKey: "gh:hybrid-delivery-1",
+            payload: {
+              repository: { full_name: webhookRepo },
+              check_run: { head_sha: "sha-webhook-1", pull_requests: [] },
+            },
+          });
+          assert.isTrue(duplicateDelivery.duplicate);
+
+          yield* TestClock.adjust(Duration.millis(50));
+          yield* bus.drain;
+          yield* worker.drain();
+
+          // Subsequent fallback poll after 10 minutes produces ZERO double-wakes.
+          yield* TestClock.adjust("10 minutes");
+          yield* reactor.sweep;
+          yield* TestClock.adjust(Duration.millis(50));
+          yield* bus.drain;
+          yield* worker.drain();
+
+          const workerMessages = (yield* orchestrator.getThreadRecords(workerThreadId, [
+            "messages",
+          ])).messages;
+          const observerMessages = (yield* orchestrator.getThreadRecords(observerThreadId, [
+            "messages",
+          ])).messages;
+          assert.lengthOf(workerMessages, 1);
+          assert.lengthOf(observerMessages, 1);
+          assert.include(observerMessages[0]!.text, "[pr.checks_passed]");
+
+          yield* bus.unsubscribe({ subscriptionId: sub.subscriptionId });
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("webhook-hybrid-watch-stop"),
+            threadId: workerThreadId,
+            host: "github.com",
+            repository: webhookRepo,
+            number: prNumber,
+            watching: false,
+          });
+        }),
+      ),
   );
 });

@@ -606,6 +606,41 @@ describe("pull request detail decoding", () => {
     ]);
   });
 
+  it("deduplicates legacy StatusContext entries by createdAt timestamp regardless of array order", () => {
+    const olderFail = {
+      __typename: "StatusContext",
+      context: "deploy/vercel",
+      state: "FAILURE",
+      targetUrl: "https://vercel.example/old",
+      createdAt: "2026-10-30T10:00:00Z",
+      description: "Build failed",
+    };
+    const newerSuccess = {
+      __typename: "StatusContext",
+      context: "deploy/vercel",
+      state: "SUCCESS",
+      targetUrl: "https://vercel.example/new",
+      createdAt: "2026-10-30T10:05:00Z",
+      description: "Deployment ready",
+    };
+
+    for (const contexts of [
+      [olderFail, newerSuccess],
+      [newerSuccess, olderFail],
+    ]) {
+      const detail = detailOf(contexts);
+      expect(detail.checks).toEqual([
+        {
+          name: "deploy/vercel",
+          status: "success",
+          description: "Deployment ready",
+          url: "https://vercel.example/new",
+        },
+      ]);
+      expect(detail.checksState).toBe("passing");
+    }
+  });
+
   it.each([["a pull request run", "pull_request", "pull_request", "FAILURE", false, "failure"]])(
     "keeps an older run's check when the newer run is %s",
     (_label, olderEvent, newerEvent, conclusion, isRequired, status) => {

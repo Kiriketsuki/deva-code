@@ -13,6 +13,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as Metrics from "../observability/Metrics.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as PullRequestWebhookService from "../pullRequest/PullRequestWebhookService.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import * as RelayDeliveryProof from "./RelayDeliveryProof.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
@@ -41,6 +42,7 @@ export const layer = HttpApiBuilder.group(
     const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
     const relayDeliveryProof = yield* RelayDeliveryProof.RelayDeliveryProof;
     const workflows = yield* Workflows.Workflows;
+    const prWebhooks = yield* PullRequestWebhookService.PullRequestWebhookService;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     /**
      * The endpoint is raw so the signature is checked over the exact body
@@ -103,6 +105,44 @@ export const layer = HttpApiBuilder.group(
       const relayParent = Option.isSome(relay)
         ? HttpTraceContext.fromHeaders(request.headers)
         : Option.none<Tracer.ExternalSpan>();
+      if (params.hookId.startsWith(PullRequestWebhookService.HOOK_PREFIX)) {
+        if (ManagedPolicy.deniedBy(managedPolicy, "webhookTasks") !== undefined) {
+          return json(403, { error: "blocked_by_policy" }, "blocked_by_policy");
+        }
+        const prResult = yield* prWebhooks
+          .deliver({
+            hookId: params.hookId,
+            token: params.token,
+            headers,
+            body: body.value,
+            ...(relayDeliveryId ? { relayDeliveryId } : {}),
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("PR watch webhook delivery failed").pipe(
+                Effect.annotateLogs({ hookId: params.hookId }),
+                Effect.andThen(Effect.logDebug("PR watch webhook failure cause", { cause })),
+                Effect.as({ _tag: "error" as const }),
+              ),
+            ),
+          );
+        switch (prResult._tag) {
+          case "accepted":
+            return json(
+              202,
+              { deliveryId: prResult.deliveryId, outcome: prResult.outcome },
+              prResult.outcome,
+            );
+          case "not_found":
+            return json(404, { error: "hook_not_found" }, "not_found");
+          case "rejected_signature":
+            return json(401, { error: "invalid_signature" }, "rejected_signature");
+          case "disabled":
+            return json(409, { error: "hook_disabled" }, "disabled");
+          case "error":
+            return json(500, { error: "internal_error" }, "error");
+        }
+      }
       if (params.hookId.startsWith(Workflows.HOOK_PREFIX)) {
         if (ManagedPolicy.deniedBy(managedPolicy, "webhookTasks") !== undefined) {
           return json(403, { error: "blocked_by_policy" }, "blocked_by_policy");

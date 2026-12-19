@@ -44,6 +44,7 @@ import * as PendingSettleScripts from "../orchestration-v2/PendingSettleScripts.
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStoreV2 from "../orchestration-v2/ProjectionStore.ts";
 import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
+import * as PullRequestWatchReactor from "../orchestration-v2/PullRequestWatchReactor.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
@@ -282,8 +283,12 @@ const layerVcsStatusAndTasks = Layer.mergeAll(
 
 const layerRuntime = RuntimeLayer.layerProduction.pipe(Layer.provideMerge(layerVcsStatusAndTasks));
 
-const layerPeerCore = Layer.mergeAll(PeerLinks.layer, HandoffGit.layer).pipe(
+const layerPullRequestWatchReactor = PullRequestWatchReactor.layer.pipe(
   Layer.provideMerge(layerRuntime),
+);
+
+const layerPeerCore = Layer.mergeAll(PeerLinks.layer, HandoffGit.layer).pipe(
+  Layer.provideMerge(layerPullRequestWatchReactor),
 );
 
 const layerPeerClients = PeerMcpClient.layer.pipe(Layer.provideMerge(layerPeerCore));

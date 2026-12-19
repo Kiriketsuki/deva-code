@@ -71,6 +71,7 @@ export type T3McpToolSummaryAction =
   | "list-prs"
   | "watch-pr"
   | "unwatch-pr"
+  | "refresh-pr-watch"
   | "write-pr-guides"
   | "read-pr-guide"
   | "list-issues"
@@ -187,6 +188,11 @@ const T3_MCP_TOOL_DEFINITIONS = {
   unwatch_pull_request: tool(
     ["Stop watching", "Unwatching", "Stopped watching", "a pull request"],
     "unwatch-pr",
+    "pull-request",
+  ),
+  deva_pr_watch_refresh: tool(
+    ["Refresh", "Refreshing", "Refreshed", "pull request watches"],
+    "refresh-pr-watch",
     "pull-request",
   ),
   write_pull_request_guides: tool(

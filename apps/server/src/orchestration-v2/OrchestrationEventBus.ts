@@ -219,6 +219,19 @@ const toSubscriptionRecord = (row: SubscriptionRow): EventSubscriptionRecord => 
 const eventSourceThreadId = (event: OrchestrationBusEvent): ThreadId | null =>
   event.sourceThreadId ?? null;
 
+const PR_BUS_EVENT_TYPES: ReadonlySet<OrchestrationBusEventType> = new Set([
+  "pr.checks_passed",
+  "pr.checks_failed",
+  "pr.conflict_detected",
+  "pr.head_updated",
+  "pr.merged",
+  "pr.review_updated",
+  "pr.watch_degraded",
+]);
+
+const eventPrKey = (event: OrchestrationBusEvent): string | null =>
+  PR_BUS_EVENT_TYPES.has(event.type) && "prKey" in event ? event.prKey : null;
+
 const defaultEventDedupeKey = (event: OrchestrationBusEvent): string => {
   switch (event.type) {
     case "thread.run_completed":
@@ -232,9 +245,19 @@ const defaultEventDedupeKey = (event: OrchestrationBusEvent): string => {
     case "thread.pr_opened":
       return `thread.pr_opened:${event.sourceThreadId}:${event.prKey}`;
     case "pr.checks_passed":
-      return `pr.checks_passed:${event.sourceThreadId}:${event.prKey}:${event.headSha ?? "unknown"}`;
+      return `pr.checks_passed:${event.sourceThreadId}:${event.prKey}:${event.headSha ?? "unknown"}:${event.checksDigest ?? "none"}:${event.busEventId}`;
     case "pr.checks_failed":
-      return `pr.checks_failed:${event.sourceThreadId}:${event.prKey}:${event.headSha ?? "unknown"}`;
+      return `pr.checks_failed:${event.sourceThreadId}:${event.prKey}:${event.headSha ?? "unknown"}:${event.checksDigest ?? "none"}:${event.busEventId}`;
+    case "pr.conflict_detected":
+      return `pr.conflict_detected:${event.sourceThreadId}:${event.prKey}:${event.headSha ?? "unknown"}:${event.busEventId}`;
+    case "pr.head_updated":
+      return `pr.head_updated:${event.sourceThreadId}:${event.prKey}:${event.previousHeadSha ?? "none"}:${event.headSha}`;
+    case "pr.merged":
+      return `pr.merged:${event.sourceThreadId}:${event.prKey}:${event.mergeCommitSha ?? event.headSha ?? "unknown"}`;
+    case "pr.review_updated":
+      return `pr.review_updated:${event.sourceThreadId}:${event.prKey}:${event.reviewId ?? event.busEventId}`;
+    case "pr.watch_degraded":
+      return `pr.watch_degraded:${event.sourceThreadId}:${event.prKey}:${event.busEventId}`;
     case "wait.resolved":
       return `wait.resolved:${event.busEventId}`;
   }
@@ -254,8 +277,23 @@ const summarizeSingleEvent = (event: OrchestrationBusEvent): string => {
       return `Thread ${event.sourceThreadId} opened pull request #${event.number} (${event.url}). [thread.pr_opened]`;
     case "pr.checks_passed":
       return `Pull request #${event.number} (${event.url}) checks passed${event.headSha ? ` on ${event.headSha}` : ""}. [pr.checks_passed]`;
-    case "pr.checks_failed":
-      return `Pull request #${event.number} (${event.url}) checks failed${event.failedChecks.length > 0 ? `: ${event.failedChecks.join(", ")}` : ""}. [pr.checks_failed]`;
+    case "pr.checks_failed": {
+      const failingNames =
+        event.failingJobs !== undefined && event.failingJobs.length > 0
+          ? event.failingJobs.map((job) => (job.url ? `${job.name} (${job.url})` : job.name))
+          : event.failedChecks;
+      return `Pull request #${event.number} (${event.url}) checks failed${failingNames.length > 0 ? `: ${failingNames.join(", ")}` : ""}. [pr.checks_failed]`;
+    }
+    case "pr.conflict_detected":
+      return `Pull request #${event.number} (${event.url}) conflicts with ${event.baseBranch}${event.headSha ? ` on ${event.headSha}` : ""}. [pr.conflict_detected]`;
+    case "pr.head_updated":
+      return `Pull request #${event.number} (${event.url}) head updated to ${event.headSha} on ${event.headBranch} (${event.trigger}). [pr.head_updated]`;
+    case "pr.merged":
+      return `Pull request #${event.number} (${event.url}) merged into ${event.baseBranch}${event.mergedBy ? ` by ${event.mergedBy}` : ""}${event.mergeCommitSha ? ` (${event.mergeCommitSha.slice(0, 7)})` : ""}. [pr.merged]`;
+    case "pr.review_updated":
+      return `Pull request #${event.number} (${event.url}) review updated${event.reviewerLogin ? ` by ${event.reviewerLogin}` : ""}${event.reviewState ? ` (${event.reviewState})` : event.reviewDecision ? ` (${event.reviewDecision})` : ""}${event.summary ? `: ${event.summary}` : ""}. [pr.review_updated]`;
+    case "pr.watch_degraded":
+      return `Pull request #${event.number} (${event.url}) watcher degraded after ${event.consecutiveErrors} consecutive errors${event.errorCode ? ` (${event.errorCode})` : ""}${event.lastError ? `: ${event.lastError}` : ""}. [pr.watch_degraded]`;
     case "wait.resolved":
       return `Wait ${event.waitId} ${event.resolution}${event.summary ? `: ${event.summary}` : ""}. [wait.resolved]`;
   }
@@ -702,6 +740,7 @@ const make = Effect.gen(function* () {
       const matchedSubs: Array<EventSubscriptionRecord> = [];
       const matchedSubscriberIds = new Set<ThreadId>();
 
+      const prKeyForDedupe = eventPrKey(event);
       for (const sub of liveSubs) {
         if (oneShotFiredSubIds.has(sub.subscriptionId)) continue;
         if (!sub.eventTypes.includes(event.type)) continue;
@@ -716,6 +755,19 @@ const make = Effect.gen(function* () {
         }
         if (event.type !== "wait.resolved" && sub.subscriberThreadId === sourceThreadId) {
           continue;
+        }
+        // Skip bus wake delivery if the subscriber already holds an active PR watch on the same PR
+        // (PullRequestWatchReactor wakes watching threads directly; this prevents double-wakes).
+        if (prKeyForDedupe !== null) {
+          const subscriberThreads = yield* projections
+            .getThreadsWithPullRequests(sub.subscriberThreadId)
+            .pipe(Effect.orElseSucceed(() => []));
+          const alreadyWatchingPr = subscriberThreads.some((thread) =>
+            visibleThreadPullRequests(thread.pullRequests ?? []).some(
+              (link) => link.watch !== undefined && threadPullRequestKeyOf(link) === prKeyForDedupe,
+            ),
+          );
+          if (alreadyWatchingPr) continue;
         }
         matchedSubs.push(sub);
         matchedSubscriberIds.add(sub.subscriberThreadId);
@@ -1061,67 +1113,18 @@ const make = Effect.gen(function* () {
 
       case "thread.pull-request-link-updated": {
         const link: ThreadPullRequestLink = event.payload;
+        // Watched PRs emit rich typed bus events directly from PullRequestWatchReactor.
+        if (link.watch !== undefined) return [];
+
         const prKey = threadPullRequestKeyOf(link);
         const stateKey = `${event.threadId}:${prKey}`;
-
-        if (link.watch !== undefined) {
-          const headSha = link.watch.headSha;
-          const shaKey = headSha ?? link.snapshot?.headBranch ?? "unknown";
-          if (
-            link.watch.failedChecks.length > 0 &&
-            link.watch.awaitingBaseline !== "all" &&
-            link.watch.awaitingBaseline !== "checks"
-          ) {
-            lastPrChecksStateByKey.set(stateKey, "failing");
-            const busEvent: OrchestrationBusEvent = {
-              type: "pr.checks_failed",
-              busEventId: `seq:${sequence}:pr-checks-failed:${prKey}:${shaKey}`,
-              occurredAt,
-              ...(projectId === undefined ? {} : { projectId }),
-              sourceThreadId: event.threadId,
-              prKey,
-              number: link.number,
-              url: link.url,
-              headSha,
-              failedChecks: link.watch.failedChecks,
-            };
-            return [
-              {
-                event: busEvent,
-                dedupeKey: `pr-checks:${event.threadId}:${prKey}:${shaKey}:failed`,
-              },
-            ];
-          }
-          if (link.watch.passed && link.watch.checksPending !== true) {
-            lastPrChecksStateByKey.set(stateKey, "passing");
-            const busEvent: OrchestrationBusEvent = {
-              type: "pr.checks_passed",
-              busEventId: `seq:${sequence}:pr-checks-passed:${prKey}:${shaKey}`,
-              occurredAt,
-              ...(projectId === undefined ? {} : { projectId }),
-              sourceThreadId: event.threadId,
-              prKey,
-              number: link.number,
-              url: link.url,
-              headSha,
-            };
-            return [
-              {
-                event: busEvent,
-                dedupeKey: `pr-checks:${event.threadId}:${prKey}:${shaKey}:passed`,
-              },
-            ];
-          }
-          return [];
-        }
-
         const checksState = link.snapshot?.checksState ?? null;
         if (checksState === null) return [];
         const previousState = lastPrChecksStateByKey.get(stateKey);
         lastPrChecksStateByKey.set(stateKey, checksState);
         if (previousState === checksState) return [];
 
-        const headSha = link.endedWatch?.headSha ?? null;
+        const headSha = link.snapshot?.headSha ?? link.endedWatch?.headSha ?? null;
         const shaKey = headSha ?? link.snapshot?.headBranch ?? "unknown";
         if (checksState === "passing") {
           const busEvent: OrchestrationBusEvent = {

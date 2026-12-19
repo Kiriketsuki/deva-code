@@ -81,4 +81,72 @@ export default Effect.gen(function* () {
       updated_at TEXT NOT NULL
     )
   `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS orchestration_v2_pr_watch_state (
+      watch_key TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      host TEXT NOT NULL,
+      repository TEXT NOT NULL,
+      pr_number INTEGER NOT NULL,
+      pr_url TEXT NOT NULL,
+      head_sha TEXT,
+      pr_state TEXT NOT NULL,
+      mergeable_state TEXT,
+      rebase_required INTEGER NOT NULL DEFAULT 0,
+      checks_digest TEXT,
+      checks_state TEXT,
+      checks_summary_json TEXT NOT NULL,
+      review_state TEXT,
+      review_digest TEXT,
+      health TEXT NOT NULL,
+      consecutive_errors INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      last_error_code TEXT,
+      degraded_emitted_at TEXT,
+      last_checked_at TEXT,
+      last_webhook_at TEXT,
+      next_poll_at TEXT,
+      next_retry_at TEXT,
+      updated_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS orchestration_v2_pr_watch_state_next_poll_idx
+      ON orchestration_v2_pr_watch_state(next_poll_at)
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS orchestration_v2_pr_watch_state_pr_idx
+      ON orchestration_v2_pr_watch_state(host, repository, pr_number)
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS orchestration_v2_pr_watch_state_head_sha_idx
+      ON orchestration_v2_pr_watch_state(host, repository, head_sha)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS orchestration_v2_pr_watch_webhook_deliveries (
+      delivery_key TEXT PRIMARY KEY,
+      event_name TEXT NOT NULL,
+      received_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS orchestration_v2_pr_watch_webhook_deliveries_expires_idx
+      ON orchestration_v2_pr_watch_webhook_deliveries(expires_at)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS orchestration_v2_pr_watch_hooks (
+      hook_id TEXT PRIMARY KEY,
+      host TEXT NOT NULL,
+      repository TEXT NOT NULL,
+      token_hash TEXT NOT NULL,
+      secret_ref TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `;
 });

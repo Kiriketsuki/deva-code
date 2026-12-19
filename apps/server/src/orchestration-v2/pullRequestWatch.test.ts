@@ -892,6 +892,38 @@ describe("evaluatePullRequestWatch", () => {
       ["no-checks"],
     );
   });
+
+  it("reports CONFLICTING immediately with 0 checks without arming the 15-minute no-checks wait", () => {
+    const conflictingEmpty = detail({
+      headSha: "aaaaaaaaaa",
+      mergeability: "conflicting",
+      checks: [],
+    });
+    const baseline = evaluate(watch({ awaitingBaseline: "all" }), conflictingEmpty, noRemarks, 0);
+    assert.deepEqual(baseline.changes, [{ kind: "conflicting" }]);
+    assert.isTrue(baseline.next.conflicting);
+    assert.isNull(baseline.next.checksAwaitedSince);
+    assert.isFalse(baseline.next.checksPending);
+    assert.equal(baseline.next.health, "conflicting");
+
+    // Still conflicting after 20 minutes: never emits no-checks or duplicate conflicting wake.
+    const later = evaluate(baseline.next, conflictingEmpty, noRemarks, 20 * 60_000);
+    assert.deepEqual(later.changes, []);
+    assert.isNull(later.next.checksAwaitedSince);
+    assert.isFalse(later.next.checksPending);
+
+    // After a push that remains conflicting with 0 checks: reports conflict immediately again.
+    const pushedConflicting = evaluate(
+      later.next,
+      detail({ headSha: "bbbbbbbbbb", mergeability: "conflicting", checks: [] }),
+      noRemarks,
+      21 * 60_000,
+    );
+    assert.deepEqual(pushedConflicting.changes, [{ kind: "conflicting" }]);
+    assert.isNull(pushedConflicting.next.checksAwaitedSince);
+    assert.isFalse(pushedConflicting.next.checksPending);
+    assert.equal(pushedConflicting.next.health, "conflicting");
+  });
 });
 
 describe("pullRequestWatchMessage", () => {

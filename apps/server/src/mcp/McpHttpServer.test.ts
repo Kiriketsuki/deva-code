@@ -54,6 +54,7 @@ import * as PullRequestProviderRegistry from "../pullRequest/PullRequestProvider
 import * as PullRequestReadCache from "../pullRequest/PullRequestReadCache.ts";
 import * as PullRequestReviewGuideService from "../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as PullRequestWatchReactor from "../orchestration-v2/PullRequestWatchReactor.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as McpClientInput from "./McpClientInput.ts";
@@ -131,6 +132,7 @@ const makeLayerPullRequestsSupport = (
       Layer.provide(layerGitManager),
       Layer.provide(layerPullRequestsOverride),
     ),
+    PullRequestWatchReactor.layer.pipe(Layer.provide(layerPullRequestsOverride)),
     WorkspaceFolders.layer,
   ).pipe(Layer.provideMerge(layerSupport));
 };

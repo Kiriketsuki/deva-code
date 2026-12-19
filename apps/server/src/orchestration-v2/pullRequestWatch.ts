@@ -215,13 +215,18 @@ export function evaluatePullRequestWatch(
   // Only a head never read with checks waits for them; a legacy watch's clock starts at its next
   // push. CI can register late on any host, so every host waits, but running out of time is news
   // only where a host always reports checks: elsewhere an empty list can mean there are none.
+  // When a PR is conflicting with no checks, GitHub skips CI runs, so never stall waiting 15m.
+  const isConflicting = detail.mergeability === "conflicting";
   const awaitedBefore =
     headMoved || watch.awaitingBaseline === "all"
       ? DateTime.formatIso(DateTime.makeUnsafe(now))
       : (watch.checksAwaitedSince ?? null);
-  let checksAwaitedSince = checks.length > 0 ? null : awaitedBefore;
+  let checksAwaitedSince = checks.length > 0 || isConflicting ? null : awaitedBefore;
   const awaitedMs = checksAwaitedSince === null ? 0 : now - Date.parse(checksAwaitedSince);
-  if (!unread && awaitedMs >= PULL_REQUEST_WATCH_NO_CHECKS_MS) {
+  if (isConflicting && checks.length === 0) {
+    checksAwaitedSince = null;
+    checksPending = false;
+  } else if (!unread && awaitedMs >= PULL_REQUEST_WATCH_NO_CHECKS_MS) {
     if (detail.capabilities.checksAlwaysReport === true) {
       changes.push({ kind: "no-checks", minutes: Math.round(awaitedMs / 60_000) });
     }
@@ -253,8 +258,13 @@ export function evaluatePullRequestWatch(
   ];
 
   // Like a failed check, a conflict or rebase a push did not resolve is news for the new head.
+  // When conflicting with 0 checks, report immediately even on baseline so the watch never hangs.
   const toldConflict = !headMoved && watch.conflicting;
-  if (watch.awaitingBaseline !== "all" && detail.mergeability === "conflicting" && !toldConflict) {
+  if (
+    (watch.awaitingBaseline !== "all" || checks.length === 0) &&
+    detail.mergeability === "conflicting" &&
+    !toldConflict
+  ) {
     changes.push({ kind: "conflicting" });
   }
   const toldRebase = !headMoved && watch.rebaseRequired === true;
@@ -311,6 +321,7 @@ export function evaluatePullRequestWatch(
       checksAwaitedSince,
       checksPending,
       ...(watch.until !== undefined && { until: watch.until }),
+      ...(conflicting ? { health: "conflicting" as const } : {}),
     },
     exhausted: commentsOnly && wakes >= PULL_REQUEST_WATCH_WAKE_LIMIT,
   };
