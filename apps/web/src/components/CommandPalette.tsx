@@ -1765,6 +1765,21 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  if (activeThread != null && activeThreadServerConfig?.environment.capabilities.swarmBoard) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:open-swarm-board",
+      searchTerms: ["swarm", "board", "antigravity", "agents", "mentions", "roster"],
+      title: gt`Open Swarm Board`,
+      icon: <NetworkIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "swarmBoard.open",
+      run: async () => {
+        useRightPanelStore.getState().open(threadRef, "swarm");
+      },
+    });
+  }
+
   if (activeThread !== null) {
     const thread = activeThread;
     actionItems.push({

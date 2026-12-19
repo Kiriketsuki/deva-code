@@ -110,6 +110,13 @@ import { draftRouteIdentity } from "./thread-route-state";
 import { NewTaskDraftRouteScreen, type NewTaskDraftRouteParams } from "./NewTaskDraftRouteScreen";
 import { GitOverviewSheet } from "./git/GitOverviewSheet";
 import { ThreadAgentsSheet, useThreadHasSubagents } from "./ThreadAgentsSheet";
+import { ThreadSwarmBoardSheet } from "./ThreadSwarmBoardSheet";
+import {
+  selectSwarmWaitingCount,
+  selectSwarmWorkerCount,
+  selectSwarmWorkingCount,
+} from "./swarm/swarmBoard.logic";
+import { swarmBoardStreamAtom, useSwarmBoardEnabled } from "../../state/swarmBoard";
 import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectedThreadGitActions } from "../../state/use-selected-thread-git-actions";
@@ -885,6 +892,7 @@ function ThreadRouteContent(
   // The chosen mode survives thread switches; "route" only applies while the route
   // supplies an inspector, which is also the default whenever it does.
   const [chosenInspectorMode, setChosenInspectorMode] = useState<ThreadInspectorMode | null>(null);
+  const swarmBoardEnabled = useSwarmBoardEnabled(environmentId);
   const previewTarget = props.inspectorPresentation ? undefined : params.inspector;
   const inspectorMode = (() => {
     if (previewTarget) return "preview";
@@ -896,7 +904,8 @@ function ThreadRouteContent(
         : chosenInspectorMode === null || chosenInspectorMode === "route"
           ? "route"
           : chosenInspectorMode;
-    return mode === "files" && selectedThreadCwd === null ? null : mode;
+    if (mode === "files" && selectedThreadCwd === null) return null;
+    return mode === "swarm" && !swarmBoardEnabled ? null : mode;
   })();
   const revealPreview = useEffectEvent(() => showInspector());
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- opens the workspace navigator's inspector pane when route params bring a preview target
@@ -993,6 +1002,22 @@ function ThreadRouteContent(
     setChosenInspectorMode("agents");
     showInspector();
   };
+  const handleOpenSwarmInspector = () => {
+    if (selectedThread === null) {
+      return;
+    }
+    // A phone opens the board as its own sheet. A split workspace shows it in the inspector.
+    if (!layout.usesSplitView) {
+      navigation.navigate("ThreadSwarmBoard", {
+        environmentId: selectedThread.environmentId,
+        threadId: selectedThread.id,
+      });
+      return;
+    }
+    navigation.setParams({ inspector: undefined });
+    setChosenInspectorMode("swarm");
+    showInspector();
+  };
   useHardwareKeyboardCommand(
     props.inspectorPresentation ? EMPTY_THREAD_KEYBOARD_COMMANDS : AGENTS_THREAD_KEYBOARD_COMMANDS,
     () => {
@@ -1023,6 +1048,15 @@ function ThreadRouteContent(
       <ThreadAgentsInspectorWhileVisible
         key={`${environmentId}:${threadId}`}
         active={inspectorMode === "agents"}
+        environmentId={environmentId}
+        threadId={ThreadId.make(threadId)}
+      />
+    ) : null;
+  const renderSwarmInspector = () =>
+    environmentId !== null && threadId !== null ? (
+      <ThreadSwarmInspectorWhileVisible
+        key={`${environmentId}:${threadId}`}
+        active={inspectorMode === "swarm"}
         environmentId={environmentId}
         threadId={ThreadId.make(threadId)}
       />
@@ -1088,6 +1122,7 @@ function ThreadRouteContent(
             { key: "files", render: renderFilesInspector, prewarm: true },
             { key: "git", render: renderGitInspector, prewarm: true },
             { key: "agents", render: renderAgentsInspector },
+            { key: "swarm", render: renderSwarmInspector },
             ...(props.renderInspector ? [{ key: "route", render: props.renderInspector }] : []),
           ],
         };
@@ -1566,6 +1601,29 @@ function ThreadRouteContent(
       onPress: handleOpenAgentsInspector,
     });
   }
+  const swarmThreadDriver = routeEnvironmentRuntime?.serverConfig?.providers.find(
+    (provider) => provider.instanceId === selectedThread?.providerInstanceId,
+  )?.driver;
+  // Only Antigravity threads pay for the menu's live count. Any thread can still open the board.
+  const swarmCountAtom = swarmBoardStreamAtom(
+    props.inspectorPresentation ? null : selectedThreadDetailRef,
+    swarmBoardEnabled && swarmThreadDriver === "antigravity",
+  );
+  const swarmWorkerCount = useAtomValue(swarmCountAtom, selectSwarmWorkerCount);
+  const swarmWorkingCount = useAtomValue(swarmCountAtom, selectSwarmWorkingCount);
+  const swarmWaitingCount = useAtomValue(swarmCountAtom, selectSwarmWaitingCount);
+  if (swarmBoardEnabled && !props.inspectorPresentation) {
+    activityItems.push({
+      id: "thread-swarm-board",
+      title: gt`Swarm Board`,
+      icon: "point.3.connected.trianglepath.dotted",
+      subtitle:
+        swarmWorkerCount === null
+          ? undefined
+          : gt`${{ working: swarmWorkingCount }} working, ${{ waiting: swarmWaitingCount }} waiting`,
+      onPress: handleOpenSwarmInspector,
+    });
+  }
   if (canShowSideChats) {
     activityItems.push({
       id: "thread-side-chats",
@@ -1786,6 +1844,23 @@ function ThreadAgentsInspectorWhileVisible(props: {
   if (!props.active || (!panes.auxiliaryPaneVisible && closeInspectorSheet === null)) return null;
   return (
     <ThreadAgentsSheet
+      presentation="inspector"
+      route={{ params: { environmentId: props.environmentId, threadId: props.threadId } }}
+    />
+  );
+}
+
+/** Keeps the board's live subscription closed while the Swarm pane is detached or hidden. */
+function ThreadSwarmInspectorWhileVisible(props: {
+  readonly active: boolean;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) {
+  const { panes } = useWorkspacePaneState();
+  const closeInspectorSheet = use(InspectorSheetContext);
+  if (!props.active || (!panes.auxiliaryPaneVisible && closeInspectorSheet === null)) return null;
+  return (
+    <ThreadSwarmBoardSheet
       presentation="inspector"
       route={{ params: { environmentId: props.environmentId, threadId: props.threadId } }}
     />

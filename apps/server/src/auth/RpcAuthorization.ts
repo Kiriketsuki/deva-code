@@ -148,6 +148,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.coordinatorQueuesGet]: AuthOrchestrationReadScope,
   [WS_METHODS.handheldCompactionGet]: AuthOrchestrationReadScope,
   [WS_METHODS.handheldCompactionSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.swarmBoardGet]: AuthOrchestrationReadScope,
+  [WS_METHODS.swarmBoardSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsCounts]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsGet]: AuthOrchestrationReadScope,

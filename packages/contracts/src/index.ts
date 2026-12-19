@@ -77,6 +77,7 @@ export * from "./scheduledTask.ts";
 export * from "./handheldCompaction.ts";
 export * from "./homeWidget.ts";
 export * from "./coordinatorQueues.ts";
+export * from "./swarmBoard.ts";
 export * from "./milestones.ts";
 export * from "./workflow.ts";
 export * from "./worktreeMcp.ts";

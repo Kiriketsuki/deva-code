@@ -68,6 +68,8 @@ interface RightPanelActionsInput {
   readonly supportsPullRequests: boolean;
   readonly pullRequestsSurfaceAvailable: boolean;
   readonly subagentsSurfaceAvailable: boolean;
+  /** The server serves the swarm board for this thread. */
+  readonly swarmSurfaceAvailable: boolean;
   readonly gitCwd: string | null;
   readonly activeProjectCwd: string | null;
   readonly onDiffPanelOpen: (() => void) | undefined;
@@ -98,6 +100,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     supportsPullRequests,
     pullRequestsSurfaceAvailable,
     subagentsSurfaceAvailable,
+    swarmSurfaceAvailable,
     gitCwd,
     activeProjectCwd,
     onDiffPanelOpen,
@@ -180,6 +183,19 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().open(activeThreadRef, "coordinator-queues");
   };
   const addCoordinatorQueuesSurfaceStable = useStableCallback(addCoordinatorQueuesSurface);
+  const addSwarmSurface = () => {
+    if (!activeThreadRef || !swarmSurfaceAvailable) return;
+    useRightPanelStore.getState().open(activeThreadRef, "swarm");
+  };
+  const addSwarmSurfaceStable = useStableCallback(addSwarmSurface);
+  const toggleSwarmSurface = () => {
+    if (!activeThreadRef || !swarmSurfaceAvailable) return false;
+    if (rightPanelOpen && activeRightPanelSurface?.kind === "swarm") {
+      useRightPanelStore.getState().close(activeThreadRef);
+      return;
+    }
+    addSwarmSurface();
+  };
   const openFileSurface = (relativePath: string, tabMode?: FileTabMode) => {
     if (!activeThreadRef || !activeProject) return;
     useRightPanelStore.getState().openFile(activeThreadRef, relativePath, undefined, tabMode);
@@ -350,6 +366,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     },
     "threadPanel.toggle": () => toggleThreadPanel(),
     "diff.toggle": () => onToggleDiff(),
+    "swarmBoard.open": () => toggleSwarmSurface(),
   } satisfies ChatShortcutCommands;
 
   return {
@@ -361,6 +378,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     addPullRequestsSurfaceStable,
     addSubagentsSurfaceStable,
     addCoordinatorQueuesSurfaceStable,
+    addSwarmSurfaceStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
     createBrowserSurface,

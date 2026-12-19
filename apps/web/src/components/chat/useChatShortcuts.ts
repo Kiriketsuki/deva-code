@@ -269,6 +269,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       command === "rightPanel.close" ||
       command === "rightPanel.toggle" ||
       command === "rightPanel.toggleMaximized" ||
+      command === "swarmBoard.open" ||
       command === "terminal.toggle";
     if (isBlockedByOpenLayer && doc.querySelector(OPEN_LAYER) !== null) return;
     if (command === "thread.stop" && deferEscapeStop(event, doc)) return;

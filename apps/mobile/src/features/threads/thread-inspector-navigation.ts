@@ -5,7 +5,7 @@ import { resolveMobileSideThreadPresentation } from "@deva/client-runtime/side-t
 
 import { useWorkspacePaneState } from "../layout/AdaptiveWorkspaceLayout";
 
-export type ThreadInspectorMode = "route" | "git" | "files" | "agents" | "preview";
+export type ThreadInspectorMode = "route" | "git" | "files" | "agents" | "swarm" | "preview";
 
 export type ThreadInspectorTarget = {
   /** "linkedThread" is a thread on a linked environment, read through `linked.viaEnvironmentId`. */
