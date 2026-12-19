@@ -319,10 +319,15 @@ it.effect("R2: a write by id needs a session account and refuses a record of ano
         const sirkeBase = { sirkeId, depth: 1, author: "j@host", summary: "s", evidence: ["e"] };
         const byId = [
           ["deva_fact_update", { id: factA, type: "project", name: "Hijacked", body: "x" }],
+          [
+            "deva_fact_update",
+            { id: ` ${factA} `, type: "project", name: "Hijacked padded", body: "x" },
+          ],
           ["deva_fact_retire", { id: factA, reason: "r" }],
           ["deva_fact_link", { fromId: factA, toId: factB, edgeType: "relates_to" }],
           ["deva_fact_unlink", { fromId: factA, toId: factB, edgeType: "relates_to" }],
           ["deva_sim_cite", { problem: attempt.problem }],
+          ["deva_sim_cite", { problem: ` ${attempt.problem} ` }],
           [
             "deva_sim_predict",
             { problem: attempt.problem, author: "a@host", what: "Hijack attempt" },
@@ -331,9 +336,17 @@ it.effect("R2: a write by id needs a session account and refuses a record of ano
             "deva_sim_observe",
             { attempt: attempt.id, judge: "j@host", evidence: "e", passed: 1, total: 1 },
           ],
+          [
+            "deva_sim_observe",
+            { attempt: ` ${attempt.id} `, judge: "j@host", evidence: "e", passed: 1, total: 1 },
+          ],
           ["deva_sim_merge", { from: other.problem, into: attempt.problem }],
           ["deva_sirke_verdict", { ...sirkeBase, depth: 0, status: "no-go", findings: ["f"] }],
           ["deva_sirke_spoke", { ...sirkeBase, axis: "A", status: "passed" }],
+          [
+            "deva_sirke_spoke",
+            { ...sirkeBase, sirkeId: ` ${sirkeId} `, axis: "A", status: "passed" },
+          ],
           ["deva_sirke_compare", { ...sirkeBase, scores: { A: 1 } }],
           ["deva_sirke_decide", { ...sirkeBase, status: "winner", winnerRecordId: "x" }],
           ["deva_sirke_escalate", { ...sirkeBase, bestRecordId: "x" }],
