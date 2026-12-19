@@ -61,6 +61,7 @@ import {
   AppWindowIcon,
   ArrowLeftIcon,
   BotIcon,
+  BrainIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
   ChevronRightIcon,
@@ -1974,6 +1975,18 @@ function OpenCommandPaletteDialog(props: {
     shortcutCommand: "usage.open",
     run: async () => {
       await navigate({ to: "/usage" });
+    },
+  });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:memory",
+    searchTerms: ["memory", "mindmap", "graph", "facts", "kioku", "sim", "sirke", "problems"],
+    title: gt`Open Memory Mindmap`,
+    icon: <BrainIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "memory.open",
+    run: async () => {
+      await navigate({ to: "/memory" });
     },
   });
 

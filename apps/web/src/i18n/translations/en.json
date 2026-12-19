@@ -2967,6 +2967,17 @@
     ["cause"],
     ")."
   ],
+  "7bff9ed2fc180576": "Fact title is required.",
+  "f410eca3be431e59": "Fact ID must start with F.",
+  "0298a8dc3bd10ae5": ["Fact ", ["id"], " was not found."],
+  "1bbe5107241af5f8": "Cannot link a memory node to itself.",
+  "b7016685226a416d": "Both link endpoints must exist in the memory graph.",
+  "0ed07f78522b19cb": "An independent judge name is required.",
+  "cf4428a667c80f79": "Observation evidence cannot be empty.",
+  "3ec5f4dc800513e0": ["Attempt ", ["id"], " was not found."],
+  "1a5fd8414b57b4b9": "The judge cannot be the same as the attempt author.",
+  "01fa228c9eabb0bb": "Cannot merge a problem into itself.",
+  "251bac12501f5b5c": "Both source and target problems must exist to merge.",
   "699cbc0e36dd2d82": [["host"], " could not establish a WebSocket connection."],
   "b98f498706dbc6e7": [["host"], " stopped responding for ", ["seconds"], "s."],
   "6fe3385a8943d5ae": [["host"], " disconnected."],
@@ -6386,6 +6397,7 @@
   "6a2a37b504879ea1": "Use Deva Code in another app (MCP)",
   "c4a57796810f295b": "Open workflows",
   "cb786d50180baabf": "Open usage",
+  "47315c8676509a13": "Open Memory Mindmap",
   "43bf8f748f083289": "Focus Next Workspace Area",
   "b67bb846c01caafa": "Focus Previous Workspace Area",
   "534ca1f3a56c84db": "Open settings",
@@ -12195,6 +12207,30 @@
   "98ee8f5ba993e3fd": "Play video",
   "0d28925bafe62ee3": "Open original",
   "9dbc2a4add6ed9b7": "Download video",
+  "e6a26e148e451b3e": "Decision",
+  "6e35f9ef9bf19209": "Reference",
+  "6d9e35f578d63286": "User",
+  "ab08c80a4ab39d91": "Relates to",
+  "03a612d1e2a38f9a": "Supersedes",
+  "01ce42e31e682b8d": "Contradicts",
+  "6f8bec850440afc6": "Belongs to",
+  "0e88dac7ddf70b5d": "Pass",
+  "2d89c37551be35d8": "Fail",
+  "19f5400af7eb10ec": "Partial",
+  "d1ec02ff29867567": "Inconclusive",
+  "349b049242e5334a": "Failed to submit attempt judgment.",
+  "4b0b1aac6366a550": "human",
+  "72b4e0dcb665ec04": "Verdict",
+  "e38e45aac8d74001": "Record concrete verification output or observations…",
+  "06f88d30708f81e9": "Failed to save fact.",
+  "49d07419588d2710": "Fact created.",
+  "324b71c5b914bfef": "Changes saved.",
+  "366661e7d040f398": "Failed to update retirement state.",
+  "2d0fd2c5d6a0da32": "Fact retired.",
+  "09c41d561242dcbe": "Fact restored.",
+  "ecf670ef8f3d3f2e": "Failed to add link.",
+  "4f9526711dff567c": "Failed to remove link.",
+  "700a5b4b886dd68e": "Short summary of the memory fact",
   "19a6b04527769b10": "Missing data URL payload.",
   "b8c60be2df7aa20e": "This inline media could not be decoded.",
   "314c87d544d027f4": ["The file could not be fetched (HTTP ", ["status"], ")."],
@@ -13657,6 +13693,70 @@
   "3f3beaaa9958fb00": "Project",
   "be82c3e203203181": "Anyone",
   "fcc675dbe55a5611": "Author",
+  "fdb6f7c1142e7eae": "Recorded evidence",
+  "5c785d56147e5f02": [
+    "Depth ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "/",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "f677ad0c651668f4": [
+    "Spokes ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "/",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "293ea4e1f833234a": "Spokes comparison",
+  "2911c8b2d0bbde0d": "Sirke loop:",
+  "07beba1be5296da7": "Assumption",
+  "953ff0247ec876db": "Findings",
+  "86f53b7a1bad9529": "Loop spokes",
+  "40c8afaa33ae36a8": "New fact",
+  "cd1f767c01a2e404": "Retired",
+  "dde6b24b037c6cd0": "This memory node is no longer in the current snapshot.",
+  "9cb19a6dea98e38c": "All types",
+  "bc8a80b073b7c898": "Synced",
+  "80fa3742539617b7": "Behind",
+  "468abaa7eb0bb12f": "Diverged",
+  "ad386c6ab6e5fc9a": "Sync unavailable",
+  "06ccb463d691c1dd": "Failed to sync Kioku memory repository.",
+  "b75e40e77b4f1366": "Failed to load sample mindmap.",
+  "255ce55aa6ec60dc": "Memory mindmap breadcrumb",
+  "f4d29d6ea1b49414": "Environment",
+  "e66fbafd0ae1263f": "Memory graph layer",
+  "926cd2a9f18c0e54": "Search memory",
+  "b5b52a0656ca41d5": "Search facts, problems, tags…",
+  "f57ada42c7349938": "Filter by account",
+  "2aaf4a851eac4a73": "All accounts",
+  "3e856c7815b1b0d0": "Filter by repository",
+  "f639acb56a96a80c": "All repos",
+  "b64c755fe996e96b": "Filter by fact type",
+  "861a6e21a86d725d": "Filter by tag",
+  "2a2714241a93ff0b": "All tags",
+  "7f826a9cdcaf63de": "Memory Mindmap",
+  "24ff6e2760fd26d8": "Sync",
+  "831b4869a1845f56": "New Fact",
+  "a9a2220a7676e90e": "No environment connected",
+  "db27d5e97d58f0d9": "Connect an environment to inspect and edit its Kioku memory mindmap.",
+  "638233260b84d58b": "Facts Mindmap",
+  "120f832b73e57048": "Attempts & Sirke Tree",
+  "978de8b34566c185": "Combined",
+  "93ce5b0466ca1b4c": "All accounts",
+  "71b9193b58446f0f": "All repos",
+  "fe681abed2989a3c": "All tags",
+  "cc7a55fbb3541ea6": "Show retired",
   "a11d1a8b55c4f3d4": "Pull request video",
   "308e55392bd026ba": [
     "Open attachment on",
@@ -13667,6 +13767,38 @@
     }
   ],
   "878157f103d02582": "Markdown editor mode",
+  "fbcbf0c381bfbd12": "Write details, rationale, or links in Markdown…",
+  "0d582bf91856781b": "Fact type",
+  "54f3be5e4f6c918c": "personal",
+  "8225d662f4c3fb20": "deva-code",
+  "c1fdf153780cfba3": ["Remove tag ", ["tag"]],
+  "002767d5ebcdf56a": "Add a tag…",
+  "ca73627e841ff5b6": ["Remove link to ", ["id"]],
+  "4af9d25a70b9db77": "Link target",
+  "401cdce9d70ce727": "Link relationship",
+  "f7a33a55765cd35b": "Optional note explaining the link…",
+  "cfe7492ff4ede3f7": "Failed to merge problems.",
+  "fd7d952b040bbc9a": "No root cause recorded.",
+  "6b4ace3fcae277ec": "Canonical target problem",
+  "d9bf32f983930aa0": "Optional merge reason…",
+  "a0f6c240f1cf52ad": "Memory inspector",
+  "bb48cde32e9806cb": "Close inspector",
+  "5c1c9e20fa1a3262": "Human judge",
+  "fe8d7efe0d674820": "Judge",
+  "f078b124742231de": "Verdict",
+  "ba343e62583ffa13": "Evidence",
+  "da63c664d606cc6c": "Passed (optional)",
+  "24dc6698d4129ffc": "Total (optional)",
+  "ca18927b3e95d65c": "Submitting…",
+  "c12c4f995b02d4fa": "Submit judgment",
+  "1f1b2b41e45074e5": "No Sirke spokes recorded yet.",
+  "9d804a33edf04e8a": "Axis",
+  "96231aae221f98ec": "Depth",
+  "35dfd187a3f73c68": "Kind",
+  "204167c06dc9fb6e": "Status",
+  "d4e8daccf633ad89": "Scores",
+  "3ac8ed47fe50bd34": "Title",
+  "dfe6147e3eec54eb": "Body (Markdown)",
   "52c1065afd9755da": "Write",
   "40c823d072934fae": "Preview",
   "af62cbfbc072050b": "Nothing to preview.",
@@ -16296,6 +16428,7 @@
   "51bd15d8252ba5c0": "File Picker: Toggle",
   "cee9ef2f56b8a6fe": "Project Search: Toggle",
   "f5ba039534aba954": "Usage: Toggle",
+  "cc6288b4327b0725": "Memory: Open mindmap",
   "29da4b42e31e8c18": "Theme: Select",
   "3c179a2c2a4a2564": "Appearance: Cycle",
   "5e3be85aabbe71d4": "Theme Editor: Toggle",
@@ -16777,6 +16910,54 @@
   "111a44209dc6e701": "Remove",
   "daafb41c2b3c066f": "In workspace file",
   "2c5c798252f91fdc": "Add",
+  "13781e0ed872b12f": "Unretire fact",
+  "5ef46adddfb47fc9": "Retire fact",
+  "c4cc81dd93caeb26": "Create fact",
+  "0b054de69d7c2b0f": "Links",
+  "41e3ce59045ec2f5": "No explicit links yet.",
+  "88e432d5f84b78f8": "Target node",
+  "a48aafd2050aa681": "Relationship",
+  "888970bd34c8d4af": "Add link",
+  "24f10b9f234167c2": "Root cause",
+  "1703fb827e2c66e0": "Canonical aliases",
+  "a87212dee280b4c9": "None",
+  "5dafce1de4d46317": "Merge duplicate problem",
+  "ce0aeaa2e95f8368": "Merging…",
+  "7b43f78dd979240d": "Merge into target",
+  "deeabdd38aca0689": [
+    "Attempts timeline (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "6a6c7b2c0f754b35": "No attempts recorded for this problem.",
+  "dc07bdc8d202fb5e": [
+    "Author: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "035bf3effdbb6c53": [
+    "Judge: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "6f40c9931c358b69": [
+    "Sirke loops & spokes (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "31011deefd716a88": "No Sirke loops attached to this problem.",
+  "7d86b529b88e1aa6": "Problem:",
+  "74fd196440084d83": "Prediction",
   "7e4d1ce9725c2327": "Track a repository or folder anywhere on this project's machine.",
   "477d4252dc7c3df4": "Folder path",
   "d00aa47a947923ee": "Loading folders…",
@@ -17374,6 +17555,7 @@
   "33fbdf6330826565": "Peak Mem",
   "6cd3e5943e8d66ff": "Read",
   "e8dc787924305b25": "Write",
+  "1887810a47be4798": "Nothing to preview yet.",
   "9eaae4f44b451990": "Samples",
   "965a5499763f144d": "No retained process samples in this window.",
   "0922aa905447181f": "Component",
@@ -17708,6 +17890,9 @@
   "96f46fc6fb6f61f4": ["Edit ", ["label"]],
   "bfea440b9c1f4c9d": "Save changes",
   "daf8daec701f0863": "Account",
+  "e79641526dfb0f28": "Repo",
+  "fc05d4fb26dd6f1a": "Tags",
+  "439560705826a50f": "No tags",
   "455cb08bf8dff9c6": "Value",
   "d80eb0fbe8db13df": [["label"], " source"],
   "d9f3b43b0caae8f3": "Could not reach the server",
@@ -18325,6 +18510,56 @@
   "d09966287c279086": "Sidebar thread rows",
   "7d30d1a52baa9b9e": "Choose what each thread row shows, and where.",
   "6d49999f19231b80": "Reset",
+  "c767c8cdc5de1eec": "Local preview",
+  "0cd57869cb4fb8c9": "Showing local in-memory preview data because this server does not yet expose Kioku memory RPCs.",
+  "9ec1b1c3586e2c08": "Load sample mindmap",
+  "97381d069ea934e5": "Loading memory mindmap…",
+  "d7fe08882a17da28": "Memory graph unavailable",
+  "375ca284328a6a8d": "Refresh to try loading the Kioku memory snapshot again.",
+  "f20432696e5b7d4b": "No memory entries yet",
+  "f9e48290a6399b0a": "Create a new fact or load the sample mindmap to explore facts, attempts, and Sirke beams.",
+  "1c29715e3bb4481f": "No matching memory nodes",
+  "a786a8660adca230": [
+    "No nodes match the current filters on the ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " layer."
+  ],
+  "9d67576540538403": "Reset filters",
+  "6769075b4777b74f": "Memory mindmap graph",
+  "7654da33080fb43f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " node"],
+        "other": [["count"], " nodes"]
+      }
+    ]
+  ],
+  "0fcf6fcc146c1c45": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " edge"],
+        "other": [["count"], " edges"]
+      }
+    ]
+  ],
+  "355888dd870327db": "Fit to view",
+  "9358dde1891bef51": "Reheat layout",
+  "946196e49bad6204": "Settled",
+  "33a5934dc240108a": [
+    "Settling (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "5a0b65cefe9ba43f": "Layout · drag items to move them",
   "7a867ef413c4517b": "Spacer",
   "0f7bd4a3bc5eb8e5": "A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line.",
@@ -19683,6 +19918,7 @@
   "2fbd421139ce3c29": "Go back",
   "c4828c33d09ed09c": "Go forward",
   "25db51bf0e48a58c": "Deva Code home",
+  "a027a844b49f59b3": "Memory mindmap",
   "aba2fe3ecdb4e1ed": [
     [
       "count",
