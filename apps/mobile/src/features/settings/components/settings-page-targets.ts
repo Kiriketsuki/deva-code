@@ -19,6 +19,7 @@ export const SETTINGS_PAGE_TARGETS = [
   "SettingsMemory",
   "SettingsKeyboard",
   "SettingsFollowUp",
+  "SettingsTemplates",
   "SettingsScheduledTasks",
   "SettingsSkills",
   "SettingsProjectGrouping",

@@ -3043,6 +3043,75 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
   );
 
   it.effect(
+    "suppresses discovered native MCPs and enforces allowlist skills on session rules when configured",
+    () =>
+      Effect.gen(function* () {
+        const mcp = yield* McpProviderSessions.McpProviderSessions;
+        yield* Effect.addFinalizer(() => mcp.clear(threadId));
+        yield* setMcpSession(mcp, {
+          templateId: "browser-qa",
+          servers: [],
+          disabledSkills: ["agent-browser"],
+          suppressNativeMcps: true,
+          skillPolicy: {
+            mode: "allowlist",
+            allowedSkills: ["test-t3-app", "agent-browser"],
+            allowedSkillTags: [],
+            includeNativeSkills: false,
+          },
+          fingerprint: "fp-opencode2-qa",
+        });
+        const mcpList = req(
+          "GET /api/mcp",
+          { "location[directory]": WORK, body: undefined },
+          {
+            location: { directory: WORK },
+            data: [
+              { name: "figma", status: { status: "connected" } },
+              { name: "github", status: { status: "connected" } },
+            ],
+          },
+        );
+        const harness = yield* openHarness(
+          [
+            ...opening,
+            ...reqData("session.get", { sessionID: SESSION }, sessionInfo()),
+            ...openRequests(),
+            ...mcpList,
+            ...req("session.update", {
+              sessionID: SESSION,
+              permissions: [
+                ...t3Rules,
+                rule("figma_*", "*", "deny"),
+                rule("github_*", "*", "deny"),
+                rule("skill", "*", "deny"),
+                rule("skill", "test-t3-app", "allow"),
+                rule("skill", "agent-browser", "allow"),
+                rule("skill", "agent-browser", "deny"),
+              ],
+            }),
+            ...mcpList,
+            ...req("session.instructions.entry.put", {
+              sessionID: SESSION,
+              key: "deva-code",
+              value: "<any>",
+            }),
+            ...promptSeq(),
+            execOk(),
+          ],
+          { external: true },
+        );
+        const thread = yield* harness.ensureThread({
+          existingProviderThread: baseProviderThread(yield* DateTime.now),
+        });
+        const started = yield* thread.startTurn("hi").pipe(Effect.forkScoped);
+        yield* TestClock.adjust("250 millis");
+        assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
+        yield* harness.session.unloadThread!({ providerThread: thread.currentProviderThread() });
+      }),
+  );
+
+  it.effect(
     "registers multiple user MCP servers concurrently so slow additions share one timeout window",
     () =>
       Effect.gen(function* () {

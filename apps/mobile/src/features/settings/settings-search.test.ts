@@ -24,6 +24,7 @@ const SECTIONS = [
     title: "Server settings",
     rows: [
       { id: "SettingsProviderAccounts", label: "Provider accounts" },
+      { id: "SettingsTemplates", label: "Templates" },
       { id: "SettingsEnvironmentSourceControl", label: "Source control & issues" },
     ],
   },
@@ -51,8 +52,12 @@ describe("filterSettingsSections", () => {
     { query: "haptics", expected: [["Interface", ["Chat"]]] },
     {
       query: "server settings",
-      expected: [["Server settings", ["Provider accounts", "Source control & issues"]]],
+      expected: [
+        ["Server settings", ["Provider accounts", "Templates", "Source control & issues"]],
+      ],
     },
+    { query: "toolkits", expected: [["Server settings", ["Templates"]]] },
+    { query: "allowlist", expected: [["Server settings", ["Templates"]]] },
   ])("$query", ({ query, expected }) => {
     expect(visible(query)).toEqual(expected);
   });

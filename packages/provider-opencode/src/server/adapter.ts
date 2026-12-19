@@ -62,6 +62,7 @@ import { brokenVersionDetail } from "@deva/provider-core/server/compatibility";
 import * as ProviderHost from "@deva/provider-core/server/ProviderHost";
 import { mcpToolPresentation } from "@deva/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
+import type * as McpProviderSession from "@deva/provider-core/server/mcpSession";
 import * as ProviderEventLoggers from "@deva/provider-core/server/ProviderEventLoggers";
 import {
   structuralProtocolMethod,
@@ -725,7 +726,19 @@ const OPENCODE_RESTRICTED_PERMISSIONS = [
 export function openCodePermissionRules(
   runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
   disabledSkills: ReadonlyArray<string> = [],
+  skillPolicy?: McpProviderSession.McpProviderSessionSkillPolicy,
 ): PermissionRuleset {
+  const skillAllowlistRules: PermissionRuleset =
+    skillPolicy?.mode === "allowlist" && !skillPolicy.includeNativeSkills
+      ? [
+          { permission: "skill", pattern: "*", action: "deny" as const },
+          ...skillPolicy.allowedSkills.map((name) => ({
+            permission: "skill",
+            pattern: name,
+            action: "allow" as const,
+          })),
+        ]
+      : [];
   // Skills the user switched off; the last matching rule wins, so
   // these follow every allow below.
   const skillRules = disabledSkills.map((name) => ({
@@ -733,7 +746,7 @@ export function openCodePermissionRules(
     pattern: name,
     action: "deny" as const,
   }));
-  return [...openCodeRuntimePermissionRules(runtimePolicy), ...skillRules];
+  return [...openCodeRuntimePermissionRules(runtimePolicy), ...skillAllowlistRules, ...skillRules];
 }
 
 function openCodeRuntimePermissionRules(
@@ -1175,7 +1188,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
     while (root.parentSubagent !== null) root = root.parentSubagent.parentState;
     const appThreadId = root.providerThread.appThreadId;
     const tools = appThreadId === null ? undefined : (yield* mcpSessions.read(appThreadId))?.tools;
-    return openCodePermissionRules(policy, tools?.disabledSkills);
+    return openCodePermissionRules(policy, tools?.disabledSkills, tools?.skillPolicy);
   });
 
   return ProviderAdapter.ProviderAdapter.of({
@@ -4514,9 +4527,12 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   providerThread: threadInput.existingProviderThread,
                 });
               }
-              const disabledSkills =
-                (yield* mcpSessions.read(threadInput.threadId))?.tools?.disabledSkills ?? [];
-              const permission = openCodePermissionRules(threadInput.runtimePolicy, disabledSkills);
+              const tools = (yield* mcpSessions.read(threadInput.threadId))?.tools;
+              const permission = openCodePermissionRules(
+                threadInput.runtimePolicy,
+                tools?.disabledSkills ?? [],
+                tools?.skillPolicy,
+              );
               // OpenCode generates a title only when session.create leaves it unset.
               const response = yield* sdkCall("session.create", { permission }, () =>
                 client.session.create({ permission }),
@@ -5259,14 +5275,16 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 const fork = yield* forkAtBoundary(sessionId, boundaryMessageId, messages);
                 // The fork replaces the session, so it needs the skill rules too.
                 const appThreadId = rollbackInput.providerThread.appThreadId;
-                const disabledSkills =
-                  appThreadId === null
-                    ? []
-                    : ((yield* mcpSessions.read(appThreadId))?.tools?.disabledSkills ?? []);
+                const tools =
+                  appThreadId === null ? undefined : (yield* mcpSessions.read(appThreadId))?.tools;
                 yield* sdkCall("session.update", { sessionID: fork.id }, () =>
                   client.session.update({
                     sessionID: fork.id,
-                    permission: openCodePermissionRules(input.runtimePolicy, disabledSkills),
+                    permission: openCodePermissionRules(
+                      input.runtimePolicy,
+                      tools?.disabledSkills ?? [],
+                      tools?.skillPolicy,
+                    ),
                   }),
                 );
                 retainedThread = {

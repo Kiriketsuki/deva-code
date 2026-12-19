@@ -5,8 +5,10 @@ import {
   DEFAULT_TEXT_GENERATION_MODEL,
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   defaultInstanceIdForDriver,
+  type EnvironmentTemplate,
   globalIdleCompaction,
   type IdleCompactionMode,
+  isBuiltInEnvironmentTemplateId,
   isProviderAvailable,
   isProviderCheckoutInvestigationCapable,
   resolveProjectProviderInstanceEnabled,
@@ -423,6 +425,7 @@ export function applyServerSettingsPatch(
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
     mcpServers: mcpServersPatch,
+    environmentTemplates: environmentTemplatesPatch,
     removeProjectMcpServer,
     rememberCodexMcpToolApproval,
     revokeCodexMcpToolApprovals,
@@ -701,6 +704,22 @@ export function applyServerSettingsPatch(
     // transport, or keep a variable the client removed.
     ...(mcpServersPatch !== undefined
       ? { mcpServers: mergeSettingsEntries(current.mcpServers, mcpServersPatch) }
+      : {}),
+    // Each custom template is replaced whole (or deleted with null); built-in IDs stay immutable.
+    ...(environmentTemplatesPatch !== undefined
+      ? {
+          environmentTemplates: mergeSettingsEntries<EnvironmentTemplate>(
+            current.environmentTemplates,
+            Object.fromEntries(
+              Object.entries(environmentTemplatesPatch)
+                .filter(([id]) => !isBuiltInEnvironmentTemplateId(id))
+                .map(([id, entry]): [string, EnvironmentTemplate | null] => [
+                  id,
+                  entry === null ? null : { ...entry, id, builtIn: false },
+                ]),
+            ),
+          ),
+        }
       : {}),
     ...(patch.disabledSkills !== undefined ? { disabledSkills: patch.disabledSkills } : {}),
     ...(patch.sourceControlWriterModelSelection !== undefined

@@ -12,6 +12,7 @@ import React, { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import type {
   EnvironmentId,
+  EnvironmentTemplateId,
   ModelSelection,
   ProviderOptionSelection,
   RuntimeMode,
@@ -20,10 +21,12 @@ import type {
 import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
+  DEFAULT_SERVER_SETTINGS,
   MessageId,
   repositoryGroupingKeyOf,
   ThreadId,
 } from "@deva/contracts";
+import { resolveEffectiveEnvironmentTemplateId } from "@deva/shared/environmentTemplates";
 import { threadContextsOutsideEnvironment } from "@deva/shared/composerContextReferences";
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
@@ -180,6 +183,8 @@ type NewTaskFlowContextValue = {
   readonly availableBranches: ReadonlyArray<VcsRef>;
   readonly currentCheckoutBranchName: string | null;
   readonly runtimeMode: RuntimeMode;
+  readonly selectedTemplateId: EnvironmentTemplateId | undefined;
+  readonly effectiveTemplateId: EnvironmentTemplateId;
   readonly expandedProvider: string | null;
   readonly environments: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
@@ -235,6 +240,7 @@ type NewTaskFlowContextValue = {
   readonly setSubmitting: (value: boolean) => void;
   readonly loadBranches: () => void;
   readonly setRuntimeMode: (value: RuntimeMode) => void;
+  readonly setTemplateId: (value: EnvironmentTemplateId | undefined) => void;
   readonly setSelectedModelOptions: (
     value: ReadonlyArray<ProviderOptionSelection> | undefined,
   ) => void;
@@ -466,6 +472,12 @@ export function NewTaskFlowProvider(
     selectedProjectDraft.runtimeMode,
     defaultRuntimeMode,
     managedPolicy,
+  );
+  const selectedTemplateId = selectedProjectDraft.templateId;
+  const effectiveTemplateId = resolveEffectiveEnvironmentTemplateId(
+    selectedEnvironmentServerConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+    selectedProject?.id ?? null,
+    selectedTemplateId === undefined ? undefined : { templateId: selectedTemplateId },
   );
 
   // Antigravity keeps unavailable selections so sign-out or a catalog change
@@ -797,6 +809,12 @@ export function NewTaskFlowProvider(
     }
   };
 
+  const setTemplateId = (value: EnvironmentTemplateId | undefined) => {
+    if (selectedProjectDraftKey) {
+      updateComposerDraftSettings(selectedProjectDraftKey, { templateId: value });
+    }
+  };
+
   const worktreeCreation = (chosen: ReadonlyArray<string> | undefined) => {
     const repositories = resolveWorktreeRepositorySelection({
       choices: worktreeRepositoryChoices,
@@ -855,6 +873,9 @@ export function NewTaskFlowProvider(
         managedPolicy,
       ),
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      ...(draft.templateId === undefined
+        ? {}
+        : { toolOverrides: { templateId: draft.templateId } }),
       creation: {
         projectId: selectedProject.id,
         projectTitle: selectedProject.title,
@@ -995,6 +1016,8 @@ export function NewTaskFlowProvider(
     availableBranches,
     currentCheckoutBranchName,
     runtimeMode,
+    selectedTemplateId,
+    effectiveTemplateId,
     expandedProvider,
     environments,
     selectedProject,
@@ -1035,6 +1058,7 @@ export function NewTaskFlowProvider(
     },
     loadBranches,
     setRuntimeMode,
+    setTemplateId,
     setSelectedModelOptions,
     setExpandedProvider: (value: string | null) => updateFlow({ expandedProvider: value }),
   } satisfies NewTaskFlowContextValue;

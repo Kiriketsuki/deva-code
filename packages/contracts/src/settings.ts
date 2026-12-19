@@ -67,6 +67,12 @@ import {
 } from "./providerInstance.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import {
+  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
+  EnvironmentTemplate,
+  EnvironmentTemplateId,
+  EnvironmentTemplates,
+} from "./environmentTemplates.ts";
+import {
   DisabledSkills,
   DisabledSkillsProjectOverride,
   McpServerConfig,
@@ -1155,6 +1161,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "responseStreamingMode",
   "mcpServers",
   "disabledSkills",
+  "defaultEnvironmentTemplateId",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1197,6 +1204,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   // Sparse: merged per name over the environment's value, not a replacement.
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
+  defaultEnvironmentTemplateId: Schema.optionalKey(EnvironmentTemplateId),
 } satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1606,6 +1614,12 @@ export const ServerSettings = Schema.Struct({
   /** Minutes of human inactivity before auto mode marks presence away (1..1440). */
   humanPresenceAutoAwayMinutes: HumanPresenceAutoAwayMinutes.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_HUMAN_PRESENCE_AUTO_AWAY_MINUTES)),
+  ),
+  /** Custom user-defined environment templates; built-in presets are merged at runtime. */
+  environmentTemplates: EnvironmentTemplates.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  /** Default environment template for new threads unless overridden by project or thread. */
+  defaultEnvironmentTemplateId: EnvironmentTemplateId.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_ENVIRONMENT_TEMPLATE_ID)),
   ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
@@ -2311,6 +2325,11 @@ export const ServerSettingsPatch = Schema.Struct({
   disableNativeProviderMemory: Schema.optionalKey(Schema.Boolean),
   humanPresenceMode: Schema.optionalKey(HumanPresenceMode),
   humanPresenceAutoAwayMinutes: Schema.optionalKey(HumanPresenceAutoAwayMinutes),
+  /** Each entry replaces one custom template; `null` removes it. Built-in IDs are immutable. */
+  environmentTemplates: Schema.optionalKey(
+    Schema.Record(EnvironmentTemplateId, Schema.NullOr(EnvironmentTemplate)),
+  ),
+  defaultEnvironmentTemplateId: Schema.optionalKey(EnvironmentTemplateId),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

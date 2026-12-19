@@ -17,6 +17,8 @@ export type ThreadActionMenuId =
   | "auto-settle"
   | "auto-settle:enabled"
   | "auto-settle:disabled"
+  | "template"
+  | `template:${string}`
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
@@ -119,6 +121,12 @@ export interface ThreadActionMenuState {
   readonly autoSettleEnabled: boolean;
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
+  readonly templates?: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly detail?: string;
+  }>;
+  readonly activeTemplateId?: string;
   readonly isRegeneratingTitle: boolean;
   /** Archive rejects attached providers, so disable it while running. */
   readonly isRunning: boolean;
@@ -147,7 +155,7 @@ export interface ThreadActionMenuState {
  */
 export type SidebarThreadMenuState = Omit<
   ThreadActionMenuState,
-  "canFind" | "autoSettleEnabled" | "groups" | "supports"
+  "canFind" | "autoSettleEnabled" | "groups" | "templates" | "activeTemplateId" | "supports"
 > & {
   readonly supports: Omit<ThreadActionMenuState["supports"], "autoSettleOptOut">;
   /** Delete asks first only while the confirm setting is on, so only then does it read Delete…. */
@@ -644,6 +652,33 @@ export function buildThreadActionMenuItems(
             label: resolve(msg("Turn into project")),
             icon: "folder-plus",
             disabled: state.isRunning,
+          },
+        ]
+      : []),
+    ...(state.templates && state.templates.length > 0
+      ? [
+          {
+            id: "template" as const,
+            label: resolve(msg("Switch environment template")),
+            icon: "layers",
+            disabled: state.isRunning,
+            children: [
+              ...state.templates.map((template) => ({
+                id: `template:${template.id}` as const,
+                label: template.name,
+                ...(template.detail ? { detail: template.detail } : {}),
+                checked: template.id === state.activeTemplateId,
+              })),
+              ...(state.activeTemplateId !== undefined && state.activeTemplateId !== "default"
+                ? [
+                    {
+                      id: "template:__reset__" as const,
+                      label: resolve(msg("Reset to Default (default)")),
+                      separatorBefore: true,
+                    },
+                  ]
+                : []),
+            ],
           },
         ]
       : []),

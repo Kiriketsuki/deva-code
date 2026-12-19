@@ -82,6 +82,7 @@ import {
 import {
   buildPiRpcLaunch,
   materializePiT3McpExtension,
+  resolvePiAllowedSkillPaths,
   resolvePiLaunchArgs,
 } from "./mcpInjection.ts";
 import {
@@ -467,6 +468,15 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
       if (!resolvedLaunchArgs.ok) {
         return yield* protocolError(resolvedLaunchArgs.message);
       }
+      const allowedSkillPaths = yield* resolvePiAllowedSkillPaths({
+        cwd,
+        environment: options.environment,
+        launchArgs: resolvedLaunchArgs.args,
+        tools: mcpSession?.tools,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
       // A relative --session-dir yields a cwd-relative sessionFile; a moved thread must still find it.
       const stateSessionFile = (stateData: unknown) => {
         const file = recordString(stateData, "sessionFile");
@@ -528,6 +538,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               activeKiokuMemoryContext,
             ),
             mcpSession,
+            tools: mcpSession?.tools,
+            allowedSkillPaths,
             extensionPath,
             sessionPath,
             runtimeMode: input.runtimePolicy.runtimeMode,
@@ -3352,6 +3364,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                   activeKiokuMemoryContext,
                 ),
                 mcpSession,
+                tools: mcpSession?.tools,
+                allowedSkillPaths,
                 extensionPath,
                 // Approvals would wait on a user no one asks; the guard blocks every call instead.
                 runtimeMode: "full-access" as const,

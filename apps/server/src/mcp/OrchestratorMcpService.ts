@@ -171,6 +171,7 @@ import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlTo
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import { resolveChildSpawnTemplate } from "./resolveAgentTools.ts";
 
 const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
 const MAX_SECRET_REQUEST_TIMEOUT_MS = 60 * 60 * 1_000;
@@ -3376,14 +3377,66 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      const target = yield* resolveTargetRechecking({
-        parent,
-        target: input.target,
-        providers,
-        cwd: yield* parentWorkspaceCwd(parent),
-        skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-      });
+      const spawnedTemplate = isRetryOfAcceptedDelegation
+        ? { childTemplate: undefined, toolOverrides: undefined }
+        : yield* serverSettings.getSettings.pipe(
+            Effect.mapError(() =>
+              failure("orchestration_error", "Unable to read server settings."),
+            ),
+            Effect.flatMap((settings) =>
+              resolveChildSpawnTemplate({
+                settings,
+                parentThread: parent.thread,
+                requestedTemplateId: input.templateId,
+              }),
+            ),
+          );
+      const templateDefaultTarget: OrchestratorMcpTarget | undefined =
+        input.target === undefined &&
+        spawnedTemplate.childTemplate?.defaultProviderModel !== undefined
+          ? {
+              providerInstanceId:
+                spawnedTemplate.childTemplate.defaultProviderModel.providerInstanceId,
+              model: spawnedTemplate.childTemplate.defaultProviderModel.model,
+            }
+          : undefined;
+      const cwd = yield* parentWorkspaceCwd(parent);
+      const target =
+        templateDefaultTarget === undefined
+          ? yield* resolveTargetRechecking({
+              parent,
+              target: input.target,
+              providers,
+              cwd,
+              skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+              skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+            })
+          : yield* resolveTargetRechecking({
+              parent,
+              target: templateDefaultTarget,
+              providers,
+              cwd,
+              skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+              skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+            }).pipe(
+              Effect.catchIf(
+                (error) =>
+                  error.code === "provider_unavailable" || error.code === "model_unavailable",
+                () =>
+                  resolveTargetRechecking({
+                    parent,
+                    target: undefined,
+                    providers,
+                    cwd,
+                    skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+                    skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+                  }),
+              ),
+            );
+      const effectiveRole = input.role ?? spawnedTemplate.childTemplate?.defaultRole;
+      const delegatedPrompt = taskPrompt(
+        effectiveRole === undefined ? input : { ...input, role: effectiveRole },
+      );
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -3492,11 +3545,14 @@ const make = Effect.gen(function* () {
               parentThreadId: scope.thread.threadId,
               parentRunId: parentRun.id,
               parentNodeId,
-              task: taskPrompt(input),
+              task: delegatedPrompt,
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
               runtimeMode,
               interactionMode,
+              ...(spawnedTemplate.toolOverrides === undefined
+                ? {}
+                : { toolOverrides: spawnedTemplate.toolOverrides }),
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
               // Async delegations wake the parent on every child terminal; wait
               // delegations deliver through the blocking tool call until `awaitTask`
@@ -3789,6 +3845,19 @@ const make = Effect.gen(function* () {
         const providers = yield* loadProviders;
         const cwd = yield* parentWorkspaceCwd(parent);
         const key = yield* requestKey(input.clientRequestId);
+        // Validate every child spawn upfront so a denied template or policy creates no partial batch.
+        const resolvedToolOverrides = yield* serverSettings.getSettings.pipe(
+          Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+          Effect.flatMap((settings) =>
+            Effect.forEach(input.threads, (request) =>
+              resolveChildSpawnTemplate({
+                settings,
+                parentThread: parent.thread,
+                requestedTemplateId: request.templateId,
+              }).pipe(Effect.map((resolved) => resolved.toolOverrides)),
+            ),
+          ),
+        );
         const created = yield* Effect.forEach(
           input.threads,
           (request, index) =>
@@ -3872,9 +3941,9 @@ const make = Effect.gen(function* () {
                   interactionMode,
                   branch: parent.thread.branch,
                   worktreePath: parent.thread.worktreePath,
-                  ...(parent.thread.toolOverrides === undefined
+                  ...(resolvedToolOverrides[index] === undefined
                     ? {}
-                    : { toolOverrides: parent.thread.toolOverrides }),
+                    : { toolOverrides: resolvedToolOverrides[index] }),
                   ...(parent.thread.linkOrigin === undefined
                     ? {}
                     : { linkOrigin: parent.thread.linkOrigin }),

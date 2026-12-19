@@ -1,6 +1,7 @@
 import { McpAttachmentInput } from "../attachment/input.ts";
 import {
   clampedPositiveInt,
+  EnvironmentTemplateId,
   GitRefName,
   NonNegativeInt,
   ModelSelection,
@@ -183,6 +184,7 @@ const ThreadLaunchTool = Tool.make("deva_thread_launch", {
     modelSelection: Schema.optional(OrchestratorMcpModelSelection),
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
+    templateId: Schema.optional(EnvironmentTemplateId),
     workspaceStrategy: Schema.optional(
       ThreadLaunchWorkspaceStrategy.annotate({
         description:

@@ -99,7 +99,17 @@ describe("searchSettings", () => {
       ).map((item) => item.to);
       expect(navPaths.includes("/settings/tools")).toBe(enabled);
       expect(searchPaths.includes("/settings/tools")).toBe(enabled);
+      // Templates stays always visible in nav even when Tools/MCP gateway is off.
+      expect(navPaths.includes("/settings/templates")).toBe(true);
     }
+  });
+
+  it("indexes Settings -> Templates and Default environment template", () => {
+    const results = searchSettings("environment template");
+    expect(results.map((item) => item.id)).toEqual(
+      expect.arrayContaining(["default-environment-template", "environment-templates"]),
+    );
+    expect(results.every((item) => item.to === "/settings/templates")).toBe(true);
   });
 
   it("finds settings by the section heading they sit under", () => {

@@ -53,6 +53,7 @@ import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 import * as AdapterHarness from "@deva/provider-testing/adapterHarness";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
+import type * as McpProviderSession from "@deva/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@deva/provider-core/server/ProviderContinuationRequests";
@@ -1858,6 +1859,126 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         omit_tools_from: ["code_mode", "deferred"],
       });
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "reloads a warm Codex thread when tools.fingerprint changes and suppresses native MCPs and skills",
+    () =>
+      Effect.gen(function* () {
+        const scenario = "template-fingerprint-reload";
+        const threadId = ThreadId.make(`thread-${scenario}`);
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const setSessionTools = (tools: McpProviderSession.McpProviderSessionTools) =>
+          mcpSessions.set({
+            environmentId: EnvironmentId.make("environment-codex-template"),
+            threadId,
+            providerSessionId: `mcp-session-${scenario}`,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            endpoint: "http://127.0.0.1:43123/mcp",
+            authorizationHeader: "Bearer secret-codex-token",
+            browserToolsAvailable: true,
+            tools,
+          });
+        yield* setSessionTools({
+          templateId: "default",
+          servers: [],
+          disabledSkills: [],
+          suppressNativeMcps: false,
+          skillPolicy: {
+            mode: "inherit",
+            allowedSkills: [],
+            allowedSkillTags: [],
+            includeNativeSkills: true,
+          },
+          fingerprint: "fp-default",
+        });
+
+        const { thread, controller } = yield* openCodexHarness({
+          scenario,
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) => {
+              if (method === "config/read") {
+                return Effect.succeed({
+                  config: {
+                    mcp_servers: {
+                      figma: { url: "https://mcp.figma.com" },
+                      github: { command: "npx", args: ["-y", "github-mcp"] },
+                    },
+                  },
+                  origins: {},
+                });
+              }
+              if (method === "skills/list") {
+                return Effect.succeed({
+                  data: [
+                    {
+                      cwd: "/workspace/codex-test",
+                      skills: [
+                        {
+                          name: "test-t3-app",
+                          path: "/skills/test-t3-app/SKILL.md",
+                          enabled: true,
+                        },
+                        {
+                          name: "deploy-prod",
+                          path: "/skills/deploy-prod/SKILL.md",
+                          enabled: true,
+                        },
+                      ],
+                    },
+                  ],
+                });
+              }
+              if (method === "thread/unsubscribe") {
+                return Effect.succeed({ status: "notLoaded" });
+              }
+              return fallback();
+            },
+          },
+        });
+
+        // Turn 1 (default): unchanged fingerprint stays warm (no thread/unsubscribe or thread/resume).
+        yield* thread.turn("First turn");
+        assert.equal(
+          controller.requests().filter((request) => request.method === "thread/resume").length,
+          0,
+        );
+
+        // Turn 2 (switch to browser-qa template): changed fingerprint triggers reload with suppression.
+        yield* setSessionTools({
+          templateId: "browser-qa",
+          servers: [],
+          disabledSkills: [],
+          suppressNativeMcps: true,
+          skillPolicy: {
+            mode: "allowlist",
+            allowedSkills: ["test-t3-app"],
+            allowedSkillTags: [],
+            includeNativeSkills: false,
+          },
+          fingerprint: "fp-browser-qa",
+        });
+        yield* thread.turn("Second turn");
+
+        const resumes = controller
+          .requests()
+          .filter((request) => request.method === "thread/resume");
+        assert.equal(resumes.length, 1);
+        const resumedConfig =
+          (resumes[0]?.params as { readonly config?: Record<string, unknown> })?.config ?? {};
+        assert.equal(resumedConfig["mcp_servers.figma.enabled"], false);
+        assert.equal(resumedConfig["mcp_servers.github.enabled"], false);
+        assert.deepEqual(resumedConfig.skills, {
+          config: [{ name: "deploy-prod", enabled: false }],
+        });
+
+        // Turn 3 (same fingerprint): warm session is reused without another reload.
+        yield* thread.turn("Third turn");
+        assert.equal(
+          controller.requests().filter((request) => request.method === "thread/resume").length,
+          1,
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("waits for native start before interrupting an acknowledged queued turn", () =>
