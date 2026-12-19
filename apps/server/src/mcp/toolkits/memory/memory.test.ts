@@ -25,6 +25,7 @@ import {
   declaredFailure,
   environmentId,
   makeMemoryMcpLayer,
+  makePersonalScope,
   makeScope,
   makeTempDir,
   seedLiveThreadLayer,
@@ -37,7 +38,7 @@ it.effect("runs fact add/update/search/list/retire/link/unlink via MCP calls", (
   Effect.gen(function* () {
     const repoDir = makeTempDir("deva-mcp-memory-facts-");
     try {
-      const scope = makeScope(true);
+      const scope = makePersonalScope();
       yield* Effect.gen(function* () {
         const addedA = yield* callTool(
           "deva_fact_add",
@@ -178,7 +179,7 @@ it.effect(
     Effect.gen(function* () {
       const repoDir = makeTempDir("deva-mcp-memory-sim-");
       try {
-        const scope = makeScope(true);
+        const scope = makePersonalScope();
         yield* Effect.gen(function* () {
           const pred1 = yield* callTool(
             "deva_sim_predict",
@@ -329,7 +330,7 @@ it.effect(
     Effect.gen(function* () {
       const repoDir = makeTempDir("deva-mcp-memory-sirke-");
       try {
-        const scope = makeScope(true);
+        const scope = makePersonalScope();
         yield* Effect.gen(function* () {
           const opened = yield* callTool(
             "deva_sirke_open",

@@ -63,6 +63,10 @@ export const makeScope = (
   ...(kiokuSession === undefined ? {} : { kiokuSession }),
 });
 
+/** A session whose `KIOKU_ACCOUNT` is `personal`, for tests that call tools by id. */
+export const makePersonalScope = () =>
+  makeScope(true, { cwd: null, configDir: null, envAccount: "personal" });
+
 export const declaredFailure = (result: McpSchema.CallToolResult) => {
   const text = result.content[0];
   return result.isError === true && text?.type === "text" ? JSON.parse(text.text) : undefined;
