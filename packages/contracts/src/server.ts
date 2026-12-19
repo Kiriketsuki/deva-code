@@ -149,6 +149,8 @@ export const ServerProviderSkill = Schema.Struct({
   userInvocationOnly: Schema.optional(Schema.Boolean),
   /** Claude user-invocable:false: only agents can invoke; composers must hide the slash command. */
   userInvocable: Schema.optional(Schema.Boolean),
+  /** True when outside the active template filter and unlocked just-in-time on human send. */
+  templateLocked: Schema.optional(Schema.Boolean),
 });
 export type ServerProviderSkill = typeof ServerProviderSkill.Type;
 

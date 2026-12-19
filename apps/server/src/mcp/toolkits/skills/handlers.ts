@@ -82,6 +82,7 @@ const mapSkillError = (
     case "path_traversal":
     case "file_too_large":
     case "invalid_root":
+    case "unauthorized_unlock":
       return new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
     case "read_failed":
       return new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });
@@ -101,6 +102,7 @@ export const layer = McpToolAccess.toLayer(
         ...caller,
         filterContext: {
           threadId: scope.thread?.threadId,
+          sessionId: scope.thread?.providerSessionId ?? scope.client?.sessionId,
           projectId: caller.projectId,
           providerInstanceId: scope.thread?.providerInstanceId,
           isRemoteSession: caller.isRemoteSession,

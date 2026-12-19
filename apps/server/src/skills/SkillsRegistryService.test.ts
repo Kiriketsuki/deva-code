@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { type CentralSkillSummary, ProjectId } from "@deva/contracts";
+import { type CentralSkillSummary, ProjectId, ThreadId } from "@deva/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -501,5 +501,164 @@ it.effect(
       ]);
       expect(outcome.updated.roots.some((root) => root.path === resolvedCustom)).toBe(true);
       expect(outcome.searchEnabled.map((skill) => skill.id)).toEqual(["bbb-enabled"]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "supports human-verified JIT skill unlocks (turn vs thread scope), explicit prompt extraction, and blocks agent self-unlocks",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const temp = yield* fs.makeTempDirectoryScoped({ prefix: "deva-skills-jit-unlock-" });
+      const baseDir = path.join(temp, "home");
+      const builtIn = path.join(baseDir, "skills");
+      yield* writeSkill(builtIn, "in-template", "---\nname: in-template\n---\n# In Template");
+      yield* writeSkill(builtIn, "deploy-prod", "---\nname: deploy-prod\n---\n# Deploy Prod", {
+        "references/checklist.md": "Check canary first",
+      });
+      yield* writeSkill(builtIn, "audit-sec", "---\nname: audit-sec\n---\n# Audit Sec");
+
+      const threadId = ThreadId.make("thread-jit-1");
+      const layer = makeTestLayer({
+        baseDir,
+        cwd: temp,
+        sessionFilter: { allow: ["in-template"] },
+      });
+
+      yield* Effect.gen(function* () {
+        const registry = yield* SkillsRegistryService.SkillsRegistryService;
+        const filterContext = { threadId, isRemoteSession: false };
+
+        // Before unlock: composer discovery marks filtered skills with templateLocked: true,
+        // while default agent listing and reads block them.
+        const composerList = yield* registry.listCatalog({
+          filterContext,
+          includeTemplateLocked: true,
+        });
+        expect(
+          composerList.skills.find((s) => s.id === "in-template")?.templateLocked,
+        ).toBeUndefined();
+        expect(composerList.skills.find((s) => s.id === "deploy-prod")?.templateLocked).toBe(true);
+
+        const blockedRead = yield* registry
+          .readSkill({ id: "deploy-prod", isRemoteSession: false, filterContext })
+          .pipe(Effect.exit);
+        expect(Exit.isFailure(blockedRead)).toBe(true);
+
+        // Human WS inspection / `:` trigger can read a template-locked skill with includeTemplateLocked: true.
+        const humanInspectRead = yield* registry.readSkill({
+          id: "deploy-prod",
+          isRemoteSession: true,
+          filterContext,
+          includeTemplateLocked: true,
+        });
+        expect(humanInspectRead.content).toContain("# Deploy Prod");
+        expect(humanInspectRead.skill.templateLocked).toBe(true);
+
+        // Empty targets fail closed with unauthorized_unlock on both grant and resolve helpers.
+        const emptyTargetGrant = yield* registry
+          .grantJitSkillUnlock({
+            target: {},
+            skillNames: ["deploy-prod"],
+            scope: "turn",
+            provenance: "human",
+          })
+          .pipe(Effect.exit);
+        expect(Exit.isFailure(emptyTargetGrant)).toBe(true);
+        const emptyTargetResolve = yield* SkillsRegistryService.resolveExplicitHumanSkillUnlocks(
+          "No skills mentioned here",
+          registry,
+          { target: { sessionId: "   " }, provenance: "human" },
+        ).pipe(Effect.exit);
+        expect(Exit.isFailure(emptyTargetResolve)).toBe(true);
+        if (Exit.isFailure(emptyTargetResolve)) {
+          const failure = Cause.findError(emptyTargetResolve.cause);
+          expect(failure._tag).toBe("Success");
+          if (failure._tag === "Success" && failure.success._tag === "SkillsRegistryError") {
+            expect(failure.success.code).toBe("unauthorized_unlock");
+          }
+        }
+
+        // Agent or system provenance cannot self-unlock.
+        const agentGrantExit = yield* registry
+          .grantJitSkillUnlock({
+            target: { threadId },
+            skillNames: ["deploy-prod"],
+            scope: "turn",
+            provenance: "agent",
+          })
+          .pipe(Effect.exit);
+        expect(Exit.isFailure(agentGrantExit)).toBe(true);
+        if (Exit.isFailure(agentGrantExit)) {
+          const failure = Cause.findError(agentGrantExit.cause);
+          expect(failure._tag).toBe("Success");
+          if (failure._tag === "Success") {
+            expect(failure.success.code).toBe("unauthorized_unlock");
+          }
+        }
+
+        const agentResolveExit = yield* SkillsRegistryService.resolveExplicitHumanSkillUnlocks(
+          "Please run $deploy-prod now",
+          registry,
+          { target: { threadId }, provenance: "agent" },
+        ).pipe(Effect.exit);
+        expect(Exit.isFailure(agentResolveExit)).toBe(true);
+
+        const stillBlocked = yield* registry
+          .readSkill({ id: "deploy-prod", isRemoteSession: false, filterContext })
+          .pipe(Effect.exit);
+        expect(Exit.isFailure(stillBlocked)).toBe(true);
+
+        // Human explicit $skill mention unlocks turn-scoped skill and returns SKILL.md immediately.
+        const turnUnlock = yield* SkillsRegistryService.resolveExplicitHumanSkillUnlocks(
+          "Please run $deploy-prod now",
+          registry,
+          { target: { threadId }, provenance: "human", scope: "turn" },
+        );
+        expect(turnUnlock.unlockedNames).toContain("deploy-prod");
+        expect(turnUnlock.documents.map((doc) => doc.skill.id)).toEqual(["deploy-prod"]);
+        expect(turnUnlock.documents[0]?.content).toContain("# Deploy Prod");
+
+        // Human explicit /skill:<name> mention with thread scope persists across turns.
+        const threadUnlock = yield* SkillsRegistryService.resolveExplicitHumanSkillUnlocks(
+          "Run /skill:audit-sec on this PR",
+          registry,
+          { target: { threadId }, provenance: "human", scope: "thread" },
+        );
+        expect(threadUnlock.unlockedNames).toContain("audit-sec");
+        expect(threadUnlock.documents[0]?.content).toContain("# Audit Sec");
+
+        // Both are now readable and no longer templateLocked.
+        const unlockedComposerList = yield* registry.listCatalog({
+          filterContext,
+          includeTemplateLocked: true,
+        });
+        expect(
+          unlockedComposerList.skills.find((s) => s.id === "deploy-prod")?.templateLocked,
+        ).toBeUndefined();
+        const unlockedFile = yield* registry.readCompanionFile({
+          id: "deploy-prod",
+          relativePath: "references/checklist.md",
+          isRemoteSession: false,
+          filterContext,
+        });
+        expect(unlockedFile.content).toBe("Check canary first");
+
+        // Clearing turn unlocks expires deploy-prod ("turn") while keeping audit-sec ("thread").
+        yield* registry.clearTurnJitSkillUnlocks({ threadId });
+
+        const expiredTurnRead = yield* registry
+          .readSkill({ id: "deploy-prod", isRemoteSession: false, filterContext })
+          .pipe(Effect.exit);
+        expect(Exit.isFailure(expiredTurnRead)).toBe(true);
+
+        const persistedThreadRead = yield* registry.readSkill({
+          id: "audit-sec",
+          isRemoteSession: false,
+          filterContext,
+        });
+        expect(persistedThreadRead.content).toContain("# Audit Sec");
+      }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
