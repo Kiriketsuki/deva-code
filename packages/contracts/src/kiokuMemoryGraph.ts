@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope } from "./auth.ts";
@@ -75,7 +76,8 @@ export const KiokuProblem = Schema.Struct({
   status: NullableString,
   statusReason: Schema.optionalKey(Schema.String),
   cites: Schema.optionalKey(Schema.Finite),
-  aliases: Schema.Array(Schema.String),
+  // `#46` omits `aliases` on a bare problem. The decode default keeps the type a plain array.
+  aliases: Schema.Array(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
   actor: Schema.optionalKey(Schema.String),
   source: Schema.optionalKey(OpaqueSource),
   account: Schema.String,
@@ -296,11 +298,14 @@ export class KiokuMemoryRpcError extends Schema.TaggedError<KiokuMemoryRpcError>
   },
 ) {}
 
-/** Scope fields every write RPC accepts. The server fills them from its default scope. */
+/**
+ * Scope fields every write RPC accepts. The server fills an omitted key from its default scope.
+ * `#46` rejects an empty string, so a client omits a blank field.
+ */
 const writeScopeFields = {
-  account: Schema.optionalKey(Schema.String),
-  repo: Schema.optionalKey(Schema.String),
-  actor: Schema.optionalKey(Schema.String),
+  account: Schema.optionalKey(TrimmedNonEmptyString),
+  repo: Schema.optionalKey(TrimmedNonEmptyString),
+  actor: Schema.optionalKey(TrimmedNonEmptyString),
 } as const;
 
 export const MemoryGraphGetInput = Schema.Struct({

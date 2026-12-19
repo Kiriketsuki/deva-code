@@ -62,6 +62,7 @@ export {
   memoryAttemptState,
   memoryFactLabel,
   memoryProblemLabel,
+  memoryWriteScope,
   type MemoryGraphEdge,
   type MemoryGraphEdgeKind,
   type MemoryGraphFilter,

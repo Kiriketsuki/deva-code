@@ -307,6 +307,39 @@ describe("MemoryExplorerPage", () => {
     }),
   );
 
+  it.live("creates a fact when the account and repo fields are blank", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeMemoryHarness({
+        environmentId: "mem-web-blank-scope-test",
+        scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+      });
+
+      yield* Effect.promise(async () => {
+        await using _viewport = await desktopViewport();
+        await using screen = await render(
+          <RegistryContext value={harness.registry}>
+            <MemoryExplorerPage
+              environments={harness.environments}
+              primaryEnvironmentId={harness.envId}
+              memoryState={harness.memoryState}
+            />
+          </RegistryContext>,
+        );
+
+        await userEvent.click(screen.getByRole("button", { name: "New Fact" }));
+        const drawer = screen.getByTestId("memory-editor-drawer");
+        await userEvent.fill(drawer.getByLabelText("Name"), "Blank scope fact");
+        await userEvent.fill(drawer.getByLabelText("Body (Markdown)"), "No repo");
+        await userEvent.clear(drawer.getByLabelText("Account"));
+        await userEvent.clear(drawer.getByLabelText("Repo"));
+        await userEvent.click(drawer.getByRole("button", { name: "Create fact" }));
+
+        await expect.element(screen.getByTestId("memory-node-F-007")).toBeVisible();
+        expect(drawer.element().querySelector('[role="alert"]')).toBeNull();
+      });
+    }),
+  );
+
   it.live("submits human judgment on pending attempts and gates mutations when read-only", () =>
     Effect.gen(function* () {
       const writableHarness = yield* makeMemoryHarness({

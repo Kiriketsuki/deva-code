@@ -7,8 +7,11 @@ import {
 } from "@deva/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { MemoryGraphError } from "../rpc/memoryClient.ts";
+import { memoryWriteScope } from "./memoryGraphViewModel.ts";
 import { makeMemoryTestHarness } from "./memoryTestHarness.ts";
 import { awaitAtomResult } from "./runtime.ts";
 
@@ -338,7 +341,6 @@ describe("live memory RPC dispatch", () => {
         name: "second",
         notes: null,
         status: "open",
-        aliases: ["P-001"],
         account: "personal",
         repo: "demo",
         created: TS,
@@ -436,7 +438,11 @@ describe("live memory RPC dispatch", () => {
       expect(linked.link.edgeType).toBe("belongs_to");
       expect(unlinked).toEqual({ removed: true });
       expect(observed.attempt.observation?.passed).toBe(1);
-      expect(merged).toMatchObject({ targetProblem: { id: "P-002" }, mergedProblemId: "P-001" });
+      // `#46` returns a bare problem with no `aliases`. The decoder fills an empty list.
+      expect(merged).toMatchObject({
+        targetProblem: { id: "P-002", aliases: [] },
+        mergedProblemId: "P-001",
+      });
       expect(synced.gitSync.branch).toBe("main");
 
       expect(calls).toEqual([
@@ -466,6 +472,56 @@ describe("live memory RPC dispatch", () => {
         { method: "memory.problem.merge", payload: { from: "P-001", into: "P-002" } },
         { method: "memory.git.sync", payload: { commitMessage: "sync memory", push: true } },
       ]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("omits a blank account or repo and rejects an empty string before the RPC", () =>
+    Effect.gen(function* () {
+      const payloads: Array<unknown> = [];
+      const { envId, registry, memory } = yield* makeMemoryTestHarness({
+        environmentId: "mem-live-blank-scope",
+        scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+        rpcOverrides: {
+          [MEMORY_WS_METHODS.factUpsert]: (payload) =>
+            Effect.sync(() => {
+              payloads.push(payload);
+              return fact46;
+            }),
+        },
+      });
+      const input = { type: "project", name: "Lock rule", body: "Serialize appends" } as const;
+
+      yield* memory.upsertFact.run(registry, {
+        environmentId: envId,
+        input: { ...input, ...memoryWriteScope("  ", "") },
+      });
+      expect(payloads).toEqual([input]);
+
+      const error = yield* memory.upsertFact
+        .run(registry, { environmentId: envId, input: { ...input, repo: "" } })
+        .pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "MemoryGraphError", code: "validation" });
+      expect(payloads).toHaveLength(1);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("fails a write instead of using the fallback store after the live session drops", () =>
+    Effect.gen(function* () {
+      const { envId, registry, memory, sessionRef } = yield* makeMemoryTestHarness({
+        environmentId: "mem-live-disconnect",
+        scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+        rpcOverrides: {
+          [MEMORY_WS_METHODS.factUpsert]: () => Effect.succeed(fact46),
+        },
+      });
+      const input = { type: "project", name: "Lock rule", body: "Serialize appends" } as const;
+      yield* memory.upsertFact.run(registry, { environmentId: envId, input });
+
+      yield* SubscriptionRef.set(sessionRef, Option.none());
+      const error = yield* memory.upsertFact
+        .run(registry, { environmentId: envId, input })
+        .pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "MemoryGraphError", code: "transport" });
     }).pipe(Effect.scoped),
   );
 

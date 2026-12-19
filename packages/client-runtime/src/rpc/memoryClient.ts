@@ -26,8 +26,10 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import { msg } from "gt-i18n";
 
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { translatableMessage } from "../errors/translatable.ts";
 import { RpcPermissionGuard } from "./client.ts";
 import {
   linkFallbackFacts,
@@ -98,9 +100,16 @@ type ResultDecoder<A> = (raw: unknown) => Effect.Effect<A, MemoryGraphError>;
 type ResultAdapter<Wire, Input, A> = (wire: Wire, input: Input) => A;
 
 /**
- * Calls the live `memory.*` handler when the session client exposes the method. It does not
- * require `capabilities.kiokuMemory`: an older server that lacks the method returns none,
- * and the caller uses the fallback store.
+ * Environments whose session client exposed a `memory.*` handler at least once. After a
+ * disconnect, a write to one of them must fail instead of landing in the fallback store, which
+ * the server never sees.
+ */
+const liveMemoryEnvironments = new Set<EnvironmentId>();
+
+/**
+ * Calls the live `memory.*` handler when the session client exposes the method. It returns none
+ * when no session exists or the client lacks the method, and the caller then uses the fallback
+ * store. A disconnected environment that never had a live handler also reaches the fallback.
  */
 const tryInvokeServerMemoryRpc = Effect.fn("MemoryRpc.tryInvokeServer")(function* <A>(
   method: MemoryWsMethod,
@@ -112,6 +121,7 @@ const tryInvokeServerMemoryRpc = Effect.fn("MemoryRpc.tryInvokeServer")(function
   if (Option.isNone(sessionOption)) return Option.none<A>();
   const handler = (sessionOption.value.client as unknown as Record<string, unknown>)[method];
   if (typeof handler !== "function") return Option.none<A>();
+  liveMemoryEnvironments.add(supervisor.target.environmentId);
 
   const invoke = handler as (payload: unknown) => Effect.Effect<unknown, ServerRpcFailure>;
   const raw = yield* invoke(input).pipe(Effect.mapError(mapMemoryRpcError));
@@ -179,7 +189,14 @@ const dispatchWrite = Effect.fn("MemoryRpc.dispatchWrite")(function* <Wire, A, I
   const remote = yield* tryInvokeServerMemoryRpc(method, payload, decodeResult);
   if (Option.isSome(remote)) return adapt(remote.value, payload);
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-  return yield* fallback(supervisor.target.environmentId, payload);
+  const environmentId = supervisor.target.environmentId;
+  if (liveMemoryEnvironments.has(environmentId)) {
+    return yield* new MemoryGraphError({
+      code: "transport",
+      ...translatableMessage(msg`Memory server is disconnected. The write was not saved.`),
+    });
+  }
+  return yield* fallback(environmentId, payload);
 });
 
 export const fetchMemoryGraph = Effect.fn("MemoryRpc.fetchGraph")(function* (

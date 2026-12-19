@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { isMemoryFactRetired, memoryFactLabel } from "@deva/client-runtime/state/memoryGraph";
+import {
+  isMemoryFactRetired,
+  memoryFactLabel,
+  memoryWriteScope,
+} from "@deva/client-runtime/state/memoryGraph";
 import {
   KiokuFactId,
   KiokuLinkEndpointId,
@@ -119,8 +123,7 @@ export function MemoryFactEditorSheet(props: MemoryFactEditorSheetProps) {
         name: target.name.trim(),
         ...(trimmedDescription.length === 0 ? {} : { description: trimmedDescription }),
         body: nextBody,
-        account: target.account.trim(),
-        repo: target.repo.trim(),
+        ...memoryWriteScope(target.account, target.repo),
       },
     });
     const errorMessage = extractMemoryCommandError(result, m, gt`Could not save fact.`);
@@ -205,8 +208,7 @@ export function MemoryFactEditorSheet(props: MemoryFactEditorSheetProps) {
         toId: KiokuLinkEndpointId.make(targetId),
         edgeType: linkEdgeType,
         ...(trimmedNote.length > 0 ? { note: trimmedNote } : {}),
-        account: account.trim(),
-        repo: repo.trim(),
+        ...memoryWriteScope(account, repo),
       },
     });
     setBusyAction(null);

@@ -6772,6 +6772,7 @@
     ["cause"],
     ")."
   ],
+  "318412a6d72832a8": "Memory server is disconnected. The write was not saved.",
   "0298a8dc3bd10ae5": ["Fact ", ["id"], " was not found."],
   "1bbe5107241af5f8": "Cannot link a memory node to itself.",
   "b7016685226a416d": "Both link endpoints must exist in the memory graph.",

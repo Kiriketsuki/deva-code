@@ -306,6 +306,28 @@ describe("kiokuMemoryGraph contracts", () => {
     expect(() => decodeMergeResult({ targetProblem: problem })).toThrow();
   });
 
+  it("decodes a bare #46 problem with no aliases and keeps aliases when present", () => {
+    const { aliases: _aliases, ...bare } = snapshot46.problems[0]!;
+    expect(decodeMergeResult(bare).aliases).toEqual([]);
+    expect(decodeMergeResult({ ...bare, aliases: ["kiraext.P-OLD"] }).aliases).toEqual([
+      "kiraext.P-OLD",
+    ]);
+    expect(decodeSnapshot({ ...snapshot46, problems: [bare] }).problems[0]?.aliases).toEqual([]);
+  });
+
+  it("omits blank scope fields and rejects an empty account, repo or actor", () => {
+    const input = { type: "project", name: "Use grid", body: "b" } as const;
+    expect(decodeUpsert({ ...input, repo: " deva-code " })).toMatchObject({ repo: "deva-code" });
+    for (const field of ["account", "repo", "actor"] as const) {
+      expect(() => decodeUpsert({ ...input, [field]: "" })).toThrow();
+      expect(() => decodeUpsert({ ...input, [field]: "   " })).toThrow();
+    }
+    expect(() => decodeMerge({ from: "P-001", into: "P-002", repo: "" })).toThrow();
+    expect(() =>
+      decodeLink({ fromId: "F-001", toId: "P-001", edgeType: "belongs_to", account: "" }),
+    ).toThrow();
+  });
+
   it("derives one git sync state label from the counters", () => {
     const base = snapshot46.gitSync;
     expect(deriveKiokuGitSyncState(undefined)).toBe("unavailable");

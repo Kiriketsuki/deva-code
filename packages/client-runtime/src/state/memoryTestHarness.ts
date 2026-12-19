@@ -131,5 +131,5 @@ export const makeMemoryTestHarness = Effect.fn("MemoryGraphTest.makeHarness")(fu
   yield* awaitAtomResult(registry, sessionAtoms.sessionStateAtom(envId));
 
   const memory = createMemoryGraphState(runtime);
-  return { envId, registry, memory };
+  return { envId, registry, memory, sessionRef };
 });

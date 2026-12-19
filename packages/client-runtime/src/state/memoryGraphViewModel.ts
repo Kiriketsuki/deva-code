@@ -91,6 +91,16 @@ export interface MemoryNeighborhood {
 
 export const isMemoryFactRetired = (fact: KiokuFact) => fact.retired !== null;
 
+/** `#46` rejects an empty `account` or `repo`, so a blank form field becomes an omitted key. */
+export const memoryWriteScope = (account: string, repo: string) => {
+  const trimmedAccount = account.trim();
+  const trimmedRepo = repo.trim();
+  return {
+    ...(trimmedAccount.length === 0 ? {} : { account: trimmedAccount }),
+    ...(trimmedRepo.length === 0 ? {} : { repo: trimmedRepo }),
+  };
+};
+
 /** Wire names can be `null`, so each label falls back to the next best text and then the ID. */
 export const memoryFactLabel = (fact: KiokuFact) =>
   fact.name?.trim() || fact.description?.trim() || fact.id;

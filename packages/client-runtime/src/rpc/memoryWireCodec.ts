@@ -60,8 +60,7 @@ const rowsOf = (value: unknown): ReadonlyArray<Row> =>
 /**
  * A `#46` snapshot names some fields differently from the `#198` graph payload: a loop uses
  * `sirkeId` for its ID, an attempt uses `status` for its state, a record uses `at` for its
- * creation time, and a problem has no `aliases` list. This fills the canonical names and
- * leaves a `#198` payload unchanged.
+ * creation time. This fills the canonical names and leaves a `#198` payload unchanged.
  */
 function normalizeSnapshotRows(value: unknown): unknown {
   if (!isRow(value)) return value;
@@ -72,10 +71,6 @@ function normalizeSnapshotRows(value: unknown): unknown {
   }
   return {
     ...value,
-    problems: rowsOf(value.problems).map((problem) => ({
-      ...problem,
-      aliases: problem.aliases ?? [],
-    })),
     attempts: rowsOf(value.attempts).map((attempt) => ({
       ...attempt,
       state: attempt.state ?? attempt.status,

@@ -3,6 +3,7 @@ import {
   isMemoryFactRetired,
   memoryFactLabel,
   memoryProblemLabel,
+  memoryWriteScope,
 } from "@deva/client-runtime/state/memoryGraph";
 import { squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
 import {
@@ -170,8 +171,7 @@ export function MemoryFactEditorPanel({
         name: target.name.trim(),
         ...(trimmedDescription.length === 0 ? {} : { description: trimmedDescription }),
         body: nextBody,
-        account: target.account.trim(),
-        repo: target.repo.trim(),
+        ...memoryWriteScope(target.account, target.repo),
       },
     });
     if (result._tag === "Failure") {
@@ -258,8 +258,7 @@ export function MemoryFactEditorPanel({
         toId: KiokuLinkEndpointId.make(effectiveLinkTargetId),
         edgeType: linkEdgeType,
         ...(trimmedNote.length === 0 ? {} : { note: trimmedNote }),
-        account: account.trim(),
-        repo: repo.trim(),
+        ...memoryWriteScope(account, repo),
       },
     });
     setIsLinking(false);
