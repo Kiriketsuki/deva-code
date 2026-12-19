@@ -12296,7 +12296,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             host.getKiokuMemoryContext === undefined
               ? Effect.undefined
               : host
-                  .getKiokuMemoryContext({ cwd: turnInput.runtimePolicy.cwd })
+                  .getKiokuMemoryContext({
+                    cwd: turnInput.runtimePolicy.cwd,
+                    providerInstanceId: options.instanceId,
+                  })
                   .pipe(Effect.orElseSucceed(() => undefined)),
             flavor.extraPromptInstructions === undefined
               ? Effect.undefined

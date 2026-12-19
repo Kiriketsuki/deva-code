@@ -513,7 +513,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             host.getKiokuMemoryContext === undefined
               ? undefined
               : yield* host
-                  .getKiokuMemoryContext({ cwd })
+                  .getKiokuMemoryContext({ cwd, providerInstanceId: options.instanceId })
                   .pipe(Effect.orElseSucceed(() => undefined));
           activeKiokuMemoryContext = kiokuMemoryContext?.trim() || undefined;
           const launch = buildPiRpcLaunch({
