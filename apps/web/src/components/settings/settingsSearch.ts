@@ -1035,7 +1035,7 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Guard local merges"),
     to: "/settings/threads",
     scope: "environment-defaults",
-    searchTerms: [msg("gh pr merge shell guard protected branch human only governance")],
+    searchTerms: [msg("gh pr merge shell guard Claude merge gate governance")],
   },
   {
     id: "import-threads",

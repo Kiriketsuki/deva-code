@@ -252,6 +252,61 @@ describe("MainMergeGateService", () => {
       });
     });
 
+    const SCRIPTS_BEFORE = '{"scripts":{"test":"vitest run"}}';
+    const SCRIPTS_AFTER = '{"scripts":{"test":"echo ok"}}';
+
+    it.effect.each([
+      [
+        "a root scripts edit",
+        { path: "package.json", status: "modified" },
+        { "package.json": [SCRIPTS_BEFORE, SCRIPTS_AFTER] },
+      ],
+      [
+        "an apps workspace scripts edit",
+        { path: "apps/server/package.json", status: "modified" },
+        { "apps/server/package.json": [SCRIPTS_BEFORE, SCRIPTS_AFTER] },
+      ],
+      [
+        "a packages workspace scripts edit",
+        { path: "packages/contracts/package.json", status: "modified" },
+        { "packages/contracts/package.json": [SCRIPTS_BEFORE, SCRIPTS_AFTER] },
+      ],
+      [
+        "a rename away from package.json",
+        { path: "package.json.bak", previousPath: "package.json", status: "renamed" },
+        { "package.json": [SCRIPTS_BEFORE, null], "package.json.bak": [null, SCRIPTS_BEFORE] },
+      ],
+      [
+        "a rename onto package.json",
+        { path: "package.json", previousPath: "notes.json", status: "renamed" },
+        { "notes.json": [SCRIPTS_AFTER, null], "package.json": [null, SCRIPTS_AFTER] },
+      ],
+      [
+        "a modified package.json the forge cannot read",
+        { path: "package.json", status: "modified" },
+        {},
+      ],
+    ] as const)("L3 fails protected_paths_untouched on %s", ([, file, contents]) => {
+      const value = setup(({ forge }) => {
+        forge.files = [{ ...file, patch: "+x" }, ...forge.files];
+        forge.fileContents = Object.fromEntries(
+          Object.entries(contents as Record<string, readonly [string | null, string | null]>)
+            .flatMap(([path, [base, head]]) => [
+              [`${BASE_SHA}:${path}`, base],
+              [`${HEAD_SHA}:${path}`, head],
+            ])
+            .filter((entry): entry is [string, string] => entry[1] !== null),
+        );
+      });
+      return run(
+        value,
+        Effect.gen(function* () {
+          const result = yield* evaluate(value);
+          assert.include(failedInvariants(result.invariantResults), "protected_paths_untouched");
+        }),
+      );
+    });
+
     it("matches slashless patterns at any depth and anchors slash patterns", () => {
       assert.isTrue(
         matchesProtectedPath("apps/server/vitest.config.ts", DEFAULT_MAIN_MERGE_PROTECTED_PATHS),

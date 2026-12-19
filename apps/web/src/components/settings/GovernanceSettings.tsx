@@ -103,7 +103,7 @@ function LocalShellGuardRow() {
       serverScoped
       settingKeys={["governanceLocalShellGuardEnabled"]}
       {...setting("governance-shell-guard")}
-      description={gt`Warns on and blocks a local ${{ command: "gh pr merge" }} into the default or a protected branch while the Owner's grant is human only.`}
+      description={gt`Blocks raw ${{ command: "gh pr merge" }} commands in Claude shell tools, so merges go through the Deva Code merge gate. Other providers do not run this check.`}
       control={
         <Switch
           checked={enabled}

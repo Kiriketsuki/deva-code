@@ -1480,7 +1480,7 @@ export const ServerSettings = Schema.Struct({
   governanceMainAutoMergePaused: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
-  /** Warns on and guards a local `gh pr merge` into a protected branch while `human_only` is active. */
+  /** Blocks raw `gh pr merge` commands in Claude shell tools. Other providers do not run the check. */
   governanceLocalShellGuardEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
   ),

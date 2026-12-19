@@ -141,18 +141,26 @@ const make = Effect.gen(function* () {
     pr: GovernancePullRequest,
     files: ReadonlyArray<GovernanceChangedFile>,
   ) {
-    const manifests = files.filter((file) => /(^|\/)package\.json$/.test(file.path));
+    const isManifest = (path: string | undefined) =>
+      path !== undefined && /(^|\/)package\.json$/.test(path);
+    // A rename onto or away from a manifest adds or drops its scripts, so either side counts.
+    const manifests = files.filter(
+      (file) => isManifest(file.path) || isManifest(file.previousPath),
+    );
     const changed: Array<string> = [];
     for (const file of manifests) {
-      const base =
-        file.status === "added"
-          ? null
-          : yield* forge.readFileAt(pr.repository, file.previousPath ?? file.path, pr.baseSha);
-      const head =
-        file.status === "removed"
-          ? null
-          : yield* forge.readFileAt(pr.repository, file.path, pr.headSha);
-      if (packageScriptsChanged(base, head)) changed.push(file.path);
+      const basePath = file.previousPath ?? file.path;
+      const expectsBase = file.status !== "added" && isManifest(basePath);
+      const expectsHead = file.status !== "removed" && isManifest(file.path);
+      const base = expectsBase
+        ? yield* forge.readFileAt(pr.repository, basePath, pr.baseSha)
+        : null;
+      const head = expectsHead
+        ? yield* forge.readFileAt(pr.repository, file.path, pr.headSha)
+        : null;
+      // A manifest the forge cannot read counts as changed, so the check fails closed.
+      const unreadable = (expectsBase && base === null) || (expectsHead && head === null);
+      if (unreadable || packageScriptsChanged(base, head)) changed.push(file.path);
     }
     return changed;
   });

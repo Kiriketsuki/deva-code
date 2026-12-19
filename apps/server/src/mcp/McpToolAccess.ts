@@ -20,8 +20,8 @@ import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
 import type * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
-import { McpSchema } from "effect/ai";
-import type { Tool, Toolkit } from "effect/ai";
+import { McpSchema, Tool } from "effect/ai";
+import type { Toolkit } from "effect/ai";
 
 import {
   DispatchModeLimit,
@@ -472,7 +472,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
 ) {
   // Optional so toolkits that never leave this environment build without it.
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
-  const governed = yield* governedHandlers(checked);
+  const { handlers: governed, gate } = yield* governedHandlers(toolkit, checked);
   const handlers: Record<string, unknown> = { ...governed };
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
     const tool = toolkit.tools[name];
@@ -502,6 +502,8 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         const target = PeerForwarding.remoteTarget(scope, environmentId);
         if (target === undefined) return yield* here(params);
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
+        // The linked environment sees an outside client, so the caller's role is checked here.
+        yield* gate(name, params, true);
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
         const result = yield* forwarding.value.call(scope, tool, target, {
@@ -514,19 +516,38 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   return handlers as Toolkit.HandlersFrom<Tools>;
 });
 
+/** The gate when no constitution service runs, as in toolkit tests that never govern. */
+const ungated = (
+  _toolName: string,
+  _params: unknown,
+  _remote: boolean,
+): Effect.Effect<void, OrchestratorMcpFailure, McpInvocationContext.McpInvocationContext> =>
+  Effect.void;
+
 /**
  * Checks the calling thread's role before every handler, so the authority header's
- * server-enforced limits hold for every tool. Outside clients have no thread role.
+ * server-enforced limits hold for every tool. Outside clients have no thread role. `routed` also
+ * runs the gate before it forwards a call to a linked environment.
  */
-const governedHandlers = Effect.fn("McpToolAccess.governedHandlers")(function* <Handlers>(
-  checked: Handlers,
-) {
+const governedHandlers = Effect.fn("McpToolAccess.governedHandlers")(function* <
+  Tools extends Record<string, Tool.Any>,
+  Handlers,
+>(toolkit: Toolkit.Toolkit<Tools>, checked: Handlers) {
   const constitutions = yield* Effect.serviceOption(
     ThreadConstitutionService.ThreadConstitutionService,
   );
   const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-  if (Option.isNone(constitutions)) return checked;
-  const gate = Effect.fn("McpToolAccess.gate")(function* (toolName: string, params: unknown) {
+  if (Option.isNone(constitutions)) return { handlers: checked, gate: ungated };
+  const readOnlyTool = (toolName: string) => {
+    const tool = toolkit.tools[toolName];
+    // An unknown tool counts as a write tool, so the gate fails closed.
+    return tool === undefined ? false : Context.get(tool.annotations, Tool.Readonly);
+  };
+  const gate = Effect.fn("McpToolAccess.gate")(function* (
+    toolName: string,
+    params: unknown,
+    remote: boolean,
+  ) {
     const scope = yield* McpInvocationContext.McpInvocationContext;
     const callerThreadId = scope.thread?.threadId;
     if (callerThreadId === undefined) return;
@@ -552,6 +573,8 @@ const governedHandlers = Effect.fn("McpToolAccess.governedHandlers")(function* <
       roleLabel: GOVERNANCE_ROLE_PRESETS[constitution.threadRole].label,
       authority,
       governed: hasActiveThreadConstitution(constitution),
+      readOnlyTool: readOnlyTool(toolName),
+      remote,
     });
     if (refused !== undefined) return yield* refused;
   });
@@ -559,9 +582,10 @@ const governedHandlers = Effect.fn("McpToolAccess.governedHandlers")(function* <
   for (const [name, handler] of Object.entries(checked as Record<string, unknown>)) {
     // The cast only threads each handler through. Its own channels stay as declared.
     const run = handler as (params: unknown) => Effect.Effect<unknown>;
-    wrapped[name] = (params: unknown) => gate(name, params).pipe(Effect.andThen(() => run(params)));
+    wrapped[name] = (params: unknown) =>
+      gate(name, params, false).pipe(Effect.andThen(() => run(params)));
   }
-  return wrapped as Handlers;
+  return { handlers: wrapped as Handlers, gate };
 });
 
 export const toLayer = <Tools extends Record<string, Tool.Any>, EX = never, RX = never>(

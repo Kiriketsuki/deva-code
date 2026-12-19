@@ -16782,10 +16782,10 @@
   "3a6db4ed8fb7bb53": "Search fonts…",
   "ea08337bcadd35b4": "No fonts found.",
   "5b075e1a7aeb277c": "Stops every automatic merge into the default branch on this environment. Owner grants stay as they are, so Resume restores the same policy.",
-  "8ff9e9abfb83fc9d": [
-    "Warns on and blocks a local ",
+  "4073944c8467217b": [
+    "Blocks raw ",
     ["command"],
-    " into the default or a protected branch while the Owner's grant is human only."
+    " commands in Claude shell tools, so merges go through the Deva Code merge gate. Other providers do not run this check."
   ],
   "c61111dac7c1fc62": "Guard local merges",
   "6e1cf7870eb5af9c": "Paused",
@@ -20522,7 +20522,7 @@
   "a86945d613480eda": "Custom roles",
   "1800e1e2031ce92a": "named role base role deny write merge spawn constitution governance",
   "340c3eee2ea50540": "kill switch governance merge gate default branch owner grant resume",
-  "ba7420b912bd9f6f": "gh pr merge shell guard protected branch human only governance",
+  "49fa520f07af55e3": "gh pr merge shell guard Claude merge gate governance",
   "fa1060adecb00473": "Migrate threads",
   "1f7dce2aa3a1639a": "migrate import local database deva code t3 code sqlite linked machine peer provider cli sessions claude codex pi antigravity",
   "4a586e2689f2d497": "about check for updates download install upgrade release",

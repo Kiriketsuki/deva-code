@@ -2317,10 +2317,10 @@
   "201d23b39a70d0df": "Resume",
   "00f85fe0e9dd323d": "Pause all main auto-merges",
   "c61111dac7c1fc62": "Guard local merges",
-  "8ff9e9abfb83fc9d": [
-    "Warns on and blocks a local ",
+  "4073944c8467217b": [
+    "Blocks raw ",
     ["command"],
-    " into the default or a protected branch while the Owner's grant is human only."
+    " commands in Claude shell tools, so merges go through the Deva Code merge gate. Other providers do not run this check."
   ],
   "22c957b2e2915779": "Use the filter above to select a connected environment.",
   "ee3624f690dee81b": "Run now",
