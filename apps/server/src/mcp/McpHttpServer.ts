@@ -26,6 +26,7 @@ import {
   RuntimeMode,
   OrchestrationV2LinkedSender,
   ThreadId,
+  type ProviderInstanceConfigMap,
 } from "@deva/contracts";
 
 import packageJson from "../../package.json" with { type: "json" };
@@ -34,10 +35,12 @@ import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
+import { kiokuInstanceSignals } from "../memory/kiokuInstanceSignals.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
@@ -46,6 +49,7 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
+import * as HostProcess from "@deva/shared/HostProcess";
 import { HTML_RENDER_TOOL_NAME } from "@deva/shared/htmlRender";
 import {
   compactT3McpToolOutput,
@@ -313,13 +317,24 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       workflows: settings.workflowsEnabled,
       threadGroups: settings.threadGroupsEnabled,
       kiokuMemoryEnabled: settings.kiokuMemoryEnabled,
+      providerInstances: settings.providerInstances,
     })),
-    Effect.orElseSucceed(() => ({
-      workflows: false,
-      threadGroups: false,
-      kiokuMemoryEnabled: false,
-    })),
+    Effect.orElseSucceed(
+      (): {
+        readonly workflows: boolean;
+        readonly threadGroups: boolean;
+        readonly kiokuMemoryEnabled: boolean;
+        readonly providerInstances: ProviderInstanceConfigMap;
+      } => ({
+        workflows: false,
+        threadGroups: false,
+        kiokuMemoryEnabled: false,
+        providerInstances: {},
+      }),
+    ),
   );
+  const hostEnvironment = yield* HostProcess.Environment;
+  const projectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
@@ -361,6 +376,31 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
                 : pullRequests.value.servesProject(thread.projectId),
             ),
             Effect.orElseSucceed(() => undefined),
+          ),
+  });
+  // The checkout a thread works in, for Kioku scope. A worktree attach shows within seconds.
+  const checkoutOfThread = yield* Cache.make({
+    capacity: 1_000,
+    timeToLive: Duration.seconds(15),
+    lookup: (threadId: ThreadId): Effect.Effect<string | null> =>
+      Option.isNone(projections)
+        ? Effect.succeed(null)
+        : projections.value.getThreadShell(threadId).pipe(
+            Effect.flatMap((thread) => {
+              if (thread === null) return Effect.succeed(null);
+              if (thread.worktreePath !== null) return Effect.succeed(thread.worktreePath);
+              return Option.isNone(projectStore)
+                ? Effect.succeed(null)
+                : projectStore.value.get(thread.projectId).pipe(
+                    Effect.map(
+                      Option.match({
+                        onNone: () => null,
+                        onSome: (project) => project.workspaceRoot,
+                      }),
+                    ),
+                  );
+            }),
+            Effect.orElseSucceed(() => null),
           ),
   });
   interface InFlightForgeLookup {
@@ -442,7 +482,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    const { workflows, threadGroups, kiokuMemoryEnabled } = yield* settingsFlags;
+    const { workflows, threadGroups, kiokuMemoryEnabled, providerInstances } = yield* settingsFlags;
     if (limited.client?.linked === true && linksDisabled !== undefined) {
       return linkedEnvironmentsOff;
     }
@@ -450,6 +490,18 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const forge =
       limited.thread === undefined ? undefined : yield* lookupForge(limited.thread.threadId);
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
+    // A caller outside a thread has no checkout and no provider instance, so it gets no session.
+    const kiokuSession: McpInvocationContext.McpKiokuSession | undefined =
+      kiokuMemoryEnabled && limited.thread !== undefined
+        ? {
+            cwd: yield* Cache.get(checkoutOfThread, limited.thread.threadId),
+            ...kiokuInstanceSignals(
+              limited.thread.providerInstanceId,
+              providerInstances?.[limited.thread.providerInstanceId],
+              hostEnvironment,
+            ),
+          }
+        : undefined;
     return {
       ...limited,
       questionCursor:
@@ -460,6 +512,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       workflows,
       threadGroups,
       kiokuMemoryEnabled,
+      ...(kiokuSession === undefined ? {} : { kiokuSession }),
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),

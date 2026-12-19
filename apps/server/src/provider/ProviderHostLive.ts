@@ -1,5 +1,6 @@
 import * as ProviderHost from "@deva/provider-core/server/ProviderHost";
 import { ProviderCredentialError } from "@deva/provider-core/server/errors";
+import * as HostProcess from "@deva/shared/HostProcess";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -11,6 +12,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as KiokuMemoryService from "../memory/KiokuMemoryService.ts";
+import { kiokuInstanceSignals } from "../memory/kiokuInstanceSignals.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ServerLifecycleEvents from "../serverLifecycleEvents.ts";
 import { isOtherServerOnBaseDir } from "../serverOwnership.ts";
@@ -38,6 +40,7 @@ export const layer = Layer.effect(
     const manifest = yield* Effect.serviceOption(ModelManifest.ModelManifest);
     // Optional so standalone provider layers in tests construct without Kioku memory.
     const kiokuMemory = yield* Effect.serviceOption(KiokuMemoryService.KiokuMemoryService);
+    const hostEnvironment = yield* HostProcess.Environment;
     const currentManifest = Option.match(manifest, {
       onNone: () => Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
       onSome: (service) => service.current,
@@ -72,15 +75,32 @@ export const layer = Layer.effect(
       ...Option.match(kiokuMemory, {
         onNone: () => ({}),
         onSome: (memory) => ({
-          getKiokuMemoryContext: ({ cwd }: { readonly cwd: string | null }) =>
+          getKiokuMemoryContext: ({
+            cwd,
+            providerInstanceId,
+            configDir,
+            envAccount,
+          }: Parameters<
+            NonNullable<ProviderHost.ProviderHost["Service"]["getKiokuMemoryContext"]>
+          >[0]) =>
             serverSettings.getSettings.pipe(
-              Effect.flatMap((settings) =>
-                settings.kiokuMemoryEnabled
-                  ? memory
-                      .buildContextIndex({ cwd })
-                      .pipe(Effect.map((text) => (text.trim().length > 0 ? text : undefined)))
-                  : Effect.undefined,
-              ),
+              Effect.flatMap((settings) => {
+                if (!settings.kiokuMemoryEnabled) return Effect.undefined;
+                const fromInstance = kiokuInstanceSignals(
+                  providerInstanceId,
+                  providerInstanceId === undefined
+                    ? undefined
+                    : settings.providerInstances?.[providerInstanceId],
+                  hostEnvironment,
+                );
+                return memory
+                  .buildContextIndex({
+                    cwd,
+                    configDir: configDir ?? fromInstance.configDir,
+                    envAccount: envAccount ?? fromInstance.envAccount,
+                  })
+                  .pipe(Effect.map((text) => (text.trim().length > 0 ? text : undefined)));
+              }),
               Effect.orElseSucceed(() => undefined),
             ),
         }),

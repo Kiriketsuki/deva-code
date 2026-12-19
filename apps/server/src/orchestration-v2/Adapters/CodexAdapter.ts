@@ -6,6 +6,7 @@ import {
 } from "./CodexSteerReceipts.ts";
 import { pipe } from "effect/Function";
 import * as DocumentText from "../../provider/DocumentText.ts";
+import { kiokuEnvAccount } from "../../memory/kiokuScope.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
 import {
   revertCodexThread,
@@ -9088,7 +9089,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             const kiokuMemoryContext =
               Option.isSome(providerHost) && providerHost.value.getKiokuMemoryContext !== undefined
                 ? yield* providerHost.value
-                    .getKiokuMemoryContext({ cwd: turnInput.runtimePolicy.cwd })
+                    .getKiokuMemoryContext({
+                      cwd: turnInput.runtimePolicy.cwd,
+                      providerInstanceId: adapterOptions.instanceId,
+                      configDir: adapterOptions.settings.homePath.trim() || null,
+                      envAccount: kiokuEnvAccount(adapterOptions.environment),
+                    })
                     .pipe(Effect.orElseSucceed(() => undefined))
                 : undefined;
             const turnStartParams = yield* buildCodexTurnStartParams({
