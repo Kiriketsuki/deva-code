@@ -97,6 +97,7 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   appearance: "paintbrush",
   toggleBoringSidebar: "folder",
   environments: "desktopcomputer",
+  memory: "brain",
   usage: "chart.bar.xaxis",
   archive: "archivebox",
   files: "doc.text",
@@ -366,6 +367,13 @@ export function CommandPalette(props: {
         title: gt`Scheduled tasks`,
         searchTerms: ["schedule", "automations", "recurring"],
         run: () => openSettings(navigation, "SettingsScheduledTasks"),
+      },
+      {
+        key: "memory",
+        kind: "action",
+        title: gt`Open Memory`,
+        searchTerms: ["memory", "mindmap", "kioku", "facts", "sim", "sirke", "judge"],
+        run: () => openSettings(navigation, "SettingsMemory"),
       },
       {
         key: "usage",

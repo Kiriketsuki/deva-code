@@ -14,6 +14,7 @@ import {
   mcpClientScopes,
 } from "./auth.ts";
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
+import { MEMORY_GUARDED_RPC_SCOPES, type MemoryGuardedRpcTag } from "./kiokuMemoryGraph.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
 
@@ -146,7 +147,11 @@ export function clientRpcRequiredScopes(
   if (method === WS_METHODS.serverCheckSecretSource) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
   }
-  return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)
-    ? [CLIENT_GUARDED_RPC_SCOPES[method as ClientGuardedRpcTag]]
-    : [];
+  if (Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)) {
+    return [CLIENT_GUARDED_RPC_SCOPES[method as ClientGuardedRpcTag]];
+  }
+  if (Object.hasOwn(MEMORY_GUARDED_RPC_SCOPES, method)) {
+    return [MEMORY_GUARDED_RPC_SCOPES[method as MemoryGuardedRpcTag]];
+  }
+  return [];
 }
