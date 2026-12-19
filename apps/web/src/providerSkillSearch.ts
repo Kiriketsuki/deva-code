@@ -18,6 +18,7 @@ export function scoreProviderSkill(skill: ServerProviderSkill, rawQuery: string)
   const normalizedShortDescription = providerSkillSearchText(skill.shortDescription);
   const normalizedDescription = providerSkillSearchText(skill.description);
   const normalizedScope = providerSkillSearchText(skill.scope);
+  const normalizedSource = providerSkillSearchText(skill.source);
 
   const scores = [
     scoreQueryMatch({
@@ -61,6 +62,13 @@ export function scoreProviderSkill(skill: ServerProviderSkill, rawQuery: string)
       exactBase: 40,
       prefixBase: 42,
       includesBase: 44,
+    }),
+    scoreQueryMatch({
+      value: normalizedSource,
+      query,
+      exactBase: 41,
+      prefixBase: 43,
+      includesBase: 45,
     }),
   ].filter((score): score is number => score !== null);
 

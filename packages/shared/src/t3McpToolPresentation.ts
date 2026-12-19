@@ -97,7 +97,11 @@ export type T3McpToolSummaryAction =
   | "html-render"
   | "send-to-user"
   | "feedback"
-  | "tool-search";
+  | "tool-search"
+  | "skill-list"
+  | "skill-search"
+  | "skill-read"
+  | "skill-read-file";
 
 export interface T3McpToolDefinition {
   readonly displayName: string;
@@ -461,6 +465,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
   tool_search: tool(["Search", "Searching", "Searched", "Deva tools"], "tool-search"),
+  deva_skill_list: tool(["List", "Listing", "Listed", "skills"], "skill-list"),
+  deva_skill_search: tool(["Search", "Searching", "Searched", "skills"], "skill-search"),
+  deva_skill_read: tool(["Read", "Reading", "Read", "a skill"], "skill-read"),
+  deva_skill_read_file: tool(["Read", "Reading", "Read", "a skill file"], "skill-read-file"),
 } satisfies Record<string, T3McpToolDefinition>;
 
 /** Every T3 MCP tool with row and summary copy; the server type-checks its toolkits against it. */

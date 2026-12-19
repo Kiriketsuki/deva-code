@@ -1,4 +1,5 @@
 import {
+  type CentralSkillSummary,
   type EnvironmentId,
   type ProjectReadFileResult,
   isProviderWorkspaceSnapshotCurrent,
@@ -8,6 +9,7 @@ import {
   type ServerProvider,
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
+  type SkillSourceKind,
 } from "@deva/contracts";
 import { Atom } from "effect/reactivity";
 
@@ -24,7 +26,88 @@ export function providerSkillInstructions(
   return maskMarkdownFrontmatter(file.contents).trim() || null;
 }
 
-export type ProviderSkillSourceKind = "app" | "repo" | "project" | "personal" | "system" | "other";
+export type ProviderSkillSourceKind =
+  | "app"
+  | "repo"
+  | "project"
+  | "central"
+  | "personal"
+  | "system"
+  | "other";
+
+const SKILL_SOURCE_PRECEDENCE: Readonly<Record<SkillSourceKind, number>> = {
+  project: 0,
+  central: 1,
+  native: 2,
+};
+
+export function centralSkillSummaryToProviderSkill(
+  summary: CentralSkillSummary,
+): ServerProviderSkill {
+  const description = summary.description?.trim();
+  return {
+    name: summary.name,
+    ...(description ? { description } : {}),
+    path: summary.skillPath,
+    scope: summary.source,
+    source: summary.source,
+    enabled: summary.enabled,
+    ...(summary.userInvocable !== undefined ? { userInvocable: summary.userInvocable } : {}),
+    ...(summary.userInvocationOnly !== undefined
+      ? { userInvocationOnly: summary.userInvocationOnly }
+      : {}),
+  };
+}
+
+/**
+ * Merges central/project registry skills with native provider skills using strict
+ * `project > central > native` precedence and case-insensitive name deduplication.
+ */
+export function mergeRegistryAndProviderSkills(
+  registrySkills: ReadonlyArray<CentralSkillSummary>,
+  providerSkills: ReadonlyArray<ServerProviderSkill>,
+): ServerProviderSkill[] {
+  const disabledNativeNames = new Set(
+    registrySkills
+      .filter((skill) => skill.source === "native" && !skill.enabled)
+      .map((skill) => skill.name.trim().toLowerCase()),
+  );
+  // Exclude registry `native` entries so skills from other providers never leak into the active
+  // provider's composer and the active provider keeps its own display metadata and scope.
+  const candidates: ServerProviderSkill[] = [
+    ...registrySkills
+      .filter((skill) => skill.source !== "native")
+      .map(centralSkillSummaryToProviderSkill),
+    ...providerSkills.map((skill) => {
+      const withSource =
+        skill.source !== undefined ? skill : { ...skill, source: "native" as const };
+      return disabledNativeNames.has(withSource.name.trim().toLowerCase())
+        ? { ...withSource, enabled: false }
+        : withSource;
+    }),
+  ];
+  const merged: Array<{ skill: ServerProviderSkill; rank: number }> = [];
+  const indexByName = new Map<string, number>();
+
+  for (const candidate of candidates) {
+    const key = candidate.name.trim().toLowerCase();
+    const rank = SKILL_SOURCE_PRECEDENCE[candidate.source ?? "native"];
+    const existingIndex = indexByName.get(key);
+    if (existingIndex === undefined) {
+      indexByName.set(key, merged.length);
+      merged.push({ skill: candidate, rank });
+      continue;
+    }
+    const existing = merged[existingIndex]!;
+    if (rank < existing.rank) {
+      merged[existingIndex] = { skill: candidate, rank };
+    } else if (rank === existing.rank && !existing.skill.enabled && candidate.enabled) {
+      merged[existingIndex] = { skill: candidate, rank };
+    }
+  }
+
+  return merged.map((entry) => entry.skill);
+}
 
 function normalizePathSeparators(pathValue: string): string {
   return pathValue.replaceAll("\\", "/");
@@ -107,8 +190,15 @@ export function dedupeSlashMenuItems<
 }
 
 export function resolveProviderSkillSourceKind(
-  skill: Pick<ServerProviderSkill, "path" | "scope">,
+  skill: Pick<ServerProviderSkill, "path" | "scope" | "source">,
 ): ProviderSkillSourceKind {
+  if (skill.source === "central") {
+    return "central";
+  }
+  if (skill.source === "project") {
+    return "project";
+  }
+
   const normalizedPath = normalizePathSeparators(skill.path);
   if (normalizedPath.includes("/.codex/plugins/") || normalizedPath.includes("/.agents/plugins/")) {
     return "app";
@@ -123,6 +213,8 @@ export function resolveProviderSkillSourceKind(
     case "workspace":
     case "local":
       return "project";
+    case "central":
+      return "central";
     case "user":
     case "personal":
       return "personal";

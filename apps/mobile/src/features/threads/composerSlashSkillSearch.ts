@@ -1,10 +1,13 @@
 import type { ServerProviderSkill } from "@deva/contracts";
-import { providerSkillSearchText } from "@deva/client-runtime/providerSkills";
+import {
+  isProviderSkillUserInvocable,
+  providerSkillSearchText,
+} from "@deva/client-runtime/providerSkills";
 import { scoreQueryMatch } from "@deva/shared/searchRanking";
 
 /** Lower is better; `null` when the skill does not match. */
 export function scoreSlashSkillQuery(skill: ServerProviderSkill, query: string): number | null {
-  if (!skill.enabled) return null;
+  if (!isProviderSkillUserInvocable(skill)) return null;
   const normalizedQuery = providerSkillSearchText(query);
   const skillQuery =
     normalizedQuery === "skill"
@@ -46,6 +49,20 @@ export function scoreSlashSkillQuery(skill: ServerProviderSkill, query: string):
       prefixBase: 32,
       boundaryBase: 34,
       includesBase: 36,
+    }),
+    scoreQueryMatch({
+      value: providerSkillSearchText(skill.scope),
+      query: skillQuery,
+      exactBase: 40,
+      prefixBase: 42,
+      includesBase: 44,
+    }),
+    scoreQueryMatch({
+      value: providerSkillSearchText(skill.source),
+      query: skillQuery,
+      exactBase: 41,
+      prefixBase: 43,
+      includesBase: 45,
     }),
   ].filter((score): score is number => score !== null);
   return scores.length > 0 ? Math.min(...scores) : null;

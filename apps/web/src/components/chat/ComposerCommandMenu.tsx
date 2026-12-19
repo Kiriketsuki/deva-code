@@ -17,6 +17,7 @@ import {
 } from "@deva/contracts";
 import {
   BlocksIcon,
+  BookOpenIcon,
   FolderIcon,
   MessagesSquareIcon,
   PackageIcon,
@@ -427,6 +428,7 @@ const SKILL_SOURCE_ICON_BY_KIND: Record<ProviderSkillSourceKind, LucideIcon> = {
   app: BlocksIcon,
   repo: FolderIcon,
   project: FolderIcon,
+  central: BookOpenIcon,
   personal: UserRoundIcon,
   system: SettingsIcon,
   other: PackageIcon,
@@ -447,6 +449,10 @@ const SKILL_SOURCE_LABEL_BY_KIND: Record<
   project: {
     label: msg({ context: "skill source badge" })`Project`,
     skillLabel: msg("Project Skill"),
+  },
+  central: {
+    label: msg({ context: "skill source badge" })`Central`,
+    skillLabel: msg("Central Skill"),
   },
   personal: {
     label: msg({ context: "skill source badge" })`Personal`,

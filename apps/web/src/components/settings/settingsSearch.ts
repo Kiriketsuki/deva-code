@@ -27,6 +27,7 @@ export type SettingsPath =
   | "/settings/keybindings"
   | "/settings/providers"
   | "/settings/tools"
+  | "/settings/skills"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/scheduled-tasks"
@@ -109,6 +110,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/browser": msg("Browser"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/tools": msg("Tools"),
+  "/settings/skills": msg("Skills"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
@@ -151,6 +153,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     paths: [
       "/settings/providers",
       "/settings/tools",
+      "/settings/skills",
       "/settings/threads",
       "/settings/browser",
       "/settings/scheduled-tasks",
@@ -1121,6 +1124,13 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "skills-registry",
+    title: msg("Skills"),
+    to: "/settings/skills",
+    scope: "environment",
+    searchTerms: [msg("central skill roots SKILL.md reload inspect override project native")],
+  },
+  {
     id: "browser-profiles",
     title: msg("Browser profiles"),
     to: "/settings/browser",
@@ -1534,6 +1544,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/secrets": null,
   "/settings/scheduled-tasks": null,
   "/settings/tools": null,
+  "/settings/skills": null,
   "/settings/maintenance": null,
   "/settings/labs": null,
   "/settings/about": null,

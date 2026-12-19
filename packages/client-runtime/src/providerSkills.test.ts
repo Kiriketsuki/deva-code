@@ -1,4 +1,5 @@
 import {
+  type CentralSkillSummary,
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -9,13 +10,16 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  centralSkillSummaryToProviderSkill,
   createProviderWorkspaceSnapshotRefreshAtomFamily,
   dedupeSlashMenuItems,
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
+  mergeRegistryAndProviderSkills,
   providerSkillInstructions,
   isProviderWorkspaceSnapshotScanning,
   resolveProviderMentionSkillsForCwd,
+  resolveProviderSkillSourceKind,
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
   resolveProvidersForCwd,
@@ -333,5 +337,206 @@ describe("provider workspace snapshot refresh atom", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(isProviderWorkspaceSnapshotScanning(registry.get(atom))).toBe(false);
     unmount();
+  });
+});
+
+describe("mergeRegistryAndProviderSkills and resolveProviderSkillSourceKind", () => {
+  function summary(
+    overrides: Partial<CentralSkillSummary> &
+      Pick<CentralSkillSummary, "id" | "name" | "source" | "skillPath">,
+  ): CentralSkillSummary {
+    return {
+      tags: [],
+      triggers: [],
+      companionFiles: [],
+      shadowedSources: [],
+      settingsEnabled: true,
+      enabled: true,
+      providers: [],
+      ...overrides,
+    };
+  }
+
+  it("maps central summaries and resolves central, project, and native source kinds", () => {
+    const central = centralSkillSummaryToProviderSkill(
+      summary({
+        id: "central:deploy",
+        name: "deploy",
+        description: "  Deploy helper  ",
+        source: "central",
+        skillPath: "/home/dev/.deva-code/skills/deploy/SKILL.md",
+        userInvocable: true,
+        userInvocationOnly: true,
+      }),
+    );
+    expect(central).toEqual({
+      name: "deploy",
+      description: "Deploy helper",
+      path: "/home/dev/.deva-code/skills/deploy/SKILL.md",
+      scope: "central",
+      source: "central",
+      enabled: true,
+      userInvocable: true,
+      userInvocationOnly: true,
+    });
+    expect(resolveProviderSkillSourceKind(central)).toBe("central");
+    expect(
+      resolveProviderSkillSourceKind({
+        path: "/repo/.agents/skills/review/SKILL.md",
+        source: "project",
+      }),
+    ).toBe("project");
+    expect(
+      resolveProviderSkillSourceKind({
+        path: "/Users/dev/.codex/plugins/demo/SKILL.md",
+        source: "native",
+      }),
+    ).toBe("app");
+    expect(
+      resolveProviderSkillSourceKind({
+        path: "/Users/dev/.codex/skills/custom/SKILL.md",
+        scope: "personal",
+        source: "native",
+      }),
+    ).toBe("personal");
+  });
+
+  it("merges with strict project > central > native precedence and zero duplicates", () => {
+    const registrySkills = [
+      summary({
+        id: "central:deploy",
+        name: "Deploy",
+        description: "Central deploy",
+        source: "central",
+        skillPath: "/central/deploy/SKILL.md",
+      }),
+      summary({
+        id: "project:deploy",
+        name: "deploy",
+        description: "Project deploy",
+        source: "project",
+        skillPath: "/repo/.agents/skills/deploy/SKILL.md",
+      }),
+      summary({
+        id: "central:disabled-override",
+        name: "Lint",
+        source: "central",
+        skillPath: "/central/lint/SKILL.md",
+        enabled: false,
+      }),
+      summary({
+        id: "central:notes",
+        name: "notes",
+        source: "central",
+        skillPath: "/central/notes/SKILL.md",
+      }),
+    ];
+    const providerSkills = [
+      {
+        name: "DEPLOY",
+        description: "Native deploy",
+        path: "/native/deploy/SKILL.md",
+        enabled: true,
+      },
+      {
+        name: "lint",
+        description: "Native lint",
+        path: "/native/lint/SKILL.md",
+        enabled: true,
+      },
+      {
+        name: "native-only",
+        description: "Native helper",
+        path: "/native/only/SKILL.md",
+        enabled: true,
+      },
+    ];
+
+    const merged = mergeRegistryAndProviderSkills(registrySkills, providerSkills);
+    expect(merged.map((skill) => skill.name.toLowerCase())).toEqual([
+      "deploy",
+      "lint",
+      "notes",
+      "native-only",
+    ]);
+    expect(merged[0]).toMatchObject({
+      description: "Project deploy",
+      source: "project",
+      enabled: true,
+    });
+    expect(merged[1]).toMatchObject({
+      source: "central",
+      enabled: false,
+    });
+    expect(merged[2]).toMatchObject({
+      source: "central",
+      enabled: true,
+    });
+    expect(merged[3]).toMatchObject({
+      name: "native-only",
+      source: "native",
+      enabled: true,
+    });
+  });
+
+  it("excludes foreign native registry entries, preserves native metadata, and propagates disabled native status", () => {
+    const registrySkills = [
+      summary({
+        id: "foreign-claude-skill",
+        name: "foreign-claude-skill",
+        description: "Only exists in Claude",
+        source: "native",
+        skillPath: "/claude/skills/foreign/SKILL.md",
+      }),
+      summary({
+        id: "local-native",
+        name: "local-native",
+        description: "Stripped registry copy",
+        source: "native",
+        skillPath: "/codex/skills/local-native/SKILL.md",
+        enabled: true,
+      }),
+      summary({
+        id: "muted-native",
+        name: "MUTED-NATIVE",
+        source: "native",
+        skillPath: "/codex/skills/muted-native/SKILL.md",
+        enabled: false,
+      }),
+    ];
+    const providerSkills = [
+      {
+        name: "local-native",
+        displayName: "Local Native Display",
+        shortDescription: "Short native summary",
+        description: "Full native description",
+        path: "/codex/skills/local-native/SKILL.md",
+        scope: "personal",
+        enabled: true,
+      },
+      {
+        name: "muted-native",
+        description: "Disabled via settings",
+        path: "/codex/skills/muted-native/SKILL.md",
+        scope: "personal",
+        enabled: true,
+      },
+    ];
+
+    const merged = mergeRegistryAndProviderSkills(registrySkills, providerSkills);
+    expect(merged.map((skill) => skill.name)).toEqual(["local-native", "muted-native"]);
+    expect(merged[0]).toMatchObject({
+      name: "local-native",
+      displayName: "Local Native Display",
+      shortDescription: "Short native summary",
+      scope: "personal",
+      source: "native",
+      enabled: true,
+    });
+    expect(merged[1]).toMatchObject({
+      name: "muted-native",
+      source: "native",
+      enabled: false,
+    });
   });
 });
