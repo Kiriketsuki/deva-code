@@ -33,7 +33,7 @@ describe("memoryHelpers", () => {
       type: null,
       showRetired: false,
     });
-    expect(activeOnly.every((fact) => !fact.retired)).toBe(true);
+    expect(activeOnly.every((fact) => fact.retired === null)).toBe(true);
     expect(activeOnly).toHaveLength(5);
 
     const withRetired = filterMemoryFacts(snapshot.facts, {
@@ -43,15 +43,23 @@ describe("memoryHelpers", () => {
       showRetired: true,
     });
     expect(withRetired).toHaveLength(6);
-    expect(withRetired.at(-1)?.retired).toBe(true);
+    expect(withRetired.at(-1)?.retired).toBe("Superseded by damped settle");
 
-    const decisions = filterMemoryFacts(snapshot.facts, {
+    const projectFacts = filterMemoryFacts(snapshot.facts, {
       query: "rpc",
       repo: "deva-code",
-      type: "decision",
+      type: "project",
       showRetired: false,
     });
-    expect(decisions.map((fact) => fact.id).sort()).toEqual(["F-001", "F-005"]);
+    expect(projectFacts.map((fact) => fact.id).sort()).toEqual(["F-001", "F-005"]);
+
+    const userFacts = filterMemoryFacts(snapshot.facts, {
+      query: "",
+      repo: null,
+      type: "user",
+      showRetired: false,
+    });
+    expect(userFacts.map((fact) => fact.id)).toEqual(["F-004"]);
   });
 
   it("counts and lists incident links per node and excludes self from link targets", () => {
@@ -86,10 +94,14 @@ describe("memoryHelpers", () => {
     expect(loops[0]?.records.map((record) => record.depth)).toEqual([0, 1, 1, 1, 2]);
   });
 
-  it("formats Sirke scores deterministically", () => {
+  it("formats Sirke scores deterministically and prints non-numbers as JSON", () => {
     expect(formatSirkeScores({ speed: 0.96, readability: 0.92 })).toBe(
       "readability: 0.92 · speed: 0.96",
     );
+    expect(formatSirkeScores({ B: { failing: 0 }, ok: true, count: 3 })).toBe(
+      'B: {"failing":0} · count: 3 · ok: true',
+    );
+    expect(formatSirkeScores(null)).toBe("");
   });
 
   it("derives Facts vs Pending & Sirke screen state, fallback sample CTA, and read-only gating", () => {
@@ -127,7 +139,17 @@ describe("memoryHelpers", () => {
       factLinks: [],
       sirkeLoops: [],
       sirkeRecords: [],
-      gitSync: { state: "unavailable", uncommittedCount: 0, behindCount: 0, aheadCount: 0 },
+      gitSync: {
+        configured: false,
+        repoDir: null,
+        isGitRepo: false,
+        branch: null,
+        dirtyCount: 0,
+        aheadCount: 0,
+        behindCount: 0,
+        hasRemote: false,
+        lastError: null,
+      },
       source: "fallback",
     };
     const emptyModel = deriveMemoryScreenModel({
@@ -205,61 +227,51 @@ describe("memoryHelpers", () => {
     });
   });
 
-  it("validates Human Judge invariants (judge !== author, non-empty evidence, counts)", () => {
-    expect(
-      validateJudgeSubmission({
-        attemptAuthor: "agent-gamma",
-        judge: "  ",
-        evidence: "Passed tests",
-        passedRaw: "",
-        totalRaw: "",
-      }),
-    ).toEqual({ ok: false, issue: "empty_judge" });
+  it("validates judge invariants (judge differs from author, evidence, both counts)", () => {
+    const base = {
+      attemptAuthor: "agent-gamma",
+      judge: "human",
+      evidence: "Benchmarks settled in 120 ticks.",
+      passedRaw: "4",
+      totalRaw: "4",
+    };
 
-    expect(
-      validateJudgeSubmission({
-        attemptAuthor: "agent-gamma",
-        judge: "Agent-Gamma",
-        evidence: "Passed tests",
-        passedRaw: "",
-        totalRaw: "",
-      }),
-    ).toEqual({ ok: false, issue: "self_judge" });
-
-    expect(
-      validateJudgeSubmission({
-        attemptAuthor: "agent-gamma",
-        judge: "human",
-        evidence: "   ",
-        passedRaw: "",
-        totalRaw: "",
-      }),
-    ).toEqual({ ok: false, issue: "empty_evidence" });
-
-    expect(
-      validateJudgeSubmission({
-        attemptAuthor: "agent-gamma",
-        judge: "human",
-        evidence: "Benchmarks settled in 120 ticks.",
-        passedRaw: "5",
-        totalRaw: "4",
-      }),
-    ).toEqual({ ok: false, issue: "passed_exceeds_total" });
-
-    expect(
-      validateJudgeSubmission({
-        attemptAuthor: "agent-gamma",
-        judge: "human",
-        evidence: "Benchmarks settled in 120 ticks.",
-        passedRaw: "4",
-        totalRaw: "4",
-      }),
-    ).toEqual({
+    expect(validateJudgeSubmission({ ...base, judge: "  " })).toEqual({
+      ok: false,
+      issue: "empty_judge",
+    });
+    expect(validateJudgeSubmission({ ...base, judge: "Agent-Gamma" })).toEqual({
+      ok: false,
+      issue: "self_judge",
+    });
+    expect(validateJudgeSubmission({ ...base, judge: "AGENT-gamma@host-2" })).toEqual({
+      ok: false,
+      issue: "self_judge",
+    });
+    expect(validateJudgeSubmission({ ...base, evidence: "   " })).toEqual({
+      ok: false,
+      issue: "empty_evidence",
+    });
+    expect(validateJudgeSubmission({ ...base, passedRaw: "" })).toEqual({
+      ok: false,
+      issue: "invalid_passed",
+    });
+    expect(validateJudgeSubmission({ ...base, totalRaw: "-1" })).toEqual({
+      ok: false,
+      issue: "invalid_total",
+    });
+    expect(validateJudgeSubmission({ ...base, passedRaw: "5", totalRaw: "4" })).toEqual({
+      ok: false,
+      issue: "passed_exceeds_total",
+    });
+    expect(validateJudgeSubmission({ ...base, fixedRaw: "a, b ,,", missedRaw: "c" })).toEqual({
       ok: true,
       judge: "human",
       evidence: "Benchmarks settled in 120 ticks.",
       passed: 4,
       total: 4,
+      fixed: ["a", "b"],
+      missed: ["c"],
     });
   });
 

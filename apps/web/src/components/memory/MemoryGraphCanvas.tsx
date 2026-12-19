@@ -7,14 +7,11 @@ import {
   releaseMemoryLayoutNode,
   stepMemoryLayout,
   type MemoryGraphEdge,
-  type MemoryGraphEdgeKind,
-  type MemoryGraphNode,
   type MemoryGraphViewModel,
   type MemoryLayoutNode,
   type MemoryLayoutState,
   type MemoryViewportRect,
 } from "@deva/client-runtime/state/memoryGraph";
-import type { KiokuSirkeRecordStatus } from "@deva/contracts";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { Maximize2Icon, MinusIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
@@ -22,6 +19,8 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } fr
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
+import { useMemoryLabels, type MemoryLabels } from "./memoryDisplay";
+import { edgeToneClass, nodeToneClasses } from "./memoryGraphTones";
 
 interface CameraState {
   readonly x: number;
@@ -95,182 +94,7 @@ function hexagonPoints(radius: number): string {
   return points.join(" ");
 }
 
-function sirkeStatusClasses(status: KiokuSirkeRecordStatus): {
-  readonly fill: string;
-  readonly stroke: string;
-  readonly dashed: boolean;
-} {
-  switch (status) {
-    case "winner":
-    case "go":
-    case "passed":
-    case "merged-in":
-      return {
-        fill: "fill-success/20",
-        stroke: "stroke-success",
-        dashed: false,
-      };
-    case "pruned":
-    case "no-go":
-    case "failed":
-    case "closed":
-      return {
-        fill: "fill-destructive/15",
-        stroke: "stroke-destructive/80",
-        dashed: status === "pruned" || status === "closed",
-      };
-    case "escalated":
-    case "parked":
-      return {
-        fill: "fill-warning/20",
-        stroke: "stroke-warning",
-        dashed: false,
-      };
-    case "running":
-    case "open":
-      return {
-        fill: "fill-info/20",
-        stroke: "stroke-info",
-        dashed: false,
-      };
-  }
-}
-
-function nodeToneClasses(node: MemoryGraphNode): {
-  readonly fill: string;
-  readonly stroke: string;
-  readonly dashed: boolean;
-} {
-  switch (node.kind) {
-    case "fact": {
-      if (node.fact.retired) {
-        return {
-          fill: "fill-muted/60",
-          stroke: "stroke-muted-foreground/60",
-          dashed: true,
-        };
-      }
-      switch (node.fact.type) {
-        case "decision":
-          return {
-            fill: "fill-primary/20",
-            stroke: "stroke-primary",
-            dashed: false,
-          };
-        case "project":
-          return {
-            fill: "fill-info/20",
-            stroke: "stroke-info",
-            dashed: false,
-          };
-        case "reference":
-          return {
-            fill: "fill-success/20",
-            stroke: "stroke-success",
-            dashed: false,
-          };
-        case "user":
-          return {
-            fill: "fill-warning/20",
-            stroke: "stroke-warning",
-            dashed: false,
-          };
-      }
-    }
-    case "problem": {
-      switch (node.problem.status) {
-        case "open":
-          return {
-            fill: "fill-destructive/20",
-            stroke: "stroke-destructive",
-            dashed: false,
-          };
-        case "resolved":
-          return {
-            fill: "fill-success/20",
-            stroke: "stroke-success",
-            dashed: false,
-          };
-        case "closed":
-          return {
-            fill: "fill-muted/60",
-            stroke: "stroke-muted-foreground/70",
-            dashed: true,
-          };
-      }
-    }
-    case "attempt": {
-      if (node.attempt.status === "pending") {
-        return {
-          fill: "fill-warning/20",
-          stroke: "stroke-warning",
-          dashed: true,
-        };
-      }
-      switch (node.attempt.verdict) {
-        case "pass":
-          return {
-            fill: "fill-success/20",
-            stroke: "stroke-success",
-            dashed: false,
-          };
-        case "fail":
-          return {
-            fill: "fill-destructive/20",
-            stroke: "stroke-destructive",
-            dashed: false,
-          };
-        case "partial":
-          return {
-            fill: "fill-info/20",
-            stroke: "stroke-info",
-            dashed: false,
-          };
-        default:
-          return {
-            fill: "fill-muted/70",
-            stroke: "stroke-muted-foreground",
-            dashed: false,
-          };
-      }
-    }
-    case "sirke_loop":
-      return {
-        fill: "fill-info/20",
-        stroke: "stroke-info",
-        dashed: false,
-      };
-    case "sirke_record":
-      return sirkeStatusClasses(node.sirkeRecord.status);
-  }
-}
-
-function edgeToneClass(kind: MemoryGraphEdgeKind): {
-  readonly stroke: string;
-  readonly dashArray?: string;
-} {
-  switch (kind) {
-    case "contradicts":
-      return { stroke: "stroke-destructive/75", dashArray: "5 4" };
-    case "supersedes":
-      return { stroke: "stroke-warning/80" };
-    case "belongs_to":
-      return { stroke: "stroke-primary/70" };
-    case "relates_to":
-      return { stroke: "stroke-foreground/45" };
-    case "shared_tag":
-      return { stroke: "stroke-muted-foreground/35", dashArray: "2 4" };
-    case "problem_attempt":
-      return { stroke: "stroke-warning/65" };
-    case "problem_sirke_loop":
-      return { stroke: "stroke-primary/65" };
-    case "sirke_loop_record":
-    case "sirke_record_parent":
-      return { stroke: "stroke-info/65" };
-  }
-}
-
-function edgeShortLabel(edge: MemoryGraphEdge): string {
+function edgeShortLabel(edge: MemoryGraphEdge, labels: MemoryLabels): string {
   if (edge.label && edge.label.trim().length > 0) {
     return truncateLabel(edge.label.trim(), 22);
   }
@@ -279,8 +103,7 @@ function edgeShortLabel(edge: MemoryGraphEdge): string {
     case "supersedes":
     case "contradicts":
     case "belongs_to":
-      return edge.kind.replace("_", " ");
-    case "shared_tag":
+      return labels.edgeType(edge.kind);
     case "problem_attempt":
     case "problem_sirke_loop":
     case "sirke_loop_record":
@@ -309,6 +132,7 @@ export function MemoryGraphCanvas({
   onSelectNode,
 }: MemoryGraphCanvasProps) {
   const gt = useGT();
+  const labels = useMemoryLabels();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragRef = useRef<DragInteraction | null>(null);
@@ -317,7 +141,7 @@ export function MemoryGraphCanvas({
     y: DEFAULT_VIEWPORT.height / 2,
     zoom: 1,
   });
-  const fittedLayoutKeyRef = useRef<string | null>(null);
+  const fittedLayerRef = useRef<string | null>(null);
 
   const [viewport, setViewport] = useState<ViewportSize>(DEFAULT_VIEWPORT);
   const [camera, setCamera] = useState<CameraState>(() => ({
@@ -334,7 +158,7 @@ export function MemoryGraphCanvas({
   );
   if (trackedLayoutKey !== layoutKey) {
     setTrackedLayoutKey(layoutKey);
-    setLayoutState(createMemoryLayoutState(viewModel));
+    setLayoutState(createMemoryLayoutState(viewModel, {}, layoutState));
   }
 
   // Keep cameraRef aligned for wheel/drag handlers without touching refs during render.
@@ -383,14 +207,20 @@ export function MemoryGraphCanvas({
     };
   }, [layoutState]);
 
-  // Fit the camera once per graph topology after its initial settle so nodes start centered in view.
-  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- aligns initial camera viewport to settled graph bounds once per graph topology
+  // Fit the camera once per layer after its first settle. Edits and filters keep the user's view.
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- aligns initial camera viewport to settled graph bounds once per layer
   useEffect(() => {
     if (!layoutState.settled || layoutState.nodes.length === 0) return;
-    if (fittedLayoutKeyRef.current === layoutKey) return;
-    fittedLayoutKeyRef.current = layoutKey;
+    if (fittedLayerRef.current === viewModel.layer) return;
+    fittedLayerRef.current = viewModel.layer;
     setCamera(computeFitCamera(layoutState.bounds, viewport));
-  }, [layoutState.settled, layoutState.bounds, layoutState.nodes.length, layoutKey, viewport]);
+  }, [
+    layoutState.settled,
+    layoutState.bounds,
+    layoutState.nodes.length,
+    viewModel.layer,
+    viewport,
+  ]);
 
   // Non-passive wheel zoom centered on cursor coordinates.
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- registers non-passive wheel listener on the SVG container for cursor-centered zoom
@@ -564,7 +394,7 @@ export function MemoryGraphCanvas({
     >
       <svg
         ref={svgRef}
-        role="img"
+        role="group"
         aria-label={gt`Memory mindmap graph`}
         className="size-full cursor-grab touch-none active:cursor-grabbing"
         onPointerDown={handleCanvasPointerDown}
@@ -602,7 +432,7 @@ export function MemoryGraphCanvas({
                     ? "incident"
                     : "dimmed";
               const tone = edgeToneClass(edge.kind);
-              const label = edgeShortLabel(edge);
+              const label = edgeShortLabel(edge, labels);
               const showLabel =
                 label.length > 0 &&
                 (focusState === "incident" || (!edge.derived && camera.zoom >= 0.85));

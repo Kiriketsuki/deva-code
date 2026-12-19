@@ -1,89 +1,13 @@
+import type { KiokuSirkeAxis } from "@deva/contracts";
+
 import type {
-  KiokuAttempt,
-  KiokuFact,
-  KiokuFactLinkEdgeType,
-  KiokuFactType,
-  KiokuMemoryGraphSnapshot,
-  KiokuProblem,
-  KiokuSirkeAxis,
-  KiokuSirkeLoop,
-  KiokuSirkeRecord,
-} from "@deva/contracts";
-
-export type MemoryGraphLayer = "facts" | "attempts" | "combined";
-
-export interface MemoryGraphFilter {
-  readonly layer: MemoryGraphLayer;
-  readonly query?: string;
-  readonly account?: string;
-  readonly repo?: string;
-  readonly factType?: KiokuFactType | "all";
-  readonly tag?: string;
-  readonly includeRetired?: boolean;
-}
-
-export type MemoryGraphNodeKind = "fact" | "problem" | "attempt" | "sirke_loop" | "sirke_record";
-
-export type MemoryGraphEdgeKind =
-  | KiokuFactLinkEdgeType
-  | "shared_tag"
-  | "problem_attempt"
-  | "problem_sirke_loop"
-  | "sirke_loop_record"
-  | "sirke_record_parent";
-
-interface MemoryGraphNodeBase {
-  readonly id: string;
-  readonly kind: MemoryGraphNodeKind;
-  readonly label: string;
-  readonly subtitle: string;
-  readonly clusterKey: string;
-  readonly radius: number;
-  readonly retired: boolean;
-  readonly depth: number;
-  readonly axis: KiokuSirkeAxis;
-}
-
-export type MemoryGraphNode =
-  | (MemoryGraphNodeBase & { readonly kind: "fact"; readonly fact: KiokuFact })
-  | (MemoryGraphNodeBase & { readonly kind: "problem"; readonly problem: KiokuProblem })
-  | (MemoryGraphNodeBase & { readonly kind: "attempt"; readonly attempt: KiokuAttempt })
-  | (MemoryGraphNodeBase & { readonly kind: "sirke_loop"; readonly sirkeLoop: KiokuSirkeLoop })
-  | (MemoryGraphNodeBase & {
-      readonly kind: "sirke_record";
-      readonly sirkeRecord: KiokuSirkeRecord;
-    });
-
-export interface MemoryGraphEdge {
-  readonly id: string;
-  readonly source: string;
-  readonly target: string;
-  readonly kind: MemoryGraphEdgeKind;
-  readonly weight: number;
-  readonly derived: boolean;
-  readonly label?: string;
-}
-
-export interface MemoryGraphStats {
-  readonly factCount: number;
-  readonly retiredFactCount: number;
-  readonly problemCount: number;
-  readonly attemptCount: number;
-  readonly sirkeLoopCount: number;
-  readonly sirkeRecordCount: number;
-  readonly edgeCount: number;
-}
-
-export interface MemoryGraphViewModel {
-  readonly layer: MemoryGraphLayer;
-  readonly nodes: ReadonlyArray<MemoryGraphNode>;
-  readonly edges: ReadonlyArray<MemoryGraphEdge>;
-  readonly nodeById: ReadonlyMap<string, MemoryGraphNode>;
-  readonly availableAccounts: ReadonlyArray<string>;
-  readonly availableRepos: ReadonlyArray<string>;
-  readonly availableTags: ReadonlyArray<string>;
-  readonly stats: MemoryGraphStats;
-}
+  MemoryGraphEdge,
+  MemoryGraphEdgeKind,
+  MemoryGraphLayer,
+  MemoryGraphNode,
+  MemoryGraphNodeKind,
+  MemoryGraphViewModel,
+} from "./memoryGraphViewModel.ts";
 
 export interface MemoryViewportRect {
   readonly minX: number;
@@ -138,12 +62,6 @@ export interface MemoryCulledViewport {
   readonly visibleNodeIds: ReadonlySet<string>;
 }
 
-export interface MemoryNeighborhood {
-  readonly focusId: string | null;
-  readonly neighborIds: ReadonlySet<string>;
-  readonly edgeIds: ReadonlySet<string>;
-}
-
 const DEFAULT_DAMPING = 0.82;
 const DEFAULT_MAX_ITERATIONS = 240;
 const DEFAULT_REPULSION = 1800;
@@ -154,29 +72,8 @@ const DEFAULT_CELL_SIZE = 180;
 const DEFAULT_SETTLE_DISPLACEMENT = 0.15;
 const DEFAULT_SETTLE_ENERGY = 0.05;
 const SPATIAL_GRID_THRESHOLD = 60;
-const MAX_DERIVED_SHARED_TAG_EDGES = 120;
-const MAX_DERIVED_EDGES_PER_FACT = 2;
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
-
-const SIRKE_AXIS_SECTOR: Readonly<Record<KiokuSirkeAxis, number>> = {
-  A: 0,
-  B: 1,
-  C: 2,
-  D: 3,
-  E: 4,
-  F: 5,
-  "": 0,
-};
-
-function matchesSearchText(fields: ReadonlyArray<string | undefined>, query: string): boolean {
-  if (query.length === 0) return true;
-  for (const field of fields) {
-    if (field !== undefined && field.toLowerCase().includes(query)) {
-      return true;
-    }
-  }
-  return false;
-}
+const WARM_START_ALPHA = 0.35;
 
 function sortedUniqueNonEmpty(values: Iterable<string>): ReadonlyArray<string> {
   const seen = new Set<string>();
@@ -187,453 +84,15 @@ function sortedUniqueNonEmpty(values: Iterable<string>): ReadonlyArray<string> {
   return [...seen].sort((a, b) => a.localeCompare(b));
 }
 
-function clusterKeyForScope(account: string, repo: string, fallback: string): string {
-  const r = repo.trim();
-  if (r.length > 0) return r;
-  const a = account.trim();
-  if (a.length > 0) return a;
-  return fallback;
-}
-
-function undirectedPairKey(a: string, b: string): string {
-  return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
-}
-
-export function buildMemoryGraphViewModel(
-  snapshot: KiokuMemoryGraphSnapshot,
-  filter: MemoryGraphFilter,
-): MemoryGraphViewModel {
-  const availableAccounts = sortedUniqueNonEmpty([
-    ...snapshot.facts.map((fact) => fact.account),
-    ...snapshot.problems.map((problem) => problem.account),
-    ...snapshot.sirkeLoops.map((loop) => loop.account),
-  ]);
-  const availableRepos = sortedUniqueNonEmpty([
-    ...snapshot.facts.map((fact) => fact.repo),
-    ...snapshot.problems.map((problem) => problem.repo),
-    ...snapshot.sirkeLoops.map((loop) => loop.repo),
-  ]);
-  const availableTags = sortedUniqueNonEmpty([
-    ...snapshot.facts.flatMap((fact) => fact.tags),
-    ...snapshot.problems.flatMap((problem) => problem.tags),
-  ]);
-
-  const query = (filter.query ?? "").trim().toLowerCase();
-  const accountFilter = (filter.account ?? "").trim();
-  const repoFilter = (filter.repo ?? "").trim();
-  const tagFilter = (filter.tag ?? "").trim().toLowerCase();
-  const factTypeFilter = filter.factType ?? "all";
-  const includeRetired = filter.includeRetired ?? false;
-
-  const includeFacts = filter.layer === "facts" || filter.layer === "combined";
-  const includeAttempts = filter.layer === "attempts" || filter.layer === "combined";
-
-  const nodes: Array<MemoryGraphNode> = [];
-  const nodeById = new Map<string, MemoryGraphNode>();
-  const includedFacts: Array<KiokuFact> = [];
-
-  let retiredFactCount = 0;
-  let problemCount = 0;
-  let attemptCount = 0;
-  let sirkeLoopCount = 0;
-  let sirkeRecordCount = 0;
-
-  if (includeFacts) {
-    for (const fact of snapshot.facts) {
-      if (!includeRetired && fact.retired) continue;
-      if (accountFilter.length > 0 && fact.account !== accountFilter) continue;
-      if (repoFilter.length > 0 && fact.repo !== repoFilter) continue;
-      if (factTypeFilter !== "all" && fact.type !== factTypeFilter) continue;
-      if (tagFilter.length > 0 && !fact.tags.some((tag) => tag.toLowerCase() === tagFilter)) {
-        continue;
-      }
-      if (
-        !matchesSearchText(
-          [fact.id, fact.title, fact.body, fact.type, fact.account, fact.repo, ...fact.tags],
-          query,
-        )
-      ) {
-        continue;
-      }
-
-      includedFacts.push(fact);
-      if (fact.retired) retiredFactCount += 1;
-      const node: MemoryGraphNode = {
-        id: fact.id,
-        kind: "fact",
-        label: fact.title,
-        subtitle: fact.repo || fact.account || fact.type,
-        clusterKey: clusterKeyForScope(fact.account, fact.repo, fact.type),
-        radius: fact.type === "decision" ? 18 : 15,
-        retired: fact.retired,
-        depth: 0,
-        axis: "",
-        fact,
-      };
-      nodes.push(node);
-      nodeById.set(node.id, node);
-    }
-  }
-
-  if (includeAttempts) {
-    const attemptsByProblem = new Map<string, Array<KiokuAttempt>>();
-    for (const attempt of snapshot.attempts) {
-      const list = attemptsByProblem.get(attempt.problem_id);
-      if (list === undefined) {
-        attemptsByProblem.set(attempt.problem_id, [attempt]);
-      } else {
-        list.push(attempt);
-      }
-    }
-
-    const recordsByLoop = new Map<string, Array<KiokuSirkeRecord>>();
-    for (const record of snapshot.sirkeRecords) {
-      const list = recordsByLoop.get(record.sirke_id);
-      if (list === undefined) {
-        recordsByLoop.set(record.sirke_id, [record]);
-      } else {
-        list.push(record);
-      }
-    }
-
-    const loopsByProblem = new Map<string, Array<KiokuSirkeLoop>>();
-    const standaloneLoops: Array<KiokuSirkeLoop> = [];
-    for (const loop of snapshot.sirkeLoops) {
-      if (loop.problem_id === undefined) {
-        standaloneLoops.push(loop);
-      } else {
-        const list = loopsByProblem.get(loop.problem_id);
-        if (list === undefined) {
-          loopsByProblem.set(loop.problem_id, [loop]);
-        } else {
-          list.push(loop);
-        }
-      }
-    }
-
-    const recordMatchesQuery = (record: KiokuSirkeRecord) =>
-      matchesSearchText(
-        [
-          record.id,
-          record.op,
-          record.kind,
-          record.axis,
-          record.axis_label,
-          record.status,
-          record.author,
-          record.summary,
-          record.assumption,
-          ...record.findings,
-          ...record.evidence,
-        ],
-        query,
-      );
-
-    const loopMatchesQuery = (loop: KiokuSirkeLoop) =>
-      matchesSearchText(
-        [loop.id, loop.slug, loop.title, loop.status, loop.author, loop.summary],
-        query,
-      ) || (recordsByLoop.get(loop.id) ?? []).some(recordMatchesQuery);
-
-    const attemptMatchesQuery = (attempt: KiokuAttempt) =>
-      matchesSearchText(
-        [
-          attempt.id,
-          attempt.author,
-          attempt.prediction,
-          attempt.status,
-          attempt.judge,
-          attempt.verdict,
-          attempt.evidence,
-        ],
-        query,
-      );
-
-    const addLoopAndRecords = (loop: KiokuSirkeLoop, forceIncludeAllChildren: boolean) => {
-      if (nodeById.has(loop.id)) return;
-      const loopNode: MemoryGraphNode = {
-        id: loop.id,
-        kind: "sirke_loop",
-        label: loop.title,
-        subtitle: `${loop.status} · ${loop.slug}`,
-        clusterKey: clusterKeyForScope(loop.account, loop.repo, loop.id),
-        radius: 17,
-        retired: false,
-        depth: 0,
-        axis: "",
-        sirkeLoop: loop,
-      };
-      nodes.push(loopNode);
-      nodeById.set(loopNode.id, loopNode);
-      sirkeLoopCount += 1;
-
-      const records = recordsByLoop.get(loop.id) ?? [];
-      const selfMatches =
-        forceIncludeAllChildren ||
-        query.length === 0 ||
-        matchesSearchText(
-          [loop.id, loop.slug, loop.title, loop.status, loop.author, loop.summary],
-          query,
-        );
-      const matchedRecordIds = new Set<string>();
-      for (const record of records) {
-        if (selfMatches || recordMatchesQuery(record)) {
-          matchedRecordIds.add(record.id);
-        }
-      }
-      // Keep parent chains intact so filtered Sirke records stay connected to their loop.
-      const recordById = new Map(records.map((record) => [record.id, record]));
-      for (const id of Array.from(matchedRecordIds)) {
-        let cursor = recordById.get(id)?.parent_record_id;
-        while (cursor !== undefined && !matchedRecordIds.has(cursor)) {
-          matchedRecordIds.add(cursor);
-          cursor = recordById.get(cursor)?.parent_record_id;
-        }
-      }
-
-      for (const record of records) {
-        if (!matchedRecordIds.has(record.id) || nodeById.has(record.id)) continue;
-        const axisTag = record.axis
-          ? `${record.axis}${record.axis_label ? `·${record.axis_label}` : ""}`
-          : record.kind;
-        const recordNode: MemoryGraphNode = {
-          id: record.id,
-          kind: "sirke_record",
-          label: record.summary || record.id,
-          subtitle: `${axisTag} · ${record.status}`,
-          clusterKey: loop.id,
-          radius: record.status === "winner" ? 15 : 12,
-          retired: record.status === "pruned",
-          depth: record.depth,
-          axis: record.axis,
-          sirkeRecord: record,
-        };
-        nodes.push(recordNode);
-        nodeById.set(recordNode.id, recordNode);
-        sirkeRecordCount += 1;
-      }
-    };
-
-    for (const problem of snapshot.problems) {
-      if (accountFilter.length > 0 && problem.account !== accountFilter) continue;
-      if (repoFilter.length > 0 && problem.repo !== repoFilter) continue;
-      if (tagFilter.length > 0 && !problem.tags.some((tag) => tag.toLowerCase() === tagFilter)) {
-        continue;
-      }
-
-      const problemAttempts = attemptsByProblem.get(problem.id) ?? [];
-      const problemLoops = loopsByProblem.get(problem.id) ?? [];
-      const problemDirectlyMatches = matchesSearchText(
-        [
-          problem.id,
-          problem.slug,
-          problem.title,
-          problem.root_cause,
-          problem.status,
-          problem.account,
-          problem.repo,
-          ...problem.aliases,
-          ...problem.tags,
-        ],
-        query,
-      );
-      const anyChildMatches =
-        query.length === 0 ||
-        problemAttempts.some(attemptMatchesQuery) ||
-        problemLoops.some(loopMatchesQuery);
-
-      if (!problemDirectlyMatches && !anyChildMatches) continue;
-
-      const problemNode: MemoryGraphNode = {
-        id: problem.id,
-        kind: "problem",
-        label: problem.title,
-        subtitle: `${problem.status} · ${problem.slug}`,
-        clusterKey: clusterKeyForScope(problem.account, problem.repo, problem.id),
-        radius: 22,
-        retired: problem.status === "closed",
-        depth: 0,
-        axis: "",
-        problem,
-      };
-      nodes.push(problemNode);
-      nodeById.set(problemNode.id, problemNode);
-      problemCount += 1;
-
-      for (const attempt of problemAttempts) {
-        if (!problemDirectlyMatches && query.length > 0 && !attemptMatchesQuery(attempt)) continue;
-        if (nodeById.has(attempt.id)) continue;
-        const attemptNode: MemoryGraphNode = {
-          id: attempt.id,
-          kind: "attempt",
-          label: attempt.prediction || attempt.id,
-          subtitle: attempt.verdict ? `${attempt.status} · ${attempt.verdict}` : attempt.status,
-          clusterKey: problem.id,
-          radius: 13,
-          retired: false,
-          depth: 1,
-          axis: "",
-          attempt,
-        };
-        nodes.push(attemptNode);
-        nodeById.set(attemptNode.id, attemptNode);
-        attemptCount += 1;
-      }
-
-      for (const loop of problemLoops) {
-        if (!problemDirectlyMatches && query.length > 0 && !loopMatchesQuery(loop)) continue;
-        addLoopAndRecords(loop, problemDirectlyMatches);
-      }
-    }
-
-    for (const loop of standaloneLoops) {
-      if (accountFilter.length > 0 && loop.account !== accountFilter) continue;
-      if (repoFilter.length > 0 && loop.repo !== repoFilter) continue;
-      if (tagFilter.length > 0) continue;
-      if (query.length > 0 && !loopMatchesQuery(loop)) continue;
-      addLoopAndRecords(loop, false);
-    }
-  }
-
-  const edges: Array<MemoryGraphEdge> = [];
-  const explicitPairs = new Set<string>();
-
-  for (const link of snapshot.factLinks) {
-    if (!nodeById.has(link.from_id) || !nodeById.has(link.to_id)) continue;
-    explicitPairs.add(undirectedPairKey(link.from_id, link.to_id));
-    edges.push({
-      id: `link:${link.from_id}->${link.to_id}:${link.edge_type}`,
-      source: link.from_id,
-      target: link.to_id,
-      kind: link.edge_type,
-      weight: link.weight,
-      derived: false,
-      ...(link.note === undefined ? {} : { label: link.note }),
-    });
-  }
-
-  if (includeFacts && includedFacts.length > 1) {
-    const factsByTag = new Map<string, Array<KiokuFact>>();
-    for (const fact of includedFacts) {
-      for (const rawTag of fact.tags) {
-        const tag = rawTag.trim().toLowerCase();
-        if (tag.length === 0) continue;
-        const bucket = factsByTag.get(tag);
-        if (bucket === undefined) {
-          factsByTag.set(tag, [fact]);
-        } else {
-          bucket.push(fact);
-        }
-      }
-    }
-
-    const derivedDegree = new Map<string, number>();
-    const derivedPairs = new Set<string>();
-    const sortedTags = [...factsByTag.keys()].sort((a, b) => a.localeCompare(b));
-    let derivedCount = 0;
-
-    for (const tag of sortedTags) {
-      if (derivedCount >= MAX_DERIVED_SHARED_TAG_EDGES) break;
-      const tagged = factsByTag.get(tag)!;
-      if (tagged.length < 2) continue;
-      const ordered = [...tagged].sort((a, b) => a.id.localeCompare(b.id));
-      for (let i = 0; i < ordered.length - 1; i += 1) {
-        if (derivedCount >= MAX_DERIVED_SHARED_TAG_EDGES) break;
-        const a = ordered[i]!;
-        const b = ordered[i + 1]!;
-        const pair = undirectedPairKey(a.id, b.id);
-        if (explicitPairs.has(pair) || derivedPairs.has(pair)) continue;
-        const degA = derivedDegree.get(a.id) ?? 0;
-        const degB = derivedDegree.get(b.id) ?? 0;
-        if (degA >= MAX_DERIVED_EDGES_PER_FACT || degB >= MAX_DERIVED_EDGES_PER_FACT) continue;
-        derivedPairs.add(pair);
-        derivedDegree.set(a.id, degA + 1);
-        derivedDegree.set(b.id, degB + 1);
-        derivedCount += 1;
-        edges.push({
-          id: `tag:${a.id}->${b.id}:${tag}`,
-          source: a.id,
-          target: b.id,
-          kind: "shared_tag",
-          weight: 0.35,
-          derived: true,
-          label: tag,
-        });
-      }
-    }
-  }
-
-  if (includeAttempts) {
-    for (const attempt of snapshot.attempts) {
-      if (!nodeById.has(attempt.problem_id) || !nodeById.has(attempt.id)) continue;
-      edges.push({
-        id: `pa:${attempt.problem_id}->${attempt.id}`,
-        source: attempt.problem_id,
-        target: attempt.id,
-        kind: "problem_attempt",
-        weight: 1.0,
-        derived: false,
-      });
-    }
-
-    for (const loop of snapshot.sirkeLoops) {
-      if (loop.problem_id !== undefined && nodeById.has(loop.problem_id) && nodeById.has(loop.id)) {
-        edges.push({
-          id: `ps:${loop.problem_id}->${loop.id}`,
-          source: loop.problem_id,
-          target: loop.id,
-          kind: "problem_sirke_loop",
-          weight: 1.1,
-          derived: false,
-        });
-      }
-    }
-
-    for (const record of snapshot.sirkeRecords) {
-      if (!nodeById.has(record.id)) continue;
-      if (record.parent_record_id !== undefined && nodeById.has(record.parent_record_id)) {
-        edges.push({
-          id: `srp:${record.parent_record_id}->${record.id}`,
-          source: record.parent_record_id,
-          target: record.id,
-          kind: "sirke_record_parent",
-          weight: 1.0,
-          derived: false,
-          ...(record.axis ? { label: record.axis } : {}),
-        });
-      } else if (nodeById.has(record.sirke_id)) {
-        edges.push({
-          id: `slr:${record.sirke_id}->${record.id}`,
-          source: record.sirke_id,
-          target: record.id,
-          kind: "sirke_loop_record",
-          weight: 1.0,
-          derived: false,
-          ...(record.axis ? { label: record.axis } : {}),
-        });
-      }
-    }
-  }
-
-  return {
-    layer: filter.layer,
-    nodes,
-    edges,
-    nodeById,
-    availableAccounts,
-    availableRepos,
-    availableTags,
-    stats: {
-      factCount: includedFacts.length,
-      retiredFactCount,
-      problemCount,
-      attemptCount,
-      sirkeLoopCount,
-      sirkeRecordCount,
-      edgeCount: edges.length,
-    },
-  };
-}
+const SIRKE_AXIS_SECTOR: Readonly<Record<KiokuSirkeAxis, number>> = {
+  A: 0,
+  B: 1,
+  C: 2,
+  D: 3,
+  E: 4,
+  F: 5,
+  "": 0,
+};
 
 function hashStringUnit(value: string): number {
   let hash = 2166136261;
@@ -671,8 +130,6 @@ function springRestLength(kind: MemoryGraphEdgeKind, baseLength: number): number
       return baseLength * 0.88;
     case "problem_sirke_loop":
       return baseLength * 1.2;
-    case "shared_tag":
-      return baseLength * 1.35;
     case "relates_to":
     case "supersedes":
     case "contradicts":
@@ -681,9 +138,14 @@ function springRestLength(kind: MemoryGraphEdgeKind, baseLength: number): number
   }
 }
 
+/**
+ * Builds the first layout for a view model. Pass `previous` to keep the position and pin of
+ * every node that is still present, so an edit does not undo the user's dragged layout.
+ */
 export function createMemoryLayoutState(
   viewModel: MemoryGraphViewModel,
   options: MemoryLayoutOptions = {},
+  previous?: MemoryLayoutState,
 ): MemoryLayoutState {
   const maxIterations = options.maxIterations ?? DEFAULT_MAX_ITERATIONS;
   const nodeIndexById = new Map<string, number>();
@@ -725,7 +187,7 @@ export function createMemoryLayoutState(
   // 2. Place Problem hubs & standalone Sirke loops radially for `attempts` / `combined`.
   const problemNodes = viewModel.nodes.filter((node) => node.kind === "problem");
   const standaloneLoopNodes = viewModel.nodes.filter(
-    (node) => node.kind === "sirke_loop" && node.sirkeLoop.problem_id === undefined,
+    (node) => node.kind === "sirke_loop" && node.sirkeLoop.problemId === null,
   );
   const hubOffsetX = viewModel.layer === "combined" && factClusterKeys.length > 0 ? 340 : 0;
   const hubNodes = [...problemNodes, ...standaloneLoopNodes];
@@ -744,13 +206,13 @@ export function createMemoryLayoutState(
   const loopsByProblem = new Map<string, Array<MemoryGraphNode>>();
   for (const node of viewModel.nodes) {
     if (node.kind === "attempt") {
-      const list = attemptsByProblem.get(node.attempt.problem_id) ?? [];
+      const list = attemptsByProblem.get(node.attempt.problem) ?? [];
       list.push(node);
-      attemptsByProblem.set(node.attempt.problem_id, list);
-    } else if (node.kind === "sirke_loop" && node.sirkeLoop.problem_id !== undefined) {
-      const list = loopsByProblem.get(node.sirkeLoop.problem_id) ?? [];
+      attemptsByProblem.set(node.attempt.problem, list);
+    } else if (node.kind === "sirke_loop" && node.sirkeLoop.problemId !== null) {
+      const list = loopsByProblem.get(node.sirkeLoop.problemId) ?? [];
       list.push(node);
-      loopsByProblem.set(node.sirkeLoop.problem_id, list);
+      loopsByProblem.set(node.sirkeLoop.problemId, list);
     }
   }
 
@@ -785,9 +247,9 @@ export function createMemoryLayoutState(
   >();
   for (const node of viewModel.nodes) {
     if (node.kind !== "sirke_record") continue;
-    const list = recordsByLoop.get(node.sirkeRecord.sirke_id) ?? [];
+    const list = recordsByLoop.get(node.sirkeRecord.sirkeId) ?? [];
     list.push(node);
-    recordsByLoop.set(node.sirkeRecord.sirke_id, list);
+    recordsByLoop.set(node.sirkeRecord.sirkeId, list);
   }
 
   for (const [loopId, records] of recordsByLoop) {
@@ -852,18 +314,35 @@ export function createMemoryLayoutState(
     };
   });
 
+  // 6. Carry over positions of nodes that survive an edit or a filter change. Only new nodes
+  // take the seeded spot, and a warm start needs less energy than a cold one.
+  const previousIndex =
+    previous !== undefined && previous.layer === viewModel.layer ? previous.nodeIndexById : null;
+  let carried = 0;
+  const placedNodes =
+    previous === undefined || previousIndex === null
+      ? layoutNodes
+      : layoutNodes.map((node) => {
+          const index = previousIndex.get(node.id);
+          const before = index === undefined ? undefined : previous.nodes[index];
+          if (before === undefined) return node;
+          carried += 1;
+          return { ...node, x: before.x, y: before.y, pinned: before.pinned };
+        });
+  const warm = carried > 0;
+
   return {
     layer: viewModel.layer,
-    nodes: layoutNodes,
+    nodes: placedNodes,
     nodeIndexById,
     edges: viewModel.edges,
     iteration: 0,
     maxIterations,
-    alpha: 1.0,
+    alpha: warm ? WARM_START_ALPHA : 1.0,
     kineticEnergy: 1.0,
     maxDisplacement: 1.0,
     settled: false,
-    bounds: computeBounds(layoutNodes),
+    bounds: computeBounds(placedNodes),
   };
 }
 
@@ -1154,25 +633,4 @@ export function cullMemoryLayoutViewport(
     edges: visibleEdges,
     visibleNodeIds,
   };
-}
-
-export function getMemoryNodeNeighborhood(
-  edges: ReadonlyArray<MemoryGraphEdge>,
-  focusNodeId: string | null,
-): MemoryNeighborhood {
-  const neighborIds = new Set<string>();
-  const edgeIds = new Set<string>();
-  if (focusNodeId === null) {
-    return { focusId: null, neighborIds, edgeIds };
-  }
-  for (const edge of edges) {
-    if (edge.source === focusNodeId) {
-      neighborIds.add(edge.target);
-      edgeIds.add(edge.id);
-    } else if (edge.target === focusNodeId) {
-      neighborIds.add(edge.source);
-      edgeIds.add(edge.id);
-    }
-  }
-  return { focusId: focusNodeId, neighborIds, edgeIds };
 }

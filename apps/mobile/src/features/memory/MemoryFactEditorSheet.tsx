@@ -1,11 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  KiokuFact,
-  KiokuFactLink,
-  KiokuFactLinkEdgeType,
-  KiokuFactType,
-  KiokuMemoryGraphSnapshot,
+import { isMemoryFactRetired, memoryFactLabel } from "@deva/client-runtime/state/memoryGraph";
+import {
+  KiokuFactId,
+  KiokuLinkEndpointId,
+  type EnvironmentId,
+  type KiokuFact,
+  type KiokuFactLink,
+  type KiokuFactLinkEdgeType,
+  type KiokuMemoryGraphSnapshot,
 } from "@deva/contracts";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useState } from "react";
@@ -28,6 +30,7 @@ import {
   FACT_TYPE_LABELS,
   LINK_EDGE_TYPE_LABELS,
   linksForMemoryNode,
+  memoryEnumLabel,
   MEMORY_FACT_TYPES,
   MEMORY_LINK_EDGE_TYPES,
 } from "./memoryHelpers";
@@ -56,18 +59,18 @@ export function MemoryFactEditorSheet(props: MemoryFactEditorSheetProps) {
   const linkFacts = useAtomCommand(memoryGraph.linkFacts, { reportFailure: false });
   const unlinkFacts = useAtomCommand(memoryGraph.unlinkFacts, { reportFailure: false });
 
-  const [title, setTitle] = useState(editingFact?.title ?? "");
+  const [name, setName] = useState(editingFact === null ? "" : memoryFactLabel(editingFact));
+  const [description, setDescription] = useState(editingFact?.description ?? "");
   const [body, setBody] = useState(editingFact?.body ?? "");
-  const [factType, setFactType] = useState<KiokuFactType>(editingFact?.type ?? "project");
+  const [factType, setFactType] = useState<string>(editingFact?.type ?? "project");
   const [account, setAccount] = useState(
     editingFact?.account ?? props.defaultAccount ?? props.snapshot.scope.account ?? "",
   );
   const [repo, setRepo] = useState(
     editingFact?.repo ?? props.defaultRepo ?? props.snapshot.scope.repo ?? "",
   );
-  const [tags, setTags] = useState<readonly string[]>(editingFact?.tags ?? []);
-  const [tagDraft, setTagDraft] = useState("");
-  const [retired, setRetired] = useState(editingFact?.retired ?? false);
+  const [retired, setRetired] = useState(editingFact !== null && isMemoryFactRetired(editingFact));
+  const [retireReason, setRetireReason] = useState("");
 
   const linkTargets =
     editingFact !== null ? collectLinkTargetOptions(props.snapshot, editingFact.id) : [];
@@ -90,74 +93,99 @@ export function MemoryFactEditorSheet(props: MemoryFactEditorSheetProps) {
     isBusy,
   });
 
-  const addTag = () => {
-    if (!canUpsert || isBusy) return;
-    const cleaned = tagDraft.trim();
-    if (cleaned.length === 0) return;
-    if (!tags.includes(cleaned)) {
-      setTags([...tags, cleaned]);
+  const writeFact = async (
+    target: {
+      readonly id?: string | undefined;
+      readonly name: string;
+      readonly description: string;
+      readonly type: string;
+      readonly account: string;
+      readonly repo: string;
+    },
+    nextBody: string,
+  ) => {
+    const writeType = MEMORY_FACT_TYPES.find((candidate) => candidate === target.type);
+    if (writeType === undefined) {
+      setError(gt`This fact type cannot be written. Pick user, project, reference or decision.`);
+      return false;
     }
-    setTagDraft("");
-  };
-
-  const removeTag = (tagToRemove: string) => {
-    if (!canUpsert || isBusy) return;
-    setTags(tags.filter((tag) => tag !== tagToRemove));
+    const trimmedDescription = target.description.trim();
+    setError(null);
+    const result = await upsertFact({
+      environmentId: props.environmentId,
+      input: {
+        ...(target.id === undefined ? {} : { id: KiokuFactId.make(target.id) }),
+        type: writeType,
+        name: target.name.trim(),
+        ...(trimmedDescription.length === 0 ? {} : { description: trimmedDescription }),
+        body: nextBody,
+        account: target.account.trim(),
+        repo: target.repo.trim(),
+      },
+    });
+    const errorMessage = extractMemoryCommandError(result, m, gt`Could not save fact.`);
+    if (errorMessage !== null) {
+      setError(errorMessage);
+      return false;
+    }
+    return true;
   };
 
   const handleSave = async () => {
     if (!canUpsert || isBusy) return;
-    const trimmedTitle = title.trim();
-    if (trimmedTitle.length === 0) {
-      setError(gt`Fact title is required.`);
+    if (name.trim().length === 0) {
+      setError(gt`Fact name is required.`);
       return;
     }
-    setError(null);
     setBusyAction("save");
-    const result = await upsertFact({
-      environmentId: props.environmentId,
-      input: {
-        ...(editingFact === null ? {} : { id: editingFact.id }),
-        title: trimmedTitle,
-        body,
-        type: factType,
-        account: account.trim(),
-        repo: repo.trim(),
-        tags: [...tags],
-      },
-    });
+    const saved = await writeFact(
+      { id: editingFact?.id, name, description, type: factType, account, repo },
+      body,
+    );
     setBusyAction(null);
-    const errorMessage = extractMemoryCommandError(result, m, gt`Could not save fact.`);
-    if (errorMessage !== null) {
-      setError(errorMessage);
-      return;
-    }
-    props.onClose();
+    if (saved) props.onClose();
   };
 
-  const handleToggleRetire = async () => {
+  const handleRetire = async () => {
     if (editingFact === null || !canRetire || isBusy) return;
-    const nextRetired = !retired;
+    const reason = retireReason.trim();
+    if (reason.length === 0) {
+      setError(gt`A reason is required to retire a fact.`);
+      return;
+    }
     setError(null);
     setBusyAction("retire");
     const result = await retireFact({
       environmentId: props.environmentId,
-      input: {
-        id: editingFact.id,
-        retired: nextRetired,
-      },
+      input: { id: KiokuFactId.make(editingFact.id), reason },
     });
     setBusyAction(null);
-    const errorMessage = extractMemoryCommandError(
-      result,
-      m,
-      nextRetired ? gt`Could not retire fact.` : gt`Could not restore fact.`,
-    );
+    const errorMessage = extractMemoryCommandError(result, m, gt`Could not retire fact.`);
     if (errorMessage !== null) {
       setError(errorMessage);
       return;
     }
-    setRetired(nextRetired);
+    setRetireReason("");
+    setRetired(true);
+  };
+
+  // The wire has no unretire call. A new upsert of the same id clears the retire reason.
+  const handleUnretire = async () => {
+    if (editingFact === null || !canUpsert || isBusy) return;
+    setBusyAction("retire");
+    const restored = await writeFact(
+      {
+        id: editingFact.id,
+        name: memoryFactLabel(editingFact),
+        description: editingFact.description ?? "",
+        type: editingFact.type,
+        account: editingFact.account,
+        repo: editingFact.repo,
+      },
+      editingFact.body,
+    );
+    setBusyAction(null);
+    if (restored) setRetired(false);
   };
 
   const handleAddLink = async () => {
@@ -173,9 +201,9 @@ export function MemoryFactEditorSheet(props: MemoryFactEditorSheetProps) {
     const result = await linkFacts({
       environmentId: props.environmentId,
       input: {
-        from_id: editingFact.id,
-        to_id: targetId,
-        edge_type: linkEdgeType,
+        fromId: KiokuLinkEndpointId.make(editingFact.id),
+        toId: KiokuLinkEndpointId.make(targetId),
+        edgeType: linkEdgeType,
         ...(trimmedNote.length > 0 ? { note: trimmedNote } : {}),
         account: account.trim(),
         repo: repo.trim(),
@@ -197,9 +225,9 @@ export function MemoryFactEditorSheet(props: MemoryFactEditorSheetProps) {
     const result = await unlinkFacts({
       environmentId: props.environmentId,
       input: {
-        from_id: link.from_id,
-        to_id: link.to_id,
-        edge_type: link.edge_type,
+        fromId: KiokuLinkEndpointId.make(link.fromId),
+        toId: KiokuLinkEndpointId.make(link.toId),
+        edgeType: link.edgeType,
       },
     });
     setBusyAction(null);
@@ -241,24 +269,55 @@ export function MemoryFactEditorSheet(props: MemoryFactEditorSheetProps) {
               icon={retired ? "arrow.uturn.backward" : "archivebox"}
               tone={retired ? "secondary" : "danger"}
               size="compact"
-              disabled={!access.canToggleRetire}
+              disabled={
+                retired
+                  ? !canUpsert || isBusy
+                  : !access.canToggleRetire || retireReason.trim().length === 0
+              }
               loading={busyAction === "retire"}
-              onPress={() => void handleToggleRetire()}
+              onPress={() => void (retired ? handleUnretire() : handleRetire())}
             />
           </View>
+        ) : null}
+
+        {editingFact !== null && !retired ? (
+          <TextInput
+            accessibilityLabel={gt`Retire reason`}
+            value={retireReason}
+            readOnly={!canRetire || isBusy}
+            onChangeText={setRetireReason}
+            placeholder={gt`Reason for retiring this fact`}
+            placeholderTextColorClassName="accent-placeholder"
+            className="min-h-10 rounded-xl border border-input-border bg-input px-3 font-sans text-base text-foreground"
+          />
         ) : null}
 
         <View className="overflow-hidden rounded-[22px] bg-grouped-card">
           <View className="gap-1.5 px-4 py-3">
             <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
-              <T>Title</T>
+              <T>Name</T>
             </Text>
             <TextInput
-              accessibilityLabel={gt`Fact title`}
-              value={title}
+              accessibilityLabel={gt`Fact name`}
+              value={name}
               readOnly={!canUpsert || isBusy}
-              onChangeText={setTitle}
-              placeholder={gt`Short summary of the fact`}
+              onChangeText={setName}
+              placeholder={gt`Short name of the fact`}
+              placeholderTextColorClassName="accent-placeholder"
+              className="min-h-9 font-sans text-base text-foreground"
+            />
+          </View>
+
+          <View className="gap-1.5 border-t border-border-subtle px-4 py-3">
+            <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+              <T>Description</T>
+            </Text>
+            <TextInput
+              accessibilityLabel={gt`Fact description`}
+              value={description}
+              readOnly={!canUpsert || isBusy}
+              onChangeText={setDescription}
+              placeholder={gt`One-line summary (optional)`}
               placeholderTextColorClassName="accent-placeholder"
               className="min-h-9 font-sans text-base text-foreground"
             />
@@ -286,10 +345,13 @@ export function MemoryFactEditorSheet(props: MemoryFactEditorSheetProps) {
               <T>Type</T>
             </Text>
             <View className="flex-row flex-wrap gap-2">
-              {MEMORY_FACT_TYPES.map((candidate) => (
+              {(MEMORY_FACT_TYPES.some((candidate) => candidate === factType)
+                ? MEMORY_FACT_TYPES.map(String)
+                : [factType, ...MEMORY_FACT_TYPES.map(String)]
+              ).map((candidate) => (
                 <Chip
                   key={candidate}
-                  label={m(FACT_TYPE_LABELS[candidate])}
+                  label={memoryEnumLabel(FACT_TYPE_LABELS, candidate, m)}
                   selected={factType === candidate}
                   disabled={!canUpsert || isBusy}
                   onPress={() => setFactType(candidate)}
@@ -334,52 +396,6 @@ export function MemoryFactEditorSheet(props: MemoryFactEditorSheetProps) {
           </View>
         </View>
 
-        <View className="gap-2.5 rounded-[22px] bg-grouped-card px-4 py-3.5">
-          <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
-            <T>Tags</T>
-          </Text>
-          {tags.length > 0 ? (
-            <View className="flex-row flex-wrap gap-1.5">
-              {tags.map((tag) => (
-                <Chip
-                  key={tag}
-                  label={tag}
-                  size="small"
-                  trailingIcon={canUpsert ? "xmark" : undefined}
-                  accessibilityLabel={canUpsert ? gt`Remove tag ${{ tag }}` : gt`Tag ${{ tag }}`}
-                  disabled={!canUpsert || isBusy}
-                  onPress={canUpsert ? () => removeTag(tag) : undefined}
-                />
-              ))}
-            </View>
-          ) : (
-            <Text textRole="footnote" className="text-foreground-muted">
-              <T>No tags yet.</T>
-            </Text>
-          )}
-          <View className="flex-row items-center gap-2">
-            <TextInput
-              accessibilityLabel={gt`New tag`}
-              value={tagDraft}
-              readOnly={!canUpsert || isBusy}
-              onChangeText={setTagDraft}
-              onSubmitEditing={addTag}
-              autoCapitalize="none"
-              autoCorrect={false}
-              placeholder={gt`Add tag`}
-              placeholderTextColorClassName="accent-placeholder"
-              className="min-h-10 flex-1 rounded-xl border border-input-border bg-input px-3 font-sans text-base text-foreground"
-            />
-            <Button
-              label={gt`Add`}
-              icon="plus"
-              size="compact"
-              disabled={!canUpsert || isBusy || tagDraft.trim().length === 0}
-              onPress={addTag}
-            />
-          </View>
-        </View>
-
         <Button
           label={editingFact !== null ? gt`Save fact` : gt`Create fact`}
           tone="primary"
@@ -397,7 +413,7 @@ export function MemoryFactEditorSheet(props: MemoryFactEditorSheetProps) {
             {existingLinks.length > 0 ? (
               <View className="gap-2">
                 {existingLinks.map((link) => {
-                  const key = `${link.from_id}:${link.edge_type}:${link.to_id}`;
+                  const key = `${link.fromId}:${link.edgeType}:${link.toId}`;
                   return (
                     <View
                       key={key}
@@ -406,9 +422,9 @@ export function MemoryFactEditorSheet(props: MemoryFactEditorSheetProps) {
                       <View className="min-w-0 flex-1 gap-0.5">
                         <Text textRole="footnote" className="font-t3-medium text-foreground">
                           <T>
-                            <Var>{link.from_id}</Var> ·{" "}
-                            <Var>{m(LINK_EDGE_TYPE_LABELS[link.edge_type])}</Var> ·{" "}
-                            <Var>{link.to_id}</Var>
+                            <Var>{link.fromId}</Var> ·{" "}
+                            <Var>{memoryEnumLabel(LINK_EDGE_TYPE_LABELS, link.edgeType, m)}</Var> ·{" "}
+                            <Var>{link.toId}</Var>
                           </T>
                         </Text>
                         {link.note ? (
@@ -419,7 +435,7 @@ export function MemoryFactEditorSheet(props: MemoryFactEditorSheetProps) {
                       </View>
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel={gt`Remove link ${{ from: link.from_id }} to ${{ to: link.to_id }}`}
+                        accessibilityLabel={gt`Remove link ${{ from: link.fromId }} to ${{ to: link.toId }}`}
                         disabled={!access.canRemoveLink}
                         onPress={() => void handleRemoveLink(link)}
                         hitSlop={8}
@@ -454,7 +470,7 @@ export function MemoryFactEditorSheet(props: MemoryFactEditorSheetProps) {
                   {MEMORY_LINK_EDGE_TYPES.map((edgeType) => (
                     <Chip
                       key={edgeType}
-                      label={m(LINK_EDGE_TYPE_LABELS[edgeType])}
+                      label={memoryEnumLabel(LINK_EDGE_TYPE_LABELS, edgeType, m)}
                       size="small"
                       selected={linkEdgeType === edgeType}
                       disabled={!canLink || isBusy}

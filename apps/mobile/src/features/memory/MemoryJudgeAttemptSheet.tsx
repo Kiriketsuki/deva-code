@@ -1,9 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  KiokuAttempt,
-  KiokuAttemptVerdict,
-  KiokuProblem,
+import { memoryAttemptLabel, memoryProblemLabel } from "@deva/client-runtime/state/memoryGraph";
+import {
+  KiokuAttemptId,
+  KiokuProblemId,
+  type EnvironmentId,
+  type KiokuAttempt,
+  type KiokuProblem,
 } from "@deva/contracts";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useState } from "react";
@@ -18,12 +20,7 @@ import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { memoryGraph } from "../../state/memoryGraph";
 import { useAtomCommand } from "../../state/use-atom-command";
-import {
-  extractMemoryCommandError,
-  MEMORY_ATTEMPT_VERDICTS,
-  validateJudgeSubmission,
-  VERDICT_LABELS,
-} from "./memoryHelpers";
+import { extractMemoryCommandError, validateJudgeSubmission } from "./memoryHelpers";
 
 export interface MemoryJudgeAttemptSheetProps {
   readonly environmentId: EnvironmentId;
@@ -39,10 +36,11 @@ export function MemoryJudgeAttemptSheet(props: MemoryJudgeAttemptSheetProps) {
   const observeAttempt = useAtomCommand(memoryGraph.observeAttempt, { reportFailure: false });
 
   const [judge, setJudge] = useState("human");
-  const [verdict, setVerdict] = useState<KiokuAttemptVerdict>("pass");
   const [evidence, setEvidence] = useState("");
   const [passedRaw, setPassedRaw] = useState("");
   const [totalRaw, setTotalRaw] = useState("");
+  const [fixedRaw, setFixedRaw] = useState("");
+  const [missedRaw, setMissedRaw] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -54,6 +52,8 @@ export function MemoryJudgeAttemptSheet(props: MemoryJudgeAttemptSheetProps) {
       evidence,
       passedRaw,
       totalRaw,
+      fixedRaw,
+      missedRaw,
     });
     if (!validation.ok) {
       switch (validation.issue) {
@@ -69,10 +69,10 @@ export function MemoryJudgeAttemptSheet(props: MemoryJudgeAttemptSheetProps) {
           setError(gt`Observation evidence is required.`);
           return;
         case "invalid_passed":
-          setError(gt`Passed checks must be a non-negative whole number.`);
+          setError(gt`Passed checks are required and must be a non-negative whole number.`);
           return;
         case "invalid_total":
-          setError(gt`Total checks must be a non-negative whole number.`);
+          setError(gt`Total checks are required and must be a non-negative whole number.`);
           return;
         case "passed_exceeds_total":
           setError(gt`Passed checks cannot exceed total checks.`);
@@ -84,19 +84,20 @@ export function MemoryJudgeAttemptSheet(props: MemoryJudgeAttemptSheetProps) {
     const result = await observeAttempt({
       environmentId: props.environmentId,
       input: {
-        attempt_id: props.attempt.id,
+        attempt: KiokuAttemptId.make(props.attempt.id),
         judge: validation.judge,
-        verdict,
         evidence: validation.evidence,
-        ...(validation.passed === undefined ? {} : { passed: validation.passed }),
-        ...(validation.total === undefined ? {} : { total: validation.total }),
+        passed: validation.passed,
+        total: validation.total,
+        ...(validation.fixed.length === 0 ? {} : { fixed: [...validation.fixed] }),
+        ...(validation.missed.length === 0 ? {} : { missed: [...validation.missed] }),
       },
     });
     setSubmitting(false);
     const errorMessage = extractMemoryCommandError(
       result,
       m,
-      gt`Could not record observation verdict.`,
+      gt`Could not record the observation.`,
     );
     if (errorMessage !== null) {
       setError(errorMessage);
@@ -122,22 +123,22 @@ export function MemoryJudgeAttemptSheet(props: MemoryJudgeAttemptSheetProps) {
 
         <View className="gap-1.5 rounded-[22px] bg-grouped-card px-4 py-3.5">
           <Text textRole="caption" className="font-mono text-foreground-muted">
-            {props.attempt.id} · {props.attempt.problem_id}
+            {props.attempt.id} · {props.attempt.problem}
           </Text>
           {props.problem ? (
             <Text textRole="headline" className="font-t3-medium text-foreground">
-              {props.problem.title}
+              {memoryProblemLabel(props.problem)}
             </Text>
           ) : null}
           <Text textRole="footnote" className="text-foreground">
-            {props.attempt.prediction}
+            {memoryAttemptLabel(props.attempt)}
           </Text>
           <Text textRole="caption" className="text-foreground-muted">
             <T>
               Attempt author: <Var>{props.attempt.author}</Var>
             </T>
           </Text>
-          {props.attempt.files && props.attempt.files.length > 0 ? (
+          {props.attempt.files.length > 0 ? (
             <Text textRole="caption" className="font-mono text-foreground-muted">
               {props.attempt.files.join(", ")}
             </Text>
@@ -167,23 +168,6 @@ export function MemoryJudgeAttemptSheet(props: MemoryJudgeAttemptSheetProps) {
             </Text>
           </View>
 
-          <View className="gap-2 border-t border-border-subtle px-4 py-3">
-            <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
-              <T>Verdict</T>
-            </Text>
-            <View className="flex-row flex-wrap gap-2">
-              {MEMORY_ATTEMPT_VERDICTS.map((candidate) => (
-                <Chip
-                  key={candidate}
-                  label={m(VERDICT_LABELS[candidate])}
-                  selected={verdict === candidate}
-                  disabled={!canObserve || submitting}
-                  onPress={() => setVerdict(candidate)}
-                />
-              ))}
-            </View>
-          </View>
-
           <View className="gap-1.5 border-t border-border-subtle px-4 py-3">
             <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
               <T>Evidence</T>
@@ -201,10 +185,42 @@ export function MemoryJudgeAttemptSheet(props: MemoryJudgeAttemptSheetProps) {
             />
           </View>
 
+          <View className="gap-1.5 border-t border-border-subtle px-4 py-3">
+            <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+              <T>Fixed (comma separated, optional)</T>
+            </Text>
+            <TextInput
+              accessibilityLabel={gt`Fixed items`}
+              value={fixedRaw}
+              readOnly={!canObserve || submitting}
+              onChangeText={setFixedRaw}
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholderTextColorClassName="accent-placeholder"
+              className="min-h-9 font-sans text-base text-foreground"
+            />
+          </View>
+
+          <View className="gap-1.5 border-t border-border-subtle px-4 py-3">
+            <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+              <T>Missed (comma separated, optional)</T>
+            </Text>
+            <TextInput
+              accessibilityLabel={gt`Missed items`}
+              value={missedRaw}
+              readOnly={!canObserve || submitting}
+              onChangeText={setMissedRaw}
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholderTextColorClassName="accent-placeholder"
+              className="min-h-9 font-sans text-base text-foreground"
+            />
+          </View>
+
           <View className="flex-row border-t border-border-subtle">
             <View className="flex-1 gap-1.5 px-4 py-3">
               <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
-                <T>Passed (optional)</T>
+                <T>Passed</T>
               </Text>
               <TextInput
                 accessibilityLabel={gt`Passed checks`}
@@ -219,7 +235,7 @@ export function MemoryJudgeAttemptSheet(props: MemoryJudgeAttemptSheetProps) {
             </View>
             <View className="flex-1 gap-1.5 border-l border-border-subtle px-4 py-3">
               <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
-                <T>Total (optional)</T>
+                <T>Total</T>
               </Text>
               <TextInput
                 accessibilityLabel={gt`Total checks`}
@@ -236,7 +252,7 @@ export function MemoryJudgeAttemptSheet(props: MemoryJudgeAttemptSheetProps) {
         </View>
 
         <Button
-          label={gt`Submit verdict`}
+          label={gt`Submit judgment`}
           icon="checkmark.circle"
           tone="primary"
           fullWidth
@@ -263,7 +279,6 @@ export function MemoryMergeProblemSheet(props: MemoryMergeProblemSheetProps) {
   const mergeProblems = useAtomCommand(memoryGraph.mergeProblems, { reportFailure: false });
 
   const [targetId, setTargetId] = useState(props.candidateTargets[0]?.id ?? "");
-  const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -275,13 +290,11 @@ export function MemoryMergeProblemSheet(props: MemoryMergeProblemSheetProps) {
     }
     setError(null);
     setSubmitting(true);
-    const trimmedReason = reason.trim();
     const result = await mergeProblems({
       environmentId: props.environmentId,
       input: {
-        source_problem_id: props.sourceProblem.id,
-        target_problem_id: targetId,
-        ...(trimmedReason.length > 0 ? { reason: trimmedReason } : {}),
+        from: KiokuProblemId.make(props.sourceProblem.id),
+        into: KiokuProblemId.make(targetId),
       },
     });
     setSubmitting(false);
@@ -313,11 +326,11 @@ export function MemoryMergeProblemSheet(props: MemoryMergeProblemSheetProps) {
             <T>Duplicate problem being folded into alias</T>
           </Text>
           <Text textRole="headline" className="font-t3-medium text-foreground">
-            {props.sourceProblem.id} · {props.sourceProblem.title}
+            {props.sourceProblem.id} · {memoryProblemLabel(props.sourceProblem)}
           </Text>
-          {props.sourceProblem.root_cause.trim().length > 0 ? (
+          {props.sourceProblem.notes?.trim() ? (
             <Text textRole="footnote" className="text-foreground-muted">
-              {props.sourceProblem.root_cause}
+              {props.sourceProblem.notes}
             </Text>
           ) : null}
         </View>
@@ -330,26 +343,13 @@ export function MemoryMergeProblemSheet(props: MemoryMergeProblemSheetProps) {
             {props.candidateTargets.map((candidate) => (
               <Chip
                 key={candidate.id}
-                label={`${candidate.id} · ${candidate.title}`}
+                label={`${candidate.id} · ${memoryProblemLabel(candidate)}`}
                 selected={targetId === candidate.id}
                 disabled={!canMerge || submitting}
                 onPress={() => setTargetId(candidate.id)}
               />
             ))}
           </View>
-
-          <Text textRole="footnote" className="mt-1 font-t3-medium text-foreground-muted">
-            <T>Reason (optional)</T>
-          </Text>
-          <TextInput
-            accessibilityLabel={gt`Merge reason`}
-            value={reason}
-            readOnly={!canMerge || submitting}
-            onChangeText={setReason}
-            placeholder={gt`Why these problems share a root cause`}
-            placeholderTextColorClassName="accent-placeholder"
-            className="min-h-10 rounded-xl border border-input-border bg-input px-3 font-sans text-base text-foreground"
-          />
         </View>
 
         <Button

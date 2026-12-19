@@ -5,8 +5,8 @@ import {
 } from "@deva/client-runtime/state/memoryGraph";
 import { squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
 import {
+  deriveKiokuGitSyncState,
   type EnvironmentId,
-  type KiokuFactType,
   type KiokuGitSyncState,
   type KiokuGitSyncStatus,
   type KiokuMemoryGraphSnapshot,
@@ -48,22 +48,12 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { MemoryEditorDrawer, type MemoryDrawerMode } from "./MemoryEditorDrawer";
+import { useMemoryLabels } from "./memoryDisplay";
 import { MemoryGraphCanvas } from "./MemoryGraphCanvas";
 
 const ALL_VALUE = "__all__";
 const GRAPH_QUERY_INPUT = { allScopes: true, includeRetired: true } as const;
 const FALSE_PERMISSION_ATOM = Atom.make(false);
-
-const FACT_TYPE_FILTERS: ReadonlyArray<{
-  readonly value: KiokuFactType | "all";
-  readonly label: string;
-}> = [
-  { value: "all", label: msg("All types") },
-  { value: "decision", label: msg("Decision") },
-  { value: "project", label: msg("Project") },
-  { value: "reference", label: msg("Reference") },
-  { value: "user", label: msg("User") },
-];
 
 const GIT_SYNC_LABELS: Readonly<Record<KiokuGitSyncState, string>> = {
   clean: msg("Synced"),
@@ -98,9 +88,10 @@ function isSnapshotEmpty(snapshot: KiokuMemoryGraphSnapshot): boolean {
   );
 }
 
-function formatGitSyncCountSuffix(gitSync: KiokuGitSyncStatus): string {
+function formatGitSyncCountSuffix(gitSync: KiokuGitSyncStatus | undefined): string {
+  if (gitSync === undefined) return "";
   const parts: Array<string> = [];
-  if (gitSync.uncommittedCount > 0) parts.push(`${gitSync.uncommittedCount}*`);
+  if (gitSync.dirtyCount > 0) parts.push(`${gitSync.dirtyCount}*`);
   if (gitSync.behindCount > 0) parts.push(`↓${gitSync.behindCount}`);
   if (gitSync.aheadCount > 0) parts.push(`↑${gitSync.aheadCount}`);
   return parts.length > 0 ? ` (${parts.join(" ")})` : "";
@@ -126,6 +117,7 @@ function MemoryExplorerWorkspace({
 }: MemoryExplorerWorkspaceProps) {
   const gt = useGT();
   const messages = useMessages();
+  const labels = useMemoryLabels();
   const retiredSwitchId = useId();
 
   const [pickedEnvironmentId, setPickedEnvironmentId] = useState<EnvironmentId | null>(null);
@@ -142,8 +134,7 @@ function MemoryExplorerWorkspace({
   const [searchQuery, setSearchQuery] = useState("");
   const [accountFilter, setAccountFilter] = useState(ALL_VALUE);
   const [repoFilter, setRepoFilter] = useState(ALL_VALUE);
-  const [factTypeFilter, setFactTypeFilter] = useState<KiokuFactType | "all">("all");
-  const [tagFilter, setTagFilter] = useState(ALL_VALUE);
+  const [factTypeFilter, setFactTypeFilter] = useState("all");
   const [includeRetired, setIncludeRetired] = useState(false);
   const [drawerMode, setDrawerMode] = useState<MemoryDrawerMode | null>(null);
   const [isSyncingGit, setIsSyncingGit] = useState(false);
@@ -179,16 +170,11 @@ function MemoryExplorerWorkspace({
           ...(accountFilter === ALL_VALUE ? {} : { account: accountFilter }),
           ...(repoFilter === ALL_VALUE ? {} : { repo: repoFilter }),
           factType: factTypeFilter,
-          ...(tagFilter === ALL_VALUE ? {} : { tag: tagFilter }),
           includeRetired,
         });
 
-  const gitSync: KiokuGitSyncStatus = snapshot?.gitSync ?? {
-    state: "unavailable",
-    uncommittedCount: 0,
-    behindCount: 0,
-    aheadCount: 0,
-  };
+  const gitSync = snapshot?.gitSync;
+  const gitSyncState = deriveKiokuGitSyncState(gitSync);
   const emptySnapshot = snapshot !== null && isSnapshotEmpty(snapshot);
   const isFallback = snapshot?.source === "fallback";
   const hasActiveFilters =
@@ -196,12 +182,9 @@ function MemoryExplorerWorkspace({
     accountFilter !== ALL_VALUE ||
     repoFilter !== ALL_VALUE ||
     factTypeFilter !== "all" ||
-    tagFilter !== ALL_VALUE ||
     includeRetired;
 
   const selectedNodeId = drawerMode?.kind === "node" ? drawerMode.nodeId : null;
-  const selectedTypeLabel =
-    FACT_TYPE_FILTERS.find((item) => item.value === factTypeFilter)?.label ?? msg("All types");
 
   const activeEnvironment = environments.find(
     (environment) => environment.environmentId === environmentId,
@@ -246,7 +229,6 @@ function MemoryExplorerWorkspace({
     setAccountFilter(ALL_VALUE);
     setRepoFilter(ALL_VALUE);
     setFactTypeFilter("all");
-    setTagFilter(ALL_VALUE);
     setIncludeRetired(false);
   };
 
@@ -303,17 +285,17 @@ function MemoryExplorerWorkspace({
 
               <div
                 data-testid="memory-git-sync-status"
-                data-sync-state={gitSync.state}
+                data-sync-state={gitSyncState}
                 className="flex items-center gap-1.5"
               >
-                <Badge variant={gitSyncBadgeVariant(gitSync.state)} size="sm">
+                <Badge variant={gitSyncBadgeVariant(gitSyncState)} size="sm">
                   <GitBranchIcon />
-                  {`${messages(GIT_SYNC_LABELS[gitSync.state])}${formatGitSyncCountSuffix(gitSync)}`}
+                  {`${messages(GIT_SYNC_LABELS[gitSyncState])}${formatGitSyncCountSuffix(gitSync)}`}
                 </Badge>
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={!canSyncGit || isSyncingGit}
+                  disabled={!canSyncGit || isSyncingGit || gitSyncState === "unavailable"}
                   onClick={() => void handleSyncGit()}
                 >
                   <RefreshCwIcon />
@@ -381,7 +363,7 @@ function MemoryExplorerWorkspace({
                   value={searchQuery}
                   aria-label={gt`Search memory`}
                   onChange={(event) => setSearchQuery(event.target.value)}
-                  placeholder={gt`Search facts, problems, tags…`}
+                  placeholder={gt`Search facts, problems, attempts…`}
                 />
               </div>
 
@@ -443,35 +425,17 @@ function MemoryExplorerWorkspace({
                   }}
                 >
                   <SelectTrigger size="sm" aria-label={gt`Filter by fact type`}>
-                    <SelectValue>{messages(selectedTypeLabel)}</SelectValue>
+                    <SelectValue>
+                      {factTypeFilter === "all" ? gt`All types` : labels.factType(factTypeFilter)}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
-                    {FACT_TYPE_FILTERS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {messages(option.label)}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </div>
-
-              <div className="w-36 shrink-0">
-                <Select
-                  value={tagFilter}
-                  onValueChange={(value) => {
-                    if (value !== null) setTagFilter(value);
-                  }}
-                >
-                  <SelectTrigger size="sm" aria-label={gt`Filter by tag`}>
-                    <SelectValue>{tagFilter === ALL_VALUE ? gt`All tags` : tagFilter}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value={ALL_VALUE}>
-                      <T>All tags</T>
+                    <SelectItem value="all">
+                      <T>All types</T>
                     </SelectItem>
-                    {(viewModel?.availableTags ?? []).map((tag) => (
-                      <SelectItem key={tag} value={tag}>
-                        {tag}
+                    {(viewModel?.availableFactTypes ?? []).map((type) => (
+                      <SelectItem key={type} value={type}>
+                        {labels.factType(type)}
                       </SelectItem>
                     ))}
                   </SelectPopup>
@@ -574,22 +538,28 @@ function MemoryExplorerWorkspace({
                         <T>No memory entries yet</T>
                       </EmptyTitle>
                       <EmptyDescription>
-                        <T>
-                          Create a new fact or load the sample mindmap to explore facts, attempts,
-                          and Sirke beams.
-                        </T>
+                        {isFallback ? (
+                          <T>
+                            Create a new fact or load the sample mindmap to explore facts, attempts,
+                            and Sirke beams.
+                          </T>
+                        ) : (
+                          <T>Create a new fact to start the memory mindmap.</T>
+                        )}
                       </EmptyDescription>
                     </EmptyHeader>
                     <EmptyContent className="flex-row justify-center">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={isLoadingSample}
-                        onClick={() => void handleLoadSample()}
-                      >
-                        <NetworkIcon />
-                        <T>Load sample mindmap</T>
-                      </Button>
+                      {isFallback ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={isLoadingSample}
+                          onClick={() => void handleLoadSample()}
+                        >
+                          <NetworkIcon />
+                          <T>Load sample mindmap</T>
+                        </Button>
+                      ) : null}
                       <Button
                         size="sm"
                         disabled={!canUpsertFact}
@@ -635,6 +605,7 @@ function MemoryExplorerWorkspace({
 
               {snapshot !== null && drawerMode !== null ? (
                 <MemoryEditorDrawer
+                  key={environmentId}
                   environmentId={environmentId}
                   snapshot={snapshot}
                   mode={drawerMode}

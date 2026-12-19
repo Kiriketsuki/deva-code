@@ -40,16 +40,28 @@ import {
 } from "./runtime.ts";
 
 export {
-  buildMemoryGraphViewModel,
   createMemoryLayoutState,
   cullMemoryLayoutViewport,
-  getMemoryNodeNeighborhood,
   pinMemoryLayoutNode,
   reheatMemoryLayout,
   releaseMemoryLayoutNode,
   runMemoryLayoutToConvergence,
   stepMemoryLayout,
   type MemoryCulledViewport,
+  type MemoryLayoutNode,
+  type MemoryLayoutOptions,
+  type MemoryLayoutState,
+  type MemoryViewportRect,
+} from "./memoryGraphLayout.ts";
+
+export {
+  buildMemoryGraphViewModel,
+  getMemoryNodeNeighborhood,
+  isMemoryFactRetired,
+  memoryAttemptLabel,
+  memoryAttemptState,
+  memoryFactLabel,
+  memoryProblemLabel,
   type MemoryGraphEdge,
   type MemoryGraphEdgeKind,
   type MemoryGraphFilter,
@@ -58,12 +70,8 @@ export {
   type MemoryGraphNodeKind,
   type MemoryGraphStats,
   type MemoryGraphViewModel,
-  type MemoryLayoutNode,
-  type MemoryLayoutOptions,
-  type MemoryLayoutState,
   type MemoryNeighborhood,
-  type MemoryViewportRect,
-} from "./memoryGraphLayout.ts";
+} from "./memoryGraphViewModel.ts";
 
 export {
   createSampleMemoryGraphSnapshot,

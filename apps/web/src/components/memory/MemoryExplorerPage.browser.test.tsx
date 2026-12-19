@@ -159,7 +159,7 @@ async function desktopViewport() {
 
 describe("MemoryExplorerPage", () => {
   it.live(
-    "switches layers, filters by search/tag/retired, focuses neighbors on hover, and settles the canvas",
+    "switches layers, filters by search/type/retired, focuses neighbors on hover, and settles the canvas",
     () =>
       Effect.gen(function* () {
         const harness = yield* makeMemoryHarness({
@@ -262,7 +262,7 @@ describe("MemoryExplorerPage", () => {
         const drawer = screen.getByTestId("memory-editor-drawer");
         await expect.element(drawer).toBeVisible();
 
-        await userEvent.fill(drawer.getByLabelText("Title"), "Keep mindmap layouts deterministic");
+        await userEvent.fill(drawer.getByLabelText("Name"), "Keep mindmap layouts deterministic");
         await userEvent.fill(drawer.getByLabelText("Body (Markdown)"), "**Deterministic** anchors");
 
         // Verify Write / Preview Markdown toggle renders bold Markdown.
@@ -270,19 +270,15 @@ describe("MemoryExplorerPage", () => {
         await expect.element(drawer.getByText("Deterministic")).toBeVisible();
         await userEvent.click(drawer.getByRole("button", { name: "Write" }));
 
-        // Add a tag chip and save.
-        await userEvent.fill(drawer.getByLabelText("Tags"), "mindmap");
-        await userEvent.click(drawer.getByRole("button", { name: "Add", exact: true }));
-        await expect.element(drawer.getByText("mindmap")).toBeVisible();
-
         await userEvent.click(drawer.getByRole("button", { name: "Create fact" }));
         await expect.element(screen.getByTestId("memory-node-F-007")).toBeVisible();
         await expect.element(drawer.getByText("F-007")).toBeVisible();
+        expect(drawer.element().textContent).not.toContain("no longer in the current snapshot");
 
-        // Edit the saved fact's title.
-        const titleInput = drawer.getByLabelText("Title");
-        await userEvent.clear(titleInput);
-        await userEvent.fill(titleInput, "Keep mindmap layouts deterministic v2");
+        // Edit the saved fact's name.
+        const nameInput = drawer.getByLabelText("Name");
+        await userEvent.clear(nameInput);
+        await userEvent.fill(nameInput, "Keep mindmap layouts deterministic v2");
         await userEvent.click(drawer.getByRole("button", { name: "Save changes" }));
         await expect.element(drawer.getByText("Changes saved.")).toBeVisible();
 
@@ -298,7 +294,8 @@ describe("MemoryExplorerPage", () => {
           ).toBeNull();
         });
 
-        // Retire and then Unretire inverse state transition.
+        // Retire needs a reason. Unretire is the inverse transition.
+        await userEvent.fill(drawer.getByLabelText("Retire reason"), "Superseded by a newer rule");
         await userEvent.click(drawer.getByRole("button", { name: "Retire fact" }));
         await expect.element(drawer.getByText("Retired", { exact: true })).toBeVisible();
         await expect.element(drawer.getByRole("button", { name: "Unretire fact" })).toBeVisible();
@@ -365,11 +362,12 @@ describe("MemoryExplorerPage", () => {
           judgeForm.getByLabelText("Evidence"),
           "Verified 250-node graph settles cleanly with 0 post-settle ticks.",
         );
-        await userEvent.fill(judgeForm.getByLabelText("Passed (optional)"), "5");
-        await userEvent.fill(judgeForm.getByLabelText("Total (optional)"), "5");
+        await userEvent.fill(judgeForm.getByLabelText("Passed", { exact: true }), "5");
+        await userEvent.fill(judgeForm.getByLabelText("Total", { exact: true }), "5");
         await userEvent.click(judgeForm.getByRole("button", { name: "Submit judgment" }));
 
-        await expect.element(drawer.getByText("observed · pass")).toBeVisible();
+        await expect.element(drawer.getByText("Observed", { exact: true })).toBeVisible();
+        await expect.element(drawer.getByText("5/5", { exact: true })).toBeVisible();
         await expect
           .element(
             drawer.getByText("Verified 250-node graph settles cleanly with 0 post-settle ticks."),

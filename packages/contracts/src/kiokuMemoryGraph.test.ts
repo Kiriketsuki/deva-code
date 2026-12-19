@@ -1,255 +1,347 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 
-import { AuthOrchestrationOperateScope } from "./auth.ts";
+import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope } from "./auth.ts";
 import { CLIENT_GUARDED_RPC_SCOPES, clientRpcRequiredScopes } from "./clientRpcPermissions.ts";
 import { ExecutionEnvironmentCapabilities } from "./environment.ts";
 import { KeybindingCommand } from "./keybindings.ts";
 import {
+  deriveKiokuGitSyncState,
+  KiokuFactId,
+  KiokuLinkEndpointId,
   KiokuMemoryGraphSnapshot,
   MEMORY_GUARDED_RPC_SCOPES,
   MEMORY_WS_METHODS,
+  MemoryFactLinkInput,
+  MemoryFactRetireInput,
+  MemoryFactUnlinkInput,
+  MemoryFactUnlinkResult,
+  MemoryFactUpsertInput,
+  MemoryGitSyncInput,
+  MemoryGitSyncResult,
+  MemoryProblemMergeResult,
+  MemoryProblemMergeInput,
+  MemorySimObserveInput,
 } from "./kiokuMemoryGraph.ts";
 import { WsRpcGroup } from "./rpc.ts";
 
 const decodeSnapshot = Schema.decodeUnknownSync(KiokuMemoryGraphSnapshot);
+const decodeUpsert = Schema.decodeSync(MemoryFactUpsertInput);
+const decodeUnlinkResult = Schema.decodeUnknownSync(MemoryFactUnlinkResult);
+const decodeGitSyncResult = Schema.decodeUnknownSync(MemoryGitSyncResult);
+const decodeMergeResult = Schema.decodeUnknownSync(MemoryProblemMergeResult);
+const decodeRetire = Schema.decodeSync(MemoryFactRetireInput);
+const decodeLink = Schema.decodeSync(MemoryFactLinkInput);
+const decodeUnlink = Schema.decodeSync(MemoryFactUnlinkInput);
+const decodeObserve = Schema.decodeSync(MemorySimObserveInput);
+const decodeMerge = Schema.decodeSync(MemoryProblemMergeInput);
+const decodeGitSync = Schema.decodeSync(MemoryGitSyncInput);
+
+const TS = "2026-12-19T08:00:00.000Z";
+
+/** A `memory.graph.get` snapshot: camelCase keys, host-qualified IDs, nullable fields. */
+const snapshot46 = {
+  schemaVersion: 1,
+  scope: { account: "personal", repo: "deva-code", allScopes: false },
+  facts: [
+    {
+      id: "kiraext.F-01MA6J9N5QPZSCVP",
+      type: "project",
+      name: "Keep raw RPC clients inside rpc/",
+      description: null,
+      body: "UI state delegates to rpc/ wrappers.",
+      account: "personal",
+      repo: "deva-code",
+      status: null,
+      retired: null,
+      created: TS,
+      updated: TS,
+    },
+    {
+      id: "F-002",
+      type: "reference",
+      name: null,
+      description: "Old polling strategy",
+      body: "Retired in favor of revision triggers.",
+      account: "personal",
+      repo: "deva-code",
+      status: "retired",
+      retired: "superseded by revision triggers",
+      created: TS,
+      updated: TS,
+    },
+  ],
+  problems: [
+    {
+      id: "kiraext.P-01MA6J9N5QPZSCVP",
+      slug: "idle-canvas-repaints",
+      name: "Canvas repaints when settled",
+      notes: null,
+      status: "open",
+      aliases: ["kiraext.P-OLD"],
+      account: "personal",
+      repo: "deva-code",
+      created: TS,
+      updated: TS,
+    },
+  ],
+  attempts: [
+    {
+      id: "kiraext.A-01MA6J9N5QPZSCVP",
+      problem: "kiraext.P-01MA6J9N5QPZSCVP",
+      author: "agent-a",
+      what: null,
+      files: [],
+      predicted: ["settles"],
+      account: "personal",
+      repo: "deva-code",
+      created: TS,
+      observation: {
+        judge: "judge-b",
+        evidence: "stepMemoryLayout returns the same reference",
+        fixed: ["idle repaint"],
+        missed: [],
+        passed: 3,
+        total: 3,
+        ts: TS,
+        eid: "E-1",
+      },
+      state: "observed",
+    },
+    {
+      id: "A-002",
+      problem: "kiraext.P-01MA6J9N5QPZSCVP",
+      author: "agent-a",
+      what: "Pending attempt",
+      files: [],
+      predicted: [],
+      account: "personal",
+      repo: "deva-code",
+      created: TS,
+      observation: null,
+      state: "pending",
+    },
+  ],
+  factLinks: [
+    {
+      fromId: "kiraext.F-01MA6J9N5QPZSCVP",
+      toId: "kiraext.P-01MA6J9N5QPZSCVP",
+      edgeType: "belongs_to",
+      note: null,
+      weight: 1,
+      account: "personal",
+      repo: "deva-code",
+      created: TS,
+      updated: TS,
+    },
+  ],
+  sirkeLoops: [
+    {
+      id: "kiraext.S-01MA6J9N5QPZSCVP",
+      slug: "layout-beam",
+      title: "Layout convergence beam",
+      status: "running",
+      account: "personal",
+      repo: "deva-code",
+      author: "orch",
+      summary: "Compare damping",
+      problemId: "kiraext.P-01MA6J9N5QPZSCVP",
+      attemptId: null,
+      maxDepth: 3,
+      maxDepthSeen: 1,
+      budget: 6,
+      spokeCount: 1,
+      recordCount: 2,
+      winnerRecordId: null,
+      bestRecordId: null,
+      created: TS,
+      updated: TS,
+    },
+  ],
+  sirkeRecords: [
+    {
+      id: "kiraext.R-01MA6J9N5QPZSCVP",
+      sirkeId: "kiraext.S-01MA6J9N5QPZSCVP",
+      parentRecordId: null,
+      op: "spoke",
+      kind: "spoke",
+      depth: 1,
+      axis: "B",
+      axisLabel: "approach",
+      status: "running",
+      author: "agent-b",
+      summary: "Damped grid",
+      findings: [],
+      evidence: [],
+      assumption: null,
+      scores: { B: { failing: 0 } },
+      problemId: null,
+      attemptId: null,
+      winnerRecordId: null,
+      bestRecordId: null,
+      created: TS,
+    },
+  ],
+  gitSync: {
+    configured: true,
+    repoDir: "/home/me/kioku",
+    isGitRepo: true,
+    branch: "main",
+    dirtyCount: 2,
+    aheadCount: 0,
+    behindCount: 0,
+    hasRemote: true,
+    lastError: null,
+  },
+};
 
 describe("kiokuMemoryGraph contracts", () => {
-  it("decodes raw kioku graph --json payload verbatim with optional client fields omitted", () => {
-    const rawFixture = {
-      schemaVersion: 1,
-      scope: {
-        account: "personal",
-        repo: "deva-code",
-        allScopes: false,
-      },
-      facts: [
-        {
-          id: "F-001",
-          title: "Keep raw RPC clients inside rpc/",
-          body: "UI state delegates to rpc/ wrappers.",
-          type: "decision",
-          account: "personal",
-          repo: "deva-code",
-          tags: ["rpc", "architecture"],
-          retired: false,
-          author: "arch",
-          source: "AGENTS.md",
-          created: "2026-12-18T10:00:00.000Z",
-          updated: "2026-12-19T08:00:00.000Z",
-        },
-        {
-          id: "F-002",
-          title: "Old polling strategy",
-          body: "Retired in favor of revision triggers.",
-          type: "project",
-          account: "personal",
-          repo: "deva-code",
-          tags: ["rpc"],
-          retired: true,
-          retired_at: "2026-12-19T08:05:00.000Z",
-          created: "2026-12-17T10:00:00.000Z",
-          updated: "2026-12-19T08:05:00.000Z",
-        },
-      ],
-      problems: [
-        {
-          id: "P-001",
-          slug: "idle-canvas-repaints",
-          title: "Canvas continues repainting when settled",
-          root_cause: "Loop lacked zero-tick settle gate",
-          status: "open",
-          aliases: ["P-000", "P-legacy"],
-          account: "personal",
-          repo: "deva-code",
-          tags: ["performance"],
-          created: "2026-12-18T11:00:00.000Z",
-          updated: "2026-12-19T08:10:00.000Z",
-        },
-      ],
-      attempts: [
-        {
-          id: "A-001",
-          problem_id: "P-001",
-          author: "agent-a",
-          prediction: "Halt stepping once maxDisplacement < 0.15 and kineticEnergy < 0.05",
-          status: "observed",
-          judge: "judge-b",
-          verdict: "pass",
-          evidence: "stepMemoryLayout returns identical reference after settle",
-          passed: 3,
-          total: 3,
-          score: 1,
-          files: ["packages/client-runtime/src/state/memoryGraphLayout.ts"],
-          created: "2026-12-18T12:00:00.000Z",
-          observed_at: "2026-12-18T12:30:00.000Z",
-        },
-      ],
-      factLinks: [
-        {
-          from_id: "F-001",
-          to_id: "P-001",
-          edge_type: "belongs_to",
-          note: "Architecture constraint",
-          account: "personal",
-          repo: "deva-code",
-          created: "2026-12-18T12:00:00.000Z",
-          updated: "2026-12-18T12:00:00.000Z",
-        },
-      ],
-      sirkeLoops: [
-        {
-          id: "S-001",
-          slug: "layout-beam",
-          title: "Layout convergence beam",
-          status: "open",
-          account: "personal",
-          repo: "deva-code",
-          author: "orch",
-          summary: "Compare force layout damping strategies",
-          problem_id: "P-001",
-          attempt_id: "A-001",
-          max_depth: 3,
-          max_depth_seen: 1,
-          budget: 6,
-          spoke_count: 2,
-          record_count: 2,
-          winner_record_id: "R-002",
-          best_record_id: "R-002",
-          created: "2026-12-18T12:00:00.000Z",
-          updated: "2026-12-19T08:00:00.000Z",
-        },
-      ],
-      sirkeRecords: [
-        {
-          id: "R-001",
-          sirke_id: "S-001",
-          op: "spoke",
-          kind: "spoke",
-          depth: 0,
-          axis: "",
-          axis_label: "",
-          status: "no-go",
-          author: "agent-a",
-          summary: "Unbounded spring loop",
-          findings: ["Never settles"],
-          evidence: ["Continuous velocity jitter"],
-          created: "2026-12-18T12:05:00.000Z",
-        },
-        {
-          id: "R-002",
-          sirke_id: "S-001",
-          parent_record_id: "R-001",
-          op: "probe",
-          kind: "spoke",
-          depth: 1,
-          axis: "B",
-          axis_label: "approach",
-          status: "winner",
-          author: "agent-b",
-          summary: "Damped velocity + spatial hash grid",
-          findings: ["Converges in < 240 steps"],
-          evidence: ["Zero ticks after settle"],
-          assumption: "Spatial grid preserves local separation",
-          scores: { convergence: 1.0, stability: 0.95 },
-          problem_id: "P-001",
-          attempt_id: "A-001",
-          winner_record_id: "R-002",
-          created: "2026-12-18T12:20:00.000Z",
-        },
-      ],
-    };
-
-    const decoded = decodeSnapshot(rawFixture);
-    expect(decoded.schemaVersion).toBe(1);
-    expect(decoded.facts).toHaveLength(2);
-    expect(decoded.problems[0]?.aliases).toEqual(["P-000", "P-legacy"]);
-    expect(decoded.attempts[0]?.id).toBe("A-001");
-    expect(decoded.factLinks[0]?.weight).toBe(1.0);
-    expect(decoded.sirkeLoops[0]?.id).toBe("S-001");
-    expect(decoded.sirkeRecords[1]?.scores).toEqual({ convergence: 1.0, stability: 0.95 });
-    expect(decoded.gitSync).toBeUndefined();
-    expect(decoded.source).toBeUndefined();
-    expect(decoded.generatedAt).toBeUndefined();
+  it("decodes a camelCase snapshot with host-qualified IDs and null fields", () => {
+    const decoded = decodeSnapshot(snapshot46);
+    expect(decoded.facts[0]?.id).toBe("kiraext.F-01MA6J9N5QPZSCVP");
+    expect(decoded.facts[0]?.description).toBeNull();
+    expect(decoded.facts[1]?.retired).toBe("superseded by revision triggers");
+    expect(decoded.attempts[0]?.observation?.passed).toBe(3);
+    expect(decoded.attempts[1]?.observation).toBeNull();
+    expect(decoded.factLinks[0]).toMatchObject({
+      fromId: "kiraext.F-01MA6J9N5QPZSCVP",
+      edgeType: "belongs_to",
+      note: null,
+    });
+    expect(decoded.sirkeLoops[0]?.problemId).toBe("kiraext.P-01MA6J9N5QPZSCVP");
+    expect(decoded.sirkeRecords[0]?.sirkeId).toBe("kiraext.S-01MA6J9N5QPZSCVP");
+    expect(decoded.sirkeRecords[0]?.scores).toEqual({ B: { failing: 0 } });
+    expect(decoded.gitSync).toMatchObject({ configured: true, dirtyCount: 2, branch: "main" });
   });
 
-  it("rejects invalid entity ID prefixes and out-of-range Sirke record depths", () => {
-    expect(() =>
-      decodeSnapshot({
-        schemaVersion: 1,
-        scope: { allScopes: true },
-        facts: [
-          {
-            id: "X-001",
-            title: "Bad prefix",
-            body: "",
-            type: "project",
-            account: "personal",
-            repo: "deva-code",
-            tags: [],
-            retired: false,
-            created: "2026-12-19T00:00:00.000Z",
-            updated: "2026-12-19T00:00:00.000Z",
-          },
-        ],
-        problems: [],
-        attempts: [],
-        factLinks: [],
-        sirkeLoops: [],
-        sirkeRecords: [],
-      }),
-    ).toThrow();
+  it("accepts host-qualified and short IDs and rejects wrong prefixes", () => {
+    const decodeFactId = Schema.decodeUnknownSync(KiokuFactId);
+    expect(decodeFactId("kiraext.F-01MA6J9N5QPZSCVP")).toBe("kiraext.F-01MA6J9N5QPZSCVP");
+    expect(decodeFactId("F-001")).toBe("F-001");
+    expect(() => decodeFactId("P-001")).toThrow();
+    expect(() => decodeFactId("X-001")).toThrow();
+    expect(() => decodeFactId("kiraext.F")).toThrow();
+
+    const decodeEndpoint = Schema.decodeUnknownSync(KiokuLinkEndpointId);
+    expect(decodeEndpoint("kiraext.P-01MA6J9N5QPZSCVP")).toBe("kiraext.P-01MA6J9N5QPZSCVP");
+    expect(() => decodeEndpoint("A-001")).toThrow();
 
     expect(() =>
       decodeSnapshot({
-        schemaVersion: 1,
-        scope: { allScopes: true },
-        facts: [],
-        problems: [],
-        attempts: [],
-        factLinks: [],
-        sirkeLoops: [],
-        sirkeRecords: [
-          {
-            id: "R-001",
-            sirke_id: "S-001",
-            op: "probe",
-            kind: "spoke",
-            depth: 4,
-            axis: "A",
-            axis_label: "premise",
-            status: "open",
-            author: "agent",
-            summary: "Too deep",
-            findings: [],
-            evidence: [],
-            created: "2026-12-19T00:00:00.000Z",
-          },
-        ],
+        ...snapshot46,
+        facts: [{ ...snapshot46.facts[0], id: "X-001" }],
       }),
     ).toThrow();
   });
 
-  it("guards all 7 memory write methods without adding them to CLIENT_GUARDED_RPC_SCOPES or WsRpcGroup", () => {
+  it("encodes the exact write RPC inputs", () => {
+    expect(
+      decodeUpsert({ type: "project", name: "  Use grid  ", description: "d", body: "b" }),
+    ).toEqual({ type: "project", name: "Use grid", description: "d", body: "b" });
+    expect(() =>
+      decodeUpsert({ type: "project", title: "Old name", body: "b" } as never),
+    ).toThrow();
+
+    expect(decodeRetire({ id: "F-001", reason: "stale" })).toEqual({
+      id: "F-001",
+      reason: "stale",
+    });
+    expect(() => decodeRetire({ id: "F-001" } as never)).toThrow();
+
+    expect(
+      decodeLink({ fromId: "F-001", toId: "P-001", edgeType: "belongs_to", weight: 0.5 }),
+    ).toEqual({ fromId: "F-001", toId: "P-001", edgeType: "belongs_to", weight: 0.5 });
+    expect(
+      decodeUnlink({ fromId: "F-001", toId: "P-001", edgeType: "belongs_to", reason: "cleanup" }),
+    ).toMatchObject({ reason: "cleanup" });
+    expect(
+      decodeObserve({
+        attempt: "A-001",
+        judge: "judge-b",
+        evidence: "ci log",
+        passed: 1,
+        total: 2,
+      }),
+    ).toEqual({ attempt: "A-001", judge: "judge-b", evidence: "ci log", passed: 1, total: 2 });
+    expect(decodeMerge({ from: "P-001", into: "P-002" })).toEqual({ from: "P-001", into: "P-002" });
+    expect(decodeGitSync({ commitMessage: "sync", push: true })).toEqual({
+      commitMessage: "sync",
+      push: true,
+    });
+  });
+
+  it("accepts the decision fact type and rejects negative or fractional counts", () => {
+    expect(decodeUpsert({ type: "decision", name: "Pick A", body: "b" }).type).toBe("decision");
+    expect(() => decodeUpsert({ type: "note", name: "Pick A", body: "b" } as never)).toThrow();
+    const base = { attempt: "A-001", judge: "j", evidence: "e", passed: 1, total: 2 };
+    expect(() => decodeObserve({ ...base, passed: -1 })).toThrow();
+    expect(() => decodeObserve({ ...base, total: 1.5 })).toThrow();
+    expect(() => decodeObserve({ ...base, fixed: [""] })).toThrow();
+  });
+
+  it("decodes the bare write results the server returns", () => {
+    expect(
+      decodeUnlinkResult({
+        removed: true,
+        fromId: "F-001",
+        toId: "P-001",
+        edgeType: "belongs_to",
+      }),
+    ).toMatchObject({ removed: true });
+    expect(() => decodeUnlinkResult({ removed: true })).toThrow();
+
+    expect(
+      decodeGitSyncResult({
+        committed: true,
+        pulled: false,
+        pushed: true,
+        commitSha: null,
+        status: snapshot46.gitSync,
+      }).status.dirtyCount,
+    ).toBe(2);
+    expect(() => decodeGitSyncResult({ gitSync: snapshot46.gitSync })).toThrow();
+
+    const problem = decodeSnapshot(snapshot46).problems[0];
+    expect(decodeMergeResult(problem)).toMatchObject({ id: problem?.id });
+    expect(() => decodeMergeResult({ targetProblem: problem })).toThrow();
+  });
+
+  it("derives one git sync state label from the counters", () => {
+    const base = snapshot46.gitSync;
+    expect(deriveKiokuGitSyncState(undefined)).toBe("unavailable");
+    expect(deriveKiokuGitSyncState({ ...base, configured: false })).toBe("unavailable");
+    expect(deriveKiokuGitSyncState({ ...base, lastError: "boom" })).toBe("unavailable");
+    expect(deriveKiokuGitSyncState({ ...base, dirtyCount: 0 })).toBe("clean");
+    expect(deriveKiokuGitSyncState(base)).toBe("uncommitted");
+    expect(deriveKiokuGitSyncState({ ...base, behindCount: 1 })).toBe("behind");
+    expect(deriveKiokuGitSyncState({ ...base, behindCount: 1, aheadCount: 1 })).toBe("diverged");
+  });
+
+  it("guards the 7 memory write methods without adding them to CLIENT_GUARDED_RPC_SCOPES or WsRpcGroup", () => {
     expect(clientRpcRequiredScopes(MEMORY_WS_METHODS.graphGet, {})).toEqual([]);
 
-    const writeMethods = [
+    const operateMethods = [
       MEMORY_WS_METHODS.factUpsert,
       MEMORY_WS_METHODS.factRetire,
       MEMORY_WS_METHODS.factLink,
       MEMORY_WS_METHODS.factUnlink,
       MEMORY_WS_METHODS.simObserve,
       MEMORY_WS_METHODS.problemMerge,
-      MEMORY_WS_METHODS.gitSync,
     ] as const;
-
-    for (const method of writeMethods) {
+    for (const method of operateMethods) {
       expect(MEMORY_GUARDED_RPC_SCOPES[method]).toBe(AuthOrchestrationOperateScope);
       expect(clientRpcRequiredScopes(method, {})).toEqual([AuthOrchestrationOperateScope]);
+    }
+
+    expect(MEMORY_GUARDED_RPC_SCOPES[MEMORY_WS_METHODS.gitSync]).toBe(AuthSourceControlWriteScope);
+    expect(clientRpcRequiredScopes(MEMORY_WS_METHODS.gitSync, {})).toEqual([
+      AuthSourceControlWriteScope,
+    ]);
+
+    for (const method of Object.values(MEMORY_WS_METHODS)) {
       expect(Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)).toBe(false);
       expect(WsRpcGroup.requests.has(method)).toBe(false);
     }
-    expect(WsRpcGroup.requests.has(MEMORY_WS_METHODS.graphGet)).toBe(false);
   });
 
   it("supports kiokuMemory environment capability and memory.open keybinding command", () => {
