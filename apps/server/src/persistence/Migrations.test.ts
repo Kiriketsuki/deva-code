@@ -205,12 +205,12 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("creates the thread constitution and governance tables at 166", () =>
+  it.effect("creates the thread constitution and governance tables at 167", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 166);
-      assert.deepStrictEqual(migrationManifest.at(-1), [166, "ThreadConstitutions"]);
-      yield* runMigrations({ toMigrationInclusive: 165 });
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 167);
+      assert.deepStrictEqual(migrationManifest.at(-1), [167, "ThreadConstitutions"]);
+      yield* runMigrations({ toMigrationInclusive: 166 });
       const before = yield* sql<{ readonly name: string }>`
         SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'thread_constitutions'
       `;
