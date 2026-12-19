@@ -7,7 +7,7 @@ import * as McpToolExposure from "../../McpToolExposure.ts";
 
 const ToolSearchTool = Tool.make(McpToolExposure.TOOL_SEARCH, {
   description:
-    "Find Deva Code tools you do not have yet. If tool_call is available, pass it the returned tool's name and your arguments. Otherwise search loads the tools so you can call them by name. Search by name or purpose: threads (deva_thread_*), projects (deva_project_*), worktrees (deva_worktree_*), skills (deva_skill), html_preview/html_render, schedule_task, pull requests and guides, attachments, request_secret, environment links, import/migrate threads (deva_import_*). Exact names work too.",
+    "Find Deva Code tools you do not have yet. If tool_call is available, pass it the returned tool's name and your arguments. Otherwise search loads the tools so you can call them by name. Search by name or purpose: threads (deva_thread_*), projects (deva_project_*), worktrees (deva_worktree_*), skills (deva_skill), orchestration event subscriptions (deva_events), html_preview/html_render, schedule_task, pull requests and guides, attachments, request_secret, environment links, import/migrate threads (deva_import_*). Exact names work too.",
   parameters: Schema.Struct({ query: Schema.String.check(Schema.isMaxLength(500)) }),
   success: Schema.Struct({
     tools: Schema.Array(
