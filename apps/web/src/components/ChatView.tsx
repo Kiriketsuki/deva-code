@@ -74,7 +74,7 @@ import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@deva/client-runtime/state/projects";
 import { resolveWorktreeRepositorySelection } from "@deva/client-runtime/state/thread-repositories";
 import { visibleThreadPullRequests } from "@deva/shared/threadPullRequests";
-import type { UsageLimitSourceSnapshots } from "@deva/contracts";
+import type { CoordinatorQueueSnapshot, UsageLimitSourceSnapshots } from "@deva/contracts";
 import { feedbackBannerItem } from "./chat/ComposerFeedback";
 import { freshSessionBannerItem } from "./chat/ComposerFreshSession";
 import { heldComposerSendBannerItem } from "./chat/ComposerHeldSendBanner";
@@ -90,6 +90,8 @@ import { useWorktreeSetup } from "./chat/useWorktreeSetup";
 import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { threadCanStartHandoff } from "@deva/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
+import { coordinatorQueuesEnvironment } from "../state/coordinatorQueues";
+import { threadQueueTabStatus } from "./queues/coordinatorQueues.logic";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
 import * as Option from "effect/Option";
@@ -196,7 +198,7 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@deva/client-runtime/state/runtime";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { isElectron } from "../env";
 import { useActiveThreadRef } from "../hooks/useActiveThreadRef";
 import { formatAssistantCitationForComposer } from "../composer-logic";
@@ -505,6 +507,9 @@ const EMPTY_THREAD_CONTEXTS: ReadonlyArray<ThreadContextRecord> = [];
 const EMPTY_DEADLINES: ReadonlyArray<number> = [];
 
 const EMPTY_PENDING_FILE_SURFACE_IDS: ReadonlySet<string> = new Set();
+const EMPTY_COORDINATOR_QUEUE_SNAPSHOT_ATOM = Atom.make<
+  AsyncResult.AsyncResult<CoordinatorQueueSnapshot, unknown>
+>(AsyncResult.initial(false)).pipe(Atom.withLabel("web-coordinator-queue-snapshot:empty"));
 
 type ChatViewProps =
   | {
@@ -2484,6 +2489,20 @@ export default function ChatView(props: ChatViewProps) {
       : hasActiveSubagents
         ? ("running" as const)
         : null;
+  const threadQueuesResult = useAtomValue(
+    isServerThread && !embedded && activeThreadRef !== null
+      ? coordinatorQueuesEnvironment.threadSnapshotAtom(
+          activeThreadRef.environmentId,
+          activeThreadRef.threadId,
+        )
+      : EMPTY_COORDINATOR_QUEUE_SNAPSHOT_ATOM,
+  );
+  const threadQueuesCounts = AsyncResult.getOrElse(threadQueuesResult, () => null)?.counts ?? null;
+  const coordinatorQueuesTabStatus = threadQueueTabStatus(threadQueuesCounts);
+  const coordinatorQueuesAttentionCount =
+    threadQueuesCounts === null
+      ? 0
+      : threadQueuesCounts.openNeedsYou + threadQueuesCounts.openWaits;
   const proactiveSubagents =
     isServerThread && !embedded
       ? deriveProactiveSubagentsKey({
@@ -2917,6 +2936,7 @@ export default function ChatView(props: ChatViewProps) {
     addPullRequestSurfaceStable,
     addPullRequestsSurfaceStable,
     addSubagentsSurfaceStable,
+    addCoordinatorQueuesSurfaceStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
     createBrowserSurface,
@@ -4827,6 +4847,7 @@ export default function ChatView(props: ChatViewProps) {
           onAddPullRequest={addPullRequestSurfaceStable}
           onAddPullRequests={addPullRequestsSurfaceStable}
           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
+          onAddCoordinatorQueues={isServerThread ? addCoordinatorQueuesSurfaceStable : undefined}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={activeProject !== null && canOperateTerminal}
@@ -4836,6 +4857,9 @@ export default function ChatView(props: ChatViewProps) {
           pullRequestsAvailable={linkedItemsSurfaceAvailable}
           subagentsAvailable={subagentsSurfaceAvailable}
           subagentsStatus={subagentsTabStatus}
+          coordinatorQueuesAvailable={isServerThread}
+          coordinatorQueuesStatus={coordinatorQueuesTabStatus}
+          coordinatorQueuesAttentionCount={coordinatorQueuesAttentionCount}
           sideChatAvailable={sideChat.available}
           sideChatDisabledReason={sideChatDisabledReason}
         >

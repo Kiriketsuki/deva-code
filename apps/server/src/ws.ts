@@ -149,6 +149,7 @@ import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.t
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
+import * as CoordinatorQueueService from "./orchestration-v2/CoordinatorQueueService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
@@ -3250,6 +3251,7 @@ const layerWsRpc = (
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
+        const coordinatorQueues = yield* CoordinatorQueueService.CoordinatorQueueService;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -3825,6 +3827,29 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(
               Effect.andThen(homeWidgets.delete(input.id)),
             ),
+          [WS_METHODS.coordinatorQueuesSubscribe]: (input) => coordinatorQueues.subscribe(input),
+          [WS_METHODS.coordinatorQueuesGet]: (input) => coordinatorQueues.getSnapshot(input),
+          [WS_METHODS.coordinatorQueuesResolveNeedsYou]: (input) =>
+            Effect.annotateCurrentSpan({ "coordinator_needs_you.id": input.id }).pipe(
+              Effect.andThen(coordinatorQueues.resolveNeedsYou(input)),
+            ),
+          [WS_METHODS.coordinatorQueuesDismissNeedsYou]: (input) =>
+            Effect.annotateCurrentSpan({ "coordinator_needs_you.id": input.id }).pipe(
+              Effect.andThen(coordinatorQueues.dismissNeedsYou(input)),
+            ),
+          [WS_METHODS.coordinatorQueuesOverrideDecision]: (input) =>
+            Effect.annotateCurrentSpan({ "coordinator_decision.id": input.id }).pipe(
+              Effect.andThen(coordinatorQueues.overrideDecision(input)),
+            ),
+          [WS_METHODS.coordinatorQueuesResolveWait]: (input) =>
+            Effect.annotateCurrentSpan({ "coordinator_wait.id": input.id }).pipe(
+              Effect.andThen(coordinatorQueues.resolveWait(input)),
+            ),
+          [WS_METHODS.coordinatorQueuesRetrySteer]: (input) =>
+            Effect.annotateCurrentSpan({
+              "coordinator_retry.kind": input.targetKind,
+              "coordinator_retry.id": input.id,
+            }).pipe(Effect.andThen(coordinatorQueues.retrySteer(input))),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.delete(input)),

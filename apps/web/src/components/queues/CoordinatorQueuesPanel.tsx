@@ -1,0 +1,221 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { CoordinatorQueuesEnvironmentSnapshot } from "@deva/client-runtime/state/coordinator-queues";
+import type { ScopedThreadRef } from "@deva/contracts";
+import { useRouter } from "@tanstack/react-router";
+import { AsyncResult } from "effect/reactivity";
+import { T, useGT } from "gt-react";
+import { EyeIcon, EyeOffIcon } from "lucide-react";
+import { use, useState } from "react";
+
+import { Badge } from "~/components/ui/badge";
+import { Button } from "~/components/ui/button";
+import { ScrollArea } from "~/components/ui/scroll-area";
+import { ToggleGroup, ToggleGroupItem } from "~/components/ui/toggle-group";
+import { useOwnerWindow } from "~/lib/ownerWindow";
+import { resolveThreadOpenRoute } from "~/lib/sideChatPane";
+import { CoordinatorQueuesRuntimeContext } from "~/state/coordinatorQueues";
+import { readThreadShell } from "~/state/entities";
+import { buildThreadRouteParams } from "~/threadRoutes";
+
+import {
+  formatQueueBadgeCount,
+  mergeScopedSnapshots,
+  type CoordinatorQueuesTab,
+} from "./coordinatorQueues.logic";
+import { MadeDecisionsTab } from "./MadeDecisionsTab";
+import { NeedsYouTab } from "./NeedsYouTab";
+import { WaitingForTab } from "./WaitingForTab";
+
+const QUEUE_TABS: ReadonlyArray<CoordinatorQueuesTab> = [
+  "needs-you",
+  "waiting-for",
+  "made-decisions",
+];
+
+function CoordinatorQueuesPanelView(props: {
+  readonly snapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>;
+  readonly threadRef?: ScopedThreadRef | undefined;
+  readonly showResolved: boolean;
+  readonly onToggleShowResolved: () => void;
+  readonly onNavigateAway?: (() => void) | undefined;
+}) {
+  const { snapshots, threadRef, showResolved, onToggleShowResolved, onNavigateAway } = props;
+  const gt = useGT();
+  const router = useRouter();
+  const view = useOwnerWindow();
+  const [activeTab, setActiveTab] = useState<CoordinatorQueuesTab>("needs-you");
+
+  const merged = mergeScopedSnapshots(snapshots);
+  const isGlobal = threadRef === undefined;
+
+  const openThread = (targetRef: ScopedThreadRef) => {
+    const routeRef = resolveThreadOpenRoute(targetRef, readThreadShell(targetRef), view !== window);
+    void router.navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(routeRef),
+    });
+    onNavigateAway?.();
+  };
+
+  const needsYouBadge = formatQueueBadgeCount(merged.counts.openNeedsYou);
+  const waitsBadge = formatQueueBadgeCount(merged.counts.openWaits);
+  const decisionsBadge = formatQueueBadgeCount(merged.counts.activeDecisions);
+
+  return (
+    <div
+      data-slot="coordinator-queues-panel"
+      className="flex min-h-0 flex-1 flex-col bg-background"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
+        <ToggleGroup
+          className="shrink-0"
+          size="segmented"
+          variant="segmented"
+          aria-label={gt`Coordinator queue views`}
+          value={[activeTab]}
+          onValueChange={(next) => {
+            const candidate = next[0];
+            if (QUEUE_TABS.includes(candidate as CoordinatorQueuesTab)) {
+              setActiveTab(candidate as CoordinatorQueuesTab);
+            }
+          }}
+        >
+          <ToggleGroupItem value="needs-you">
+            <T>Needs You</T>
+            {needsYouBadge !== null ? (
+              <Badge size="sm" variant="destructive">
+                {needsYouBadge}
+              </Badge>
+            ) : null}
+          </ToggleGroupItem>
+          <ToggleGroupItem value="waiting-for">
+            <T>Waiting For</T>
+            {waitsBadge !== null ? (
+              <Badge size="sm" variant="warning">
+                {waitsBadge}
+              </Badge>
+            ) : null}
+          </ToggleGroupItem>
+          <ToggleGroupItem value="made-decisions">
+            <T>Made Decisions</T>
+            {decisionsBadge !== null ? (
+              <Badge size="sm" variant="secondary">
+                {decisionsBadge}
+              </Badge>
+            ) : null}
+          </ToggleGroupItem>
+        </ToggleGroup>
+
+        {activeTab !== "made-decisions" ? (
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            aria-pressed={showResolved}
+            onClick={onToggleShowResolved}
+          >
+            {showResolved ? (
+              <>
+                <EyeOffIcon aria-hidden="true" />
+                <T>Hide resolved</T>
+              </>
+            ) : (
+              <>
+                <EyeIcon aria-hidden="true" />
+                <T>Show resolved</T>
+              </>
+            )}
+          </Button>
+        ) : null}
+      </div>
+
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="p-3">
+          {activeTab === "needs-you" ? (
+            <NeedsYouTab
+              items={merged.needsYou}
+              showResolved={showResolved}
+              showThreadLink={isGlobal}
+              onOpenThread={openThread}
+            />
+          ) : activeTab === "waiting-for" ? (
+            <WaitingForTab
+              items={merged.waits}
+              showResolved={showResolved}
+              panelThreadRef={threadRef}
+              showOwnerThreadLink={isGlobal}
+              onOpenThread={openThread}
+            />
+          ) : (
+            <MadeDecisionsTab
+              items={merged.decisions}
+              showThreadLink={isGlobal}
+              onOpenThread={openThread}
+            />
+          )}
+        </div>
+      </ScrollArea>
+    </div>
+  );
+}
+
+function ThreadCoordinatorQueuesPanel(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly onNavigateAway?: (() => void) | undefined;
+}) {
+  const { environment: queues } = use(CoordinatorQueuesRuntimeContext);
+  const [showResolved, setShowResolved] = useState(false);
+  const result = useAtomValue(
+    queues.threadSnapshotAtom(
+      props.threadRef.environmentId,
+      props.threadRef.threadId,
+      showResolved ? { includeResolved: true } : undefined,
+    ),
+  );
+  const snapshot = AsyncResult.getOrElse(result, () => null);
+  const snapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot> =
+    snapshot === null ? [] : [{ environmentId: props.threadRef.environmentId, snapshot }];
+
+  return (
+    <CoordinatorQueuesPanelView
+      snapshots={snapshots}
+      threadRef={props.threadRef}
+      showResolved={showResolved}
+      onToggleShowResolved={() => setShowResolved((current) => !current)}
+      onNavigateAway={props.onNavigateAway}
+    />
+  );
+}
+
+function GlobalCoordinatorQueuesPanel(props: {
+  readonly onNavigateAway?: (() => void) | undefined;
+}) {
+  const { global: queuesGlobal } = use(CoordinatorQueuesRuntimeContext);
+  const [showResolved, setShowResolved] = useState(false);
+  const snapshots = useAtomValue(
+    showResolved ? queuesGlobal.globalSnapshotsWithResolvedAtom : queuesGlobal.globalSnapshotsAtom,
+  );
+
+  return (
+    <CoordinatorQueuesPanelView
+      snapshots={snapshots}
+      showResolved={showResolved}
+      onToggleShowResolved={() => setShowResolved((current) => !current)}
+      onNavigateAway={props.onNavigateAway}
+    />
+  );
+}
+
+export function CoordinatorQueuesPanel(props: {
+  readonly threadRef?: ScopedThreadRef | undefined;
+  readonly onNavigateAway?: (() => void) | undefined;
+}) {
+  if (props.threadRef !== undefined) {
+    return (
+      <ThreadCoordinatorQueuesPanel
+        threadRef={props.threadRef}
+        onNavigateAway={props.onNavigateAway}
+      />
+    );
+  }
+  return <GlobalCoordinatorQueuesPanel onNavigateAway={props.onNavigateAway} />;
+}

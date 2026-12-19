@@ -1,0 +1,571 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import {
+  CommandId,
+  MessageId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
+} from "@deva/contracts";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+
+import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
+import { createAttachmentId } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
+import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as CoordinatorQueueService from "./CoordinatorQueueService.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
+
+interface SentCall {
+  readonly commandId: CommandId;
+  readonly messageId: MessageId;
+  readonly threadId: ThreadId;
+  readonly projectId: ProjectId;
+  readonly text: string;
+  readonly mode: ThreadManagementService.ThreadManagementSendMode;
+  readonly createdBy: string;
+}
+
+const makeStubSendResult = (
+  input: ThreadManagementService.ThreadManagementSendInput,
+  runId: RunId,
+): ThreadManagementService.ThreadManagementSendResult => {
+  const now = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
+  const message: OrchestrationV2ConversationMessage = {
+    id: input.messageId,
+    threadId: input.threadId,
+    runId,
+    nodeId: null,
+    role: "user",
+    text: input.text,
+    attachments: [],
+    streaming: false,
+    createdBy: input.createdBy,
+    creationSource: input.creationSource,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const run: OrchestrationV2Run = {
+    id: runId,
+    threadId: input.threadId,
+    ordinal: 1,
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+    providerThreadId: null,
+    userMessageId: input.messageId,
+    rootNodeId: null,
+    activeAttemptId: null,
+    status: "running",
+    requestedAt: now,
+    startedAt: now,
+    completedAt: null,
+    checkpointId: null,
+    contextHandoffId: null,
+  };
+  return {
+    dispatch: {
+      sequence: 1,
+      storedEvents: [],
+    },
+    message,
+    run,
+    turnItem: null,
+    delivery: "steered",
+  };
+};
+
+const makeHarnessLayer = (options?: {
+  readonly onSend?: (
+    input: ThreadManagementService.ThreadManagementSendInput,
+    callIndex: number,
+  ) => Effect.Effect<
+    ThreadManagementService.ThreadManagementSendResult,
+    ThreadManagementService.ThreadManagementThreadNotFoundError
+  >;
+}) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const sentRef = yield* Ref.make<ReadonlyArray<SentCall>>([]);
+      const threadMap = new Map<ThreadId, ProjectId>([
+        [ThreadId.make("thread-owner-1"), ProjectId.make("project-1")],
+        [ThreadId.make("thread-owner-2"), ProjectId.make("project-1")],
+        [ThreadId.make("thread-other"), ProjectId.make("project-2")],
+      ]);
+
+      const layerThreads = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+        getThreadShell: (threadId: ThreadId) => {
+          const projectId = threadMap.get(threadId);
+          if (projectId === undefined) return Effect.succeed(null);
+          return Effect.succeed({ ...liveThreadShell(threadId), projectId });
+        },
+        sendToThread: (input: ThreadManagementService.ThreadManagementSendInput) =>
+          Effect.gen(function* () {
+            const callIndex = yield* Ref.modify(sentRef, (prev) => [
+              prev.length,
+              [
+                ...prev,
+                {
+                  commandId: input.commandId,
+                  messageId: input.messageId,
+                  threadId: input.threadId,
+                  projectId: input.projectId,
+                  text: input.text,
+                  mode: input.mode,
+                  createdBy: input.createdBy,
+                },
+              ],
+            ]);
+            if (options?.onSend !== undefined) {
+              return yield* options.onSend(input, callIndex);
+            }
+            return makeStubSendResult(input, RunId.make(`run:steer:${callIndex + 1}`));
+          }),
+      } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
+
+      const layerBase = Layer.mergeAll(
+        NodeCrypto.layerSecureRandom,
+        Sqlite.layerMemory,
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-coord-queues-" }),
+        layerThreads,
+      ).pipe(Layer.provideMerge(NodeServices.layer));
+
+      const layerService = CoordinatorQueueService.layer.pipe(Layer.provideMerge(layerBase));
+      return Layer.merge(
+        layerService,
+        Layer.succeed(SentCallsRecorder, {
+          getCalls: Ref.get(sentRef),
+        }),
+      );
+    }),
+  );
+
+class SentCallsRecorder extends Context.Service<
+  SentCallsRecorder,
+  { readonly getCalls: Effect.Effect<ReadonlyArray<SentCall>> }
+>()("deva/orchestration-v2/CoordinatorQueueService.test/SentCallsRecorder") {}
+
+const createThreadAttachment = Effect.fn("test.createThreadAttachment")(function* (
+  threadId: ThreadId,
+  extension: string,
+  content: string | Uint8Array,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const config = yield* ServerConfig.ServerConfig;
+  const attachmentId = createAttachmentId(threadId, extension);
+  if (attachmentId === null) throw new Error("Failed to create attachment id");
+  const filePath = resolveAttachmentRelativePath({
+    attachmentsDir: config.attachmentsDir,
+    relativePath: `${attachmentId}.${extension}`,
+  });
+  if (filePath === null) throw new Error("Failed to resolve attachment path");
+  yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+  if (typeof content === "string") {
+    yield* fs.writeFileString(filePath, content);
+  } else {
+    yield* fs.writeFile(filePath, content);
+  }
+  return attachmentId;
+});
+
+it.effect(
+  "atomically resolves concurrent resolveNeedsYou calls with one winner and one steer",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+      const recorder = yield* SentCallsRecorder;
+      const threadId = ThreadId.make("thread-owner-1");
+
+      const item = yield* service.addNeedsYou({
+        threadId,
+        title: "Choose migration strategy",
+        summary: "Pick between additive or rewrite.",
+        category: "architecture",
+        priority: "high",
+        options: [
+          { id: "additive", label: "Additive migration", recommended: true },
+          { id: "rewrite", label: "Rewrite table" },
+        ],
+      });
+
+      const [first, second] = yield* Effect.all(
+        [
+          Effect.exit(
+            service.resolveNeedsYou({
+              id: item.id,
+              chosenOptionId: "additive",
+              humanNote: "Safer rollout",
+            }),
+          ),
+          Effect.exit(
+            service.resolveNeedsYou({
+              id: item.id,
+              chosenOptionId: "rewrite",
+            }),
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      const successes = [first, second].filter(Exit.isSuccess);
+      const failures = [first, second].filter(Exit.isFailure);
+      assert.strictEqual(successes.length, 1);
+      assert.strictEqual(failures.length, 1);
+
+      const failedExit = Exit.isFailure(first)
+        ? first
+        : Exit.isFailure(second)
+          ? second
+          : undefined;
+      assert.isDefined(failedExit);
+      const failure = yield* Effect.flip(Effect.failCause(failedExit!.cause));
+      assert.strictEqual(failure._tag, "CoordinatorQueueConflictError");
+
+      const decisions = yield* service.listDecisions({ threadId });
+      assert.strictEqual(decisions.length, 1);
+      assert.strictEqual(decisions[0]?.sourceNeedsYouId, item.id);
+      assert.strictEqual(decisions[0]?.actor, "user");
+
+      const sent = yield* recorder.getCalls;
+      assert.strictEqual(sent.length, 1);
+      assert.strictEqual(sent[0]?.commandId, CommandId.make(`coord:needs-you:${item.id}`));
+      assert.strictEqual(sent[0]?.messageId, MessageId.make(`coord:needs-you:${item.id}`));
+      assert.strictEqual(sent[0]?.mode, "auto");
+    }).pipe(Effect.provide(makeHarnessLayer())),
+);
+
+it.effect("preserves resolved decision on steer failure and retries with identical commandId", () =>
+  Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const recorder = yield* SentCallsRecorder;
+    const threadId = ThreadId.make("thread-owner-1");
+
+    const item = yield* service.addNeedsYou({
+      threadId,
+      title: "Approve rollout",
+      summary: "Ready for canary.",
+      category: "product",
+      options: [{ id: "ship", label: "Ship canary" }],
+    });
+
+    const resolved = yield* service.resolveNeedsYou({
+      id: item.id,
+      chosenOptionId: "ship",
+    });
+    assert.strictEqual(resolved.item.status, "resolved");
+    assert.strictEqual(resolved.item.steerStatus, "failed");
+    assert.isNotNull(resolved.item.steerError);
+    assert.strictEqual(resolved.decision.sourceNeedsYouId, item.id);
+
+    const retried = yield* service.retrySteer({ targetKind: "needs_you", id: item.id });
+    assert.strictEqual(retried.targetKind, "needs_you");
+    if (retried.targetKind === "needs_you") {
+      assert.strictEqual(retried.item.steerStatus, "sent");
+      assert.strictEqual(retried.item.steerDelivery, "steered");
+      assert.isNull(retried.item.steerError);
+    }
+
+    const sent = yield* recorder.getCalls;
+    assert.strictEqual(sent.length, 2);
+    assert.strictEqual(sent[0]?.commandId, sent[1]?.commandId);
+    assert.strictEqual(sent[0]?.commandId, CommandId.make(`coord:needs-you:${item.id}`));
+  }).pipe(
+    Effect.provide(
+      makeHarnessLayer({
+        onSend: (input, callIndex) =>
+          callIndex === 0
+            ? Effect.fail(
+                new ThreadManagementService.ThreadManagementThreadNotFoundError({
+                  projectId: input.projectId,
+                  threadId: input.threadId,
+                }),
+              )
+            : Effect.succeed(makeStubSendResult(input, RunId.make("run:retry-ok"))),
+      }),
+    ),
+  ),
+);
+
+it.effect(
+  "enforces optimistic version concurrency on overrideDecision and supports retrySteer",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+      const recorder = yield* SentCallsRecorder;
+      const threadId = ThreadId.make("thread-owner-1");
+
+      const decision = yield* service.recordDecision({
+        threadId,
+        title: "Queue persistence",
+        chosenOption: "SQLite",
+        rationale: "Local durability",
+        alternatives: ["In-memory"],
+      });
+      assert.strictEqual(decision.version, 1);
+
+      const [a, b] = yield* Effect.all(
+        [
+          Effect.exit(
+            service.overrideDecision({
+              id: decision.id,
+              expectedVersion: 1,
+              overrideChoice: "Postgres",
+              overrideNote: "Need shared DB",
+            }),
+          ),
+          Effect.exit(
+            service.overrideDecision({
+              id: decision.id,
+              expectedVersion: 1,
+              overrideChoice: "DynamoDB",
+            }),
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      const winners = [a, b].filter(Exit.isSuccess);
+      const losers = [a, b].filter(Exit.isFailure);
+      assert.strictEqual(winners.length, 1);
+      assert.strictEqual(losers.length, 1);
+
+      const winner = winners[0]!.value.decision;
+      assert.strictEqual(winner.status, "overridden");
+      assert.strictEqual(winner.version, 2);
+      assert.strictEqual(winner.steerStatus, "failed");
+
+      const stale = yield* service
+        .overrideDecision({
+          id: decision.id,
+          expectedVersion: 1,
+          overrideChoice: "Stale",
+        })
+        .pipe(Effect.flip);
+      assert.strictEqual(stale._tag, "CoordinatorQueueConflictError");
+
+      const retried = yield* service.retrySteer({ targetKind: "decision", id: decision.id });
+      assert.strictEqual(retried.targetKind, "decision");
+      if (retried.targetKind === "decision") {
+        assert.strictEqual(retried.decision.steerStatus, "sent");
+      }
+
+      const sent = yield* recorder.getCalls;
+      assert.strictEqual(sent.length, 2);
+      assert.strictEqual(
+        sent[0]?.commandId,
+        CommandId.make(`coord:decision-override:${decision.id}:v2`),
+      );
+      assert.strictEqual(
+        sent[1]?.commandId,
+        CommandId.make(`coord:decision-override:${decision.id}:v2`),
+      );
+    }).pipe(
+      Effect.provide(
+        makeHarnessLayer({
+          onSend: (input, callIndex) =>
+            callIndex === 0
+              ? Effect.fail(
+                  new ThreadManagementService.ThreadManagementThreadNotFoundError({
+                    projectId: input.projectId,
+                    threadId: input.threadId,
+                  }),
+                )
+              : Effect.succeed(makeStubSendResult(input, RunId.make("run:override-ok"))),
+        }),
+      ),
+    ),
+);
+
+it.effect(
+  "enforces category ui visualArtifact requirement and attachment ownership/extension",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+      const threadId = ThreadId.make("thread-owner-1");
+      const otherThreadId = ThreadId.make("thread-other");
+
+      const missingVisual = yield* service
+        .addNeedsYou({
+          threadId,
+          title: "Header layout",
+          summary: "Pick spacing.",
+          category: "ui",
+        })
+        .pipe(Effect.flip);
+      assert.strictEqual(missingVisual._tag, "CoordinatorQueueValidationError");
+
+      const diffVisualOnUi = yield* service
+        .addNeedsYou({
+          threadId,
+          title: "Header layout",
+          summary: "Pick spacing.",
+          category: "ui",
+          visualArtifact: { kind: "diff", diff: "+margin: 8px" },
+        })
+        .pipe(Effect.flip);
+      assert.strictEqual(diffVisualOnUi._tag, "CoordinatorQueueValidationError");
+
+      const otherHtmlId = yield* createThreadAttachment(
+        otherThreadId,
+        "html",
+        "<!doctype html><p>Other</p>",
+      );
+      const crossThread = yield* service
+        .addNeedsYou({
+          threadId,
+          title: "Header layout",
+          summary: "Pick spacing.",
+          category: "ui",
+          visualArtifact: { kind: "html", attachmentId: otherHtmlId, title: "Other", height: 300 },
+        })
+        .pipe(Effect.flip);
+      assert.strictEqual(crossThread._tag, "CoordinatorQueueValidationError");
+
+      const ownPngId = yield* createThreadAttachment(
+        threadId,
+        "png",
+        new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      );
+      const wrongExt = yield* service
+        .addNeedsYou({
+          threadId,
+          title: "Header layout",
+          summary: "Pick spacing.",
+          category: "ui",
+          visualArtifact: { kind: "html", attachmentId: ownPngId, title: "Mismatch", height: 300 },
+        })
+        .pipe(Effect.flip);
+      assert.strictEqual(wrongExt._tag, "CoordinatorQueueValidationError");
+
+      const ownHtmlId = yield* createThreadAttachment(
+        threadId,
+        "html",
+        "<!doctype html><p>Mockup</p>",
+      );
+      const created = yield* service.addNeedsYou({
+        threadId,
+        title: "Header layout",
+        summary: "Pick spacing.",
+        category: "ui",
+        visualArtifact: { kind: "html", attachmentId: ownHtmlId, title: "Mockup", height: 320 },
+      });
+      assert.strictEqual(created.visualArtifact?.kind, "html");
+      if (created.visualArtifact?.kind === "html") {
+        assert.strictEqual(created.visualArtifact.attachmentId, ownHtmlId);
+      }
+    }).pipe(Effect.provide(makeHarnessLayer())),
+);
+
+it.effect("deduplicates open waits and resolves idempotently via onExternalEvent", () =>
+  Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const recorder = yield* SentCallsRecorder;
+    const owner1 = ThreadId.make("thread-owner-1");
+    const owner2 = ThreadId.make("thread-owner-2");
+
+    const first = yield* service.addWait({
+      threadId: owner1,
+      label: "Wait for PR #42",
+      kind: "pr",
+      targetKey: "org/repo#42",
+      wakeOnResolve: true,
+    });
+    const deduped = yield* service.addWait({
+      threadId: owner1,
+      label: "Wait for PR #42 (updated)",
+      kind: "pr",
+      targetKey: "org/repo#42",
+      summary: "Waiting on CI + merge",
+      wakeOnResolve: true,
+    });
+    assert.strictEqual(deduped.id, first.id);
+    assert.strictEqual(deduped.label, "Wait for PR #42 (updated)");
+
+    const silentWait = yield* service.addWait({
+      threadId: owner2,
+      label: "Passive watch on PR #42",
+      kind: "pr",
+      targetKey: "org/repo#42",
+      wakeOnResolve: false,
+    });
+
+    const resolved = yield* service.onExternalEvent({
+      type: "pr.merged",
+      eventId: "gh-evt-42",
+      prKey: "org/repo#42",
+      summary: "Merged into main",
+    });
+    assert.strictEqual(resolved.length, 2);
+    const woken = resolved.find((wait) => wait.id === first.id);
+    const skipped = resolved.find((wait) => wait.id === silentWait.id);
+    assert.strictEqual(woken?.status, "resolved");
+    assert.strictEqual(woken?.wakeStatus, "sent");
+    assert.strictEqual(woken?.resolvedByEventId, "gh-evt-42");
+    assert.strictEqual(skipped?.status, "resolved");
+    assert.strictEqual(skipped?.wakeStatus, "skipped");
+
+    const replay = yield* service.onExternalEvent({
+      type: "pr.merged",
+      eventId: "gh-evt-42",
+      prKey: "org/repo#42",
+    });
+    assert.deepStrictEqual(replay, []);
+
+    const sent = yield* recorder.getCalls;
+    assert.strictEqual(sent.length, 1);
+    assert.strictEqual(sent[0]?.threadId, owner1);
+    assert.strictEqual(sent[0]?.commandId, CommandId.make(`coord:wait:${first.id}`));
+  }).pipe(Effect.provide(makeHarnessLayer())),
+);
+
+it.effect("streams snapshot updates on mutations via subscribe", () =>
+  Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const threadId = ThreadId.make("thread-owner-1");
+    const subscribed = yield* Deferred.make<void>();
+
+    const snapshotsFiber = yield* service.subscribe({ threadId }).pipe(
+      Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+      Stream.takeUntil(
+        (snapshot) => snapshot.counts.openWaits === 1 && snapshot.counts.openNeedsYou === 1,
+      ),
+      Stream.runCollect,
+      Effect.forkChild,
+    );
+    yield* Deferred.await(subscribed);
+
+    yield* service.addWait({
+      threadId,
+      label: "Child build",
+      kind: "thread",
+      targetKey: "thread-child-1",
+    });
+    yield* service.addNeedsYou({
+      threadId,
+      title: "Pick error copy",
+      summary: "Short or detailed?",
+      category: "product",
+    });
+
+    const snapshots = yield* Fiber.join(snapshotsFiber);
+    const first = snapshots[0];
+    const last = snapshots.at(-1);
+    assert.strictEqual(first?.counts.openWaits, 0);
+    assert.strictEqual(last?.counts.openWaits, 1);
+    assert.strictEqual(last?.counts.openNeedsYou, 1);
+    assert.isAbove(last!.sequence, first!.sequence);
+  }).pipe(Effect.provide(makeHarnessLayer())),
+);
