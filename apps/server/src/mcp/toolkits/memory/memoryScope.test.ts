@@ -301,6 +301,11 @@ it.effect("R2: a write by id needs a session account and refuses a record of ano
           );
         const factA = yield* addFact("Fact A");
         const factB = yield* addFact("Fact B");
+        yield* callTool(
+          "deva_fact_link",
+          { fromId: factA, toId: factB, edgeType: "relates_to" },
+          personal,
+        );
         const attempt = yield* predict("problem one");
         const other = yield* predict("problem two");
         const { sirkeId } = body<{ loop: { sirkeId: string } }>(
@@ -313,8 +318,15 @@ it.effect("R2: a write by id needs a session account and refuses a record of ano
 
         const sirkeBase = { sirkeId, depth: 1, author: "j@host", summary: "s", evidence: ["e"] };
         const byId = [
+          ["deva_fact_update", { id: factA, type: "project", name: "Hijacked", body: "x" }],
           ["deva_fact_retire", { id: factA, reason: "r" }],
           ["deva_fact_link", { fromId: factA, toId: factB, edgeType: "relates_to" }],
+          ["deva_fact_unlink", { fromId: factA, toId: factB, edgeType: "relates_to" }],
+          ["deva_sim_cite", { problem: attempt.problem }],
+          [
+            "deva_sim_predict",
+            { problem: attempt.problem, author: "a@host", what: "Hijack attempt" },
+          ],
           [
             "deva_sim_observe",
             { attempt: attempt.id, judge: "j@host", evidence: "e", passed: 1, total: 1 },
@@ -338,13 +350,49 @@ it.effect("R2: a write by id needs a session account and refuses a record of ano
         const facts = body<{ facts: ReadonlyArray<Scoped> }>(
           yield* callTool("deva_fact_list", {}, personal),
         );
-        expect(facts.facts).toHaveLength(2);
+        expect(facts.facts.map((fact) => fact.name).toSorted()).toEqual(["Fact A", "Fact B"]);
+        const problems = body<{ problems: ReadonlyArray<{ id: string; cites: number }> }>(
+          yield* callTool("deva_sim_search", { query: "problem" }, personal),
+        );
+        expect(problems.problems.find((p) => p.id === attempt.problem)?.cites).toBe(0);
+        const pending = body<{ attempts: ReadonlyArray<unknown> }>(
+          yield* callTool("deva_sim_pending", {}, personal),
+        );
+        expect(pending.attempts).toHaveLength(2);
         const status = body<{ records: ReadonlyArray<unknown> }>(
           yield* callTool("deva_sirke_status", { sirkeId }, personal),
         );
         expect(status.records).toHaveLength(1);
 
         // The owning account still writes by id, and the record keeps its own scope.
+        const updated = body<{ fact: Scoped }>(
+          yield* callTool(
+            "deva_fact_update",
+            { id: factA, type: "project", name: "Fact A v2", body: "b2" },
+            personal,
+          ),
+        );
+        expect(updated.fact).toMatchObject({ account: "personal", name: "Fact A v2" });
+        const unlinked = body<{ removed: boolean }>(
+          yield* callTool(
+            "deva_fact_unlink",
+            { fromId: factA, toId: factB, edgeType: "relates_to" },
+            personal,
+          ),
+        );
+        expect(unlinked.removed).toBe(true);
+        const cited = body<{ problem: Scoped & { cites: number } }>(
+          yield* callTool("deva_sim_cite", { problem: attempt.problem }, personal),
+        );
+        expect(cited.problem).toMatchObject({ account: "personal", cites: 1 });
+        const predicted = body<{ attempt: Scoped }>(
+          yield* callTool(
+            "deva_sim_predict",
+            { problem: attempt.problem, author: "a@host", what: "Second attempt" },
+            personal,
+          ),
+        );
+        expect(predicted.attempt).toMatchObject({ account: "personal" });
         const retired = body<{ fact: Scoped & { status: string } }>(
           yield* callTool("deva_fact_retire", { id: factA, reason: "r" }, personal),
         );
