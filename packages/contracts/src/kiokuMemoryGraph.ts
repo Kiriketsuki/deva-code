@@ -309,8 +309,8 @@ const writeScopeFields = {
 } as const;
 
 export const MemoryGraphGetInput = Schema.Struct({
-  account: Schema.optionalKey(Schema.String),
-  repo: Schema.optionalKey(Schema.String),
+  account: Schema.optionalKey(TrimmedNonEmptyString),
+  repo: Schema.optionalKey(TrimmedNonEmptyString),
   allScopes: Schema.optionalKey(Schema.Boolean),
   includeRetired: Schema.optionalKey(Schema.Boolean),
 });
@@ -397,7 +397,7 @@ export const MemoryProblemMergeResult = KiokuProblem;
 export type MemoryProblemMergeResult = typeof MemoryProblemMergeResult.Type;
 
 export const MemoryGitSyncInput = Schema.Struct({
-  commitMessage: Schema.optionalKey(Schema.String),
+  commitMessage: Schema.optionalKey(TrimmedNonEmptyString),
   push: Schema.optionalKey(Schema.Boolean),
 });
 export type MemoryGitSyncInput = typeof MemoryGitSyncInput.Type;
