@@ -1,8 +1,13 @@
 import {
-  GOVERNANCE_ROLE_IDS,
   GOVERNANCE_ROLE_PRESETS,
+  type GovernanceAuthority,
   type GovernanceRoleId,
+  type RoleDefinition,
 } from "@deva/contracts";
+import {
+  listSelectableRoles,
+  selectableRoleKey,
+} from "@deva/client-runtime/state/thread-governance";
 import { type M, type Msg, msg, useGT, useMessages } from "gt-react";
 import { ScrollTextIcon } from "lucide-react";
 
@@ -71,8 +76,16 @@ export function resolveThreadRoleDescription(role: GovernanceRoleId, m: M): stri
   return m(THREAD_ROLE_COPY[role].description);
 }
 
-export function resolveThreadRoleAuthorityLabel(role: GovernanceRoleId, m: M): string {
+function resolveThreadRoleAuthorityLabel(role: GovernanceRoleId, m: M): string {
   return m(THREAD_ROLE_AUTHORITY_COPY[THREAD_ROLE_AUTHORITY_LEVEL[role]]);
+}
+
+/** One line naming what the effective authority allows and denies. */
+export function formatAuthoritySummary(authority: GovernanceAuthority, m: M): string {
+  const state = (allowed: boolean) => (allowed ? m(msg("allowed")) : m(msg("denied")));
+  return m(
+    msg`Write ${{ write: state(authority.canWrite) }}, merge ${{ merge: state(authority.canMerge) }}, spawn ${{ spawn: state(authority.canSpawn) }}.`,
+  );
 }
 
 function authorityBadgeVariant(level: ThreadRoleAuthorityLevel) {
@@ -90,9 +103,17 @@ function authorityBadgeVariant(level: ThreadRoleAuthorityLevel) {
   }
 }
 
+export interface ThreadRoleSelection {
+  readonly threadRole: GovernanceRoleId;
+  readonly customRoleId?: string;
+}
+
 export interface ThreadRolePickerProps {
   readonly value: GovernanceRoleId;
-  readonly onChange: (role: GovernanceRoleId) => void;
+  readonly customRoleId?: string | null | undefined;
+  /** Named custom roles from Settings. A custom role runs as its base role, narrowed. */
+  readonly customRoles?: ReadonlyArray<RoleDefinition> | undefined;
+  readonly onChange: (selection: ThreadRoleSelection) => void;
   readonly disabled?: boolean | undefined;
   readonly variant?: "default" | "ghost" | undefined;
   readonly size?: "xs" | "compact" | "sm" | "default" | undefined;
@@ -103,6 +124,8 @@ export interface ThreadRolePickerProps {
 
 export function ThreadRolePicker({
   value,
+  customRoleId,
+  customRoles,
   onChange,
   disabled = false,
   variant = "default",
@@ -113,11 +136,18 @@ export function ThreadRolePicker({
 }: ThreadRolePickerProps) {
   const gt = useGT();
   const m = useMessages();
+  const roles = listSelectableRoles({ threadCustomRoles: customRoles });
+  const selectedKey = selectableRoleKey(value, customRoleId);
+  const selectedRole = roles.find((role) => role.key === selectedKey);
   const selectedPreset = GOVERNANCE_ROLE_PRESETS[value];
-  const selectedLabel = resolveThreadRoleLabel(value, m, customRoleName);
+  const selectedLabel = resolveThreadRoleLabel(
+    value,
+    m,
+    selectedRole?.customRoleId === undefined ? customRoleName : selectedRole.name,
+  );
   const resolvedAriaLabel = ariaLabel ?? gt`Thread role`;
   const triggerText = compactTriggerLabel
-    ? value === "none"
+    ? value === "none" && customRoleId == null
       ? gt`Role: None`
       : gt`Role: ${{ role: selectedLabel }}`
     : selectedPreset.titlePrefix.length > 0
@@ -126,10 +156,16 @@ export function ThreadRolePicker({
 
   return (
     <Select
-      value={value}
+      value={selectedKey}
       disabled={disabled}
       onValueChange={(nextValue) => {
-        if (nextValue) onChange(nextValue);
+        const next = roles.find((role) => role.key === nextValue);
+        if (next === undefined) return;
+        onChange(
+          next.customRoleId === undefined
+            ? { threadRole: next.threadRole }
+            : { threadRole: next.threadRole, customRoleId: next.customRoleId },
+        );
       }}
     >
       <SelectTrigger variant={variant} size={size} aria-label={resolvedAriaLabel}>
@@ -140,13 +176,16 @@ export function ThreadRolePicker({
       </SelectTrigger>
       <SelectPopup alignItemWithTrigger={false} matchTriggerWidth={false}>
         <div className="w-80 max-w-[calc(100vw-2rem)]">
-          {GOVERNANCE_ROLE_IDS.map((roleId) => {
-            const preset = GOVERNANCE_ROLE_PRESETS[roleId];
-            const label = resolveThreadRoleLabel(roleId, m);
-            const description = resolveThreadRoleDescription(roleId, m);
-            const authorityLabel = resolveThreadRoleAuthorityLabel(roleId, m);
+          {roles.map((role) => {
+            const preset = GOVERNANCE_ROLE_PRESETS[role.threadRole];
+            const isCustom = role.customRoleId !== undefined;
+            const label = isCustom ? role.name : resolveThreadRoleLabel(role.threadRole, m);
+            const description = isCustom
+              ? gt`Extends ${{ role: resolveThreadRoleLabel(role.threadRole, m) }}. ${{ authority: formatAuthoritySummary(role.authority, m) }}`
+              : resolveThreadRoleDescription(role.threadRole, m);
+            const authorityLabel = resolveThreadRoleAuthorityLabel(role.threadRole, m);
             return (
-              <SelectItem key={roleId} value={roleId}>
+              <SelectItem key={role.key} value={role.key}>
                 <div className="flex min-w-0 flex-col gap-0.5 py-0.5">
                   <div className="flex items-center gap-1.5">
                     <span className="truncate font-medium text-foreground">{label}</span>
@@ -155,10 +194,17 @@ export function ThreadRolePicker({
                         {preset.titlePrefix}
                       </span>
                     ) : null}
-                    <span className="ml-auto shrink-0">
+                    <span className="ml-auto flex shrink-0 items-center gap-1">
+                      {isCustom ? (
+                        <Badge size="sm" variant="outline">
+                          {gt({ context: "badge, user-defined thread role" })`Custom`}
+                        </Badge>
+                      ) : null}
                       <Badge
                         size="sm"
-                        variant={authorityBadgeVariant(THREAD_ROLE_AUTHORITY_LEVEL[roleId])}
+                        variant={authorityBadgeVariant(
+                          THREAD_ROLE_AUTHORITY_LEVEL[role.threadRole],
+                        )}
                       >
                         {authorityLabel}
                       </Badge>

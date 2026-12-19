@@ -92,5 +92,16 @@ export function createThreadConstitutionEnvironmentAtoms<R, E>(
       onSuccess: (target, registry, result) =>
         Effect.sync(() => commitCached(registry, target.environmentId, result.constitution, true)),
     }),
+    syncDefault: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:thread-constitution:sync-default",
+      tag: WS_METHODS.threadConstitutionSyncDefault,
+      scheduler: commandScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => `${environmentId}:${input.threadId}`,
+      },
+      onSuccess: (target, registry, result) =>
+        Effect.sync(() => commitCached(registry, target.environmentId, result.constitution, true)),
+    }),
   };
 }

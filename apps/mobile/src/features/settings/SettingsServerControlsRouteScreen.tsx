@@ -34,6 +34,7 @@ import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilt
 import { BranchNamingSettings } from "./components/BranchNamingSettings";
 import { DatabaseStorageNotice } from "./components/DatabaseStorageNotice";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
+import { ListActionRow } from "../../components/ui/ListActionRow";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
@@ -435,6 +436,14 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                   ))}
                 </SettingsSection>
                 <AutoSettleSettingsRows write={write} pending={pendingWrites > 0} />
+                <SettingsSection>
+                  <ListActionRow
+                    icon={{ ios: "checkmark.shield", android: "lock" }}
+                    label={gt`Roles & governance`}
+                    description={gt`Role prompts, custom roles and the main merge kill switch.`}
+                    onPress={() => navigation.navigate("SettingsGovernance")}
+                  />
+                </SettingsSection>
                 {rememberedApprovals.length > 0 ? (
                   <SettingsSection>
                     <Pressable

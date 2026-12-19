@@ -72,6 +72,8 @@ import { localSidebarRowLayoutSetAt } from "../../hooks/useDefaultTheme";
 import { scopedIdleCompaction } from "./scopedSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
+import { ThreadRolesSettings } from "./ThreadRolesSettings";
+import { GovernanceSettings } from "./GovernanceSettings";
 import { SnoozePresetsRow, sameSnoozePresets } from "./SnoozePresetsSettings";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { openImportThreadsDialog } from "../../state/importThreadsDialog";
@@ -2302,6 +2304,14 @@ export function ThreadsSettingsPanel() {
           ) : null}
         </SettingsSection>
       ) : null}
+
+      <SettingsSection id="roles" title={gt({ context: "settings section, thread roles" })`Roles`}>
+        <ThreadRolesSettings />
+      </SettingsSection>
+
+      <SettingsSection id="governance" title={gt`Governance`}>
+        <GovernanceSettings />
+      </SettingsSection>
 
       <SettingsSection id="text-generation" title={gt`Text generation`}>
         <SettingsRow

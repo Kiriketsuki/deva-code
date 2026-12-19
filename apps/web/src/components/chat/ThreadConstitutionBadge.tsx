@@ -1,4 +1,4 @@
-import type { ThreadConstitutionSummary } from "@deva/contracts";
+import type { RoleDefinition, ThreadConstitutionSummary } from "@deva/contracts";
 import { useGT, useMessages } from "gt-react";
 import { ScrollTextIcon } from "lucide-react";
 
@@ -9,17 +9,26 @@ import { resolveThreadRoleLabel } from "./ThreadRolePicker";
 export interface ThreadConstitutionBadgeProps {
   readonly summary: ThreadConstitutionSummary | null | undefined;
   readonly onClick: () => void;
+  /** Custom roles from the thread's environment settings, to name a custom role the summary omits. */
+  readonly customRoles?: ReadonlyArray<RoleDefinition> | undefined;
 }
 
-export function ThreadConstitutionBadge({ summary, onClick }: ThreadConstitutionBadgeProps) {
+export function ThreadConstitutionBadge({
+  summary,
+  onClick,
+  customRoles,
+}: ThreadConstitutionBadgeProps) {
   const gt = useGT();
   const m = useMessages();
 
   const role = summary?.threadRole ?? "none";
-  const hasRole = role !== "none";
+  const hasRole = role !== "none" || summary?.customRoleId !== undefined;
   const hasDoc = summary?.hasThreadDoc === true;
   const revision = summary?.revision ?? 0;
-  const roleLabel = resolveThreadRoleLabel(role, m, summary?.customRoleName);
+  const customRoleName =
+    summary?.customRoleName ??
+    customRoles?.find((entry) => entry.id === summary?.customRoleId)?.name;
+  const roleLabel = resolveThreadRoleLabel(role, m, customRoleName);
 
   const pillLabel = hasRole ? roleLabel : hasDoc ? "THREAD.md" : gt`Constitution`;
 

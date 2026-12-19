@@ -1,12 +1,13 @@
 import {
   renderThreadConstitutionPrompt,
+  resolveEffectiveAuthority,
   THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES,
   THREAD_CONSTITUTION_HARD_MAX_BYTES,
   THREAD_CONSTITUTION_SOFT_WARN_BYTES,
-  GOVERNANCE_ROLE_DEFAULT_PROMPTS,
   type EnvironmentId,
-  type GovernanceRoleId,
+  type MainMergeGrantPreset,
   type ThreadConstitution,
+  type ThreadConstitutionInput,
   type ThreadConstitutionRevisionConflictError,
   type ThreadId,
 } from "@deva/contracts";
@@ -17,11 +18,16 @@ import {
   squashAtomCommandFailure,
 } from "@deva/client-runtime/state/runtime";
 import { isThreadConstitutionRevisionConflictError } from "@deva/client-runtime/state/thread-constitution";
+import {
+  findCustomRoleDefinition,
+  hasRoleDefaultPromptChanged,
+  resolveCurrentDefaultPrompt,
+  type ThreadRoleSettings,
+} from "@deva/client-runtime/state/thread-governance";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,
-  InfoIcon,
   LockIcon,
   RefreshCwIcon,
   RotateCcwIcon,
@@ -36,7 +42,9 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 
+import { serverEnvironment } from "~/state/server";
 import { threadConstitutionEnvironment } from "~/state/threadConstitution";
+import { threadGovernanceEnvironment } from "~/state/threadGovernance";
 import { useAtomCommand } from "~/state/use-atom-command";
 import ChatMarkdown from "../ChatMarkdown";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
@@ -48,11 +56,18 @@ import { Separator } from "../ui/separator";
 import { Sheet, SheetDescription, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
 import { Spinner } from "../ui/spinner";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { OwnerMainMergePanel } from "./OwnerMainMergePanel";
+import { ThreadConstitutionAuthoritySection } from "./ThreadConstitutionAuthoritySection";
 import {
-  resolveThreadRoleAuthorityLabel,
-  resolveThreadRoleDescription,
-  ThreadRolePicker,
-} from "./ThreadRolePicker";
+  buildConstitutionPatch,
+  constitutionDraftFrom,
+  isConstitutionDraftDirty,
+  isRoleSelectionChanged,
+  type ConstitutionDraft,
+} from "./ThreadConstitutionDrawer.logic";
+import { ThreadConstitutionPromptSection } from "./ThreadConstitutionPromptSection";
+import { ThreadGovernanceFields } from "./ThreadGovernanceFields";
+import { resolveThreadRoleDescription, ThreadRolePicker } from "./ThreadRolePicker";
 
 export interface ThreadConstitutionDrawerProps {
   readonly open: boolean;
@@ -64,20 +79,18 @@ export interface ThreadConstitutionDrawerProps {
   readonly shellRevision?: number | undefined;
   /** Optional runtime override for isolated tests; defaults to the app singleton. */
   readonly constitutionEnvironment?: typeof threadConstitutionEnvironment | undefined;
-}
-
-/** The role prompt a save renders: the stored snapshot for the stored role, else the default. */
-function previewRolePrompt(
-  role: GovernanceRoleId,
-  constitution: ThreadConstitution | null,
-): string {
-  if (constitution !== null && constitution.threadRole === role) return constitution.promptSnapshot;
-  return GOVERNANCE_ROLE_DEFAULT_PROMPTS[role];
+  readonly governanceEnvironment?: typeof threadGovernanceEnvironment | undefined;
+  /** Optional settings override for isolated tests; defaults to the environment's settings. */
+  readonly roleSettings?: ThreadRoleSettings | undefined;
 }
 
 function constitutionSeedKey(constitution: ThreadConstitution | null): string | null {
   if (constitution === null) return null;
   return `${constitution.threadId}:${constitution.revision}:${constitution.updatedAt}`;
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
 }
 
 export function ThreadConstitutionDrawer({
@@ -88,6 +101,8 @@ export function ThreadConstitutionDrawer({
   workspaceCwd,
   shellRevision,
   constitutionEnvironment = threadConstitutionEnvironment,
+  governanceEnvironment = threadGovernanceEnvironment,
+  roleSettings,
 }: ThreadConstitutionDrawerProps) {
   const gt = useGT();
   const m = useMessages();
@@ -95,12 +110,16 @@ export function ThreadConstitutionDrawer({
   const threadRef = scopeThreadRef(environmentId, threadId);
   const threadKey = `${environmentId}:${threadId}`;
   const cachedConstitution = useAtomValue(constitutionEnvironment.cachedAtom(threadRef));
+  const environmentSettings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
+  const settings: ThreadRoleSettings | null = roleSettings ?? environmentSettings;
   const canEdit = useAtomValue(constitutionEnvironment.update.permissionAtom(environmentId));
+  const canSync = useAtomValue(constitutionEnvironment.syncDefault.permissionAtom(environmentId));
 
-  const getConstitution = useAtomCommand(constitutionEnvironment.get, {
+  const getConstitution = useAtomCommand(constitutionEnvironment.get, { reportFailure: false });
+  const updateConstitution = useAtomCommand(constitutionEnvironment.update, {
     reportFailure: false,
   });
-  const updateConstitution = useAtomCommand(constitutionEnvironment.update, {
+  const syncDefault = useAtomCommand(constitutionEnvironment.syncDefault, {
     reportFailure: false,
   });
 
@@ -108,10 +127,9 @@ export function ThreadConstitutionDrawer({
   const [syncedConstitution, setSyncedConstitution] = useState<ThreadConstitution | null>(
     cachedConstitution,
   );
-  const [draftRole, setDraftRole] = useState<GovernanceRoleId>(
-    cachedConstitution?.threadRole ?? "none",
+  const [draft, setDraft] = useState<ConstitutionDraft>(() =>
+    constitutionDraftFrom(cachedConstitution),
   );
-  const [draftDoc, setDraftDoc] = useState(cachedConstitution?.threadDoc ?? "");
   const [editorMode, setEditorMode] = useState<"write" | "preview">("write");
   const [loadedRequestKey, setLoadedRequestKey] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -122,18 +140,15 @@ export function ThreadConstitutionDrawer({
 
   const fetchCounterRef = useRef(0);
 
-  const baselineRole: GovernanceRoleId = syncedConstitution?.threadRole ?? "none";
-  const baselineDoc = syncedConstitution?.threadDoc ?? "";
-  const hasLocalEdits =
-    syncedConstitution !== null && (draftRole !== baselineRole || draftDoc !== baselineDoc);
+  const syncedBase = constitutionDraftFrom(syncedConstitution);
+  const hasLocalEdits = syncedConstitution !== null && isConstitutionDraftDirty(syncedBase, draft);
 
   const currentSeedKey = constitutionSeedKey(cachedConstitution);
   const syncedSeedKey = constitutionSeedKey(syncedConstitution);
   if (syncedThreadKey !== threadKey) {
     setSyncedThreadKey(threadKey);
     setSyncedConstitution(cachedConstitution);
-    setDraftRole(cachedConstitution?.threadRole ?? "none");
-    setDraftDoc(cachedConstitution?.threadDoc ?? "");
+    setDraft(constitutionDraftFrom(cachedConstitution));
     setEditorMode("write");
     setLoadError(null);
     setSaveError(null);
@@ -145,15 +160,14 @@ export function ThreadConstitutionDrawer({
     (syncedConstitution === null || !hasLocalEdits)
   ) {
     setSyncedConstitution(cachedConstitution);
-    setDraftRole(cachedConstitution.threadRole);
-    setDraftDoc(cachedConstitution.threadDoc);
+    setDraft(constitutionDraftFrom(cachedConstitution));
   }
 
-  const serverRole: GovernanceRoleId = cachedConstitution?.threadRole ?? "none";
-  const serverDoc = cachedConstitution?.threadDoc ?? "";
+  const serverBase = constitutionDraftFrom(cachedConstitution);
   const serverRevision = cachedConstitution?.revision ?? shellRevision ?? 0;
-  const isDirty =
-    syncedConstitution !== null && (draftRole !== serverRole || draftDoc !== serverDoc);
+  const isDirty = syncedConstitution !== null && isConstitutionDraftDirty(serverBase, draft);
+  const promptDirty = draft.promptSnapshot !== serverBase.promptSnapshot;
+  const roleChanging = isRoleSelectionChanged(serverBase, draft);
 
   const fetchTargetKey = `${threadKey}:${shellRevision ?? "none"}`;
   const loadFallbackError = gt`Could not load thread constitution.`;
@@ -182,8 +196,7 @@ export function ThreadConstitutionDrawer({
       if (result._tag === "Success") {
         setLoadError(null);
       } else if (!isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        setLoadError(error instanceof Error ? error.message : loadFallbackError);
+        setLoadError(errorMessage(squashAtomCommandFailure(result), loadFallbackError));
       }
     });
   }, [
@@ -198,30 +211,35 @@ export function ThreadConstitutionDrawer({
     constitutionEnvironment.get,
   ]);
 
-  const effectiveRolePrompt = previewRolePrompt(draftRole, cachedConstitution).trim();
-  const keepsGovernanceFields =
-    cachedConstitution !== null && cachedConstitution.threadRole === draftRole;
-  const rendered = renderThreadConstitutionPrompt({
-    threadRole: draftRole,
-    ...(keepsGovernanceFields && cachedConstitution.customRoleId !== undefined
-      ? { customRoleId: cachedConstitution.customRoleId }
-      : {}),
-    ...(cachedConstitution?.ownerScope === undefined
-      ? {}
-      : { ownerScope: cachedConstitution.ownerScope }),
-    stakeholders: cachedConstitution?.stakeholders ?? [],
-    mainMergeGrant: cachedConstitution?.mainMergeGrant ?? null,
-    promptSnapshot: effectiveRolePrompt,
-    threadDoc: draftDoc,
-  });
-
-  const selectedAuthorityLabel = resolveThreadRoleAuthorityLabel(draftRole, m);
-  const selectedRoleDescription = resolveThreadRoleDescription(draftRole, m);
+  const customRole = findCustomRoleDefinition(settings, draft.customRoleId) ?? null;
+  const currentDefault = resolveCurrentDefaultPrompt(draft, settings);
+  const renderedPrompt = roleChanging ? currentDefault : draft.promptSnapshot;
+  const mainMergeGrant = cachedConstitution?.mainMergeGrant ?? null;
+  const rendered = renderThreadConstitutionPrompt(
+    {
+      threadRole: draft.threadRole,
+      ...(draft.customRoleId === undefined ? {} : { customRoleId: draft.customRoleId }),
+      ...(draft.ownerScope === null ? {} : { ownerScope: draft.ownerScope }),
+      stakeholders: draft.stakeholders,
+      mainMergeGrant,
+      promptSnapshot: renderedPrompt,
+      threadDoc: draft.threadDoc,
+    },
+    { customRole },
+  );
+  const authority = resolveEffectiveAuthority(draft.threadRole, customRole);
+  const defaultChanged =
+    cachedConstitution !== null && !roleChanging
+      ? hasRoleDefaultPromptChanged(cachedConstitution, settings)
+      : false;
+  const selectedRoleDescription =
+    customRole === null
+      ? resolveThreadRoleDescription(draft.threadRole, m)
+      : gt`Custom role ${{ name: customRole.name }}.`;
 
   const applyServerConstitution = (next: ThreadConstitution) => {
     setSyncedConstitution(next);
-    setDraftRole(next.threadRole);
-    setDraftDoc(next.threadDoc);
+    setDraft(constitutionDraftFrom(next));
     setConflict(null);
     setSaveError(null);
     setLoadError(null);
@@ -231,10 +249,7 @@ export function ThreadConstitutionDrawer({
     if (reloading) return;
     setReloading(true);
     const requestId = ++fetchCounterRef.current;
-    const result = await getConstitution({
-      environmentId,
-      input: { threadId },
-    });
+    const result = await getConstitution({ environmentId, input: { threadId } });
     if (fetchCounterRef.current !== requestId) return;
     setReloading(false);
     setLoadedRequestKey(fetchTargetKey);
@@ -243,23 +258,19 @@ export function ThreadConstitutionDrawer({
       return;
     }
     if (!isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      setLoadError(
-        error instanceof Error ? error.message : gt`Could not load thread constitution.`,
-      );
+      setLoadError(errorMessage(squashAtomCommandFailure(result), loadFallbackError));
     }
   };
 
   const handleRevert = () => {
     if (!canEdit || saving) return;
-    setDraftRole(serverRole);
-    setDraftDoc(serverDoc);
+    setDraft(serverBase);
     setConflict(null);
     setSaveError(null);
   };
 
-  const handleSave = async () => {
-    if (!canEdit || !isDirty || saving || loading) return;
+  /** Sends one patch. Returns the saved constitution, or null after it shows the error. */
+  const sendUpdate = async (patch: ThreadConstitutionInput) => {
     setSaving(true);
     setSaveError(null);
     setConflict(null);
@@ -267,23 +278,51 @@ export function ThreadConstitutionDrawer({
       environmentId,
       input: {
         threadId,
-        threadRole: draftRole,
-        threadDoc: draftDoc,
+        ...patch,
         ...(cachedConstitution !== null ? { expectedRevision: cachedConstitution.revision } : {}),
       },
     });
     setSaving(false);
+    if (result._tag === "Success") return result.value.constitution;
+    if (isAtomCommandInterrupted(result)) return null;
+    const error = squashAtomCommandFailure(result);
+    if (isThreadConstitutionRevisionConflictError(error)) setConflict(error);
+    else setSaveError(errorMessage(error, gt`Could not save thread constitution.`));
+    return null;
+  };
+
+  const handleSave = async () => {
+    if (!canEdit || !isDirty || saving || loading) return;
+    const saved = await sendUpdate(buildConstitutionPatch(serverBase, draft));
+    if (saved !== null) applyServerConstitution(saved);
+  };
+
+  const handlePresetChange = async (preset: MainMergeGrantPreset) => {
+    if (!canEdit || saving) return;
+    const saved = await sendUpdate({ mainMergeGrant: { preset } });
+    if (saved === null) return;
+    // Keep unsaved edits. The seed check above refreshes the draft only when it is clean.
+    setSyncedConstitution(saved);
+    if (!hasLocalEdits) setDraft(constitutionDraftFrom(saved));
+  };
+
+  const handleSyncDefault = async () => {
+    const result = await syncDefault({
+      environmentId,
+      input: {
+        threadId,
+        ...(cachedConstitution !== null ? { expectedRevision: cachedConstitution.revision } : {}),
+      },
+    });
     if (result._tag === "Success") {
       applyServerConstitution(result.value.constitution);
-      return;
+      return true;
     }
-    if (isAtomCommandInterrupted(result)) return;
+    if (isAtomCommandInterrupted(result)) return false;
     const error = squashAtomCommandFailure(result);
-    if (isThreadConstitutionRevisionConflictError(error)) {
-      setConflict(error);
-      return;
-    }
-    setSaveError(error instanceof Error ? error.message : gt`Could not save thread constitution.`);
+    if (isThreadConstitutionRevisionConflictError(error)) setConflict(error);
+    else setSaveError(errorMessage(error, gt`Could not sync the role prompt.`));
+    return false;
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -307,6 +346,7 @@ export function ThreadConstitutionDrawer({
     : rendered.overSoftLimit
       ? ("warning" as const)
       : ("outline" as const);
+  const governanceFieldsKey = `${threadKey}:${draft.threadRole}:${syncedSeedKey ?? "none"}`;
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -317,8 +357,8 @@ export function ThreadConstitutionDrawer({
           </SheetTitle>
           <SheetDescription>
             <T>
-              Choose a role and edit persistent THREAD.md directives. Saved updates apply on the
-              next turn.
+              Enforced authority, the role prompt snapshot, and persistent THREAD.md directives.
+              Saved updates apply on the next turn.
             </T>
           </SheetDescription>
           <div className="mt-1 flex flex-wrap items-center gap-1.5" data-constitution-status-strip>
@@ -427,8 +467,9 @@ export function ThreadConstitutionDrawer({
                   <AlertDescription>
                     <T>
                       The rendered constitution exceeds{" "}
-                      <Var>{THREAD_CONSTITUTION_HARD_MAX_BYTES}</Var> UTF-8 bytes and will be
-                      truncated before delivery to the agent.
+                      <Var>{THREAD_CONSTITUTION_HARD_MAX_BYTES}</Var> UTF-8 bytes. Deva Code
+                      truncates the role prompt and THREAD.md before delivery. The locked authority
+                      header is never truncated.
                     </T>
                   </AlertDescription>
                 </Alert>
@@ -457,33 +498,74 @@ export function ThreadConstitutionDrawer({
               ) : (
                 <>
                   <section className="flex flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <Label>
-                        <T>Role preset</T>
-                      </Label>
-                      <Badge size="sm" variant="outline">
-                        {selectedAuthorityLabel}
-                      </Badge>
-                    </div>
+                    <Label>
+                      <T>Role</T>
+                    </Label>
                     <ThreadRolePicker
-                      value={draftRole}
-                      onChange={setDraftRole}
+                      value={draft.threadRole}
+                      customRoleId={draft.customRoleId}
+                      customRoles={settings?.threadCustomRoles}
+                      onChange={(selection) =>
+                        setDraft({
+                          ...draft,
+                          threadRole: selection.threadRole,
+                          customRoleId: selection.customRoleId,
+                        })
+                      }
                       disabled={!canEdit || saving}
                       size="sm"
                     />
                     <p className="text-xs text-muted-foreground">{selectedRoleDescription}</p>
-                    {effectiveRolePrompt.length > 0 ? (
-                      <div className="mt-1 rounded-lg border border-border/70 bg-muted/30 p-3">
-                        <div className="mb-1 flex items-center gap-1.5 font-medium text-xs text-foreground">
-                          <InfoIcon aria-hidden className="size-3.5 text-muted-foreground" />
-                          <T>Role prompt</T>
-                        </div>
-                        <p className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
-                          {effectiveRolePrompt}
-                        </p>
-                      </div>
-                    ) : null}
+                    <ThreadGovernanceFields
+                      key={governanceFieldsKey}
+                      threadRole={draft.threadRole}
+                      ownerScope={draft.ownerScope}
+                      stakeholders={draft.stakeholders}
+                      disabled={!canEdit || saving}
+                      onOwnerScopeChange={(ownerScope) => setDraft({ ...draft, ownerScope })}
+                      onStakeholdersChange={(stakeholders) => setDraft({ ...draft, stakeholders })}
+                    />
                   </section>
+
+                  <Separator />
+
+                  <ThreadConstitutionAuthoritySection
+                    header={rendered.authorityHeader}
+                    threadRole={draft.threadRole}
+                    authority={authority}
+                    deny={customRole?.deny ?? []}
+                    ownerScope={draft.ownerScope}
+                    stakeholders={draft.stakeholders}
+                  />
+
+                  {cachedConstitution !== null && cachedConstitution.threadRole === "owner" ? (
+                    <OwnerMainMergePanel
+                      environmentId={environmentId}
+                      ownerThreadId={threadId}
+                      grant={mainMergeGrant}
+                      canEditGrant={canEdit}
+                      busy={saving}
+                      governanceEnvironment={governanceEnvironment}
+                      onPresetChange={(preset) => void handlePresetChange(preset)}
+                      onGrantReset={() => void handleReloadLatest()}
+                    />
+                  ) : null}
+
+                  <Separator />
+
+                  <ThreadConstitutionPromptSection
+                    value={draft.promptSnapshot}
+                    onChange={(promptSnapshot) => setDraft({ ...draft, promptSnapshot })}
+                    promptRevision={cachedConstitution?.promptRevision ?? 0}
+                    pendingRolePrompt={roleChanging ? currentDefault : null}
+                    currentDefault={currentDefault}
+                    defaultChanged={defaultChanged}
+                    canEdit={canEdit}
+                    canSync={canSync && cachedConstitution !== null}
+                    syncBlocked={promptDirty}
+                    busy={saving}
+                    onSync={handleSyncDefault}
+                  />
 
                   <Separator />
 
@@ -515,24 +597,24 @@ export function ThreadConstitutionDrawer({
                         id="thread-constitution-doc"
                         aria-label={gt`THREAD.md directives`}
                         rows={12}
-                        value={draftDoc}
+                        value={draft.threadDoc}
                         disabled={!canEdit || saving}
                         placeholder={gt`Write persistent Markdown instructions, constraints, or conventions for this thread…`}
                         className="min-h-56 w-full resize-y rounded-lg border border-input bg-background px-3 py-2 font-mono text-sm leading-relaxed text-foreground outline-none placeholder:text-placeholder focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-64 dark:bg-input/32"
-                        onChange={(event) => setDraftDoc(event.target.value)}
+                        onChange={(event) => setDraft({ ...draft, threadDoc: event.target.value })}
                       />
                     ) : (
                       <div
                         data-constitution-preview="true"
                         className="min-h-56 rounded-lg border border-border/70 bg-muted/20 p-3.5"
                       >
-                        {draftDoc.trim().length === 0 ? (
+                        {draft.threadDoc.trim().length === 0 ? (
                           <p className="text-xs text-muted-foreground">
                             <T>No THREAD.md directives yet.</T>
                           </p>
                         ) : (
                           <ChatMarkdown
-                            text={draftDoc}
+                            text={draft.threadDoc}
                             cwd={workspaceCwd}
                             environmentId={environmentId}
                             threadRef={threadRef}

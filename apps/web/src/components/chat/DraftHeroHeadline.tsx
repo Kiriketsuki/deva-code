@@ -7,11 +7,12 @@ import {
   type EnvironmentMachineKind,
   type ResolvedKeybindingsConfig,
   type ScopedProjectRef,
+  type StakeholderEdge,
 } from "@deva/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@deva/client-runtime/environment";
 import { isScratchProject } from "@deva/client-runtime/state/projects";
 import { T, useGT, Var } from "gt-react";
-import { FolderPlusIcon, ListTreeIcon } from "lucide-react";
+import { FolderPlusIcon, ListTreeIcon, SlidersHorizontalIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
 
@@ -55,14 +56,17 @@ import {
 } from "../ui/combobox";
 import { Tooltip, TooltipPopup, TooltipScrollDismissArea, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { InlineButton } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import { DraftProjectName } from "./DraftProjectName";
 import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
+import { ThreadGovernanceFields } from "./ThreadGovernanceFields";
 import { ThreadRolePicker } from "./ThreadRolePicker";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 
 const ADD_PROJECT_VALUE = "add-project";
 
 const EMPTY_STRING_LIST: readonly string[] = [];
+const EMPTY_STAKEHOLDERS: ReadonlyArray<StakeholderEdge> = [];
 const EMPTY_PICKER_ENTRY_MAP: ReadonlyMap<string, SidebarProjectPickerEntry> = new Map();
 
 function identityKey(value: string) {
@@ -92,6 +96,9 @@ export function DraftHeroHeadline({
     draftId ? (store.getDraftSession(draftId)?.constitution ?? null) : null,
   );
   const draftRole = draftConstitution?.threadRole ?? "none";
+  const draftSettings = environments.find(
+    (entry) => entry.environmentId === activeProjectRef?.environmentId,
+  )?.serverConfig?.settings;
   // A machine with Thread groups off starts the thread ungrouped, so the draft names no group.
   const sendsToGroup =
     environments.find((entry) => entry.environmentId === activeProjectRef?.environmentId)
@@ -269,26 +276,66 @@ export function DraftHeroHeadline({
         <div className="pointer-events-auto mt-2 flex items-center justify-center">
           <ThreadRolePicker
             value={draftRole}
+            customRoleId={draftConstitution?.customRoleId}
+            customRoles={draftSettings?.threadCustomRoles}
             variant="ghost"
             size="xs"
             compactTriggerLabel
             ariaLabel={gt`Initial thread role`}
-            onChange={(nextRole) => {
+            onChange={(selection) => {
               const hasOtherContent =
                 (draftConstitution?.threadDoc?.trim().length ?? 0) > 0 ||
                 draftConstitution?.promptSnapshot !== undefined;
+              const { customRoleId: _previousCustomRole, ...rest } = draftConstitution ?? {};
               const nextConstitution =
-                nextRole === "none" && !hasOtherContent
+                selection.threadRole === "none" &&
+                selection.customRoleId === undefined &&
+                !hasOtherContent
                   ? null
                   : {
-                      ...draftConstitution,
-                      threadRole: nextRole,
+                      ...rest,
+                      threadRole: selection.threadRole,
+                      ...(selection.customRoleId === undefined
+                        ? {}
+                        : { customRoleId: selection.customRoleId }),
                     };
               useComposerDraftStore
                 .getState()
                 .setDraftThreadContext(draftId, { constitution: nextConstitution });
             }}
           />
+          {draftRole === "owner" || draftRole === "orch" ? (
+            <Popover>
+              <PopoverTrigger render={<Button variant="ghost-muted" size="xs" />}>
+                <SlidersHorizontalIcon aria-hidden />
+                {draftRole === "owner" ? <T>Owner scope</T> : <T>Stakeholders</T>}
+              </PopoverTrigger>
+              <PopoverPopup side="bottom" align="center">
+                <div className="w-80 max-w-[calc(100vw-2rem)]">
+                  <ThreadGovernanceFields
+                    key={`${draftId}:${draftRole}`}
+                    threadRole={draftRole}
+                    ownerScope={draftConstitution?.ownerScope}
+                    stakeholders={draftConstitution?.stakeholders ?? EMPTY_STAKEHOLDERS}
+                    onOwnerScopeChange={(ownerScope) =>
+                      useComposerDraftStore.getState().setDraftThreadContext(draftId, {
+                        constitution: { ...draftConstitution, threadRole: draftRole, ownerScope },
+                      })
+                    }
+                    onStakeholdersChange={(stakeholders) =>
+                      useComposerDraftStore.getState().setDraftThreadContext(draftId, {
+                        constitution: {
+                          ...draftConstitution,
+                          threadRole: draftRole,
+                          stakeholders,
+                        },
+                      })
+                    }
+                  />
+                </div>
+              </PopoverPopup>
+            </Popover>
+          ) : null}
         </div>
       )}
     </div>

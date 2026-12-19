@@ -559,6 +559,10 @@
       "types": "./src/state/threadConstitution.ts",
       "default": "./src/state/threadConstitution.ts"
     },
+    "./state/thread-governance": {
+      "types": "./src/state/threadGovernance.ts",
+      "default": "./src/state/threadGovernance.ts"
+    },
     "./state/thread-repositories": {
       "types": "./src/state/threadRepositories.ts",
       "default": "./src/state/threadRepositories.ts"
