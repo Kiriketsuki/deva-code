@@ -35,6 +35,7 @@ import {
   coordinationOwnStatusThread,
   hidesOwnWaitingStatus,
   resolveCoordinationBadge,
+  type DelegatedTaskSummary,
   type ThreadCoordinationState,
 } from "@deva/client-runtime/state/thread-topology";
 import { secondTick, toServerClock } from "@deva/client-runtime/clock";
@@ -56,6 +57,8 @@ import {
   ArrowRightLeftIcon,
   BotIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDashedIcon,
@@ -879,6 +882,8 @@ export interface SidebarThreadHierarchyCue {
   readonly childCount: number;
   readonly role: ThreadHierarchyRole | null;
   readonly coordination?: ThreadCoordinationState | undefined;
+  /** Set when the row has app-owned `delegate_task` children. Provider lookups never count. */
+  readonly delegatedTaskSummary?: DelegatedTaskSummary | undefined;
 }
 
 const HIERARCHY_ROLE_LABELS: Record<ThreadHierarchyRole, string | Msg> = {
@@ -907,6 +912,10 @@ type SidebarThreadRowProps = {
   groupDepth?: number | undefined;
   /** Restrained organizational hierarchy cues (supervised child / parent child count). */
   hierarchyCue?: SidebarThreadHierarchyCue | undefined;
+  /** Whether the task rows under this row show. Derived by the list, so a click only reports intent. */
+  delegatedTasksExpanded?: boolean | undefined;
+  /** Stable across renders, so memoized rows keep their identity. */
+  onToggleDelegatedTasks?: ((threadKey: string, expanded: boolean) => void) | undefined;
   /** Outline rows: the last row ends the group's connector line. */
   lastInGroup?: boolean | undefined;
   /** The heading of this row's group is being dragged, and the row moves with it. */
@@ -1164,10 +1173,19 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       ? { status, topStatus: rowTopStatus }
       : resolveSidebarThreadStatus(ownStatusThread, lastVisitedAt, props.wokeAt, gt);
   const coordinationBadge = resolveCoordinationBadge(coordination, ownStatus.status);
+  const delegatedSummary = props.hierarchyCue?.delegatedTaskSummary;
+  // The task toggle already says what a working or waiting pill says. A pill that counts more
+  // children than the tasks cover, or one that needs the user, still shows.
+  const coordinationCoveredByTasks =
+    delegatedSummary !== undefined &&
+    coordination !== undefined &&
+    coordination.totalActiveChildCount <=
+      delegatedSummary.runningCount + delegatedSummary.attentionCount;
   // The coordination pill shows the child state, so the own label drops what only echoes it.
-  const topStatus = hidesOwnWaitingStatus(coordinationBadge, ownStatus.status)
-    ? null
-    : ownStatus.topStatus;
+  const topStatus =
+    !coordinationCoveredByTasks && hidesOwnWaitingStatus(coordinationBadge, ownStatus.status)
+      ? null
+      : ownStatus.topStatus;
   const shouldRecede = shouldRecedeThreadListRow({
     status,
     isUnread,
@@ -1586,7 +1604,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         )}`
       : null;
   const coordinationWaitingTooltipHeading =
-    coordinationBadge === "waiting_on_children" && coordination
+    coordinationBadge === "waiting_on_children" && coordination && !coordinationCoveredByTasks
       ? coordination.runningChildCount > 0
         ? gt`${plural(
             { count: coordination.runningChildCount },
@@ -1598,7 +1616,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         : gt`Waiting on child threads`
       : null;
   const coordinationWorkingTooltipHeading =
-    coordinationBadge === "working" && coordination
+    coordinationBadge === "working" && coordination && !coordinationCoveredByTasks
       ? gt`${plural(
           { count: coordination.totalActiveChildCount },
           {
@@ -1721,6 +1739,55 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         <GitForkIcon aria-hidden className="size-2.5 shrink-0" />
         <span aria-hidden>{hierarchyCue.childCount}</span>
       </SharedTooltipTrigger>
+    ) : null;
+
+  const delegatedTasksExpanded = props.delegatedTasksExpanded === true;
+  const delegatedTasksLabel =
+    delegatedSummary !== undefined
+      ? gt`${plural(
+          { count: delegatedSummary.totalCount },
+          {
+            one: part`${{ count: delegatedSummary.totalCount }} task`,
+            other: part`${{ count: delegatedSummary.totalCount }} tasks`,
+          },
+        )}`
+      : null;
+  const delegatedTasksTone =
+    delegatedSummary === undefined
+      ? "done"
+      : delegatedSummary.attentionCount > 0
+        ? "attention"
+        : delegatedSummary.runningCount > 0
+          ? "running"
+          : "done";
+  const delegatedTasksToggle =
+    delegatedTasksLabel !== null && props.onToggleDelegatedTasks ? (
+      <button
+        type="button"
+        aria-expanded={delegatedTasksExpanded}
+        aria-label={delegatedTasksLabel}
+        data-testid="sidebar-delegated-tasks-toggle"
+        data-task-tone={delegatedTasksTone}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          props.onToggleDelegatedTasks?.(threadKey, !delegatedTasksExpanded);
+        }}
+        onDoubleClick={(event) => event.stopPropagation()}
+        className={cn(
+          "inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded px-1 py-px text-3xs leading-tight font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          delegatedTasksTone === "attention" && "bg-warning/15 text-warning-foreground",
+          delegatedTasksTone === "running" && "bg-info/12 text-info-foreground",
+          delegatedTasksTone === "done" && "bg-muted/60 text-secondary-label",
+        )}
+      >
+        {delegatedTasksExpanded ? (
+          <ChevronDownIcon aria-hidden className="size-2.5 shrink-0" />
+        ) : (
+          <ChevronRightIcon aria-hidden className="size-2.5 shrink-0" />
+        )}
+        <span aria-hidden>{delegatedTasksLabel}</span>
+      </button>
     ) : null;
 
   const draftIndicator = hasUnsentDraft ? (
@@ -2006,6 +2073,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {hierarchyChildPrefix}
             {title}
             {hierarchyChildrenPill}
+            {delegatedTasksToggle}
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
                 <T>Regenerating title</T>
@@ -2282,6 +2350,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {hierarchyChildPrefix}
             {title}
             {hierarchyChildrenPill}
+            {delegatedTasksToggle}
             {outline ? (
               // The title keeps most of the line: a long machine name truncates first.
               <span className="flex max-w-[40%] min-w-0 items-center gap-1.5">

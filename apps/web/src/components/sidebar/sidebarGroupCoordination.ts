@@ -61,7 +61,15 @@ export function summarizeGroupCoordination(
       continue;
     }
     const parentKey = coordinatedParentKey(member);
-    if (parentKey === null || !memberKeys.has(parentKey)) {
+    // A parent in a working state is skipped above, so it counts none of this member's children.
+    const parentState =
+      parentKey !== null && memberKeys.has(parentKey)
+        ? coordinationByThreadKey.get(parentKey)
+        : undefined;
+    const parentCountsChildren =
+      parentState?.status === "child_needs_attention" ||
+      parentState?.status === "waiting_on_children";
+    if (!parentCountsChildren) {
       let loadedAttention = 0;
       for (const child of state.activeChildren) {
         if (child.status === "needs_attention") loadedAttention += 1;

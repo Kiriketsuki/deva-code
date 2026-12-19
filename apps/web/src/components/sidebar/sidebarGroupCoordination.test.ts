@@ -86,4 +86,21 @@ describe("summarizeGroupCoordination", () => {
     );
     expect(summary?.count).toBe(1);
   });
+
+  // regression: #27 coordination-r2 nit 1, a working parent is skipped, so it counts nothing.
+  it("keeps a member's unloaded children when its parent member is working", () => {
+    const parent = member("orch");
+    const child = member("build", "orch");
+    const summary = summarizeGroupCoordination(
+      [parent, child],
+      new Map([
+        [
+          key(parent),
+          { ...unloadedRunning(1), status: "working" as const } satisfies ThreadCoordinationState,
+        ],
+        [key(child), unloadedRunning(1)],
+      ]),
+    );
+    expect(summary).toEqual({ status: "waiting_on_children", count: 1, activeChildren: [] });
+  });
 });

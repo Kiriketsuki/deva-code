@@ -85,6 +85,7 @@ import { resolveListedAncestorThreadRef } from "@deva/client-runtime/state/threa
 
 import { ChevronDownIcon, PlusIcon } from "lucide-react";
 import {
+  Fragment,
   memo,
   useEffect,
   useLayoutEffect,
@@ -297,6 +298,11 @@ import {
   type SidebarSweepAction,
 } from "./sidebar/SidebarThreadRow";
 import { createSidebarHierarchyCueCache } from "./sidebar/sidebarHierarchyCues";
+import { SidebarDelegatedTaskRow } from "./sidebar/SidebarDelegatedTaskRow";
+import {
+  collectDelegatedTaskAncestorKeys,
+  type DelegatedTaskItem,
+} from "@deva/client-runtime/state/thread-topology";
 import {
   draftTerminalLabel,
   SidebarDraftBlock,
@@ -373,6 +379,10 @@ export const sidebarProviderEntriesAtom = Atom.make((get) => {
 // Most sidebar renders, such as each environment's reconnect, leave a row's props unchanged.
 const MemoSortableThreadRow = memo(SortableThreadRow);
 const readSidebarHierarchyCues = createSidebarHierarchyCueCache();
+/** Task rows nest this deep under a listed row. A deeper chain stays reachable from its own row. */
+const SIDEBAR_DELEGATED_TASK_MAX_DEPTH = 3;
+const NO_TASK_EXPANSION: ReadonlyMap<string, boolean> = new Map();
+const NO_TASK_ANCESTORS: readonly string[] = [];
 
 // Rows call the strategy only while dragging, so between drags one fixed strategy keeps them still.
 const IDLE_SORTING_STRATEGY = () => null;
@@ -1227,6 +1237,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeThreadRef === null
       ? null
       : scopedThreadKey(resolveListedAncestorThreadRef(routeThreadRef, threads));
+  // A manual toggle wins. Without one, a row opens while the route sits inside its tasks. The
+  // value derives from the route, so no effect copies the route into state.
+  const [delegatedTaskToggles, setDelegatedTaskToggles] =
+    useState<ReadonlyMap<string, boolean>>(NO_TASK_EXPANSION);
+  const toggleDelegatedTasks = useStableCallback((threadKey: string, expanded: boolean) => {
+    setDelegatedTaskToggles((previous) => new Map(previous).set(threadKey, expanded));
+  });
+  const autoExpandedTaskParents =
+    routeThreadKey === null
+      ? NO_TASK_ANCESTORS
+      : collectDelegatedTaskAncestorKeys(routeThreadKey, threads);
   // The open draft's first send names its thread in place; a finalized draft reached by
   // navigation resolves through its redirect instead, and still reveals.
   const routeKeyInPlace = routeDraftThread?.promotedTo != null;
@@ -1639,6 +1660,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ...(state ? { state } : {}),
     });
   };
+
+  // A delegated task opens in place, so the user can read or steer the worker.
+  const openDelegatedTask = useStableCallback((threadRef: ScopedThreadRef) => {
+    void navigateToThread(threadRef);
+  });
 
   const navigateToDraft = (draftId: DraftId, state?: HistoryState) => {
     clearSelection();
@@ -3372,9 +3398,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           return;
         }
         // Search results also reach threads in collapsed shelves, which are not rendered rows.
+        // A delegated task row is no list row either: only the full list holds its shell.
         const thread =
           threadByKeyRef.current.get(threadKey) ??
-          searchableThreads.find((candidate) => threadShellKey(candidate) === threadKey);
+          searchableThreads.find((candidate) => threadShellKey(candidate) === threadKey) ??
+          threads.find((candidate) => threadShellKey(candidate) === threadKey);
         if (!thread) return;
         const threadWorkspacePath =
           thread.worktreePath ??
@@ -4088,9 +4116,63 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       dragState === null || isContextDrag
                         ? undefined
                         : groupOutlines.get(dragState.activeKey);
-                    const { coordinationByThreadKey, hierarchyCueByKey } = readSidebarHierarchyCues(
-                      { threads, delegatedUnderParent, now: snoozeNow },
-                    );
+                    const {
+                      coordinationByThreadKey,
+                      hierarchyCueByKey,
+                      delegatedTasksByParentKey,
+                    } = readSidebarHierarchyCues({ threads, delegatedUnderParent, now: snoozeNow });
+                    const tasksExpanded = (threadKey: string) =>
+                      delegatedTaskToggles.get(threadKey) ??
+                      autoExpandedTaskParents.includes(threadKey);
+                    const renderDelegatedTaskRows = (
+                      parentKey: string,
+                      depth: number,
+                      seen: ReadonlySet<string>,
+                      groupDepth: number | null,
+                      lastInGroup: boolean,
+                    ): ReactNode[] => {
+                      const tasks = delegatedTasksByParentKey.get(parentKey);
+                      if (tasks === undefined || depth > SIDEBAR_DELEGATED_TASK_MAX_DEPTH)
+                        return [];
+                      const rows: ReactNode[] = [];
+                      tasks.forEach((item: DelegatedTaskItem<EnvironmentThreadShell>, index) => {
+                        if (seen.has(item.threadKey)) return;
+                        const childTasks =
+                          depth < SIDEBAR_DELEGATED_TASK_MAX_DEPTH
+                            ? delegatedTasksByParentKey.get(item.threadKey)
+                            : undefined;
+                        const expanded = childTasks !== undefined && tasksExpanded(item.threadKey);
+                        rows.push(
+                          <SidebarDelegatedTaskRow
+                            key={`task:${item.threadKey}`}
+                            item={item}
+                            depth={depth}
+                            groupDepth={groupDepth}
+                            lastInGroup={lastInGroup}
+                            lastTask={index === tasks.length - 1}
+                            isActive={routeThreadKey === item.threadKey}
+                            expanded={expanded}
+                            childTasks={childTasks}
+                            navigationParent={parentKey}
+                            onOpen={openDelegatedTask}
+                            onContextMenu={handleThreadContextMenu}
+                            onToggle={toggleDelegatedTasks}
+                          />,
+                        );
+                        if (expanded) {
+                          rows.push(
+                            ...renderDelegatedTaskRows(
+                              item.threadKey,
+                              depth + 1,
+                              new Set([...seen, item.threadKey]),
+                              groupDepth,
+                              lastInGroup,
+                            ),
+                          );
+                        }
+                      });
+                      return rows;
+                    };
                     const renderThreadRow = (
                       thread: EnvironmentThreadShell,
                       section: SidebarSection,
@@ -4117,7 +4199,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         draggedOutline !== undefined &&
                         (outline === draggedOutline ||
                           outline.ancestorGroupIds.includes(draggedOutline.group.id));
-                      return (
+                      const rowLastInGroup =
+                        outline?.collapsed === true ||
+                        (!outline?.hasChildGroups && outline?.directMembers.at(-1) === thread);
+                      const hasTasks = delegatedTasksByParentKey.has(threadKey);
+                      const rowTasksExpanded = hasTasks && tasksExpanded(threadKey);
+                      const row = (
                         <MemoSortableThreadRow
                           key={threadKey}
                           sortableId={threadKey}
@@ -4131,10 +4218,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           variant={rowVariant}
                           groupDepth={outline?.depth ?? 0}
                           hierarchyCue={hierarchyCueByKey.get(threadKey)}
-                          lastInGroup={
-                            outline?.collapsed === true ||
-                            (!outline?.hasChildGroups && outline?.directMembers.at(-1) === thread)
-                          }
+                          delegatedTasksExpanded={rowTasksExpanded}
+                          onToggleDelegatedTasks={toggleDelegatedTasks}
+                          lastInGroup={rowLastInGroup}
                           followsGroupDrag={followsDraggedGroup}
                           dragInGroup={
                             dragState?.activeKey === threadKey && !isContextDrag
@@ -4242,6 +4328,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           onAcknowledgeWoke={acknowledgeWoke}
                           onFileDropThreads={handleFileDrop}
                         />
+                      );
+                      // Task rows are plain siblings of the row. The sortable list never sees them.
+                      // The Fragment always wraps, so a first task does not remount its parent row.
+                      return (
+                        <Fragment key={threadKey}>
+                          {row}
+                          {rowTasksExpanded
+                            ? renderDelegatedTaskRows(
+                                threadKey,
+                                1,
+                                new Set([threadKey]),
+                                outline === undefined ? null : outline.depth,
+                                rowLastInGroup === true,
+                              )
+                            : null}
+                        </Fragment>
                       );
                     };
                     const from =

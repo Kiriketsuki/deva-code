@@ -1,9 +1,14 @@
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/models";
 import { filterVisibleThreadListThreads } from "@deva/client-runtime/state/thread-list";
 import {
+  delegatedTasksEqual,
+  resolveDelegatedTaskSummary,
+  resolveDelegatedTasksByParent,
   resolveThreadCoordinationStates,
   resolveThreadHierarchy,
   threadCoordinationStatesEqual,
+  type DelegatedTaskItem,
+  type DelegatedTaskSummary,
   type ThreadCoordinationState,
 } from "@deva/client-runtime/state/thread-topology";
 
@@ -12,6 +17,11 @@ import type { SidebarThreadHierarchyCue } from "./SidebarThreadRow";
 export interface SidebarHierarchyCues {
   readonly coordinationByThreadKey: ReadonlyMap<string, ThreadCoordinationState>;
   readonly hierarchyCueByKey: ReadonlyMap<string, SidebarThreadHierarchyCue>;
+  /** App-owned `delegate_task` children by parent key. Provider-native lookups never appear. */
+  readonly delegatedTasksByParentKey: ReadonlyMap<
+    string,
+    readonly DelegatedTaskItem<EnvironmentThreadShell>[]
+  >;
 }
 
 interface SidebarHierarchyCueInput {
@@ -33,6 +43,7 @@ function hasDisplayableCoordination(coordination: ThreadCoordinationState | unde
 function buildSidebarHierarchyCues(
   threads: readonly EnvironmentThreadShell[],
   coordinationByThreadKey: ReadonlyMap<string, ThreadCoordinationState>,
+  delegatedTasksByParentKey: ReadonlyMap<string, readonly DelegatedTaskItem[]>,
 ): Map<string, SidebarThreadHierarchyCue> {
   const index = resolveThreadHierarchy(threads, { includeSubagents: false });
   const cues = new Map<string, SidebarThreadHierarchyCue>();
@@ -50,10 +61,12 @@ function buildSidebarHierarchyCues(
       }
     }
     const coordination = coordinationByThreadKey.get(key);
+    const tasks = delegatedTasksByParentKey.get(key);
     if (
       !hasParent &&
       childCount === 0 &&
       node.hierarchyRole === null &&
+      tasks === undefined &&
       !hasDisplayableCoordination(coordination)
     ) {
       continue;
@@ -64,9 +77,24 @@ function buildSidebarHierarchyCues(
       childCount,
       role: node.hierarchyRole,
       coordination,
+      ...(tasks !== undefined ? { delegatedTaskSummary: resolveDelegatedTaskSummary(tasks) } : {}),
     });
   }
   return cues;
+}
+
+function taskSummariesEqual(
+  a: DelegatedTaskSummary | undefined,
+  b: DelegatedTaskSummary | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    a.totalCount === b.totalCount &&
+    a.runningCount === b.runningCount &&
+    a.attentionCount === b.attentionCount &&
+    a.completedCount === b.completedCount
+  );
 }
 
 function cuesEqual(a: SidebarThreadHierarchyCue, b: SidebarThreadHierarchyCue): boolean {
@@ -75,7 +103,8 @@ function cuesEqual(a: SidebarThreadHierarchyCue, b: SidebarThreadHierarchyCue): 
     a.parentTitle === b.parentTitle &&
     a.childCount === b.childCount &&
     a.role === b.role &&
-    a.coordination === b.coordination
+    a.coordination === b.coordination &&
+    taskSummariesEqual(a.delegatedTaskSummary, b.delegatedTaskSummary)
   );
 }
 
@@ -107,6 +136,7 @@ export function createSidebarHierarchyCueCache() {
   let previous: SidebarHierarchyCues = {
     coordinationByThreadKey: new Map(),
     hierarchyCueByKey: new Map(),
+    delegatedTasksByParentKey: new Map(),
   };
   return (input: SidebarHierarchyCueInput): SidebarHierarchyCues => {
     if (
@@ -123,6 +153,12 @@ export function createSidebarHierarchyCueCache() {
       new Map(resolveThreadCoordinationStates(input.threads, { now: input.now })),
       threadCoordinationStatesEqual,
     );
+    // The raw list feeds the tasks: the visible list has already dropped every subagent.
+    const delegatedTasksByParentKey = stabilizeMap(
+      previous.delegatedTasksByParentKey,
+      new Map(resolveDelegatedTasksByParent(input.threads)),
+      delegatedTasksEqual,
+    );
     const hierarchyCueByKey = stabilizeMap(
       previous.hierarchyCueByKey,
       buildSidebarHierarchyCues(
@@ -130,14 +166,16 @@ export function createSidebarHierarchyCueCache() {
           delegatedUnderParent: input.delegatedUnderParent,
         }),
         coordinationByThreadKey,
+        delegatedTasksByParentKey,
       ),
       cuesEqual,
     );
     if (
       coordinationByThreadKey !== previous.coordinationByThreadKey ||
-      hierarchyCueByKey !== previous.hierarchyCueByKey
+      hierarchyCueByKey !== previous.hierarchyCueByKey ||
+      delegatedTasksByParentKey !== previous.delegatedTasksByParentKey
     ) {
-      previous = { coordinationByThreadKey, hierarchyCueByKey };
+      previous = { coordinationByThreadKey, hierarchyCueByKey, delegatedTasksByParentKey };
     }
     return previous;
   };

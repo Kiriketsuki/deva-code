@@ -76,3 +76,105 @@ describe("createSidebarHierarchyCueCache", () => {
     );
   });
 });
+
+function subagent(
+  id: string,
+  parentId: string,
+  creationSource: "server" | "provider",
+  overrides: Partial<EnvironmentThreadShell> = {},
+): EnvironmentThreadShell {
+  const base = makeThreadFixture({
+    environmentId: ENV,
+    projectId: PROJECT,
+    id: ThreadId.make(id),
+    title: id,
+    lineage: {
+      rootThreadId: ThreadId.make(parentId),
+      parentThreadId: ThreadId.make(parentId),
+      relationshipToParent: "subagent",
+    },
+  });
+  return { ...base, source: { ...base.source, creationSource }, ...overrides };
+}
+
+describe("createSidebarHierarchyCueCache delegated tasks", () => {
+  const parentKey = `${ENV}:parent`;
+
+  it("groups app-owned tasks under their parent and leaves provider lookups out", () => {
+    const read = createSidebarHierarchyCueCache();
+    const result = read({
+      threads: [
+        thread("parent"),
+        subagent("task", "parent", "server"),
+        subagent("lookup", "parent", "provider"),
+      ],
+      delegatedUnderParent: NO_DELEGATED,
+      now: NOW,
+    });
+    expect(result.delegatedTasksByParentKey.get(parentKey)?.map((item) => item.threadKey)).toEqual([
+      `${ENV}:task`,
+    ]);
+    expect(result.hierarchyCueByKey.get(parentKey)?.delegatedTaskSummary).toEqual({
+      totalCount: 1,
+      runningCount: 0,
+      attentionCount: 0,
+      completedCount: 0,
+    });
+  });
+
+  it("gives a parent with only tasks a cue, and none to a parent with only lookups", () => {
+    const read = createSidebarHierarchyCueCache();
+    const withTask = read({
+      threads: [thread("parent"), subagent("task", "parent", "server")],
+      delegatedUnderParent: NO_DELEGATED,
+      now: NOW,
+    });
+    expect(withTask.hierarchyCueByKey.has(parentKey)).toBe(true);
+    const withLookup = createSidebarHierarchyCueCache()({
+      threads: [thread("parent"), subagent("lookup", "parent", "provider")],
+      delegatedUnderParent: NO_DELEGATED,
+      now: NOW,
+    });
+    expect(withLookup.hierarchyCueByKey.has(parentKey)).toBe(false);
+    expect(withLookup.delegatedTasksByParentKey.size).toBe(0);
+  });
+
+  it("keeps the task map and cue identity when only an unrelated thread changes", () => {
+    const read = createSidebarHierarchyCueCache();
+    const parent = thread("parent");
+    const task = subagent("task", "parent", "server");
+    const other = thread("other");
+    const before = read({
+      threads: [parent, task, other],
+      delegatedUnderParent: NO_DELEGATED,
+      now: NOW,
+    });
+    const after = read({
+      threads: [parent, task, { ...other, title: "renamed" }],
+      delegatedUnderParent: NO_DELEGATED,
+      now: NOW,
+    });
+    expect(after.delegatedTasksByParentKey).toBe(before.delegatedTasksByParentKey);
+    expect(after.hierarchyCueByKey.get(parentKey)).toBe(before.hierarchyCueByKey.get(parentKey));
+  });
+
+  it("replaces the parent cue when a task needs attention", () => {
+    const read = createSidebarHierarchyCueCache();
+    const parent = thread("parent");
+    const task = subagent("task", "parent", "server");
+    const before = read({
+      threads: [parent, task],
+      delegatedUnderParent: NO_DELEGATED,
+      now: NOW,
+    });
+    const after = read({
+      threads: [parent, { ...task, hasPendingApprovals: true }],
+      delegatedUnderParent: NO_DELEGATED,
+      now: NOW,
+    });
+    expect(after.hierarchyCueByKey.get(parentKey)).not.toBe(
+      before.hierarchyCueByKey.get(parentKey),
+    );
+    expect(after.hierarchyCueByKey.get(parentKey)?.delegatedTaskSummary?.attentionCount).toBe(1);
+  });
+});
