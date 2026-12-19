@@ -3,6 +3,9 @@ import "~/index.css";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
+  buildMainMergeGrant,
+  computePromptSourceHash,
   EnvironmentId,
   GOVERNANCE_ROLE_DEFAULT_PROMPTS,
   GOVERNANCE_ROLE_IDS,
@@ -13,7 +16,7 @@ import {
   WS_METHODS,
   type AuthEnvironmentScope,
   type AuthSessionState,
-  type GovernanceRoleId,
+  type GovernanceMergeApproval,
   type ThreadConstitution,
   type ThreadConstitutionError,
   type ThreadConstitutionGetInput,
@@ -34,6 +37,7 @@ import { layerRemoteHttpClient, type RpcSession } from "@deva/client-runtime/rpc
 import { executeAtomQuery } from "@deva/client-runtime/state/runtime";
 import { createEnvironmentSessionAtoms } from "@deva/client-runtime/state/session";
 import { createThreadConstitutionEnvironmentAtoms } from "@deva/client-runtime/state/thread-constitution";
+import { createThreadGovernanceEnvironmentAtoms } from "@deva/client-runtime/state/thread-governance";
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -46,9 +50,10 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
+import { ToastProvider } from "../ui/toast";
 import { ThreadConstitutionBadge } from "./ThreadConstitutionBadge";
 import { ThreadConstitutionDrawer } from "./ThreadConstitutionDrawer";
-import { ThreadRolePicker } from "./ThreadRolePicker";
+import { ThreadRolePicker, type ThreadRoleSelection } from "./ThreadRolePicker";
 
 const ENVIRONMENT_ID = EnvironmentId.make("env-web-constitution");
 const THREAD_ID = ThreadId.make("thread-web-constitution");
@@ -108,11 +113,13 @@ async function createConstitutionHarness(options: {
   readonly onUpdate?: (
     input: ThreadConstitutionUpdateInput,
   ) => Effect.Effect<ThreadConstitutionUpdateResult, ThreadConstitutionError>;
+  readonly onSyncDefault?: (input: unknown) => Effect.Effect<ThreadConstitutionUpdateResult>;
+  readonly governance?: Readonly<Record<string, (input: never) => Effect.Effect<unknown>>>;
 }) {
   const scopes: ReadonlyArray<AuthEnvironmentScope> =
     options.canEdit === false
       ? [AuthOrchestrationReadScope]
-      : [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
+      : [AuthOrchestrationReadScope, AuthOrchestrationOperateScope, AuthSettingsWriteScope];
 
   const rpcSession = {
     closed: Effect.never,
@@ -129,6 +136,12 @@ async function createConstitutionHarness(options: {
             revision: NonNegativeInt.make((input.expectedRevision ?? 0) + 1),
           }),
         } satisfies ThreadConstitutionUpdateResult),
+      [WS_METHODS.threadConstitutionSyncDefault]: (input: unknown) =>
+        options.onSyncDefault?.(input) ?? Effect.succeed({ constitution: makeConstitution() }),
+      [WS_METHODS.governanceBranchProtectionCheck]: () =>
+        Effect.succeed({ protected: true, issues: [] }),
+      [WS_METHODS.governanceApprovalsList]: () => Effect.succeed({ approvals: [] }),
+      ...options.governance,
     },
   } as unknown as RpcSession;
 
@@ -187,6 +200,7 @@ async function createConstitutionHarness(options: {
   return {
     registry,
     constitutionEnvironment,
+    governanceEnvironment: createThreadGovernanceEnvironmentAtoms(runtime),
     [Symbol.dispose]: () => {
       unmountSession();
       registry.dispose();
@@ -194,21 +208,56 @@ async function createConstitutionHarness(options: {
   };
 }
 
-function StatefulRolePicker({ onPick }: { readonly onPick: (role: GovernanceRoleId) => void }) {
-  const [role, setRole] = useState<GovernanceRoleId>("none");
+const RELEASE_ORCH = {
+  id: "release-orch",
+  name: "Release Orch",
+  baseRole: "orch" as const,
+  deny: ["merge" as const],
+  prompt: "",
+};
+
+function StatefulRolePicker({
+  onPick,
+}: {
+  readonly onPick: (selection: ThreadRoleSelection) => void;
+}) {
+  const [selection, setSelection] = useState<ThreadRoleSelection>({ threadRole: "none" });
   return (
     <ThreadRolePicker
-      value={role}
+      value={selection.threadRole}
+      customRoleId={selection.customRoleId}
+      customRoles={[RELEASE_ORCH]}
       onChange={(next) => {
-        setRole(next);
+        setSelection(next);
         onPick(next);
       }}
     />
   );
 }
 
+function renderDrawer(
+  env: Awaited<ReturnType<typeof createConstitutionHarness>>,
+  roleSettings?: Parameters<typeof ThreadConstitutionDrawer>[0]["roleSettings"],
+) {
+  return render(
+    <RegistryContext.Provider value={env.registry}>
+      <ToastProvider timeout={0}>
+        <ThreadConstitutionDrawer
+          open
+          onOpenChange={() => {}}
+          environmentId={ENVIRONMENT_ID}
+          threadId={THREAD_ID}
+          constitutionEnvironment={env.constitutionEnvironment}
+          governanceEnvironment={env.governanceEnvironment}
+          roleSettings={roleSettings ?? {}}
+        />
+      </ToastProvider>
+    </RegistryContext.Provider>,
+  );
+}
+
 describe("Thread constitution UI", () => {
-  it("lists all 5 governance roles in ThreadRolePicker and emits selection", async () => {
+  it("lists the 5 governance roles plus custom roles and emits the selection", async () => {
     const onPick = vi.fn();
     await using screen = await render(<StatefulRolePicker onPick={onPick} />);
 
@@ -216,11 +265,16 @@ describe("Thread constitution UI", () => {
     await trigger.click();
 
     const options = page.getByRole("option");
-    await expect.poll(() => options.elements().length).toBe(GOVERNANCE_ROLE_IDS.length);
+    await expect.poll(() => options.elements().length).toBe(GOVERNANCE_ROLE_IDS.length + 1);
 
     await page.getByRole("option", { name: /Reviewer/ }).click();
-    expect(onPick).toHaveBeenCalledWith("reviewer");
+    expect(onPick).toHaveBeenLastCalledWith({ threadRole: "reviewer" });
     await expect.element(trigger).toHaveTextContent("Reviewer (Review:)");
+
+    await trigger.click();
+    await page.getByRole("option", { name: /Release Orch/ }).click();
+    expect(onPick).toHaveBeenLastCalledWith({ threadRole: "orch", customRoleId: "release-orch" });
+    await expect.element(trigger).toHaveTextContent("Release Orch (Orch:)");
   });
 
   it("shows active role and THREAD.md indicator on ThreadConstitutionBadge", async () => {
@@ -251,6 +305,24 @@ describe("Thread constitution UI", () => {
     });
     await expect.element(activeTrigger).toHaveTextContent("Security Auditor");
     expect(screen.container.querySelector("[data-constitution-doc-indicator]")).not.toBeNull();
+
+    // A cached summary names only the custom role id. The badge resolves the name from settings.
+    await screen.rerender(
+      <ThreadConstitutionBadge
+        summary={{
+          threadRole: "orch",
+          customRoleId: "release-orch",
+          revision: NonNegativeInt.make(4),
+          promptRevision: NonNegativeInt.make(1),
+          hasThreadDoc: false,
+        }}
+        customRoles={[RELEASE_ORCH]}
+        onClick={onClick}
+      />,
+    );
+    await expect
+      .element(screen.getByRole("button", { name: "Thread constitution: Release Orch" }))
+      .toBeVisible();
   });
 
   it("edits THREAD.md live, toggles preview, saves with expectedRevision, and updates revision", async () => {
@@ -272,17 +344,7 @@ describe("Thread constitution UI", () => {
         }),
     });
 
-    await using _screen = await render(
-      <RegistryContext.Provider value={env.registry}>
-        <ThreadConstitutionDrawer
-          open
-          onOpenChange={() => {}}
-          environmentId={ENVIRONMENT_ID}
-          threadId={THREAD_ID}
-          constitutionEnvironment={env.constitutionEnvironment}
-        />
-      </RegistryContext.Provider>,
-    );
+    await using _screen = await renderDrawer(env);
 
     await expect.element(page.getByText("rev 1")).toBeVisible();
     await expect.element(page.getByText("Saved", { exact: true })).toBeVisible();
@@ -303,10 +365,10 @@ describe("Thread constitution UI", () => {
 
     await expect.element(page.getByText("rev 2")).toBeVisible();
     await expect.element(page.getByText("Saved", { exact: true })).toBeVisible();
+    // Only the changed field goes to the server.
     expect(updates).toEqual([
       {
         threadId: THREAD_ID,
-        threadRole: "worker",
         threadDoc: "## Directives\n\nKeep diffs minimal.",
         expectedRevision: 1,
       },
@@ -319,17 +381,7 @@ describe("Thread constitution UI", () => {
       initial: makeConstitution({ threadRole: "none", promptSnapshot: "", threadDoc: "" }),
     });
 
-    await using _screen = await render(
-      <RegistryContext.Provider value={env.registry}>
-        <ThreadConstitutionDrawer
-          open
-          onOpenChange={() => {}}
-          environmentId={ENVIRONMENT_ID}
-          threadId={THREAD_ID}
-          constitutionEnvironment={env.constitutionEnvironment}
-        />
-      </RegistryContext.Provider>,
-    );
+    await using _screen = await renderDrawer(env);
 
     const editor = page.getByRole("textbox", { name: "THREAD.md directives" });
     await editor.fill("a".repeat(3_400));
@@ -337,6 +389,9 @@ describe("Thread constitution UI", () => {
 
     await editor.fill("b".repeat(16_500));
     await expect.element(page.getByText("Constitution exceeds hard limit")).toBeVisible();
+    await expect
+      .element(page.getByText(/The locked authority header is never truncated/))
+      .toBeVisible();
   });
 
   it("handles ThreadConstitutionRevisionConflictError with Reload latest", async () => {
@@ -366,17 +421,7 @@ describe("Thread constitution UI", () => {
         ),
     });
 
-    await using _screen = await render(
-      <RegistryContext.Provider value={env.registry}>
-        <ThreadConstitutionDrawer
-          open
-          onOpenChange={() => {}}
-          environmentId={ENVIRONMENT_ID}
-          threadId={THREAD_ID}
-          constitutionEnvironment={env.constitutionEnvironment}
-        />
-      </RegistryContext.Provider>,
-    );
+    await using _screen = await renderDrawer(env);
 
     const editor = page.getByRole("textbox", { name: "THREAD.md directives" });
     await editor.fill("Stale local edit");
@@ -397,17 +442,7 @@ describe("Thread constitution UI", () => {
       initial: makeConstitution({ threadRole: "reviewer", threadDoc: "Read-only directives." }),
     });
 
-    await using _screen = await render(
-      <RegistryContext.Provider value={env.registry}>
-        <ThreadConstitutionDrawer
-          open
-          onOpenChange={() => {}}
-          environmentId={ENVIRONMENT_ID}
-          threadId={THREAD_ID}
-          constitutionEnvironment={env.constitutionEnvironment}
-        />
-      </RegistryContext.Provider>,
-    );
+    await using _screen = await renderDrawer(env);
 
     await expect.element(page.getByText("Read-only access")).toBeVisible();
     await expect
@@ -444,34 +479,30 @@ describe("Thread constitution UI", () => {
         }),
     });
 
-    await using _screen = await render(
-      <RegistryContext.Provider value={env.registry}>
-        <ThreadConstitutionDrawer
-          open
-          onOpenChange={() => {}}
-          environmentId={ENVIRONMENT_ID}
-          threadId={THREAD_ID}
-          constitutionEnvironment={env.constitutionEnvironment}
-        />
-      </RegistryContext.Provider>,
-    );
+    await using _screen = await renderDrawer(env);
 
     // The unchanged role shows its stored snapshot, not the current default.
-    await expect.element(page.getByText(storedPrompt)).toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "Role prompt snapshot" }))
+      .toHaveValue(storedPrompt);
 
     // A role switch previews the new role's default prompt and drops the old snapshot.
     const rolePicker = page.getByRole("combobox", { name: "Thread role" });
     await rolePicker.click();
     await page.getByRole("option", { name: /Reviewer/ }).click();
 
-    await expect.element(page.getByText(storedPrompt)).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("textbox", { name: "Role prompt snapshot" }))
+      .not.toBeInTheDocument();
+    await expect.element(page.getByText(GOVERNANCE_ROLE_DEFAULT_PROMPTS.reviewer)).toBeVisible();
     await page.getByRole("button", { name: "Save" }).click();
     await expect.element(page.getByText("rev 3")).toBeVisible();
 
+    // A role change never sends the old snapshot, so the server takes the new default.
     expect(updates[0]).toEqual({
       threadId: THREAD_ID,
       threadRole: "reviewer",
-      threadDoc: "Benchmark everything.",
+      customRoleId: null,
       expectedRevision: 2,
     });
 
@@ -483,8 +514,165 @@ describe("Thread constitution UI", () => {
     expect(updates[1]).toEqual({
       threadId: THREAD_ID,
       threadRole: "none",
-      threadDoc: "Benchmark everything.",
+      customRoleId: null,
       expectedRevision: 3,
     });
+  });
+  it("shows the locked authority section with deny badges from a custom role", async () => {
+    using env = await createConstitutionHarness({
+      canEdit: true,
+      initial: makeConstitution({
+        threadRole: "orch",
+        customRoleId: "release-orch",
+        promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.orch,
+      }),
+    });
+    await using _screen = await renderDrawer(env, { threadCustomRoles: [RELEASE_ORCH] });
+
+    const header = page.getByText(/## Effective Authority \(enforced\)/);
+    await expect.element(header).toBeVisible();
+    await expect
+      .poll(() => document.querySelector("[data-constitution-authority-header]")?.textContent)
+      .toContain("- Custom role: Release Orch (extends Orch)");
+    await expect.element(page.getByText("Enforced, read-only")).toBeVisible();
+    await expect.element(page.getByText("Merge denied by custom role")).toBeVisible();
+    await expect.element(page.getByText("Write allowed")).toBeVisible();
+    // No stakeholder Owner: the Orch fails closed and reports.
+    await expect.element(page.getByText(/The strictest stakeholder Owner wins/)).toBeVisible();
+  });
+
+  it("flags a changed default and syncs it after a diff preview", async () => {
+    const oldPrompt = "Old worker prompt.";
+    const syncCalls: Array<unknown> = [];
+    using env = await createConstitutionHarness({
+      canEdit: true,
+      initial: makeConstitution({
+        promptSnapshot: oldPrompt,
+        promptSourceHash: computePromptSourceHash(oldPrompt),
+        revision: NonNegativeInt.make(3),
+      }),
+      onSyncDefault: (input) =>
+        Effect.sync(() => {
+          syncCalls.push(input);
+          const shipped = GOVERNANCE_ROLE_DEFAULT_PROMPTS.worker;
+          return {
+            constitution: makeConstitution({
+              promptSnapshot: shipped,
+              promptSourceHash: computePromptSourceHash(shipped),
+              promptRevision: NonNegativeInt.make(2),
+              revision: NonNegativeInt.make(4),
+              updatedAt: IsoDateTime.make("2026-12-19T00:20:00.000Z"),
+            }),
+          };
+        }),
+    });
+    await using _screen = await renderDrawer(env);
+
+    await expect.element(page.getByText("Default changed")).toBeVisible();
+    await page.getByRole("button", { name: "Sync from default" }).click();
+
+    const dialog = page.getByRole("alertdialog");
+    await expect.element(dialog.getByText(`- ${oldPrompt}`)).toBeVisible();
+    await expect
+      .element(dialog.getByText(`+ ${GOVERNANCE_ROLE_DEFAULT_PROMPTS.worker}`))
+      .toBeVisible();
+    await dialog.getByRole("button", { name: "Sync", exact: true }).click();
+
+    await expect.element(page.getByText("rev 4")).toBeVisible();
+    await expect.element(page.getByText("Default changed")).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("textbox", { name: "Role prompt snapshot" }))
+      .toHaveValue(GOVERNANCE_ROLE_DEFAULT_PROMPTS.worker);
+    expect(syncCalls).toEqual([{ threadId: THREAD_ID, expectedRevision: 3 }]);
+  });
+
+  it("runs the Owner main merge panel: protection warning, preset, approval, merge, revert", async () => {
+    const updates: Array<ThreadConstitutionUpdateInput> = [];
+    const calls: Array<string> = [];
+    const approval: GovernanceMergeApproval = {
+      id: "approval-1",
+      threadId: ThreadId.make("thread-orch"),
+      prUrl: "https://github.com/acme/web/pull/42",
+      headSha: "0123456789abcdef",
+      baseRef: "main",
+      cappingOwnerThreadIds: [THREAD_ID],
+      status: "pending",
+      decidedByActor: null,
+      decisionNote: null,
+      createdAt: IsoDateTime.make("2026-12-19T00:00:00.000Z"),
+      decidedAt: null,
+    };
+    const owner = makeConstitution({
+      threadRole: "owner",
+      promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner,
+      revision: NonNegativeInt.make(5),
+    });
+    using env = await createConstitutionHarness({
+      canEdit: true,
+      initial: owner,
+      onGet: () => Effect.sync(() => (calls.push("get"), { constitution: owner })),
+      onUpdate: (input) =>
+        Effect.sync(() => {
+          updates.push(input);
+          return {
+            constitution: {
+              ...owner,
+              mainMergeGrant: buildMainMergeGrant(input.mainMergeGrant?.preset ?? "human_only", {
+                updatedAt: "2026-12-19T00:30:00.000Z",
+                updatedBy: "user",
+              }),
+              revision: NonNegativeInt.make(6),
+              updatedAt: IsoDateTime.make("2026-12-19T00:30:00.000Z"),
+            },
+          };
+        }),
+      governance: {
+        [WS_METHODS.governanceBranchProtectionCheck]: () =>
+          Effect.succeed({
+            protected: false,
+            issues: ["Branch main has no GitHub branch protection."],
+          }),
+        [WS_METHODS.governanceApprovalsList]: () => Effect.succeed({ approvals: [approval] }),
+        [WS_METHODS.governanceApprovalsDecide]: () =>
+          Effect.sync(() => {
+            calls.push("decide");
+            return { approval: { ...approval, status: "approved" } };
+          }),
+        [WS_METHODS.governanceMergeExecute]: () =>
+          Effect.sync(() => {
+            calls.push("execute");
+            return { merged: true, mergeCommitSha: "fedcba" };
+          }),
+        [WS_METHODS.governanceMergeRevert]: (input: never) =>
+          Effect.sync(() => {
+            calls.push(`revert:${(input as { threadId: string }).threadId}`);
+            return { revertPrUrl: "https://github.com/acme/web/pull/43" };
+          }),
+      },
+    });
+    await using _screen = await renderDrawer(env);
+
+    const panel = page.getByRole("region", { name: "Main merge" });
+    await expect.element(panel.getByText("main has no GitHub branch protection")).toBeVisible();
+    await expect
+      .element(panel.getByText(/do not prove the business logic/))
+      .not.toBeInTheDocument();
+
+    await panel.getByRole("button", { name: "Standard" }).click();
+    await expect.element(panel.getByText(/do not prove the business logic/)).toBeVisible();
+    await expect.element(panel.getByText(/At most 400 changed lines and 3/)).toBeVisible();
+    expect(updates).toEqual([
+      { threadId: THREAD_ID, mainMergeGrant: { preset: "standard" }, expectedRevision: 5 },
+    ]);
+
+    await panel.getByRole("button", { name: "Approve" }).click();
+    await panel.getByRole("button", { name: "Merge", exact: true }).click();
+    const notifications = page.getByRole("region", { name: "Notifications" });
+    await expect.element(notifications.getByText("Merged into the default branch")).toBeVisible();
+
+    await notifications.getByRole("button", { name: "Revert", exact: true }).click();
+    await expect.element(notifications.getByText("Merge reverted")).toBeVisible();
+    await expect.poll(() => calls).toContain("get");
+    expect(calls).toEqual(["decide", "execute", `revert:${THREAD_ID}`, "get"]);
   });
 });

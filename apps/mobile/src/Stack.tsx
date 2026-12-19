@@ -131,6 +131,7 @@ import {
   SettingsScheduledTaskEditRouteScreen,
 } from "./features/settings/SettingsScheduledTasksRouteScreen";
 import { SettingsSkillsRouteScreen } from "./features/settings/SettingsSkillsRouteScreen";
+import { SettingsGovernanceRouteScreen } from "./features/settings/SettingsGovernanceRouteScreen";
 import {
   ScheduledTaskModelPickerRouteScreen,
   ScheduledTaskBranchPickerRouteScreen,
@@ -191,6 +192,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsEnvironmentMaintenance: msg("Maintenance"),
   SettingsNotifications: msg("Notifications"),
   SettingsThreads: msg("Threads"),
+  SettingsGovernance: msg("Roles & governance"),
   SettingsAbout: msg("About"),
   SettingsEnvironmentNew: msg("Add Environment"),
   SettingsArchive: msg({ context: "noun, settings page of archived threads" })`Archive`,
@@ -401,6 +403,11 @@ const SETTINGS_SCREENS = {
   SettingsSkills: createNativeStackScreen({
     screen: SettingsSkillsRouteScreen,
     linking: "settings/skills",
+    options: settingsPage(),
+  }),
+  SettingsGovernance: createNativeStackScreen({
+    screen: SettingsGovernanceRouteScreen,
+    linking: "settings/governance",
     options: settingsPage(),
   }),
   SettingsScheduledTaskNew: createNativeStackScreen({

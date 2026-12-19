@@ -1008,6 +1008,36 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("generated thread titles prompt custom style naming rename regenerate")],
   },
   {
+    id: "thread-role-prompts",
+    title: msg("Role prompts"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("thread roles owner orch worker reviewer default prompt constitution governance"),
+    ],
+  },
+  {
+    id: "thread-custom-roles",
+    title: msg("Custom roles"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("named role base role deny write merge spawn constitution governance")],
+  },
+  {
+    id: "governance-kill-switch",
+    title: msg("Pause all main auto-merges"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("kill switch governance merge gate default branch owner grant resume")],
+  },
+  {
+    id: "governance-shell-guard",
+    title: msg("Guard local merges"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("gh pr merge shell guard protected branch human only governance")],
+  },
+  {
     id: "import-threads",
     title: msg("Migrate threads"),
     to: "/settings/threads",

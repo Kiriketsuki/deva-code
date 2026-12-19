@@ -37,7 +37,7 @@ import { useProjects } from "../../state/entities";
 import { useProjectIconFallbacks } from "../../state/projects";
 import { threadEnvironment } from "../../state/threads";
 import { shortcutLabelForCommand } from "../../keybindings";
-import { primaryServerKeybindingsAtom } from "../../state/server";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
 import { useAtomValue } from "@effect/atom-react";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
@@ -122,6 +122,9 @@ export const ChatHeader = memo(function ChatHeader({
     AuthOrchestrationOperateScope,
   );
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const threadCustomRoles = useAtomValue(
+    serverEnvironment.settingsValueAtom(activeThreadEnvironmentId),
+  )?.threadCustomRoles;
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
@@ -476,7 +479,11 @@ export const ChatHeader = memo(function ChatHeader({
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
       {isServerThread && onOpenConstitution !== undefined ? (
-        <ThreadConstitutionBadge summary={constitutionSummary} onClick={onOpenConstitution} />
+        <ThreadConstitutionBadge
+          summary={constitutionSummary}
+          onClick={onOpenConstitution}
+          customRoles={threadCustomRoles}
+        />
       ) : null}
     </div>
   );

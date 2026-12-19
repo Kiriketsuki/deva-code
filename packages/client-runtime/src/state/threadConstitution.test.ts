@@ -128,6 +128,14 @@ const makeHarness = Effect.fn("TestThreadConstitution.makeHarness")(function* (o
             revision: NonNegativeInt.make((input.expectedRevision ?? 0) + 1),
           }),
         } satisfies ThreadConstitutionUpdateResult),
+      [WS_METHODS.threadConstitutionSyncDefault]: () =>
+        Effect.succeed({
+          constitution: makeConstitution({
+            promptSnapshot: "Synced default.",
+            promptRevision: NonNegativeInt.make(2),
+            revision: NonNegativeInt.make(5),
+          }),
+        } satisfies ThreadConstitutionUpdateResult),
       [ORCHESTRATION_V2_WS_METHODS.launchThread]: (payload: unknown) =>
         options.onLaunchThread?.(payload) ?? Effect.succeed({ sequence: 1 }),
     },
@@ -280,6 +288,34 @@ describe("thread constitution client-runtime", () => {
       );
       expect(Exit.isFailure(exit)).toBe(true);
       expect(updateCalls).toBe(0);
+    }),
+  );
+
+  it.effect("gates syncDefault on operate scope and caches the synced constitution", () =>
+    Effect.gen(function* () {
+      const readOnly = yield* makeHarness({ scopes: [AuthOrchestrationReadScope] });
+      expect(readOnly.registry.get(readOnly.atoms.syncDefault.permissionAtom(ENVIRONMENT_ID))).toBe(
+        false,
+      );
+      const denied = yield* Effect.exit(
+        readOnly.atoms.syncDefault.run(readOnly.registry, {
+          environmentId: ENVIRONMENT_ID,
+          input: { threadId: THREAD_ID },
+        }),
+      );
+      expect(Exit.isFailure(denied)).toBe(true);
+
+      const harness = yield* makeHarness({
+        scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+      });
+      const cachedAtom = harness.atoms.cachedAtom(THREAD_REF);
+      yield* AtomRegistry.mount(harness.registry, cachedAtom);
+      yield* harness.atoms.syncDefault.run(harness.registry, {
+        environmentId: ENVIRONMENT_ID,
+        input: { threadId: THREAD_ID, expectedRevision: NonNegativeInt.make(4) },
+      });
+      expect(harness.registry.get(cachedAtom)?.promptSnapshot).toBe("Synced default.");
+      expect(harness.registry.get(cachedAtom)?.revision).toBe(5);
     }),
   );
 
