@@ -465,6 +465,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
   tool_search: tool(["Search", "Searching", "Searched", "Deva tools"], "tool-search"),
+  deva_skill: tool(["Read", "Reading", "Read", "a skill"], "skill-read"),
   deva_skill_list: tool(["List", "Listing", "Listed", "skills"], "skill-list"),
   deva_skill_search: tool(["Search", "Searching", "Searched", "skills"], "skill-search"),
   deva_skill_read: tool(["Read", "Reading", "Read", "a skill"], "skill-read"),
@@ -575,6 +576,7 @@ const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefin
   deva_wait: (action) => `deva_wait_${action}`,
   deva_needs_you: (action) => `deva_needs_you_${action}`,
   deva_decision: (action) => `deva_decision_${action}`,
+  deva_skill: (action) => `deva_skill_${action}`,
   deva_thread_transfer: (action) =>
     ({
       fork: "deva_thread_fork",
