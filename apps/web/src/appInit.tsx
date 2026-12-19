@@ -35,6 +35,8 @@ import { readLocalStorageValue, subscribeLocalStorageKey } from "./hooks/useLoca
 import { startHostEnvironmentLookup } from "./state/primaryEnvironment";
 import {
   getClientSettings,
+  isClientSettingsHydrated,
+  subscribeClientSettingsHydration,
   startModelPreferencesMigration,
   subscribeClientSettings,
 } from "./hooks/useSettings";
@@ -92,8 +94,10 @@ function startClientAppearance(): void {
       root.style.setProperty("--glass-opacity", `${settings.glassOpacity}%`);
       if (settings.glassOpacity === 100) {
         root.style.setProperty("--glass-blur", "0px");
+        root.style.setProperty("--glass-backdrop-filter", "none");
       } else {
         root.style.removeProperty("--glass-blur");
+        root.style.removeProperty("--glass-backdrop-filter");
       }
     }
     if (
@@ -139,7 +143,12 @@ function readOpenThreadRef(router: AppRouter): ScopedThreadRef | null {
 function startDocumentTitle(router: AppRouter): void {
   let openThreadRef = readOpenThreadRef(router);
   const write = async () => {
+    if (!isClientSettingsHydrated() || getClientSettings().broadcastMode) {
+      if (document.title !== APP_DISPLAY_NAME) document.title = APP_DISPLAY_NAME;
+      return;
+    }
     const m = await getMessages();
+    if (getClientSettings().broadcastMode) return;
     const thread =
       openThreadRef === null
         ? null
@@ -198,6 +207,7 @@ function startDocumentTitle(router: AppRouter): void {
   appAtomRegistry.subscribe(primaryServerConfigAtom, write, { immediate: true });
   appAtomRegistry.subscribe(environmentProjects.projectsAtom, write);
   subscribeClientSettings(write);
+  subscribeClientSettingsHydration(write);
   onLocaleChange(write);
   router.subscribe("onResolved", updateOpenThread);
   useComposerDraftStore.subscribe(updateOpenThread);

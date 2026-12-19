@@ -23,7 +23,9 @@ import * as Option from "effect/Option";
 import * as CloudflareTunnelRuntime from "./tunnel/CloudflareTunnelRuntime.ts";
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import { hostShellWord } from "./cli/invocation.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
+import { resolveBaseDir } from "./os-jank.ts";
 
 export interface HeadlessServeAccessInfo {
   readonly connectionString: string;
@@ -375,10 +377,15 @@ export const headlessServeOutput = Effect.fn("headlessServeOutput")(function* (o
       ),
     );
   }
+  const { baseDir } = yield* ServerConfig.ServerConfig;
+  const pairCommand =
+    baseDir === (yield* resolveBaseDir(undefined))
+      ? "deva pair"
+      : `deva pair --base-dir ${hostShellWord(yield* HostProcess.Platform, baseDir)}`;
   return [
     "Deva Code server is ready.",
     `Connection string: ${yield* resolveServeConnectionString}`,
-    "Run `deva pair` on this machine to connect a device.",
+    `Run \`${pairCommand}\` on this machine to connect a device.`,
     "",
   ].join("\n");
 });

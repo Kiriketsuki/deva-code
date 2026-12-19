@@ -16,7 +16,7 @@ import {
   threadLinkContextReferences,
 } from "@deva/shared/composerContextReferences";
 
-import { restorePastedMarkdownLinks } from "~/markdown-clipboard";
+import { restorePastedMarkdownLinks } from "@deva/shared/markdownClipboard";
 import { readThreadShell } from "~/state/entities";
 
 const threadTitle = (ref: ScopedThreadRef) => readThreadShell(ref)?.title;

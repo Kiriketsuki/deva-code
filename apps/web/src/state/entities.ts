@@ -15,6 +15,7 @@ import {
   EMPTY_THREAD_HISTORY_META,
   type EnvironmentThreadStatus,
   type ThreadHistoryMeta,
+  type ThreadSyncError,
 } from "@deva/client-runtime/state/threads";
 import { arrayElementsEqual, parseThreadKey, threadKey } from "@deva/client-runtime/state/entities";
 import type { ScopedProjectRef, ScopedThreadRef, ThreadIssueLink } from "@deva/contracts";
@@ -40,6 +41,7 @@ import {
 import { environmentThreadDetails, environmentThreadShells, threadFamilies } from "./threads";
 import { waitForAtomValue } from "./waitForAtomValue";
 import { translatableError } from "@deva/client-runtime/errors";
+import { hasAnyThreadSubagents } from "@deva/client-runtime/state/thread-subagents";
 import { quietThreadShellList } from "@deva/client-runtime/state/threads";
 
 const EMPTY_THREAD_REFS: ReadonlyArray<ScopedThreadRef> = Object.freeze([]);
@@ -78,7 +80,7 @@ const EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM = Atom.make<string | null>(null).pipe(
 const EMPTY_LAST_VISITED_AT_ATOM = Atom.make<DateTime.Utc | null>(null).pipe(
   Atom.withLabel("web-thread-last-visited:empty"),
 );
-const EMPTY_THREAD_ERROR_ATOM = Atom.make<string | null>(null).pipe(
+const EMPTY_THREAD_ERROR_ATOM = Atom.make<ThreadSyncError | null>(null).pipe(
   Atom.withLabel("web-thread-error:empty"),
 );
 const EMPTY_UPDATED_AT_ATOM = Atom.make<DateTime.Utc | null>(null).pipe(
@@ -141,6 +143,18 @@ export function useDestinationThreadShells(
   enabled: boolean,
 ): ReadonlyArray<EnvironmentThreadShell> {
   return useAtomValue(enabled ? destinationThreadShellsAtom : EMPTY_THREAD_SHELLS_ATOM);
+}
+
+// Only the command palette reads this, and it mounts only while open, so it reseeds from live
+// rows on each open. It ranks Recent Threads by recorded opens, so it follows them.
+const paletteThreadShellsAtom = quietThreadShellList(
+  environmentThreadShells.visibleThreadShellsAtom,
+  { followOpens: true },
+);
+
+/** Visible thread shells held through streaming ticks while mounted. */
+export function usePaletteThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
+  return useAtomValue(paletteThreadShellsAtom);
 }
 
 export function useAllEnvironmentShellsBootstrapped(): boolean {
@@ -257,7 +271,7 @@ export function useThreadStatus(ref: ScopedThreadRef | null): EnvironmentThreadS
   );
 }
 
-export function useThreadError(ref: ScopedThreadRef | null): string | null {
+export function useThreadError(ref: ScopedThreadRef | null): ThreadSyncError | null {
   return useAtomValue(
     ref === null ? EMPTY_THREAD_ERROR_ATOM : environmentThreadDetails.errorAtom(ref),
   );
@@ -462,6 +476,10 @@ export function readThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
 }
 
+export function readVisibleThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
+  return appAtomRegistry.get(environmentThreadShells.visibleThreadShellsAtom);
+}
+
 export function readDelegatedUnderParent(): ReadonlySet<string> {
   return appAtomRegistry.get(environmentThreadShells.delegatedUnderParentAtom);
 }
@@ -545,11 +563,32 @@ export function useDescendantSubagentShells(
   );
 }
 
+const NO_SUBAGENTS_ATOM = Atom.make(false);
+
+const threadHasSubagentsAtomFamily = Atom.family((key: string) => {
+  const ref = parseThreadKey(key);
+  return Atom.make((get) =>
+    hasAnyThreadSubagents({
+      currentThreadId: ref.threadId,
+      projection: get(environmentThreadDetails.quietThreadAtom(ref))?.projection ?? null,
+      shells: get(environmentThreadShells.descendantSubagentsAtom(ref)),
+    }),
+  ).pipe(Atom.withLabel(`web-thread-has-subagents:${key}`));
+});
+
+/** Whether the thread's projection or child shells show a subagent; holds while that answer does. */
+export function useThreadHasSubagents(ref: ScopedThreadRef | null): boolean {
+  return useAtomValue(
+    ref === null ? NO_SUBAGENTS_ATOM : threadHasSubagentsAtomFamily(threadKey(ref)),
+  );
+}
+
 const EMPTY_NODE_ID_SET: ReadonlySet<NodeId> = new Set();
 const EMPTY_NODE_ID_SET_ATOM = Atom.make(EMPTY_NODE_ID_SET);
 
 const reopenedRemoteTasksAtomFamily = Atom.family((key: string) => {
   const ref = parseThreadKey(key);
+  let previous: ReadonlySet<NodeId> = EMPTY_NODE_ID_SET;
   return Atom.make((get) => {
     const reopened = new Set<NodeId>();
     const seen = new Set<string>();
@@ -568,7 +607,19 @@ const reopenedRemoteTasksAtomFamily = Atom.family((key: string) => {
         reopened.add(task.id);
       }
     }
-    return reopened.size === 0 ? EMPTY_NODE_ID_SET : reopened;
+    const next = reopened.size === 0 ? EMPTY_NODE_ID_SET : reopened;
+    if (previous.size === next.size) {
+      let same = true;
+      for (const id of next) {
+        if (!previous.has(id)) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return previous;
+    }
+    previous = next;
+    return next;
   }).pipe(Atom.withLabel(`web-reopened-remote-tasks:${key}`));
 });
 

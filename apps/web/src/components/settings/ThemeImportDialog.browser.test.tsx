@@ -14,7 +14,7 @@ import { ThemeImportDialog } from "./ThemeImportDialog";
 const searchOpenVsxThemes = vi.hoisted(() => vi.fn());
 
 vi.mock("../../hooks/useEnvironmentTheme", () => ({ useEnvironmentThemeDefinitions: () => [] }));
-vi.mock("../../openVsxThemes", () => ({
+vi.mock("@deva/shared/openVsxThemes", () => ({
   searchOpenVsxThemes,
   importOpenVsxThemeExtension: vi.fn(),
 }));

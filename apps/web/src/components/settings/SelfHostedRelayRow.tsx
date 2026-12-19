@@ -71,6 +71,7 @@ export function SelfHostedRelayRow() {
         token: trimmedToken,
       });
       if (!saved) {
+        setIsUpdating(false);
         return;
       }
       await runtime.runPromiseExit(
@@ -80,9 +81,11 @@ export function SelfHostedRelayRow() {
       setUrlDraft(null);
       setTokenInput("");
       void refreshRelayDiscovery(undefined);
-    } finally {
+    } catch (error) {
       setIsUpdating(false);
+      throw error;
     }
+    setIsUpdating(false);
   };
 
   const handleDisconnect = async () => {
@@ -97,9 +100,11 @@ export function SelfHostedRelayRow() {
       ]);
       setUrlDraft(null);
       setTokenInput("");
-    } finally {
+    } catch (error) {
       setIsUpdating(false);
+      throw error;
     }
+    setIsUpdating(false);
   };
 
   return (

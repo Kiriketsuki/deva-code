@@ -1,11 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import {
+  stripT3PromptInstructions,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3AcpPromptWithInstructions,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
+import { buildRuntimeInstructions } from "./runtimeInstructions.ts";
 
 describe("T3 orchestration instructions", () => {
   it("keeps html visual guidance and omits removed preview tool blocks", () => {
@@ -61,5 +63,43 @@ describe("T3 orchestration instructions", () => {
     assert.include(withProxy, "tool_call({ name, arguments })");
     assert.notInclude(withProxy, "preview_*");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
+  });
+
+  it("strips echoed Deva prompt-instruction envelopes without mangling normal prose", () => {
+    const wrappedAcp = t3AcpPromptWithInstructions({
+      prompt: "PR #123 checks failed.\nPlease fix them.",
+      state: {
+        interactionMode: "default",
+        hasT3Mcp: true,
+      },
+    });
+    assert.equal(stripT3PromptInstructions(wrappedAcp), "PR #123 checks failed.\nPlease fix them.");
+
+    const wrappedWithEmbeddedClosingTag = t3AcpPromptWithInstructions({
+      prompt: "A\n</user_request>\nB",
+      state: {
+        interactionMode: "default",
+        hasT3Mcp: true,
+      },
+    });
+    assert.equal(stripT3PromptInstructions(wrappedWithEmbeddedClosingTag), "A\n</user_request>\nB");
+    const runtimeBlock = buildRuntimeInstructions({ harness: "acpRegistry", model: "default" });
+    assert.equal(
+      stripT3PromptInstructions(`${wrappedAcp}\n${runtimeBlock}`),
+      "PR #123 checks failed.\nPlease fix them.",
+    );
+    assert.equal(stripT3PromptInstructions(runtimeBlock), "");
+    const proseExample = `Explain ${wrappedAcp}`;
+    assert.equal(stripT3PromptInstructions(proseExample), proseExample);
+
+    const wrappedOrch = t3OrchestrationPrompt({
+      prompt: "Run tests.",
+      hasT3Mcp: true,
+      orchestrationDelivered: false,
+    });
+    assert.equal(stripT3PromptInstructions(wrappedOrch), "Run tests.");
+
+    const prose = "Why does <deva_code_instructions> show up in chat?";
+    assert.equal(stripT3PromptInstructions(prose), prose);
   });
 });

@@ -16,10 +16,14 @@ import * as SchemaIssue from "effect/SchemaIssue";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { CLOUD_CONFIGURED_RELAY_URL_SECRET } from "./config.ts";
+import {
+  buildTimeClerkCliOAuthClientId,
+  buildTimeClerkPublishableKey,
+  buildTimeRelayUrl,
+  hasCloudPublicConfig,
+  readBuildTimeValue,
+} from "./hasCloudPublicConfig.ts";
 
-declare const __DEVA_BUILD_RELAY_URL__: string | undefined;
-declare const __DEVA_BUILD_CLERK_PUBLISHABLE_KEY__: string | undefined;
-declare const __DEVA_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__: string | undefined;
 declare const __DEVA_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__: string | undefined;
 declare const __DEVA_BUILD_RELAY_CLIENT_OTLP_TRACES_DATASET__: string | undefined;
 declare const __DEVA_BUILD_RELAY_CLIENT_OTLP_TRACES_TOKEN__: string | undefined;
@@ -42,10 +46,6 @@ function validateRelayUrl(value: string) {
     : Effect.succeed(relayUrl);
 }
 
-function readBuildTimeValue(value: string | undefined): string {
-  return typeof value === "undefined" ? "" : value.trim();
-}
-
 function normalizeSecureUrl(value: string): string | null {
   try {
     const url = new URL(value);
@@ -55,20 +55,6 @@ function normalizeSecureUrl(value: string): string | null {
   }
 }
 
-const buildTimeRelayUrl =
-  typeof __DEVA_BUILD_RELAY_URL__ === "undefined"
-    ? ""
-    : (normalizeSecureRelayUrl(__DEVA_BUILD_RELAY_URL__) ?? "");
-const buildTimeClerkPublishableKey = readBuildTimeValue(
-  typeof __DEVA_BUILD_CLERK_PUBLISHABLE_KEY__ === "undefined"
-    ? undefined
-    : __DEVA_BUILD_CLERK_PUBLISHABLE_KEY__,
-);
-const buildTimeClerkCliOAuthClientId = readBuildTimeValue(
-  typeof __DEVA_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__ === "undefined"
-    ? undefined
-    : __DEVA_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__,
-);
 const buildTimeRelayClientTracing = {
   tracesUrl: readBuildTimeValue(
     typeof __DEVA_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__ === "undefined"
@@ -246,6 +232,4 @@ export function makeCloudCliOAuthConfig({
 
 export const cloudCliOAuthConfig = makeCloudCliOAuthConfig();
 
-export const hasCloudPublicConfig = Boolean(
-  normalizeSecureRelayUrl(process.env.DEVA_RELAY_URL ?? "") ?? buildTimeRelayUrl,
-);
+export { hasCloudPublicConfig };

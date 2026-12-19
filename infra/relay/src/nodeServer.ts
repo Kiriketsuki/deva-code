@@ -32,6 +32,7 @@ import * as RelayConfiguration from "./Config.ts";
 import * as CloudflareApiPause from "./environments/CloudflareApiPause.ts";
 import * as CloudflareRestClients from "./environments/CloudflareRestClients.ts";
 import * as HostRequests from "./environments/HostRequests.ts";
+import * as ManagedEndpointReleaseQueue from "./environments/ManagedEndpointReleaseQueue.ts";
 import * as HookForwarder from "./hooks/HookForwarder.ts";
 import * as NodeHookInbox from "./hooks/NodeHookInbox.ts";
 import * as MobileTelemetry from "./mobileTelemetry/MobileTelemetry.ts";
@@ -231,6 +232,12 @@ export const startSelfHostedRelay = Effect.fn("nodeServer.startSelfHostedRelay")
       FcmDeliveryQueueSender.FcmDeliveryQueueSender,
       FcmDeliveryQueueSender.FcmDeliveryQueueSender.of({
         send: Effect.fn("nodeServer.noopFcmSend")(() => Effect.void),
+      }),
+    ),
+    Layer.succeed(
+      ManagedEndpointReleaseQueue.ManagedEndpointReleaseQueueSender,
+      ManagedEndpointReleaseQueue.ManagedEndpointReleaseQueueSender.of({
+        sendBatch: Effect.fn("nodeServer.noopManagedEndpointReleaseSendBatch")(() => Effect.void),
       }),
     ),
   );
