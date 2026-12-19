@@ -76,6 +76,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as SkillsRegistryService from "../skills/SkillsRegistryService.ts";
 import * as SourceControlBuiltInDrivers from "../sourceControl/builtInDrivers.ts";
 import * as ServerSourceControlHost from "../sourceControl/ServerSourceControlHost.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -213,6 +214,7 @@ const layerIdentityAndStores = Layer.mergeAll(
   IssueTrackerBindings.layer,
   ProjectFaviconResolver.layer,
   RepositoryIdentityResolver.layer,
+  SkillsRegistryService.layer,
 ).pipe(Layer.provideMerge(layerSecrets));
 
 const layerVcs = Layer.mergeAll(

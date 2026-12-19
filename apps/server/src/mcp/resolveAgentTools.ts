@@ -2,12 +2,14 @@ import {
   type AgentToolsList,
   type AgentToolsMcpServer,
   type AgentToolsSkill,
+  type CentralSkillSummary,
   mcpServerTransportSummary,
   type ProjectId,
   type ProviderInstanceId,
   type ResolvedMcpServer,
   type ServerProvider,
   type ServerSettings,
+  type SkillSourceKind,
   type ThreadToolOverrides,
 } from "@deva/contracts";
 import { applyThreadToolOverrides, isSkillDisabled, isT3McpServer } from "@deva/shared/agentTools";
@@ -59,13 +61,19 @@ export function agentTools(
   };
 }
 
+const SOURCE_PRECEDENCE: Record<SkillSourceKind, number> = {
+  project: 3,
+  central: 2,
+  native: 1,
+};
+
 const byName = (left: { readonly name: string }, right: { readonly name: string }) =>
   left.name.localeCompare(right.name);
 
 /**
- * What a thread's sessions get, for a client to show. Skills come from the
- * providers' own scans; one a provider's config already turns off is left out,
- * since T3 can only add "off" rules.
+ * What a thread's sessions get, for a client to show. Skills merge registry
+ * entries with providers' own scans under `project > central > native`; one a
+ * provider's config already turns off is left out, since T3 only adds "off" rules.
  */
 export function listAgentTools(input: {
   readonly settings: ServerSettings;
@@ -74,6 +82,8 @@ export function listAgentTools(input: {
   readonly providers: ReadonlyArray<ServerProvider>;
   /** The folder the thread's agents work in; its scanned skills replace the machine's, as in the composer. */
   readonly cwd?: string | undefined;
+  /** Optional Central Skills Server entries merged under `project > central > native`. */
+  readonly registrySkills?: ReadonlyArray<CentralSkillSummary> | undefined;
 }): AgentToolsList {
   const project = resolveProjectSettings(input.settings, input.projectId).settings;
   const effective = applyThreadToolOverrides(project, input.overrides);
@@ -95,20 +105,54 @@ export function listAgentTools(input: {
     .toSorted(byName);
   const skills = new Map<
     string,
-    { name: string; description?: string; providers: ProviderInstanceId[] }
+    {
+      name: string;
+      description?: string;
+      source?: SkillSourceKind;
+      providers: ProviderInstanceId[];
+    }
   >();
+  for (const registrySkill of input.registrySkills ?? []) {
+    const key = registrySkill.name.trim().toLowerCase();
+    const existing = skills.get(key);
+    if (
+      existing === undefined ||
+      SOURCE_PRECEDENCE[registrySkill.source] >
+        (existing.source === undefined ? 0 : SOURCE_PRECEDENCE[existing.source])
+    ) {
+      skills.set(key, {
+        name: registrySkill.name,
+        ...(registrySkill.description === undefined
+          ? {}
+          : { description: registrySkill.description }),
+        source: registrySkill.source,
+        providers: [...new Set([...(existing?.providers ?? []), ...registrySkill.providers])],
+      });
+    } else if (existing.description === undefined && registrySkill.description !== undefined) {
+      existing.description = registrySkill.description;
+    }
+  }
   for (const provider of input.providers) {
     const workspace = provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === input.cwd);
     for (const skill of workspace?.skills ?? provider.skills) {
       if (!skill.enabled) continue;
-      const key = skill.name.toLowerCase();
-      const entry = skills.get(key) ?? {
-        name: skill.name,
-        ...(skill.description === undefined ? {} : { description: skill.description }),
-        providers: [],
-      };
-      if (!entry.providers.includes(provider.instanceId)) entry.providers.push(provider.instanceId);
-      skills.set(key, entry);
+      const key = skill.name.trim().toLowerCase();
+      const existing = skills.get(key);
+      if (existing === undefined) {
+        skills.set(key, {
+          name: skill.name,
+          ...(skill.description === undefined ? {} : { description: skill.description }),
+          ...(input.registrySkills === undefined ? {} : { source: "native" }),
+          providers: [provider.instanceId],
+        });
+      } else {
+        if (!existing.providers.includes(provider.instanceId)) {
+          existing.providers.push(provider.instanceId);
+        }
+        if (existing.description === undefined && skill.description !== undefined) {
+          existing.description = skill.description;
+        }
+      }
     }
   }
   return {

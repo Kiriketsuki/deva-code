@@ -20,12 +20,22 @@ vi.mock("../../state/use-composer-drafts", async () => {
 });
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "context-id" }));
 vi.mock("../../state/projects", () => ({ projectEnvironment: { readFile: vi.fn() } }));
-vi.mock("../../state/server", () => ({
-  serverEnvironment: {
-    providersValueAtom: vi.fn(),
-    refreshProviders: { label: "refresh-providers", run: () => Effect.succeed({ providers: [] }) },
-  },
-}));
+vi.mock("../../state/server", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    serverEnvironment: {
+      providersValueAtom: vi.fn(),
+      refreshProviders: {
+        label: "refresh-providers",
+        run: () => Effect.succeed({ providers: [] }),
+      },
+      skillsRegistryList: {
+        permissionAtom: () => Atom.make(false),
+      },
+      skillsRegistryCatalog: () => Atom.make({ _tag: "Initial" }),
+    },
+  };
+});
 
 import { useComposerCommandMenu } from "./use-composer-command-menu";
 import { EnvironmentId } from "@deva/contracts";

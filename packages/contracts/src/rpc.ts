@@ -13,6 +13,15 @@ import {
   AgentToolsListInput,
 } from "./agentTools.ts";
 import {
+  SkillsReadInput,
+  SkillsReadResult,
+  SkillsRegistryError,
+  SkillsRegistryListInput,
+  SkillsRegistryListResult,
+  SkillsRootsUpdateInput,
+  SkillsRootsUpdateResult,
+} from "./skills.ts";
+import {
   McpAppCallToolInput,
   McpAppCallToolResult,
   McpAppReadResourceInput,
@@ -616,6 +625,9 @@ export const WS_METHODS = {
   serverRefreshProviders: "server.refreshProviders",
   toolsList: "tools.list",
   toolsAgentMcpServers: "tools.agentMcpServers",
+  skillsRegistryList: "skills.registry.list",
+  skillsRootsUpdate: "skills.roots.update",
+  skillsRead: "skills.read",
   serverGetProviderRuntimeModeLimits: "server.getProviderRuntimeModeLimits",
   serverUpdateProvider: "server.updateProvider",
   serverUpdateServer: "server.updateServer",
@@ -995,6 +1007,24 @@ const WsToolsAgentMcpServersRpc = Rpc.make(WS_METHODS.toolsAgentMcpServers, {
   payload: Schema.Struct({}),
   success: AgentMcpServers,
   error: EnvironmentAuthorizationError,
+});
+
+const WsSkillsRegistryListRpc = Rpc.make(WS_METHODS.skillsRegistryList, {
+  payload: SkillsRegistryListInput,
+  success: SkillsRegistryListResult,
+  error: Schema.Union([SkillsRegistryError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+const WsSkillsRootsUpdateRpc = Rpc.make(WS_METHODS.skillsRootsUpdate, {
+  payload: SkillsRootsUpdateInput,
+  success: SkillsRootsUpdateResult,
+  error: Schema.Union([SkillsRegistryError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+const WsSkillsReadRpc = Rpc.make(WS_METHODS.skillsRead, {
+  payload: SkillsReadInput,
+  success: SkillsReadResult,
+  error: Schema.Union([SkillsRegistryError, ServerSettingsError, EnvironmentAuthorizationError]),
 });
 
 const WsServerRunStorageCleanupRpc = Rpc.make(WS_METHODS.serverRunStorageCleanup, {
@@ -2684,6 +2714,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRefreshProvidersRpc,
   WsToolsListRpc,
   WsToolsAgentMcpServersRpc,
+  WsSkillsRegistryListRpc,
+  WsSkillsRootsUpdateRpc,
+  WsSkillsReadRpc,
   WsServerUpdateProviderRpc,
   WsProviderConsumeResetCreditRpc,
   WsProviderAuthStartRpc,

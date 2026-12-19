@@ -1835,6 +1835,31 @@ export function createServerEnvironmentAtoms<R, E>(
       };
     }).pipe(Atom.withEquality(sameData)),
   );
+  const skillsRevision = Atom.family((_environmentId: EnvironmentId) =>
+    Atom.make(0).pipe(Atom.keepAlive),
+  );
+  const bumpSkillsRevision = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) =>
+    Effect.sync(() => registry.update(skillsRevision(environmentId), (count) => count + 1));
+  const skillsCatalogInputs = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const settings = get(settingsValueAtom(environmentId));
+      return {
+        centralSkillRoots: settings?.centralSkillRoots ?? null,
+        disabledSkills: settings?.disabledSkills ?? null,
+        projectDisabledSkills:
+          settings === null
+            ? null
+            : Object.fromEntries(
+                Object.entries(settings.projectSettingsOverrides).flatMap(([projectId, override]) =>
+                  override.disabledSkills === undefined
+                    ? []
+                    : [[projectId, override.disabledSkills]],
+                ),
+              ),
+        revision: get(skillsRevision(environmentId)),
+      };
+    }).pipe(Atom.withEquality(sameData)),
+  );
   /** A project's own servers on top: an agent can add or remove one while Settings shows them. */
   const projectMcpGatewayInputs = Atom.family((key: string) => {
     const [environmentId, projectId] = JSON.parse(key) as [EnvironmentId, ProjectId];
@@ -1999,6 +2024,49 @@ export function createServerEnvironmentAtoms<R, E>(
       );
     },
   });
+  const skillsRegistryList = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:skills-registry-list",
+    tag: WS_METHODS.skillsRegistryList,
+    concurrency: {
+      mode: "singleFlight",
+      key: ({ environmentId, input }) =>
+        JSON.stringify([
+          environmentId,
+          input.cwd ?? null,
+          input.projectId ?? null,
+          input.reload === true,
+        ]),
+    },
+    onSuccess: ({ environmentId, input }, registry) =>
+      input.reload === true ? bumpSkillsRevision(registry, environmentId) : Effect.void,
+  });
+  const skillsRootsUpdate = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:skills-roots-update",
+    tag: WS_METHODS.skillsRootsUpdate,
+    scheduler: configScheduler,
+    concurrency: configConcurrency,
+    onSuccess: ({ environmentId }, registry) => bumpSkillsRevision(registry, environmentId),
+  });
+  const skillsRead = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:skills-read",
+    tag: WS_METHODS.skillsRead,
+  });
+  const executeSkillsRegistryCatalog = Effect.fn("serverEnvironment.skillsRegistryCatalog")(
+    function* (input: EnvironmentRpcInput<typeof WS_METHODS.skillsRegistryList>) {
+      const registry = yield* AtomRegistry.AtomRegistry;
+      const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+      return yield* skillsRegistryList.run(registry, {
+        environmentId: supervisor.target.environmentId,
+        input,
+      });
+    },
+  );
+  const skillsRegistryCatalog = createEnvironmentQueryAtomFamily(runtime, {
+    label: "environment-data:server:skills-registry-catalog",
+    staleTimeMs: 30_000,
+    refreshTrigger: ({ environmentId }) => skillsCatalogInputs(environmentId),
+    execute: executeSkillsRegistryCatalog,
+  });
 
   // Read when an item's view opens: the live list holds only the newest runs of every subject.
   const workflowRunsAbout = createEnvironmentRpcQueryAtomFamily(runtime, {
@@ -2059,6 +2127,12 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.toolsList,
       refreshTrigger: ({ environmentId }) => toolsListInputs(environmentId),
     }),
+    /** Guarded RPC commands for the Central Skills Server. */
+    skillsRegistryList,
+    skillsRootsUpdate,
+    skillsRead,
+    /** Reactive central+project skill catalog backed by `skillsRegistryList` and settings invalidation. */
+    skillsRegistryCatalog,
     /** The environment's MCP servers, or a project's own, as the Labs gateway sees them. */
     mcpGatewayServers: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:mcp-gateway-servers",

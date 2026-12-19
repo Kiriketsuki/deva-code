@@ -1,9 +1,11 @@
 import { threadPullRequestKeyOf } from "@deva/client-runtime/thread-pull-requests";
 import * as Dialog from "../../components/ui/Dialog";
 import type {
+  CentralSkillSummary,
   EnvironmentId,
   ProjectId,
   ServerProvider,
+  SkillsRegistryListResult,
   ThreadId,
   ThreadPullRequestLink,
 } from "@deva/contracts";
@@ -60,6 +62,7 @@ import {
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
   isProviderSkillUserInvocable,
+  mergeRegistryAndProviderSkills,
   providerSkillSearchText,
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
@@ -68,8 +71,8 @@ import {
   formatComposerModelMention,
   rankComposerModelMentions,
 } from "@deva/client-runtime/composer-model-mentions";
-import { useAtomRefresh } from "@effect/atom-react";
-import { Atom } from "effect/reactivity";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { mSource, msg, useGT, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
 
@@ -84,16 +87,26 @@ import type { ModelOption } from "../../lib/modelOptions";
 import type { MessageResolver } from "../../i18n/messages";
 import type { ComposerCommandItem } from "./ComposerCommandPopover";
 import { scoreSlashSkillQuery } from "./composerSlashSkillSearch";
-import { awaitAtomResult, settleAsyncResult } from "@deva/client-runtime/state/runtime";
+import {
+  awaitAtomResult,
+  runAtomCommand,
+  settleAsyncResult,
+} from "@deva/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { projectEnvironment } from "../../state/projects";
+import { serverEnvironment } from "../../state/server";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { startComposerDraftOperation } from "../../state/composerDraftOperations";
 
 const idleWorkspaceSnapshotRefreshAtom: Atom.Atom<unknown> = Atom.make<void>(undefined).pipe(
   Atom.withLabel("mobile:provider-workspace-snapshot-refresh:idle"),
 );
+const NO_CENTRAL_SKILLS: ReadonlyArray<CentralSkillSummary> = [];
+const IDLE_SKILLS_PERMISSION_ATOM: Atom.Atom<boolean> = Atom.make(false);
+const IDLE_SKILLS_CATALOG_ATOM: Atom.Atom<
+  AsyncResult.AsyncResult<SkillsRegistryListResult, unknown>
+> = Atom.make(AsyncResult.initial<SkillsRegistryListResult, unknown>());
 
 function composerSelectionAtEnd(draftMessage: string): ComposerEditorSelection {
   return { start: draftMessage.length, end: draftMessage.length };
@@ -347,9 +360,28 @@ export function useComposerCommandMenu({
   const setSelection = (next: ComposerEditorSelection) =>
     setLocalSelection({ ownerKey, start: next.start, end: next.end });
 
-  const skills = selectedProviderStatus
+  const nativeSkills = selectedProviderStatus
     ? resolveProviderSkillsForCwd(selectedProviderStatus, projectCwd)
     : [];
+  const canReadSkillsRegistry = useAtomValue(
+    environmentId
+      ? serverEnvironment.skillsRegistryList.permissionAtom(environmentId)
+      : IDLE_SKILLS_PERMISSION_ATOM,
+  );
+  const centralSkillsResult = useAtomValue(
+    environmentId && canReadSkillsRegistry
+      ? serverEnvironment.skillsRegistryCatalog({
+          environmentId,
+          input: {
+            ...(projectCwd ? { cwd: projectCwd } : {}),
+            ...(pullRequestProjectId ? { projectId: pullRequestProjectId } : {}),
+          },
+        })
+      : IDLE_SKILLS_CATALOG_ATOM,
+  );
+  const centralRegistrySkills =
+    centralSkillsResult._tag === "Success" ? centralSkillsResult.value.skills : NO_CENTRAL_SKILLS;
+  const skills = mergeRegistryAndProviderSkills(centralRegistrySkills, nativeSkills);
   const selectedProviderInstanceId = selectedProviderStatus?.instanceId;
   const refreshWorkspaceSnapshot = useAtomRefresh(
     environmentId && projectCwd && selectedProviderInstanceId
@@ -671,33 +703,59 @@ export function useComposerCommandMenu({
         return;
     }
     if (item.type === "skill" && text[active.rangeStart] === ":") {
-      if (!environmentId || !projectCwd || !ownerKey) return;
+      const useCentralRead = item.skill.source === "central" || item.skill.source === "project";
+      if (!environmentId || (!useCentralRead && !projectCwd) || !ownerKey) return;
       if (appAtomRegistry.get(composerContextImportsAtom)[ownerKey]) return;
       const operation = startComposerDraftOperation(ownerKey);
       const skillTrigger = active;
       setComposerContextImporting(ownerKey, true);
-      void settleAsyncResult(() =>
-        Effect.runPromiseExit(
-          awaitAtomResult(
-            appAtomRegistry,
-            projectEnvironment.readFile({
-              environmentId,
-              input: { cwd: projectCwd, relativePath: item.skill.path },
-            }),
-            { refresh: true },
-          ).pipe(Effect.timeout("15 seconds")),
-          { signal: operation.signal },
-        ),
+      void (
+        useCentralRead
+          ? runAtomCommand(
+              appAtomRegistry,
+              serverEnvironment.skillsRead,
+              {
+                environmentId,
+                input: {
+                  id: item.skill.name,
+                  ...(projectCwd ? { cwd: projectCwd } : {}),
+                  ...(pullRequestProjectId ? { projectId: pullRequestProjectId } : {}),
+                },
+              },
+              { reportFailure: false },
+            ).then((result) =>
+              result._tag === "Success"
+                ? providerSkillInstructions({
+                    contents: result.value.content,
+                    exists: true,
+                    truncated: result.value.truncated,
+                  })
+                : null,
+            )
+          : settleAsyncResult(() =>
+              Effect.runPromiseExit(
+                awaitAtomResult(
+                  appAtomRegistry,
+                  projectEnvironment.readFile({
+                    environmentId,
+                    input: { cwd: projectCwd!, relativePath: item.skill.path },
+                  }),
+                  { refresh: true },
+                ).pipe(Effect.timeout("15 seconds")),
+                { signal: operation.signal },
+              ),
+            ).then((result) =>
+              result._tag === "Success" ? providerSkillInstructions(result.value) : null,
+            )
       )
-        .then((result) => {
+        .then((instructions) => {
           if (operation.signal.aborted) return;
           insertSkillText({
             ownerKey,
-            workspaceKey: `${environmentId}:${projectCwd}`,
+            workspaceKey: `${environmentId}:${projectCwd ?? ""}`,
             prompt: text,
             trigger: skillTrigger,
-            instructions:
-              result._tag === "Success" ? providerSkillInstructions(result.value) : null,
+            instructions,
           });
         })
         .finally(() => {
