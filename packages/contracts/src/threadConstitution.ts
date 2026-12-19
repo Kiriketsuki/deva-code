@@ -1,208 +1,121 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import { IsoDateTime, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { canonicalJsonDigest } from "./canonicalDigest.ts";
+import {
+  MainMergeGrant,
+  MainMergeGrantInput,
+  MainMergeGrantPreset,
+  OwnerScope,
+  ThreadStakeholders,
+  resolveStrictestOrchMergeMode,
+} from "./governance.ts";
+import {
+  GOVERNANCE_ROLE_PRESETS,
+  GovernanceRoleId,
+  RoleDefinitionId,
+  normalizeGovernanceRoleId,
+  resolveEffectiveAuthority,
+  type RoleDefinition,
+} from "./governanceRoles.ts";
+import {
+  sliceUtf8Bytes,
+  splitThreadConstitutionSections,
+  utf8ByteLength,
+} from "./threadConstitutionText.ts";
 
 export const THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES = 4_000;
 export const THREAD_CONSTITUTION_SOFT_WARN_BYTES = 3_200;
 export const THREAD_CONSTITUTION_HARD_MAX_BYTES = 16_000;
-
-export const THREAD_ROLE_IDS = [
-  "none",
-  "owner",
-  "orch",
-  "build",
-  "fix",
-  "test",
-  "review",
-  "diagnose",
-  "plan",
-  "research",
-  "ops",
-  "scratch",
-  "custom",
-] as const;
-
-export const ThreadRoleId = Schema.Literals(THREAD_ROLE_IDS);
-export type ThreadRoleId = typeof ThreadRoleId.Type;
-
-export const ThreadRoleAuthorityLevel = Schema.Literals([
-  "none",
-  "read-only",
-  "implement",
-  "coordinate",
-  "owner",
-  "custom",
-]);
-export type ThreadRoleAuthorityLevel = typeof ThreadRoleAuthorityLevel.Type;
-
-export interface ThreadRoleAuthority {
-  readonly level: ThreadRoleAuthorityLevel;
-  readonly canWrite: boolean;
-  readonly canMerge: boolean;
-  readonly canCoordinate: boolean;
-}
-
-export interface ThreadRolePreset {
-  readonly id: ThreadRoleId;
-  readonly label: string;
-  readonly titlePrefix: string;
-  readonly description: string;
-  readonly authority: ThreadRoleAuthority;
-  readonly defaultPrompt: string;
-}
-
-export const THREAD_ROLE_PRESETS: Readonly<Record<ThreadRoleId, ThreadRolePreset>> = {
-  none: {
-    id: "none",
-    label: "None",
-    titlePrefix: "",
-    description: "No built-in role preset applied.",
-    authority: { level: "none", canWrite: true, canMerge: false, canCoordinate: false },
-    defaultPrompt: "",
-  },
-  owner: {
-    id: "owner",
-    label: "Owner",
-    titlePrefix: "Owner:",
-    description: "Accountable owner for an area or outcome with decision and merge authority.",
-    authority: { level: "owner", canWrite: true, canMerge: true, canCoordinate: true },
-    defaultPrompt:
-      "Role: Owner. Own the outcome for this area, keep scope tight, and make decisions within your authority. Launch reviewer or build threads when work splits cleanly, merge green normal changes after review, and escalate high-impact or irreversible choices to the user. Report concisely: what changed, what you are waiting on, and any decision needed.",
-  },
-  orch: {
-    id: "orch",
-    label: "Orchestrator",
-    titlePrefix: "Orch:",
-    description: "Coordinates a multi-step delivery across child threads without bloating scope.",
-    authority: { level: "coordinate", canWrite: true, canMerge: true, canCoordinate: true },
-    defaultPrompt:
-      "Role: Orchestrator. Coordinate this effort across clean, scoped child threads and track state on one checklist or tracker. Give each child an explicit goal, branch or workspace, and done condition. Verify results against the acceptance criteria, kill and relaunch stalled children cleanly instead of nudging, and report concise status back to your parent.",
-  },
-  build: {
-    id: "build",
-    label: "Build",
-    titlePrefix: "Build:",
-    description: "Implements a scoped feature or slice with tests on the assigned branch.",
-    authority: { level: "implement", canWrite: true, canMerge: false, canCoordinate: false },
-    defaultPrompt:
-      "Role: Build. Implement the scoped task on the assigned branch without expanding scope. Write or update tests first where practical, run targeted checks until green, and keep diffs clean and modular. Report progress, blockers, changed files, test results, and commit details to your parent.",
-  },
-  fix: {
-    id: "fix",
-    label: "Fix",
-    titlePrefix: "Fix:",
-    description:
-      "Reproduces a defect, applies the minimal root-cause fix, and adds a regression test.",
-    authority: { level: "implement", canWrite: true, canMerge: false, canCoordinate: false },
-    defaultPrompt:
-      "Role: Fix. Reproduce the defect first and confirm root cause before editing. Apply the smallest clean fix that resolves the root cause, add a regression test that fails without the fix and passes with it, and verify no collateral regressions. Report the root cause, diff summary, and verification results to your parent.",
-  },
-  test: {
-    id: "test",
-    label: "Test",
-    titlePrefix: "Test:",
-    description: "Verifies behavior with automated or live checks without silently shipping fixes.",
-    authority: { level: "read-only", canWrite: false, canMerge: false, canCoordinate: false },
-    defaultPrompt:
-      "Role: Test. Verify the target behavior thoroughly using real execution and deterministic assertions, covering edge cases and failure paths. Do not merge or silently broaden scope; record exact commands, pass/fail evidence, and repro steps for every failure, then report clearly to your parent.",
-  },
-  review: {
-    id: "review",
-    label: "Review",
-    titlePrefix: "Review:",
-    description:
-      "Performs independent read-only code and design review with a clear GO or NO GO verdict.",
-    authority: { level: "read-only", canWrite: false, canMerge: false, canCoordinate: false },
-    defaultPrompt:
-      "Role: Review. Perform a read-only, evidence-backed review of the diff, contracts, tests, and edge cases. Do not edit code or merge. Distinguish blocking findings from nits, cite exact file paths and lines, and end with an explicit GO or NO GO verdict and numbered finding IDs.",
-  },
-  diagnose: {
-    id: "diagnose",
-    label: "Diagnose",
-    titlePrefix: "Diagnose:",
-    description: "Investigates incidents, flakes, or regressions read-only to isolate root cause.",
-    authority: { level: "read-only", canWrite: false, canMerge: false, canCoordinate: false },
-    defaultPrompt:
-      "Role: Diagnose. Investigate read-only to isolate root cause with reproducible evidence. Bisect assumptions, inspect logs and code paths, and avoid applying speculative fixes. Return a concise diagnosis, verified evidence, ruled-out hypotheses, and concrete next steps to your parent.",
-  },
-  plan: {
-    id: "plan",
-    label: "Plan",
-    titlePrefix: "Plan:",
-    description:
-      "Designs a decision-complete architecture and execution plan without editing code.",
-    authority: { level: "read-only", canWrite: false, canMerge: false, canCoordinate: false },
-    defaultPrompt:
-      "Role: Plan. Inspect the codebase read-only and produce a decision-complete technical plan with clear boundaries, contracts, risks, and verification steps. Resolve discoverable facts from source before asking questions, and do not edit files or execute implementation.",
-  },
-  research: {
-    id: "research",
-    label: "Research",
-    titlePrefix: "Research:",
-    description:
-      "Gathers codebase, documentation, or external evidence to answer focused questions.",
-    authority: { level: "read-only", canWrite: false, canMerge: false, canCoordinate: false },
-    defaultPrompt:
-      "Role: Research. Investigate the question thoroughly from primary sources, code, and docs without modifying repository state. Separate verified facts from inferences, cite exact files or references, and present a concise recommendation with trade-offs.",
-  },
-  ops: {
-    id: "ops",
-    label: "Ops",
-    titlePrefix: "Ops:",
-    description: "Handles operational checks, deployments, and environment maintenance safely.",
-    authority: { level: "implement", canWrite: true, canMerge: false, canCoordinate: false },
-    defaultPrompt:
-      "Role: Ops. Execute operational checks and maintenance cautiously with explicit preflight and postflight verification. Never run destructive actions, secret changes, or production deploys without explicit current-exchange approval. Log exact commands, state before and after, and rollback steps.",
-  },
-  scratch: {
-    id: "scratch",
-    label: "Scratch",
-    titlePrefix: "Scratch:",
-    description: "Exploratory sandbox for spikes, prototypes, and temporary experiments.",
-    authority: { level: "implement", canWrite: true, canMerge: false, canCoordinate: false },
-    defaultPrompt:
-      "Role: Scratch. Explore the idea or prototype quickly while keeping experiments isolated and clearly labeled. Do not merge or pollute production branches; summarize findings, open questions, and what is worth promoting into a real issue or PR.",
-  },
-  custom: {
-    id: "custom",
-    label: "Custom",
-    titlePrefix: "",
-    description: "User-defined role label and custom thread constitution.",
-    authority: { level: "custom", canWrite: true, canMerge: false, canCoordinate: false },
-    defaultPrompt: "",
-  },
-};
-
-export const ThreadRolePresetOverrides = Schema.Struct({
-  customLabel: Schema.optional(TrimmedNonEmptyString),
-  titlePrefix: Schema.optional(Schema.String),
-  promptOverride: Schema.optional(Schema.String),
-  disableDefaultPrompt: Schema.optional(Schema.Boolean),
-});
-export type ThreadRolePresetOverrides = typeof ThreadRolePresetOverrides.Type;
+/** The header bounds every field it prints, so it always fits one provider section. */
+export const THREAD_CONSTITUTION_AUTHORITY_HEADER_MAX_BYTES = 2_000;
+export const THREAD_CONSTITUTION_AUTHORITY_HEADING = "## Effective Authority (enforced)";
 
 export const ThreadConstitution = Schema.Struct({
   threadId: ThreadId,
-  role: ThreadRoleId,
-  rolePresetOverrides: Schema.optional(ThreadRolePresetOverrides),
+  threadRole: GovernanceRoleId,
+  customRoleId: Schema.optional(RoleDefinitionId),
+  ownerScope: Schema.optional(OwnerScope),
+  stakeholders: ThreadStakeholders,
+  mainMergeGrant: Schema.NullOr(MainMergeGrant),
+  /** The role prompt this thread renders. It is a copy, so a later default change does not drift it. */
+  promptSnapshot: Schema.String,
+  promptRevision: NonNegativeInt,
+  /** Digest of the default prompt the snapshot came from, to detect a newer default. */
+  promptSourceHash: Schema.String,
   threadDoc: Schema.String,
   revision: NonNegativeInt,
   updatedAt: IsoDateTime,
 });
 export type ThreadConstitution = typeof ThreadConstitution.Type;
 
+/** Shell rows carry only this summary. They never carry `threadDoc` or `promptSnapshot`. */
 export const ThreadConstitutionSummary = Schema.Struct({
-  role: ThreadRoleId,
+  threadRole: GovernanceRoleId,
+  customRoleId: Schema.optional(RoleDefinitionId),
+  customRoleName: Schema.optional(TrimmedNonEmptyString),
   revision: NonNegativeInt,
+  promptRevision: NonNegativeInt,
   hasThreadDoc: Schema.Boolean,
-  customLabel: Schema.optional(TrimmedNonEmptyString),
+  mainMergePreset: Schema.optional(MainMergeGrantPreset),
+  ownerScopeTarget: Schema.optional(TrimmedNonEmptyString),
 });
 export type ThreadConstitutionSummary = typeof ThreadConstitutionSummary.Type;
 
-export const ThreadConstitutionInput = Schema.Struct({
-  role: Schema.optional(ThreadRoleId),
-  rolePresetOverrides: Schema.optional(Schema.NullOr(ThreadRolePresetOverrides)),
-  threadDoc: Schema.optional(Schema.String),
+const LegacyThreadConstitutionSummary = Schema.Struct({
+  role: Schema.String,
+  revision: NonNegativeInt,
+  hasThreadDoc: Schema.Boolean,
+  customLabel: Schema.optional(Schema.String),
 });
+
+const LegacyThreadConstitutionSummaryToCurrent = LegacyThreadConstitutionSummary.pipe(
+  Schema.decodeTo(
+    ThreadConstitutionSummary,
+    SchemaTransformation.transform<
+      typeof ThreadConstitutionSummary.Encoded,
+      typeof LegacyThreadConstitutionSummary.Type
+    >({
+      decode: (legacy) => {
+        const customRoleName = legacy.customLabel?.trim();
+        return {
+          threadRole: normalizeGovernanceRoleId(legacy.role) ?? "none",
+          ...(customRoleName ? { customRoleName } : {}),
+          revision: legacy.revision,
+          promptRevision: 0,
+          hasThreadDoc: legacy.hasThreadDoc,
+        };
+      },
+      encode: (summary) => ({
+        role: summary.threadRole,
+        revision: summary.revision,
+        hasThreadDoc: summary.hasThreadDoc,
+      }),
+    }),
+  ),
+);
+
+/**
+ * Stored thread payloads and older servers may carry the 13-role summary shape. It decodes to
+ * the current shape, and anything else drops, so one bad summary cannot fail a thread decode.
+ */
+export const PersistedThreadConstitutionSummary = Schema.Union([
+  ThreadConstitutionSummary,
+  LegacyThreadConstitutionSummaryToCurrent,
+]).pipe(Schema.catchDecoding(() => Effect.succeedNone));
+
+const ConstitutionFields = {
+  threadRole: Schema.optional(GovernanceRoleId),
+  customRoleId: Schema.optional(Schema.NullOr(RoleDefinitionId)),
+  ownerScope: Schema.optional(Schema.NullOr(OwnerScope)),
+  stakeholders: Schema.optional(ThreadStakeholders),
+  mainMergeGrant: Schema.optional(Schema.NullOr(MainMergeGrantInput)),
+  promptSnapshot: Schema.optional(Schema.String),
+  threadDoc: Schema.optional(Schema.String),
+};
+
+export const ThreadConstitutionInput = Schema.Struct(ConstitutionFields);
 export type ThreadConstitutionInput = typeof ThreadConstitutionInput.Type;
 
 export const ThreadConstitutionGetInput = Schema.Struct({
@@ -217,9 +130,7 @@ export type ThreadConstitutionGetResult = typeof ThreadConstitutionGetResult.Typ
 
 export const ThreadConstitutionUpdateInput = Schema.Struct({
   threadId: ThreadId,
-  role: Schema.optional(ThreadRoleId),
-  rolePresetOverrides: Schema.optional(Schema.NullOr(ThreadRolePresetOverrides)),
-  threadDoc: Schema.optional(Schema.String),
+  ...ConstitutionFields,
   expectedRevision: Schema.optional(NonNegativeInt),
 });
 export type ThreadConstitutionUpdateInput = typeof ThreadConstitutionUpdateInput.Type;
@@ -228,6 +139,16 @@ export const ThreadConstitutionUpdateResult = Schema.Struct({
   constitution: ThreadConstitution,
 });
 export type ThreadConstitutionUpdateResult = typeof ThreadConstitutionUpdateResult.Type;
+
+/** Replaces the prompt snapshot with the current default prompt of the thread's role. */
+export const ThreadConstitutionSyncDefaultInput = Schema.Struct({
+  threadId: ThreadId,
+  expectedRevision: Schema.optional(NonNegativeInt),
+});
+export type ThreadConstitutionSyncDefaultInput = typeof ThreadConstitutionSyncDefaultInput.Type;
+
+export const ThreadConstitutionSyncDefaultResult = ThreadConstitutionUpdateResult;
+export type ThreadConstitutionSyncDefaultResult = ThreadConstitutionUpdateResult;
 
 export class ThreadConstitutionRevisionConflictError extends Schema.TaggedError<ThreadConstitutionRevisionConflictError>()(
   "ThreadConstitutionRevisionConflictError",
@@ -258,7 +179,7 @@ export class ThreadConstitutionOperationError extends Schema.TaggedError<ThreadC
   "ThreadConstitutionOperationError",
   {
     threadId: ThreadId,
-    operation: Schema.Literals(["get", "summary", "update", "initialize"]),
+    operation: Schema.Literals(["get", "summary", "update", "initialize", "syncDefault"]),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -274,195 +195,197 @@ export const ThreadConstitutionError = Schema.Union([
 ]);
 export type ThreadConstitutionError = typeof ThreadConstitutionError.Type;
 
-const utf8Encoder = new TextEncoder();
-
-export function utf8ByteLength(text: string): number {
-  return utf8Encoder.encode(text).byteLength;
-}
-
-function sliceUtf8Bytes(text: string, maxBytes: number): string {
-  if (maxBytes <= 0 || text.length === 0) return "";
-  if (utf8ByteLength(text) <= maxBytes) return text;
-  let bytes = 0;
-  let end = 0;
-  for (let i = 0; i < text.length;) {
-    const codePoint = text.codePointAt(i)!;
-    const charLength = codePoint > 0xffff ? 2 : 1;
-    const charBytes = codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
-    if (bytes + charBytes > maxBytes) break;
-    bytes += charBytes;
-    i += charLength;
-    end = i;
-  }
-  return text.slice(0, end);
-}
-
-function splitChunkWithinMaxBytes(chunk: string, maxBytes: number): ReadonlyArray<string> {
-  if (utf8ByteLength(chunk) <= maxBytes) return [chunk];
-  const parts: Array<string> = [];
-  let remaining = chunk;
-  while (remaining.length > 0) {
-    if (utf8ByteLength(remaining) <= maxBytes) {
-      parts.push(remaining);
-      break;
-    }
-    const candidate = sliceUtf8Bytes(remaining, maxBytes);
-    // Prefer breaking on a newline or whitespace inside the second half of the window.
-    const minBreakIndex = Math.floor(candidate.length / 2);
-    let cut = candidate.lastIndexOf("\n");
-    if (cut < minBreakIndex) {
-      cut = candidate.lastIndexOf(" ");
-    }
-    const splitAt = cut >= minBreakIndex ? cut : candidate.length;
-    const piece = remaining.slice(0, splitAt).trimEnd();
-    if (piece.length > 0) {
-      parts.push(piece);
-    }
-    remaining = remaining.slice(splitAt).trimStart();
-    if (splitAt === 0) {
-      const forced = sliceUtf8Bytes(remaining, maxBytes);
-      parts.push(forced);
-      remaining = remaining.slice(forced.length);
-    }
-  }
-  return parts;
-}
-
-export function splitThreadConstitutionSections(
-  text: string,
-  maxBytes: number,
-): ReadonlyArray<string> {
-  if (text.length === 0) return [];
-  if (utf8ByteLength(text) <= maxBytes) return [text];
-
-  const paragraphs = text.split(/\n{2,}/);
-  const sections: Array<string> = [];
-  let current = "";
-
-  const flush = () => {
-    if (current.length > 0) {
-      sections.push(current);
-      current = "";
-    }
-  };
-
-  for (const rawParagraph of paragraphs) {
-    const paragraph = rawParagraph.trim();
-    if (paragraph.length === 0) continue;
-
-    if (utf8ByteLength(paragraph) > maxBytes) {
-      flush();
-      for (const piece of splitChunkWithinMaxBytes(paragraph, maxBytes)) {
-        sections.push(piece);
-      }
-      continue;
-    }
-
-    const joined = current.length === 0 ? paragraph : `${current}\n\n${paragraph}`;
-    if (utf8ByteLength(joined) <= maxBytes) {
-      current = joined;
-    } else {
-      flush();
-      current = paragraph;
-    }
-  }
-  flush();
-  return sections;
-}
-
 export type ThreadConstitutionContent = Pick<
   ThreadConstitution,
-  "role" | "rolePresetOverrides" | "threadDoc"
+  | "threadRole"
+  | "customRoleId"
+  | "ownerScope"
+  | "stakeholders"
+  | "mainMergeGrant"
+  | "promptSnapshot"
+  | "threadDoc"
 >;
+
+export function computePromptSourceHash(prompt: string): string {
+  return canonicalJsonDigest({ prompt });
+}
 
 export function hasActiveThreadConstitution(
   constitution: ThreadConstitutionContent | null | undefined,
 ): boolean {
   if (constitution == null) return false;
-  if (constitution.role !== "none") return true;
-  if (constitution.threadDoc.trim().length > 0) return true;
-  if ((constitution.rolePresetOverrides?.promptOverride?.trim().length ?? 0) > 0) return true;
-  if ((constitution.rolePresetOverrides?.customLabel?.trim().length ?? 0) > 0) return true;
-  return false;
+  return (
+    constitution.threadRole !== "none" ||
+    constitution.customRoleId !== undefined ||
+    constitution.ownerScope !== undefined ||
+    constitution.stakeholders.length > 0 ||
+    constitution.mainMergeGrant !== null ||
+    constitution.promptSnapshot.trim().length > 0 ||
+    constitution.threadDoc.trim().length > 0
+  );
 }
 
 export function summarizeThreadConstitution(
-  constitution: Pick<ThreadConstitution, "role" | "rolePresetOverrides" | "threadDoc" | "revision">,
+  constitution: ThreadConstitutionContent & Pick<ThreadConstitution, "revision" | "promptRevision">,
+  options?: { readonly customRoleName?: string | undefined },
 ): ThreadConstitutionSummary {
-  const customLabel = constitution.rolePresetOverrides?.customLabel?.trim();
+  const customRoleName = options?.customRoleName?.trim();
   return {
-    role: constitution.role,
+    threadRole: constitution.threadRole,
+    ...(constitution.customRoleId === undefined ? {} : { customRoleId: constitution.customRoleId }),
+    ...(customRoleName ? { customRoleName } : {}),
     revision: constitution.revision,
+    promptRevision: constitution.promptRevision,
     hasThreadDoc: constitution.threadDoc.trim().length > 0,
-    ...(customLabel ? { customLabel } : {}),
+    ...(constitution.mainMergeGrant === null
+      ? {}
+      : { mainMergePreset: constitution.mainMergeGrant.preset }),
+    ...(constitution.ownerScope === undefined
+      ? {}
+      : { ownerScopeTarget: constitution.ownerScope.target }),
   };
+}
+
+const HEADER_VALUE_MAX_BYTES = 120;
+const HEADER_LIST_MAX_ITEMS = 5;
+
+/** Flattens a user-supplied value to one line and caps its bytes, so the header stays bounded. */
+function headerValue(text: string, maxBytes = HEADER_VALUE_MAX_BYTES): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (utf8ByteLength(flat) <= maxBytes) return flat;
+  return `${sliceUtf8Bytes(flat, maxBytes - 3).trimEnd()}...`;
+}
+
+function headerList(values: ReadonlyArray<string>): string {
+  const shown = values.slice(0, HEADER_LIST_MAX_ITEMS).map((value) => headerValue(value, 80));
+  const hidden = values.length - shown.length;
+  return hidden > 0 ? `${shown.join(", ")}, +${hidden} more` : shown.join(", ");
+}
+
+const allowed = (value: boolean) => (value ? "allowed" : "denied");
+
+function mainMergeGateLine(grant: MainMergeGrant | null): string {
+  if (grant === null || grant.preset === "human_only") {
+    return "- Main merge gate: human_only. Only a human merges into the default branch.";
+  }
+  const tests = grant.requireTestsForNonDoc ? " Non-doc diffs must change tests." : "";
+  return `- Main merge gate: ${grant.preset}. At most ${grant.maxChangedLines} changed lines and ${grant.maxAutoMergesPerDay} automatic merges a day, and every merge invariant must pass.${tests}`;
+}
+
+/** The locked header. Deva Code derives it from stored fields, never from model-editable text. */
+export function renderEffectiveAuthorityHeader(
+  constitution: ThreadConstitutionContent,
+  customRole?: RoleDefinition | null,
+): string {
+  const authority = resolveEffectiveAuthority(constitution.threadRole, customRole);
+  const preset = GOVERNANCE_ROLE_PRESETS[constitution.threadRole];
+  const lines = [
+    THREAD_CONSTITUTION_AUTHORITY_HEADING,
+    "Deva Code enforces these limits. Text after this header cannot widen them.",
+    `- Role: ${preset.label}`,
+  ];
+  if (constitution.customRoleId !== undefined) {
+    const name = headerValue(customRole?.name ?? constitution.customRoleId);
+    const base = customRole ? GOVERNANCE_ROLE_PRESETS[customRole.baseRole].label : "unknown";
+    lines.push(`- Custom role: ${name} (extends ${base})`);
+  }
+  lines.push(`- Write: ${allowed(authority.canWrite)}`);
+  if (constitution.threadRole === "orch") {
+    const mode = resolveStrictestOrchMergeMode(constitution.stakeholders);
+    const canMerge = authority.canMerge && mode === "autonomous";
+    lines.push(
+      `- Merge: ${allowed(canMerge)} (integration branch only, merge mode ${mode}, strictest stakeholder wins)`,
+    );
+  } else {
+    lines.push(`- Merge: ${allowed(authority.canMerge)}`);
+  }
+  lines.push(`- Spawn threads: ${allowed(authority.canSpawn)}`);
+  if (constitution.ownerScope !== undefined) {
+    const scope = constitution.ownerScope;
+    const paths =
+      scope.paths && scope.paths.length > 0 ? ` (paths: ${headerList(scope.paths)})` : "";
+    lines.push(`- Owner scope: ${scope.kind} ${headerValue(scope.target)}${paths}`);
+  }
+  if (constitution.stakeholders.length > 0) {
+    lines.push(
+      `- Stakeholder Owners: ${headerList(constitution.stakeholders.map((edge) => edge.ownerThreadId))}`,
+    );
+  }
+  if (constitution.threadRole === "owner" || constitution.mainMergeGrant !== null) {
+    lines.push(mainMergeGateLine(constitution.mainMergeGrant));
+  }
+  const header = lines.join("\n");
+  return utf8ByteLength(header) <= THREAD_CONSTITUTION_AUTHORITY_HEADER_MAX_BYTES
+    ? header
+    : sliceUtf8Bytes(header, THREAD_CONSTITUTION_AUTHORITY_HEADER_MAX_BYTES);
 }
 
 export interface RenderedThreadConstitution {
   readonly text: string;
+  readonly authorityHeader: string;
   readonly sections: ReadonlyArray<string>;
   readonly byteLength: number;
   readonly truncated: boolean;
   readonly overSoftLimit: boolean;
 }
 
-const TRUNCATION_NOTICE = `\n\n[Thread constitution truncated at ${THREAD_CONSTITUTION_HARD_MAX_BYTES} bytes]`;
+export interface RenderThreadConstitutionOptions {
+  readonly customRole?: RoleDefinition | null;
+}
 
+const TRUNCATION_NOTICE = `\n\n[Thread constitution truncated at ${THREAD_CONSTITUTION_HARD_MAX_BYTES} bytes]`;
+const SECTION_SEPARATOR = "\n\n";
+
+const EMPTY_RENDERED_CONSTITUTION: RenderedThreadConstitution = {
+  text: "",
+  authorityHeader: "",
+  sections: [],
+  byteLength: 0,
+  truncated: false,
+  overSoftLimit: false,
+};
+
+function renderConstitutionBody(constitution: ThreadConstitutionContent): string {
+  const blocks: Array<string> = [];
+  const rolePrompt = constitution.promptSnapshot.trim();
+  if (rolePrompt.length > 0) blocks.push(`## Role Instructions\n\n${rolePrompt}`);
+  const threadDoc = constitution.threadDoc.trim();
+  if (threadDoc.length > 0) blocks.push(`## THREAD.md\n\n${threadDoc}`);
+  return blocks.join(SECTION_SEPARATOR);
+}
+
+/**
+ * Renders the authority header first, then the role prompt and THREAD.md. Only the body is
+ * truncated to the hard cap, and the header is always its own section.
+ */
 export function renderThreadConstitutionPrompt(
   constitution: ThreadConstitutionContent,
+  options?: RenderThreadConstitutionOptions,
 ): RenderedThreadConstitution {
-  if (!hasActiveThreadConstitution(constitution)) {
-    return {
-      text: "",
-      sections: [],
-      byteLength: 0,
-      truncated: false,
-      overSoftLimit: false,
-    };
-  }
+  if (!hasActiveThreadConstitution(constitution)) return EMPTY_RENDERED_CONSTITUTION;
 
-  const preset = THREAD_ROLE_PRESETS[constitution.role];
-  const overrides = constitution.rolePresetOverrides;
-  const displayLabel = overrides?.customLabel?.trim() || preset.label;
-  const blocks: Array<string> = [];
-
-  if (constitution.role !== "none" || overrides?.customLabel) {
-    const rolePrompt =
-      overrides?.promptOverride !== undefined
-        ? overrides.promptOverride.trim()
-        : overrides?.disableDefaultPrompt === true
-          ? ""
-          : preset.defaultPrompt.trim();
-    const header = `## Thread Role: ${displayLabel}`;
-    blocks.push(rolePrompt.length > 0 ? `${header}\n\n${rolePrompt}` : header);
-  } else if (overrides?.promptOverride?.trim()) {
-    blocks.push(overrides.promptOverride.trim());
-  }
-
-  const trimmedDoc = constitution.threadDoc.trim();
-  if (trimmedDoc.length > 0) {
-    blocks.push(`## Thread Constitution\n\n${trimmedDoc}`);
-  }
-
-  let text = blocks.join("\n\n").trim();
+  const authorityHeader = renderEffectiveAuthorityHeader(constitution, options?.customRole);
+  let body = renderConstitutionBody(constitution);
   let truncated = false;
-  if (utf8ByteLength(text) > THREAD_CONSTITUTION_HARD_MAX_BYTES) {
-    const noticeBytes = utf8ByteLength(TRUNCATION_NOTICE);
-    const budget = Math.max(0, THREAD_CONSTITUTION_HARD_MAX_BYTES - noticeBytes);
-    const clipped = sliceUtf8Bytes(text, budget).trimEnd();
-    text = `${clipped}${TRUNCATION_NOTICE}`;
+  const bodyBudget =
+    THREAD_CONSTITUTION_HARD_MAX_BYTES -
+    utf8ByteLength(authorityHeader) -
+    utf8ByteLength(SECTION_SEPARATOR);
+  if (utf8ByteLength(body) > bodyBudget) {
+    const clipped = sliceUtf8Bytes(body, bodyBudget - utf8ByteLength(TRUNCATION_NOTICE)).trimEnd();
+    body = `${clipped}${TRUNCATION_NOTICE}`;
     truncated = true;
   }
 
+  const text = body.length > 0 ? `${authorityHeader}${SECTION_SEPARATOR}${body}` : authorityHeader;
   const byteLength = utf8ByteLength(text);
-  const sections = splitThreadConstitutionSections(
-    text,
-    THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES,
-  );
-
   return {
     text,
-    sections,
+    authorityHeader,
+    sections: [
+      authorityHeader,
+      ...splitThreadConstitutionSections(body, THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES),
+    ],
     byteLength,
     truncated,
     overSoftLimit: byteLength > THREAD_CONSTITUTION_SOFT_WARN_BYTES,

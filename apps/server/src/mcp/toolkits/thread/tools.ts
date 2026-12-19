@@ -18,8 +18,7 @@ import {
   OrchestrationV2DispatchCommandResult,
   ThreadGroup,
   ThreadConstitution,
-  ThreadRoleId,
-  ThreadRolePresetOverrides,
+  GovernanceRoleId,
   ThreadId,
   RunId,
   NonNegativeInt,
@@ -285,7 +284,7 @@ const SubmitOutputTool = Tool.make("deva_submit_output", {
 const ThreadConstitutionReadTool = Tool.make("deva_thread_constitution_read", {
   ...commandTool,
   description:
-    "Read a thread's persistent role preset, custom overrides, thread constitution document, and rendered prompt byte budget. Omit `threadId` for this thread.",
+    "Read a thread's governance role, role prompt snapshot, THREAD.md document, and rendered prompt byte budget. Omit `threadId` for this thread.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -306,14 +305,12 @@ const ThreadConstitutionReadTool = Tool.make("deva_thread_constitution_read", {
 const ThreadConstitutionUpdateTool = Tool.make("deva_thread_constitution_update", {
   ...commandTool,
   description:
-    "Update a thread's persistent role preset, role overrides, or thread constitution document. Omit `threadId` for this thread. Pass `expectedRevision` for optimistic locking. Changes take effect on the next turn.",
+    "Update a thread's governance role, role prompt snapshot, or THREAD.md document. Omit `threadId` for this thread. Pass `expectedRevision` for optimistic locking. Changes take effect on the next turn.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
-    role: Schema.optional(ThreadRoleId),
-    rolePresetOverrides: Schema.optional(Schema.NullOr(ThreadRolePresetOverrides)).annotateKey({
-      advertiseNull: true,
-    }),
+    threadRole: Schema.optional(GovernanceRoleId),
+    promptSnapshot: Schema.optional(Schema.String),
     threadDoc: Schema.optional(Schema.String),
     expectedRevision: Schema.optional(NonNegativeInt),
   }),

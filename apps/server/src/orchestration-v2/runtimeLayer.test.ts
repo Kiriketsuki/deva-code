@@ -5476,11 +5476,11 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
         const snapshotFrame = yield* Queue.take(delivered);
         assert.equal(snapshotFrame.kind, "snapshot");
 
-        // Update 1: set role + custom label + secret threadDoc -> live thread.patched delta with summary only
+        // Update 1: set role + custom role + secret threadDoc -> live thread.patched delta with summary only
         const rev1 = yield* constitutions.update({
           threadId,
-          role: "custom",
-          rolePresetOverrides: { customLabel: "Security Auditor" },
+          threadRole: "worker",
+          customRoleId: "security-auditor",
           threadDoc: "Secret constitution body that must never leak to shell.",
         });
         yield* ThreadConstitutionService.publishThreadConstitutionSummary({
@@ -5495,9 +5495,10 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
           assert.equal(patch1.threadId, threadId);
           assert.deepEqual(patch1.patch, {
             constitutionSummary: {
-              role: "custom",
-              customLabel: "Security Auditor",
+              threadRole: "worker",
+              customRoleId: "security-auditor",
               revision: 1,
+              promptRevision: 1,
               hasThreadDoc: true,
             },
           });
@@ -5510,8 +5511,8 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
         // Update 2: clear constitution -> live thread.patched delta with cleared summary rev 2
         const rev2 = yield* constitutions.update({
           threadId,
-          role: "none",
-          rolePresetOverrides: null,
+          threadRole: "none",
+          customRoleId: null,
           threadDoc: "",
           expectedRevision: rev1.revision,
         });
@@ -5527,8 +5528,9 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
           assert.equal(patch2.threadId, threadId);
           assert.deepEqual(patch2.patch, {
             constitutionSummary: {
-              role: "none",
+              threadRole: "none",
               revision: 2,
+              promptRevision: 2,
               hasThreadDoc: false,
             },
           });
@@ -5542,8 +5544,9 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
         });
         const finalShell = yield* orchestrator.getThreadShell(threadId);
         assert.deepEqual(finalShell?.constitutionSummary, {
-          role: "none",
+          threadRole: "none",
           revision: 2,
+          promptRevision: 2,
           hasThreadDoc: false,
         });
       }),

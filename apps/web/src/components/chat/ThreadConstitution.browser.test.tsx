@@ -4,21 +4,22 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   EnvironmentId,
+  GOVERNANCE_ROLE_DEFAULT_PROMPTS,
+  GOVERNANCE_ROLE_IDS,
   IsoDateTime,
   NonNegativeInt,
-  THREAD_ROLE_IDS,
   ThreadConstitutionRevisionConflictError,
   ThreadId,
   WS_METHODS,
   type AuthEnvironmentScope,
   type AuthSessionState,
+  type GovernanceRoleId,
   type ThreadConstitution,
   type ThreadConstitutionError,
   type ThreadConstitutionGetInput,
   type ThreadConstitutionGetResult,
   type ThreadConstitutionUpdateInput,
   type ThreadConstitutionUpdateResult,
-  type ThreadRoleId,
 } from "@deva/contracts";
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -72,7 +73,12 @@ const PREPARED: PreparedConnection = {
 function makeConstitution(overrides: Partial<ThreadConstitution> = {}): ThreadConstitution {
   return {
     threadId: THREAD_ID,
-    role: "build",
+    threadRole: "worker",
+    stakeholders: [],
+    mainMergeGrant: null,
+    promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.worker,
+    promptRevision: NonNegativeInt.make(1),
+    promptSourceHash: "",
     threadDoc: "Write tests first.",
     revision: NonNegativeInt.make(1),
     updatedAt: IsoDateTime.make("2026-12-19T00:00:00.000Z"),
@@ -118,7 +124,7 @@ async function createConstitutionHarness(options: {
         options.onUpdate?.(input) ??
         Effect.succeed({
           constitution: makeConstitution({
-            role: input.role ?? "build",
+            threadRole: input.threadRole ?? "worker",
             threadDoc: input.threadDoc ?? "",
             revision: NonNegativeInt.make((input.expectedRevision ?? 0) + 1),
           }),
@@ -188,8 +194,8 @@ async function createConstitutionHarness(options: {
   };
 }
 
-function StatefulRolePicker({ onPick }: { readonly onPick: (role: ThreadRoleId) => void }) {
-  const [role, setRole] = useState<ThreadRoleId>("none");
+function StatefulRolePicker({ onPick }: { readonly onPick: (role: GovernanceRoleId) => void }) {
+  const [role, setRole] = useState<GovernanceRoleId>("none");
   return (
     <ThreadRolePicker
       value={role}
@@ -202,7 +208,7 @@ function StatefulRolePicker({ onPick }: { readonly onPick: (role: ThreadRoleId) 
 }
 
 describe("Thread constitution UI", () => {
-  it("lists all 13 built-in roles in ThreadRolePicker and emits selection", async () => {
+  it("lists all 5 governance roles in ThreadRolePicker and emits selection", async () => {
     const onPick = vi.fn();
     await using screen = await render(<StatefulRolePicker onPick={onPick} />);
 
@@ -210,11 +216,11 @@ describe("Thread constitution UI", () => {
     await trigger.click();
 
     const options = page.getByRole("option");
-    await expect.poll(() => options.elements().length).toBe(THREAD_ROLE_IDS.length);
+    await expect.poll(() => options.elements().length).toBe(GOVERNANCE_ROLE_IDS.length);
 
-    await page.getByRole("option", { name: /Review/ }).click();
-    expect(onPick).toHaveBeenCalledWith("review");
-    await expect.element(trigger).toHaveTextContent("Review (Review:)");
+    await page.getByRole("option", { name: /Reviewer/ }).click();
+    expect(onPick).toHaveBeenCalledWith("reviewer");
+    await expect.element(trigger).toHaveTextContent("Reviewer (Review:)");
   });
 
   it("shows active role and THREAD.md indicator on ThreadConstitutionBadge", async () => {
@@ -230,9 +236,10 @@ describe("Thread constitution UI", () => {
     await screen.rerender(
       <ThreadConstitutionBadge
         summary={{
-          role: "custom",
-          customLabel: "Security Auditor",
+          threadRole: "worker",
+          customRoleName: "Security Auditor",
           revision: NonNegativeInt.make(3),
+          promptRevision: NonNegativeInt.make(1),
           hasThreadDoc: true,
         }}
         onClick={onClick}
@@ -256,10 +263,7 @@ describe("Thread constitution UI", () => {
           updates.push(input);
           return {
             constitution: makeConstitution({
-              role: input.role ?? "build",
-              ...(input.rolePresetOverrides
-                ? { rolePresetOverrides: input.rolePresetOverrides }
-                : {}),
+              threadRole: input.threadRole ?? "worker",
               threadDoc: input.threadDoc ?? "",
               revision: NonNegativeInt.make(2),
               updatedAt: IsoDateTime.make("2026-12-19T00:05:00.000Z"),
@@ -302,8 +306,7 @@ describe("Thread constitution UI", () => {
     expect(updates).toEqual([
       {
         threadId: THREAD_ID,
-        role: "build",
-        rolePresetOverrides: null,
+        threadRole: "worker",
         threadDoc: "## Directives\n\nKeep diffs minimal.",
         expectedRevision: 1,
       },
@@ -313,7 +316,7 @@ describe("Thread constitution UI", () => {
   it("shows soft-limit and hard-truncation byte-budget warnings live", async () => {
     using env = await createConstitutionHarness({
       canEdit: true,
-      initial: makeConstitution({ role: "none", threadDoc: "" }),
+      initial: makeConstitution({ threadRole: "none", promptSnapshot: "", threadDoc: "" }),
     });
 
     await using _screen = await render(
@@ -338,7 +341,7 @@ describe("Thread constitution UI", () => {
 
   it("handles ThreadConstitutionRevisionConflictError with Reload latest", async () => {
     const serverLatest = makeConstitution({
-      role: "review",
+      threadRole: "reviewer",
       threadDoc: "Updated by MCP agent.",
       revision: NonNegativeInt.make(4),
       updatedAt: IsoDateTime.make("2026-12-19T00:10:00.000Z"),
@@ -391,7 +394,7 @@ describe("Thread constitution UI", () => {
   it("gates editing cleanly when update permissionAtom is false", async () => {
     using env = await createConstitutionHarness({
       canEdit: false,
-      initial: makeConstitution({ role: "diagnose", threadDoc: "Read-only directives." }),
+      initial: makeConstitution({ threadRole: "reviewer", threadDoc: "Read-only directives." }),
     });
 
     await using _screen = await render(
@@ -414,30 +417,25 @@ describe("Thread constitution UI", () => {
     await expect.element(page.getByRole("button", { name: "Revert" })).toBeDisabled();
   });
 
-  it("shows custom promptOverride on unchanged role and clears stale overrides when switching roles or to none", async () => {
+  it("shows the stored prompt snapshot on an unchanged role and the default prompt after a role switch", async () => {
     const updates: Array<ThreadConstitutionUpdateInput> = [];
-    const customPrompt = "Custom build prompt override strictly for benchmarking.";
+    const storedPrompt = "Stored worker prompt snapshot for benchmarking.";
     using env = await createConstitutionHarness({
       canEdit: true,
       initial: makeConstitution({
-        role: "build",
-        rolePresetOverrides: {
-          promptOverride: customPrompt,
-          titlePrefix: "Bench:",
-          disableDefaultPrompt: true,
-        },
+        threadRole: "worker",
+        promptSnapshot: storedPrompt,
         threadDoc: "Benchmark everything.",
         revision: NonNegativeInt.make(2),
       }),
       onUpdate: (input) =>
         Effect.sync(() => {
           updates.push(input);
+          const threadRole = input.threadRole ?? "none";
           return {
             constitution: makeConstitution({
-              role: input.role ?? "none",
-              ...(input.rolePresetOverrides
-                ? { rolePresetOverrides: input.rolePresetOverrides }
-                : {}),
+              threadRole,
+              promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS[threadRole],
               threadDoc: input.threadDoc ?? "",
               revision: NonNegativeInt.make((input.expectedRevision ?? 0) + 1),
               updatedAt: IsoDateTime.make("2026-12-19T00:15:00.000Z"),
@@ -458,55 +456,35 @@ describe("Thread constitution UI", () => {
       </RegistryContext.Provider>,
     );
 
-    // Viewing unchanged role with promptOverride shows the custom override accurately.
-    await expect.element(page.getByText(customPrompt)).toBeVisible();
+    // The unchanged role shows its stored snapshot, not the current default.
+    await expect.element(page.getByText(storedPrompt)).toBeVisible();
 
-    // Switching role from build -> review clears stale promptOverride/titlePrefix/disableDefaultPrompt on save.
+    // A role switch previews the new role's default prompt and drops the old snapshot.
     const rolePicker = page.getByRole("combobox", { name: "Thread role" });
     await rolePicker.click();
-    await page.getByRole("option", { name: /Review/ }).click();
+    await page.getByRole("option", { name: /Reviewer/ }).click();
 
-    await expect.element(page.getByText(customPrompt)).not.toBeInTheDocument();
+    await expect.element(page.getByText(storedPrompt)).not.toBeInTheDocument();
     await page.getByRole("button", { name: "Save" }).click();
     await expect.element(page.getByText("rev 3")).toBeVisible();
 
     expect(updates[0]).toEqual({
       threadId: THREAD_ID,
-      role: "review",
-      rolePresetOverrides: null,
+      threadRole: "reviewer",
       threadDoc: "Benchmark everything.",
       expectedRevision: 2,
     });
 
-    // Reload a constitution with role overrides on review, then switch to none and save.
-    env.registry.set(
-      env.constitutionEnvironment.cachedAtom(THREAD_REF),
-      makeConstitution({
-        role: "review",
-        rolePresetOverrides: {
-          promptOverride: "Custom review prompt.",
-          titlePrefix: "Audit:",
-          disableDefaultPrompt: true,
-        },
-        threadDoc: "",
-        revision: NonNegativeInt.make(4),
-        updatedAt: IsoDateTime.make("2026-12-19T00:20:00.000Z"),
-      }),
-    );
-    await expect.element(page.getByText("Custom review prompt.")).toBeVisible();
-
     await rolePicker.click();
     await page.getByRole("option", { name: /None/ }).click();
-    await expect.element(page.getByText("Custom review prompt.")).not.toBeInTheDocument();
     await page.getByRole("button", { name: "Save" }).click();
-    await expect.element(page.getByText("rev 5")).toBeVisible();
+    await expect.element(page.getByText("rev 4")).toBeVisible();
 
     expect(updates[1]).toEqual({
       threadId: THREAD_ID,
-      role: "none",
-      rolePresetOverrides: null,
-      threadDoc: "",
-      expectedRevision: 4,
+      threadRole: "none",
+      threadDoc: "Benchmark everything.",
+      expectedRevision: 3,
     });
   });
 });

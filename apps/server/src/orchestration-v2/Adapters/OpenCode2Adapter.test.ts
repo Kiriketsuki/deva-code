@@ -4207,19 +4207,21 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     "syncs deva-code-constitution on first turn, skips unchanged, updates on revision change, and re-syncs after session.compaction.ended",
     () =>
       Effect.gen(function* () {
-        const rev1Text = "## Thread Role: Build\n\nOpenCode rule v1.";
-        const rev2Text = "## Thread Role: Review\n\nOpenCode rule v2.";
+        const rev1Text = "## Effective Authority (enforced)\n- Role: Worker\n\nOpenCode rule v1.";
+        const rev2Text = "## Effective Authority (enforced)\n- Role: Reviewer\n\nOpenCode rule v2.";
         const rev1 = {
-          role: "build" as const,
+          threadRole: "worker" as const,
           revision: 1,
           renderedText: rev1Text,
+          authorityHeader: rev1Text.split("\n\n")[0]!,
           sections: [rev1Text],
           truncated: false,
         };
         const rev2 = {
-          role: "review" as const,
+          threadRole: "reviewer" as const,
           revision: 2,
           renderedText: rev2Text,
+          authorityHeader: rev2Text.split("\n\n")[0]!,
           sections: [rev2Text],
           truncated: false,
         };
@@ -4293,26 +4295,30 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     "clears stale deva-code-constitution on restart or after session.compaction.ended while skipping normal threads without a constitution",
     () =>
       Effect.gen(function* () {
-        const rev1Text = "## Thread Role: Build\n\nActive before compaction.";
+        const rev1Text =
+          "## Effective Authority (enforced)\n- Role: Worker\n\nActive before compaction.";
         const rev1 = {
-          role: "build" as const,
+          threadRole: "worker" as const,
           revision: 1,
           renderedText: rev1Text,
+          authorityHeader: rev1Text.split("\n\n")[0]!,
           sections: [rev1Text],
           truncated: false,
         };
         const clearedAfterRestart = {
-          role: "none" as const,
+          threadRole: "none" as const,
           revision: 2,
           renderedText: "",
+          authorityHeader: "",
           sections: [] as ReadonlyArray<string>,
           truncated: false,
           cleared: true as const,
         };
         const clearedAfterCompaction = {
-          role: "none" as const,
+          threadRole: "none" as const,
           revision: 3,
           renderedText: "",
+          authorityHeader: "",
           sections: [] as ReadonlyArray<string>,
           truncated: false,
           cleared: true as const,

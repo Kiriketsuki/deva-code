@@ -38,7 +38,7 @@ import {
   RunId,
   type ServerProviderAuth,
   ThreadId,
-  type ThreadRoleId,
+  type GovernanceRoleId,
   TurnItemId,
 } from "@deva/contracts";
 import * as Context from "effect/Context";
@@ -646,9 +646,13 @@ export interface ProviderAdapterEnsureThreadInput {
 }
 
 export interface ProviderThreadConstitutionInput {
-  readonly role: ThreadRoleId;
+  readonly threadRole: GovernanceRoleId;
   readonly revision: number;
+  /** Header text first, then the role prompt and THREAD.md. */
   readonly renderedText: string;
+  /** The locked authority header. It is also `sections[0]` whenever the constitution is active. */
+  readonly authorityHeader: string;
+  /** Every section is at most 4,000 UTF-8 bytes, the Codex additional-context cap. */
   readonly sections: ReadonlyArray<string>;
   readonly truncated: boolean;
   readonly cleared?: boolean;

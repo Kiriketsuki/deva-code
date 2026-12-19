@@ -2,86 +2,234 @@ import { describe, it, expect } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import {
+  GOVERNANCE_ROLE_DEFAULT_PROMPTS,
+  GOVERNANCE_ROLE_IDS,
+  OrchestrationV2AppThread,
+  PersistedThreadConstitutionSummary,
+  RoleDefinition,
   THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES,
   THREAD_CONSTITUTION_HARD_MAX_BYTES,
   THREAD_CONSTITUTION_SOFT_WARN_BYTES,
-  THREAD_ROLE_IDS,
-  THREAD_ROLE_PRESETS,
   ThreadConstitution,
   ThreadConstitutionSummary,
   ThreadConstitutionUpdateInput,
   ThreadId,
+  buildMainMergeGrant,
+  computePromptSourceHash,
   hasActiveThreadConstitution,
+  normalizeGovernanceRoleId,
+  renderEffectiveAuthorityHeader,
   renderThreadConstitutionPrompt,
+  resolveEffectiveAuthority,
+  resolveMainMergeGrant,
+  resolveStrictestOrchMergeMode,
   summarizeThreadConstitution,
   utf8ByteLength,
+  type GovernanceRoleId,
+  type RoleDenyCapability,
+  type ThreadConstitutionContent,
 } from "./index.ts";
 
 const decodeConstitution = Schema.decodeSync(ThreadConstitution);
 const decodeSummary = Schema.decodeSync(ThreadConstitutionSummary);
-const decodeUpdateInput = Schema.decodeSync(ThreadConstitutionUpdateInput);
+const decodeUpdateInput = Schema.decodeUnknownSync(ThreadConstitutionUpdateInput);
+const decodeRoleDefinition = Schema.decodeUnknownExit(RoleDefinition);
 
-describe("threadConstitution contracts", () => {
-  it("defines all 13 built-in roles with concise presets under 700 UTF-8 bytes", () => {
-    expect(THREAD_ROLE_IDS).toEqual([
-      "none",
-      "owner",
-      "orch",
-      "build",
-      "fix",
-      "test",
-      "review",
-      "diagnose",
-      "plan",
-      "research",
-      "ops",
-      "scratch",
-      "custom",
-    ]);
+const AUTHORITY_HEADING = "## Effective Authority (enforced)";
 
-    for (const roleId of THREAD_ROLE_IDS) {
-      const preset = THREAD_ROLE_PRESETS[roleId];
-      expect(preset.id).toBe(roleId);
-      expect(preset.description.length).toBeGreaterThan(0);
-      expect(utf8ByteLength(preset.defaultPrompt)).toBeLessThan(700);
-    }
+function content(overrides: Partial<ThreadConstitutionContent> = {}): ThreadConstitutionContent {
+  return {
+    threadRole: "none",
+    stakeholders: [],
+    mainMergeGrant: null,
+    promptSnapshot: "",
+    threadDoc: "",
+    ...overrides,
+  };
+}
 
-    expect(THREAD_ROLE_PRESETS.none.titlePrefix).toBe("");
-    expect(THREAD_ROLE_PRESETS.custom.titlePrefix).toBe("");
-    expect(THREAD_ROLE_PRESETS.owner.titlePrefix).toBe("Owner:");
-    expect(THREAD_ROLE_PRESETS.orch.titlePrefix).toBe("Orch:");
-    expect(THREAD_ROLE_PRESETS.build.titlePrefix).toBe("Build:");
-    expect(THREAD_ROLE_PRESETS.review.authority.canWrite).toBe(false);
-    expect(THREAD_ROLE_PRESETS.owner.authority.canMerge).toBe(true);
-    expect(THREAD_ROLE_PRESETS.orch.authority.canCoordinate).toBe(true);
+describe("governance roles", () => {
+  it("defines 5 governance roles with the exact default prompts", () => {
+    expect(GOVERNANCE_ROLE_IDS).toEqual(["none", "owner", "orch", "worker", "reviewer"]);
+    expect(GOVERNANCE_ROLE_DEFAULT_PROMPTS).toEqual({
+      none: "",
+      owner:
+        "You are the standing entry point and accountable Owner for this product, repo, or sub-product. Split work into issues, direct Orchs and workers, coordinate peer-to-peer with sibling Owners, merge integration PRs under your policy, and respect the enforced main merge gate.",
+      orch: "You coordinate workers for your stakeholder Owners. Dispatch tasks, review child PRs, merge them into the integration branch if your merge mode allows, and report to every stakeholder Owner.",
+      worker:
+        "You build one scoped task on your own branch. Open a PR against the base you were given, make checks pass, and report back. Do not merge.",
+      reviewer:
+        "You review one PR at one head SHA. Do not write code. Return GO or NO GO with cited findings.",
+    });
   });
 
-  it("treats none + empty threadDoc as inactive and renders empty output", () => {
-    const empty = { role: "none" as const, threadDoc: "   \n  " };
-    expect(hasActiveThreadConstitution(empty)).toBe(false);
+  it("maps legacy stored role strings onto governance roles", () => {
+    for (const legacy of ["build", "fix", "ops", "scratch", "custom"]) {
+      expect(normalizeGovernanceRoleId(legacy)).toBe("worker");
+    }
+    for (const legacy of ["test", "review", "diagnose", "plan", "research"]) {
+      expect(normalizeGovernanceRoleId(legacy)).toBe("reviewer");
+    }
+    expect(normalizeGovernanceRoleId("owner")).toBe("owner");
+    expect(normalizeGovernanceRoleId("nonsense")).toBeUndefined();
+    expect(normalizeGovernanceRoleId(42)).toBeUndefined();
+  });
 
-    const rendered = renderThreadConstitutionPrompt(empty);
-    expect(rendered).toEqual({
+  it("only narrows authority for every base role and every deny subset", () => {
+    const denySubsets: ReadonlyArray<ReadonlyArray<RoleDenyCapability>> = [
+      [],
+      ["write"],
+      ["merge"],
+      ["spawn"],
+      ["write", "merge"],
+      ["write", "spawn"],
+      ["merge", "spawn"],
+      ["write", "merge", "spawn"],
+    ];
+    for (const threadRole of GOVERNANCE_ROLE_IDS) {
+      for (const baseRole of GOVERNANCE_ROLE_IDS) {
+        const plain = resolveEffectiveAuthority(threadRole);
+        for (const deny of denySubsets) {
+          const effective = resolveEffectiveAuthority(threadRole, { baseRole, deny });
+          for (const key of ["canWrite", "canMerge", "canSpawn"] as const) {
+            if (effective[key]) expect(plain[key]).toBe(true);
+          }
+          if (deny.includes("write")) expect(effective.canWrite).toBe(false);
+          if (deny.includes("merge")) expect(effective.canMerge).toBe(false);
+          if (deny.includes("spawn")) expect(effective.canSpawn).toBe(false);
+        }
+      }
+    }
+    expect(resolveEffectiveAuthority("reviewer", { baseRole: "owner", deny: [] })).toEqual({
+      canWrite: false,
+      canMerge: false,
+      canSpawn: false,
+    });
+  });
+
+  it("validates custom role definitions", () => {
+    expect(
+      decodeRoleDefinition({
+        id: "docs-writer",
+        name: "Docs Writer",
+        baseRole: "worker",
+        deny: ["spawn"],
+        prompt: "Write docs only.",
+      })._tag,
+    ).toBe("Success");
+    expect(
+      decodeRoleDefinition({
+        id: "Bad Id",
+        name: "x",
+        baseRole: "worker",
+        deny: [],
+        prompt: "",
+      })._tag,
+    ).toBe("Failure");
+    expect(
+      decodeRoleDefinition({ id: "a", name: "a", baseRole: "build", deny: [], prompt: "" })._tag,
+    ).toBe("Failure");
+  });
+});
+
+describe("governance grants and stakeholders", () => {
+  it("resolves the strictest Orch merge mode and fails closed with no stakeholders", () => {
+    const owner = ThreadId.make("owner-1");
+    expect(resolveStrictestOrchMergeMode([])).toBe("report_to_owner");
+    expect(
+      resolveStrictestOrchMergeMode([{ ownerThreadId: owner, orchMergeMode: "autonomous" }]),
+    ).toBe("autonomous");
+    expect(
+      resolveStrictestOrchMergeMode([
+        { ownerThreadId: owner, orchMergeMode: "autonomous" },
+        { ownerThreadId: ThreadId.make("owner-2"), orchMergeMode: "report_to_owner" },
+      ]),
+    ).toBe("report_to_owner");
+  });
+
+  it("builds main merge grant presets and only lets a request narrow them", () => {
+    const stamp = { updatedAt: "2026-12-19T00:00:00.000Z", updatedBy: "user" };
+    expect(buildMainMergeGrant("human_only", stamp)).toMatchObject({
+      maxChangedLines: 0,
+      maxAutoMergesPerDay: 0,
+    });
+    expect(buildMainMergeGrant("standard", stamp)).toMatchObject({
+      maxChangedLines: 400,
+      maxAutoMergesPerDay: 3,
+    });
+    expect(buildMainMergeGrant("strict", stamp)).toMatchObject({
+      maxChangedLines: 150,
+      maxAutoMergesPerDay: 1,
+      requireTestsForNonDoc: true,
+    });
+    const widened = resolveMainMergeGrant(
+      {
+        preset: "strict",
+        maxChangedLines: 9_999,
+        maxAutoMergesPerDay: 50,
+        requireTestsForNonDoc: false,
+        protectedPaths: ["apps/server/**"],
+      },
+      stamp,
+    );
+    expect(widened.maxChangedLines).toBe(150);
+    expect(widened.maxAutoMergesPerDay).toBe(1);
+    expect(widened.requireTestsForNonDoc).toBe(true);
+    expect(widened.protectedPaths).toContain("apps/server/**");
+    expect(widened.protectedPaths).toContain(".github/**");
+  });
+});
+
+describe("thread constitution rendering", () => {
+  it("treats none + empty content as inactive and renders empty output", () => {
+    const empty = content({ threadDoc: "   \n  " });
+    expect(hasActiveThreadConstitution(empty)).toBe(false);
+    expect(renderThreadConstitutionPrompt(empty)).toEqual({
       text: "",
+      authorityHeader: "",
       sections: [],
       byteLength: 0,
       truncated: false,
       overSoftLimit: false,
     });
+    expect(
+      hasActiveThreadConstitution(content({ ownerScope: { kind: "repo", target: "deva-code" } })),
+    ).toBe(true);
   });
 
-  it("renders role preset + threadDoc and flags overSoftLimit past 3,200 bytes", () => {
-    const doc = "Rule line.\n".repeat(400);
-    const rendered = renderThreadConstitutionPrompt({
-      role: "build",
-      threadDoc: doc,
-    });
-    expect(rendered.text).toContain("## Thread Role: Build");
-    expect(rendered.text).toContain("## Thread Constitution");
+  it("always puts the locked authority header first, as its own section", () => {
+    const rendered = renderThreadConstitutionPrompt(
+      content({
+        threadRole: "worker",
+        promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.worker,
+        threadDoc: "Stay on the branch you were given.",
+      }),
+    );
+    expect(rendered.text.startsWith(AUTHORITY_HEADING)).toBe(true);
+    expect(rendered.sections[0]).toBe(rendered.authorityHeader);
+    expect(rendered.authorityHeader).toContain("Merge: denied");
+    expect(rendered.text).toContain(GOVERNANCE_ROLE_DEFAULT_PROMPTS.worker);
+    expect(rendered.text).toContain("Stay on the branch you were given.");
+  });
+
+  it("names custom roles and applies their deny list in the header", () => {
+    const header = renderEffectiveAuthorityHeader(
+      content({ threadRole: "owner", customRoleId: "release-lead" }),
+      { id: "release-lead", name: "Release Lead", baseRole: "owner", deny: ["merge"], prompt: "" },
+    );
+    expect(header).toContain("Release Lead");
+    expect(header).toContain("Merge: denied");
+    expect(header).toContain("Write: allowed");
+  });
+
+  it("flags overSoftLimit past 3,200 bytes and keeps every section under 4,000 bytes", () => {
+    const rendered = renderThreadConstitutionPrompt(
+      content({ threadRole: "worker", threadDoc: "Rule line.\n".repeat(400) }),
+    );
     expect(rendered.byteLength).toBeGreaterThan(THREAD_CONSTITUTION_SOFT_WARN_BYTES);
     expect(rendered.overSoftLimit).toBe(true);
     expect(rendered.truncated).toBe(false);
-    expect(rendered.sections.length).toBeGreaterThanOrEqual(2);
+    expect(rendered.sections.length).toBeGreaterThanOrEqual(3);
     for (const section of rendered.sections) {
       expect(utf8ByteLength(section)).toBeLessThanOrEqual(
         THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES,
@@ -89,39 +237,60 @@ describe("threadConstitution contracts", () => {
     }
   });
 
-  it("splits multi-byte UTF-8 and surrogate pairs cleanly under 4,000 bytes per section", () => {
-    // 4-byte emoji + 3-byte CJK in one unbroken line exceeding 4,000 UTF-8 bytes
-    const unbroken = "🚀日本語".repeat(700);
-    const rendered = renderThreadConstitutionPrompt({
-      role: "custom",
-      rolePresetOverrides: { customLabel: "Unicode Specialist" },
-      threadDoc: unbroken,
-    });
-
-    expect(rendered.sections.length).toBeGreaterThanOrEqual(2);
+  it("splits multi-byte UTF-8 and surrogate pairs cleanly", () => {
+    const rendered = renderThreadConstitutionPrompt(
+      content({ threadRole: "worker", threadDoc: "🚀日本語".repeat(700) }),
+    );
+    expect(rendered.sections.length).toBeGreaterThanOrEqual(3);
     for (const section of rendered.sections) {
-      const bytes = utf8ByteLength(section);
-      expect(bytes).toBeGreaterThan(0);
-      expect(bytes).toBeLessThanOrEqual(THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES);
-      // Verify no lone surrogates were produced during splitting
+      expect(utf8ByteLength(section)).toBeLessThanOrEqual(
+        THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES,
+      );
       expect(section.isWellFormed()).toBe(true);
     }
   });
 
-  it("deterministically truncates constitutions exceeding 16,000 UTF-8 bytes", () => {
-    const hugeDoc = "🚀 Constraint paragraph with safety checks.\n\n".repeat(600);
-    const rendered = renderThreadConstitutionPrompt({
-      role: "review",
-      threadDoc: hugeDoc,
+  it("truncates THREAD.md past 16,000 bytes but never the authority header", () => {
+    const hostileScope = {
+      kind: "repo" as const,
+      target: "x".repeat(200),
+      paths: Array.from({ length: 50 }, (_, index) => `path/${index}/${"y".repeat(280)}`),
+    };
+    const stakeholders = Array.from({ length: 16 }, (_, index) => ({
+      ownerThreadId: ThreadId.make(`owner-${index}-${"z".repeat(100)}`),
+      orchMergeMode: "autonomous" as const,
+    }));
+    const constitution = content({
+      threadRole: "orch",
+      customRoleId: "release-lead",
+      ownerScope: hostileScope,
+      stakeholders,
+      mainMergeGrant: buildMainMergeGrant("standard", {
+        updatedAt: "2026-12-19T00:00:00.000Z",
+        updatedBy: "user",
+      }),
+      promptSnapshot: "Role prompt line.\n".repeat(200),
+      threadDoc: "🚀 Constraint paragraph with safety checks.\n\n".repeat(600),
     });
+    const customRole = {
+      id: "release-lead",
+      name: "N".repeat(80),
+      baseRole: "orch" as const,
+      deny: [] as const,
+      prompt: "",
+    };
+    const rendered = renderThreadConstitutionPrompt(constitution, { customRole });
+    const header = renderEffectiveAuthorityHeader(constitution, customRole);
 
     expect(rendered.truncated).toBe(true);
-    expect(rendered.overSoftLimit).toBe(true);
+    expect(rendered.authorityHeader).toBe(header);
+    expect(rendered.text.startsWith(header)).toBe(true);
     expect(rendered.byteLength).toBeLessThanOrEqual(THREAD_CONSTITUTION_HARD_MAX_BYTES);
     expect(rendered.text).toContain(
       `[Thread constitution truncated at ${THREAD_CONSTITUTION_HARD_MAX_BYTES} bytes]`,
     );
     expect(rendered.text.isWellFormed()).toBe(true);
+    expect(rendered.sections[0]).toBe(header);
     for (const section of rendered.sections) {
       expect(utf8ByteLength(section)).toBeLessThanOrEqual(
         THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES,
@@ -130,30 +299,85 @@ describe("threadConstitution contracts", () => {
     }
   });
 
-  it("summarizes constitutions without exposing threadDoc and validates schemas", () => {
-    const constitution = decodeConstitution({
-      threadId: ThreadId.make("thread-1"),
-      role: "custom",
-      rolePresetOverrides: { customLabel: "Release Lead" },
-      threadDoc: "Never push without checks.",
-      revision: 3,
-      updatedAt: "2026-12-19T00:00:00.000Z",
-    });
+  it("hashes prompt sources deterministically", () => {
+    const hash = computePromptSourceHash(GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner);
+    expect(hash).toMatch(/^[0-9a-f]{16}$/);
+    expect(computePromptSourceHash(GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner)).toBe(hash);
+    expect(computePromptSourceHash(GOVERNANCE_ROLE_DEFAULT_PROMPTS.orch)).not.toBe(hash);
+  });
+});
 
-    const summary = summarizeThreadConstitution(constitution);
+describe("thread constitution schemas", () => {
+  const constitution = decodeConstitution({
+    threadId: ThreadId.make("thread-1"),
+    threadRole: "owner",
+    customRoleId: "release-lead",
+    ownerScope: { kind: "repo", target: "deva-code" },
+    stakeholders: [],
+    mainMergeGrant: buildMainMergeGrant("strict", {
+      updatedAt: "2026-12-19T00:00:00.000Z",
+      updatedBy: "user",
+    }),
+    promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner,
+    promptRevision: 2,
+    promptSourceHash: computePromptSourceHash(GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner),
+    threadDoc: "Never push without checks.",
+    revision: 3,
+    updatedAt: "2026-12-19T00:00:00.000Z",
+  });
+
+  it("summarizes without threadDoc or promptSnapshot", () => {
+    const summary = summarizeThreadConstitution(constitution, { customRoleName: "Release Lead" });
     expect(decodeSummary(summary)).toEqual({
-      role: "custom",
+      threadRole: "owner",
+      customRoleId: "release-lead",
+      customRoleName: "Release Lead",
       revision: 3,
+      promptRevision: 2,
       hasThreadDoc: true,
-      customLabel: "Release Lead",
+      mainMergePreset: "strict",
+      ownerScopeTarget: "deva-code",
     });
     expect("threadDoc" in summary).toBe(false);
+    expect("promptSnapshot" in summary).toBe(false);
+  });
 
-    const updateInput = decodeUpdateInput({
-      threadId: "thread-1",
-      role: "fix",
-      expectedRevision: 3,
+  it("accepts threadRole on update input and rejects legacy role ids there", () => {
+    expect(
+      decodeUpdateInput({ threadId: "thread-1", threadRole: "reviewer", expectedRevision: 3 })
+        .threadRole,
+    ).toBe("reviewer");
+    expect(() => decodeUpdateInput({ threadId: "thread-1", threadRole: "build" })).toThrow();
+  });
+
+  it("decodes a stored legacy constitution summary and drops a malformed one", () => {
+    expect(OrchestrationV2AppThread.fields.constitutionSummary).toBeDefined();
+    const decodeHolder = Schema.decodeUnknownSync(
+      Schema.Struct({ constitutionSummary: Schema.optional(PersistedThreadConstitutionSummary) }),
+    );
+    expect(
+      decodeHolder({
+        constitutionSummary: {
+          role: "build",
+          revision: 4,
+          hasThreadDoc: true,
+          customLabel: "Lead",
+        },
+      }).constitutionSummary,
+    ).toEqual({
+      threadRole: "worker",
+      customRoleName: "Lead",
+      revision: 4,
+      promptRevision: 0,
+      hasThreadDoc: true,
     });
-    expect(updateInput.expectedRevision).toBe(3);
+    expect(decodeHolder({ constitutionSummary: { role: 7 } }).constitutionSummary).toBeUndefined();
+    const current = { threadRole: "orch", revision: 1, promptRevision: 1, hasThreadDoc: false };
+    expect(decodeHolder({ constitutionSummary: current }).constitutionSummary).toEqual(current);
+  });
+
+  it("keeps the role id list in sync with the default prompt record", () => {
+    const roles: ReadonlyArray<GovernanceRoleId> = GOVERNANCE_ROLE_IDS;
+    expect(Object.keys(GOVERNANCE_ROLE_DEFAULT_PROMPTS).sort()).toEqual([...roles].sort());
   });
 });

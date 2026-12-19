@@ -205,6 +205,80 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("creates the thread constitution and governance tables at 165", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 165);
+      assert.deepStrictEqual(migrationManifest.at(-1), [165, "ThreadConstitutions"]);
+      yield* runMigrations({ toMigrationInclusive: 164 });
+      const before = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'thread_constitutions'
+      `;
+      assert.strictEqual(before.length, 0);
+      yield* runMigrations();
+
+      const columns = (table: string) =>
+        sql<{ readonly name: string }>`SELECT name FROM pragma_table_info(${table})`.pipe(
+          Effect.map((rows) => rows.map((row) => row.name)),
+        );
+      assert.deepStrictEqual(yield* columns("thread_constitutions"), [
+        "thread_id",
+        "thread_role",
+        "custom_role_id",
+        "owner_scope_json",
+        "stakeholders_json",
+        "main_merge_grant_json",
+        "prompt_snapshot",
+        "prompt_revision",
+        "prompt_source_hash",
+        "role_preset_overrides_json",
+        "thread_doc",
+        "revision",
+        "updated_at",
+      ]);
+      assert.deepStrictEqual(yield* columns("governance_merge_approvals"), [
+        "id",
+        "thread_id",
+        "pr_url",
+        "head_sha",
+        "base_ref",
+        "capping_owner_thread_ids_json",
+        "status",
+        "decided_by_actor",
+        "decision_note",
+        "created_at",
+        "decided_at",
+      ]);
+      assert.deepStrictEqual(yield* columns("governance_main_merge_daily_usage"), [
+        "owner_thread_id",
+        "usage_date",
+        "merge_count",
+      ]);
+      assert.deepStrictEqual(yield* columns("governance_gate_reviews"), [
+        "id",
+        "thread_id",
+        "pr_url",
+        "head_sha",
+        "base_sha",
+        "diff_hash",
+        "reviewer_provider",
+        "reviewer_model",
+        "verdict",
+        "test_quality_ok",
+        "findings_json",
+        "created_at",
+      ]);
+      const usageKey = yield* sql<{ readonly name: string; readonly pk: number }>`
+        SELECT name, pk FROM pragma_table_info('governance_main_merge_daily_usage') WHERE pk > 0
+        ORDER BY pk
+      `;
+      assert.deepStrictEqual(
+        usageKey.map((row) => row.name),
+        ["owner_thread_id", "usage_date"],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("strips image bytes stored before #49136 from tool rows with a viewedImagePath", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

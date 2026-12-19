@@ -49,7 +49,11 @@ import { ChatAttachment } from "./chatAttachment.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
-import { ThreadConstitutionInput, ThreadConstitutionSummary } from "./threadConstitution.ts";
+import {
+  PersistedThreadConstitutionSummary,
+  ThreadConstitutionInput,
+  ThreadConstitutionSummary,
+} from "./threadConstitution.ts";
 import {
   OrchestrationSearchThreadsInput,
   OrchestrationSearchThreadsResult,
@@ -638,8 +642,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
-  /** Lightweight summary of the thread's role and constitution doc (never includes full threadDoc). */
-  constitutionSummary: Schema.optional(ThreadConstitutionSummary),
+  /** Small summary of the thread role. It never carries `threadDoc` or `promptSnapshot`. */
+  constitutionSummary: Schema.optional(PersistedThreadConstitutionSummary),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2765,8 +2769,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
-  /** Lightweight summary of the thread's role and constitution doc (never includes full threadDoc). */
-  constitutionSummary: Schema.optional(ThreadConstitutionSummary),
+  /** Small summary of the thread role. It never carries `threadDoc` or `promptSnapshot`. */
+  constitutionSummary: Schema.optional(PersistedThreadConstitutionSummary),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   opens: Schema.optional(LenientThreadOpens),
   titleRegeneration: Schema.optional(

@@ -610,10 +610,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const constitution = yield* constitutions
         .update({
           threadId: projection.thread.id,
-          ...(input.role === undefined ? {} : { role: input.role }),
-          ...(input.rolePresetOverrides === undefined
-            ? {}
-            : { rolePresetOverrides: input.rolePresetOverrides }),
+          ...(input.threadRole === undefined ? {} : { threadRole: input.threadRole }),
+          ...(input.promptSnapshot === undefined ? {} : { promptSnapshot: input.promptSnapshot }),
           ...(input.threadDoc === undefined ? {} : { threadDoc: input.threadDoc }),
           ...(input.expectedRevision === undefined
             ? {}

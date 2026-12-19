@@ -4195,6 +4195,22 @@ const layerWsRpc = (
               ),
               Effect.map((constitution) => ({ constitution })),
             ),
+          [WS_METHODS.threadConstitutionSyncDefault]: (input) =>
+            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+              Effect.andThen(threadConstitutions.syncDefault(input)),
+              Effect.tap((constitution) =>
+                serverCommandId("constitution-summary").pipe(
+                  Effect.flatMap((commandId) =>
+                    ThreadConstitutionService.publishThreadConstitutionSummary({
+                      dispatch: threadManagement.dispatch,
+                      commandId,
+                      constitution,
+                    }),
+                  ),
+                ),
+              ),
+              Effect.map((constitution) => ({ constitution })),
+            ),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.delete(input)),
