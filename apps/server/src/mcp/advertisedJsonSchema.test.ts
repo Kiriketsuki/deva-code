@@ -59,6 +59,8 @@ it("advertises only string enum values, which Gemini requires", () => {
       else collect(value);
     }
   };
+  collect(advertisedJsonSchema(ProjectToolkit.tools.deva_thread_launch));
+  collect(advertisedJsonSchema(ThreadToolkit.tools.deva_thread_group));
   collect(advertisedJsonSchema(ThemeToolkit.tools.deva_theme_set));
 
   expect(enumValues.filter((value) => typeof value !== "string")).toEqual([]);
@@ -154,6 +156,16 @@ it("advertises null for topology detach parameters on deva_thread_launch and dev
   const launchSchema = advertisedJsonSchema(ProjectToolkit.tools.deva_thread_launch) as {
     properties: Record<string, unknown>;
   };
+  const group = {
+    properties: {
+      parentGroupId: { anyOf: [{ type: "string" }, { type: "null" }] },
+      nestUnderCurrentGroup: { type: "boolean" },
+    },
+    required: ["name"],
+  };
+  expect(launchSchema.properties.group).toMatchObject(group);
+  expect(launchSchema.properties.threads).toMatchObject({ items: { properties: { group } } });
+  expect(advertisedOptions(ThreadToolkit.tools.deva_thread_group, ["group"])).toMatchObject(group);
   expect(launchSchema.properties.parentThreadId).toMatchObject({
     anyOf: [{ type: "string" }, { type: "null" }],
   });

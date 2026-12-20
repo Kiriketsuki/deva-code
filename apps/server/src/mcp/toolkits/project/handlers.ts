@@ -68,6 +68,7 @@ import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { resolveChildSpawnTemplate } from "../../resolveAgentTools.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import * as GroupPlan from "../../threadGroupPlan.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
   buildInterThreadEnvelope,
@@ -380,12 +381,12 @@ const launchThreadBatch = Effect.fn("ProjectMcp.launchThreadBatch")(function* ({
   if (extra.length > 0) {
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
-      message: `\`threads\` takes only \`clientRequestId\` beside it. Remove: ${extra.join(", ")}.`,
+      message: `\`threads\` accepts only \`clientRequestId\` and \`group\` beside it. Remove: ${extra.join(", ")}.`,
     });
   }
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const service = yield* OrchestrationMcp.OrchestratorMcpService;
-  return yield* service.createThreads(scope, { threads, clientRequestId });
+  return yield* service.createThreads(scope, { threads, clientRequestId, group: input.group });
 });
 
 const makeLaunchesThread = (
@@ -404,6 +405,7 @@ const makeLaunchesThread = (
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const context = yield* readCaller();
         const { caller } = context;
+        if (input.group) yield* GroupPlan.checkInput(scope, input.group, caller);
         if (input.reviewPullRequest !== undefined && !scope.capabilities.has("pull-requests")) {
           return yield* new OrchestratorMcpFailure({
             code: "capability_denied",
@@ -721,13 +723,12 @@ const makeLaunchesThread = (
             )?.supportedRuntimeModes,
           });
         }
-        if (input.groupPinned === true && scope.threadGroups !== true) {
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message:
-              "Thread groups is off on this machine. The user can turn it on in its Settings.",
-          });
-        }
+        if (input.groupPinned) yield* GroupPlan.requireGroups(scope);
+        const { groups, root } = yield* GroupPlan.plan(context.threads, caller, [
+          replaying
+            ? undefined
+            : yield* GroupPlan.launchGroup(scope, input.group, input.clientRequestId),
+        ]);
         const isListedCaller = caller !== undefined && isListedThreadLineage(caller.lineage);
         const canJoinSpawnGroup =
           isListedCaller && input.delegatedFrom === undefined && input.workflowRun === undefined;
@@ -737,14 +738,15 @@ const makeLaunchesThread = (
             : canJoinSpawnGroup
               ? caller.id
               : undefined;
-        const inheritedGroup =
-          input.groupPinned === true && canJoinSpawnGroup && caller.group != null
+        const launchGroup =
+          groups[0] ??
+          (input.groupPinned === true && canJoinSpawnGroup && caller.group != null
             ? caller.group
-            : undefined;
+            : undefined);
         // Ungrouped listed callers rely on SpawnGroup to create/join the group after thread.create.
         const launchGroupPinned =
           input.groupPinned === true
-            ? inheritedGroup !== undefined
+            ? launchGroup !== undefined
               ? true
               : canJoinSpawnGroup
                 ? undefined
@@ -755,7 +757,7 @@ const makeLaunchesThread = (
           hierarchyRole: input.hierarchyRole,
         };
         const hierarchyRole = resolveTemplateHierarchyRole(naming);
-        const result = yield* ThreadMessageIntake.launchThread({
+        const launch = ThreadMessageIntake.launchThread({
           commandId,
           threadId,
           projectId,
@@ -773,7 +775,7 @@ const makeLaunchesThread = (
           ...(spawnedTemplate.toolOverrides === undefined
             ? {}
             : { toolOverrides: spawnedTemplate.toolOverrides }),
-          ...(inheritedGroup === undefined ? {} : { group: inheritedGroup }),
+          ...(launchGroup === undefined ? {} : { group: launchGroup }),
           ...(launchGroupPinned === undefined ? {} : { groupPinned: launchGroupPinned }),
           ...(hierarchyParentThreadId === undefined ? {} : { hierarchyParentThreadId }),
           ...(hierarchyRole === undefined ? {} : { hierarchyRole }),
@@ -843,11 +845,18 @@ const makeLaunchesThread = (
             return unavailable();
           }),
         );
+        const result = yield* GroupPlan.withCallerRoot(context.threads, root, launch);
         const thread = result.projection.thread;
         const run = result.projection.runs.find((run) => run.userMessageId === messageId);
         // A retry leaves the thread's group to the user. One that raced the first call only
         // shows as resumed.
-        if (caller !== undefined && !replaying && !result.resumed && thread.group == null)
+        if (
+          input.group === undefined &&
+          caller !== undefined &&
+          !replaying &&
+          !result.resumed &&
+          thread.group == null
+        )
           yield* SpawnGroup.groupSpawnedThread(scope, context.threads, caller.id, (group) =>
             Effect.gen(function* () {
               yield* SpawnGroup.joinSpawnGroup(context.threads, thread.id, group);
@@ -916,6 +925,8 @@ const makeLaunchesThread = (
       }),
     // The launched thread carries the caller's link, if it has one.
     "stamped",
+    (input, { scope }) =>
+      input.group ? GroupPlan.checkInput(scope, input.group, undefined) : Effect.void,
   );
 
 export const layer = McpToolAccess.toLayer(
@@ -953,6 +964,7 @@ export const layer = McpToolAccess.toLayer(
             // A task or a workflow step there belongs to its run here, not to a group.
             if (
               caller === undefined ||
+              input.group !== undefined ||
               Option.isNone(forwarding) ||
               input.delegatedFrom !== undefined ||
               input.workflowRun !== undefined

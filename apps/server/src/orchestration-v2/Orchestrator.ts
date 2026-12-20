@@ -1,5 +1,3 @@
-import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
-
 import type {
   OrchestrationV2ThreadLinkMetadata,
   OrchestrationV2SearchThreadInput,
@@ -9,7 +7,6 @@ import type {
   ServerSettings as ServerSettingsValue,
   ThreadGroup,
   ThreadGroupId,
-  ThreadGroupParentValidationError,
   ThreadHierarchyParentValidationError,
 } from "@deva/contracts";
 import {
@@ -23,7 +20,6 @@ import {
   isListedThreadLineage,
   resolvePromotedParent,
   sameThreadGroup,
-  THREAD_GROUP_MAX_DEPTH,
   THREAD_HIERARCHY_MAX_DEPTH,
   threadIssueKeysEqual,
   validateThreadGroupParent,
@@ -111,7 +107,6 @@ import {
 import * as KeyedLock from "@deva/shared/KeyedLock";
 import { threadToolOverridesEqual } from "@deva/shared/agentTools";
 import { modelSelectionsEqual } from "@deva/shared/model";
-import { countProjectMonogramGraphemes } from "@deva/shared/projectMonogram";
 import { expandAssistantCitationsForProvider } from "@deva/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
@@ -265,7 +260,12 @@ import {
   isForkableSourceRunStatus,
   ThreadForkServiceV2,
 } from "./ThreadForkService.ts";
-import { canShareGroup, newGroupFor } from "./threadGroups.ts";
+import {
+  canShareGroup,
+  newGroupFor,
+  threadGroupParentErrorMessage,
+  groupIconProblem,
+} from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
@@ -642,6 +642,10 @@ export interface OrchestratorV2Shape {
     OrchestratorV2Error
   >;
   readonly countThreads: () => Effect.Effect<number, OrchestratorV2Error>;
+  readonly listLiveThreadGroupTopology: () => Effect.Effect<
+    Effect.Success<ReturnType<ProjectionStoreV2["Service"]["listLiveThreadGroupTopology"]>>,
+    OrchestratorV2Error
+  >;
   readonly listActiveShellIndex: () => Effect.Effect<
     ReadonlyArray<ActiveShellIndexEntry>,
     OrchestratorV2Error
@@ -757,23 +761,6 @@ export function threadHasUnfinishedWork(records: {
         run.status !== "rolled_back",
     ) || records.runtimeRequests.some((request) => request.status === "pending")
   );
-}
-
-function threadGroupParentErrorMessage(
-  reason: ThreadGroupParentValidationError,
-  groupId: string,
-  parentGroupId: string,
-): string {
-  switch (reason) {
-    case "self_cycle":
-      return `Thread group "${groupId}" cannot be its own parent.`;
-    case "parent_not_found":
-      return `Parent thread group "${parentGroupId}" was not found.`;
-    case "cycle":
-      return `Setting parent thread group "${parentGroupId}" on "${groupId}" would create a cycle.`;
-    case "max_depth_exceeded":
-      return `Thread group nesting cannot exceed depth ${THREAD_GROUP_MAX_DEPTH}.`;
-  }
 }
 
 function threadHierarchyParentErrorMessage(
@@ -4759,6 +4746,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       rawGroup === undefined
         ? undefined
         : withCanonicalParentGroupId(rawGroup, rawGroup.parentGroupId);
+    const iconProblem = groupIconProblem(group?.icon);
+    if (iconProblem) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: iconProblem,
+      });
+    }
     if (command.groupPinned === true) {
       if (!threadGroupsEnabled) {
         return yield* new OrchestratorDispatchError({
@@ -5311,14 +5306,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "The thread group changed. Review its membership and try again.",
         });
       }
-      if (
-        command.group?.icon?.kind === "monogram" &&
-        countProjectMonogramGraphemes(command.group.icon.text, graphemeSegmenter()) > 2
-      ) {
+      const iconProblem = groupIconProblem(command.group?.icon);
+      if (iconProblem) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: "Group monograms must contain at most two characters.",
+          cause: iconProblem,
         });
       }
       const canonicalInputGroup =
@@ -20859,6 +20852,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     countThreads: Effect.fn("OrchestratorV2.countThreads")(function () {
       return projectionStore.countThreads().pipe(Effect.mapError(shellProjectionError));
     }),
+    listLiveThreadGroupTopology: Effect.fn("OrchestratorV2.listLiveThreadGroupTopology")(
+      function () {
+        return projectionStore
+          .listLiveThreadGroupTopology()
+          .pipe(Effect.mapError(shellProjectionError));
+      },
+    ),
     listActiveShellIndex: Effect.fn("OrchestratorV2.listActiveShellIndex")(function () {
       return projectionStore.listActiveShellIndex().pipe(Effect.mapError(shellProjectionError));
     }),

@@ -31,6 +31,13 @@ export const ThreadGroup = Schema.Struct({
 });
 export type ThreadGroup = typeof ThreadGroup.Type;
 
+export const ThreadGroupInput = Schema.Struct({
+  ...ThreadGroup.fields,
+  id: Schema.optional(ThreadGroupId),
+  nestUnderCurrentGroup: Schema.optional(Schema.Boolean),
+});
+export type ThreadGroupInput = typeof ThreadGroupInput.Type;
+
 export const THREAD_HIERARCHY_ROLES = [
   "owner",
   "orch",

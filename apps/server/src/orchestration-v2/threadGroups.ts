@@ -4,9 +4,35 @@ import * as NodeCrypto from "node:crypto";
 
 import {
   isListedThreadLineage,
+  THREAD_GROUP_MAX_DEPTH,
+  type ThreadGroupParentValidationError,
   type OrchestrationV2ThreadShell,
   type ThreadGroup,
 } from "@deva/contracts";
+
+import { countProjectMonogramGraphemes } from "@deva/shared/projectMonogram";
+
+export const groupIconProblem = (icon: ThreadGroup["icon"]) =>
+  icon?.kind === "monogram" && countProjectMonogramGraphemes(icon.text, graphemeSegmenter()) > 2
+    ? "Group monograms must contain at most two characters."
+    : undefined;
+
+export function threadGroupParentErrorMessage(
+  reason: ThreadGroupParentValidationError,
+  groupId: string,
+  parentGroupId: string,
+): string {
+  switch (reason) {
+    case "self_cycle":
+      return `Thread group "${groupId}" cannot be its own parent.`;
+    case "parent_not_found":
+      return `Parent thread group "${parentGroupId}" was not found.`;
+    case "cycle":
+      return `Setting parent thread group "${parentGroupId}" on "${groupId}" would create a cycle.`;
+    case "max_depth_exceeded":
+      return `Thread group nesting cannot exceed depth ${THREAD_GROUP_MAX_DEPTH}.`;
+  }
+}
 
 const NAME_MAX_LENGTH = 80;
 

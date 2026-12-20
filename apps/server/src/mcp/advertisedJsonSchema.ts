@@ -119,7 +119,11 @@ const compact = (
         ? Object.fromEntries(
             Object.entries(value).map(([name, property]) => [
               name,
-              compact(property, !required.has(name) && !keepsNull.has(name)),
+              // Group inputs also occur inside batch items, below the tool's annotated keys.
+              compact(
+                property,
+                name !== "parentGroupId" && !required.has(name) && !keepsNull.has(name),
+              ),
             ]),
           )
         : compact(value, false);

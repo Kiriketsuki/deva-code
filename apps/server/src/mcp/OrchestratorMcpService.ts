@@ -153,6 +153,7 @@ import {
   requireThreadScope,
   threadLinkFor,
 } from "./McpInvocationContext.ts";
+import * as GroupPlan from "./threadGroupPlan.ts";
 import * as SpawnGroup from "./spawnGroup.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
@@ -3884,6 +3885,10 @@ const make = Effect.gen(function* () {
     createThreads: Effect.fn("OrchestratorMcpService.createThreads")(
       function* (callerScope, input) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "deva_thread_launch");
+        if (input.group) yield* GroupPlan.checkInput(scope, input.group, parent.thread);
+        for (const item of input.threads) {
+          if (item.group) yield* GroupPlan.checkInput(scope, item.group, parent.thread);
+        }
         const parentRun = ThreadManagementService.latestActiveRun(parent);
         if (
           parentRun === undefined ||
@@ -3912,22 +3917,40 @@ const make = Effect.gen(function* () {
             ),
           ),
         );
-        const created = yield* Effect.forEach(
-          input.threads,
-          (request, index) =>
+        const requests = yield* Effect.forEach(input.threads, (request, index) =>
+          Effect.gen(function* () {
+            const commandId = stableCommandId({
+              scope,
+              requestKey: key,
+              operation: "create-thread",
+              index,
+            });
+            const isRetryOfAcceptedCreation = yield* threadManagement.hasReceipt(commandId);
+            return { request, commandId, isRetryOfAcceptedCreation };
+          }),
+        );
+        const { groups, root } = yield* Effect.gen(function* () {
+          const shared = yield* GroupPlan.launchGroup(scope, input.group, input.clientRequestId);
+          const inputs = yield* Effect.forEach(
+            requests,
+            ({ request, isRetryOfAcceptedCreation }, index) =>
+              isRetryOfAcceptedCreation
+                ? Effect.undefined
+                : request.group
+                  ? GroupPlan.launchGroup(scope, request.group, input.clientRequestId, index)
+                  : Effect.succeed(shared),
+          );
+          return yield* GroupPlan.plan(threadManagement, parent.thread, inputs);
+        }).pipe(
+          Effect.provideService(Digest.Digest, digest),
+          Effect.provideService(SecureRandom.SecureRandom, random),
+        );
+        const create = Effect.forEach(
+          requests,
+          ({ request, commandId, isRetryOfAcceptedCreation }, index) =>
             Effect.gen(function* () {
-              const commandId = stableCommandId({
-                scope,
-                requestKey: key,
-                operation: "create-thread",
-                index,
-              });
-              const threadId = stableThreadId({
-                scope,
-                requestKey: key,
-                index,
-              });
-              const isRetryOfAcceptedCreation = yield* threadManagement.hasReceipt(commandId);
+              const group = groups[index];
+              const threadId = stableThreadId({ scope, requestKey: key, index });
               const committedThread = isRetryOfAcceptedCreation
                 ? yield* threadManagement
                     .getThreadShell(threadId)
@@ -4002,6 +4025,7 @@ const make = Effect.gen(function* () {
                   interactionMode,
                   branch: parent.thread.branch,
                   worktreePath: parent.thread.worktreePath,
+                  ...(group === undefined ? {} : { group }),
                   ...(hierarchyRole === undefined ? {} : { hierarchyRole }),
                   ...(toolOverrides === undefined ? {} : { toolOverrides }),
                   ...(parent.thread.linkOrigin === undefined
@@ -4104,7 +4128,7 @@ const make = Effect.gen(function* () {
                 );
               // A retry leaves the thread's group to the user. One that raced the first call
               // only shows as a replay.
-              if (!isRetryOfAcceptedCreation && !created.replayed)
+              if (!request.group && !input.group && !isRetryOfAcceptedCreation && !created.replayed)
                 yield* SpawnGroup.groupSpawnedThread(
                   scope,
                   threadManagement,
@@ -4128,7 +4152,7 @@ const make = Effect.gen(function* () {
             }),
           { concurrency: 1 },
         );
-        return { threads: created };
+        return { threads: yield* GroupPlan.withCallerRoot(threadManagement, root, create) };
       },
     ),
     listThreads: Effect.fn("OrchestratorMcpService.listThreads")(function* (scope, input) {
