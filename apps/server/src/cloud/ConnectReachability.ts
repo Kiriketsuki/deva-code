@@ -95,21 +95,21 @@ export function classifyReachability(
     fix: string,
     hint: string | null = null,
   ): Unreachable => ({ status: "unreachable", checkedAt, cause, reason, hint, fix });
-  const restart = "Restart T3 Code. If it stays, run `deva connect` again.";
+  const restart = "Restart Deva Code. If it stays, run `deva connect` again.";
 
   if (!facts.managedTunnelConfigured) {
     // A running server reads the link `deva connect` stores only at startup.
     return fail(
       "not_linked",
-      "The server has not set up a T3 Connect tunnel.",
-      "Run `deva connect`, then restart T3 Code so it applies the link.",
+      "The server has not set up a Deva Connect tunnel.",
+      "Run `deva connect`, then restart Deva Code so it applies the link.",
     );
   }
   if (connector === null) {
     return fail(
       "connector_not_running",
       "The tunnel client (cloudflared) is not running.",
-      "Restart T3 Code. If it stays down, check the server log for relay client errors.",
+      "Restart Deva Code. If it stays down, check the server log for relay client errors.",
     );
   }
   const status = endpoint?.kind === "status" ? endpoint.status : null;
@@ -148,8 +148,8 @@ export function classifyReachability(
   if (status === 502) {
     return fail(
       "origin_unreachable",
-      "The tunnel is up, but it cannot reach the T3 server on this machine.",
-      "Restart T3 Code so the tunnel uses the port the server listens on.",
+      "The tunnel is up, but it cannot reach the Deva server on this machine.",
+      "Restart Deva Code so the tunnel uses the port the server listens on.",
     );
   }
   if (endpoint === null || connector.readyConnections === 0) {
@@ -172,15 +172,15 @@ export function classifyReachability(
   if (status === 530 && cloudflareError === "1016") {
     return fail(
       "dns_failed",
-      "The T3 Connect address no longer points to this machine's tunnel (Cloudflare error 1016). T3 Connect may have removed this environment.",
-      "Link this environment again. Turn T3 Connect off and on in Settings > Sharing & access, or run `deva connect link` and then restart T3 Code.",
+      "The Deva Connect address no longer points to this machine's tunnel (Cloudflare error 1016). Deva Connect may have removed this environment.",
+      "Link this environment again. Turn Deva Connect off and on in Settings > Sharing & access, or run `deva connect link` and then restart Deva Code.",
     );
   }
   if (status !== null) {
     const code = cloudflareError === undefined ? "" : ` (Cloudflare error ${cloudflareError})`;
     return fail(
       "unexpected_response",
-      `The T3 Connect address answered with HTTP ${status}${code}.`,
+      `The Deva Connect address answered with HTTP ${status}${code}.`,
       restart,
     );
   }
