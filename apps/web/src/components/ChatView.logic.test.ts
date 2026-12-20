@@ -18,6 +18,8 @@ import {
   deriveAvailableRevertTurnCounts,
   hasThreadStartCheckpoint,
   snapshotComposerSend,
+  deriveComposerTitlePreview,
+  deriveComposerSendTitle,
   resolveProactiveSubagentsOfferRevision,
 } from "./ChatView.logic";
 import {
@@ -31,6 +33,7 @@ import { ProviderDriverKind, type ServerProvider } from "@deva/contracts";
 import { deriveProviderInstanceEntries } from "../providerInstances";
 import { ensureInlineContextReferences } from "@deva/client-runtime/composer-editor/inline-context-references";
 import {
+  BUILTIN_ENVIRONMENT_TEMPLATES,
   CheckpointId,
   CheckpointScopeId,
   ContextHandoffId,
@@ -994,6 +997,26 @@ describe("snapshotComposerSend", () => {
     threadContexts: [],
     environmentContexts: [],
     replyTo: null,
+  });
+
+  it("previews the same title seed as send for file-only and long multiline drafts", () => {
+    const template = BUILTIN_ENVIRONMENT_TEMPLATES.coder;
+    const attachment = {
+      type: "file",
+      id: "notes",
+      name: "notes.txt",
+      mimeType: "text/plain",
+      sizeBytes: 4,
+      file: null,
+    } as const;
+    for (const draft of [
+      { ...contents(""), files: [attachment] },
+      contents("Investigate\n" + "the login failure ".repeat(20)),
+    ]) {
+      expect(deriveComposerTitlePreview(template, draft)).toBe(
+        "Build: " + deriveComposerSendTitle(snapshotComposerSend(draft)),
+      );
+    }
   });
 
   it("keeps the first line's indentation of a multi-line message", () => {

@@ -9,6 +9,7 @@ import {
   globalIdleCompaction,
   type IdleCompactionMode,
   isBuiltInEnvironmentTemplateId,
+  isLegacyOverridableBuiltInEnvironmentTemplateId,
   isProviderAvailable,
   isProviderCheckoutInvestigationCapable,
   resolveProjectProviderInstanceEnabled,
@@ -705,14 +706,19 @@ export function applyServerSettingsPatch(
     ...(mcpServersPatch !== undefined
       ? { mcpServers: mergeSettingsEntries(current.mcpServers, mcpServersPatch) }
       : {}),
-    // Each custom template is replaced whole (or deleted with null); built-in IDs stay immutable.
+    // Only existing custom templates may retain an ID that has since become a preset.
     ...(environmentTemplatesPatch !== undefined
       ? {
           environmentTemplates: mergeSettingsEntries<EnvironmentTemplate>(
             current.environmentTemplates,
             Object.fromEntries(
               Object.entries(environmentTemplatesPatch)
-                .filter(([id]) => !isBuiltInEnvironmentTemplateId(id))
+                .filter(
+                  ([id]) =>
+                    !isBuiltInEnvironmentTemplateId(id) ||
+                    (isLegacyOverridableBuiltInEnvironmentTemplateId(id) &&
+                      Object.hasOwn(current.environmentTemplates, id)),
+                )
                 .map(([id, entry]): [string, EnvironmentTemplate | null] => [
                   id,
                   entry === null ? null : { ...entry, id, builtIn: false },

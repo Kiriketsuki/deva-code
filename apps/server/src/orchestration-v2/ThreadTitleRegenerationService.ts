@@ -1,3 +1,9 @@
+import {
+  formatTemplateTitleWithPrefix,
+  resolveTemplateTitlePrefix,
+  titleHasPrefix,
+  resolveEffectiveEnvironmentTemplate,
+} from "@deva/shared/environmentTemplates";
 import { resolveProjectSettings } from "@deva/shared/projectSettings";
 import { isAttachmentOnlyBootstrapPrompt } from "@deva/shared/composerContextReferences";
 import {
@@ -213,10 +219,8 @@ const make = Effect.gen(function* () {
           message: "This thread has no messages to title yet.",
         };
       }
-      const settings = resolveProjectSettings(
-        yield* serverSettings.getSettings,
-        projection.thread.projectId,
-      ).settings;
+      const rawSettings = yield* serverSettings.getSettings;
+      const settings = resolveProjectSettings(rawSettings, projection.thread.projectId).settings;
       // Storage cleanup removes worktrees but keeps the path; CLIs cannot spawn in a missing cwd.
       const worktreePath = projection.thread.worktreePath;
       const worktreeExists =
@@ -234,10 +238,27 @@ const make = Effect.gen(function* () {
         projectId: projection.thread.projectId,
       });
       const generatedTitle = result.title.trim();
-      return generatedTitle === "New thread" ||
-        (input.kind.type === "regenerate" && generatedTitle === projection.thread.title.trim())
+      if (generatedTitle === "New thread") return { status: "unchanged" as const };
+      const template = resolveEffectiveEnvironmentTemplate(
+        rawSettings,
+        projection.thread.projectId,
+        projection.thread.toolOverrides,
+      );
+      const { hierarchyRole, creationSource } = projection.thread;
+      const prefix = resolveTemplateTitlePrefix({ template, hierarchyRole });
+      // MCP children can inherit tool overrides without opting into their parent's naming.
+      const inheritedOnly =
+        creationSource === "mcp" &&
+        hierarchyRole == null &&
+        prefix !== undefined &&
+        !titleHasPrefix(projection.thread.title, prefix);
+      const title = formatTemplateTitleWithPrefix(
+        generatedTitle,
+        inheritedOnly ? undefined : prefix,
+      );
+      return input.kind.type === "regenerate" && title === projection.thread.title.trim()
         ? { status: "unchanged" as const }
-        : { status: "renamed" as const, title: result.title };
+        : { status: "renamed" as const, title };
     }).pipe(
       Effect.retry({
         times: input.kind.type === "initial" ? 2 : 0,

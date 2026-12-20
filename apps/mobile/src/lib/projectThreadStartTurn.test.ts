@@ -46,6 +46,19 @@ describe("project thread title", () => {
     const input = buildProjectThreadStartTurnInput(spec);
 
     expect(input.titleSeed).toBe(title);
+    for (const titleText of ["Login", "Build: Login", "Fix: Login"]) {
+      const named = buildProjectThreadStartTurnInput({
+        ...spec,
+        titleText,
+        titlePrefix: "Build:",
+        hierarchyRole: "build",
+      });
+      expect(named.titleSeed).toBe(titleText === "Login" ? "Build: Login" : titleText);
+      expect(named.bootstrap.createThread).toMatchObject({
+        title: named.titleSeed,
+        hierarchyRole: "build",
+      });
+    }
     expect(input.bootstrap.createThread.title).toBe(input.titleSeed);
     expect(input.message.attachments).toEqual(uploadedAttachments);
     expect(input.message.text).toBe(wire.text);

@@ -120,7 +120,11 @@ import {
   replaceTextRange,
 } from "../../composer-logic";
 import { DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
-import { deriveComposerSendState, getAntigravitySendBlockReason } from "../ChatView.logic";
+import {
+  deriveComposerSendState,
+  deriveComposerTitlePreview,
+  getAntigravitySendBlockReason,
+} from "../ChatView.logic";
 import { threadHasStarted } from "../../lib/chatThreadActions";
 import {
   dataTransferHasComposerMention,
@@ -624,6 +628,7 @@ export interface ChatComposerProps {
   getModelDisabledReason: (instanceId: ProviderInstanceId, model: string) => string | null;
   handleRuntimeModeChange: (mode: RuntimeMode) => void;
   templatePicker?: ComposerTemplatePickerConfig | undefined;
+  draftTitleTemplate?: ComposerJitSkillUnlockConfig["template"] | undefined;
   jitSkillUnlock?: ComposerJitSkillUnlockConfig | undefined;
 
   focusComposer: () => void;
@@ -4420,6 +4425,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       onPickFolder={canPickLocalFolder ? pickComposerFolderStable : undefined}
     />
   ) : null;
+  const titlePreview = deriveComposerTitlePreview(
+    props.draftTitleTemplate,
+    { prompt, images: composerImages, files: composerFiles },
+    m,
+  );
   // Resolved outside the footer's JSX: inline, the prompt becomes a dependency of the whole footer and every typed character rebuilds it.
   const alternateSendShortcutLabel = shortcutLabelForCommand(
     keybindings,
@@ -4873,7 +4883,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             />
 
             {!isComposerCollapsedMobile && !activePendingProgress ? (
-              <JitSkillUnlockBar prompt={prompt} config={props.jitSkillUnlock} />
+              <>
+                {titlePreview ? (
+                  <div className="truncate px-3 pb-1 text-xs text-muted-foreground">{gt`Title preview: ${{ title: titlePreview }}`}</div>
+                ) : null}
+                <JitSkillUnlockBar prompt={prompt} config={props.jitSkillUnlock} />
+              </>
             ) : null}
 
             {isComposerCollapsedMobile ? null : (

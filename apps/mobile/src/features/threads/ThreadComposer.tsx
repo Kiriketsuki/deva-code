@@ -33,6 +33,7 @@ import {
   type UsageLimitsReport,
 } from "@deva/contracts";
 import {
+  resolveTemplateTitlePreview,
   findJitUnlockableComposerSkills,
   resolveEffectiveEnvironmentTemplate,
 } from "@deva/shared/environmentTemplates";
@@ -805,6 +806,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         effectiveToolOverrides,
       )
     : null;
+  const titlePreview =
+    props.isDraft && activeTemplate
+      ? resolveTemplateTitlePreview({
+          template: activeTemplate,
+          sampleTitle: draftMessage.trimStart().split(/[\r\n]/, 1)[0],
+        })
+      : undefined;
   const projectDisabledSkills =
     props.serverConfig?.settings.projectSettingsOverrides[props.selectedThread.projectId]
       ?.disabledSkills;
@@ -1002,6 +1010,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 {attachmentBlockReason}
               </Text>
             </View>
+          ) : null}
+          {titlePreview?.prefix || titlePreview?.pattern ? (
+            <Text
+              className="px-2 pb-1 text-xs text-foreground-muted"
+              numberOfLines={1}
+            >{gt`Title preview: ${{ title: titlePreview.preview ?? "" }}`}</Text>
           ) : null}
           {jitSkills.length > 0 ? (
             <View

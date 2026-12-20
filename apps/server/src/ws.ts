@@ -1,8 +1,9 @@
 import {
-  AgentToolsListError,
-  GitCommandError,
-  OrchestrationDispatchCommandError,
-} from "@deva/contracts";
+  formatTemplateTitleWithPrefix,
+  resolveTemplateHierarchyRole,
+  resolveTemplateTitlePrefix,
+  resolveEffectiveEnvironmentTemplate,
+} from "@deva/shared/environmentTemplates";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
 import * as FeatureFlags from "@deva/shared/FeatureFlags";
@@ -41,6 +42,9 @@ import * as Stream from "effect/Stream";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
 import { subscribeChatGptHandoff } from "./provider/CodexChatGptHandoff.ts";
 import {
+  AgentToolsListError,
+  GitCommandError,
+  OrchestrationDispatchCommandError,
   AcpRegistryOperationError,
   CommandId,
   authScopeResponse,
@@ -119,6 +123,9 @@ import {
   type ServerLifecycleStreamEvent,
   type ServerProvider,
   type ServerSettings as ContractServerSettings,
+  type ThreadHierarchyRole,
+  type ThreadToolOverrides,
+  type ProjectId,
   IsoDateTime,
   ServerSettingsError,
   compactProviderModelCapabilities,
@@ -3319,6 +3326,25 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
   }),
 );
 
+export function clientThreadNaming(
+  settings: ContractServerSettings,
+  input: {
+    readonly title: string;
+    readonly projectId: ProjectId;
+    readonly hierarchyRole?: ThreadHierarchyRole | null | undefined;
+  },
+  toolOverrides?: ThreadToolOverrides,
+) {
+  const template = resolveEffectiveEnvironmentTemplate(settings, input.projectId, toolOverrides);
+  const naming = { template, hierarchyRole: input.hierarchyRole };
+  const hierarchyRole =
+    input.hierarchyRole === undefined ? resolveTemplateHierarchyRole(naming) : input.hierarchyRole;
+  return {
+    title: formatTemplateTitleWithPrefix(input.title, resolveTemplateTitlePrefix(naming)),
+    ...(hierarchyRole === undefined ? {} : { hierarchyRole }),
+  };
+}
+
 export const layerOrchestrationDispatchWsRpc = (options: {
   readonly currentSession: EnvironmentAuth.AuthenticatedSession;
 }) =>
@@ -3335,6 +3361,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
       >();
       const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+      const serverSettings = yield* ServerSettings.ServerSettingsService;
       return OrchestrationDispatchWsRpcGroup.of({
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
           Effect.annotateCurrentSpan({
@@ -3359,13 +3386,24 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                 .enqueueCommand(
                   (command.type === "prepared-run.retry"
                     ? threadLaunch.retryPreparation(command)
-                    : (() => {
+                    : Effect.gen(function* () {
                         const channel =
                           "creationSource" in command && command.creationSource === "mobile"
                             ? ("mobile" as const)
                             : ("web" as const);
-                        return ThreadMessageIntake.dispatchCommand(
-                          ThreadManagementService.withCreationProvenance(command, {
+                        const named =
+                          command.type === "thread.create"
+                            ? {
+                                ...command,
+                                ...clientThreadNaming(
+                                  yield* serverSettings.getSettings,
+                                  command,
+                                  command.toolOverrides,
+                                ),
+                              }
+                            : command;
+                        return yield* ThreadMessageIntake.dispatchCommand(
+                          ThreadManagementService.withCreationProvenance(named, {
                             createdBy: "user",
                             creationSource: channel,
                             envelope: { origin: "human", channel },
@@ -3375,7 +3413,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                               currentSession.scopes.includes(AuthProvidersManageScope),
                           },
                         );
-                      })()
+                      })
                   ).pipe(
                     Effect.provide(intakeContext),
                     Effect.provideService(
@@ -3933,6 +3971,27 @@ const layerWsRpc = (
                       });
                       const channel =
                         input.creationSource === "mobile" ? ("mobile" as const) : ("web" as const);
+                      const naming = yield* Effect.gen(function* () {
+                        const existing =
+                          input.reuseExistingThread && input.threadId !== undefined
+                            ? (yield* threadManagement.getThreadRecords(input.threadId, [])).thread
+                            : undefined;
+                        return clientThreadNaming(
+                          yield* serverSettings.getSettings,
+                          input,
+                          existing?.toolOverrides,
+                        );
+                      }).pipe(
+                        Effect.mapError(
+                          (cause) =>
+                            new OrchestrationV2ThreadLaunchError({
+                              commandId: input.commandId,
+                              projectId: input.projectId,
+                              message: "Failed to resolve thread template",
+                              cause,
+                            }),
+                        ),
+                      );
                       return yield* ThreadMessageIntake.launchThread({
                         ...(projectCheckStartedAt && { projectCheckStartedAt }),
                         commandId: input.commandId,
@@ -3941,7 +4000,7 @@ const layerWsRpc = (
                           ? {}
                           : { reuseExistingThread: input.reuseExistingThread }),
                         projectId: input.projectId,
-                        title: input.title,
+                        ...naming,
                         ...(input.generateTitle === undefined
                           ? {}
                           : { generateTitle: input.generateTitle }),
@@ -3959,9 +4018,6 @@ const layerWsRpc = (
                         ...(input.hierarchyParentThreadId === undefined
                           ? {}
                           : { hierarchyParentThreadId: input.hierarchyParentThreadId }),
-                        ...(input.hierarchyRole === undefined
-                          ? {}
-                          : { hierarchyRole: input.hierarchyRole }),
                         ...(input.initialMessage === undefined
                           ? {}
                           : {

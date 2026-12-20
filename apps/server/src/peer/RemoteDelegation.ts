@@ -369,6 +369,7 @@ const make = Effect.gen(function* () {
         .call(scope, ProjectToolkit.tools.deva_thread_launch, target.environmentId, {
           projectId,
           title,
+          ...(input.templateId === undefined ? {} : { templateId: input.templateId }),
           modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),

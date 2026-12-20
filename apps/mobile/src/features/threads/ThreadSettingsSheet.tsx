@@ -17,6 +17,7 @@ import {
   ProviderInstanceId,
 } from "@deva/contracts";
 import {
+  resolveTemplateTitlePreview,
   estimateTemplateStartupBudget,
   listEnvironmentTemplates,
   resolveEffectiveEnvironmentTemplate,
@@ -891,6 +892,7 @@ function ThreadSettingsOptionsItem(props: {
         .get(session.environmentId)
         ?.providers.find((provider) => provider.instanceId === session.providerInstanceId) ?? null)
     : null;
+  const titlePreview = resolveTemplateTitlePreview({ template: session.activeTemplate }).preview;
   const activeTemplateBudget = estimateTemplateStartupBudget({
     template: session.activeTemplate,
     configuredMcpServerNames: session.configuredMcpServerNames,
@@ -1009,6 +1011,11 @@ function ThreadSettingsOptionsItem(props: {
           {`· ${activeTemplateCompactBudget}`}
         </Text>
       </View>
+      {titlePreview ? (
+        <Text className="mb-2 pl-1.5 text-xs text-foreground-muted" numberOfLines={1}>
+          {titlePreview}
+        </Text>
+      ) : null}
       <Animated.View
         className="overflow-hidden rounded-2xl bg-grouped-card"
         layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
@@ -1029,9 +1036,13 @@ function ThreadSettingsOptionsItem(props: {
             return {
               id: template.id,
               label: template.name,
-              description: hasStarterPrompt
-                ? `${baseDescription} · ${gt`Starter prompt`}`
-                : baseDescription,
+              description: [
+                baseDescription,
+                resolveTemplateTitlePreview({ template }).preview,
+                hasStarterPrompt ? gt`Starter prompt` : undefined,
+              ]
+                .filter(Boolean)
+                .join(" · "),
               disabled: session.templateSwitchDisabled,
               selected: template.id === session.activeTemplate.id,
               onPress: () => session.onSelectTemplate(template.id),

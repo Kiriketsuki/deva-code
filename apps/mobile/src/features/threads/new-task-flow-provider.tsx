@@ -27,7 +27,12 @@ import {
   repositoryGroupingKeyOf,
   ThreadId,
 } from "@deva/contracts";
-import { resolveEffectiveEnvironmentTemplateId } from "@deva/shared/environmentTemplates";
+import {
+  resolveEffectiveEnvironmentTemplateId,
+  resolveEffectiveEnvironmentTemplate,
+  resolveTemplateTitlePrefix,
+  resolveTemplateHierarchyRole,
+} from "@deva/shared/environmentTemplates";
 import { buildDraftToolOverrides } from "../../lib/threadToolOverrides";
 import { threadContextsOutsideEnvironment } from "@deva/shared/composerContextReferences";
 import * as Arr from "effect/Array";
@@ -897,6 +902,13 @@ export function NewTaskFlowProvider(
       templateId: draft.templateId,
       skillOverrides: draft.skillOverrides,
     });
+    const template = resolveEffectiveEnvironmentTemplate(
+      selectedEnvironmentServerConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+      selectedProject.id,
+      toolOverrides,
+    );
+    const titlePrefix = resolveTemplateTitlePrefix({ template });
+    const hierarchyRole = resolveTemplateHierarchyRole({ template });
     return {
       environmentId: selectedProject.environmentId,
       threadId: ThreadId.make(metadata.threadId),
@@ -914,6 +926,8 @@ export function NewTaskFlowProvider(
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
       ...(toolOverrides === undefined ? {} : { toolOverrides }),
       creation: {
+        ...(titlePrefix ? { titlePrefix } : {}),
+        ...(hierarchyRole ? { hierarchyRole } : {}),
         projectId: selectedProject.id,
         projectTitle: selectedProject.title,
         projectCwd: selectedProject.workspaceRoot,

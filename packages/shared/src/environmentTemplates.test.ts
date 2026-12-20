@@ -1,5 +1,6 @@
 import {
   BUILTIN_ENVIRONMENT_TEMPLATES,
+  LEGACY_OVERRIDABLE_BUILTIN_ENVIRONMENT_TEMPLATE_IDS,
   DEFAULT_SERVER_SETTINGS,
   DEVA_TOOLKIT_IDS,
   ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS,
@@ -10,6 +11,13 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  DELEGATE_TASK_ROLE_TO_HIERARCHY_ROLE,
+  extractTitlePrefixFromPattern,
+  resolveTemplateTitlePrefix,
+  resolveTemplateHierarchyRole,
+  formatTemplateTitleWithPrefix,
+  hasCanonicalRolePrefix,
+  resolveTemplateTitlePreview,
   checkChildTemplateAllowed,
   composeTemplateStarterPrompt,
   estimateTemplateStartupBudget,
@@ -25,6 +33,7 @@ import {
 } from "./environmentTemplates.ts";
 import { applyServerSettingsPatch } from "./serverSettings.ts";
 
+const decodeTemplate = Schema.decodeSync(EnvironmentTemplate);
 describe("environmentTemplates shared helpers", () => {
   it("expands allowlist toolkits with default-deny hidden fallback and inherit with deferred fallback", () => {
     const minimalVisibility = resolveTemplateToolkitVisibility(
@@ -234,6 +243,40 @@ describe("environmentTemplates shared helpers", () => {
     expect(deleted.environmentTemplates["my-coder"]).toBeUndefined();
   });
 
+  it.each(LEGACY_OVERRIDABLE_BUILTIN_ENVIRONMENT_TEMPLATE_IDS)(
+    "preserves an existing custom %s until deletion",
+    (id) => {
+      const custom = decodeTemplate({ id, name: "Mine", mode: "allowlist", devaToolkits: {} });
+      const settings = {
+        ...DEFAULT_SERVER_SETTINGS,
+        environmentTemplates: { [id]: custom, minimal: { ...custom, id: "minimal" } },
+      };
+      const pinned = { templateId: id };
+      const expected = { ...custom, builtIn: false };
+      expect(resolveEffectiveEnvironmentTemplate(settings, null, pinned)).toEqual(expected);
+      expect(listEnvironmentTemplates(settings).filter((entry) => entry.id === id)).toEqual([
+        expected,
+      ]);
+      expect(
+        resolveEffectiveEnvironmentTemplate(settings, null, { templateId: "minimal" }),
+      ).toEqual(BUILTIN_ENVIRONMENT_TEMPLATES.minimal);
+      const updated = applyServerSettingsPatch(settings, {
+        environmentTemplates: { [id]: { ...custom, name: "Edited" }, minimal: null },
+      });
+      expect(updated.environmentTemplates.minimal).toEqual(settings.environmentTemplates.minimal);
+      expect(updated.environmentTemplates[id]).toMatchObject({ name: "Edited", builtIn: false });
+      const deleted = applyServerSettingsPatch(updated, { environmentTemplates: { [id]: null } });
+      expect(resolveEffectiveEnvironmentTemplate(deleted, null, pinned)).toEqual(
+        BUILTIN_ENVIRONMENT_TEMPLATES[id],
+      );
+      expect(listEnvironmentTemplates(deleted).filter((entry) => entry.id === id)).toEqual([
+        BUILTIN_ENVIRONMENT_TEMPLATES[id],
+      ]);
+      const blocked = applyServerSettingsPatch(deleted, { environmentTemplates: { [id]: custom } });
+      expect(blocked.environmentTemplates[id]).toBeUndefined();
+    },
+  );
+
   it("suggests non-colliding custom template IDs", () => {
     expect(suggestCustomTemplateId("Coder", new Set())).toBe("coder-2");
     expect(suggestCustomTemplateId("My Fast Agent!", new Set(["my-fast-agent"]))).toBe(
@@ -329,7 +372,7 @@ describe("environmentTemplates shared helpers", () => {
     const base = { id: "starter", name: "Starter" };
 
     it("accepts 2,000 chars, rejects 2,001, and decodes cleanly when omitted", () => {
-      const decode = Schema.decodeUnknownSync(EnvironmentTemplate);
+      const decode = decodeTemplate;
       const atLimit = "a".repeat(ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS);
       expect(decode({ ...base, starterPrompt: atLimit }).starterPrompt).toBe(atLimit);
       expect(() => decode({ ...base, starterPrompt: `${atLimit}a` })).toThrow();
@@ -408,5 +451,111 @@ describe("environmentTemplates shared helpers", () => {
         }),
       ).toEqual([]);
     });
+  });
+});
+
+describe("template thread titles", () => {
+  it.each([
+    ["owner", "owner", "Owner:"],
+    ["orchestrator", "orch", "Orch:"],
+    ["coder", "build", "Build:"],
+    ["fix", "fix", "Fix:"],
+    ["review", "review", "Review:"],
+    ["browser-qa", "test", "Test:"],
+    ["research", "research", "Research:"],
+    ["plan", "plan", "Plan:"],
+  ] as const)("resolves %s naming defaults", (id, role, prefix) => {
+    const template = BUILTIN_ENVIRONMENT_TEMPLATES[id];
+    expect(resolveTemplateHierarchyRole({ template })).toBe(role);
+    const pattern = prefix + (role === "owner" ? " {{area}}" : " {{area}} · {{slug}}");
+    expect(resolveTemplateTitlePreview({ template })).toEqual({
+      prefix,
+      pattern,
+      preview: pattern,
+    });
+    expect(resolveTemplateTitlePreview({ template, sampleTitle: "auth" }).preview).toBe(
+      prefix + " auth",
+    );
+  });
+  it("keeps legacy, default and minimal templates unnamed", () => {
+    const legacy = decodeTemplate({ id: "old", name: "Legacy" });
+    for (const template of [
+      legacy,
+      BUILTIN_ENVIRONMENT_TEMPLATES.default,
+      BUILTIN_ENVIRONMENT_TEMPLATES.minimal,
+    ]) {
+      expect(resolveTemplateTitlePreview({ template }).preview).toBeUndefined();
+      expect(resolveTemplateHierarchyRole({ template })).toBeUndefined();
+    }
+  });
+  it("only maps specialized delegation roles", () => {
+    expect(DELEGATE_TASK_ROLE_TO_HIERARCHY_ROLE).toEqual({
+      implementation: "build",
+      test: "test",
+      design: "plan",
+      review: "review",
+      research: "research",
+    });
+  });
+  it("reads only static pattern text", () => {
+    expect(extractTitlePrefixFromPattern(" Team / {{area}}")).toBe("Team /");
+    expect(extractTitlePrefixFromPattern(" [QA] ")).toBe("[QA]");
+    for (const pattern of [" {{area}}", " ", undefined])
+      expect(extractTitlePrefixFromPattern(pattern)).toBeUndefined();
+  });
+  it("prioritizes explicit hierarchy overrides and preserves custom prefixes for matching roles", () => {
+    const template = { ...BUILTIN_ENVIRONMENT_TEMPLATES.orchestrator, titlePrefix: " Lead: " };
+    expect(resolveTemplateTitlePrefix({ template, hierarchyRole: "fix" })).toBe("Fix:");
+    expect(resolveTemplateTitlePrefix({ template, hierarchyRole: "orch" })).toBe("Lead:");
+    expect(
+      resolveTemplateTitlePrefix({
+        template: { titlePattern: "[QA] {{slug}}" },
+        taskRole: "design",
+      }),
+    ).toBe("[QA]");
+    expect(resolveTemplateTitlePrefix({ taskRole: "design" })).toBe("Plan:");
+    expect(resolveTemplateHierarchyRole({ template, hierarchyRole: "build" })).toBe("build");
+    expect(resolveTemplateHierarchyRole({ template, taskRole: "review" })).toBe("orch");
+    expect(
+      resolveTemplateHierarchyRole({ template: { defaultRole: "design" }, taskRole: "test" }),
+    ).toBe("test");
+    const legacy = { defaultRole: "implementation" } as const;
+    expect(resolveTemplateHierarchyRole({ template: legacy })).toBeUndefined();
+    expect(resolveTemplateTitlePrefix({ template: legacy })).toBeUndefined();
+    expect(resolveTemplateTitlePrefix({ template: legacy, taskRole: "review" })).toBe("Review:");
+    expect(resolveTemplateTitlePreview({ template: { titlePrefix: "[QA]" } }).preview).toBe(
+      "[QA] ...",
+    );
+  });
+  it("normalizes the requested prefix once and retains other canonical titles", () => {
+    expect(formatTemplateTitleWithPrefix("  auth ", "Build:")).toBe("Build: auth");
+    expect(formatTemplateTitleWithPrefix("  ", "Build:")).toBe("");
+    expect(formatTemplateTitleWithPrefix("  auth ", undefined)).toBe("auth");
+    expect(formatTemplateTitleWithPrefix("BUILD:auth", "Build:")).toBe("Build: auth");
+    expect(formatTemplateTitleWithPrefix("build:   auth", "Build:")).toBe("Build: auth");
+    expect(formatTemplateTitleWithPrefix("Builder", "Build")).toBe("Build Builder");
+    for (const separator of [":", "-", "·", "|", "/", "]", ")"]) {
+      expect(formatTemplateTitleWithPrefix("qa" + separator + " Login", "QA")).toBe(
+        "QA" + separator + " Login",
+      );
+    }
+    expect(formatTemplateTitleWithPrefix("QAuth login", "QA")).toBe("QA QAuth login");
+    expect(formatTemplateTitleWithPrefix("Build-out plan", "Build")).toBe("Build Build-out plan");
+    for (const prefix of ["[QA]", "(QA)", "QA/", "QA-", "QA|"])
+      expect(formatTemplateTitleWithPrefix(prefix + "auth", prefix)).toBe(prefix + " auth");
+    for (const prefix of ["Fix:", "Ops:", "Scratch:", "Worker:", "Audit:", "AUD:", "Diagnose:"]) {
+      expect(hasCanonicalRolePrefix(prefix)).toBe(true);
+      expect(formatTemplateTitleWithPrefix(prefix + " auth", "Build:")).toBe(prefix + " auth");
+    }
+  });
+  it("allows coding peers without widening skills or coordinator rights", () => {
+    const { coder, fix, owner, review } = BUILTIN_ENVIRONMENT_TEMPLATES;
+    expect(checkChildTemplateAllowed({ parentTemplate: coder, childTemplate: fix }).allowed).toBe(
+      true,
+    );
+    for (const childTemplate of [review, owner])
+      expect(checkChildTemplateAllowed({ parentTemplate: coder, childTemplate }).allowed).toBe(
+        false,
+      );
   });
 });

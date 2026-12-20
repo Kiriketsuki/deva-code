@@ -1,6 +1,14 @@
+import {
+  formatTemplateTitleWithPrefix,
+  resolveTemplateHierarchyRole,
+  resolveTemplateTitlePrefix,
+  stripCanonicalRolePrefix,
+} from "@deva/shared/environmentTemplates";
 import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
 
 import {
+  BUILTIN_ENVIRONMENT_TEMPLATES,
+  isBuiltInEnvironmentTemplateId,
   CommandId,
   ProviderDriverKind,
   type RunId,
@@ -997,6 +1005,7 @@ function stableOperationMessageId(input: {
 
 function threadTitle(input: {
   readonly parentTitle: string;
+  readonly titlePrefix: string | undefined;
   readonly prompt: string | undefined;
   readonly title: string | undefined;
   readonly index: number;
@@ -1007,7 +1016,13 @@ function threadTitle(input: {
       ?.trim()
       .split(/[\r\n\u2028\u2029]/, 1)[0]
       ?.trim();
-  if (!detail) return placeholderThreadTitle(input.parentTitle, input.index);
+  if (!detail) {
+    const parentTitle =
+      input.titlePrefix === undefined
+        ? input.parentTitle
+        : stripCanonicalRolePrefix(input.parentTitle);
+    return placeholderThreadTitle(parentTitle || input.parentTitle, input.index);
+  }
   if (detail.length <= 80) return detail;
   const kept: string[] = [];
   let length = 0;
@@ -3345,7 +3360,12 @@ const make = Effect.gen(function* () {
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
-      const title = firstLineTitle(input.title);
+      const requestedTitle = firstLineTitle(input.title);
+      const delegateTitle = (prefix: string | undefined) => {
+        if (!prefix) return requestedTitle;
+        const base = requestedTitle ?? firstLineTitle(input.task);
+        return base && formatTemplateTitleWithPrefix(base, prefix);
+      };
       const environmentId =
         input.target === undefined
           ? undefined
@@ -3354,6 +3374,17 @@ const make = Effect.gen(function* () {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
         // The task's child runs as an ordinary thread there; this thread keeps the task.
+        // Custom template IDs belong to the peer's settings.
+        const prefix =
+          input.templateId === undefined
+            ? resolveTemplateTitlePrefix({ taskRole: input.role })
+            : isBuiltInEnvironmentTemplateId(input.templateId)
+              ? resolveTemplateTitlePrefix({
+                  template: BUILTIN_ENVIRONMENT_TEMPLATES[input.templateId],
+                  taskRole: input.role,
+                })
+              : undefined;
+        const title = delegateTitle(prefix);
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
           ...(title === undefined ? {} : { title }),
@@ -3451,6 +3482,12 @@ const make = Effect.gen(function* () {
               ),
             );
       const effectiveRole = input.role ?? spawnedTemplate.childTemplate?.defaultRole;
+      const title = delegateTitle(
+        resolveTemplateTitlePrefix({
+          template: spawnedTemplate.childTemplate,
+          taskRole: input.role,
+        }),
+      );
       const delegatedPrompt = taskPrompt(
         effectiveRole === undefined ? input : { ...input, role: effectiveRole },
       );
@@ -3863,7 +3900,7 @@ const make = Effect.gen(function* () {
         const cwd = yield* parentWorkspaceCwd(parent);
         const key = yield* requestKey(input.clientRequestId);
         // Validate every child spawn upfront so a denied template or policy creates no partial batch.
-        const resolvedToolOverrides = yield* serverSettings.getSettings.pipe(
+        const resolvedSpawns = yield* serverSettings.getSettings.pipe(
           Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
           Effect.flatMap((settings) =>
             Effect.forEach(input.threads, (request) =>
@@ -3871,7 +3908,7 @@ const make = Effect.gen(function* () {
                 settings,
                 parentThread: parent.thread,
                 requestedTemplateId: request.templateId,
-              }).pipe(Effect.map((resolved) => resolved.toolOverrides)),
+              }),
             ),
           ),
         );
@@ -3920,12 +3957,19 @@ const make = Effect.gen(function* () {
                 request.interactionMode,
               );
               yield* assertTargetEnabledForProject(parent, commandId, target);
-              const title = threadTitle({
-                parentTitle: parent.thread.title,
-                prompt: request.prompt,
-                title: request.title,
-                index,
-              });
+              const { childTemplate, toolOverrides } = resolvedSpawns[index]!;
+              const hierarchyRole = resolveTemplateHierarchyRole({ template: childTemplate });
+              const titlePrefix = resolveTemplateTitlePrefix({ template: childTemplate });
+              const title = formatTemplateTitleWithPrefix(
+                threadTitle({
+                  titlePrefix,
+                  parentTitle: parent.thread.title,
+                  prompt: request.prompt,
+                  title: request.title,
+                  index,
+                }),
+                titlePrefix,
+              );
               const initialMessage =
                 request.prompt === undefined
                   ? undefined
@@ -3958,9 +4002,8 @@ const make = Effect.gen(function* () {
                   interactionMode,
                   branch: parent.thread.branch,
                   worktreePath: parent.thread.worktreePath,
-                  ...(resolvedToolOverrides[index] === undefined
-                    ? {}
-                    : { toolOverrides: resolvedToolOverrides[index] }),
+                  ...(hierarchyRole === undefined ? {} : { hierarchyRole }),
+                  ...(toolOverrides === undefined ? {} : { toolOverrides }),
                   ...(parent.thread.linkOrigin === undefined
                     ? {}
                     : { linkOrigin: parent.thread.linkOrigin }),

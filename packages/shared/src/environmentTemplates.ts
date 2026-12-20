@@ -1,4 +1,7 @@
 import {
+  CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS,
+  type ThreadHierarchyRole,
+  type EnvironmentTemplateRole,
   BUILTIN_ENVIRONMENT_TEMPLATE_IDS,
   BUILTIN_ENVIRONMENT_TEMPLATES,
   DEFAULT_ENVIRONMENT_TEMPLATE_ID,
@@ -8,6 +11,7 @@ import {
   type EnvironmentTemplate,
   type EnvironmentTemplateId,
   isBuiltInEnvironmentTemplateId,
+  isLegacyOverridableBuiltInEnvironmentTemplateId,
   type OrchestrationV2Actor,
   type OrchestrationV2CreationSource,
   type ProjectId,
@@ -170,13 +174,14 @@ const ESTIMATED_MCP_SERVER_STARTUP_BYTES = 2_400;
 const ESTIMATED_SKILL_STARTUP_BYTES = 260;
 const BYTES_PER_TOKEN = 4;
 
-/** All available templates: immutable built-in presets merged with user custom templates. */
+/** All available templates: built-in presets merged with user custom templates. */
 export function resolveEnvironmentTemplates(
   settings: Pick<ServerSettings, "environmentTemplates">,
 ): Readonly<Record<string, EnvironmentTemplate>> {
   const merged: Record<string, EnvironmentTemplate> = { ...BUILTIN_ENVIRONMENT_TEMPLATES };
   for (const [id, template] of Object.entries(settings.environmentTemplates)) {
-    if (isBuiltInEnvironmentTemplateId(id)) continue;
+    if (isBuiltInEnvironmentTemplateId(id) && !isLegacyOverridableBuiltInEnvironmentTemplateId(id))
+      continue;
     merged[id] = { ...template, id, builtIn: false };
   }
   return merged;
@@ -186,10 +191,12 @@ export function resolveEnvironmentTemplates(
 export function listEnvironmentTemplates(
   settings: Pick<ServerSettings, "environmentTemplates">,
 ): ReadonlyArray<EnvironmentTemplate> {
-  const builtIns = BUILTIN_ENVIRONMENT_TEMPLATE_IDS.map((id) => BUILTIN_ENVIRONMENT_TEMPLATES[id]);
-  const custom = Object.entries(settings.environmentTemplates)
-    .filter(([id]) => !isBuiltInEnvironmentTemplateId(id))
-    .map(([id, template]): EnvironmentTemplate => ({ ...template, id, builtIn: false }))
+  const templates = resolveEnvironmentTemplates(settings);
+  const builtIns = BUILTIN_ENVIRONMENT_TEMPLATE_IDS.map((id) => templates[id]!).filter(
+    (template) => template.builtIn === true,
+  );
+  const custom = Object.values(templates)
+    .filter((template) => template.builtIn !== true)
     .sort((left, right) => left.name.localeCompare(right.name));
   return [...builtIns, ...custom];
 }
@@ -618,4 +625,130 @@ export function findJitUnlockableComposerSkills(input: {
     else allowed.delete(key);
   }
   return mentions.filter((name) => !allowed.has(name.toLowerCase()));
+}
+
+export { CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS };
+
+export const DELEGATE_TASK_ROLE_TO_HIERARCHY_ROLE: Partial<
+  Record<EnvironmentTemplateRole, ThreadHierarchyRole>
+> = {
+  implementation: "build",
+  research: "research",
+  review: "review",
+  design: "plan",
+  test: "test",
+};
+
+type TemplateRoleInput = {
+  readonly template?: Pick<EnvironmentTemplate, "hierarchyRole" | "defaultRole"> | null | undefined;
+  readonly hierarchyRole?: ThreadHierarchyRole | null | undefined;
+  readonly taskRole?: EnvironmentTemplateRole | null | undefined;
+};
+type TemplateNamingInput = Omit<TemplateRoleInput, "template"> & {
+  readonly template?:
+    | Pick<EnvironmentTemplate, "titlePrefix" | "titlePattern" | "hierarchyRole" | "defaultRole">
+    | null
+    | undefined;
+};
+
+export function extractTitlePrefixFromPattern(pattern: string | undefined) {
+  return pattern?.split("{{", 1)[0]?.trim() || undefined;
+}
+
+const canonicalRolePrefix =
+  /^(?:owner|orch|build|fix|review|test|research|plan|diagnose|ops|scratch|worker|audit|aud):/i;
+
+export function hasCanonicalRolePrefix(title: string) {
+  return canonicalRolePrefix.test(title.trimStart());
+}
+
+export function stripCanonicalRolePrefix(title: string) {
+  return title.trimStart().replace(canonicalRolePrefix, "").trimStart();
+}
+
+export function resolveTemplateHierarchyRole({
+  template,
+  hierarchyRole,
+  taskRole,
+}: TemplateRoleInput) {
+  return (
+    hierarchyRole ??
+    template?.hierarchyRole ??
+    DELEGATE_TASK_ROLE_TO_HIERARCHY_ROLE[taskRole ?? "general"]
+  );
+}
+
+export function resolveTemplateTitlePrefix({
+  template,
+  hierarchyRole,
+  taskRole,
+}: TemplateNamingInput) {
+  const defaults = CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS;
+  if (
+    hierarchyRole != null &&
+    template?.hierarchyRole !== undefined &&
+    hierarchyRole !== template.hierarchyRole
+  ) {
+    return defaults[hierarchyRole]?.titlePrefix;
+  }
+  const mappedRole = DELEGATE_TASK_ROLE_TO_HIERARCHY_ROLE[taskRole ?? "general"];
+  return (
+    template?.titlePrefix?.trim() ||
+    extractTitlePrefixFromPattern(template?.titlePattern) ||
+    (hierarchyRole && defaults[hierarchyRole]?.titlePrefix) ||
+    (template?.hierarchyRole && defaults[template.hierarchyRole]?.titlePrefix) ||
+    (mappedRole && defaults[mappedRole]?.titlePrefix)
+  );
+}
+
+const nextPrefixSeparator = /[:\])·/|]/;
+const trailingPrefixSeparator = /[:\])·/|-]/;
+
+function startsWithPrefixSeparator(rest: string): boolean {
+  const first = rest.charAt(0);
+  if (nextPrefixSeparator.test(first)) return true;
+  return first === "-" && (rest.length === 1 || /\s/.test(rest.charAt(1)));
+}
+
+export function titleHasPrefix(title: string, prefix: string) {
+  const text = title.trimStart();
+  const clean = prefix.trim();
+  const rest = text.slice(clean.length);
+  const next = rest.charAt(0);
+  return (
+    clean.length > 0 &&
+    text.slice(0, clean.length).toLowerCase() === clean.toLowerCase() &&
+    (!next ||
+      /\s/.test(next) ||
+      startsWithPrefixSeparator(rest) ||
+      trailingPrefixSeparator.test(clean.slice(-1)))
+  );
+}
+
+export function formatTemplateTitleWithPrefix(title: string, prefix: string | undefined) {
+  const text = title.trim();
+  const clean = prefix?.trim();
+  if (!clean || !text) return text;
+  if (titleHasPrefix(text, clean)) {
+    const rest = text.slice(clean.length);
+    if (startsWithPrefixSeparator(rest)) return clean + rest;
+    return rest ? clean + " " + rest.trimStart() : clean;
+  }
+  return hasCanonicalRolePrefix(text) ? text : clean + " " + text;
+}
+
+export function resolveTemplateTitlePreview(
+  input: Omit<TemplateNamingInput, "taskRole"> & {
+    readonly sampleTitle?: string | null | undefined;
+  },
+) {
+  const prefix = resolveTemplateTitlePrefix(input);
+  const role = resolveTemplateHierarchyRole(input);
+  const pattern =
+    input.template?.titlePattern?.trim() ||
+    (role && CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS[role]?.titlePattern);
+  const preview = input.sampleTitle?.trim()
+    ? formatTemplateTitleWithPrefix(input.sampleTitle, prefix)
+    : (pattern ?? (prefix ? prefix + " ..." : undefined));
+  return { prefix, pattern, preview } as const;
 }

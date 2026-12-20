@@ -1,3 +1,4 @@
+import { formatTemplateTitleWithPrefix } from "@deva/shared/environmentTemplates";
 import {
   CommandId,
   MessageId,
@@ -8,6 +9,7 @@ import {
   type ProjectId,
   type ProviderInteractionMode,
   type RuntimeMode,
+  type ThreadHierarchyRole,
   type ThreadToolOverrides,
 } from "@deva/contracts";
 import { deriveThreadTitleSeed, threadTitleTextFromPrompt } from "@deva/client-runtime/operations";
@@ -26,6 +28,8 @@ export interface ProjectThreadStartTurnSpec {
   readonly messageId: string;
   readonly createdAt: string;
   readonly text: string;
+  readonly titlePrefix?: string | undefined;
+  readonly hierarchyRole?: ThreadHierarchyRole | undefined;
   readonly titleText?: string;
   readonly context?: OrchestrationMessageContext;
   readonly uploadedAttachments: ReadonlyArray<UploadedMobileAttachment | ChatAttachment>;
@@ -45,9 +49,12 @@ export function buildProjectThreadStartTurnInput(
   spec: ProjectThreadStartTurnSpec,
   resolve: MessageResolver = mSource,
 ) {
-  const title = deriveThreadTitleSeed(
-    { text: spec.titleText ?? spec.text, attachments: spec.uploadedAttachments },
-    resolve,
+  const title = formatTemplateTitleWithPrefix(
+    deriveThreadTitleSeed(
+      { text: spec.titleText ?? spec.text, attachments: spec.uploadedAttachments },
+      resolve,
+    ),
+    spec.titlePrefix,
   );
   const isWorktree = spec.workspaceMode === "worktree";
   return {
@@ -67,6 +74,7 @@ export function buildProjectThreadStartTurnInput(
     interactionMode: spec.interactionMode,
     bootstrap: {
       createThread: {
+        ...(spec.hierarchyRole ? { hierarchyRole: spec.hierarchyRole } : {}),
         projectId: spec.projectId,
         title,
         modelSelection: spec.modelSelection,
