@@ -160,6 +160,7 @@ import * as HomeWidgets from "./homeWidgets.ts";
 import * as CoordinatorQueueService from "./orchestration-v2/CoordinatorQueueService.ts";
 import * as KiokuMemoryService from "./memory/KiokuMemoryService.ts";
 import * as SirkeEngineService from "./memory/SirkeEngineService.ts";
+import * as HandheldCompactionService from "./orchestration-v2/HandheldCompactionService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
@@ -3537,6 +3538,7 @@ const layerWsRpc = (
         const coordinatorQueues = yield* CoordinatorQueueService.CoordinatorQueueService;
         const kiokuMemory = yield* KiokuMemoryService.KiokuMemoryService;
         const sirkeEngine = yield* SirkeEngineService.SirkeEngineService;
+        const handheldCompaction = yield* HandheldCompactionService.HandheldCompactionService;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -4249,6 +4251,32 @@ const layerWsRpc = (
           [WS_METHODS.governanceKillSwitchSet]: (input) =>
             governance.setKillSwitch(userActor, input),
           [WS_METHODS.governanceEventsSubscribe]: () => governanceEvents.subscribe,
+          [WS_METHODS.handheldCompactionGet]: (input) =>
+            Effect.annotateCurrentSpan({ "thread.id": input.threadId }).pipe(
+              Effect.andThen(handheldCompaction.get(input.threadId)),
+            ),
+          [WS_METHODS.handheldCompactionSubscribe]: (input) =>
+            handheldCompaction.subscribe(input.threadId),
+          [WS_METHODS.handheldCompactionStart]: (input) =>
+            Effect.annotateCurrentSpan({ "thread.id": input.threadId }).pipe(
+              Effect.andThen(handheldCompaction.start(input)),
+            ),
+          [WS_METHODS.handheldCompactionRetryExtract]: (input) =>
+            Effect.annotateCurrentSpan({ "thread.id": input.threadId }).pipe(
+              Effect.andThen(handheldCompaction.retryExtract(input)),
+            ),
+          [WS_METHODS.handheldCompactionMutate]: (input) =>
+            Effect.annotateCurrentSpan({ "thread.id": input.threadId }).pipe(
+              Effect.andThen(handheldCompaction.mutate(input)),
+            ),
+          [WS_METHODS.handheldCompactionConfirmReseed]: (input) =>
+            Effect.annotateCurrentSpan({ "thread.id": input.threadId }).pipe(
+              Effect.andThen(handheldCompaction.confirmReseed(input)),
+            ),
+          [WS_METHODS.handheldCompactionCancel]: (input) =>
+            Effect.annotateCurrentSpan({ "thread.id": input.threadId }).pipe(
+              Effect.andThen(handheldCompaction.cancel(input)),
+            ),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.delete(input)),

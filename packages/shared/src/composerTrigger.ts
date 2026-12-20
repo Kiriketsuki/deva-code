@@ -241,6 +241,11 @@ export function isForkComposerCommand(text: string): boolean {
   return text.trim().toLowerCase() === "/fork";
 }
 
+/** `/reseed` as the whole message starts handheld pre-compaction instead of sending. */
+export function isReseedComposerCommand(text: string): boolean {
+  return /^\/reseed\s*$/i.test(text.trim());
+}
+
 /** `/side [prompt]`, or its alias `/btw [prompt]`, as the whole message. */
 export function parseSideChatCommand(text: string): { prompt: string } | null {
   const match = /^\/(?:side|btw)(?=\s|$)[^\S\n]*([\s\S]*)$/i.exec(text.trim());

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-17T10:46:45Z",
+  "updatedAt": "2026-12-19T12:00:00Z",
   "compatibility": [
     {
       "driver": "codex",
@@ -109,7 +109,8 @@
   "providers": {
     "codex": {
       "defaults": {
-        "chat": "gpt-6.3-astra"
+        "chat": "gpt-6.3-astra",
+        "autoCompact": { "ratio": 0.65, "blockingRatio": 0.9 }
       },
       "profiles": {},
       "models": [
@@ -151,7 +152,8 @@
     },
     "claudeAgent": {
       "defaults": {
-        "chat": "claude-opus-5-5"
+        "chat": "claude-opus-5-5",
+        "autoCompact": { "reserveTokens": 33000, "highWindowCapTokens": 400000 }
       },
       "profiles": {
         "fable-5-2": {
@@ -919,7 +921,8 @@
     },
     "antigravity": {
       "defaults": {
-        "chat": "gemini-3.8-flash-high"
+        "chat": "gemini-3.8-flash-high",
+        "autoCompact": { "thresholdTokens": 256000 }
       },
       "profiles": {},
       "models": [
@@ -963,6 +966,20 @@
         { "slug": "gemini-pro-agent", "name": "Gemini 3.1 Pro (High)", "status": "legacy" },
         { "slug": "gemini-3.1-pro-low", "name": "Gemini 3.1 Pro (Low)", "status": "legacy" }
       ]
+    },
+    "opencode": {
+      "defaults": {
+        "autoCompact": { "reserveTokens": 20000 }
+      },
+      "profiles": {},
+      "models": []
+    },
+    "pi": {
+      "defaults": {
+        "autoCompact": { "reserveTokens": 16384 }
+      },
+      "profiles": {},
+      "models": []
     }
   }
 }

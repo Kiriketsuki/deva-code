@@ -591,6 +591,13 @@ export interface AcpAdapterFlavor {
     selection: ModelSelection,
     session: AcpSessionRuntime.AcpSessionRuntimeStartResult,
   ) => number | undefined;
+  /**
+   * Where the agent compacts by itself, given the window size its latest usage update reported.
+   * Background and handheld compaction read it through the session's `compactionThreshold`.
+   */
+  readonly autoCompactThreshold?: (input: {
+    readonly contextSize: number | undefined;
+  }) => number | undefined;
   readonly applyModelSelection?: (input: {
     readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
     readonly startResult: AcpSessionRuntime.AcpSessionRuntimeStartResult;
@@ -13741,6 +13748,28 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     ? undefined
                     : flavor.getModelContextWindow?.(selection, session);
                 },
+              }),
+          ...(flavor.autoCompactThreshold === undefined
+            ? {}
+            : {
+                compactionThreshold: (nativeThreadId: string) =>
+                  Effect.zipWith(
+                    input.backgroundCompaction ?? Effect.succeed(false),
+                    input.handheldCompaction ?? Effect.succeed(false),
+                    (background, handheld) => background || handheld,
+                  ).pipe(
+                    Effect.flatMap((enabled) =>
+                      enabled
+                        ? Ref.get(contextUsageBySessionId).pipe(
+                            Effect.map((usage) =>
+                              flavor.autoCompactThreshold?.({
+                                contextSize: usage.get(nativeThreadId)?.maxTokens ?? undefined,
+                              }),
+                            ),
+                          )
+                        : Effect.undefined,
+                    ),
+                  ),
               }),
           hasPendingBackgroundWork: sessionHasPendingBackgroundWork,
           ...(flavor.backgroundTasksEndWithProcess === true

@@ -731,6 +731,20 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("claude context compaction idle cache tokens usage summary resume")],
   },
   {
+    id: "handheld-compaction",
+    title: msg("Handheld pre-compaction"),
+    to: "/settings/providers",
+    scope: "environment-defaults",
+    searchTerms: [msg("handheld pre-compaction pause checklist handoff reseed context window")],
+  },
+  {
+    id: "handheld-compaction-threshold",
+    title: msg("Pre-compaction pause threshold"),
+    to: "/settings/providers",
+    scope: "environment-defaults",
+    searchTerms: [msg("handheld compaction threshold ratio percent context limit pause")],
+  },
+  {
     id: "auto-settle-merged-threads",
     title: msg("Auto-settle merged threads"),
     to: "/settings/threads",

@@ -291,7 +291,7 @@ describe("EnvironmentTemplate 6-provider native suppression parity", () => {
         mcpSession: session,
         mcpServerNames: configMcpServers,
         discoveredSkillNames: ["Test-T3-App", "agent-browser", "deploy-prod", "grill-me"],
-        backgroundCompaction: false,
+        asyncCompaction: "default",
       });
 
       // Native MCP servers absent from tools.servers are disabled; tools.servers & deva-code stay active.
@@ -334,7 +334,7 @@ describe("EnvironmentTemplate 6-provider native suppression parity", () => {
         mcpSession: session,
         mcpServerNames: configMcpServers,
         discoveredSkillNames: ["deploy-prod", "grill-me"],
-        backgroundCompaction: false,
+        asyncCompaction: "default",
       });
 
       assert.isUndefined(params.config["mcp_servers.figma.enabled"]);

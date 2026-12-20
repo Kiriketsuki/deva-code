@@ -66,6 +66,11 @@ import {
   ProviderInstanceId,
   ProviderDriverKind,
 } from "./providerInstance.ts";
+import {
+  DEFAULT_HANDHELD_COMPACTION_THRESHOLD_RATIO,
+  HANDHELD_COMPACTION_MAX_THRESHOLD_RATIO,
+  HANDHELD_COMPACTION_MIN_THRESHOLD_RATIO,
+} from "./handheldCompaction.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import {
   DEFAULT_ENVIRONMENT_TEMPLATE_ID,
@@ -1495,6 +1500,15 @@ export const ServerSettings = Schema.Struct({
   backgroundCompactionEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
+  /** Pause near compaction threshold for human-curated checklist handoff and fresh-context reseed. */
+  handheldCompactionEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Fraction of auto-compact threshold (or model window) at which handheld compaction pauses. */
+  handheldCompactionThresholdRatio: Schema.Number.check(
+    Schema.isBetween({
+      minimum: HANDHELD_COMPACTION_MIN_THRESHOLD_RATIO,
+      maximum: HANDHELD_COMPACTION_MAX_THRESHOLD_RATIO,
+    }),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_HANDHELD_COMPACTION_THRESHOLD_RATIO))),
   /** Beta: agents reach HTTP MCP servers T3 signed in to through T3, which adds the sign-in. */
   mcpGatewayEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** MCP servers whose sign-in notice the user turned off; new threads no longer show it. */
@@ -2275,6 +2289,15 @@ export const ServerSettingsPatch = Schema.Struct({
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
   backgroundCompactionEnabled: Schema.optionalKey(Schema.Boolean),
+  handheldCompactionEnabled: Schema.optionalKey(Schema.Boolean),
+  handheldCompactionThresholdRatio: Schema.optionalKey(
+    Schema.Number.check(
+      Schema.isBetween({
+        minimum: HANDHELD_COMPACTION_MIN_THRESHOLD_RATIO,
+        maximum: HANDHELD_COMPACTION_MAX_THRESHOLD_RATIO,
+      }),
+    ),
+  ),
   mcpGatewayEnabled: Schema.optionalKey(Schema.Boolean),
   dismissedMcpSignIns: Schema.optionalKey(Schema.Array(Schema.String)),
   disabledAgentMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),

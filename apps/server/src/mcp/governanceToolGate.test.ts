@@ -22,6 +22,7 @@ import { CoordinatorQueuesToolkit } from "./toolkits/coordinatorQueues/tools.ts"
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import { EventToolkit } from "./toolkits/events/tools.ts";
 import { ExternalImportToolkit } from "./toolkits/externalImport/tools.ts";
+import { HandheldCompactionToolkit } from "./toolkits/handheldCompaction/tools.ts";
 import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
 import { HtmlToolkit } from "./toolkits/html/tools.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
@@ -46,6 +47,7 @@ const SERVED_TOOLKITS: ReadonlyArray<{ readonly tools: Readonly<Record<string, T
   EnvironmentToolkit,
   EventToolkit,
   ExternalImportToolkit,
+  HandheldCompactionToolkit,
   HomeWidgetToolkit,
   HtmlToolkit,
   IssuesToolkit,
@@ -124,6 +126,10 @@ describe("F4 governance tool gate", () => {
     assert.isUndefined(refused("deva_schedule", reviewer, { action: "list" }));
     for (const action of ["create", "update", "delete", "run_now"]) {
       assert.isDefined(refused("deva_schedule", reviewer, { action }), action);
+    }
+    assert.isUndefined(refused("deva_compaction", reviewer, { action: "status" }));
+    for (const action of ["start", "mutate", "confirm", "cancel"]) {
+      assert.isDefined(refused("deva_compaction", reviewer, { action }), action);
     }
   });
 
@@ -214,6 +220,7 @@ describe("M1 read-only role allowlist", () => {
     "deva_fact_add",
     "deva_fact_retire",
     "deva_governance_merge_execute",
+    "deva_compaction",
     "an_unknown_tool",
   ])("refuses %s for a reviewer", (toolName) => {
     assert.isDefined(refused(toolName, reviewer, { threadId: OTHER }), toolName);

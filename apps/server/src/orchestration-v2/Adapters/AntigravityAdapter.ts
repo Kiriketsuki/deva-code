@@ -91,6 +91,56 @@ const ANTIGRAVITY_PROMPT_ACTIVITY: ReadonlySet<string> = new Set([
   "plan",
 ]);
 
+// agy compacts at 256k tokens at most, whatever the window is.
+const ANTIGRAVITY_AUTO_COMPACT_CEILING_TOKENS = 256_000;
+const ANTIGRAVITY_AUTO_COMPACT_OVERRIDE_ENV = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
+const AGY_OVERRIDE_PATTERN = /^(\d+(?:\.\d+)?)\s*([kKmM%]?)$/u;
+
+/**
+ * Reads `AGY_CLI_AUTO_COMPACT_OVERRIDE`: a token count (`700000`), a `K` or `M` count (`800K`,
+ * `0.5M`), or a percent of the window (`80%`). A percent needs the window size.
+ * Returns undefined for a value agy would not accept.
+ */
+export function parseAgyAutoCompactOverride(
+  raw: string | undefined,
+  contextSize: number | undefined,
+): number | undefined {
+  const match = AGY_OVERRIDE_PATTERN.exec(raw?.trim() ?? "");
+  if (match === null) return undefined;
+  const amount = Number(match[1]);
+  const unit = match[2]?.toLowerCase();
+  const tokens =
+    unit === "%"
+      ? contextSize === undefined
+        ? undefined
+        : (contextSize * amount) / 100
+      : unit === "k"
+        ? amount * 1_000
+        : unit === "m"
+          ? amount * 1_000_000
+          : amount;
+  if (tokens === undefined || !Number.isFinite(tokens)) return undefined;
+  const floored = Math.floor(tokens);
+  return floored > 0 ? floored : undefined;
+}
+
+/** The override clamps to the window when known. Without one, agy stops at its 256k ceiling. */
+export function antigravityAutoCompactThreshold(
+  environment: NodeJS.ProcessEnv | undefined,
+  contextSize: number | undefined,
+): number | undefined {
+  const override = parseAgyAutoCompactOverride(
+    environment?.[ANTIGRAVITY_AUTO_COMPACT_OVERRIDE_ENV],
+    contextSize,
+  );
+  if (override !== undefined) {
+    return contextSize === undefined ? override : Math.min(override, contextSize);
+  }
+  return contextSize === undefined
+    ? undefined
+    : Math.min(contextSize, ANTIGRAVITY_AUTO_COMPACT_CEILING_TOKENS);
+}
+
 /** Thread variables reach the driver here; `makeAntigravityAcpRuntime` never reads them. */
 export type AntigravityAdapterRuntimeInput = Omit<
   AntigravityAcpRuntimeInput,
@@ -123,6 +173,8 @@ export interface AntigravityAdapterOptions {
   readonly continuationRequests?: Parameters<typeof makeAcpAdapter>[0]["continuationRequests"];
   /** The agent's GEMINI_HOME. Its session logs show turns that ended on an upstream error. */
   readonly profileDirectory?: string;
+  /** The environment agy starts with. Handheld compaction reads `AGY_CLI_AUTO_COMPACT_OVERRIDE` from it. */
+  readonly environment?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -516,6 +568,8 @@ export function makeAntigravityAcpAdapterFlavor(
     promptInactivityTimeout: "15 minutes",
     reportsPerTurnPromptUsage: true,
     geminiPromptUsage: true,
+    autoCompactThreshold: ({ contextSize }) =>
+      antigravityAutoCompactThreshold(options.environment, contextSize),
     ...(profileDirectory === undefined
       ? {}
       : {

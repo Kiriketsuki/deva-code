@@ -48,6 +48,7 @@ describe("environmentTemplates shared helpers", () => {
   it("maps registered Deva tools to their owning toolkits", () => {
     expect(toolkitForDevaTool("delegate_task")).toBe("orchestrator");
     expect(toolkitForDevaTool("deva_thread_launch")).toBe("project");
+    expect(toolkitForDevaTool("deva_compaction")).toBe("thread");
     expect(toolkitForDevaTool("html_preview")).toBe("html");
     expect(toolkitForDevaTool("send_to_user")).toBe("message");
     expect(toolkitForDevaTool("nonexistent_tool")).toBeUndefined();

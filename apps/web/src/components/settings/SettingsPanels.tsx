@@ -14,7 +14,10 @@ import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import {
+  DEFAULT_HANDHELD_COMPACTION_THRESHOLD_RATIO,
   type DesktopUpdateChannel,
+  HANDHELD_COMPACTION_MAX_THRESHOLD_RATIO,
+  HANDHELD_COMPACTION_MIN_THRESHOLD_RATIO,
   IDLE_COMPACTION_MODES,
   type IdleCompactionMode,
   globalIdleCompaction,
@@ -33,7 +36,12 @@ import {
   ScreenReaderAnnouncements,
   ToolCallVisibility,
 } from "@deva/contracts/settings";
-import { managedUpdatesDenial, managedUpdatesMessage } from "@deva/client-runtime/contract-labels";
+import {
+  handheldCompactionEnabledDescription,
+  handheldCompactionThresholdDescription,
+  managedUpdatesDenial,
+  managedUpdatesMessage,
+} from "@deva/client-runtime/contract-labels";
 import { desktopDownloadPage, desktopUpdateChannelOf } from "@deva/shared/cliRelease";
 import { createModelSelection, pickModelSelection } from "@deva/shared/model";
 import { resolvePastedPath } from "@deva/shared/path";
@@ -51,6 +59,18 @@ import {
   manualUpdateGuidance,
   resolveDesktopUpdateButtonAction,
 } from "../../components/desktopUpdate.logic";
+import {
+  ratioFromThresholdPercent,
+  thresholdPercentFromRatio,
+} from "../chat/handheldCompaction.logic";
+import {
+  NumberField,
+  NumberFieldDecrement,
+  NumberFieldGroup,
+  NumberFieldIncrement,
+  NumberFieldInput,
+} from "../ui/number-field";
+import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { isElectron } from "../../env";
@@ -2032,6 +2052,107 @@ function ScopedCompactIdleThreadsRow() {
         </Select>
       }
     />
+  );
+}
+
+export function HandheldCompactionRows() {
+  return useOptionalSettingsScope() === null ? null : <ScopedHandheldCompactionRows />;
+}
+
+function ScopedHandheldCompactionRows() {
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const messages = useMessages();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const mixedEnabled = useScopedSettingsMixed(["handheldCompactionEnabled"]);
+  const mixedThreshold = useScopedSettingsMixed(["handheldCompactionThresholdRatio"]);
+  const thresholdPercent = thresholdPercentFromRatio(settings.handheldCompactionThresholdRatio);
+  const defaultPercent = thresholdPercentFromRatio(DEFAULT_HANDHELD_COMPACTION_THRESHOLD_RATIO);
+  const minPercent = Math.round(HANDHELD_COMPACTION_MIN_THRESHOLD_RATIO * 100);
+  const maxPercent = Math.round(HANDHELD_COMPACTION_MAX_THRESHOLD_RATIO * 100);
+
+  return (
+    <>
+      <SettingsRow
+        serverScoped
+        settingKeys={["handheldCompactionEnabled"]}
+        mixed={mixedEnabled}
+        {...setting("handheld-compaction")}
+        description={messages(handheldCompactionEnabledDescription)}
+        resetAction={
+          settings.handheldCompactionEnabled !==
+          DEFAULT_UNIFIED_SETTINGS.handheldCompactionEnabled ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset handheld pre-compaction to default`}
+              onClick={() =>
+                updateSettings({
+                  handheldCompactionEnabled: DEFAULT_UNIFIED_SETTINGS.handheldCompactionEnabled,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <ScopedSwitch
+            settingKeys={["handheldCompactionEnabled"]}
+            checked={settings.handheldCompactionEnabled}
+            onCheckedChange={(checked) =>
+              updateSettings({ handheldCompactionEnabled: Boolean(checked) })
+            }
+            aria-label={gt`Handheld pre-compaction`}
+          />
+        }
+      />
+      <SettingsRow
+        serverScoped
+        settingKeys={["handheldCompactionThresholdRatio"]}
+        mixed={mixedThreshold}
+        {...setting("handheld-compaction-threshold")}
+        description={messages(handheldCompactionThresholdDescription)}
+        resetAction={
+          thresholdPercent !== defaultPercent ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset handheld compaction threshold to default`}
+              onClick={() =>
+                updateSettings({
+                  handheldCompactionThresholdRatio: DEFAULT_HANDHELD_COMPACTION_THRESHOLD_RATIO,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <div className="flex items-center gap-1.5">
+            <div className="w-28">
+              <NumberField
+                size="sm"
+                value={thresholdPercent}
+                min={minPercent}
+                max={maxPercent}
+                step={5}
+                onValueCommitted={(value) => {
+                  if (value === null || !Number.isFinite(value)) return;
+                  updateSettings({
+                    handheldCompactionThresholdRatio: ratioFromThresholdPercent(value),
+                  });
+                }}
+              >
+                <NumberFieldGroup>
+                  <NumberFieldDecrement aria-label={gt`Decrease compaction threshold`} />
+                  <NumberFieldInput
+                    aria-label={gt`Pre-compaction pause threshold percent`}
+                    onKeyDown={commitNumberFieldOnEnter}
+                  />
+                  <NumberFieldIncrement aria-label={gt`Increase compaction threshold`} />
+                </NumberFieldGroup>
+              </NumberField>
+            </div>
+            <span className="text-xs text-muted-foreground">%</span>
+          </div>
+        }
+      />
+    </>
   );
 }
 

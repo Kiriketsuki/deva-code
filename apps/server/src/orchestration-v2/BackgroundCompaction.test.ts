@@ -24,7 +24,9 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import { ServerSettingsService } from "../serverSettings.ts";
+import * as Layer from "effect/Layer";
 
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
   backgroundCompactionApplyReason,
   backgroundCompactionMatches,
@@ -37,6 +39,7 @@ import {
 import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
+import * as HandheldCompactionStore from "./HandheldCompactionStore.ts";
 
 const now = DateTime.makeUnsafe(Date.parse("2026-12-10T12:00:00.000Z"));
 const threadId = ThreadId.make("thread-bg");
@@ -459,6 +462,44 @@ describe("BackgroundCompactions", () => {
       expect(yield* compactions.reserve(start)).toBe(true);
       expect(yield* compactions.release(invalidated)).toBe(false);
     }).pipe(Effect.provide(BackgroundCompactionService.layer)),
+  );
+
+  it.effect(
+    "clears and discards a ready background compaction when handheld compaction pauses the thread (F10)",
+    () =>
+      Effect.gen(function* () {
+        const compactions = yield* BackgroundCompactionService.BackgroundCompactions;
+        const handheldStore = yield* HandheldCompactionStore.HandheldCompactionStore;
+        let discarded = 0;
+
+        expect(yield* compactions.reserve(start)).toBe(true);
+        expect(yield* compactions.begin(start, source)).toBe(true);
+        expect(
+          yield* compactions.finish(source, compaction.prepared, {
+            discardPreparedCompaction: () =>
+              Effect.sync(() => {
+                discarded += 1;
+              }),
+          }),
+        ).toBe(true);
+
+        // Before handheld pause, the prepared compaction is ready.
+        expect(yield* compactions.ready(providerThreadId)).toBeDefined();
+
+        // Once handheld compaction marks the thread paused (e.g. manual start while setting disabled),
+        // ready() must refuse to return it and discard the prepared copy.
+        yield* handheldStore.markPendingPause(threadId);
+        expect(yield* compactions.ready(providerThreadId)).toBeUndefined();
+        expect(discarded).toBe(1);
+        expect(yield* compactions.has(providerThreadId)).toBe(false);
+      }).pipe(
+        Effect.provide(
+          Layer.provideMerge(
+            BackgroundCompactionService.layer,
+            HandheldCompactionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+          ),
+        ),
+      ),
   );
 });
 

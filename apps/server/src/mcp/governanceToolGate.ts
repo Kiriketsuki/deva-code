@@ -17,6 +17,7 @@ const NON_SPAWN_ACTIONS: Readonly<Record<string, string>> = { deva_schedule: "de
 const READ_ACTIONS: Readonly<Record<string, string>> = {
   deva_thread_transfer: "status",
   deva_schedule: "list",
+  deva_compaction: "status",
 };
 
 /**

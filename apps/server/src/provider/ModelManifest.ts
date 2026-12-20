@@ -1,4 +1,9 @@
-import { ModelCapabilities, TrimmedNonEmptyString, type ProviderDriverKind } from "@deva/contracts";
+import {
+  HandheldCompactionAutoCompactPolicy,
+  ModelCapabilities,
+  TrimmedNonEmptyString,
+  type ProviderDriverKind,
+} from "@deva/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -40,6 +45,7 @@ const ManifestModelStatus = Schema.Literals(["current", "legacy"]);
 const ManifestModelProfile = Schema.Struct({
   capabilities: Schema.optional(ModelCapabilities),
   adapter: Schema.optional(Schema.Unknown),
+  autoCompact: Schema.optional(HandheldCompactionAutoCompactPolicy),
 });
 
 const ManifestProviderModel = Schema.Struct({
@@ -53,12 +59,14 @@ const ManifestProviderModel = Schema.Struct({
   releasedAt: Schema.optional(Schema.String),
   profile: Schema.optional(TrimmedNonEmptyString),
   adapter: Schema.optional(Schema.Unknown),
+  autoCompact: Schema.optional(HandheldCompactionAutoCompactPolicy),
 });
 
 const ManifestProviderCatalog = Schema.Struct({
   defaults: Schema.optional(
     Schema.Struct({
       chat: Schema.optional(TrimmedNonEmptyString),
+      autoCompact: Schema.optional(HandheldCompactionAutoCompactPolicy),
     }),
   ),
   profiles: Schema.Record(Schema.String, ManifestModelProfile),
@@ -161,6 +169,24 @@ export function resolveProviderCatalog(
   if (catalog.defaults?.chat !== undefined && !seen.has(catalog.defaults.chat)) return null;
 
   return { models, defaultChatModel: catalog.defaults?.chat };
+}
+
+/** A model's own policy wins over its profile's, which wins over the driver default. */
+export function resolveAutoCompactPolicy(
+  manifest: ModelManifestData,
+  driverKind: ProviderDriverKind,
+  model: string | null | undefined,
+): HandheldCompactionAutoCompactPolicy | undefined {
+  const catalog = manifest.providers?.[driverKind];
+  if (catalog === undefined) return undefined;
+  const entry =
+    model == null
+      ? undefined
+      : catalog.models.find(
+          (candidate) => candidate.slug === model || candidate.aliases?.includes(model) === true,
+        );
+  const profile = entry?.profile === undefined ? undefined : catalog.profiles[entry.profile];
+  return entry?.autoCompact ?? profile?.autoCompact ?? catalog.defaults?.autoCompact;
 }
 
 const ManifestCacheFile = Schema.Struct({

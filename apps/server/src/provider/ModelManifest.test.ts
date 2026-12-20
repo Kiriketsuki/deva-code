@@ -273,3 +273,77 @@ describe("ModelManifest service", () => {
     ),
   );
 });
+
+describe("resolveAutoCompactPolicy", () => {
+  const bundled = ModelManifest.BUNDLED_MODEL_MANIFEST;
+
+  it("ships the verified driver defaults", () => {
+    assert.deepStrictEqual(
+      ModelManifest.resolveAutoCompactPolicy(bundled, "antigravity" as never, null),
+      {
+        thresholdTokens: 256000,
+      },
+    );
+    assert.deepStrictEqual(
+      ModelManifest.resolveAutoCompactPolicy(bundled, "codex" as never, null),
+      {
+        ratio: 0.65,
+        blockingRatio: 0.9,
+      },
+    );
+    assert.deepStrictEqual(
+      ModelManifest.resolveAutoCompactPolicy(bundled, "claudeAgent" as never, null),
+      {
+        reserveTokens: 33000,
+        highWindowCapTokens: 400000,
+      },
+    );
+    assert.deepStrictEqual(
+      ModelManifest.resolveAutoCompactPolicy(bundled, "opencode" as never, "any/model"),
+      {
+        reserveTokens: 20000,
+      },
+    );
+    assert.deepStrictEqual(
+      ModelManifest.resolveAutoCompactPolicy(bundled, "pi" as never, "any/model"),
+      {
+        reserveTokens: 16384,
+      },
+    );
+  });
+
+  it("prefers a model policy over its profile and the driver default", () => {
+    const manifest: ModelManifest.ModelManifestData = {
+      version: 1,
+      currentModels: {},
+      providers: {
+        claudeAgent: {
+          defaults: { autoCompact: { reserveTokens: 1 } },
+          profiles: { tuned: { autoCompact: { reserveTokens: 2 } } },
+          models: [
+            { slug: "profiled", name: "Profiled", status: "current", profile: "tuned" },
+            {
+              slug: "own",
+              name: "Own",
+              aliases: ["own-alias"],
+              status: "current",
+              profile: "tuned",
+              autoCompact: { reserveTokens: 3 },
+            },
+            { slug: "plain", name: "Plain", status: "current" },
+          ],
+        },
+      },
+    };
+    const reserve = (model: string | null) =>
+      ModelManifest.resolveAutoCompactPolicy(manifest, "claudeAgent" as never, model)
+        ?.reserveTokens;
+    assert.strictEqual(reserve("own"), 3);
+    assert.strictEqual(reserve("own-alias"), 3);
+    assert.strictEqual(reserve("profiled"), 2);
+    assert.strictEqual(reserve("plain"), 1);
+    assert.strictEqual(reserve("unknown"), 1);
+    assert.strictEqual(reserve(null), 1);
+    assert.isUndefined(ModelManifest.resolveAutoCompactPolicy(manifest, "codex" as never, "x"));
+  });
+});

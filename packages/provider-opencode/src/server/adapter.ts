@@ -71,6 +71,11 @@ import {
 import { mergeProviderInstanceEnvironment } from "@deva/provider-core/server/instanceEnvironment";
 import { devaOrchestrationSystemPrompt } from "@deva/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@deva/provider-core/server/runtimeInstructions";
+import {
+  OPENCODE_OUTPUT_TOKEN_MAX,
+  openCodeAutoCompactThreshold,
+  type OpenCodeCompactionConfig,
+} from "./autoCompactThreshold.ts";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import { readableProviderErrorMessage } from "./providerErrorMessage.ts";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
@@ -193,31 +198,6 @@ function openCodeContextUsage(
       updatedAt: DateTime.formatIso(completedAt),
     },
   };
-}
-
-// OpenCode 1.x's own constants: session/overflow.ts COMPACTION_BUFFER and
-// provider/transform.ts OUTPUT_TOKEN_MAX (OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX overrides it).
-const OPENCODE_COMPACTION_BUFFER = 20_000;
-const OPENCODE_OUTPUT_TOKEN_MAX = 32_000;
-
-interface OpenCodeCompactionConfig {
-  readonly auto?: boolean;
-  readonly reserved?: number;
-}
-
-/** Where OpenCode 1.x starts compacting on its own (session/overflow.ts), or undefined when it never does. */
-function openCodeAutoCompactThreshold(input: {
-  readonly limit: OpenCodeRuntime.OpenCodeCatalogModel["limit"];
-  readonly compaction: OpenCodeCompactionConfig | undefined;
-  readonly outputTokenMax: number;
-}): number | undefined {
-  const { limit, compaction } = input;
-  if (limit === undefined || limit.context === 0 || compaction?.auto === false) return undefined;
-  const maxOutput = Math.min(limit.output, input.outputTokenMax) || input.outputTokenMax;
-  const usable = limit.input
-    ? limit.input - (compaction?.reserved ?? Math.min(OPENCODE_COMPACTION_BUFFER, maxOutput))
-    : limit.context - maxOutput;
-  return usable > 0 ? Math.floor(usable) : undefined;
 }
 
 type OpenCodeMessageWithParts = {
@@ -1207,6 +1187,13 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         const scope = yield* Effect.scope;
         const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
+        const handheldCompactionEnabled = input.handheldCompaction ?? Effect.succeed(false);
+        // Both modes read OpenCode's own auto-compact point. Only background compaction copies sessions.
+        const compactionThresholdEnabled = Effect.zipWith(
+          backgroundCompactionEnabled,
+          handheldCompactionEnabled,
+          (background, handheld) => background || handheld,
+        );
         const connection = yield* runtime.connectToOpenCodeServer({
           binaryPath: options.settings.binaryPath,
           directory: cwd,
@@ -1345,10 +1332,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 compaction: compactionConfig.value,
                 outputTokenMax,
               });
-        // Kept out of stored token usage so nothing outside background compaction changes.
+        // Kept out of stored token usage so nothing outside background and handheld compaction changes.
         const compactionThreshold = Effect.fnUntraced(function* (nativeThreadId: string) {
           const model = threads.get(nativeThreadId)?.compactionModel;
-          return model !== undefined && (yield* backgroundCompactionEnabled)
+          return model !== undefined && (yield* compactionThresholdEnabled)
             ? autoCompactThresholdFor(model)
             : undefined;
         });
@@ -4671,7 +4658,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               }
               yield* applyPermissionRules(state, turnInput.runtimePolicy);
               state.compactionModel = turnInput.modelSelection.model;
-              if (yield* backgroundCompactionEnabled) {
+              if (yield* compactionThresholdEnabled) {
                 // Cached here so the scheduler's compactionThreshold reads need no request.
                 yield* Effect.all(
                   [

@@ -4,6 +4,8 @@
  */
 import {
   type BrowserImportFailureReason,
+  type HandheldCompactionChecklistCategory,
+  type HandheldCompactionStatus,
   isRuntimeModeAbove,
   managedCapabilityDenial as contractsManagedCapabilityDenial,
   managedUpdatesDenial as contractsManagedUpdatesDenial,
@@ -195,6 +197,49 @@ export function managedCapabilityDenial(
 }
 
 export const backgroundCompactionDescription = msg`Prepare context while the agent works with ${{ providers: "Codex, Claude, Pi, OpenCode 1.x" }}. For ${{ openCode: "OpenCode 2.3.1+" }}, changes apply the next time Deva Code starts the server. In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn.`;
+
+export const handheldCompactionEnabledDescription = msg(
+  "Pause threads before auto-compaction so you can curate a handoff checklist and reseed a fresh context window.",
+);
+
+export const handheldCompactionThresholdDescription = msg(
+  "Fraction of the context compaction limit at which handheld compaction pauses the thread (50%–95%, default 85%).",
+);
+
+const HANDHELD_COMPACTION_CATEGORY_LABELS: Record<
+  HandheldCompactionChecklistCategory,
+  string | Msg
+> = {
+  goal: msg({ context: "handheld compaction checklist category" })`Goal`,
+  decision: msg({ context: "handheld compaction checklist category" })`Decisions`,
+  active_work: msg({ context: "handheld compaction checklist category" })`Active work`,
+  file: msg({ context: "handheld compaction checklist category" })`Key files`,
+  constraint: msg({ context: "handheld compaction checklist category" })`Constraints`,
+  open_question: msg({ context: "handheld compaction checklist category" })`Open questions`,
+};
+
+/** @public */
+export function handheldCompactionCategoryLabel(
+  category: HandheldCompactionChecklistCategory,
+  resolve: M = mSource,
+): string {
+  return resolve(HANDHELD_COMPACTION_CATEGORY_LABELS[category]);
+}
+
+const HANDHELD_COMPACTION_STATUS_LABELS: Record<HandheldCompactionStatus, string | Msg> = {
+  extracting: msg({ context: "handheld compaction status" })`Extracting checklist`,
+  paused_for_compaction: msg({ context: "handheld compaction status" })`Paused for compaction`,
+  reseeding: msg({ context: "handheld compaction status" })`Reseeding context`,
+  failed: msg({ context: "handheld compaction status" })`Compaction failed`,
+};
+
+/** @public */
+export function handheldCompactionStatusLabel(
+  status: HandheldCompactionStatus,
+  resolve: M = mSource,
+): string {
+  return resolve(HANDHELD_COMPACTION_STATUS_LABELS[status]);
+}
 
 const IDLE_COMPACTION_MODE_LABELS: Record<IdleCompactionMode | "default", string | Msg> = {
   default: msg("Use default"),
