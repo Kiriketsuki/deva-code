@@ -342,7 +342,7 @@ const launchGroup = Schema.optional(
 );
 
 export const OrchestratorMcpCreateThreadRequest = Schema.Struct({
-  group: launchGroup,
+  group: launchGroup.annotateKey({ advertiseAsObject: true }),
   prompt: Schema.optional(OrchestratorMcpPrompt),
   title: Schema.optional(OrchestratorMcpTitle),
   target: Schema.optional(OrchestratorMcpTarget),

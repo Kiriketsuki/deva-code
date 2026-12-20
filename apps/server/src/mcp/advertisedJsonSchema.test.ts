@@ -171,13 +171,15 @@ it("advertises null for topology detach parameters on deva_thread_launch and dev
   };
   const group = {
     properties: {
+      id: { type: "string" },
+      name: { type: "string" },
       parentGroupId: { anyOf: [{ type: "string" }, { type: "null" }] },
+      pinned: { type: "boolean" },
       nestUnderCurrentGroup: { type: "boolean" },
     },
     required: ["name"],
   };
   expect(launchSchema.properties.group).toMatchObject(group);
-  expect(launchSchema.properties.threads).toMatchObject({ items: { properties: { group } } });
   expect(advertisedOptions(ThreadToolkit.tools.deva_thread_group, ["group"])).toMatchObject(group);
   expect(launchSchema.properties.parentThreadId).toMatchObject({
     anyOf: [{ type: "string" }, { type: "null" }],
@@ -194,12 +196,11 @@ it("advertises null for topology detach parameters on deva_thread_launch and dev
   });
 });
 
-it("advertises compact launch icons and still decodes the full group icon schema", () => {
+it("advertises compact launch icons and item groups but decodes the full group schema", () => {
   const tool = ProjectToolkit.tools.deva_thread_launch;
-  const groupShape = { properties: { icon: { type: "object" } } };
   expect(advertisedOptions(tool, ["group", "icon"])).toEqual({ type: "object" });
-  expect(advertisedOptions(tool, ["threads"])).toMatchObject({
-    items: { properties: { group: groupShape } },
+  expect(advertisedOptions(tool, ["threads"])).toHaveProperty("items.properties.group", {
+    type: "object",
   });
   expect(
     advertisedOptions(ThreadToolkit.tools.deva_thread_group, ["group", "icon", "color"]),
@@ -212,11 +213,26 @@ it("advertises compact launch icons and still decodes the full group icon schema
     { kind: "lucide", name: "rocket", color: "sky" },
     { kind: "monogram", text: "QA", color: "red" },
   ]) {
-    const group = { name: "Tests", icon };
+    const group = { id: "qa", name: "Tests", icon, parentGroupId: null, pinned: true };
     const args = { group, threads: [{ group }] };
     expect(decode(args)).toMatchObject(args);
   }
   const invalid = { name: "Tests", icon: { kind: "lucide", name: "rocket", color: "invalid" } };
   expect(() => decode({ group: invalid })).toThrow();
   expect(() => decode({ threads: [{ group: invalid }] })).toThrow();
+  expect(() => decode({ threads: [{ group: { id: "qa" } }] })).toThrow();
+});
+
+it("keeps linked launch metadata compact and validates its required fields", () => {
+  const tool = ProjectToolkit.tools.deva_thread_launch;
+  const decode = Schema.decodeUnknownSync(Schema.toCodecJson(tool.parametersSchema));
+  const environmentId = "laptop";
+  for (const [field, value] of [
+    ["delegatedFrom", { environmentId, threadId: "parent", title: "Parent" }],
+    ["workflowRun", { environmentId, runId: "run", workflow: "build", step: "test" }],
+  ] as const) {
+    expect(advertisedOptions(tool, [field])).toEqual({ type: "object" });
+    expect(decode({ [field]: value })).toMatchObject({ [field]: value });
+    expect(() => decode({ [field]: { environmentId } })).toThrow();
+  }
 });

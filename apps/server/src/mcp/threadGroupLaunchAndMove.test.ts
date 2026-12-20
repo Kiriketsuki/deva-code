@@ -254,8 +254,13 @@ it.layer(makeTestLayer())("thread groups", (it) => {
         threadIds,
         group: { name: "NewSub", parentGroupId: group.id },
       });
-      assert.equal(failureCode(result), "invalid_request");
-      assert.include(JSON.stringify(result.content), "was not found");
+      const error = result.content[0];
+      assert.isTrue(result.isError);
+      assert(error?.type === "text");
+      expect(JSON.parse(error.text)).toMatchObject({
+        code: "invalid_request",
+        message: `This move would empty parent group "${group.id}".`,
+      });
       assert.deepEqual(
         yield* Stream.runCollect(events.read({ afterSequence, eventType: "thread.tags-updated" })),
         [],

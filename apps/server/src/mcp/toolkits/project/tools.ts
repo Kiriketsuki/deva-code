@@ -191,18 +191,24 @@ const ThreadLaunchTool = Tool.make("deva_thread_launch", {
     projectId: Schema.optional(ProjectId),
     scratch: Schema.optional(
       Schema.Boolean.annotate({
-        description: "New Scratch folder. Excludes projectId and workspaceStrategy.",
+        description:
+          "No project: a new Scratch folder. Not with `projectId` or `workspaceStrategy`.",
       }),
     ),
     reviewPullRequest: Schema.optional(
       Schema.String.annotate({
-        description: "PR URL. Settles on merge.",
+        description: "Dedicated review thread's PR URL; it settles on merge.",
       }),
     ),
     title: Schema.optional(
       TrimmedNonEmptyString.annotate({ description: "Required without `threads`." }),
     ),
-    threads: Schema.optional(OrchestratorMcpCreateThreadsInput.fields.threads),
+    threads: Schema.optional(
+      OrchestratorMcpCreateThreadsInput.fields.threads.annotate({
+        description:
+          "Several threads in your checkout, with your project, branch and worktree. Use only with `clientRequestId`.",
+      }),
+    ),
     group: OrchestratorMcpCreateThreadsInput.fields.group,
     generateTitle: Schema.optional(Schema.Boolean),
     modelSelection: Schema.optional(OrchestratorMcpModelSelection),
@@ -212,36 +218,46 @@ const ThreadLaunchTool = Tool.make("deva_thread_launch", {
     workspaceStrategy: Schema.optional(
       ThreadLaunchWorkspaceStrategy.annotate({
         description:
-          "worktree from requested baseRef, else remote/branch with startFromOrigin true for independent work. Local base and false for stacked work or no remote. existing_worktree uses worktreePath. Default root uses project checkout. No uncommitted edits copied.",
+          "worktree: from baseRef. Honor a requested base; else independent work: remote/branch (e.g. origin/main), startFromOrigin true; no remote: local default. Stacked/unpublished: local base, startFromOrigin false. existing_worktree: bind worktreePath. root (default): project checkout, not yours. Uncommitted edits not copied.",
       }),
     ),
     message: Schema.optional(
       Schema.String.check(Schema.isMaxLength(120000)).annotate({
-        description: "Omit both message and attachments for idle.",
+        description: "First prompt. Omit it and `attachments` for idle.",
       }),
     ),
     attachments: Schema.optional(Schema.Array(McpAttachmentInput).check(Schema.isMaxLength(8))),
     outputSchema: Schema.optional(
       Schema.Record(Schema.String, Schema.Json).annotate({
-        description: "Needs message.",
+        description: "As in `deva_thread_send`. Needs `message`.",
       }),
     ),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     notifyOnCompletion: Schema.optional(
       Schema.Boolean.annotate({
-        description: "Wake once to act on first run result (best effort).",
+        description:
+          "Wake you once when its first run ends, only to act on its result. Best effort.",
       }),
     ),
     parentThreadId: Schema.optional(Schema.NullOr(ThreadId)).annotateKey({
       advertiseNull: true,
-      description: "Defaults to caller. Null detaches.",
+      description:
+        "Organizational parent thread id. Omit to default to your thread on local launches; pass null for a top-level root.",
     }),
-    hierarchyRole: Schema.optional(ThreadHierarchyRole),
-    groupPinned: Schema.optional(Schema.Boolean),
+    hierarchyRole: Schema.optional(ThreadHierarchyRole).annotate({
+      description: "Optional organizational role for the launched thread.",
+    }),
+    groupPinned: Schema.optional(Schema.Boolean).annotate({
+      description: "Pin the launched thread to the top of its group.",
+    }),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
-    delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+    delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom).annotateKey({
+      advertiseAsObject: true,
+    }),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
-    workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+    workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin).annotateKey({
+      advertiseAsObject: true,
+    }),
   }),
   success: Schema.Union([ThreadLaunchResult, OrchestratorMcpCreateThreadsResult]),
   dependencies: [

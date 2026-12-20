@@ -68,6 +68,12 @@ export function validateGroupTransition(
     if (source && source.memberCount > 1) {
       next.set(sourceId, { ...source, memberCount: source.memberCount - 1 });
     } else {
+      if (source && group?.parentGroupId === sourceId && !topology.has(group.id)) {
+        return {
+          ok: false,
+          message: `This move would empty parent group "${sourceId}".`,
+        } as const;
+      }
       const parentGroupId = source?.parentGroupId ?? null;
       promotion = { emptiedGroupId: sourceId, promotedParentGroupId: parentGroupId };
       next.delete(sourceId);
