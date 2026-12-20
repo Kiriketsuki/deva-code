@@ -3860,6 +3860,7 @@ export default function ChatView(props: ChatViewProps) {
     setThreadError,
   });
   const { onSend, captureDetachedSend } = useComposerSend({
+    effectiveTemplate,
     environmentId,
     workspaceMissing: missingWorkspace !== null,
     routeThreadKey,
@@ -4849,6 +4850,9 @@ export default function ChatView(props: ChatViewProps) {
                                 onOpenProviderSetup={openProviderSetupStable}
                                 getModelDisabledReason={getModelDisabledReason}
                                 handleRuntimeModeChange={handleRuntimeModeChangeStable}
+                                draftTitleTemplate={
+                                  isLocalDraftThread ? effectiveTemplate : undefined
+                                }
                                 templatePicker={templatePicker}
                                 jitSkillUnlock={jitSkillUnlock}
                                 focusComposer={focusComposerStable}

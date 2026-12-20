@@ -1,4 +1,5 @@
 import { toServerClock } from "@deva/client-runtime/clock";
+import { resolveTemplateTitlePreview } from "@deva/shared/environmentTemplates";
 import { deriveThreadTitleSeed } from "@deva/client-runtime/operations";
 import { replaceComposerContextReferences } from "@deva/shared/composerContextReferences";
 import { mSource, getMessages, msg, plural, part } from "gt-react";
@@ -37,6 +38,7 @@ import {
   type ChatFileAttachment,
   type CommandId,
   type EnvironmentId,
+  type EnvironmentTemplate,
   isProviderDriverKind,
   ProjectId,
   type MessageId,
@@ -1624,6 +1626,20 @@ export function optimisticMessageAttachments(
           ...(attachment.source ? { source: attachment.source } : {}),
         },
   );
+}
+
+export function deriveComposerTitlePreview(
+  template: EnvironmentTemplate | undefined,
+  { prompt, images, files }: Pick<ComposerSendContents, "prompt" | "images" | "files">,
+  resolve: MessageResolver = mSource,
+) {
+  if (!template?.titlePrefix && !template?.titlePattern && !template?.hierarchyRole)
+    return undefined;
+  const sampleTitle =
+    prompt.trim() || images.length || files.length
+      ? deriveThreadTitleSeed({ text: prompt, attachments: [...images, ...files] }, resolve)
+      : undefined;
+  return resolveTemplateTitlePreview({ template, sampleTitle }).preview;
 }
 
 export function deriveComposerSendTitle(

@@ -1,4 +1,9 @@
 import {
+  formatTemplateTitleWithPrefix,
+  resolveTemplateHierarchyRole,
+  resolveTemplateTitlePrefix,
+} from "@deva/shared/environmentTemplates";
+import {
   CommandId,
   type EnvironmentId,
   GitRefName,
@@ -745,12 +750,20 @@ const makeLaunchesThread = (
                 ? undefined
                 : true
             : input.groupPinned;
+        const naming = {
+          template: spawnedTemplate.childTemplate,
+          hierarchyRole: input.hierarchyRole,
+        };
+        const hierarchyRole = resolveTemplateHierarchyRole(naming);
         const result = yield* ThreadMessageIntake.launchThread({
           commandId,
           threadId,
           projectId,
           ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }),
-          title: firstLineTitle(title) ?? title,
+          title: formatTemplateTitleWithPrefix(
+            firstLineTitle(title) ?? title,
+            resolveTemplateTitlePrefix(naming),
+          ),
           ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
           ...(input.generateTitle === true ? {} : { titleRenamed: true }),
           modelSelection,
@@ -763,7 +776,7 @@ const makeLaunchesThread = (
           ...(inheritedGroup === undefined ? {} : { group: inheritedGroup }),
           ...(launchGroupPinned === undefined ? {} : { groupPinned: launchGroupPinned }),
           ...(hierarchyParentThreadId === undefined ? {} : { hierarchyParentThreadId }),
-          ...(input.hierarchyRole === undefined ? {} : { hierarchyRole: input.hierarchyRole }),
+          ...(hierarchyRole === undefined ? {} : { hierarchyRole }),
           workspaceStrategy: strategy ?? { type: "root" },
           // A blank message is no message: clients that fill every optional field send "".
           ...(!input.message?.trim() && attachments.length === 0

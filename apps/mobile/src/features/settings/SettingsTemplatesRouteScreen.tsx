@@ -1,6 +1,8 @@
 import {
   AuthSettingsWriteScope,
+  isLegacyOverridableBuiltInEnvironmentTemplateId,
   DEVA_TOOLKIT_IDS,
+  THREAD_HIERARCHY_ROLES,
   ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS,
   PROVIDER_TEMPLATE_SUPPRESSION_MATRIX,
   type DevaToolkitId,
@@ -12,6 +14,8 @@ import {
   type ServerSettingsPatch,
 } from "@deva/contracts";
 import {
+  resolveTemplateTitlePreview,
+  CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS,
   estimateTemplateStartupBudget,
   listEnvironmentTemplates,
   resolveTemplateToolkitVisibility,
@@ -53,6 +57,7 @@ import {
   TEMPLATE_MODE_LABELS,
   templateUsesNativeSuppression,
   TOOLKIT_VISIBILITY_LABELS,
+  HIERARCHY_ROLE_LABELS,
   validateCustomTemplateDraft,
   type ChildTemplatePolicyMode,
   type CustomTemplateDraft,
@@ -162,6 +167,7 @@ function TemplateListRow(props: {
   const gt = useGT();
   const m = useMessages();
   const modeLabel = m(TEMPLATE_MODE_LABELS[props.template.mode]);
+  const titlePreview = resolveTemplateTitlePreview({ template: props.template }).preview;
   const starterPrompt = props.template.starterPrompt?.trim() ?? "";
   return (
     <Pressable
@@ -190,6 +196,11 @@ function TemplateListRow(props: {
         {props.template.description.length > 0 ? (
           <Text textRole="footnote" className="text-foreground-muted" numberOfLines={2}>
             {props.template.description}
+          </Text>
+        ) : null}
+        {titlePreview ? (
+          <Text textRole="footnote" className="text-foreground-muted" numberOfLines={1}>
+            {titlePreview}
           </Text>
         ) : null}
         {starterPrompt.length > 0 ? (
@@ -393,12 +404,15 @@ export function SettingsTemplatesRouteScreen() {
     if (!canWriteCustomTemplates || template.builtIn === true) return;
     void Dialog.confirm({
       title: gt`Delete template?`,
-      message: gt`Remove “${{ name: template.name }}”? Threads referencing it will fall back to Default.`,
+      message: isLegacyOverridableBuiltInEnvironmentTemplateId(template.id)
+        ? gt`Threads pinned to ${{ id: template.id }} will use the built-in template with the same ID. This may change which tools they can use.`
+        : gt`Remove “${{ name: template.name }}”? Threads referencing it will fall back to Default.`,
       confirmText: gt({ context: "verb, confirm delete" })`Delete`,
       destructive: true,
       onConfirm: () => {
         const patch = planCustomTemplateDeletePatch({
           templateId: template.id,
+          allowLegacyBuiltInDelete: existingCustomIds.has(template.id),
           currentDefaultTemplateId: uniformDefaultTemplateId,
         });
         if (patch === null) return;
@@ -675,6 +689,7 @@ function TemplateInspectorBody(props: {
   const gt = useGT();
   const m = useMessages();
   const { template, budget } = props;
+  const titlePreview = resolveTemplateTitlePreview({ template }).preview;
   const starterPrompt = template.starterPrompt?.trim() ?? "";
   const visibility = resolveTemplateToolkitVisibility(template);
   const childPolicyLabel =
@@ -768,6 +783,20 @@ function TemplateInspectorBody(props: {
         </View>
       </SettingsSection>
 
+      {titlePreview || template.hierarchyRole ? (
+        <SettingsSection title={gt`Thread naming`}>
+          <View className="gap-1 px-4 py-3">
+            {template.hierarchyRole ? (
+              <Text textRole="footnote">{m(HIERARCHY_ROLE_LABELS[template.hierarchyRole])}</Text>
+            ) : null}
+            {titlePreview ? (
+              <Text textRole="footnote" selectable>
+                {titlePreview}
+              </Text>
+            ) : null}
+          </View>
+        </SettingsSection>
+      ) : null}
       {starterPrompt.length > 0 ? (
         <SettingsSection
           title={gt`Starter prompt`}
@@ -882,6 +911,9 @@ function TemplateEditorBody(props: {
   const m = useMessages();
   const { draft } = props;
   const previewTemplate = draftToPreviewTemplate(draft);
+  const naming = resolveTemplateTitlePreview({ template: previewTemplate });
+  const roleDefaults =
+    draft.hierarchyRole && CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS[draft.hierarchyRole];
   const liveBudget = estimateTemplateStartupBudget({
     template: previewTemplate,
     configuredMcpServerNames: props.enabledConfiguredMcpServerNames,
@@ -998,6 +1030,51 @@ function TemplateEditorBody(props: {
         />
       </SettingsSection>
 
+      <SettingsSection
+        title={gt`Thread naming`}
+        footer={naming.preview ? gt`Title preview: ${{ title: naming.preview }}` : undefined}
+      >
+        <View className="gap-2 px-4 py-3">
+          <Text textRole="footnote">
+            <T>Default hierarchy role</T>
+          </Text>
+          <View className="flex-row flex-wrap gap-2">
+            {[undefined, ...THREAD_HIERARCHY_ROLES].map((hierarchyRole) => (
+              <Chip
+                key={hierarchyRole ?? "none"}
+                label={hierarchyRole ? m(HIERARCHY_ROLE_LABELS[hierarchyRole]) : gt`None`}
+                selected={draft.hierarchyRole === hierarchyRole}
+                disabled={props.disabled}
+                onPress={() => props.onChangeDraft((current) => ({ ...current, hierarchyRole }))}
+              />
+            ))}
+          </View>
+        </View>
+        <FormInputRow
+          label={gt`Title prefix`}
+          value={draft.titlePrefix}
+          placeholder={roleDefaults?.titlePrefix ?? ""}
+          disabled={props.disabled}
+          separated
+          onChangeText={(titlePrefix) =>
+            props.onChangeDraft((current) => ({ ...current, titlePrefix }))
+          }
+        />
+        <FormInputRow
+          label={gt`Title pattern`}
+          value={draft.titlePattern}
+          placeholder={
+            roleDefaults?.titlePattern ??
+            CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS.build?.titlePattern ??
+            ""
+          }
+          disabled={props.disabled}
+          separated
+          onChangeText={(titlePattern) =>
+            props.onChangeDraft((current) => ({ ...current, titlePattern }))
+          }
+        />
+      </SettingsSection>
       <SettingsSection
         title={gt`Starter prompt`}
         footer={gt`Advisory only. Deva prepends this text on the first turn of a thread. It never grants tools, skills, or permissions.`}

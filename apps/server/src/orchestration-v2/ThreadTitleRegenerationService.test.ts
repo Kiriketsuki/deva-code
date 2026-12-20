@@ -1,6 +1,8 @@
 import { assert, describe, it, vi } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  BUILTIN_ENVIRONMENT_TEMPLATES,
+  type ThreadHierarchyRole,
   CommandId,
   type ChatAttachment,
   EventId,
@@ -62,6 +64,16 @@ function makeHarness(
     {
       databaseLayer: layerDatabase,
       runEffectWorker: false,
+      settings: {
+        environmentTemplates: {
+          "custom-qa": {
+            ...BUILTIN_ENVIRONMENT_TEMPLATES.minimal,
+            id: "custom-qa",
+            builtIn: false,
+            titlePrefix: "QA:",
+          },
+        },
+      },
       textGeneration: { generateThreadTitle },
     },
   );
@@ -105,6 +117,8 @@ function makeHarness(
 function createThread(input: {
   readonly command: string;
   readonly thread: string;
+  readonly templateId?: string | undefined;
+  readonly mcp?: { readonly title: string; readonly hierarchyRole: ThreadHierarchyRole | null };
   readonly worktreePath?: string;
 }) {
   return Effect.gen(function* () {
@@ -115,14 +129,16 @@ function createThread(input: {
       commandId: CommandId.make(input.command),
       threadId,
       projectId,
-      title: "Seed title",
+      title: input.mcp?.title ?? "Seed title",
+      ...(input.mcp ? { hierarchyRole: input.mcp.hierarchyRole } : {}),
+      ...(input.templateId ? { toolOverrides: { templateId: input.templateId } } : {}),
       modelSelection,
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,
       worktreePath: input.worktreePath ?? null,
-      createdBy: "user",
-      creationSource: "web",
+      createdBy: input.mcp ? "agent" : "user",
+      creationSource: input.mcp ? "mcp" : "web",
     });
     return threadId;
   });
@@ -441,12 +457,19 @@ describe("ThreadTitleRegenerationService", () => {
         const cases = [
           { name: "removed", worktreePath: "/repo-worktrees/removed-by-cleanup", cwd: "/repo" },
           { name: "existing", worktreePath: existingWorktree, cwd: existingWorktree },
+          {
+            name: "templated",
+            worktreePath: existingWorktree,
+            cwd: existingWorktree,
+            templateId: "coder",
+          },
         ];
         for (const [index, testCase] of cases.entries()) {
           const threadId = yield* createThread({
             command: `command:title:landing:${testCase.name}:create`,
             thread: `thread:title:landing:${testCase.name}`,
             worktreePath: testCase.worktreePath,
+            templateId: testCase.templateId,
           });
           yield* dispatchUserMessage({
             command: `command:title:landing:${testCase.name}:message`,
@@ -465,7 +488,10 @@ describe("ThreadTitleRegenerationService", () => {
           assert.equal(call?.cwd, testCase.cwd);
           assert.include(call?.message, "USER:\nInvestigate the flaky login test");
           const projection = yield* threads.getThreadProjection(threadId);
-          assert.equal(projection.thread.title, "Fresh title");
+          assert.equal(
+            projection.thread.title,
+            testCase.templateId ? "Build: Fresh title" : "Fresh title",
+          );
           assert.isNotOk(projection.thread.titleRegeneration);
           assert.deepInclude(projection.thread.lastTitleRegeneration, {
             requestId,
@@ -563,6 +589,35 @@ describe("ThreadTitleRegenerationService", () => {
         });
       }).pipe(Effect.provide(harness.layer));
     }),
+  );
+
+  it.effect("regenerates only the naming requested at MCP launch", () =>
+    Effect.gen(function* () {
+      const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      for (const [templateId, title, hierarchyRole, expected] of [
+        ["orchestrator", "Inspect auth", null, "Generated title"],
+        ["custom-qa", "QA: Inspect auth", null, "QA: Generated title"],
+        ["coder", "Build: Inspect auth", "build", "Build: Generated title"],
+      ] as const) {
+        const command = "command:title:mcp:" + templateId;
+        const threadId = yield* createThread({
+          command: command + ":create",
+          thread: "thread:title:mcp:" + templateId,
+          templateId,
+          mcp: { title, hierarchyRole },
+        });
+        yield* dispatchUserMessage({ command: command + ":send", threadId, text: "Inspect auth" });
+        const requestId = yield* armRegeneration({ command, threadId });
+        yield* service.execute({
+          threadId,
+          requestId,
+          kind: { type: "initial", messageId: MessageId.make(command + ":send:message") },
+        });
+        const projection = yield* threads.getThreadProjection(threadId);
+        assert.equal(projection.thread.title, expected);
+      }
+    }).pipe(Effect.provide(makeHarness().layer)),
   );
 
   it.effect("retries an initial title after a transient failure", () =>

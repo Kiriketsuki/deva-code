@@ -539,6 +539,35 @@ it.effect("launches a review only with PR access and a recognized URL", () =>
   ),
 );
 
+it.effect("launch applies template naming and respects an explicit hierarchy role", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { projectId, modelSelection, call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+      });
+      for (const options of [
+        { title: "Login" },
+        { title: "Fix: Login" },
+        { title: "Login", hierarchyRole: "review" },
+      ] as const) {
+        yield* call("deva_thread_launch", {
+          projectId,
+          modelSelection,
+          templateId: "coder",
+          ...options,
+        });
+      }
+      expect(launched.map(({ title, hierarchyRole }) => [title, hierarchyRole])).toEqual([
+        ["Build: Login", "build"],
+        ["Fix: Login", "build"],
+        ["Review: Login", "review"],
+      ]);
+    }),
+  ),
+);
+
 it.effect("a worker launched by a thread starts with that thread's tool overrides", () =>
   Effect.scoped(
     Effect.gen(function* () {

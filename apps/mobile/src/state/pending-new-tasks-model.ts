@@ -1,3 +1,4 @@
+import { formatTemplateTitleWithPrefix } from "@deva/shared/environmentTemplates";
 import type { EnvironmentShellStatus } from "@deva/client-runtime/state/shell";
 import type { EnvironmentId, MessageId, ProjectId } from "@deva/contracts";
 
@@ -136,7 +137,10 @@ export function buildPendingNewTasks(
       projectTitle: message.creation.projectTitle,
       projectCwd: message.creation.projectCwd,
       branch: message.creation.branch,
-      title: deriveUnsentThreadTitle(message, resolve),
+      title: formatTemplateTitleWithPrefix(
+        deriveUnsentThreadTitle(message, resolve),
+        message.creation.titlePrefix,
+      ),
       createdAt: message.createdAt,
       message,
       creation: message.creation,

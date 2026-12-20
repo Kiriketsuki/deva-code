@@ -6,6 +6,7 @@ import {
   type EnvironmentTemplate,
 } from "@deva/contracts";
 import {
+  resolveTemplateTitlePreview,
   estimateTemplateStartupBudget,
   findJitUnlockableComposerSkills,
 } from "@deva/shared/environmentTemplates";
@@ -114,6 +115,16 @@ describe("templatesSettings.logic", () => {
   it("validates custom template drafts for name, ID format, built-in collision, and duplicates", () => {
     const existing = new Set<string>(["my-profile"]);
     const blank = createBlankTemplateDraft(existing);
+
+    const legacy = { ...blank, id: "review", name: "Mine" };
+    const persisted = new Set(["review", "minimal"]);
+    expect(validateTemplateDraft(legacy, persisted, "edit")).toBeUndefined();
+    for (const problem of [
+      validateTemplateDraft(legacy, persisted, "create"),
+      validateTemplateDraft(legacy, existing, "edit"),
+      validateTemplateDraft({ ...legacy, id: "minimal" }, persisted, "edit"),
+    ])
+      expect(problem).toEqual({ field: "id", reason: "built-in" });
 
     expect(validateTemplateDraft(blank, existing, "create")).toEqual({
       field: "name",
@@ -379,4 +390,29 @@ describe("templatesSettings.logic", () => {
       skills: { "agent-browser": true, playwright: true },
     });
   });
+});
+
+it("round trips naming through clones, edits, and preview and checks length limits", () => {
+  const fields = { titlePrefix: "Team:", titlePattern: "Team: {{area}}", hierarchyRole: "build" };
+  const draft = {
+    ...createClonedTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder, new Set()),
+    titlePrefix: " Team: ",
+    titlePattern: "Team: {{area}}",
+  };
+  const template = templateFromDraft(draft);
+  expect(template).toMatchObject(fields);
+  expect(draftFromTemplate(template)).toMatchObject(fields);
+  expect(resolveTemplateTitlePreview({ template, sampleTitle: "Login" }).preview).toBe(
+    "Team: Login",
+  );
+  for (const [field, max] of [
+    ["titlePrefix", 32],
+    ["titlePattern", 120],
+  ] as const) {
+    const invalid = { ...draft, [field]: "x".repeat(max + 1) };
+    expect(validateTemplateDraft(invalid, new Set(), "create")).toEqual({
+      field,
+      reason: "too-long",
+    });
+  }
 });

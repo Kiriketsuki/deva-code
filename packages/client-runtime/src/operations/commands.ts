@@ -29,8 +29,8 @@ import {
   type RuntimeRequestId,
   type ThreadConstitutionInput,
   type ThreadGroup,
-  type ThreadHierarchyRole,
   type ThreadId,
+  type ThreadHierarchyRole,
   type ThreadToolOverrides,
   type ThreadEnvMode,
   type UploadChatAttachment,
@@ -109,6 +109,7 @@ export interface CreateThreadInput extends CommandMetadata {
   readonly branch: string | null;
   readonly worktreePath: string | null;
   readonly toolOverrides?: ThreadToolOverrides;
+  readonly hierarchyRole?: ThreadHierarchyRole | null;
   readonly group?: ThreadGroup;
   readonly constitution?: ThreadConstitutionInput;
 }
@@ -213,6 +214,7 @@ interface StartThreadBootstrap {
     readonly group?: ThreadGroup;
     /** Initial tool/template overrides applied when creating the thread. */
     readonly toolOverrides?: ThreadToolOverrides;
+    readonly hierarchyRole?: ThreadHierarchyRole | null;
     /** Initial role and persistent constitution document for the new thread. */
     readonly constitution?: ThreadConstitutionInput;
   };
@@ -607,6 +609,7 @@ export const createThread = Effect.fn("EnvironmentCommands.createThread")(functi
     interactionMode: input.interactionMode,
     branch: input.branch,
     worktreePath: input.worktreePath,
+    ...(input.hierarchyRole === undefined ? {} : { hierarchyRole: input.hierarchyRole }),
     ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
     ...(input.group === undefined ? {} : { group: input.group }),
     ...(input.constitution === undefined ? {} : { constitution: input.constitution }),
@@ -947,6 +950,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         interactionMode: input.interactionMode,
         branch: bootstrap.branch,
         worktreePath: bootstrap.worktreePath,
+        ...(bootstrap.hierarchyRole === undefined
+          ? {}
+          : { hierarchyRole: bootstrap.hierarchyRole }),
         toolOverrides: bootstrap.toolOverrides,
         ...(bootstrap.group === undefined ? {} : { group: bootstrap.group }),
       });
@@ -966,6 +972,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       runtimeMode: input.runtimeMode,
       interactionMode: input.interactionMode,
       workspaceStrategy,
+      ...(bootstrap?.hierarchyRole === undefined ? {} : { hierarchyRole: bootstrap.hierarchyRole }),
       ...(bootstrap?.group === undefined ? {} : { group: bootstrap.group }),
       ...(bootstrap?.constitution === undefined ? {} : { constitution: bootstrap.constitution }),
       initialMessage: {

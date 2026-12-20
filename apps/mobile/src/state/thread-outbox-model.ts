@@ -15,6 +15,7 @@ import {
   ProviderInteractionMode,
   RuntimeMode,
   ThreadId,
+  ThreadHierarchyRole,
   ThreadToolOverrides,
   type ModelSelection as ModelSelectionType,
   type ProjectId as ProjectIdType,
@@ -49,6 +50,8 @@ const THREAD_OUTBOX_SCHEMA_VERSION = 4;
 
 const QueuedThreadCreationSchema = Schema.Struct({
   projectId: ProjectId,
+  titlePrefix: Schema.optional(Schema.String),
+  hierarchyRole: Schema.optional(ThreadHierarchyRole),
   projectTitle: Schema.optional(Schema.String),
   projectCwd: Schema.optional(Schema.String),
   workspaceMode: Schema.Literals(["local", "worktree"]),
@@ -86,6 +89,8 @@ const encodeStoredQueuedThreadMessage = Schema.encodeUnknownSync(QueuedThreadMes
 
 export interface QueuedThreadCreation {
   readonly projectId: ProjectIdType;
+  readonly titlePrefix?: string;
+  readonly hierarchyRole?: ThreadHierarchyRole;
   readonly projectTitle?: string;
   readonly projectCwd?: string;
   readonly workspaceMode: "local" | "worktree";

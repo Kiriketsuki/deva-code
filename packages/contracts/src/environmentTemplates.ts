@@ -1,3 +1,4 @@
+import { ThreadHierarchyRole } from "./threadTopology.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -15,6 +16,18 @@ export type EnvironmentTemplateId = typeof EnvironmentTemplateId.Type;
 
 export const DEFAULT_ENVIRONMENT_TEMPLATE_ID: EnvironmentTemplateId = "default";
 
+// Earlier versions allowed custom templates to use these IDs.
+export const LEGACY_OVERRIDABLE_BUILTIN_ENVIRONMENT_TEMPLATE_IDS = [
+  "owner",
+  "fix",
+  "review",
+  "plan",
+] as const;
+
+export function isLegacyOverridableBuiltInEnvironmentTemplateId(id: string): boolean {
+  return LEGACY_OVERRIDABLE_BUILTIN_ENVIRONMENT_TEMPLATE_IDS.some((legacyId) => legacyId === id);
+}
+
 export const BUILTIN_ENVIRONMENT_TEMPLATE_IDS = [
   "default",
   "minimal",
@@ -22,6 +35,7 @@ export const BUILTIN_ENVIRONMENT_TEMPLATE_IDS = [
   "orchestrator",
   "browser-qa",
   "research",
+  ...LEGACY_OVERRIDABLE_BUILTIN_ENVIRONMENT_TEMPLATE_IDS,
 ] as const;
 
 export type BuiltInEnvironmentTemplateId = (typeof BUILTIN_ENVIRONMENT_TEMPLATE_IDS)[number];
@@ -125,6 +139,9 @@ export const EnvironmentTemplateDefaultProviderModel = Schema.Struct({
 export type EnvironmentTemplateDefaultProviderModel =
   typeof EnvironmentTemplateDefaultProviderModel.Type;
 
+export const ENVIRONMENT_TEMPLATE_TITLE_PREFIX_MAX_CHARS = 32;
+export const ENVIRONMENT_TEMPLATE_TITLE_PATTERN_MAX_CHARS = 120;
+
 export const ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS = 2_000;
 
 /**
@@ -152,6 +169,13 @@ export const EnvironmentTemplate = Schema.Struct({
   allowChildTemplates: AllowChildTemplates.pipe(
     Schema.withDecodingDefault(Effect.succeed("attenuated" as const)),
   ),
+  hierarchyRole: Schema.optionalKey(ThreadHierarchyRole),
+  titlePrefix: Schema.optionalKey(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(ENVIRONMENT_TEMPLATE_TITLE_PREFIX_MAX_CHARS)),
+  ),
+  titlePattern: Schema.optionalKey(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(ENVIRONMENT_TEMPLATE_TITLE_PATTERN_MAX_CHARS)),
+  ),
   defaultRole: Schema.optionalKey(EnvironmentTemplateRole),
   defaultProviderModel: Schema.optionalKey(EnvironmentTemplateDefaultProviderModel),
   /** Advisory text sent once with the first turn. It never grants tools, skills, or permissions. */
@@ -163,6 +187,70 @@ export type EnvironmentTemplate = typeof EnvironmentTemplate.Type;
 
 export const EnvironmentTemplates = Schema.Record(EnvironmentTemplateId, EnvironmentTemplate);
 export type EnvironmentTemplates = typeof EnvironmentTemplates.Type;
+
+const coderProfile = {
+  builtIn: true,
+  mode: "allowlist",
+  mcpServers: [],
+  devaToolkits: {
+    worktree: "deferred",
+    pullRequests: "deferred",
+    issues: "deferred",
+    attachment: "deferred",
+    message: "eager",
+  },
+  skills: { allowlist: [], tags: ["coding", "testing"], includeNativeSkills: false },
+  suppressNativeMcps: true,
+  allowChildTemplates: "attenuated",
+} as const;
+const orchestratorProfile = {
+  builtIn: true,
+  mode: "allowlist",
+  mcpServers: [],
+  devaToolkits: {
+    orchestrator: "eager",
+    thread: "deferred",
+    project: "deferred",
+    worktree: "deferred",
+    pullRequests: "deferred",
+    issues: "deferred",
+    attachment: "deferred",
+    coordinatorQueues: "deferred",
+    events: "deferred",
+    html: "deferred",
+    message: "eager",
+  },
+  skills: { allowlist: [], tags: ["orchestration"], includeNativeSkills: true },
+  suppressNativeMcps: false,
+  allowChildTemplates: "all",
+} as const;
+const researchProfile = {
+  builtIn: true,
+  mode: "allowlist",
+  mcpServers: [],
+  devaToolkits: {
+    issues: "deferred",
+    pullRequests: "deferred",
+    html: "deferred",
+    message: "eager",
+  },
+  skills: { allowlist: [], tags: ["research"], includeNativeSkills: false },
+  suppressNativeMcps: true,
+  allowChildTemplates: "attenuated",
+} as const;
+export const CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS: Partial<
+  Record<ThreadHierarchyRole, { readonly titlePrefix: string; readonly titlePattern: string }>
+> = {
+  owner: { titlePrefix: "Owner:", titlePattern: "Owner: {{area}}" },
+  orch: { titlePrefix: "Orch:", titlePattern: "Orch: {{area}} · {{slug}}" },
+  build: { titlePrefix: "Build:", titlePattern: "Build: {{area}} · {{slug}}" },
+  fix: { titlePrefix: "Fix:", titlePattern: "Fix: {{area}} · {{slug}}" },
+  review: { titlePrefix: "Review:", titlePattern: "Review: {{area}} · {{slug}}" },
+  test: { titlePrefix: "Test:", titlePattern: "Test: {{area}} · {{slug}}" },
+  research: { titlePrefix: "Research:", titlePattern: "Research: {{area}} · {{slug}}" },
+  plan: { titlePrefix: "Plan:", titlePattern: "Plan: {{area}} · {{slug}}" },
+  diagnose: { titlePrefix: "Diagnose:", titlePattern: "Diagnose: {{area}} · {{slug}}" },
+};
 
 /** Built-in capability profiles. Always present and immutable; users can inspect or clone them. */
 export const BUILTIN_ENVIRONMENT_TEMPLATES: Readonly<
@@ -201,19 +289,9 @@ export const BUILTIN_ENVIRONMENT_TEMPLATES: Readonly<
     name: "Coder",
     description:
       "Focused coding profile with worktree, PR, issue, and attachment toolkits deferred on demand.",
-    builtIn: true,
-    mode: "allowlist",
-    mcpServers: [],
-    devaToolkits: {
-      worktree: "deferred",
-      pullRequests: "deferred",
-      issues: "deferred",
-      attachment: "deferred",
-      message: "eager",
-    },
-    skills: { allowlist: [], tags: ["coding", "testing"], includeNativeSkills: false },
-    suppressNativeMcps: true,
-    allowChildTemplates: "attenuated",
+    ...coderProfile,
+    hierarchyRole: "build",
+    ...CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS.build,
     defaultRole: "implementation",
   },
   orchestrator: {
@@ -221,25 +299,9 @@ export const BUILTIN_ENVIRONMENT_TEMPLATES: Readonly<
     name: "Orchestrator",
     description:
       "Coordinator profile with eager delegation tools and full child-template spawning authority.",
-    builtIn: true,
-    mode: "allowlist",
-    mcpServers: [],
-    devaToolkits: {
-      orchestrator: "eager",
-      thread: "deferred",
-      project: "deferred",
-      worktree: "deferred",
-      pullRequests: "deferred",
-      issues: "deferred",
-      attachment: "deferred",
-      coordinatorQueues: "deferred",
-      events: "deferred",
-      html: "deferred",
-      message: "eager",
-    },
-    skills: { allowlist: [], tags: ["orchestration"], includeNativeSkills: true },
-    suppressNativeMcps: false,
-    allowChildTemplates: "all",
+    ...orchestratorProfile,
+    hierarchyRole: "orch",
+    ...CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS.orch,
     defaultRole: "general",
   },
   "browser-qa": {
@@ -264,6 +326,8 @@ export const BUILTIN_ENVIRONMENT_TEMPLATES: Readonly<
     },
     suppressNativeMcps: true,
     allowChildTemplates: "attenuated",
+    hierarchyRole: "test",
+    ...CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS.test,
     defaultRole: "test",
   },
   research: {
@@ -271,19 +335,48 @@ export const BUILTIN_ENVIRONMENT_TEMPLATES: Readonly<
     name: "Research",
     description:
       "Lean read-focused research profile with deferred issue, PR, and HTML rendering toolkits.",
-    builtIn: true,
-    mode: "allowlist",
-    mcpServers: [],
-    devaToolkits: {
-      issues: "deferred",
-      pullRequests: "deferred",
-      html: "deferred",
-      message: "eager",
-    },
-    skills: { allowlist: [], tags: ["research"], includeNativeSkills: false },
-    suppressNativeMcps: true,
-    allowChildTemplates: "attenuated",
+    ...researchProfile,
+    hierarchyRole: "research",
+    ...CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS.research,
     defaultRole: "research",
+  },
+  owner: {
+    ...orchestratorProfile,
+    id: "owner",
+    name: "Owner",
+    description: "Coordinates projects with full child-template spawning authority.",
+    hierarchyRole: "owner",
+    ...CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS.owner,
+    defaultRole: "general",
+  },
+  fix: {
+    ...coderProfile,
+    id: "fix",
+    name: "Fix",
+    description: "Investigates and fixes defects with coding and testing tools.",
+    hierarchyRole: "fix",
+    ...CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS.fix,
+    defaultRole: "implementation",
+  },
+  review: {
+    ...researchProfile,
+    id: "review",
+    name: "Review",
+    description: "Reviews pull requests and issues with review skills.",
+    hierarchyRole: "review",
+    ...CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS.review,
+    defaultRole: "review",
+    skills: { ...researchProfile.skills, tags: ["review"] },
+  },
+  plan: {
+    ...researchProfile,
+    id: "plan",
+    name: "Plan",
+    description: "Plans changes with issue and pull request context.",
+    hierarchyRole: "plan",
+    ...CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS.plan,
+    defaultRole: "design",
+    skills: { ...researchProfile.skills, tags: ["planning"] },
   },
 };
 

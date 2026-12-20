@@ -1,3 +1,8 @@
+import {
+  formatTemplateTitleWithPrefix,
+  resolveTemplateTitlePrefix,
+  resolveTemplateHierarchyRole,
+} from "@deva/shared/environmentTemplates";
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@deva/client-runtime/errors";
@@ -28,6 +33,7 @@ import {
 import { isUsageLimitsCommand } from "@deva/shared/usageLimits";
 import { isSkillReloadCommand } from "@deva/client-runtime/providerSkills";
 import {
+  type EnvironmentTemplate,
   AuthOrchestrationOperateScope,
   type ComposerContextRecord,
   DEFAULT_MODEL,
@@ -233,6 +239,7 @@ type TimelineFollow = ReturnType<typeof useTimelineFollow>;
 
 interface ComposerSendInput {
   readonly workspaceMissing?: boolean;
+  readonly effectiveTemplate: EnvironmentTemplate;
   readonly environmentId: EnvironmentId;
   readonly routeThreadKey: string;
   readonly currentRouteThreadKeyRef: { readonly current: string | null };
@@ -440,6 +447,7 @@ export function useComposerSend(input: ComposerSendInput) {
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const clearComposerDraftContent = useComposerDraftStore((store) => store.clearComposerContent);
   const sendToMultipleModels = useMultipleModelSend({
+    effectiveTemplate: input.effectiveTemplate,
     environmentId,
     routeThreadKey,
     currentRouteThreadKeyRef,
@@ -1611,7 +1619,12 @@ export function useComposerSend(input: ComposerSendInput) {
       composerRef.current?.resetCursorState();
     }
 
-    const title = deriveComposerSendTitle(sendSnapshot, m);
+    const naming = { template: input.effectiveTemplate };
+    const hierarchyRole = resolveTemplateHierarchyRole(naming);
+    const title = formatTemplateTitleWithPrefix(
+      deriveComposerSendTitle(sendSnapshot, m),
+      isLocalDraftThread ? resolveTemplateTitlePrefix(naming) : undefined,
+    );
     const threadCreateModelSelection = createModelSelection(
       ctxSelectedModelSelection.instanceId,
       ctxSelectedModel || activeProjectDefaultModelSelection?.model || DEFAULT_MODEL,
@@ -1697,6 +1710,7 @@ export function useComposerSend(input: ComposerSendInput) {
               ...(isLocalDraftThread
                 ? {
                     createThread: {
+                      ...(hierarchyRole === undefined ? {} : { hierarchyRole }),
                       projectId: activeProject.id,
                       title,
                       modelSelection: threadCreateModelSelection,

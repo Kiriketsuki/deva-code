@@ -11,6 +11,8 @@ import {
   type ProviderSuppressionSupport,
 } from "@deva/contracts";
 import {
+  resolveTemplateTitlePreview,
+  CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS,
   estimateTemplateStartupBudget,
   resolveTemplateToolkitVisibility,
   suggestCustomTemplateId,
@@ -46,6 +48,7 @@ import { toastManager } from "../ui/toast";
 import {
   DEVA_TOOLKIT_META,
   PROVIDER_SUPPRESSION_ORDER,
+  TEMPLATE_HIERARCHY_ROLE_OPTIONS,
   TEMPLATE_ROLE_OPTIONS,
   createBlankTemplateDraft,
   createClonedTemplateDraft,
@@ -166,6 +169,9 @@ function TemplateEditorForm({
   const [failure, setFailure] = useState<string | null>(null);
 
   const liveTemplate = templateFromDraft(draft);
+  const naming = resolveTemplateTitlePreview({ template: liveTemplate });
+  const roleDefaults =
+    draft.hierarchyRole && CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS[draft.hierarchyRole];
   const liveBudget = estimateTemplateStartupBudget({
     template: liveTemplate,
     configuredMcpServerNames,
@@ -376,6 +382,89 @@ function TemplateEditorForm({
             />
           </Field>
 
+          <fieldset className="grid gap-3">
+            <legend className="mb-2 text-sm font-medium">
+              <T>Thread naming</T>
+            </legend>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-2">
+                <Label render={<span />}>
+                  <T>Default hierarchy role</T>
+                </Label>
+                <Select
+                  disabled={readOnly}
+                  value={draft.hierarchyRole ?? "__none__"}
+                  onValueChange={(next) =>
+                    update({
+                      hierarchyRole:
+                        TEMPLATE_HIERARCHY_ROLE_OPTIONS.find((option) => option.value === next)
+                          ?.value ?? null,
+                    })
+                  }
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Default hierarchy role`}>
+                    <SelectValue>
+                      {m(
+                        TEMPLATE_HIERARCHY_ROLE_OPTIONS.find(
+                          (option) => option.value === draft.hierarchyRole,
+                        )?.label ?? msg("None"),
+                      )}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="__none__">
+                      <T>None</T>
+                    </SelectItem>
+                    {TEMPLATE_HIERARCHY_ROLE_OPTIONS.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {m(option.label)}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+              <Field
+                label={
+                  <span id={`${formId}-prefix`}>
+                    <T>Title prefix</T>
+                  </span>
+                }
+                problem={problem?.field === "titlePrefix" ? problem : undefined}
+              >
+                <Input
+                  disabled={readOnly}
+                  placeholder={roleDefaults?.titlePrefix ?? ""}
+                  aria-labelledby={`${formId}-prefix`}
+                  value={draft.titlePrefix}
+                  aria-invalid={problem?.field === "titlePrefix"}
+                  onChange={(event) => update({ titlePrefix: event.target.value })}
+                />
+              </Field>
+            </div>
+            <Field
+              label={
+                <span id={`${formId}-pattern`}>
+                  <T>Title pattern</T>
+                </span>
+              }
+              problem={problem?.field === "titlePattern" ? problem : undefined}
+            >
+              <Input
+                disabled={readOnly}
+                placeholder={
+                  roleDefaults?.titlePattern ??
+                  CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS.build?.titlePattern
+                }
+                aria-labelledby={`${formId}-pattern`}
+                value={draft.titlePattern}
+                aria-invalid={problem?.field === "titlePattern"}
+                onChange={(event) => update({ titlePattern: event.target.value })}
+              />
+            </Field>
+            {naming.preview ? (
+              <p className="break-words text-xs text-muted-foreground">{gt`Title preview: ${{ title: naming.preview }}`}</p>
+            ) : null}
+          </fieldset>
           <Field
             label={<T>Starter prompt</T>}
             problem={problem?.field === "starterPrompt" ? problem : undefined}
@@ -903,6 +992,9 @@ function ProblemMessage({ problem }: { readonly problem: TemplateDraftProblem })
   if (problem.field === "description") {
     return <T>Description must be 500 characters or fewer.</T>;
   }
+  if (problem.field === "titlePrefix") return <T>Title prefix must be 32 characters or fewer.</T>;
+  if (problem.field === "titlePattern")
+    return <T>Title pattern must be 120 characters or fewer.</T>;
   if (problem.field === "starterPrompt") {
     return <T>Starter prompt must be 2,000 characters or fewer.</T>;
   }

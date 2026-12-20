@@ -2,6 +2,10 @@ import {
   DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   DEVA_TOOLKIT_IDS,
   ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS,
+  type ThreadHierarchyRole,
+  ENVIRONMENT_TEMPLATE_TITLE_PREFIX_MAX_CHARS,
+  ENVIRONMENT_TEMPLATE_TITLE_PATTERN_MAX_CHARS,
+  THREAD_HIERARCHY_ROLES,
   EnvironmentTemplateId,
   PROVIDER_TEMPLATE_SUPPRESSION_MATRIX,
   type AllowChildTemplates,
@@ -15,6 +19,7 @@ import {
   type ServerProvider,
   type ThreadToolOverrides,
   isBuiltInEnvironmentTemplateId,
+  isLegacyOverridableBuiltInEnvironmentTemplateId,
 } from "@deva/contracts";
 import {
   DEVA_TOOLKIT_TOOLS,
@@ -147,6 +152,25 @@ export const DEVA_TOOLKIT_META: ReadonlyArray<DevaToolkitMeta> = [
   },
 ];
 
+const HIERARCHY_ROLE_LABELS: Readonly<Record<ThreadHierarchyRole, string | Msg>> = {
+  owner: msg("Owner"),
+  orch: msg("Orchestrator"),
+  build: msg("Build"),
+  fix: msg("Fix"),
+  test: msg("Test"),
+  review: msg("Review"),
+  diagnose: msg("Diagnose"),
+  plan: msg("Plan"),
+  research: msg("Research"),
+  ops: msg("Ops"),
+  scratch: msg("Scratch"),
+  worker: msg("Worker"),
+  custom: msg("Custom"),
+};
+export const TEMPLATE_HIERARCHY_ROLE_OPTIONS = THREAD_HIERARCHY_ROLES.map((value) => ({
+  value,
+  label: HIERARCHY_ROLE_LABELS[value],
+}));
 export const TEMPLATE_ROLE_OPTIONS: ReadonlyArray<{
   readonly value: EnvironmentTemplateRole;
   readonly label: string | Msg;
@@ -185,6 +209,9 @@ export interface TemplateEditorDraft {
   readonly childPolicyKind: ChildTemplatesPolicyKind;
   readonly explicitChildTemplateIds: ReadonlyArray<string>;
   readonly defaultRole: EnvironmentTemplateRole | null;
+  readonly hierarchyRole: ThreadHierarchyRole | null;
+  readonly titlePrefix: string;
+  readonly titlePattern: string;
   readonly starterPrompt: string;
   readonly defaultProviderModel?: EnvironmentTemplateDefaultProviderModel | undefined;
 }
@@ -196,6 +223,8 @@ export type TemplateDraftProblem =
       readonly reason: "empty" | "invalid-format" | "built-in" | "duplicate";
     }
   | { readonly field: "description"; readonly reason: "too-long" }
+  | { readonly field: "titlePattern"; readonly reason: "too-long" }
+  | { readonly field: "titlePrefix"; readonly reason: "too-long" }
   | { readonly field: "starterPrompt"; readonly reason: "too-long" };
 
 /** Formats a startup budget estimate as `~X tokens · Y KB`. */
@@ -311,6 +340,9 @@ export function draftFromTemplate(template: EnvironmentTemplate): TemplateEditor
       ? [...template.allowChildTemplates]
       : [],
     defaultRole: template.defaultRole ?? null,
+    hierarchyRole: template.hierarchyRole ?? null,
+    titlePrefix: template.titlePrefix ?? "",
+    titlePattern: template.titlePattern ?? "",
     starterPrompt: template.starterPrompt ?? "",
     ...(template.defaultProviderModel === undefined
       ? {}
@@ -338,6 +370,9 @@ export function createBlankTemplateDraft(existingIds: ReadonlySet<string>): Temp
     childPolicyKind: "attenuated",
     explicitChildTemplateIds: [],
     defaultRole: null,
+    hierarchyRole: null,
+    titlePrefix: "",
+    titlePattern: "",
     starterPrompt: "",
   };
 }
@@ -370,7 +405,15 @@ export function validateTemplateDraft(
   const trimmedId = draft.id.trim();
   if (trimmedId.length === 0) return { field: "id", reason: "empty" };
   if (!isValidTemplateId(trimmedId)) return { field: "id", reason: "invalid-format" };
-  if (isBuiltInEnvironmentTemplateId(trimmedId)) return { field: "id", reason: "built-in" };
+  if (
+    isBuiltInEnvironmentTemplateId(trimmedId) &&
+    !(
+      mode === "edit" &&
+      existingIds.has(trimmedId) &&
+      isLegacyOverridableBuiltInEnvironmentTemplateId(trimmedId)
+    )
+  )
+    return { field: "id", reason: "built-in" };
   if (mode === "create" && existingIds.has(trimmedId)) {
     return { field: "id", reason: "duplicate" };
   }
@@ -378,6 +421,10 @@ export function validateTemplateDraft(
   if (draft.description.trim().length > 500) {
     return { field: "description", reason: "too-long" };
   }
+  if (draft.titlePrefix.trim().length > ENVIRONMENT_TEMPLATE_TITLE_PREFIX_MAX_CHARS)
+    return { field: "titlePrefix", reason: "too-long" };
+  if (draft.titlePattern.trim().length > ENVIRONMENT_TEMPLATE_TITLE_PATTERN_MAX_CHARS)
+    return { field: "titlePattern", reason: "too-long" };
   if (draft.starterPrompt.trim().length > ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS) {
     return { field: "starterPrompt", reason: "too-long" };
   }
@@ -401,6 +448,8 @@ export function templateFromDraft(draft: TemplateEditorDraft): EnvironmentTempla
         : draft.explicitChildTemplateIds;
 
   const starterPrompt = draft.starterPrompt.trim();
+  const titlePrefix = draft.titlePrefix.trim();
+  const titlePattern = draft.titlePattern.trim();
 
   return {
     id: draft.id.trim(),
@@ -421,6 +470,9 @@ export function templateFromDraft(draft: TemplateEditorDraft): EnvironmentTempla
       ? {}
       : { defaultProviderModel: draft.defaultProviderModel }),
     ...(draft.defaultRole !== null ? { defaultRole: draft.defaultRole } : {}),
+    ...(draft.hierarchyRole ? { hierarchyRole: draft.hierarchyRole } : {}),
+    ...(titlePrefix ? { titlePrefix } : {}),
+    ...(titlePattern ? { titlePattern } : {}),
     ...(starterPrompt.length > 0 ? { starterPrompt } : {}),
   };
 }
