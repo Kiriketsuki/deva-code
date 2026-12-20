@@ -1683,17 +1683,22 @@ function AgentMessageFoldHeader(props: {
   readonly senderThreadId?: ThreadId;
   /** A linked environment's sender title, for when this client cannot reach it. */
   readonly senderTitle?: string;
+  readonly systemEvent?: boolean;
   readonly summary: string;
   readonly expanded: boolean;
   readonly onToggle: () => void;
   readonly iconSubtleColor: ColorValue;
 }) {
   const senderShellTitle = useQuietThreadShellSelector(
-    props.senderThreadId ? scopeThreadRef(props.environmentId, props.senderThreadId) : null,
+    !props.systemEvent && props.senderThreadId
+      ? scopeThreadRef(props.environmentId, props.senderThreadId)
+      : null,
     selectShellTitle,
   );
   const gt = useGT();
-  const label = senderShellTitle || props.senderTitle?.trim() || gt`Agent`;
+  const label = props.systemEvent
+    ? "Deva Code"
+    : senderShellTitle || props.senderTitle?.trim() || gt`Agent`;
   return (
     <Pressable
       accessibilityRole="button"
@@ -1710,19 +1715,19 @@ function AgentMessageFoldHeader(props: {
       }}
     >
       <SymbolView
-        name="bubble.left.and.bubble.right"
+        name={props.systemEvent ? "bolt.horizontal.circle" : "bubble.left.and.bubble.right"}
         size={14}
         weight="medium"
-        tintColorClassName="accent-user-bubble-foreground-muted"
+        tintColor={props.iconSubtleColor}
         type="monochrome"
       />
       <Text
         numberOfLines={1}
-        className="max-w-[50%] shrink-0 font-t3-medium text-sm text-user-bubble-foreground-muted"
+        className="max-w-[50%] shrink-0 font-t3-medium text-sm text-foreground-muted"
       >
         {label}
       </Text>
-      <Text numberOfLines={1} className="min-w-0 shrink text-sm text-user-bubble-foreground">
+      <Text numberOfLines={1} className="min-w-0 shrink text-sm text-foreground-secondary">
         {props.summary}
       </Text>
       <ThreadDisclosureChevron
@@ -2603,7 +2608,13 @@ function renderFeedEntry(
     if (isUser) {
       const enterAnimated = isFreshTimestamp(message.createdAt);
       const bubbleContentMaxWidth = props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2;
-      const foldRowId = presentation.attribution === "agent" ? `agent:${message.id}` : null;
+      const isSystemEvent = presentation.attribution === "t3code";
+      const foldRowId =
+        presentation.attribution === "agent"
+          ? `agent:${message.id}`
+          : isSystemEvent
+            ? `system:${message.id}`
+            : null;
       // A linked environment's agent sent it from a thread there.
       const senderRef =
         message.linkedSender ??
@@ -2663,14 +2674,12 @@ function renderFeedEntry(
       return (
         <Animated.View
           // A prompt sits close to its own response; the answer's margin separates turns.
-          className={cn("items-end", props.userMessageGrouping.groupedWithNext ? "mb-1" : "mb-2")}
+          className={cn(
+            foldRowId !== null ? "items-start" : "items-end",
+            props.userMessageGrouping.groupedWithNext ? "mb-1" : "mb-2",
+          )}
           {...(enterAnimated ? { entering: FadeInDown.duration(220) } : {})}
         >
-          {presentation.attribution === "t3code" ? (
-            <Text className="mb-1 pr-1 font-t3-medium text-2xs text-foreground-muted opacity-60">
-              {m(msg("Sent by Deva Code"))}
-            </Text>
-          ) : null}
           {mediaAttachments.length + pendingMedia.length > 0 ? (
             <View
               className={hasBubble ? "mb-2" : undefined}
@@ -2718,9 +2727,14 @@ function renderFeedEntry(
           ) : null}
           {hasBubble ? (
             <View
-              className="min-w-0 rounded-[20px]"
+              className={cn(
+                "min-w-0",
+                foldRowId !== null
+                  ? "rounded-2xl border border-border/60 bg-subtle"
+                  : "rounded-[20px]",
+              )}
               style={{
-                backgroundColor: voiceOnly ? undefined : userBubbleColor,
+                ...(foldRowId === null && !voiceOnly ? { backgroundColor: userBubbleColor } : null),
                 maxWidth: props.duoColumns ? "85%" : props.userBubbleMaxWidth,
                 ...(!bubbleBodyVisible
                   ? null
@@ -2736,12 +2750,15 @@ function renderFeedEntry(
                   environmentId={senderRef?.environmentId ?? props.environmentId}
                   senderThreadId={senderRef?.threadId}
                   {...(message.linkedSender ? { senderTitle: message.linkedSender.title } : {})}
+                  systemEvent={isSystemEvent}
                   summary={composerFileLinksToPlainText(
                     replaceComposerContextReferences(renderedText, (ref) => ref.label)
                       .split(/\r?\n/)
                       .find((line) => line.trim().length > 0)
                       ?.trim() ?? "",
-                  ).trim()}
+                  )
+                    .replace(/\s+\[[a-z0-9_.-]+\]$/i, "")
+                    .trim()}
                   expanded={foldExpanded}
                   onToggle={() => props.onToggleWorkRow(foldRowId, entry.id)}
                   iconSubtleColor={iconSubtleColor}

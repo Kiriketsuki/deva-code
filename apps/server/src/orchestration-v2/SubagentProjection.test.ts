@@ -98,6 +98,33 @@ function taskFixture() {
   return { projection: { ...projection, runs: [run] }, run };
 }
 
+it("strips parent hierarchy parent, role, and group pin from subagent children", () => {
+  const grandparentId = ThreadId.make("thread:grandparent-owner");
+  const parent: OrchestrationV2AppThread = {
+    ...makeParentThread(),
+    hierarchyParentThreadId: grandparentId,
+    hierarchyRole: "orch",
+    groupPinnedAt: parentCreatedAt,
+  };
+  const child = makeSubagentChildThread({
+    parentThread: parent,
+    childThreadId: ThreadId.make("thread:subagent-child"),
+    parentNodeId: NodeId.make("node:delegated-task"),
+    activeProviderThreadId: null,
+    providerInstanceId: parentProviderInstanceId,
+    modelSelection: parentModelSelection,
+    title: "Child",
+    now: childCreatedAt,
+    createdBy: "agent",
+    creationSource: "mcp",
+  });
+  assert.strictEqual(child.hierarchyParentThreadId, undefined);
+  assert.strictEqual(child.hierarchyRole, undefined);
+  assert.strictEqual(child.groupPinnedAt, undefined);
+  assert.strictEqual(child.lineage.parentThreadId, parent.id);
+  assert.strictEqual(child.lineage.relationshipToParent, "subagent");
+});
+
 it("starts a subagent child with none of the parent's issue links", () => {
   const parent: OrchestrationV2AppThread = {
     ...makeParentThread(),
