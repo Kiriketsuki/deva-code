@@ -2,9 +2,9 @@
 
 Deva Code supports multi-machine work and mobile access across three remote transports:
 
-1. **Self-hosted relay ([`infra/relay`](../infra/relay/README.md))** — Run the Node relay server on your own VPS with Docker or Node 24+ (or as a Cloudflare Worker), mint bearer JWTs with `--mint-token`, and connect hosts and phones without Clerk.
-2. **Cloudflare Tunnel (`cloudflared`)** — Expose a host over outbound HTTPS/tunnel connections (`--publish-only` or managed tunnel config).
-3. **Tailscale and direct peer links** — Connect directly over a tailnet or LAN (`vp run dev --share`, Tailscale routes, or desktop SSH/peer links) so servers coordinate and hand off work across machines.
+1. **Self-hosted relay ([`infra/relay`](../infra/relay/README.md))**. Run the relay on your VPS with Docker or Node 24+, or as a Cloudflare Worker. Use `--mint-token` to create bearer JWTs and connect hosts and phones without Clerk.
+2. **Cloudflare Tunnel (`cloudflared`)**. Expose a host over outbound HTTPS connections with `--publish-only` or a managed tunnel.
+3. **Tailscale and direct peer links**. Connect over a tailnet or LAN with `vp run dev --share`, Tailscale routes, or desktop SSH and peer links. Servers can then coordinate work across machines.
 
 For a direct connection, use the address and port in the host's pairing URL. Deva Code defaults to port `3783`. If you changed the port or Deva Code selected another available port, update any saved address or manual tunnel target.
 
@@ -23,7 +23,7 @@ Open **Settings -> Environments**, pick the environment, and check **Details** t
 
 ### The host's tunnel is offline
 
-The relay could not reach the host's tunnel (the host is asleep/offline, Deva Code is stopped, or outbound port 7844 is blocked).
+The relay could not reach the host's tunnel. The host may be asleep or offline, Deva Code may have stopped, or a firewall may block outbound port 7844.
 
 1. Confirm the host is awake and running Deva Code.
 2. Run `deva connect status` on the host.
@@ -38,7 +38,7 @@ The relay could not reach the host's tunnel (the host is asleep/offline, Deva Co
 
 ### The tunnel works but Deva Code does not answer
 
-The tunnel is running, but the local Deva Code server did not respond on `127.0.0.1` (crashed, starting up, port changed, or `DEVA_HOST` bound only a non-loopback IP).
+The tunnel works, but the local Deva Code server did not respond on `127.0.0.1`. Check whether the server crashed, still needs time to start, changed ports, or uses a non-loopback address through `DEVA_HOST`.
 
 Restart Deva Code on the host (`deva service restart` for a background service) and run `deva connect status`.
 
@@ -50,7 +50,7 @@ The configured relay or tunnel address failed DNS, TLS, connection, or timed out
 2. Check DNS, VPN, or proxy settings (wait for stale DNS caches to expire).
 3. If the host link changed, toggle the relay connection off and on in **Settings -> Access**, or run `deva connect link` and restart the server.
 
-### This device can't reach the relay
+### This device cannot reach the relay
 
 The failure happens between the client device and the relay:
 
@@ -81,5 +81,5 @@ Update Deva Code on the host machine to match the client wire version.
 | `environment_link_limit_exceeded` / tunnel limit | Remove an unused linked host or raise `DEFAULT_MAX_TUNNELS` on your self-hosted relay, then restart.                 |
 | `auth_invalid` / `invalid_bearer`                | Mint a new token with `--mint-token` or re-link the host, then restart the server.                                   |
 | Expired or invalid link proof                    | Sync system clocks on both machines, update Deva Code, and restart.                                                  |
-| HTTP 403 (unrecognized)                          | Approve pending devices if approval is enabled; otherwise check proxies, reverse proxy headers, or Cloudflare rules. |
-| HTTP 408, 429, or 5xx                            | Temporary error; retry shortly or inspect relay logs.                                                                |
+| HTTP 403 (unrecognized)                          | Approve pending devices if approval is enabled. Otherwise check proxies, reverse proxy headers, or Cloudflare rules. |
+| HTTP 408, 429, or 5xx                            | Temporary error. Retry shortly or inspect relay logs.                                                                |
