@@ -26,6 +26,8 @@ Open the pairing URL printed by the dev runner (the bare origin does not authent
 
 ## Running Dev Servers
 
+The packaged desktop app and CLI server default to port `3783`. Set `DEVA_PORT` to choose another port. The CLI flag `--port` takes precedence over `DEVA_PORT`. The dev runner selects separate ports.
+
 - `vp run dev` (server + web), `vp run dev:desktop` (Electron), `vp run dev:server`, `vp run dev:web`. See [apps/mobile/README.md](../apps/mobile/README.md) for mobile.
 - To load a trusted worktree frontend inside an already open desktop app, run `vp run dev:web` in that worktree and paste its local URL into **View -> Use Custom Frontend...**.
 - Pass flags directly after the task name (for example `vp run dev --home-dir /tmp/deva-dev`).

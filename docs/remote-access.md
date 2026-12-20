@@ -6,6 +6,8 @@ Deva Code supports multi-machine work and mobile access across three remote tran
 2. **Cloudflare Tunnel (`cloudflared`)** — Expose a host over outbound HTTPS/tunnel connections (`--publish-only` or managed tunnel config).
 3. **Tailscale and direct peer links** — Connect directly over a tailnet or LAN (`vp run dev --share`, Tailscale routes, or desktop SSH/peer links) so servers coordinate and hand off work across machines.
 
+For a direct connection, use the address and port in the host's pairing URL. Deva Code defaults to port `3783`. If you changed the port or Deva Code selected another available port, update any saved address or manual tunnel target.
+
 See [05_remote.md](./internals/05_remote.md) and [04_environment-auth.md](./internals/04_environment-auth.md) for protocol and auth details.
 
 ## Troubleshooting

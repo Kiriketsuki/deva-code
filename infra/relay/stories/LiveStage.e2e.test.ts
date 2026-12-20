@@ -324,7 +324,7 @@ const runLiveRelayE2e = Effect.fn("LiveStage.runLiveRelayE2e")(function* (rawBas
           wsBaseUrl: `${baseUrl.replace(/^https:/u, "wss:")}/placeholder`,
           providerKind: "cloudflare_tunnel",
         },
-        origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+        origin: { localHttpHost: "127.0.0.1", localHttpPort: 3783 },
         scopes: ["managed_tunnels"],
       },
       { typ: RELAY_LINK_PROOF_TYP },
