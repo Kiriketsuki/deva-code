@@ -1,12 +1,13 @@
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
+  type MessageId,
   type ScopedThreadRef,
   type ThreadConstitutionSummary,
   type ThreadId,
 } from "@deva/contracts";
 import { contextMenuSourceOf } from "~/contextMenuSource";
-import { scopeThreadRef } from "@deva/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@deva/client-runtime/environment";
 import {
   resolveProjectDisplayTitle,
   selectProjectGroupingSettings,
@@ -64,8 +65,11 @@ import { Button } from "../ui/button";
 import { DescendantActivityPopover } from "../topology/DescendantActivityPopover";
 import { ThreadConstitutionBadge } from "./ThreadConstitutionBadge";
 import { SwarmHeaderPill } from "./SwarmHeaderPill";
+import { ThreadCommsPopover } from "./ThreadCommsPopover";
 
 interface ChatHeaderProps {
+  threadDetailRef?: ScopedThreadRef | null;
+  workflowOpeningMessageId?: MessageId | null;
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadId: ThreadId;
   activeThreadTitle: string;
@@ -102,6 +106,8 @@ function resolveRenameCommit(input: {
 }
 
 export const ChatHeader = memo(function ChatHeader({
+  threadDetailRef,
+  workflowOpeningMessageId,
   activeThreadEnvironmentId,
   activeThreadId,
   activeThreadTitle,
@@ -542,6 +548,14 @@ export const ChatHeader = memo(function ChatHeader({
           side="bottom"
           align="end"
           onSelectThread={onOpenDescendantThread ?? ((ref) => onOpenThread(ref.threadId))}
+        />
+      ) : null}
+      {threadDetailRef ? (
+        <ThreadCommsPopover
+          key={scopedThreadKey(threadDetailRef)}
+          threadDetailRef={threadDetailRef}
+          workflowOpeningMessageId={workflowOpeningMessageId ?? null}
+          onOpenThread={onOpenThread}
         />
       ) : null}
       {isServerThread && onOpenConstitution !== undefined ? (

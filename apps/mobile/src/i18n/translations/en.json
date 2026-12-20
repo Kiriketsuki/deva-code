@@ -7579,6 +7579,73 @@
       "v": "v"
     }
   ],
+  "cb70027936fd1810": ["Comms, total ", ["total"], ", errors ", ["errors"]],
+  "a98b9e398c3438cc": "Comms",
+  "e9b9744cb4396133": "Child thread",
+  "a962846abd7b0dbe": "Comms",
+  "a65ad03dda72be9a": "All",
+  "edb5d67f360eca44": "Peers",
+  "5ae7fd1fc9c3f5a9": "System",
+  "966725358431907a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 2,
+      "d": {
+        "b": {
+          "one": "peer",
+          "other": "peers"
+        },
+        "t": "p"
+      }
+    },
+    " ",
+    "· ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 4,
+      "d": {
+        "b": {
+          "one": "system event",
+          "other": "system events"
+        },
+        "t": "p"
+      }
+    },
+    " ",
+    "· ",
+    {
+      "i": 5,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 6,
+      "d": {
+        "b": {
+          "one": "internal reply",
+          "other": "internal replies"
+        },
+        "t": "p"
+      }
+    }
+  ],
+  "d63629db159f95b8": "No messages in this filter.",
+  "b6095529838a8a99": "Only human messages and replies to you appear in the main chat.",
+  "1233e13d192f04fe": "Peer",
+  "622a159ad0eabdcb": "Running",
+  "fa64a122f5d59080": "Internal reply",
+  "4d8b6c21ef2d02c6": "Error",
   "3e1325a7c4923f84": "Needs you",
   "94d9357656f20c22": ["Waiting on you · ", ["tasks"]],
   "d0a56145cb89b208": "Waiting on a subagent",
@@ -12441,6 +12508,34 @@
   "0eacc25529bfcee6": "Loading skipped activity…",
   "b305d7ec9afe74c5": "Load skipped activity",
   "ded43a280aed9f20": "Open thread",
+  "703bf8c46f927201": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 2,
+      "d": {
+        "b": {
+          "one": "work item",
+          "other": "work items"
+        },
+        "t": "p"
+      }
+    }
+  ],
+  "a1c1a1679e7559ef": "Silent turn (no reply)",
+  "1168d0b54232a485": "Failed",
+  "496f4b9a48eba645": "Completed",
+  "3828ee9951f16fb5": [
+    "Open thread ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "5097fdc4275cdf52": "Automation",
   "7635dd64bbbe10ec": "Open automation",
   "36e611becc48c0fc": "No project scripts",

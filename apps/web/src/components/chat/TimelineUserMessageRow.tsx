@@ -13,6 +13,7 @@ import {
   ThreadId,
 } from "@deva/contracts";
 import { scopeThreadRef } from "@deva/client-runtime/environment";
+import { summarizeCommsText } from "@deva/client-runtime/thread-comms";
 import {
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
@@ -459,26 +460,6 @@ function ThreadMovedRow(props: {
   );
 }
 
-function summarizeSystemEventText(text: string): string {
-  const firstLine =
-    text
-      .split(/\r?\n/)
-      .find((line) => line.trim().length > 0)
-      ?.trim() ?? "";
-  const withoutTag = firstLine.replace(/\s+\[[a-z0-9_.-]+\]$/i, "").trim();
-  const legacySettled = /^Child thread \S+ \((.+)\) settled at .+\.?$/.exec(withoutTag);
-  if (legacySettled?.[1]) {
-    return `${legacySettled[1].trim()} settled`;
-  }
-  const titledSettled = /^(.+) settled (?:\([^)]+\) )?at \d{4}-\d{2}-\d{2}T[^.\s]+\.?$/.exec(
-    withoutTag,
-  );
-  if (titledSettled?.[1]) {
-    return `${titledSettled[1].trim()} settled`;
-  }
-  return withoutTag || firstLine;
-}
-
 /** Server-originated system wakes fold into a quiet left-aligned strip instead of a user bubble. */
 function SystemEventMessageRow({
   row,
@@ -491,7 +472,7 @@ function SystemEventMessageRow({
   const [expanded, setExpanded] = useState(false);
   const revealRef = findRevealRef(() => setExpanded(true));
   const { text } = resolveUserMessagePresentation(row.message);
-  const summary = summarizeSystemEventText(text);
+  const summary = summarizeCommsText(text);
   const bodyMounted = expanded || ctx.findActive;
 
   return (
