@@ -21882,6 +21882,56 @@
       }
     ]
   ],
+  "80932cf56b913e71": [
+    "via",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "· Depth ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "d367407ed383a4d2": [
+    "via",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "425271c44e1cc867": ["Direct children · ", ["count"]],
+  "624458b7b1724a12": ["Grandchildren & deeper · ", ["count"]],
+  "33695fe45807e6bf": "Some active subagents have not loaded yet.",
+  "1b8dc9e91be7bbb4": "Waiting on another thread",
+  "27acedd8154f75d6": "Child needs attention",
+  "f35624063fce2e2b": "Working here",
+  "5ac06ab38f0d5562": "Waiting on descendants",
+  "b026ee999774771a": "This thread is waiting on another thread to finish.",
+  "757cb2a8b4a9240f": [["total"], " active · ", ["direct"], " direct · ", ["nested"], " nested"],
+  "f5edfa5d0a1d27f4": [["total"], " active"],
+  "6a1359b72c5df881": ["Child needs attention · ", ["direct"], " direct · ", ["nested"], " nested"],
+  "dff3e1f76cede12d": ["Child needs attention · ", ["total"], " active"],
+  "a66d79e57e672e94": ["Working here · ", ["direct"], " direct · ", ["nested"], " nested"],
+  "4b806da91e845678": ["Working here · ", ["total"], " active"],
+  "acef00f9fa0124ca": [
+    "Waiting on descendants · ",
+    ["direct"],
+    " direct · ",
+    ["nested"],
+    " nested"
+  ],
+  "4e1c86e2ebaa4bc0": ["Waiting on descendants · ", ["total"], " active"],
+  "2557415091fd50a4": ["Working · ", ["direct"], " direct · ", ["nested"], " nested"],
+  "04640d790615ca49": ["Working · ", ["total"], " active"],
+  "8478bbdd8924770d": ["Waiting · ", ["direct"], " direct · ", ["nested"], " nested"],
+  "6ced440baf145a2a": ["Waiting · ", ["total"], " active"],
+  "6c446ae8254eb181": ["Working · ", ["compact"]],
+  "75a2bb371eabdb6a": ["Waiting · ", ["compact"]],
   "05067e246fb1c71e": [["title"], " (", ["status"], ")"],
   "7bf80b0f25115d02": "Task",
   "60e714ac123f91fd": ["Child needs you · ", ["count"]],

@@ -3495,6 +3495,9 @@ export default function ChatView(props: ChatViewProps) {
     : EMPTY_PROVIDER_SKILLS;
   const threadFindEnabled = isServerThread && serverConfig?.threadFind === true;
   const isThreadFindActive = useThreadFindOpen(activeThreadRef, threadFindEnabled);
+  const openDescendantThread = useStableCallback((ref: ScopedThreadRef) => {
+    void onOpenRelatedThreadStable(ref.threadId, ref.environmentId);
+  });
   const openThreadFindStable = useStableCallback((threadRef: ScopedThreadRef) => {
     if (threadFindEnabled && scopedThreadKey(threadRef) === activeThreadKey) {
       openThreadFind(activeThreadKey);
@@ -4421,6 +4424,7 @@ export default function ChatView(props: ChatViewProps) {
               }
               activeProject={activeProject ?? null}
               parentThreadLink={headerParentThreadLink}
+              onOpenDescendantThread={openDescendantThread}
               onOpenThread={onOpenRelatedThreadStable}
               rightPanelOpen={inlineRightPanelOwnsTitleBar}
               // A pop-out is pinned to its thread, so its project is a label there.

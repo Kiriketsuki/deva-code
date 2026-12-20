@@ -3268,6 +3268,10 @@
   "70bba14fec24ad1c": ["Every running agent in ", ["label"], " stops."],
   "fac83bd7643624dd": ["Stop ", ["label"], "?"],
   "dbdf2bf688ab29ef": "Stop",
+  "620d1986101584c3": "Direct child",
+  "e04e27310e7294c3": ["via ", ["parent"]],
+  "33695fe45807e6bf": "Some active subagents have not loaded yet.",
+  "e54585a4d88b8fe5": "Active descendants",
   "b5f8708158e6430a": "Swarm Board",
   "abad91510c3a1ad6": [["working"], " working, ", ["waiting"], " waiting"],
   "82da957e7e4f0b27": "Could not stop workflow",
@@ -12740,8 +12744,11 @@
       }
     ]
   ],
+  "6001bf18284e077e": ["Working · ", ["count"]],
   "9bd9931c913fc285": ["Waiting · ", ["count"]],
   "436a67f9af336f99": "Waiting on PR",
+  "f6d86e60d4084b09": [["direct"], " direct · ", ["nested"], " nested"],
+  "670aeac26ee3750d": [["direct"], " direct"],
   "fdd6a5f1e20d56d1": [
     [
       "count",

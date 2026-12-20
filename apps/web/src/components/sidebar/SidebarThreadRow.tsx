@@ -170,7 +170,7 @@ import { Kbd } from "../ui/kbd";
 import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
-import { CoordinationTooltipContent } from "../topology/coordinationPresentation";
+import { DescendantActivityPopover } from "../topology/DescendantActivityPopover";
 import {
   SidebarThreadHostPressureIcon,
   SidebarThreadHostPressureLine,
@@ -1602,38 +1602,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           },
         )}`
       : null;
-  const coordinationAttentionLabel =
-    coordinationBadge === "child_needs_attention" && coordination
-      ? gt`${plural(
-          { count: coordination.attentionChildCount },
-          {
-            "=1": "Child needs you",
-            other: part`${{ count: coordination.attentionChildCount }} children need you`,
-          },
-        )}`
-      : null;
-  const coordinationWaitingTooltipHeading =
-    coordinationBadge === "waiting_on_children" && coordination && !coordinationCoveredByTasks
-      ? coordination.runningChildCount > 0
-        ? gt`${plural(
-            { count: coordination.runningChildCount },
-            {
-              one: part`Waiting on ${{ count: coordination.runningChildCount }} active child`,
-              other: part`Waiting on ${{ count: coordination.runningChildCount }} active children`,
-            },
-          )}`
-        : gt`Waiting on child threads`
-      : null;
-  const coordinationWorkingTooltipHeading =
-    coordinationBadge === "working" && coordination && !coordinationCoveredByTasks
-      ? gt`${plural(
-          { count: coordination.totalActiveChildCount },
-          {
-            one: part`Working alongside ${{ count: coordination.totalActiveChildCount }} active child`,
-            other: part`Working alongside ${{ count: coordination.totalActiveChildCount }} active children`,
-          },
-        )}`
-      : null;
+  const showDescendants =
+    coordinationBadge === "child_needs_attention" ||
+    (!coordinationCoveredByTasks &&
+      (coordinationBadge === "waiting_on_children" || coordinationBadge === "working"));
   const coordinationPrTooltip =
     coordinationBadge === "waiting_on_pr" && coordination
       ? gt`${plural(
@@ -1648,74 +1620,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const coordinationPillClassName =
     "inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-px text-3xs leading-tight font-medium tabular-nums";
   const hierarchyChildrenPill =
-    coordination && coordinationAttentionLabel ? (
-      <SharedTooltipTrigger
-        render={
-          <span
-            role="img"
-            aria-label={coordinationAttentionLabel}
-            data-testid="sidebar-coordination-pill"
-            data-coordination-status="child_needs_attention"
-            className={cn(coordinationPillClassName, "bg-warning/15 text-warning-foreground")}
-          />
-        }
-        side="top"
-        label={
-          <CoordinationTooltipContent
-            heading={coordinationAttentionLabel}
-            activeChildren={coordination.activeChildren}
-          />
-        }
-      >
-        <CircleAlertIcon aria-hidden className="size-2.5 shrink-0" />
-        <span aria-hidden>{Math.max(1, coordination.attentionChildCount)}</span>
-      </SharedTooltipTrigger>
-    ) : coordination && coordinationWaitingTooltipHeading ? (
-      <SharedTooltipTrigger
-        render={
-          <span
-            role="img"
-            aria-label={coordinationWaitingTooltipHeading}
-            data-testid="sidebar-coordination-pill"
-            data-coordination-status="waiting_on_children"
-            className={cn(coordinationPillClassName, "bg-info/12 text-info-foreground")}
-          />
-        }
-        side="top"
-        label={
-          <CoordinationTooltipContent
-            heading={coordinationWaitingTooltipHeading}
-            activeChildren={coordination.activeChildren}
-          />
-        }
-      >
-        <ClockIcon aria-hidden className="size-2.5 shrink-0" />
-        {coordination.runningChildCount > 0 ? (
-          <span aria-hidden>{coordination.runningChildCount}</span>
-        ) : null}
-      </SharedTooltipTrigger>
-    ) : coordination && coordinationWorkingTooltipHeading ? (
-      <SharedTooltipTrigger
-        render={
-          <span
-            role="img"
-            aria-label={coordinationWorkingTooltipHeading}
-            data-testid="sidebar-coordination-pill"
-            data-coordination-status="working"
-            className={cn(coordinationPillClassName, "bg-info/12 text-info-foreground")}
-          />
-        }
-        side="top"
-        label={
-          <CoordinationTooltipContent
-            heading={coordinationWorkingTooltipHeading}
-            activeChildren={coordination.activeChildren}
-          />
-        }
-      >
-        <GitForkIcon aria-hidden className="size-2.5 shrink-0" />
-        <span aria-hidden>{coordination.totalActiveChildCount}</span>
-      </SharedTooltipTrigger>
+    coordination && showDescendants ? (
+      <DescendantActivityPopover
+        variant="sidebar"
+        coordination={coordination}
+        side="right"
+        align="start"
+        onSelectThread={props.onThreadActivate}
+      />
     ) : coordinationPrTooltip ? (
       <SharedTooltipTrigger
         render={

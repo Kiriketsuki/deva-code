@@ -56,9 +56,12 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { ComposerTemplatePickerConfig } from "./CompactComposerControlsMenu";
 import { ChatHeaderTemplateBadge } from "./TemplatePickerControl";
 import { answererAction } from "@deva/client-runtime/state/thread-constitution";
+import type { ThreadCoordinationState } from "@deva/client-runtime/state/thread-topology";
 import { threadConstitutionEnvironment } from "~/state/threadConstitution";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { useThreadCoordination } from "../../state/threadCoordination";
 import { Button } from "../ui/button";
+import { DescendantActivityPopover } from "../topology/DescendantActivityPopover";
 import { ThreadConstitutionBadge } from "./ThreadConstitutionBadge";
 import { SwarmHeaderPill } from "./SwarmHeaderPill";
 
@@ -70,6 +73,8 @@ interface ChatHeaderProps {
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
   parentThreadLink: { threadId: ThreadId; title: string } | null;
+  coordination?: ThreadCoordinationState | null | undefined;
+  onOpenDescendantThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
   onOpenThread: (threadId: ThreadId) => void;
   rightPanelOpen: boolean;
   /** Omitted where the project is a plain label: a thread pop-out starts no threads. */
@@ -105,6 +110,8 @@ export const ChatHeader = memo(function ChatHeader({
   activeProject,
   parentThreadLink,
   onOpenThread,
+  coordination,
+  onOpenDescendantThread,
   rightPanelOpen,
   onNewThreadInProject,
   onOpenProjectSettings,
@@ -154,6 +161,10 @@ export const ChatHeader = memo(function ChatHeader({
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
   const [collapseParentTitle, setCollapseParentTitle] = useState(false);
   const activeThreadRef = scopeThreadRef(activeThreadEnvironmentId, activeThreadId);
+  const liveCoordination = useThreadCoordination(
+    isServerThread && coordination === undefined ? activeThreadRef : null,
+  );
+  const activity = coordination === undefined ? liveCoordination : coordination;
   const canOperateThread = useEnvironmentScope(
     activeThreadEnvironmentId,
     AuthOrchestrationOperateScope,
@@ -519,6 +530,19 @@ export const ChatHeader = memo(function ChatHeader({
         <Button variant="ghost" size="sm" onClick={handleAnswerer}>
           {action === "ask" ? gt`Ask` : gt`Hand off to Owner`}
         </Button>
+      ) : null}
+      {isServerThread &&
+      activity &&
+      (activity.status === "child_needs_attention" ||
+        activity.status === "waiting_on_children" ||
+        (activity.status === "working" && activity.totalActiveChildCount > 0)) ? (
+        <DescendantActivityPopover
+          coordination={activity}
+          variant="header"
+          side="bottom"
+          align="end"
+          onSelectThread={onOpenDescendantThread ?? ((ref) => onOpenThread(ref.threadId))}
+        />
       ) : null}
       {isServerThread && onOpenConstitution !== undefined ? (
         <ThreadConstitutionBadge

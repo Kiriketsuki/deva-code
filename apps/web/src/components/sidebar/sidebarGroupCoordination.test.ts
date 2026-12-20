@@ -27,6 +27,13 @@ function key(thread: EnvironmentThreadShell): string {
 function unloadedAttention(count: number): ThreadCoordinationState {
   return {
     status: "child_needs_attention",
+    ownWorking: false,
+    directRunningCount: 0,
+    nestedRunningCount: 0,
+    directAttentionCount: count,
+    nestedAttentionCount: 0,
+    directActiveCount: count,
+    nestedActiveCount: 0,
     runningChildCount: 0,
     attentionChildCount: count,
     totalActiveChildCount: count,
@@ -38,6 +45,13 @@ function unloadedAttention(count: number): ThreadCoordinationState {
 function unloadedRunning(count: number): ThreadCoordinationState {
   return {
     status: "waiting_on_children",
+    ownWorking: false,
+    directRunningCount: count,
+    nestedRunningCount: 0,
+    directAttentionCount: 0,
+    nestedAttentionCount: 0,
+    directActiveCount: count,
+    nestedActiveCount: 0,
     runningChildCount: count,
     attentionChildCount: 0,
     totalActiveChildCount: count,
