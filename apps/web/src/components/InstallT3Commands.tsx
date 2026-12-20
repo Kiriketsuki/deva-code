@@ -6,7 +6,7 @@ import { CommandBlock } from "./CommandBlock";
 const RELEASES_URL = "https://github.com/Kiriketsuki/deva-code/releases";
 
 /**
- * Setup steps for another computer: install `t3`, then run `command`.
+ * Setup steps for another computer: install `deva`, then run `command`.
  */
 export function InstallT3Commands({
   command,
@@ -19,7 +19,7 @@ export function InstallT3Commands({
     <div className={cn("space-y-2", className)}>
       <p className="text-xs text-muted-foreground">
         <T>
-          Install <code className="font-mono">t3</code> from{" "}
+          Install <code className="font-mono">deva</code> from{" "}
           <a className="underline" href={RELEASES_URL} target="_blank" rel="noopener noreferrer">
             GitHub Releases
           </a>{" "}
@@ -29,9 +29,9 @@ export function InstallT3Commands({
       <CommandBlock command={command} />
       <p className="text-xs text-muted-foreground">
         <T>
-          Skip the install if you already have <code className="font-mono">t3</code>. If{" "}
-          <code className="font-mono">t3</code> is not found after installing, add its bin folder to
-          your PATH.
+          Skip the install if you already have <code className="font-mono">deva</code>. If{" "}
+          <code className="font-mono">deva</code> is not found after installing, add its bin folder
+          to your PATH.
         </T>
       </p>
     </div>

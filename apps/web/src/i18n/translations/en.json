@@ -7294,39 +7294,6 @@
   "c65de112b48a66ed": "Add pairing link",
   "bc8ab792af1d656f": "Run on your computer:",
   "0ba14e4e920cfa00": "Or download the desktop app",
-  "f53120f2b384a65c": [
-    "Install ",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "t3"
-    },
-    " from",
-    " ",
-    {
-      "t": "a",
-      "i": 2,
-      "c": "GitHub Releases"
-    },
-    " ",
-    "or your built workspace, then run:"
-  ],
-  "b6b367c92c67ed4e": [
-    "Skip the install if you already have ",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "t3"
-    },
-    ". If",
-    " ",
-    {
-      "t": "code",
-      "i": 2,
-      "c": "t3"
-    },
-    " is not found after installing, add its bin folder to your PATH."
-  ],
   "ba27e7c4e7a7e907": "Unable to open keybindings file",
   "36c667ef3056f8c7": "Unknown error opening file.",
   "72a2da9567734e5e": [
@@ -12738,8 +12705,8 @@
   "6241613a3f318352": "Open the Control UI, then + and Plugins, and choose Add MCP server.",
   "32d4f2bfe10b233d": "Paste the URL, and choose Streamable HTTP and OAuth.",
   "5788fa069068d1f3": "Select Sign in for it under Settings → MCP.",
-  "b1452506ac0b94fd": "Add t3code under mcp_servers in ~/.hermes/config.yaml, with the URL and auth: oauth.",
-  "42134b796d771b20": "Run hermes mcp login t3code.",
+  "c2b883278426efb3": "Add deva-code under mcp_servers in ~/.hermes/config.yaml, with the URL and auth: oauth.",
+  "7242d455470b2a0b": "Run hermes mcp login deva-code.",
   "6ab787ab74ebe25a": "On a remote host, paste the final URL back when asked.",
   "e6f1128f8a926ccc": "Add a remote MCP server with OAuth.",
   "40c30cb1f107e528": ["Copy URL and open ", ["app"]],
@@ -13086,7 +13053,7 @@
     "in this terminal."
   ],
   "9d9b9624c7bd95df": "Other folders",
-  "cf0f6af764c149e2": [
+  "dd6b4dd7264500e5": [
     "Added to ",
     {
       "i": 1,
@@ -13097,16 +13064,16 @@
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "deva"
     },
     "."
   ],
-  "aa11fcec9c893353": [
+  "74831143844c8425": [
     "Use ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "deva"
     },
     " from any terminal. Adds one line to",
     " ",
@@ -15946,6 +15913,39 @@
   "cb9105e20d7e0ad5": "Local database",
   "9da545e375236629": "Linked machine",
   "f07e4bfa72233f44": "Provider sessions",
+  "cba075e2128c0e8f": [
+    "Install ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "deva"
+    },
+    " from",
+    " ",
+    {
+      "t": "a",
+      "i": 2,
+      "c": "GitHub Releases"
+    },
+    " ",
+    "or your built workspace, then run:"
+  ],
+  "1797c8df1b453649": [
+    "Skip the install if you already have ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "deva"
+    },
+    ". If",
+    " ",
+    {
+      "t": "code",
+      "i": 2,
+      "c": "deva"
+    },
+    " is not found after installing, add its bin folder to your PATH."
+  ],
   "cc8e87df9bd2d18f": [
     "Checking ",
     {
@@ -16021,8 +16021,8 @@
     ["path"],
     ", which is not on your PATH yet. Add its folder to your PATH to run `deva`."
   ],
-  "9fcba6ab75be131d": "Remove",
-  "5a7141d30e272792": "Install",
+  "43168e8426909a16": "Remove",
+  "30c3679e6f5e81a1": "Install",
   "e1a304bf7c2b8eb1": "API key",
   "8257030da7a4ad4e": "Model",
   "a875ca0320fde4a2": "ChatGPT account",

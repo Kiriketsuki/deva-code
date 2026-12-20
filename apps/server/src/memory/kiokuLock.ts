@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Kioku locks need raw file descriptors and OS byte-range locks.
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
 import * as Duration from "effect/Duration";
@@ -47,10 +48,13 @@ interface NativeLockHandle {
 
 type OpenNativeLock = (filePath: string) => NativeLockHandle;
 
+// A single-executable server resolves packages on disk only through `require`.
+const requireForKoffi = NodeModule.createRequire(import.meta.url);
+
 let nativeOpener: Promise<OpenNativeLock> | undefined;
 
 async function loadWindowsOpener(): Promise<OpenNativeLock> {
-  const koffi = await import("koffi");
+  const koffi = requireForKoffi("koffi") as typeof import("koffi");
   const kernel32 = koffi.load("kernel32.dll");
   const overlapped = koffi.struct("KiokuOverlapped", {
     Internal: "uintptr_t",
@@ -148,7 +152,7 @@ const POSIX_LIBC_NAMES: Record<string, ReadonlyArray<string>> = {
 };
 
 async function loadPosixOpener(platform: NodeJS.Platform): Promise<OpenNativeLock> {
-  const koffi = await import("koffi");
+  const koffi = requireForKoffi("koffi") as typeof import("koffi");
   let flockFn: ((fd: number, operation: number) => number) | null = null;
   for (const name of POSIX_LIBC_NAMES[platform] ?? POSIX_LIBC_NAMES.linux!) {
     try {
