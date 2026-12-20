@@ -12,6 +12,7 @@ vi.mock("../../scripts/lib/public-config.ts", () => ({
         EXPO_PUBLIC_HOSTED_APP_URL: process.env.EXPO_PUBLIC_HOSTED_APP_URL,
         EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY,
         EXPO_PUBLIC_CLERK_RELYING_PARTY: process.env.EXPO_PUBLIC_CLERK_RELYING_PARTY,
+        DEVA_EAS_PROJECT_ID: process.env.DEVA_EAS_PROJECT_ID,
       }).filter(([, value]) => value !== undefined),
     ),
 }));
@@ -66,4 +67,21 @@ it("includes hosted app and Clerk domains only when explicitly configured", asyn
   expect(config.android?.intentFilters?.[0]?.data).toEqual([
     { scheme: "https", host: "deva.example.com", pathPrefix: "/threads/" },
   ]);
+});
+
+// expo-observe's Android module throws at startup without a project ID, which left a black screen (#78).
+it.each(["development", "preview", "production"])(
+  "always ships an EAS project ID for APP_VARIANT=%j",
+  async (variant) => {
+    const config = await loadConfig(variant);
+    expect(config.extra?.eas?.projectId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
+  },
+);
+
+it("lets DEVA_EAS_PROJECT_ID replace the default EAS project ID", async () => {
+  vi.stubEnv("DEVA_EAS_PROJECT_ID", " 11111111-2222-4333-8444-555555555555 ");
+  const config = await loadConfig("production");
+  expect(config.extra?.eas?.projectId).toBe("11111111-2222-4333-8444-555555555555");
 });

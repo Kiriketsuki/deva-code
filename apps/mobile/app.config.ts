@@ -25,6 +25,12 @@ const observeEndpointUrl = repoEnv.DEVA_RELAY_URL?.trim()
   ? new URL("/v1/mobile/observe", repoEnv.DEVA_RELAY_URL.trim()).toString()
   : "https://observe.invalid";
 
+// expo-observe's Android module throws at startup without `extra.eas.projectId`, so every build ships
+// one, as upstream does (#78). This ID belongs to the fork, and no EAS project uses it. Observe sends
+// only to the relay endpoint above. Set DEVA_EAS_PROJECT_ID to use a real EAS project instead.
+const DEFAULT_EAS_PROJECT_ID = "d7a44663-1ece-413f-bb5c-6686f571275e";
+const easProjectId = repoEnv.DEVA_EAS_PROJECT_ID?.trim() || DEFAULT_EAS_PROJECT_ID;
+
 const fromRepoRoot = (relativePath: string) => `../../${relativePath}`;
 const androidAdaptiveForeground = "./assets/android-icon-foreground.png";
 
@@ -534,7 +540,7 @@ const config: ExpoConfig = {
       tracesToken: repoEnv.EXPO_PUBLIC_OTLP_TRACES_TOKEN ?? null,
     },
     eas: {
-      ...(repoEnv.DEVA_EAS_PROJECT_ID ? { projectId: repoEnv.DEVA_EAS_PROJECT_ID } : {}),
+      projectId: easProjectId,
       observe: { endpointUrl: observeEndpointUrl },
     },
   },
