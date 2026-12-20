@@ -10,6 +10,7 @@ import {
   AuthDiagnosticsReadScope,
   AuthOrchestrationReadScope,
   AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
   AuthRelayConfigureScope,
   AuthStandardClientScopes,
   AuthTerminalOperateScope,
@@ -619,23 +620,56 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
   );
 });
 
-type AuthorizedClientsHeaderActionProps = {
+type PairingLinkActionProps = {
   environmentId: EnvironmentId;
   onPairingLinkCreated: (result: AuthPairingCredentialResult) => void;
-  clientSessions: ReadonlyArray<ServerClientSessionRecord> | null;
-  isRevokingOtherClients: boolean;
-  onRevokeOtherClients: () => void;
   delegatableScopes: ReadonlyArray<AuthEnvironmentScope>;
 };
 
+type AuthorizedClientsHeaderActionProps = PairingLinkActionProps & {
+  clientSessions: ReadonlyArray<ServerClientSessionRecord> | null;
+  isRevokingOtherClients: boolean;
+  onRevokeOtherClients: () => void;
+};
+
 export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHeaderAction({
-  environmentId,
-  onPairingLinkCreated,
   clientSessions,
   isRevokingOtherClients,
   onRevokeOtherClients,
-  delegatableScopes,
+  ...pairing
 }: AuthorizedClientsHeaderActionProps) {
+  const gt = useGT();
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      <Button
+        size="xs-multiline"
+        className="max-w-full"
+        variant="outline"
+        onClick={() => openUseInAnotherApp(pairing.environmentId)}
+      >
+        <PlugIcon className="size-3" />
+        <T>Use in another app (MCP)</T>
+      </Button>
+      <Button
+        size="xs-multiline"
+        className="max-w-full"
+        variant="destructive-outline"
+        disabled={isRevokingOtherClients || !canRevokeOtherClients(clientSessions)}
+        onClick={() => void onRevokeOtherClients()}
+      >
+        {isRevokingOtherClients ? gt`Revoking…` : gt`Revoke others`}
+      </Button>
+      <PairingLinkAction {...pairing} />
+    </div>
+  );
+});
+
+export function PairingLinkAction({
+  environmentId,
+  onPairingLinkCreated,
+  delegatableScopes,
+  phone = false,
+}: PairingLinkActionProps & { readonly phone?: boolean }) {
   const gt = useGT();
   const m = useMessages();
   const pairingDenial = managedCapabilityDenial(
@@ -653,7 +687,24 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
     ...AuthStandardClientScopes,
   ]);
   const selectedScopes = pairingScopes.filter((scope) => delegatableScopes.includes(scope));
+  const standardScopes = AuthStandardClientScopes.filter((scope) =>
+    delegatableScopes.includes(scope),
+  );
+  const readOnlyScopes = [
+    AuthOrchestrationReadScope,
+    AuthFilesystemReadScope,
+    AuthDiagnosticsReadScope,
+    AuthTerminalReadScope,
+  ].filter((scope) => delegatableScopes.includes(scope));
+  const matchesPreset = (preset: ReadonlyArray<AuthGrantScope>) =>
+    preset.length > 0 &&
+    preset.length === selectedScopes.length &&
+    preset.every((scope) => selectedScopes.includes(scope));
+  const isReadOnly = matchesPreset(readOnlyScopes);
+  const isStandard = !isReadOnly && matchesPreset(standardScopes);
   const terminalSelected = selectedScopes.includes(AuthTerminalOperateScope);
+  const filesWritable = selectedScopes.includes(AuthFilesystemWriteScope);
+  const canGrantAccess = selectedScopes.includes(AuthAccessWriteScope);
   const relayAdminSelected = selectedScopes.includes(AuthRelayConfigureScope);
   const [isCreatingPairingLink, setIsCreatingPairingLink] = useState(false);
 
@@ -662,14 +713,14 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
     if (!open) {
       pairingDialogSessionRef.current += 1;
       setPairingLabel("");
-      setPairingScopes(
-        AuthStandardClientScopes.filter((scope) => delegatableScopes.includes(scope)),
-      );
+      setPairingScopes(standardScopes);
     }
   };
 
   const handleCreatePairingLink = async () => {
     if (
+      isCreatingPairingLink ||
+      pairingDenial !== undefined ||
       selectedScopes.length === 0 ||
       !readEnvironmentScope(environmentId, AuthAccessWriteScope) ||
       !selectedScopes.every((scope) => readEnvironmentScope(environmentId, scope))
@@ -708,70 +759,52 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
     setPairingScopes((current) => togglePairingScopeSelection(current, scope, checked));
   };
 
+  const trigger = phone ? (
+    <Button size="sm-multiline" variant="default" disabled={pairingDenial !== undefined}>
+      <T>Review permissions</T>
+    </Button>
+  ) : (
+    <Button
+      size="xs-multiline"
+      className="max-w-full"
+      variant="default"
+      disabled={pairingDenial !== undefined}
+    >
+      <PlusIcon className="size-3" />
+      <T>Create link</T>
+    </Button>
+  );
   return (
-    <div className="flex flex-wrap items-center justify-end gap-2">
-      <Button
-        size="xs-multiline"
-        className="max-w-full"
-        variant="outline"
-        onClick={() => openUseInAnotherApp(environmentId)}
-      >
-        <PlugIcon className="size-3" />
-        <T>Use in another app (MCP)</T>
-      </Button>
-      <Button
-        size="xs-multiline"
-        className="max-w-full"
-        variant="destructive-outline"
-        disabled={isRevokingOtherClients || !canRevokeOtherClients(clientSessions)}
-        onClick={() => void onRevokeOtherClients()}
-      >
-        {isRevokingOtherClients ? gt`Revoking…` : gt`Revoke others`}
-      </Button>
+    <>
       {pairingDenial !== undefined ? (
-        <ManagedControl reason={pairingDenial}>
-          <Button size="xs-multiline" className="max-w-full" variant="default" disabled>
-            <PlusIcon className="size-3" />
-            <T>Create link</T>
-          </Button>
-        </ManagedControl>
+        <ManagedControl reason={pairingDenial}>{trigger}</ManagedControl>
       ) : null}
       <Dialog
         open={dialogOpen && pairingDenial === undefined}
         onOpenChange={handlePairingDialogOpenChange}
       >
-        {pairingDenial === undefined ? (
-          <DialogTrigger
-            render={
-              <Button size="xs-multiline" className="max-w-full" variant="default">
-                <PlusIcon className="size-3" />
-                <T>Create link</T>
-              </Button>
-            }
-          />
-        ) : null}
+        {pairingDenial === undefined ? <DialogTrigger render={trigger} /> : null}
         <DialogPopup className="max-w-md">
           <DialogHeader>
             <DialogTitle>
-              <T>Create pairing link</T>
+              {phone ? gt`Choose phone permissions` : gt`Create pairing link`}
             </DialogTitle>
             <DialogDescription>
               <T>
-                Generate a one-time link that another device can use to pair with this backend as an
-                authorized client.
+                Anyone who uses this one-time link gets the permissions you select. Keep it private.
               </T>
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
             <label className="block">
               <span className="mb-1.5 block text-xs font-medium text-foreground">
-                <T>Client label (optional)</T>
+                {phone ? gt`Phone name (optional)` : gt`Client label (optional)`}
               </span>
               <Input
                 data-broadcast-field
                 value={pairingLabel}
                 onChange={(event) => setPairingLabel(event.target.value)}
-                placeholder={gt`e.g. Living room iPad`}
+                placeholder={phone ? gt`My phone` : gt`e.g. Living room iPad`}
                 dir="auto"
                 disabled={isCreatingPairingLink}
                 autoFocus
@@ -784,49 +817,64 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
               />
             </label>
             <section className="space-y-3">
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-xs font-medium text-foreground">
                     <T>Permissions</T>
                   </h3>
                   <p className="text-xs text-muted-foreground">
-                    <T>Limit what the paired client can do.</T>
+                    {phone
+                      ? gt`Choose a preset or change individual permissions.`
+                      : gt`Limit what the paired client can do.`}
                   </p>
                 </div>
-                <div className="flex gap-1">
+                <div className="flex flex-wrap gap-1">
                   <Button
                     size="xs"
-                    variant="outline"
-                    disabled={isCreatingPairingLink}
-                    onClick={() =>
-                      setPairingScopes(
-                        [
-                          AuthOrchestrationReadScope,
-                          AuthFilesystemReadScope,
-                          AuthDiagnosticsReadScope,
-                          AuthTerminalReadScope,
-                        ].filter((scope) => delegatableScopes.includes(scope)),
-                      )
-                    }
+                    variant={isReadOnly ? "secondary" : "outline"}
+                    aria-pressed={isReadOnly}
+                    disabled={isCreatingPairingLink || readOnlyScopes.length === 0}
+                    onClick={() => setPairingScopes(readOnlyScopes)}
                   >
+                    {isReadOnly ? <CheckIcon aria-hidden /> : null}
                     <T>Read only</T>
                   </Button>
                   <Button
                     size="xs"
-                    variant="outline"
-                    disabled={isCreatingPairingLink}
-                    onClick={() =>
-                      setPairingScopes(
-                        AuthStandardClientScopes.filter((scope) =>
-                          delegatableScopes.includes(scope),
-                        ),
-                      )
-                    }
+                    variant={isStandard ? "secondary" : "outline"}
+                    aria-pressed={isStandard}
+                    disabled={isCreatingPairingLink || standardScopes.length === 0}
+                    onClick={() => setPairingScopes(standardScopes)}
                   >
+                    {isStandard ? <CheckIcon aria-hidden /> : null}
                     {gt({ context: "standard permission preset" })`Standard`}
                   </Button>
                 </div>
               </div>
+              {phone && (filesWritable || terminalSelected || canGrantAccess) ? (
+                <div className="text-xs text-warning" role="status">
+                  <p>
+                    <T>Check these permissions before sharing</T>
+                  </p>
+                  <ul className="mt-1 list-disc ps-4">
+                    {filesWritable ? (
+                      <li>
+                        <T>Edit files on this computer.</T>
+                      </li>
+                    ) : null}
+                    {terminalSelected ? (
+                      <li>
+                        <T>Run terminal commands.</T>
+                      </li>
+                    ) : null}
+                    {canGrantAccess ? (
+                      <li>
+                        <T>Give or remove access for other devices.</T>
+                      </li>
+                    ) : null}
+                  </ul>
+                </div>
+              ) : null}
               <div className="divide-y divide-border/60 rounded-lg border border-input bg-muted/25">
                 {PAIRING_SCOPE_OPTIONS.filter(({ scope }) => delegatableScopes.includes(scope)).map(
                   ({ scope, title, description }) => (
@@ -866,7 +914,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
                 <p className="text-xs text-destructive">
                   <T>Select at least one permission.</T>
                 </p>
-              ) : selectedScopes.includes(AuthAccessWriteScope) ? (
+              ) : !phone && canGrantAccess ? (
                 <p className="text-xs text-warning">
                   <T>This client can create or revoke access for other devices.</T>
                 </p>
@@ -877,7 +925,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
             <Button
               variant="outline"
               disabled={isCreatingPairingLink}
-              onClick={() => setDialogOpen(false)}
+              onClick={() => handlePairingDialogOpenChange(false)}
             >
               <T>Cancel</T>
             </Button>
@@ -890,9 +938,9 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
           </DialogFooter>
         </DialogPopup>
       </Dialog>
-    </div>
+    </>
   );
-});
+}
 
 type PairingClientsListProps = {
   servedByEnvironment: boolean;

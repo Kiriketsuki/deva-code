@@ -1086,10 +1086,21 @@ const SETTINGS_SEARCH_ITEMS = [
     desktopOnly: true,
   },
   {
+    id: "connect-phone",
+    title: msg("Connect my phone"),
+    to: "/settings/access",
+    environmentOnly: true,
+    searchTerms: [
+      msg(
+        "pair phone pairing scan QR code create link same Wi-Fi wifi wi fi mobile tablet iPhone iPad iOS Android",
+      ),
+    ],
+  },
+  {
     id: "mobile-app",
     title: msg("Mobile app"),
     to: "/settings/about",
-    searchTerms: [msg("phone tablet iPhone iPad iOS Android QR pairing")],
+    searchTerms: [msg("phone tablet iPhone iPad iOS Android")],
   },
   {
     id: "welcome-page",

@@ -11,9 +11,13 @@ export function MobileAppSettingsRow() {
   return (
     <SettingsRow
       {...searchableSetting("mobile-app")}
-      description={gt`Connect your phone via QR code or direct address over LAN, Tailscale, Cloudflare Tunnel, or a self-hosted relay.`}
+      description={gt`Use Sharing & access to create a one-time link. Scan its QR code in Add environment on your phone.`}
       control={
-        <Button size="sm" variant="outline" render={<Link to="/settings/access" />}>
+        <Button
+          size="sm"
+          variant="outline"
+          render={<Link to="/settings/access" hash="connect-phone" hashScrollIntoView={false} />}
+        >
           <T>Open pairing</T>
         </Button>
       }

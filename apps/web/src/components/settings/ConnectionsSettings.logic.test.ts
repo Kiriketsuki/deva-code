@@ -4,6 +4,7 @@ import type { ServerClientSessionRecord } from "~/environments/primary";
 import {
   endpointDefaultPreferenceKey,
   isCloudflareTunnelEndpoint,
+  isPhoneLanEndpoint,
   isServerNetworkAccessible,
   resolveAdvertisedEndpointPairingUrl,
   resolveCurrentOriginPairingUrl,
@@ -45,11 +46,43 @@ describe("resolveCurrentOriginPairingUrl", () => {
   it.each([
     ["t3code://app/settings/connections", null],
     ["http://127.0.0.1:3774/settings", null],
+    ["http://127.0.0.2:3774/settings", null],
+    ["http://0.0.0.0:3774/settings", null],
+    ["http://[::]:3774/settings", null],
+    ["about:blank", null],
     ["http://t3.localhost:3773/settings/connections", null],
     ["http://t3.localhost.:3773/settings", null],
     ["https://host.example.ts.net/settings", "https://host.example.ts.net/pair#token=abc"],
   ])("from %s", (href, expected) => {
     expect(resolveCurrentOriginPairingUrl("abc", href)).toBe(expected);
+  });
+});
+
+describe("isPhoneLanEndpoint", () => {
+  const local = {
+    id: "desktop-lan:http://192.168.1.18:3773",
+    label: "Local network",
+    httpBaseUrl: "http://192.168.1.18:3773",
+    wsBaseUrl: "ws://192.168.1.18:3773",
+    provider: { id: "desktop-core", label: "Desktop", kind: "core", isAddon: false },
+    source: "desktop-core",
+    reachability: "lan",
+    compatibility: { hostedHttpsApp: "mixed-content-blocked", desktopApp: "compatible" },
+    status: "available",
+  } as const;
+
+  it("offers only usable local addresses, even when another route is the default", () => {
+    const endpoints = [
+      { ...local, reachability: "private-network", isDefault: true },
+      { ...local, reachability: "public" },
+      { ...local, reachability: "loopback" },
+      { ...local, httpBaseUrl: "http://studio.localhost:3773" },
+      { ...local, httpBaseUrl: "unavailable" },
+      { ...local, status: "unavailable" },
+      { ...local, status: "unknown" },
+      local,
+    ] as const;
+    expect(endpoints.filter(isPhoneLanEndpoint)).toEqual([local]);
   });
 });
 

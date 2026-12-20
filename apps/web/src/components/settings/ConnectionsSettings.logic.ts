@@ -480,10 +480,8 @@ export function resolveAdvertisedEndpointPairingUrl(
   return resolveDesktopPairingUrl(endpoint.httpBaseUrl, credential);
 }
 
-export function resolveCurrentOriginPairingUrl(
-  credential: string,
-  currentHref: string = window.location.href,
-): string | null {
+function pairingTarget(currentHref: string): URL | null {
+  if (!URL.canParse("/pair", currentHref)) return null;
   const url = new URL("/pair", currentHref);
   // The packaged desktop window loads from t3code://app, which no other device can open.
   if ((url.protocol !== "http:" && url.protocol !== "https:") || isLoopbackHostname(url.hostname)) {
@@ -491,7 +489,33 @@ export function resolveCurrentOriginPairingUrl(
   }
   // Every `.localhost` name resolves to loopback (RFC 6761), so it names the scanning device.
   if (/(?:^|\.)localhost\.?$/u.test(url.hostname)) return null;
-  return setPairingTokenOnUrl(url, credential).toString();
+  if (
+    url.hostname === "0.0.0.0" ||
+    url.hostname === "[::]" ||
+    /^127(?:\.\d+){3}$/u.test(url.hostname)
+  )
+    return null;
+  return url;
+}
+
+export function canPairFromCurrentOrigin(currentHref: string = window.location.href): boolean {
+  return pairingTarget(currentHref) !== null;
+}
+
+export function isPhoneLanEndpoint(endpoint: AdvertisedEndpoint): boolean {
+  return (
+    endpoint.reachability === "lan" &&
+    endpoint.status === "available" &&
+    canPairFromCurrentOrigin(endpoint.httpBaseUrl)
+  );
+}
+
+export function resolveCurrentOriginPairingUrl(
+  credential: string,
+  currentHref: string = window.location.href,
+): string | null {
+  const url = pairingTarget(currentHref);
+  return url ? setPairingTokenOnUrl(url, credential).toString() : null;
 }
 
 export function isHostedAppPairingUrl(value: string): boolean {

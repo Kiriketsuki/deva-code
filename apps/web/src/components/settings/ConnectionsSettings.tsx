@@ -13,7 +13,7 @@ import {
   PinOffIcon,
 } from "lucide-react";
 import { useAtom, useAtomValue } from "@effect/atom-react";
-import { Fragment, type ReactNode, useState } from "react";
+import { Fragment, type ReactNode, useRef, useState } from "react";
 import { T, useGT, useMessages, Var, plural, part } from "gt-react";
 import {
   AuthAccessReadScope,
@@ -40,6 +40,7 @@ import {
   squashAtomCommandFailure,
 } from "@deva/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 
 import { isPinnedSectionBoundary } from "../../hooks/useEnvironmentPin";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
@@ -54,6 +55,9 @@ import {
 import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
 import { useAccessEnvironment } from "./useAccessEnvironment";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
+import { PhonePairingGuide, type PhonePairingStep } from "./PhonePairingGuide";
+import { isHostedStaticApp } from "../../hostedPairing";
+import { useBroadcastModeEnabled } from "../../hooks/useBroadcastMode";
 import { ManagedByOrganization } from "../ManagedPolicy";
 import { LocalEnvironmentSetting } from "./LocalEnvironmentSetting";
 import { useSearchableSetting } from "./settingsSearch";
@@ -152,6 +156,8 @@ import {
   toDesktopPairingLinkRecord,
   toDesktopClientSessionRecord,
   selectPairingEndpoint,
+  canPairFromCurrentOrigin,
+  isPhoneLanEndpoint,
   isServerNetworkAccessible,
   isTailscaleHttpsEndpoint,
   endpointDefaultPreferenceKey,
@@ -159,6 +165,7 @@ import {
 import {
   AdvertisedEndpointListRow,
   AuthorizedClientsHeaderAction,
+  PairingLinkAction,
   NetworkAccessDescription,
   PairingClientsList,
 } from "./AuthorizedClientsSettings";
@@ -296,6 +303,7 @@ function ConnectionsSettingsContent({
   const gt = useGT();
   const m = useMessages();
   const desktopBridge = window.desktopBridge;
+  const broadcasting = useBroadcastModeEnabled();
   const { environments } = useEnvironments();
   const primaryEnvironment = usePrimaryEnvironment();
   const peerLinkHosts = usePeerLinkHosts();
@@ -377,10 +385,18 @@ function ConnectionsSettingsContent({
   const [createdPairingCredentials, setCreatedPairingCredentials] = useState<
     ReadonlyMap<string, string>
   >(() => new Map());
-  const [newestPairingLinkId, setNewestPairingLinkId] = useState<string | null>(null);
-  const handlePairingLinkCreated = (created: AuthPairingCredentialResult) => {
+  const [newestPairing, setNewestPairing] = useState<{
+    id: string;
+    phone: boolean;
+    expiresAt: number;
+  } | null>(null);
+  const handlePairingLinkCreated = (created: AuthPairingCredentialResult, phone = false) => {
     setCreatedPairingCredentials((current) => new Map(current).set(created.id, created.credential));
-    setNewestPairingLinkId(created.id);
+    setNewestPairing({
+      id: created.id,
+      phone,
+      expiresAt: DateTime.toEpochMillis(created.expiresAt),
+    });
   };
   const [revokingDesktopPairingLinkId, setRevokingDesktopPairingLinkId] = useState<string | null>(
     null,
@@ -445,6 +461,7 @@ function ConnectionsSettingsContent({
   const [tailscaleServePortInput, setTailscaleServePortInput] = useState(
     String(DEFAULT_TAILSCALE_SERVE_PORT),
   );
+  const networkDialogReturnTarget = useRef<HTMLElement | null>(null);
   const [pendingDesktopServerExposureMode, setPendingDesktopServerExposureMode] = useState<
     DesktopServerExposureState["mode"] | null
   >(null);
@@ -549,6 +566,8 @@ function ConnectionsSettingsContent({
 
   const handleDesktopServerExposureChange = async (checked: boolean) => {
     if (
+      !canManageLocalBackend ||
+      (checked && remoteClientsDenial !== undefined) ||
       !desktopBridge ||
       primaryEnvironmentId === null ||
       !readEnvironmentScope(primaryEnvironmentId, AuthEnvironmentMaintainScope)
@@ -962,6 +981,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       checked={desktopServerExposureState?.mode === "network-accessible"}
       disabled={!desktopServerExposureState || isUpdatingDesktopServerExposure}
       onCheckedChange={(checked) => {
+        networkDialogReturnTarget.current = null;
         setPendingDesktopServerExposureMode(checked ? "network-accessible" : "local-only");
       }}
       aria-label={gt`Enable network access`}
@@ -1435,21 +1455,23 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
     </SettingsRow>
   );
   const newestPairingLink = visibleDesktopPairingLinks.find(
-    (pairingLink) => pairingLink.id === newestPairingLinkId,
+    (pairingLink) => pairingLink.id === newestPairing?.id,
   );
+  const phoneLanEndpoints = visibleDesktopNetworkAdvertisedEndpoints.filter(isPhoneLanEndpoint);
   const renderPairingClientsList = (
     pairingLinks: typeof visibleDesktopPairingLinks,
     clientSessions: typeof desktopClientSessions,
+    phone = false,
   ) => (
     <PairingClientsList
       servedByEnvironment={isPrimaryAccess}
-      endpointUrl={desktopServerExposureState?.endpointUrl}
-      endpoints={visibleDesktopAdvertisedEndpoints}
-      defaultEndpointKey={defaultDesktopAdvertisedEndpointKey}
+      endpointUrl={phone ? null : desktopServerExposureState?.endpointUrl}
+      endpoints={phone ? phoneLanEndpoints : visibleDesktopAdvertisedEndpoints}
+      defaultEndpointKey={phone ? null : defaultDesktopAdvertisedEndpointKey}
       isLoading={isLoadingDesktopAccessManagement}
       pairingLinks={pairingLinks}
       createdPairingCredentials={createdPairingCredentials}
-      sharedPairingLinkId={newestPairingLinkId}
+      sharedPairingLinkId={newestPairing?.phone === phone ? newestPairing.id : null}
       clientSessions={clientSessions}
       revokingPairingLinkId={revokingDesktopPairingLinkId}
       revokingClientSessionId={revokingDesktopClientSessionId}
@@ -1487,7 +1509,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             }
           />
         ) : desktopServerExposureState ? (
-          gt`Limited to this machine.`
+          gt`Only this computer can use the local server. Turn on Network access to pair over Wi-Fi.`
         ) : (
           gt`Loading…`
         )
@@ -1510,7 +1532,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           : isLocalBackendNetworkAccessible
             ? gt`Remote access is already configured. Change network exposure where the server starts.`
             : currentAuthPolicy === "loopback-browser"
-              ? gt`Only this machine can connect. Restart with a non-loopback host for remote pairing.`
+              ? gt`Only this computer can connect. Change Network access on the computer that runs Deva Code.`
               : gt`Network exposure information is unavailable.`
       }
       control={
@@ -1528,10 +1550,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             }
             label={
               <>
-                <T>
-                  Network exposure changes restart the backend and must be controlled where the
-                  server process is launched.
-                </T>
+                <T>Change Network access where you started Deva Code. This restarts the server.</T>
               </>
             }
           />
@@ -1558,6 +1577,123 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
     />
   ) : null;
   const accessPolicy = accessServerConfig?.managedPolicy;
+  const accessDenial = managedCapabilityDenial(accessPolicy, "remoteClients", m);
+  const phonePairingStep = (environmentId: EnvironmentId): PhonePairingStep => {
+    if (isUpdatingDesktopServerExposure) {
+      return {
+        kind: "notice",
+        message: gt`Restarting Deva Code. Wait for the computer to reconnect.`,
+      };
+    }
+    if (accessEnvironment?.connection.phase !== "connected") {
+      return {
+        kind: "notice",
+        message: gt`This computer is offline. Reconnect it in Environments before pairing a phone.`,
+      };
+    }
+    if (accessDenial !== undefined) {
+      return { kind: "notice", message: accessDenial };
+    }
+    if (broadcasting) {
+      return {
+        kind: "notice",
+        message: gt`Turn off Broadcast mode before showing a private pairing code.`,
+      };
+    }
+    if (!isPrimaryAccess) {
+      return {
+        kind: "notice",
+        message: gt`Open Deva Code on the selected computer. Go to Settings, then Sharing & access, and choose Connect my phone.`,
+      };
+    }
+    if (accessSessionState.isPending && !accessSessionState.data) {
+      return { kind: "notice", message: gt`Checking your permissions…` };
+    }
+    if (accessSessionState.hasError) {
+      return {
+        kind: "notice",
+        message: gt`Could not check your permissions. Reconnect to this computer and try again.`,
+      };
+    }
+    if (!canReadAccess || !canWriteAccess || !currentSessionScopes?.length) {
+      return {
+        kind: "notice",
+        message: gt`Pairing here requires permission to view and manage devices. Ask someone with both permissions to create the link.`,
+      };
+    }
+    if (desktopBridge) {
+      if (!canManageLocalBackend) {
+        return {
+          kind: "notice",
+          message: gt`Ask someone who manages this computer to check Network access and create a pairing link.`,
+        };
+      }
+      if (desktopNetworkAccess.isPending) {
+        return { kind: "notice", message: gt`Checking network access…` };
+      }
+      if (!desktopServerExposureState || desktopNetworkAccess.error) {
+        return {
+          kind: "retry",
+          message: gt`Could not check Network access on this computer.`,
+          retry: refreshDesktopNetworkAccessState,
+        };
+      }
+      if (!isLocalBackendNetworkAccessible) {
+        return {
+          kind: "enable",
+          failed: desktopServerExposureMutationError !== null,
+          enable: (guide) => {
+            networkDialogReturnTarget.current = guide;
+            setPendingDesktopServerExposureMode("network-accessible");
+          },
+        };
+      }
+      if (phoneLanEndpoints.length === 0) {
+        return {
+          kind: "retry",
+          message: gt`Network access is on, but this computer has no local address yet. Check your Wi-Fi connection.`,
+          retry: refreshDesktopNetworkAccessState,
+        };
+      }
+    } else if (isHostedStaticApp() || !canPairFromCurrentOrigin()) {
+      return {
+        kind: "notice",
+        message: gt`Your phone cannot use this browser address. Open a server address your phone can reach, or use Sharing & access in the desktop app.`,
+      };
+    }
+    if (authAccessChanges.error) {
+      return {
+        kind: "retry",
+        message: gt`Could not load links for this computer. Check the connection and try again.`,
+        retry: authAccessChanges.refresh,
+      };
+    }
+    if (authAccessChanges.data?.type !== "snapshot") {
+      return { kind: "notice", message: gt`Loading pairing links…` };
+    }
+    return {
+      kind: "ready",
+      sameNetwork: Boolean(desktopBridge),
+      review: (
+        <PairingLinkAction
+          phone
+          environmentId={environmentId}
+          delegatableScopes={currentSessionScopes}
+          onPairingLinkCreated={(created) => handlePairingLinkCreated(created, true)}
+        />
+      ),
+      created: newestPairing?.phone
+        ? {
+            id: newestPairing.id,
+            expiresAt: newestPairing.expiresAt,
+            link: newestPairingLink
+              ? renderPairingClientsList([newestPairingLink], [], true)
+              : null,
+            onDone: () => setNewestPairing(null),
+          }
+        : null,
+    };
+  };
   const previewTunnelDenial =
     managedCapabilityDenial(accessPolicy, "previewTunnel", m) ??
     (accessPolicy !== undefined && isManagedSettingPath(accessPolicy, "enablePreviewTunnel")
@@ -1633,6 +1769,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 <ManagedByOrganization policy={accessServerConfig.managedPolicy} />
               </div>
             ) : null}
+            <PhonePairingGuide step={phonePairingStep(accessEnvironmentId)} />
             {canManageLocalBackend ? (
               <SettingsRow
                 title={gt`Version`}
@@ -1747,7 +1884,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
               id="authorized-clients"
               title={gt`Authorized clients`}
               collapsedContent={
-                canReadAccess && newestPairingLink
+                canReadAccess && newestPairingLink && !newestPairing?.phone
                   ? renderPairingClientsList([newestPairingLink], [])
                   : undefined
               }
@@ -1810,13 +1947,18 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             requireApproval={requireConnectApproval}
           />
           <AlertDialog
-            open={pendingDesktopServerExposureMode !== null && canManageLocalBackend}
+            open={
+              pendingDesktopServerExposureMode !== null &&
+              canManageLocalBackend &&
+              (pendingDesktopServerExposureMode === "local-only" ||
+                remoteClientsDenial === undefined)
+            }
             onOpenChange={(open) => {
               if (!open && !isUpdatingDesktopServerExposure)
                 setPendingDesktopServerExposureMode(null);
             }}
           >
-            <AlertDialogPopup>
+            <AlertDialogPopup finalFocus={() => networkDialogReturnTarget.current ?? true}>
               <AlertDialogHeader>
                 <AlertDialogTitle>
                   {pendingDesktopServerExposureMode === "network-accessible"
@@ -1825,7 +1967,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 </AlertDialogTitle>
                 <AlertDialogDescription>
                   {pendingDesktopServerExposureMode === "network-accessible"
-                    ? gt`Let your other devices connect to Deva Code over the network. Pair devices to give them access. Deva Code will restart.`
+                    ? gt`Deva Code will restart its server and listen on all network interfaces. Use a trusted network. New devices still need permission to connect.`
                     : gt`Devices connected over your local network will disconnect. Existing tunnels, such as Deva Connect or Tailscale HTTPS, keep working. Deva Code will restart.`}
                 </AlertDialogDescription>
               </AlertDialogHeader>
