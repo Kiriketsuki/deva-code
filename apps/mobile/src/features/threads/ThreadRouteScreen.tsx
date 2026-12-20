@@ -1558,6 +1558,18 @@ function ThreadRouteContent(
     props.inspectorPresentation ? null : selectedThreadDetailRef,
   );
   const activityItems: AppBarMenuItem[] = [];
+  if (selectedThread && selectedThreadCreation === null) {
+    activityItems.push({
+      id: "thread-constitution",
+      title: gt`Persistent prompt`,
+      icon: "doc.text",
+      onPress: () =>
+        navigation.navigate("ThreadConstitution", {
+          environmentId: selectedThread.environmentId,
+          threadId: selectedThread.id,
+        }),
+    });
+  }
   if (hasSubagents && !props.inspectorPresentation) {
     activityItems.push({
       id: "thread-agents",

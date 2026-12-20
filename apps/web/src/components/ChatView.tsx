@@ -4948,6 +4948,8 @@ export default function ChatView(props: ChatViewProps) {
                 />
 
                 <ThreadDetailsPanel
+                  onOpenConstitution={openConstitutionDrawerStable}
+                  workspaceCwd={activeWorkspaceRoot}
                   anchor={threadPanelPopoverAnchorRef}
                   handle={threadPanelPopoverHandle}
                   forceNewWorktree={multipleModelSelections !== null}
