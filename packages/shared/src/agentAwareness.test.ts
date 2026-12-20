@@ -71,6 +71,18 @@ describe("projectThreadAwarenessV2", () => {
     expect(approval?.detail).toBeUndefined();
   });
 
+  it("keeps a failed run visible over an away card", () => {
+    const at = DateTime.add(updatedAt, { seconds: 10 });
+    const failed = projectThreadAwarenessV2({
+      environmentId: "env-1" as EnvironmentId,
+      project,
+      thread: v2Thread({ status: "failed" as const }),
+      awayAlert: { title: "Question", detail: "Choose a plan", at },
+    });
+    expect(failed).toMatchObject({ phase: "failed", detail: "The agent run failed." });
+    expect(failed?.updatedAt).toBe(DateTime.formatIso(updatedAt));
+  });
+
   it.each([
     ["holds a wake run", true, [{ taskId: "watch", kind: "monitor" as const }], "running"],
     [

@@ -145,8 +145,11 @@ export function projectThreadAwarenessV2(
   if (!isListedThreadLineage(thread.lineage)) return null;
   const subagentRequest = input.pendingSubagentRequest ?? null;
   const wait = resolveUserWait(thread, subagentRequest);
-  const awayAlert = wait === null ? input.awayAlert : undefined;
-  const phase = wait ?? resolveThreadAwarenessPhaseV2(thread, awayAlert);
+  const runPhase = wait ?? resolveThreadAwarenessPhaseV2(thread);
+  // A failed run outranks an away card, so the relay still sends its failed alert.
+  const awayAlert =
+    wait === null && runPhase !== "failed" && input.awayAlert ? input.awayAlert : undefined;
+  const phase = awayAlert ? "waiting_for_input" : runPhase;
   if (phase === null) {
     return null;
   }
@@ -221,9 +224,7 @@ function resolveUserWait(
 
 function resolveThreadAwarenessPhaseV2(
   thread: ProjectThreadAwarenessV2Input["thread"],
-  awayAlert: ProjectThreadAwarenessV2Input["awayAlert"],
 ): AgentAwarenessPhase | null {
-  if (awayAlert) return "waiting_for_input";
   switch (thread.activityRunStatus ?? thread.status) {
     case "preparing":
     case "starting":

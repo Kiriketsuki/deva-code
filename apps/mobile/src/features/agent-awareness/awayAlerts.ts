@@ -17,7 +17,9 @@ export function relayAlertKind(body: string | null | undefined) {
 }
 
 export function alertKey(path: string, kind: AlertKind) {
-  return kind + ":" + path;
+  // The relay shows a Sirke escalation overlay as an input request, so both share one key.
+  const channel = kind === "sirke-escalation" ? "needs-you" : kind;
+  return channel + ":" + path;
 }
 
 export function recentIosRelayKeys(

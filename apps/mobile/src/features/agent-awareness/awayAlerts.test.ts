@@ -7,6 +7,7 @@ import {
 import { mSource } from "gt-react-native";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  alertKey,
   awayNotificationContent,
   createAlertGate,
   recentIosRelayKeys,
@@ -96,5 +97,14 @@ describe("away notifications", () => {
     expect(accept("/threads/other/owner%2F1", "needs-you", "relay", 5400)).toBe(true);
     expect(accept("/threads/env/owner%2F1", "needs-you", "relay", 12000)).toBe(true);
     expect(awayNotificationContent(environment, batch, mSource, () => false)).toBeNull();
+  });
+});
+
+describe("alertKey", () => {
+  it("shares one key for a Sirke escalation and the relay input alert", () => {
+    expect(alertKey("/thread/a", "sirke-escalation")).toBe(
+      alertKey("/thread/a", relayAlertKind("Input: deva-code") ?? "failure"),
+    );
+    expect(alertKey("/thread/a", "failure")).not.toBe(alertKey("/thread/a", "needs-you"));
   });
 });
