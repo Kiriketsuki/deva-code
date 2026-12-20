@@ -150,7 +150,8 @@ describe("Phone pairing permissions", () => {
   it("reviews the actual grant and creates only the selected permissions", async () => {
     setup([]);
     state.createPairingCredential.mockReset();
-    state.createPairingCredential.mockReturnValue(new Promise(() => {}));
+    const creation = Promise.withResolvers<unknown>();
+    state.createPairingCredential.mockReturnValue(creation.promise);
     await using screen = await renderPhone();
     await screen.getByRole("button", { name: "Review permissions" }).click();
     await expect.element(screen.getByText("Edit files on this computer.")).toBeVisible();
@@ -170,6 +171,10 @@ describe("Phone pairing permissions", () => {
         ],
       },
     });
+    await userEvent.keyboard("{Escape}");
+    await expect.element(screen.getByRole("dialog")).toBeVisible();
+    creation.resolve({ _tag: "Success", value: { id: "phone" } });
+    await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
   });
 });
 
@@ -185,7 +190,7 @@ describe("PairingClientsList", () => {
 
   const list = (options: { endpointUrl: string | null; shareOpen: boolean }) => (
     <PairingClientsList
-      servedByEnvironment={false}
+      browserServerUrl={null}
       endpointUrl={options.endpointUrl}
       endpoints={[]}
       defaultEndpointKey={null}

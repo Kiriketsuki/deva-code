@@ -3,7 +3,7 @@ import { thrownErrorMessage } from "@deva/client-runtime/errors";
 import { managedCapabilityDenial } from "@deva/client-runtime/contract-labels";
 import { AUTH_SCOPE_OPTIONS as PAIRING_SCOPE_OPTIONS } from "@deva/shared/authScopeOptions";
 import { CheckIcon, PlugIcon, PlusIcon, QrCodeIcon } from "lucide-react";
-import { type ReactNode, memo, useId, useRef, useState } from "react";
+import { type ReactNode, memo, useId, useState } from "react";
 import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react";
 import {
   AuthAccessWriteScope,
@@ -75,7 +75,7 @@ import {
   isTailscaleHttpsEndpoint,
   endpointDefaultPreferenceKey,
   resolveAdvertisedEndpointPairingUrl,
-  resolveCurrentOriginPairingUrl,
+  resolveBrowserPairingUrl,
   isHostedAppPairingUrl,
   endpointShareHint,
 } from "./ConnectionsSettings.logic";
@@ -89,11 +89,12 @@ function AccessScopeSummary({
   readonly label: string;
 }) {
   const gt = useGT();
-  const scopeCountLabel = gt`${plural(
+  const m = useMessages();
+  const permissionCountLabel = gt`${plural(
     { count: scopes.length },
     {
-      one: part`${{ count: scopes.length }} scope`,
-      other: part`${{ count: scopes.length }} scopes`,
+      one: part`${{ count: scopes.length }} permission`,
+      other: part`${{ count: scopes.length }} permissions`,
     },
   )}`;
 
@@ -106,12 +107,12 @@ function AccessScopeSummary({
         render={
           <button
             type="button"
-            aria-label={gt`${{ label }}: show ${{ scopes: scopeCountLabel }}`}
+            aria-label={gt`${{ label }}, ${{ permissions: permissionCountLabel }}`}
             className="cursor-help underline decoration-border underline-offset-2 focus-visible:outline-hidden hover:text-foreground focus-visible:text-foreground"
           />
         }
       >
-        {scopeCountLabel}
+        {permissionCountLabel}
       </PopoverTrigger>
       <PopoverPopup
         side="top"
@@ -119,15 +120,24 @@ function AccessScopeSummary({
         tooltipStyle
         className="w-max max-w-80 whitespace-normal"
       >
-        <p className="mb-1 font-medium">
-          <T>Granted scopes</T>
-        </p>
-        <div className="flex flex-col gap-0.5">
-          {scopes.map((scope) => (
-            <code key={scope} className="font-mono text-foreground/85">
-              {scope}
-            </code>
-          ))}
+        <p className="mb-1 font-medium">{label}</p>
+        <div className="max-h-[min(18rem,calc(var(--available-height)-2rem))] overflow-y-auto wrap-anywhere">
+          <ul className="space-y-0.5">
+            {scopes.map((scope) => {
+              const option = PAIRING_SCOPE_OPTIONS.find((item) => item.scope === scope);
+              return <li key={scope}>{option ? m(option.title) : scope}</li>;
+            })}
+          </ul>
+          <details className="mt-1">
+            <summary className="cursor-pointer text-muted-foreground">
+              <T>Permission IDs</T>
+            </summary>
+            {scopes.map((scope) => (
+              <code key={scope} className="block font-mono">
+                {scope}
+              </code>
+            ))}
+          </details>
         </div>
       </PopoverPopup>
     </Popover>
@@ -145,8 +155,8 @@ type PairingLinkListRowProps = {
   pairingLink: ServerPairingLinkRecord;
   credential: string | undefined;
   defaultShareOpen: boolean;
-  /** Whether this page is served by the environment the link pairs with. */
-  servedByEnvironment: boolean;
+  phone: boolean;
+  browserServerUrl: string | null;
   endpointUrl: string | null | undefined;
   endpoints: ReadonlyArray<AdvertisedEndpoint>;
   defaultEndpointKey: string | null;
@@ -159,7 +169,8 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
   pairingLink,
   credential,
   defaultShareOpen,
-  servedByEnvironment,
+  phone,
+  browserServerUrl,
   endpointUrl,
   endpoints,
   defaultEndpointKey,
@@ -183,7 +194,9 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
   const [qrEndpointId, setQrEndpointId] = useState<string | null>(null);
   const qrPanelId = useId();
 
-  const currentOriginPairingUrl = credential ? resolveCurrentOriginPairingUrl(credential) : null;
+  const browserPairingUrl = credential
+    ? resolveBrowserPairingUrl(credential, browserServerUrl)
+    : null;
   const hostedPairingUrl =
     credential && endpointUrl != null && endpointUrl !== ""
       ? resolveHostedPairingUrl(endpointUrl, credential)
@@ -224,9 +237,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
     endpointPairingUrl ??
     (credential && endpointUrl != null && endpointUrl !== ""
       ? (hostedPairingUrl ?? resolveDesktopPairingUrl(endpointUrl, credential))
-      : servedByEnvironment
-        ? currentOriginPairingUrl
-        : null);
+      : browserPairingUrl);
   const [failedCopyValue, setFailedCopyValue] = useState<string | null>(null);
   const revealValue = failedCopyValue ?? shareablePairingUrl ?? credential ?? "";
   const isRevealValueUrl = revealValue !== credential;
@@ -303,7 +314,10 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
               tooltipText={gt`Link created at ${{ time: formatAccessTimestamp(pairingLink.createdAt, timestampFormat) }}`}
               dotClassName="bg-warning"
             />
-            <h3 data-broadcast-private className="text-sm font-medium text-foreground">
+            <h3
+              data-broadcast-private
+              className="min-w-0 text-sm font-medium wrap-anywhere text-foreground"
+            >
               {primaryLabel}
             </h3>
           </div>
@@ -312,7 +326,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
               {formatExpiresInLabel(pairingLink.expiresAt, nowMs, m)}
             </SharedTooltipTrigger>
             <span aria-hidden> · </span>
-            <AccessScopeSummary scopes={pairingLink.scopes} label={gt`Pairing link scopes`} />
+            <AccessScopeSummary scopes={pairingLink.scopes} label={gt`Pairing link permissions`} />
           </p>
           {!credential ? (
             <p className="text-2xs text-muted-foreground/70">
@@ -328,7 +342,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
           ) : null}
         </div>
         <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
-          {shareablePairingUrl && canCopyToClipboard ? (
+          {!phone && shareablePairingUrl && canCopyToClipboard ? (
             <Button
               size="xs"
               variant="outline"
@@ -401,7 +415,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
                 <Button variant="outline" onClick={() => setIsRevealDialogOpen(false)}>
                   <T>Done</T>
                 </Button>
-                {canCopyToClipboard ? (
+                {!phone && canCopyToClipboard ? (
                   <Button variant="outline" onClick={handleCopyCode}>
                     {isCodeCopied ? <CheckIcon aria-hidden /> : null}
                     {isCodeCopied ? gt`Copied` : gt`Copy code`}
@@ -489,10 +503,12 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
                 {isLinkCopied ? gt`Copied` : gt`Copy link`}
               </Button>
             </div>
-            <Button size="xs" variant="ghost" onClick={handleCopyCode}>
-              {isCodeCopied ? <CheckIcon aria-hidden /> : null}
-              {isCodeCopied ? gt`Copied` : gt`Copy code only`}
-            </Button>
+            {!phone ? (
+              <Button size="xs" variant="ghost" onClick={handleCopyCode}>
+                {isCodeCopied ? <CheckIcon aria-hidden /> : null}
+                {isCodeCopied ? gt`Copied` : gt`Copy code only`}
+              </Button>
+            ) : null}
           </div>
           {canRenderQrForSelection ? (
             <div className="w-fit shrink-0 self-center rounded-xl bg-white p-3 sm:self-start">
@@ -600,7 +616,7 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
                 <span aria-hidden> · </span>
               </>
             ) : null}
-            <AccessScopeSummary scopes={clientSession.scopes} label={gt`Client scopes`} />
+            <AccessScopeSummary scopes={clientSession.scopes} label={gt`Client permissions`} />
           </p>
         </div>
         <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
@@ -681,7 +697,6 @@ export function PairingLinkAction({
     reportFailure: false,
   });
   const [dialogOpen, setDialogOpen] = useState(false);
-  const pairingDialogSessionRef = useRef(0);
   const [pairingLabel, setPairingLabel] = useState("");
   const [pairingScopes, setPairingScopes] = useState<ReadonlyArray<AuthGrantScope>>([
     ...AuthStandardClientScopes,
@@ -711,7 +726,6 @@ export function PairingLinkAction({
   const handlePairingDialogOpenChange = (open: boolean) => {
     setDialogOpen(open);
     if (!open) {
-      pairingDialogSessionRef.current += 1;
       setPairingLabel("");
       setPairingScopes(standardScopes);
     }
@@ -726,7 +740,6 @@ export function PairingLinkAction({
       !selectedScopes.every((scope) => readEnvironmentScope(environmentId, scope))
     )
       return;
-    const dialogSession = pairingDialogSessionRef.current;
     setIsCreatingPairingLink(true);
     const trimmedLabel = pairingLabel.trim();
     const result = await createPairingCredential({
@@ -735,9 +748,7 @@ export function PairingLinkAction({
     });
     if (result._tag === "Success") {
       onPairingLinkCreated(result.value);
-      if (dialogSession === pairingDialogSessionRef.current) {
-        handlePairingDialogOpenChange(false);
-      }
+      handlePairingDialogOpenChange(false);
     } else if (!isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       const message =
@@ -781,10 +792,13 @@ export function PairingLinkAction({
       ) : null}
       <Dialog
         open={dialogOpen && pairingDenial === undefined}
-        onOpenChange={handlePairingDialogOpenChange}
+        onOpenChange={(open, details) => {
+          if (!open && isCreatingPairingLink) return details.cancel();
+          handlePairingDialogOpenChange(open);
+        }}
       >
         {pairingDenial === undefined ? <DialogTrigger render={trigger} /> : null}
-        <DialogPopup className="max-w-md">
+        <DialogPopup className="max-w-md" showCloseButton={!isCreatingPairingLink}>
           <DialogHeader>
             <DialogTitle>
               {phone ? gt`Choose phone permissions` : gt`Create pairing link`}
@@ -943,7 +957,7 @@ export function PairingLinkAction({
 }
 
 type PairingClientsListProps = {
-  servedByEnvironment: boolean;
+  browserServerUrl: string | null;
   endpointUrl: string | null | undefined;
   endpoints: ReadonlyArray<AdvertisedEndpoint>;
   defaultEndpointKey: string | null;
@@ -951,6 +965,7 @@ type PairingClientsListProps = {
   pairingLinks: ReadonlyArray<ServerPairingLinkRecord>;
   createdPairingCredentials: ReadonlyMap<string, string>;
   sharedPairingLinkId: string | null;
+  phone?: boolean;
   clientSessions: ReadonlyArray<ServerClientSessionRecord>;
   revokingPairingLinkId: string | null;
   revokingClientSessionId: string | null;
@@ -960,7 +975,7 @@ type PairingClientsListProps = {
 };
 
 export const PairingClientsList = memo(function PairingClientsList({
-  servedByEnvironment,
+  browserServerUrl,
   endpointUrl,
   endpoints,
   defaultEndpointKey,
@@ -968,6 +983,7 @@ export const PairingClientsList = memo(function PairingClientsList({
   pairingLinks,
   createdPairingCredentials,
   sharedPairingLinkId,
+  phone = false,
   clientSessions,
   revokingPairingLinkId,
   revokingClientSessionId,
@@ -985,7 +1001,8 @@ export const PairingClientsList = memo(function PairingClientsList({
           pairingLink={pairingLink}
           credential={createdPairingCredentials.get(pairingLink.id)}
           defaultShareOpen={pairingLink.id === sharedPairingLinkId}
-          servedByEnvironment={servedByEnvironment}
+          phone={phone}
+          browserServerUrl={browserServerUrl}
           endpointUrl={endpointUrl}
           endpoints={endpoints}
           defaultEndpointKey={defaultEndpointKey}

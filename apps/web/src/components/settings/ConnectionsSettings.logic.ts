@@ -480,9 +480,10 @@ export function resolveAdvertisedEndpointPairingUrl(
   return resolveDesktopPairingUrl(endpoint.httpBaseUrl, credential);
 }
 
-function pairingTarget(currentHref: string): URL | null {
-  if (!URL.canParse("/pair", currentHref)) return null;
-  const url = new URL("/pair", currentHref);
+function pairingTarget(serverUrl: string | null): URL | null {
+  if (!serverUrl || !URL.canParse("/pair", serverUrl)) return null;
+  const url = new URL("/pair", serverUrl);
+  if (url.username || url.password) return null;
   // The packaged desktop window loads from t3code://app, which no other device can open.
   if ((url.protocol !== "http:" && url.protocol !== "https:") || isLoopbackHostname(url.hostname)) {
     return null;
@@ -498,23 +499,23 @@ function pairingTarget(currentHref: string): URL | null {
   return url;
 }
 
-export function canPairFromCurrentOrigin(currentHref: string = window.location.href): boolean {
-  return pairingTarget(currentHref) !== null;
+export function canPairWithServer(serverUrl: string | null): boolean {
+  return pairingTarget(serverUrl) !== null;
 }
 
 export function isPhoneLanEndpoint(endpoint: AdvertisedEndpoint): boolean {
   return (
     endpoint.reachability === "lan" &&
     endpoint.status === "available" &&
-    canPairFromCurrentOrigin(endpoint.httpBaseUrl)
+    canPairWithServer(endpoint.httpBaseUrl)
   );
 }
 
-export function resolveCurrentOriginPairingUrl(
+export function resolveBrowserPairingUrl(
   credential: string,
-  currentHref: string = window.location.href,
+  serverUrl: string | null,
 ): string | null {
-  const url = pairingTarget(currentHref);
+  const url = pairingTarget(serverUrl);
   return url ? setPairingTokenOnUrl(url, credential).toString() : null;
 }
 

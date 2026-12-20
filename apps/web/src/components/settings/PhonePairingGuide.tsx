@@ -16,6 +16,7 @@ type Ready = {
     readonly id: string;
     readonly expiresAt: number;
     readonly link: ReactNode;
+    readonly refreshAddress: (() => void) | null;
     readonly onDone: () => void;
   } | null;
 };
@@ -94,14 +95,14 @@ function GuideRow({
 function PhoneLink({
   created,
   review,
+  hasDisplayedLink,
 }: {
   readonly created: NonNullable<Ready["created"]>;
   readonly review: ReactNode;
+  readonly hasDisplayedLink: boolean;
 }) {
   const gt = useGT();
   const now = useNowSecond();
-  const [hasDisplayedLink, setHasDisplayedLink] = useState(Boolean(created.link));
-  if (created.link && !hasDisplayedLink) setHasDisplayedLink(true);
   const done = (
     <Button size="sm" variant="outline" onClick={created.onDone}>
       <T>Done</T>
@@ -138,6 +139,11 @@ function PhoneLink({
         <p className="min-w-0 flex-1 basis-64 text-xs text-muted-foreground">
           <T>If you cannot scan, paste the full link in Address. Keep the link private.</T>
         </p>
+        {created.refreshAddress ? (
+          <Button size="sm-multiline" variant="ghost" onClick={created.refreshAddress}>
+            <T>Refresh address</T>
+          </Button>
+        ) : null}
         {done}
       </div>
     </GuideRow>
@@ -148,7 +154,10 @@ export function PhonePairingGuide({ step }: { readonly step: PhonePairingStep })
   const searchableSetting = useSearchableSetting();
   const { id, title } = searchableSetting("connect-phone");
   const focusAfterAction = useRef<HTMLDivElement | null>(null);
-  const stage = step.kind === "ready" && step.created ? "link" : step.kind;
+  const created = step.kind === "ready" ? step.created : null;
+  const [shownId, setShownId] = useState<string | null>(null);
+  if (created?.link && shownId !== created.id) setShownId(created.id);
+  const stage = created ? (created.link ? "link" : "missing") : step.kind;
 
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Restore DOM focus when the next pairing step removes the button that held it.
   useLayoutEffect(() => {
@@ -172,12 +181,18 @@ export function PhonePairingGuide({ step }: { readonly step: PhonePairingStep })
         }
       }}
     >
-      <PairingStep step={step} />
+      <PairingStep step={step} hasDisplayedLink={shownId === created?.id} />
     </SettingsSearchTarget>
   );
 }
 
-function PairingStep({ step }: { readonly step: PhonePairingStep }) {
+function PairingStep({
+  step,
+  hasDisplayedLink,
+}: {
+  readonly step: PhonePairingStep;
+  readonly hasDisplayedLink: boolean;
+}) {
   const gt = useGT();
   switch (step.kind) {
     case "notice":
@@ -216,14 +231,18 @@ function PairingStep({ step }: { readonly step: PhonePairingStep }) {
       );
     case "ready":
       return step.created ? (
-        <PhoneLink key={step.created.id} created={step.created} review={step.review} />
+        <PhoneLink
+          created={step.created}
+          review={step.review}
+          hasDisplayedLink={hasDisplayedLink}
+        />
       ) : (
         <GuideRow
           current={2}
           message={
             step.sameNetwork
               ? gt`Network access is on. Join the same trusted Wi-Fi, review permissions, then select Create link. Scan the QR code in Add environment on your phone.`
-              : gt`Your phone must be able to open this site. Review permissions, then select Create link. Scan the QR code in Add environment on your phone.`
+              : gt`Your phone must be able to reach this computer. Review permissions, then select Create link. Scan the QR code in Add environment on your phone.`
           }
           action={step.review}
         />

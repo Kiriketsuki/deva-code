@@ -156,7 +156,7 @@ import {
   toDesktopPairingLinkRecord,
   toDesktopClientSessionRecord,
   selectPairingEndpoint,
-  canPairFromCurrentOrigin,
+  canPairWithServer,
   isPhoneLanEndpoint,
   isServerNetworkAccessible,
   isTailscaleHttpsEndpoint,
@@ -1454,6 +1454,13 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       </div>
     </SettingsRow>
   );
+  // A configured primary server can use a different origin from the web app.
+  const browserServerUrl =
+    !desktopBridge &&
+    isPrimaryAccess &&
+    accessEnvironment?.entry.target._tag === "PrimaryConnectionTarget"
+      ? accessEnvironment.entry.target.httpBaseUrl
+      : null;
   const newestPairingLink = visibleDesktopPairingLinks.find(
     (pairingLink) => pairingLink.id === newestPairing?.id,
   );
@@ -1464,7 +1471,8 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
     phone = false,
   ) => (
     <PairingClientsList
-      servedByEnvironment={isPrimaryAccess}
+      phone={phone}
+      browserServerUrl={browserServerUrl}
       endpointUrl={phone ? null : desktopServerExposureState?.endpointUrl}
       endpoints={phone ? phoneLanEndpoints : visibleDesktopAdvertisedEndpoints}
       defaultEndpointKey={phone ? null : defaultDesktopAdvertisedEndpointKey}
@@ -1509,7 +1517,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             }
           />
         ) : desktopServerExposureState ? (
-          gt`Only this computer can use the local server. Turn on Network access to pair over Wi-Fi.`
+          gt`Turn this on to connect devices on the same Wi-Fi. Tunnels use separate settings.`
         ) : (
           gt`Loading…`
         )
@@ -1621,6 +1629,16 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         message: gt`Pairing here requires permission to view and manage devices. Ask someone with both permissions to create the link.`,
       };
     }
+    if (authAccessChanges.error) {
+      return {
+        kind: "retry",
+        message: gt`Could not load links for this computer. Check the connection and try again.`,
+        retry: authAccessChanges.refresh,
+      };
+    }
+    if (authAccessChanges.data?.type !== "snapshot") {
+      return { kind: "notice", message: gt`Loading pairing links…` };
+    }
     if (desktopBridge) {
       if (!canManageLocalBackend) {
         return {
@@ -1655,21 +1673,11 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           retry: refreshDesktopNetworkAccessState,
         };
       }
-    } else if (isHostedStaticApp() || !canPairFromCurrentOrigin()) {
+    } else if (isHostedStaticApp() || !canPairWithServer(browserServerUrl)) {
       return {
         kind: "notice",
-        message: gt`Your phone cannot use this browser address. Open a server address your phone can reach, or use Sharing & access in the desktop app.`,
+        message: gt`Your phone cannot use this server address. Open a server address your phone can reach, or use Sharing & access in the desktop app.`,
       };
-    }
-    if (authAccessChanges.error) {
-      return {
-        kind: "retry",
-        message: gt`Could not load links for this computer. Check the connection and try again.`,
-        retry: authAccessChanges.refresh,
-      };
-    }
-    if (authAccessChanges.data?.type !== "snapshot") {
-      return { kind: "notice", message: gt`Loading pairing links…` };
     }
     return {
       kind: "ready",
@@ -1679,7 +1687,11 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           phone
           environmentId={environmentId}
           delegatableScopes={currentSessionScopes}
-          onPairingLinkCreated={(created) => handlePairingLinkCreated(created, true)}
+          onPairingLinkCreated={(created) => {
+            // Wi-Fi can change while the permissions dialog is open. Hide the QR until the new address arrives.
+            if (desktopBridge) desktopNetworkAccess.refresh();
+            handlePairingLinkCreated(created, true);
+          }}
         />
       ),
       created: newestPairing?.phone
@@ -1689,6 +1701,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             link: newestPairingLink
               ? renderPairingClientsList([newestPairingLink], [], true)
               : null,
+            refreshAddress: desktopBridge ? desktopNetworkAccess.refresh : null,
             onDone: () => setNewestPairing(null),
           }
         : null,
@@ -1967,7 +1980,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 </AlertDialogTitle>
                 <AlertDialogDescription>
                   {pendingDesktopServerExposureMode === "network-accessible"
-                    ? gt`Deva Code will restart its server and listen on all network interfaces. Use a trusted network. New devices still need permission to connect.`
+                    ? gt`Deva Code will restart and listen on all network interfaces. Use a trusted network. New devices need permission to connect. To pair your phone, return to Settings and open Sharing & access.`
                     : gt`Devices connected over your local network will disconnect. Existing tunnels, such as Deva Connect or Tailscale HTTPS, keep working. Deva Code will restart.`}
                 </AlertDialogDescription>
               </AlertDialogHeader>

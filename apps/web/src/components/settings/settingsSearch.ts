@@ -1100,7 +1100,7 @@ const SETTINGS_SEARCH_ITEMS = [
     id: "mobile-app",
     title: msg("Mobile app"),
     to: "/settings/about",
-    searchTerms: [msg("phone tablet iPhone iPad iOS Android")],
+    searchTerms: [msg("phone tablet iPhone iPad iOS Android QR pairing")],
   },
   {
     id: "welcome-page",

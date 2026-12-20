@@ -7,7 +7,7 @@ import {
   isPhoneLanEndpoint,
   isServerNetworkAccessible,
   resolveAdvertisedEndpointPairingUrl,
-  resolveCurrentOriginPairingUrl,
+  resolveBrowserPairingUrl,
   resolveLocalVersionStatusLabel,
   selectQrEndpointOption,
   sortDesktopClientSessions,
@@ -42,8 +42,10 @@ describe("togglePairingScopeSelection", () => {
   });
 });
 
-describe("resolveCurrentOriginPairingUrl", () => {
+describe("resolveBrowserPairingUrl", () => {
   it.each([
+    [null, null],
+    ["https://person@example.test/settings", null],
     ["t3code://app/settings/connections", null],
     ["http://127.0.0.1:3774/settings", null],
     ["http://127.0.0.2:3774/settings", null],
@@ -54,7 +56,7 @@ describe("resolveCurrentOriginPairingUrl", () => {
     ["http://t3.localhost.:3773/settings", null],
     ["https://host.example.ts.net/settings", "https://host.example.ts.net/pair#token=abc"],
   ])("from %s", (href, expected) => {
-    expect(resolveCurrentOriginPairingUrl("abc", href)).toBe(expected);
+    expect(resolveBrowserPairingUrl("abc", href)).toBe(expected);
   });
 });
 
