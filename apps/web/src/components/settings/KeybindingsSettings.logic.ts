@@ -596,6 +596,7 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "projectSearch.toggle": msg("Project Search: Toggle"),
   "usage.open": msg("Usage: Toggle"),
   "topology.open": msg("Topology: Open Thread Graph"),
+  "memory.open": msg("Memory: Open mindmap"),
   "theme.select": msg("Theme: Select"),
   "appearance.cycle": msg("Appearance: Cycle"),
   "themeEditor.toggle": msg("Theme Editor: Toggle"),
