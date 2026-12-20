@@ -535,6 +535,45 @@ it.effect("rejects an unknown organize target instead of archiving the calling t
   );
 });
 
+it.effect("refuses an agent settle on an Owner thread and sets a settle policy", () => {
+  const dispatched: Array<unknown> = [];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const organize = (args: Record<string, unknown>) =>
+      server
+        .callTool({ name: "deva_thread_organize", arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    const settle = yield* organize({ action: "settle" });
+    expect(declaredFailure(settle)).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("immune to agent settlement"),
+    });
+    const missing = yield* organize({ action: "set_settle_policy" });
+    expect(declaredFailure(missing)?.message).toContain("settlePolicy");
+    yield* organize({ action: "set_settle_policy", settlePolicy: "explicit" });
+    expect(dispatched).toMatchObject([
+      { type: "thread.settle-policy.set", settlePolicy: "explicit" },
+    ]);
+  }).pipe(
+    Effect.provide(
+      layerThreadServer({
+        seedThreads: [
+          { ...McpToolAccessTestkit.liveThreadShell(threadId), hierarchyRole: "owner" },
+        ],
+        wrapThreads: (real) => ({
+          dispatch: (command) =>
+            Effect.sync(() => {
+              dispatched.push(command);
+            }).pipe(Effect.andThen(real.dispatch(command))),
+        }),
+      }),
+    ),
+  );
+});
+
 it.effect("snoozes a thread indefinitely when an agent gives no wake time", () => {
   const dispatched: Array<unknown> = [];
   return Effect.gen(function* () {

@@ -1,4 +1,12 @@
-import type { ContextMenuItem, KeybindingCommand, ThreadGroup, ThreadId } from "@deva/contracts";
+import { THREAD_SETTLE_POLICIES } from "@deva/contracts";
+import type {
+  ContextMenuItem,
+  KeybindingCommand,
+  ThreadGroup,
+  ThreadId,
+  ThreadSettlePolicy,
+  ThreadSettlePolicyOverride,
+} from "@deva/contracts";
 import type { SnoozePreset } from "@deva/client-runtime/state/thread-settled";
 import { mSource, msg } from "gt-react";
 
@@ -17,9 +25,9 @@ export type ThreadActionMenuId =
   | "unpin-in-group"
   | "settle"
   | "unsettle"
-  | "auto-settle"
-  | "auto-settle:enabled"
-  | "auto-settle:disabled"
+  | "settle-policy"
+  | `settle-policy:${ThreadSettlePolicy}`
+  | "settle-policy:protections"
   | "template"
   | `template:${string}`
   | "snooze"
@@ -135,7 +143,10 @@ export interface ThreadActionMenuState {
   readonly branch: string | null;
   readonly isPinned: boolean;
   readonly isSettled: boolean;
-  readonly autoSettleEnabled: boolean;
+  /** The stored choice: `inherit` when the thread has no override. */
+  readonly settlePolicy: ThreadSettlePolicy;
+  /** What `inherit` resolves to for this thread's role. */
+  readonly roleSettlePolicy: ThreadSettlePolicyOverride;
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
   readonly templates?: ReadonlyArray<{
@@ -151,7 +162,7 @@ export interface ThreadActionMenuState {
   readonly hasCompletedRun: boolean;
   readonly supports: {
     readonly settlement: boolean;
-    readonly autoSettleOptOut: boolean;
+    readonly settlePolicy: boolean;
     readonly snooze: boolean;
     readonly pinning: boolean;
     readonly titleRegeneration: boolean;
@@ -171,14 +182,20 @@ export interface ThreadActionMenuState {
 }
 
 /**
- * The sidebar row menu leaves out header-only actions such as Find and Auto-settle. Group choices
+ * The sidebar row menu leaves out header-only actions such as Find and Settle policy. Group choices
  * open the group dialog, which lists the groups itself.
  */
 export type SidebarThreadMenuState = Omit<
   ThreadActionMenuState,
-  "canFind" | "autoSettleEnabled" | "groups" | "templates" | "activeTemplateId" | "supports"
+  | "canFind"
+  | "settlePolicy"
+  | "roleSettlePolicy"
+  | "groups"
+  | "templates"
+  | "activeTemplateId"
+  | "supports"
 > & {
-  readonly supports: Omit<ThreadActionMenuState["supports"], "autoSettleOptOut">;
+  readonly supports: Omit<ThreadActionMenuState["supports"], "settlePolicy">;
   /** Delete asks first only while the confirm setting is on, so only then does it read Delete…. */
   readonly confirmsDelete: boolean;
 };
@@ -187,6 +204,78 @@ export type SidebarThreadMenuState = Omit<
  * Local navigation, read markers, and copying remain available to read-only clients. Organize and
  * Hand off are only submenus; their children decide.
  */
+function settlePolicyLabel(policy: ThreadSettlePolicy, resolve: MessageResolver): string {
+  switch (policy) {
+    case "inherit":
+      return resolve(msg("Inherit from role"));
+    case "immune":
+      return resolve(msg({ context: "thread settle policy" })`Immune`);
+    case "explicit":
+      return resolve(msg({ context: "thread settle policy" })`Explicit only`);
+    case "auto":
+      return resolve(msg({ context: "thread settle policy" })`Auto`);
+  }
+}
+
+function settlePolicyDetail(policy: ThreadSettlePolicyOverride, resolve: MessageResolver): string {
+  switch (policy) {
+    case "immune":
+      return resolve(msg("Stays open after merges and inactivity. Agents cannot settle it."));
+    case "explicit":
+      return resolve(msg("Settles only when someone settles it."));
+    case "auto":
+      return resolve(msg("Follows the auto-settle settings."));
+  }
+}
+
+const SETTLE_POLICY_BY_MENU_ID: Readonly<
+  Record<`settle-policy:${ThreadSettlePolicy}`, ThreadSettlePolicy>
+> = {
+  "settle-policy:inherit": "inherit",
+  "settle-policy:immune": "immune",
+  "settle-policy:explicit": "explicit",
+  "settle-policy:auto": "auto",
+};
+
+export function settlePolicyFromMenuId(
+  id: `settle-policy:${ThreadSettlePolicy}`,
+): ThreadSettlePolicy {
+  return SETTLE_POLICY_BY_MENU_ID[id];
+}
+
+/** Owner threads inherit Immune and Orch threads inherit Explicit only. Other roles inherit Auto. */
+function settlePolicyMenuItem(
+  state: Pick<ThreadActionMenuState, "settlePolicy" | "roleSettlePolicy">,
+  resolve: MessageResolver,
+): ContextMenuItem<ThreadActionMenuId> {
+  const effective = state.settlePolicy === "inherit" ? state.roleSettlePolicy : state.settlePolicy;
+  return {
+    id: "settle-policy",
+    label: resolve(msg("Settle policy")),
+    icon: "timer",
+    detail: settlePolicyLabel(effective, resolve),
+    children: [
+      ...THREAD_SETTLE_POLICIES.map((policy) => ({
+        id: `settle-policy:${policy}` as const,
+        label: settlePolicyLabel(policy, resolve),
+        detail:
+          policy === "inherit"
+            ? settlePolicyLabel(state.roleSettlePolicy, resolve)
+            : settlePolicyDetail(policy, resolve),
+        checked: policy === state.settlePolicy,
+      })),
+      {
+        id: "settle-policy:protections" as const,
+        label: resolve(
+          msg("Pins, open child threads, open waits and Needs You cards also keep it open."),
+        ),
+        disabled: true,
+        separatorBefore: true,
+      },
+    ],
+  };
+}
+
 export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean {
   return ![
     "find",
@@ -818,27 +907,7 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
-    ...(state.supports.autoSettleOptOut
-      ? [
-          {
-            id: "auto-settle" as const,
-            label: resolve(msg("Auto-settle behavior")),
-            icon: "timer",
-            children: [
-              {
-                id: "auto-settle:enabled" as const,
-                label: resolve(msg("Follow settings")),
-                checked: state.autoSettleEnabled,
-              },
-              {
-                id: "auto-settle:disabled" as const,
-                label: resolve(msg({ context: "auto-settle never" })`Never`),
-                checked: !state.autoSettleEnabled,
-              },
-            ],
-          },
-        ]
-      : []),
+    ...(state.supports.settlePolicy ? [settlePolicyMenuItem(state, resolve)] : []),
     {
       id: "copy-thread",
       label: resolve(msg("Copy link")),

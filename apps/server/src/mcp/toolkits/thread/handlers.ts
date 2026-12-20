@@ -3,6 +3,7 @@ import { graphemeSegmenter } from "../../../utils/graphemePrefix.ts";
 import {
   type CommandId,
   type GovernanceError,
+  effectiveThreadSettlePolicy,
   NonNegativeInt,
   type ProviderUserInputAnswers,
   renderThreadConstitutionPrompt,
@@ -570,6 +571,13 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const { threads, projection, caller } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
       if (input.action === "settle") {
+        if (effectiveThreadSettlePolicy(projection.thread) === "immune") {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "This thread is immune to agent settlement (Owner threads are immune by default). Snooze it instead, or ask the user to settle it.",
+          });
+        }
         return yield* threads
           .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
           .pipe(Effect.mapError(dispatchFailure));
@@ -620,6 +628,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             ...(input.parentThreadId === undefined ? {} : { parentThreadId: input.parentThreadId }),
             ...(input.hierarchyRole === undefined ? {} : { role: input.hierarchyRole }),
           };
+          break;
+        }
+        case "set_settle_policy": {
+          const settlePolicy = yield* required(input.settlePolicy, "settlePolicy");
+          command = { ...common, type: "thread.settle-policy.set", settlePolicy };
           break;
         }
         default:
