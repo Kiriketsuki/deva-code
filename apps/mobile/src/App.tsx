@@ -25,6 +25,10 @@ import { DEFAULT_HOSTED_APP_URL } from "@deva/shared/connectAuth";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { ProjectChipIconRasterizer } from "./native/ProjectChipIconImages";
 import { ThreadArrangementHost } from "./features/threads/ThreadArrangementSheet";
+import {
+  AwayNotificationsHost,
+  openAwayCard,
+} from "./features/agent-awareness/AwayNotificationsHost";
 import * as Dialog from "./components/ui/Dialog";
 import { useAuth } from "@clerk/expo";
 import { environmentCatalog } from "./connection/catalog";
@@ -241,7 +245,7 @@ const appServiceDisposers = [
   installThreadOutboxDelivery(),
   installComposerAttachmentUploads(),
   startIncomingShareInbox(),
-  installAgentNotificationNavigation(linkToAppPath),
+  installAgentNotificationNavigation(linkToAppPath, openAwayCard),
   installAppShortcuts(linkToAppPath),
   installAppUpdateChecks(),
   installShowcaseCapture(rootPathnameFromState),
@@ -399,6 +403,7 @@ function AppContent() {
               />
               <Dialog.Host />
               <ThreadArrangementHost />
+              <AwayNotificationsHost navigate={linkToAppPath} />
               <AccountSheetHost />
               <ProjectChipIconRasterizer />
             </NativeLayoutMetricsProvider>

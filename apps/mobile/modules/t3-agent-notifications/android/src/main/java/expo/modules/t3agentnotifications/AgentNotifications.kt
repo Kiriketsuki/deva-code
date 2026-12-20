@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
@@ -83,6 +84,7 @@ object AgentNotifications {
 
   @Synchronized
   fun clear(context: Context) {
+    overlap = AlertOverlap()
     cancelActivity(context)
     context.getSharedPreferences(STORE, Context.MODE_PRIVATE).edit().clear().apply()
     val manager = manager(context)
@@ -95,6 +97,12 @@ object AgentNotifications {
   }
 
   @Volatile private var threadOnScreen: String? = null
+
+  // FCM bypasses the Expo foreground handler. Both delivery paths claim under the same lock.
+  private var overlap = AlertOverlap()
+
+  @Synchronized
+  fun claimAwayAlert(path: String) = overlap.accept(path, true, SystemClock.elapsedRealtime())
 
   fun setThreadOnScreen(path: String?) {
     threadOnScreen = path
@@ -162,7 +170,10 @@ object AgentNotifications {
       val visibleThread = threadOnScreen
       val onScreen = resumed && visibleThread != null && data["alert_path"] == visibleThread
       val current = advanceThreadAlert(prefs, data)
-      if (!onScreen && current) {
+      val path = data["alert_path"]
+      val show = !onScreen && current &&
+        (path == null || overlap.accept(path, false, SystemClock.elapsedRealtime()))
+      if (show) {
         postAlert(context, scheme, data, alertId)
       }
       prefs.edit().remove("seenAlerts").putString(
@@ -170,7 +181,7 @@ object AgentNotifications {
         (seen.takeLast(63) + alertId).joinToString("\n")
       ).apply()
       // Android drops posts to a blocked channel, so that alert shows nothing.
-      return !onScreen && current && (
+      return show && (
         Build.VERSION.SDK_INT < 26 ||
           manager(context).getNotificationChannel(ALERT_CHANNEL)?.importance !=
           NotificationManager.IMPORTANCE_NONE

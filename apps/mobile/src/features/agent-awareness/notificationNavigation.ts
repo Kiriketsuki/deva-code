@@ -9,6 +9,10 @@ import { consumeLastAgentNotificationResponse } from "./notificationResponseCons
 
 let deepLinkOnScreen: string | null = null;
 
+export function isAgentThreadOnScreen(path: string) {
+  return deepLinkOnScreen === path;
+}
+
 /** Called with the workspace pathname on every root navigation state change. */
 export function setAgentNotificationPathname(pathname: string): void {
   deepLinkOnScreen = threadDeepLinkOnScreen(pathname);
@@ -20,7 +24,10 @@ export function setAgentNotificationPathname(pathname: string): void {
  * thread already on screen, and taps (including the cold-start tap) open the
  * notification's deep link through `navigate`.
  */
-export function installAgentNotificationNavigation(navigate: (href: string) => void): () => void {
+export function installAgentNotificationNavigation(
+  navigate: (href: string) => void,
+  openCard?: (data: Record<string, unknown>) => void,
+): () => void {
   let disposed = false;
   const handledResponseIds = new Set<string>();
   Notifications.setNotificationHandler({
@@ -29,7 +36,7 @@ export function installAgentNotificationNavigation(navigate: (href: string) => v
   });
 
   const handleResponse = (response: Notifications.NotificationResponse): void => {
-    routeAgentNotificationResponseOnce({ handledResponseIds, response, navigate });
+    routeAgentNotificationResponseOnce({ handledResponseIds, response, navigate, openCard });
   };
   const subscription = Notifications.addNotificationResponseReceivedListener(handleResponse);
   void consumeLastAgentNotificationResponse({

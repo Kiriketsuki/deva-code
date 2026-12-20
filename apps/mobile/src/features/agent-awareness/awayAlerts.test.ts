@@ -1,0 +1,86 @@
+import {
+  CoordinatorNeedsYouId,
+  EnvironmentId,
+  ThreadId,
+  type AwayAlertItem,
+} from "@deva/contracts";
+import { mSource } from "gt-react-native";
+import { describe, expect, it } from "vite-plus/test";
+import { awayNotificationContent, createAlertGate, recentIosRelayPaths } from "./awayAlerts";
+import { routeAgentNotificationResponseOnce } from "./notificationPayload";
+
+const environment = EnvironmentId.make("env");
+const emittedAt = "2026-12-20T00:00:00.000Z";
+const failure: AwayAlertItem = {
+  threadId: ThreadId.make("job"),
+  title: "Build",
+  body: "Build failed",
+  urgency: "high",
+  kind: "failure",
+  deepLink: { threadId: ThreadId.make("job") },
+  createdAt: emittedAt,
+};
+const request: AwayAlertItem = {
+  threadId: ThreadId.make("owner/1"),
+  title: "Question",
+  body: "Choose a plan",
+  urgency: "urgent",
+  kind: "needs-you",
+  deepLink: {
+    threadId: ThreadId.make("owner/1"),
+    needsYouId: CoordinatorNeedsYouId.make("request"),
+  },
+  createdAt: emittedAt,
+};
+
+describe("away notifications", () => {
+  it("recognizes recent APNs deliveries in Expo seconds and ignores earlier and local notifications", () => {
+    const notification = (threadId: string, date: number, awayAlert = false) => ({
+      date,
+      request: { content: { data: { environmentId: environment, threadId, awayAlert } } },
+    });
+    expect(
+      recentIosRelayPaths(
+        [notification("recent", 95), notification("old", 93), notification("local", 99, true)],
+        100000,
+      ),
+    ).toEqual(new Set(["/threads/env/recent"]));
+  });
+
+  it("routes one batch to its most urgent thread and opens its card once", () => {
+    const content = awayNotificationContent(
+      environment,
+      { items: [failure, request], emittedAt },
+      mSource,
+      () => true,
+    );
+    expect(content).toMatchObject({
+      title: "2 updates while you were away",
+      body: "Needs you: Choose a plan",
+    });
+    const opened: string[] = [];
+    const input = {
+      response: { notification: { request: { content, identifier: "batch" } } },
+      handledResponseIds: new Set<string>(),
+      navigate: (path: string) => opened.push(path),
+      openCard: (data: Record<string, unknown>) => opened.push(String(data.needsYouId)),
+    };
+    routeAgentNotificationResponseOnce(input);
+    routeAgentNotificationResponseOnce(input);
+    expect(opened).toEqual(["/threads/env/owner%2F1", "request"]);
+  });
+
+  it("deduplicates either arrival order across all threads but keeps later batches and other environments", () => {
+    const accept = createAlertGate();
+    const batch = { items: [failure, request], emittedAt };
+    expect(accept("/threads/env/job", "relay", 0)).toBe(true);
+    const content = awayNotificationContent(environment, batch, mSource, (path) =>
+      accept(path, "away", 5100),
+    );
+    expect(content).toMatchObject({ title: "Needs you", body: "Choose a plan" });
+    expect(accept("/threads/env/owner%2F1", "relay", 5400)).toBe(false);
+    expect(accept("/threads/other/owner%2F1", "relay", 5400)).toBe(true);
+    expect(accept("/threads/env/owner%2F1", "relay", 12000)).toBe(true);
+    expect(awayNotificationContent(environment, batch, mSource, () => false)).toBeNull();
+  });
+});

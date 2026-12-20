@@ -135,12 +135,6 @@ function ConfiguredSettingsRouteScreen() {
           onPress: openAccount,
         },
         environmentsRow(gt`Environments`, Object.keys(savedConnectionsById).length),
-        {
-          id: "SettingsNotifications",
-          icon: "bell.badge",
-          label: gt`Notifications`,
-          target: "SettingsNotifications",
-        },
       ]}
     />
   );
@@ -191,7 +185,19 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
   const sections = filterSettingsSections(
     [
       { rows: overflowRows },
-      { title: gt`Connections`, rows: [...props.connections, pair] },
+      {
+        title: gt`Connections`,
+        rows: [
+          ...props.connections,
+          {
+            id: "SettingsNotifications",
+            icon: "bell.badge",
+            label: gt`Notifications`,
+            target: "SettingsNotifications",
+          } satisfies SettingsListRow,
+          pair,
+        ],
+      },
       ...indexSections,
     ],
     query,
