@@ -44,6 +44,33 @@ describe("projectThreadAwarenessV2", () => {
     ...overrides,
   });
 
+  it("projects a new away card over a running thread and preserves runtime approvals", () => {
+    const at = DateTime.add(updatedAt, { seconds: 10 });
+    const input = {
+      environmentId: "env-1" as EnvironmentId,
+      project,
+      thread: v2Thread(),
+      awayAlert: { title: "Question", detail: "Choose a plan", at },
+    };
+    expect(projectThreadAwarenessV2(input)).toMatchObject({
+      phase: "waiting_for_input",
+      detail: "Choose a plan",
+      updatedAt: DateTime.formatIso(at),
+    });
+    const approval = projectThreadAwarenessV2({
+      ...input,
+      thread: v2Thread({
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("approval"),
+          kind: "command",
+          createdAt: updatedAt,
+        },
+      }),
+    });
+    expect(approval?.phase).toBe("waiting_for_approval");
+    expect(approval?.detail).toBeUndefined();
+  });
+
   it.each([
     ["holds a wake run", true, [{ taskId: "watch", kind: "monitor" as const }], "running"],
     [

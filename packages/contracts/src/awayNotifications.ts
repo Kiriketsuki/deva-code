@@ -73,6 +73,9 @@ export const AwayDigest = Schema.Struct({
   digestId: TrimmedNonEmptyString,
   windowStart: IsoDateTime,
   windowEnd: IsoDateTime,
+  windows: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ start: IsoDateTime, end: IsoDateTime })),
+  ),
   groups: Schema.Array(AwayDigestGroup),
   truncated: Schema.Struct({
     needsYou: Schema.Int,

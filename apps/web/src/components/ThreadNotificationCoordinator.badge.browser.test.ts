@@ -136,7 +136,9 @@ const projectsAtom = Atom.make(
 state.shells = { set: (id, value) => registry.set(shellAtom(id), value) };
 
 class TestNotification extends EventTarget {
-  static permission = "granted";
+  static get permission() {
+    return "granted";
+  }
   static sent: TestNotification[] = [];
   close = vi.fn();
   get tag() {
@@ -249,7 +251,6 @@ function setup() {
   state.shells.set("two", shell());
   focused = false;
   visibility = "visible";
-  TestNotification.permission = "granted";
   TestNotification.sent = [];
   stack.use(stubGlobal("Notification", TestNotification));
   stack.use(vi.spyOn(window, "focus").mockImplementation(() => undefined));
@@ -574,4 +575,52 @@ it("opens the urgent Needs You card from one notification for the whole away bat
     to: "/$environmentId/$threadId",
     params: { environmentId: "two", threadId: "other" },
   });
+});
+
+it("keeps an away alert through the first shell and closes it on a later status change", async () => {
+  await using app = setup();
+  app.start();
+  const item = {
+    threadId: "other",
+    kind: "needs-you",
+    body: "Choose",
+    urgency: "urgent",
+    deepLink: { threadId: "other" },
+  };
+  registry.set(alertsAtom("two"), AsyncResult.success({ items: [item] }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  const notification = TestNotification.sent[0]!;
+  const update = (status: string) =>
+    state.shells.set("two", {
+      status: "live",
+      snapshot: Option.some({
+        threads: [
+          { ...toV2ThreadShell({ ...thread, id: "other" }), lastVisitedAt: SHELL_NOW, status },
+        ],
+      }),
+    });
+  update("running");
+  update("running");
+  expect(notification.close).not.toHaveBeenCalled();
+  update("idle");
+  expect(notification.close).toHaveBeenCalled();
+});
+
+it("lets a thread alert through after desktop presentation rejects an away alert", async () => {
+  await using app = setup();
+  app.start();
+  const item = {
+    threadId: "thread",
+    kind: "needs-you",
+    body: "Choose",
+    urgency: "urgent",
+    deepLink: { threadId: "thread" },
+  };
+  using permission = vi.spyOn(TestNotification, "permission", "get").mockReturnValue("denied");
+  registry.set(alertsAtom("one"), AsyncResult.success({ items: [item] }));
+  await vi.waitFor(() => expect(permission).toHaveBeenCalled());
+  permission.mockRestore();
+  state.shells.set("one", shell({ hasPendingUserInput: true }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  expect(TestNotification.sent[0]?.title).toBe("Input needed");
 });

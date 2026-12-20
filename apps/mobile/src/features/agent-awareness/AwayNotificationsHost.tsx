@@ -29,7 +29,8 @@ import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQ
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { claimAndroidAwayAlert } from "./androidNotifications";
-import { awayNotificationContent, recentIosRelayPaths } from "./awayAlerts";
+import { alertKey, awayNotificationContent, recentIosRelayKeys } from "./awayAlerts";
+import { agentAwarenessNotificationsReady } from "./remoteRegistration";
 import { acceptAlert } from "./foregroundNotificationBehavior";
 import { encodeThreadDeepLink } from "./notificationPayload";
 import { isAgentThreadOnScreen } from "./notificationNavigation";
@@ -56,19 +57,18 @@ function AlertSubscription({ environmentId }: { environmentId: EnvironmentId }) 
       if (Platform.OS === "android") await ensureAgentAlertChannel(m);
       const presented =
         Platform.OS === "ios" && AppState.currentState !== "active"
-          ? recentIosRelayPaths(await Notifications.getPresentedNotificationsAsync(), Date.now())
+          ? recentIosRelayKeys(await Notifications.getPresentedNotificationsAsync(), Date.now())
           : null;
       const now = Date.now();
-      const content = awayNotificationContent(
-        environmentId,
-        result.value,
-        m,
-        (path) =>
-          !(AppState.currentState === "active" && isAgentThreadOnScreen(path)) &&
-          !presented?.has(path) &&
-          claimAndroidAwayAlert(path) &&
-          acceptAlert(path, "away", now),
-      );
+      const content = awayNotificationContent(environmentId, result.value, m, (path, kind) => {
+        if (AppState.currentState === "active" && isAgentThreadOnScreen(path)) return false;
+        // Background APNs bypasses the foreground gate, even if the local batch arrives first.
+        if (presented && kind !== "failure" && agentAwarenessNotificationsReady()) return false;
+        const key = alertKey(path, kind);
+        return (
+          !presented?.has(key) && claimAndroidAwayAlert(key) && acceptAlert(path, kind, "away", now)
+        );
+      });
       if (content)
         await Notifications.scheduleNotificationAsync({
           content,

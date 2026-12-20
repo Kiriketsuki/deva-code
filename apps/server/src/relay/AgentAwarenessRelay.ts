@@ -1,3 +1,4 @@
+import { AwayAlertOverlay } from "../notifications/AwayAlertOverlay.ts";
 import { makeForegroundWorkTracker } from "../orchestration-v2/foregroundWork.ts";
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
 import {
@@ -15,6 +16,7 @@ import {
   type RelayAgentActivityState,
 } from "@deva/contracts/relay";
 import {
+  type ProjectThreadAwarenessV2Input,
   type SubagentRequestAwareness,
   projectThreadAwarenessV2,
   subagentUserWait,
@@ -338,6 +340,7 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
   readonly environmentId: EnvironmentId;
   readonly thread: Option.Option<AgentAwarenessThread>;
   readonly project: Option.Option<Project>;
+  readonly awayAlert?: ProjectThreadAwarenessV2Input["awayAlert"];
   readonly pendingSubagentRequest: SubagentWait | null;
 }): {
   readonly projectId: string | null;
@@ -373,6 +376,7 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
   };
   const state = projectThreadAwarenessV2({
     ...awarenessInput,
+    awayAlert: input.awayAlert,
     pendingSubagentRequest: input.pendingSubagentRequest,
   });
   const childDrivesWait =
@@ -388,7 +392,11 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
     subagentWait,
     waitRequestId:
       subagentWait?.requestId ??
-      (ownRequest !== null && ownRequest.kind !== "auth_refresh" ? ownRequest.id : null),
+      (ownRequest !== null && ownRequest.kind !== "auth_refresh"
+        ? ownRequest.id
+        : input.awayAlert && state?.phase === "waiting_for_input" && state.detail !== undefined
+          ? `away:${DateTime.formatIso(input.awayAlert.at)}`
+          : null),
     reason: "snapshot",
   };
 }
@@ -415,6 +423,9 @@ function terminalWorkSinceStart(thread: AgentAwarenessThread, startedAt: number)
 
 export function resolveAgentAwarenessRelayActiveThreadIds(input: {
   readonly environmentId: EnvironmentId;
+  readonly awayAlerts?:
+    | ReadonlyMap<ThreadId, ProjectThreadAwarenessV2Input["awayAlert"]>
+    | undefined;
   readonly startedAt: number;
   readonly projects: ReadonlyArray<Pick<Project, "id" | "title">>;
   readonly threads: ReadonlyArray<AgentAwarenessThread>;
@@ -432,6 +443,7 @@ export function resolveAgentAwarenessRelayActiveThreadIds(input: {
         environmentId: input.environmentId,
         project,
         thread,
+        awayAlert: input.awayAlerts?.get(thread.id),
       });
       return (
         state !== null &&
@@ -456,6 +468,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   threads,
   projects,
 }: AgentAwarenessSource) {
+  const awayAlerts = Option.getOrUndefined(yield* Effect.serviceOption(AwayAlertOverlay));
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const random = yield* SecureRandom.SecureRandom;
@@ -710,6 +723,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       thread,
       project,
       pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
+      awayAlert: awayAlerts?.get(threadId),
     });
     const publishIdentity = agentAwarenessPublishIdentity(
       snapshot.state,
@@ -1056,7 +1070,9 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         startedAt,
         projects: projectSnapshot.projects,
         threads: activitySnapshot.threads,
+        awayAlerts,
       }),
+      ...(awayAlerts?.keys() ?? []),
       ...pendingRemovals,
     ]);
     if (activeThreadIds.size === 0) {

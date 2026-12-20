@@ -2,18 +2,21 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   ThreadId,
   type AwayAlertBatch,
   type AwayDigestGetResult,
   type OrchestrationV2StoredEvent,
   type SirkeRecord,
 } from "@deva/contracts";
+import { projectThreadAwarenessV2, type AgentAwarenessState } from "@deva/shared/agentAwareness";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as ServerConfig from "../config.ts";
@@ -28,6 +31,7 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as Project from "../project/ProjectService.ts";
 import * as Relay from "../relay/AgentAwarenessRelay.ts";
 import * as Settings from "../serverSettings.ts";
+import * as Overlay from "./AwayAlertOverlay.ts";
 import * as Alerts from "./AwayAlertService.ts";
 import * as Digest from "./AwayDigestService.ts";
 
@@ -67,7 +71,9 @@ const base = Layer.mergeAll(
     listShells: () => Effect.succeed([{ id: shell.projectId, title: "Repository" }]),
   } as unknown as Project.ProjectService["Service"]),
 ).pipe(Layer.provideMerge(NodeServices.layer));
-const harness = Layer.merge(Coordinator.layer, Presence.layer).pipe(Layer.provideMerge(base));
+const harness = Layer.mergeAll(Coordinator.layer, Presence.layer, Overlay.layer).pipe(
+  Layer.provideMerge(base),
+);
 const card = (title: string) =>
   Effect.flatMap(Coordinator.CoordinatorQueueService, (queues) =>
     queues.addNeedsYou({
@@ -79,21 +85,34 @@ const card = (title: string) =>
       options: [{ id: "one", label: "One" }],
     }),
   );
-const setup = Effect.gen(function* () {
+const makeSetup = Effect.fnUntraced(function* (failStreams = false) {
+  const overlays = yield* Overlay.AwayAlertOverlay;
   const presence = yield* Presence.HumanPresence;
   yield* presence.start();
   const queues = yield* Coordinator.CoordinatorQueueService;
   const settings = yield* Settings.ServerSettingsService;
-  const published: ThreadId[] = [];
+  const published: (AgentAwarenessState | null)[] = [];
+  const recover = <A>(source: Stream.Stream<A>) => {
+    let fail = failStreams;
+    return () => {
+      if (!fail) return source;
+      fail = false;
+      return Stream.fail("subscription failed");
+    };
+  };
   const batches: AwayAlertBatch[] = [];
   const events = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
   const escalations = yield* PubSub.unbounded<SirkeRecord>();
   const alerts = Alerts.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        Layer.succeed(Coordinator.CoordinatorQueueService, {
+          ...queues,
+          subscribeMutations: recover(queues.subscribeMutations()),
+        } as unknown as Coordinator.CoordinatorQueueService["Service"]),
         Layer.succeed(EventSink.EventSinkV2, {
           latestSequence: () => Effect.succeed(0),
-          stream: () => Stream.fromPubSub(events),
+          stream: recover(Stream.fromPubSub(events)),
         } as unknown as EventSink.EventSinkV2["Service"]),
         Layer.succeed(Sirke.SirkeEngineService, {
           escalationEvents: Stream.fromPubSub(escalations),
@@ -101,7 +120,14 @@ const setup = Effect.gen(function* () {
         Layer.succeed(Relay.AgentAwarenessRelay, {
           publishThread: (id: ThreadId) =>
             Effect.sync(() => {
-              published.push(id);
+              published.push(
+                projectThreadAwarenessV2({
+                  environmentId: EnvironmentId.make("test"),
+                  thread: liveThreadShell(id),
+                  project: { title: "Product" },
+                  awayAlert: overlays.get(id),
+                }),
+              );
             }),
         } as unknown as Relay.AgentAwarenessRelay["Service"]),
       ),
@@ -119,14 +145,14 @@ const setup = Effect.gen(function* () {
       Effect.forkScoped({ startImmediately: true }),
     );
   });
-  const fail = Effect.fnUntraced(function* (id: ThreadId) {
+  const fail = Effect.fnUntraced(function* (id: ThreadId, runId = `run-${id}`) {
     const now = yield* DateTime.now;
     yield* PubSub.publish(events, {
       event: {
         type: "run.updated",
         threadId: id,
         occurredAt: now,
-        payload: { status: "failed", completedAt: now },
+        payload: { id: runId, status: "failed", completedAt: now },
       },
     } as OrchestrationV2StoredEvent);
   });
@@ -157,6 +183,54 @@ const setup = Effect.gen(function* () {
   return { start, presence, queues, settings, batches, published, fail, escalate };
 });
 
+const setup = makeSetup();
+
+it.effect("resumes card and run subscriptions after stream errors", () =>
+  Effect.gen(function* () {
+    const { start, fail, batches } = yield* makeSetup(true);
+    yield* start;
+    yield* card("during backoff");
+    yield* TestClock.adjust(1000);
+    yield* fail(threadId);
+    yield* TestClock.adjust(5100);
+    assert.sameMembers(
+      batches.flatMap((batch) => batch.items.map((item) => item.kind)),
+      ["failure", "needs-you"],
+    );
+    yield* card("after recovery");
+    yield* TestClock.adjust(5100);
+    assert.strictEqual(batches[1]?.items[0]?.title, "after recovery");
+  }).pipe(Effect.provide(harness)),
+);
+
+it.effect(
+  "publishes away waits and restores running state on dismissal, resolution and return",
+  () =>
+    Effect.gen(function* () {
+      const { start, published, queues, escalate, presence } = yield* setup;
+      yield* start;
+      const first = yield* card("Choose a plan");
+      yield* TestClock.adjust(5000);
+      assert.strictEqual(published[0]?.phase, "waiting_for_input");
+      assert.strictEqual(published[0]?.detail, "Choose a plan");
+      yield* queues.dismissNeedsYou({ id: first.id });
+      yield* TestClock.adjust(1);
+      assert.strictEqual(published.at(-1)?.phase, "running");
+      const second = yield* card("Check scope");
+      yield* TestClock.adjust(5000);
+      assert.strictEqual(published.at(-1)?.detail, "Check scope");
+      yield* queues.resolveNeedsYou({ id: second.id, chosenOptionId: "one", steerThread: false });
+      yield* TestClock.adjust(1);
+      assert.strictEqual(published.at(-1)?.phase, "running");
+      yield* escalate();
+      yield* TestClock.adjust(5000);
+      assert.strictEqual(published.at(-1)?.detail, "Sirke escalation");
+      yield* presence.setPresence({ mode: "present" });
+      yield* TestClock.adjust(1);
+      assert.strictEqual(published.at(-1)?.phase, "running");
+    }).pipe(Effect.provide(harness)),
+);
+
 it.effect("seeds open cards, batches five seconds of work and drops an interrupted window", () =>
   Effect.gen(function* () {
     const { start, batches, published, presence } = yield* setup;
@@ -168,14 +242,17 @@ it.effect("seeds open cards, batches five seconds of work and drops an interrupt
     yield* card("third");
     yield* TestClock.adjust(2999);
     assert.lengthOf(batches, 0);
-    yield* TestClock.adjust(1001);
+    yield* TestClock.adjust(1);
     assert.lengthOf(batches, 1);
     assert.sameMembers(
       batches[0]!.items.map((item) => item.title),
       ["first", "second", "third"],
     );
     assert.strictEqual(batches[0]!.items[0]?.urgency, "urgent");
-    assert.deepStrictEqual(published, [threadId]);
+    assert.deepStrictEqual(
+      published.map((state) => state?.threadId),
+      [threadId],
+    );
     yield* card("next");
     yield* TestClock.adjust(5000);
     assert.lengthOf(batches, 2);
@@ -245,6 +322,77 @@ it.effect(
         ["needs-you", "failure", "failure", "sirke-escalation"],
       );
     }).pipe(Effect.provide(harness)),
+);
+
+it.effect("collects cards since the last interaction when auto mode becomes away", () =>
+  Effect.gen(function* () {
+    const { start, presence, batches } = yield* setup;
+    const { autoAwayMinutes } = yield* presence.recordHumanInteraction();
+    yield* start;
+    yield* TestClock.adjust(1000);
+    yield* card("read");
+    yield* TestClock.adjust(1000);
+    yield* presence.recordHumanInteraction();
+    yield* TestClock.adjust(1000);
+    yield* card("unseen");
+    yield* TestClock.adjust(autoAwayMinutes * 60000 + 4000);
+    assert.deepStrictEqual(
+      batches.flatMap((batch) => batch.items.map((item) => item.title)),
+      ["unseen"],
+    );
+  }).pipe(Effect.provide(harness)),
+);
+
+it.effect("alerts once per failed run across batches", () =>
+  Effect.gen(function* () {
+    const { start, batches, fail } = yield* setup;
+    yield* start;
+    yield* fail(threadId);
+    yield* TestClock.adjust(5100);
+    yield* fail(threadId);
+    yield* TestClock.adjust(5100);
+    assert.lengthOf(batches, 1);
+    yield* fail(threadId, "next-run");
+    yield* TestClock.adjust(5100);
+    assert.lengthOf(batches, 2);
+  }).pipe(Effect.provide(harness)),
+);
+
+it.effect("keeps the digest service available after a startup read error", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`ALTER TABLE away_digest_state RENAME TO unavailable`;
+    const service = Context.get(yield* Layer.build(Digest.layer), Digest.AwayDigestService);
+    yield* sql`ALTER TABLE unavailable RENAME TO away_digest_state`;
+    assert.isNull((yield* service.get()).digest);
+  }).pipe(Effect.provide(harness)),
+);
+
+it.effect("discards corrupt pending digests on startup, read and acknowledgement", () =>
+  Effect.gen(function* () {
+    const { presence } = yield* setup;
+    yield* TestClock.adjust(300000);
+    yield* presence.recordHumanInteraction();
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO away_digest_state(scope_key, away_started_at, pending_json, updated_at)
+      VALUES ('global', '1970-01-01T00:00:00.000Z', '{', '1970-01-01T00:00:00.000Z')`;
+    const empty = sql`SELECT pending_json FROM away_digest_state WHERE scope_key = 'global'`;
+    yield* Effect.gen(function* () {
+      const service = yield* Digest.AwayDigestService;
+      assert.isNull((yield* empty)[0]?.pending_json);
+      yield* sql`UPDATE away_digest_state SET pending_json = '{}'`;
+      assert.isNull((yield* service.get()).digest);
+      assert.isNull((yield* empty)[0]?.pending_json);
+      yield* sql`UPDATE away_digest_state SET pending_json = ''`;
+      yield* service.ack({ digestId: "stale" });
+      assert.isNull((yield* empty)[0]?.pending_json);
+    }).pipe(
+      Effect.provide(Digest.layer),
+      Effect.provideService(Projection.ProjectionStoreV2, {
+        getShellSnapshot: () => Effect.succeed({ threads: [shell] }),
+      } as unknown as Projection.ProjectionStoreV2["Service"]),
+    );
+  }).pipe(Effect.provide(harness)),
 );
 
 const watch = Effect.gen(function* () {
@@ -356,7 +504,9 @@ it.effect.each([1, 5])("keeps unreviewed items after another %i minute absence",
       yield* presence.setPresence({ mode: "present" });
       const first = (yield* next).digest;
       assert.isNotNull(first);
-      yield* TestClock.adjust(1000);
+      yield* TestClock.adjust(500);
+      yield* card("present gap");
+      yield* TestClock.adjust(500);
       yield* presence.recordHumanInteraction();
       yield* presence.setPresence({ mode: "away" });
       yield* TestClock.adjust(minutes * 60000);

@@ -169,12 +169,15 @@ describe("isSnoozedForNotification", () => {
 });
 
 it("deduplicates matching transitions across streams in either order without losing other alerts", () => {
-  const duplicate = createNotificationOverlapGate();
+  const { duplicate, record } = createNotificationOverlapGate();
   expect(duplicate("thread", "a", "failure", 0)).toBe(false);
+  record("thread", "a", "failure", 0);
   expect(duplicate("away", "a", "failure", 5100)).toBe(true);
   expect(duplicate("away", "a", "sirke-escalation", 5100)).toBe(false);
   expect(duplicate("away", "a", "needs-you", 5100)).toBe(false);
   expect(duplicate("away", "a", "needs-you", 5100)).toBe(false);
+  expect(duplicate("thread", "a", "needs-you", 5200)).toBe(false);
+  record("away", "a", "needs-you", 5100);
   expect(duplicate("thread", "a", "needs-you", 5200)).toBe(true);
   expect(duplicate("thread", "b", "needs-you", 5200)).toBe(false);
   expect(duplicate("away", "a", "failure", 8000)).toBe(false);

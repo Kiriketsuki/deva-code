@@ -6,7 +6,7 @@ interface AndroidAgentNotifications {
   configure(deviceId: string, userId: string, scheme: string, ongoingEnabled: boolean): void;
   clear(): void;
   setThreadOnScreen?(path: string | null): void;
-  claimAwayAlert?(path: string): boolean;
+  claimAwayAlert?(key: string): boolean;
   openLiveUpdateSettings?(): boolean;
   showShowcaseActivity?(scheme: string, data: Record<string, string>): void;
 }
@@ -47,8 +47,8 @@ export function setAndroidThreadOnScreen(path: string | null): void {
   native?.setThreadOnScreen?.(path);
 }
 
-export function claimAndroidAwayAlert(path: string) {
-  return native?.claimAwayAlert?.(path) ?? true;
+export function claimAndroidAwayAlert(key: string) {
+  return native?.claimAwayAlert?.(key) ?? true;
 }
 
 export function supportsAndroidLiveUpdateSettings(): boolean {

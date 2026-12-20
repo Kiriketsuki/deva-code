@@ -102,7 +102,7 @@ object AgentNotifications {
   private var overlap = AlertOverlap()
 
   @Synchronized
-  fun claimAwayAlert(path: String) = overlap.accept(path, true, SystemClock.elapsedRealtime())
+  fun claimAwayAlert(key: String) = overlap.accept(key, true, SystemClock.elapsedRealtime())
 
   fun setThreadOnScreen(path: String?) {
     threadOnScreen = path
@@ -163,22 +163,21 @@ object AgentNotifications {
     val seen = prefs.getString("seenAlertsOrdered", null)?.split('\n')
       ?: prefs.getStringSet("seenAlerts", emptySet()).orEmpty().toList()
     if (alertId != null && alertId !in seen) {
-      // Consume suppressed alerts so retries cannot resurface them later.
       val resumed = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(
         Lifecycle.State.RESUMED
       )
       val visibleThread = threadOnScreen
       val onScreen = resumed && visibleThread != null && data["alert_path"] == visibleThread
       val current = advanceThreadAlert(prefs, data)
-      val path = data["alert_path"]
-      val show = !onScreen && current &&
-        (path == null || overlap.accept(path, false, SystemClock.elapsedRealtime()))
+      val show = !onScreen && current
+      val nextSeen = overlap.nextSeen(seen, alertId, data, show, SystemClock.elapsedRealtime())
+        ?: return false
       if (show) {
         postAlert(context, scheme, data, alertId)
       }
       prefs.edit().remove("seenAlerts").putString(
         "seenAlertsOrdered",
-        (seen.takeLast(63) + alertId).joinToString("\n")
+        nextSeen.joinToString("\n")
       ).apply()
       // Android drops posts to a blocked channel, so that alert shows nothing.
       return show && (

@@ -2,14 +2,17 @@ import {
   ThreadId,
   type AwayAlertBatch,
   type AwayAlertItem,
+  type RunId,
   type ServerSettings,
 } from "@deva/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SirkeEngineService from "../memory/SirkeEngineService.ts";
@@ -19,6 +22,7 @@ import * as HumanPresenceService from "../orchestration-v2/HumanPresenceService.
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as AgentAwarenessRelay from "../relay/AgentAwarenessRelay.ts";
 import * as Settings from "../serverSettings.ts";
+import { AwayAlertOverlay } from "./AwayAlertOverlay.ts";
 
 export class AwayAlertService extends Context.Service<
   AwayAlertService,
@@ -43,7 +47,14 @@ function enabled(item: AwayAlertItem, settings: ServerSettings, now: number) {
   }
 }
 
+const backoff = Schedule.exponential("1 second").pipe(
+  Schedule.modifyDelay(({ duration }) =>
+    Effect.succeed(Duration.min(duration, Duration.seconds(30))),
+  ),
+);
+
 const make = Effect.gen(function* () {
+  const overlays = yield* AwayAlertOverlay;
   const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
   const presence = yield* HumanPresenceService.HumanPresence;
   const settings = yield* Settings.ServerSettingsService;
@@ -54,6 +65,14 @@ const make = Effect.gen(function* () {
   const scope = yield* Scope.Scope;
   const batches = yield* PubSub.sliding<AwayAlertBatch>(16);
   const warn = (cause: unknown) => Effect.logWarning("Away alert processing failed", { cause });
+  const changes = yield* presence.subscribeChanges;
+  const initial = yield* presence.getSnapshot;
+  let watermark = initial.lastHumanInteractionAt ?? initial.statusChangedAt;
+  let afterSequence = yield* events.latestSequence();
+  const open = () => queues.listNeedsYou({ status: "open" });
+  let seen = new Set((yield* open()).map((card) => card.id));
+  const publish = (threadId: ThreadId) =>
+    Option.isSome(relay) ? relay.value.publishThread(threadId) : Effect.void;
   let pending: AwayAlertItem[] | undefined;
   const flush = Effect.fn("AwayAlertService.flush")(function* (window: AwayAlertItem[]) {
     yield* Effect.sleep(5000);
@@ -62,50 +81,55 @@ const make = Effect.gen(function* () {
     const config = yield* settings.getSettings;
     if ((yield* presence.getSnapshot).status !== "away") return;
     const now = yield* DateTime.now;
-    const items = window.filter((item) => enabled(item, config, DateTime.toEpochMillis(now)));
+    const items = window.filter(
+      (item) =>
+        (!item.deepLink.needsYouId || seen.has(item.deepLink.needsYouId)) &&
+        enabled(item, config, DateTime.toEpochMillis(now)),
+    );
     if (!items.length) return;
-    yield* PubSub.publish(batches, { items, emittedAt: DateTime.formatIso(now) });
-    if (Option.isSome(relay)) {
-      for (const threadId of new Set(items.map((item) => item.threadId)))
-        yield* relay.value.publishThread(threadId);
+    for (const item of items) {
+      if (item.kind === "failure") continue;
+      overlays.set(item.threadId, {
+        title: item.title,
+        detail: item.kind === "needs-you" ? item.title : "Sirke escalation",
+        at: now,
+        needsYouId: item.deepLink.needsYouId,
+      });
     }
+    yield* PubSub.publish(batches, { items, emittedAt: DateTime.formatIso(now) });
+    for (const threadId of new Set(items.map((item) => item.threadId))) yield* publish(threadId);
   });
   const enqueue = Effect.fn("AwayAlertService.enqueue")(function* (item: AwayAlertItem) {
     const snapshot = yield* presence.getSnapshot;
-    if (
-      snapshot.status !== "away" ||
-      Date.parse(item.createdAt) < Date.parse(snapshot.statusChangedAt)
-    )
-      return;
+    if (snapshot.status !== "away" || Date.parse(item.createdAt) < Date.parse(watermark))
+      return false;
     if (!enabled(item, yield* settings.getSettings, DateTime.toEpochMillis(yield* DateTime.now)))
-      return;
+      return false;
     const short = { ...item, title: item.title.slice(0, 120), body: item.body.slice(0, 240) };
     if (pending) {
       pending.push(short);
-      return;
+      return true;
     }
     pending = [short];
     yield* flush(pending).pipe(
       Effect.catch(warn),
       Effect.forkIn(scope, { startImmediately: true }),
     );
+    return true;
   });
-  const changes = yield* presence.subscribeChanges;
-  yield* changes.pipe(
-    Stream.runForEach((snapshot) =>
-      Effect.sync(() => {
-        if (snapshot.status === "present") pending = undefined;
-      }),
-    ),
-    Effect.forkScoped,
-  );
-  const afterSequence = yield* events.latestSequence();
-  const open = () => queues.listNeedsYou({ status: "open" });
-  let seen = new Set((yield* open()).map((card) => card.id));
   const scan = Effect.fn("AwayAlertService.scan")(function* () {
+    const snapshot = yield* presence.getSnapshot;
+    // Keep new cards eligible until the auto-away timer captures the last interaction.
+    if (snapshot.status === "present" && snapshot.mode === "auto") return;
     const cards = yield* open();
     const previous = seen;
     seen = new Set(cards.map((card) => card.id));
+    for (const [id, entry] of overlays) {
+      if (entry.needsYouId && !seen.has(entry.needsYouId)) {
+        overlays.delete(id);
+        yield* publish(id);
+      }
+    }
     for (const card of cards) {
       if (previous.has(card.id)) continue;
       yield* enqueue({
@@ -119,8 +143,31 @@ const make = Effect.gen(function* () {
       });
     }
   });
-  yield* queues.subscribeMutations().pipe(
-    Stream.runForEach(() => scan().pipe(Effect.catch(warn))),
+  let away = initial.status === "away";
+  yield* changes.pipe(
+    Stream.runForEach((snapshot) =>
+      Effect.gen(function* () {
+        if (snapshot.status === "present") {
+          away = false;
+          pending = undefined;
+          const ids = [...overlays.keys()];
+          overlays.clear();
+          for (const id of ids) yield* publish(id);
+        } else if (!away) {
+          away = true;
+          watermark = snapshot.lastHumanInteractionAt ?? snapshot.statusChangedAt;
+          if (snapshot.mode === "auto") yield* scan().pipe(Effect.catch(warn));
+        }
+      }),
+    ),
+    Effect.forkScoped({ startImmediately: true }),
+  );
+  yield* Stream.suspend(() => queues.subscribeMutations()).pipe(
+    Stream.onStart(scan()),
+    Stream.mapEffect(() => scan()),
+    Stream.tapError(warn),
+    Stream.retry(backoff),
+    Stream.runDrain,
     Effect.forkScoped({ startImmediately: true }),
   );
   if (Option.isSome(sirke)) {
@@ -143,13 +190,20 @@ const make = Effect.gen(function* () {
       Effect.forkScoped({ startImmediately: true }),
     );
   }
-  yield* events.stream({ afterSequence, eventType: "run.updated", bounded: false }).pipe(
-    Stream.runForEach(({ event }) =>
+  const failedRuns = new Set<RunId>();
+  yield* Stream.suspend(() =>
+    events.stream({ afterSequence, eventType: "run.updated", bounded: false }),
+  ).pipe(
+    Stream.tapError(warn),
+    Stream.retry(backoff),
+    Stream.runForEach(({ event, sequence }) =>
       Effect.gen(function* () {
+        afterSequence = sequence;
         if (
           event.type !== "run.updated" ||
           event.payload.status !== "failed" ||
-          event.payload.completedAt === null
+          event.payload.completedAt === null ||
+          failedRuns.has(event.payload.id)
         )
           return;
         if ((yield* presence.getSnapshot).status !== "away") return;
@@ -164,7 +218,7 @@ const make = Effect.gen(function* () {
           )
         )
           return;
-        yield* enqueue({
+        const queued = yield* enqueue({
           kind: "failure",
           threadId,
           title: "Run failed",
@@ -173,9 +227,12 @@ const make = Effect.gen(function* () {
           deepLink: { threadId },
           createdAt: DateTime.formatIso(event.occurredAt),
         });
+        if (queued) {
+          failedRuns.add(event.payload.id);
+          if (failedRuns.size > 1024) failedRuns.delete(failedRuns.values().next().value!);
+        }
       }).pipe(Effect.catch(warn)),
     ),
-    Effect.catch(warn),
     Effect.forkScoped({ startImmediately: true }),
   );
   return AwayAlertService.of({ subscribe: () => Stream.fromPubSub(batches) });

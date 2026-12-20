@@ -14,6 +14,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -37,7 +38,7 @@ export class AwayDigestService extends Context.Service<
 >()("deva/notifications/AwayDigestService") {}
 
 const encode = Schema.encodeEffect(Schema.fromJsonString(AwayDigest));
-const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(AwayDigest));
+const decode = Schema.decodeUnknownOption(Schema.fromJsonString(AwayDigest));
 const limit = 20;
 type Group = {
   -readonly [K in keyof AwayDigestGroup]: AwayDigestGroup[K] extends ReadonlyArray<infer T>
@@ -60,18 +61,33 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const lock = yield* Semaphore.make(1);
   const updates = yield* PubSub.sliding<void>(1);
-  const read = () =>
-    sql<State>`
+  const read = Effect.fn("AwayDigestService.read")(function* () {
+    const [row] = yield* sql<State>`
       SELECT away_started_at, away_watermark_at, last_digest_ack_at, pending_json
       FROM away_digest_state WHERE scope_key = 'global'
-    `.pipe(Effect.map((rows) => rows[0]));
+    `;
+    if (!row) return;
+    if (row.pending_json === null) return { ...row, digest: null };
+    const digest = Option.getOrNull(decode(row.pending_json));
+    if (digest) return { ...row, digest };
+    yield* Effect.logWarning("Discarding an invalid welcome digest");
+    yield* sql`UPDATE away_digest_state SET pending_json = NULL WHERE scope_key = 'global'`;
+    return { ...row, pending_json: null, digest: null };
+  });
   const build = Effect.fn("AwayDigestService.build")(function* (
-    windowStart: string,
+    previous: AwayDigest | null,
+    start: string,
     windowEnd: string,
   ) {
-    const start = Date.parse(windowStart);
-    const end = Date.parse(windowEnd);
-    const within = (at: string) => Date.parse(at) > start && Date.parse(at) <= end;
+    const prior =
+      previous?.windows ??
+      (previous ? [{ start: previous.windowStart, end: previous.windowEnd }] : []);
+    const windows = [...prior, { start, end: windowEnd }];
+    const ranges = windows.map((w) => ({ start: Date.parse(w.start), end: Date.parse(w.end) }));
+    const within = (at: string) => {
+      const time = Date.parse(at);
+      return ranges.some((range) => time > range.start && time <= range.end);
+    };
     const { threads } = yield* projections.getShellSnapshot({ location: "active" });
     const byId = new Map(threads.map((t) => [t.id, t]));
     const names = new Map((yield* projects.listShells()).map((p) => [p.id, p.title]));
@@ -173,7 +189,8 @@ const make = Effect.gen(function* () {
     if (!groups.size) return null;
     return yield* encode({
       digestId: windowEnd,
-      windowStart,
+      windowStart: previous && previous.windowStart < start ? previous.windowStart : start,
+      windows,
       windowEnd,
       groups: [...groups.values()],
       truncated: {
@@ -211,8 +228,7 @@ const make = Effect.gen(function* () {
           : watermark;
       let pending = state.pending_json;
       if (Date.parse(at) - Date.parse(state.away_started_at) >= threshold) {
-        const previousStart = pending ? (yield* decode(pending)).windowStart : start;
-        pending = yield* build(previousStart < start ? previousStart : start, at);
+        pending = yield* build(state.digest, start, at);
       }
       yield* sql`
         UPDATE away_digest_state SET away_started_at = NULL, away_watermark_at = NULL,
@@ -226,25 +242,21 @@ const make = Effect.gen(function* () {
   );
   const get = Effect.fn("AwayDigestService.get")(
     function* () {
-      const raw = (yield* read())?.pending_json;
-      return { digest: raw ? yield* decode(raw) : null };
+      return { digest: (yield* read())?.digest ?? null };
     },
     lock.withPermit,
     Effect.mapError(fail),
   );
   const ack = Effect.fn("AwayDigestService.ack")(
     function* (input: AwayDigestAckInput) {
-      const raw = (yield* read())?.pending_json;
-      if (raw) {
-        const digest = yield* decode(raw);
-        if (digest.digestId === input.digestId) {
-          yield* sql`
+      const digest = (yield* read())?.digest;
+      if (digest?.digestId === input.digestId) {
+        yield* sql`
             UPDATE away_digest_state SET last_digest_ack_at = ${digest.windowEnd},
               pending_json = NULL, updated_at = ${DateTime.formatIso(yield* DateTime.now)}
             WHERE scope_key = 'global'
           `;
-          yield* PubSub.publish(updates, undefined);
-        }
+        yield* PubSub.publish(updates, undefined);
       }
       return {};
     },
@@ -252,15 +264,12 @@ const make = Effect.gen(function* () {
     Effect.mapError(fail),
   );
   const changes = yield* presence.subscribeChanges;
-  yield* observe(yield* presence.getSnapshot);
-  yield* changes.pipe(
-    Stream.runForEach((snapshot) =>
-      observe(snapshot).pipe(
-        Effect.catch((cause) => Effect.logWarning("Welcome digest update failed", { cause })),
-      ),
-    ),
-    Effect.forkScoped,
-  );
+  const observeSafely = (snapshot: HumanPresenceSnapshot) =>
+    observe(snapshot).pipe(
+      Effect.catch((cause) => Effect.logWarning("Welcome digest update failed", { cause })),
+    );
+  yield* observeSafely(yield* presence.getSnapshot);
+  yield* changes.pipe(Stream.runForEach(observeSafely), Effect.forkScoped);
   return AwayDigestService.of({
     get,
     ack,

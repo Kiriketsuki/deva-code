@@ -1,5 +1,5 @@
 import { awayAlertText, mostUrgentAwayAlert } from "@deva/client-runtime/state/away-notifications";
-import type { AwayAlertBatch, EnvironmentId } from "@deva/contracts";
+import type { AwayAlertBatch, AwayAlertItem, EnvironmentId } from "@deva/contracts";
 import { msg } from "gt-react-native";
 import type { MessageResolver } from "../../i18n/messages";
 import { encodeThreadDeepLink, extractAgentNotificationDeepLink } from "./notificationPayload";
@@ -7,14 +7,27 @@ import { encodeThreadDeepLink, extractAgentNotificationDeepLink } from "./notifi
 // The server collects five seconds of updates. Allow one second for delivery jitter.
 const overlapMs = 6000;
 
-export function recentIosRelayPaths(
+type AlertKind = AwayAlertItem["kind"];
+
+// The activity phase can describe another thread. The relay prefixes each alert with its own status.
+export function relayAlertKind(body: string | null | undefined) {
+  if (body?.startsWith("Failed:")) return "failure";
+  if (body?.startsWith("Input:")) return "needs-you";
+  return null;
+}
+
+export function alertKey(path: string, kind: AlertKind) {
+  return kind + ":" + path;
+}
+
+export function recentIosRelayKeys(
   presented: readonly {
     date: number;
-    request: { content: { data?: Record<string, unknown> | undefined } };
+    request: { content: { body?: string | null; data?: Record<string, unknown> | undefined } };
   }[],
   now: number,
 ) {
-  const paths = new Set<string>();
+  const keys = new Set<string>();
   for (const notification of presented) {
     // Expo's iOS NotificationRecord uses timeIntervalSince1970 in seconds.
     if (
@@ -23,18 +36,20 @@ export function recentIosRelayPaths(
     )
       continue;
     const path = extractAgentNotificationDeepLink({ notification });
-    if (path) paths.add(path);
+    const kind = relayAlertKind(notification.request.content.body);
+    if (path && kind) keys.add(alertKey(path, kind));
   }
-  return paths;
+  return keys;
 }
 
 export function createAlertGate() {
   const recent = new Map<string, { source: "away" | "relay"; at: number }>();
-  return (path: string, source: "away" | "relay", now: number) => {
+  return (path: string, kind: AlertKind, source: "away" | "relay", now: number) => {
     for (const [key, entry] of recent) if (now - entry.at > overlapMs) recent.delete(key);
-    const previous = recent.get(path);
+    const key = alertKey(path, kind);
+    const previous = recent.get(key);
     if (previous && previous.source !== source) return false;
-    recent.set(path, { source, at: now });
+    recent.set(key, { source, at: now });
     return true;
   };
 }
@@ -43,11 +58,11 @@ export function awayNotificationContent(
   environmentId: EnvironmentId,
   batch: AwayAlertBatch,
   m: MessageResolver,
-  accept: (path: string) => boolean,
+  accept: (path: string, kind: AlertKind) => boolean,
 ) {
   const items = batch.items.filter((item) => {
     const path = encodeThreadDeepLink({ environmentId, threadId: item.deepLink.threadId });
-    return path !== null && accept(path);
+    return path !== null && accept(path, item.kind);
   });
   const first = mostUrgentAwayAlert(items);
   if (!first) return null;
