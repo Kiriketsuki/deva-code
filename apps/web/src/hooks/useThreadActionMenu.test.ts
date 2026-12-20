@@ -28,6 +28,7 @@ const state = vi.hoisted(() => ({
   } | null,
   groupPinnedAt: null as string | null,
   commandPayloads: [] as Array<unknown>,
+  handheldSession: null as { readonly status: string } | null,
   completed: deferred<void>(),
   show: vi.fn<
     (
@@ -55,10 +56,14 @@ vi.mock("../components/ThreadGroupDialog", () => ({
   ungrouped: vi.fn(),
   useSetThreadGroups: () => vi.fn(),
 }));
-vi.mock("react", () => ({
-  useCallback: (callback: unknown) => callback,
-  useMemo: (factory: () => unknown) => factory(),
-}));
+vi.mock("react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react")>();
+  return {
+    ...actual,
+    useCallback: (callback: unknown) => callback,
+    useMemo: (factory: () => unknown) => factory(),
+  };
+});
 vi.mock("../threadPopoutActions", () => ({ popOutThread: vi.fn() }));
 vi.mock("@tanstack/react-router", () => ({
   useRouter: () => ({
@@ -100,6 +105,20 @@ vi.mock("../state/threadWorkspace", () => ({
 vi.mock("../state/threadHandoff", () => ({
   openThreadHandoffDialog: () => {},
   readCanMoveThreads: () => false,
+}));
+vi.mock("../state/handheldCompaction", () => ({
+  handheldCompactionEnvironment: { start: "handheld-start" },
+  readCanRunHandheldCompaction: () => true,
+  readHandheldCompactionSession: () => state.handheldSession,
+}));
+vi.mock("../state/server", () => ({
+  environmentServerConfigsAtom: { _tag: "mock" },
+}));
+vi.mock("../rpc/atomRegistry", () => ({
+  appAtomRegistry: { get: () => new Map() },
+}));
+vi.mock("../components/chat/ChatOverlayHosts", () => ({
+  openHandheldCompactionSheet: () => recordEffect("open-handheld-sheet"),
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
 vi.mock("../state/threads", () => ({
@@ -216,6 +235,7 @@ beforeEach(() => {
   state.threadGroup = null;
   state.groupPinnedAt = null;
   state.commandPayloads = [];
+  state.handheldSession = null;
   state.completed = deferred<void>();
   state.show.mockReset().mockResolvedValue(null);
 });
@@ -339,5 +359,16 @@ describe("thread menu topology", () => {
         input: { threadId: target.threadId, pinned: false },
       },
     });
+  });
+});
+
+describe("thread menu handheld compaction (F10)", () => {
+  it("opens HandheldCompactionSheet instead of starting a new session when existing session failed", async () => {
+    state.granted.add("secondary");
+    state.handheldSession = { status: "failed" };
+    state.show.mockResolvedValue("handheld-compact");
+    createMenu().openMenu(position);
+    await state.completed.promise;
+    expect(state.effects).toEqual(["open-handheld-sheet"]);
   });
 });

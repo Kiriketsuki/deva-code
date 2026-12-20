@@ -160,6 +160,10 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`snooze`,
     msg({ context: "settings search keyword" })`usage limits`,
     msg({ context: "settings search keyword" })`auto-resume`,
+    msg({ context: "settings search keyword" })`handheld compaction`,
+    msg({ context: "settings search keyword" })`pre-compaction`,
+    msg({ context: "settings search keyword" })`reseed`,
+    msg({ context: "settings search keyword" })`compaction threshold`,
     msg({ context: "settings search keyword" })`thread behavior`,
   ],
   SettingsFollowUp: [

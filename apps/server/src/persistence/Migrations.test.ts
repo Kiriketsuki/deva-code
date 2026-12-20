@@ -282,8 +282,10 @@ describe("runMigrations", () => {
   it.effect("adds the thread topology indexes at 168", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 168);
-      assert.deepStrictEqual(migrationManifest.at(-1), [168, "ThreadTopologyIndexes"]);
+      assert.deepStrictEqual(
+        migrationManifest.find(([id]) => id === 168),
+        [168, "ThreadTopologyIndexes"],
+      );
       const topologyIndexes = sql<{ readonly name: string }>`
         SELECT name FROM sqlite_master
         WHERE type = 'index'
@@ -295,13 +297,43 @@ describe("runMigrations", () => {
       `;
       yield* runMigrations({ toMigrationInclusive: 167 });
       assert.deepStrictEqual(yield* topologyIndexes, []);
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 168 });
       assert.deepStrictEqual(
         (yield* topologyIndexes).map((row) => row.name),
         [
           "orchestration_v2_projection_threads_group_topology_idx",
           "orchestration_v2_projection_threads_hierarchy_parent_idx",
         ],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("adds the handheld compaction sessions table at 169", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 169);
+      assert.deepStrictEqual(migrationManifest.at(-1), [169, "HandheldCompaction"]);
+      const handheldTable = sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master
+        WHERE name IN (
+          'handheld_compaction_sessions',
+          'idx_handheld_compaction_sessions_paused_updated'
+        )
+        ORDER BY name
+      `;
+      yield* runMigrations({ toMigrationInclusive: 168 });
+      assert.deepStrictEqual(yield* handheldTable, []);
+      yield* runMigrations();
+      assert.deepStrictEqual(
+        (yield* handheldTable).map((row) => row.name),
+        ["handheld_compaction_sessions", "idx_handheld_compaction_sessions_paused_updated"],
+      );
+      const columns = yield* sql<{ readonly name: string }>`
+        SELECT name FROM pragma_table_info('handheld_compaction_sessions') ORDER BY cid
+      `;
+      assert.deepStrictEqual(
+        columns.map((row) => row.name),
+        ["thread_id", "status", "paused", "updated_at", "payload_json"],
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

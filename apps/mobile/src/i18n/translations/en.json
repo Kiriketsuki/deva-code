@@ -2148,6 +2148,7 @@
   "028bf979f151d2a6": ["Update ", ["provider"]],
   "8a8ff278f0e01f14": "Refresh cloud environments",
   "7f4410b72f4ab572": ["Beta: ", ["feature"]],
+  "09612941a134ae7e": "Pause threshold",
   "eaa192350a5a77de": "Fast worktree checkout",
   "00b639148c4a4727": "On a Mac, clone new worktrees from a checkout cached in the Deva home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
   "bfe8496c33b2169d": "Background compaction",
@@ -2519,6 +2520,9 @@
   "537b13fd9a0e132a": "Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread.",
   "f969738f6417c716": "Snooze until limits reset",
   "a2311e0445c5d648": "Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset.",
+  "74c77172838a6f9e": "Handheld compaction",
+  "4231b372efba057b": "Handheld pre-compaction",
+  "30cd26969b5dc2ed": "Pre-compaction pause threshold",
   "c3f360650bc87130": "Auto-settle",
   "b30df6c651944a20": "Auto-settle merged threads",
   "2cbe9321e5d8acd4": "Auto-settle inactive threads",
@@ -3881,6 +3885,18 @@
     ["openCode"],
     ", changes apply the next time Deva Code starts the server. In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn."
   ],
+  "f361d5a4d0b7277e": "Pause threads before auto-compaction so you can curate a handoff checklist and reseed a fresh context window.",
+  "637f90c10b3ce66d": "Fraction of the context compaction limit at which handheld compaction pauses the thread (50%–95%, default 85%).",
+  "0f604d8ac59a65d8": "Goal",
+  "c1351ed66bced1d7": "Decisions",
+  "bbbc60a6a2fc9a9a": "Active work",
+  "73941742ac22f2ff": "Key files",
+  "c8c999b4ffbd05e0": "Constraints",
+  "1fa712765ca484a0": "Open questions",
+  "f754573b4c31538c": "Extracting checklist",
+  "92879391fdc1c015": "Paused for compaction",
+  "410549e22550c72c": "Reseeding context",
+  "48f16626abf21dab": "Compaction failed",
   "5d32a2f2dc3fa825": "Use default",
   "9166fb07e13f1ba7": "When you return",
   "6df173423afc9e8e": "Before the cache expires (beta)",
@@ -11581,6 +11597,10 @@
   "fdd539ba2fe4dd04": "snooze",
   "c574c9ec59fa6145": "usage limits",
   "0fd8b9a4441ca901": "auto-resume",
+  "a6984fb600447acb": "handheld compaction",
+  "bf0f1e07c44c72e9": "pre-compaction",
+  "61acdc57f4a4de36": "reseed",
+  "3760aa2854857e77": "compaction threshold",
   "4fa5f8de74277060": "thread behavior",
   "71f9ecae9e2b676f": "co-authors",
   "b97458947ebf9019": "clone into host folders",
@@ -12091,6 +12111,38 @@
   "4e7c2a355bae7758": ["Subagent of ", ["title"]],
   "6dc6e15aee107fc5": ["From ", ["origin"]],
   "41205c2f80ac7c09": "Could not resume thread",
+  "05734fad830f773a": "Could not retry extraction",
+  "18190ab86231ed7c": [
+    ["selected"],
+    "/",
+    ["total"],
+    " items · ~",
+    ["tokens"],
+    " (",
+    ["percent"],
+    "% saved)"
+  ],
+  "a951a89ab073a67c": "Extracting key context before clearing history.",
+  "75686cef4081b7a3": "Starting a fresh context window with your curated handoff.",
+  "80414d32d82daf9b": "Retry or resume the thread.",
+  "fe029f58327c3bf5": "Review & Reseed",
+  "f0c853960ababaca": "Could not update checklist",
+  "7029419802a224c2": "Could not reseed context",
+  "a017d52fc187b07a": "Pre-compaction handoff",
+  "7b4e24b52b4cdfb2": [["selected"], " of ", ["total"], " selected"],
+  "8c44eaa968986457": "Paused while away",
+  "e183b4f4659669c5": [["current"], " → ~", ["reseed"], " (", ["percent"], "% saved)"],
+  "addc61afb5f168b4": "Retry extraction",
+  "2ff928613ba562d9": "No items in this category.",
+  "3b87611fd0930906": "Delete item",
+  "6b9eaed7a34c34a8": "Additional context sections",
+  "f498622283676a30": "Required",
+  "fb9ee62b2e92a6eb": "Add a decision, file, or constraint…",
+  "ebfa1e51a2b5fe3a": "Add manual note",
+  "ef296a510a4a4b5b": "Extra handoff notes",
+  "2dd3c6701bae6882": "Optional instructions for the fresh context window…",
+  "e7d385750c5d0406": "Clear & Reseed",
+  "214f6cbff9088c1b": "Resume without compacting",
   "d775066d1e25943a": "Could not restore draft",
   "d034ec1ac1e1d7ae": "Hidden",
   "d4c37d2d4ca7393d": "Unavailable",
@@ -13655,6 +13707,106 @@
       {
         "one": ["Tried to delete a Home Screen widget ", ["count"], " time"],
         "other": ["Tried to delete Home Screen widgets ", ["count"], " times"]
+      }
+    ]
+  ],
+  "c95d10041f4a5bba": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Checked handheld compaction status ", ["count"], " time"],
+        "other": ["Checked handheld compaction status ", ["count"], " times"]
+      }
+    ]
+  ],
+  "af512ec3f4a0699a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to check handheld compaction status ", ["count"], " time"],
+        "other": ["Tried to check handheld compaction status ", ["count"], " times"]
+      }
+    ]
+  ],
+  "c69ebc4b97dd04aa": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Started handheld compaction ", ["count"], " time"],
+        "other": ["Started handheld compaction ", ["count"], " times"]
+      }
+    ]
+  ],
+  "0f0cd5c61e92ef40": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to start handheld compaction ", ["count"], " time"],
+        "other": ["Tried to start handheld compaction ", ["count"], " times"]
+      }
+    ]
+  ],
+  "06679787e259123c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Updated the handheld compaction checklist ", ["count"], " time"],
+        "other": ["Updated the handheld compaction checklist ", ["count"], " times"]
+      }
+    ]
+  ],
+  "8129c742b2e3dcd3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to update the handheld compaction checklist ", ["count"], " time"],
+        "other": ["Tried to update the handheld compaction checklist ", ["count"], " times"]
+      }
+    ]
+  ],
+  "679aed90e4251621": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Confirmed handheld compaction reseed ", ["count"], " time"],
+        "other": ["Confirmed handheld compaction reseed ", ["count"], " times"]
+      }
+    ]
+  ],
+  "94492b997819201e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to confirm handheld compaction reseed ", ["count"], " time"],
+        "other": ["Tried to confirm handheld compaction reseed ", ["count"], " times"]
+      }
+    ]
+  ],
+  "9a676028a6c92ee1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Cancelled handheld compaction ", ["count"], " time"],
+        "other": ["Cancelled handheld compaction ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7a072cd65f47037a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to cancel handheld compaction ", ["count"], " time"],
+        "other": ["Tried to cancel handheld compaction ", ["count"], " times"]
       }
     ]
   ],

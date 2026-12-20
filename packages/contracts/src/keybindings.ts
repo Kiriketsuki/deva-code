@@ -51,6 +51,7 @@ const THREAD_KEYBINDING_COMMANDS = [
   "thread.popout",
   "thread.regenerateTitle",
   "thread.undo",
+  "thread.handheldCompact",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
 ] as const;
 

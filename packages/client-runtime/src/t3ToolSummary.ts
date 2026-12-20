@@ -1850,6 +1850,121 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "compaction-status": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Checked handheld compaction status ${{ count }} time`,
+                other: part`Checked handheld compaction status ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to check handheld compaction status ${{ count }} time`,
+                other: part`Tried to check handheld compaction status ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "compaction-start": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Started handheld compaction ${{ count }} time`,
+                other: part`Started handheld compaction ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to start handheld compaction ${{ count }} time`,
+                other: part`Tried to start handheld compaction ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "compaction-mutate": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Updated the handheld compaction checklist ${{ count }} time`,
+                other: part`Updated the handheld compaction checklist ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to update the handheld compaction checklist ${{ count }} time`,
+                other: part`Tried to update the handheld compaction checklist ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "compaction-confirm": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Confirmed handheld compaction reseed ${{ count }} time`,
+                other: part`Confirmed handheld compaction reseed ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to confirm handheld compaction reseed ${{ count }} time`,
+                other: part`Tried to confirm handheld compaction reseed ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "compaction-cancel": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Cancelled handheld compaction ${{ count }} time`,
+                other: part`Cancelled handheld compaction ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to cancel handheld compaction ${{ count }} time`,
+                other: part`Tried to cancel handheld compaction ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "theme-set": {
       const count = selected.length;
       label = done

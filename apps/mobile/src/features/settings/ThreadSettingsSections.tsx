@@ -1,9 +1,17 @@
-import { backgroundCompactionDescription } from "@deva/client-runtime/contract-labels";
+import {
+  backgroundCompactionDescription,
+  handheldCompactionEnabledDescription,
+  handheldCompactionThresholdDescription,
+} from "@deva/client-runtime/contract-labels";
 import { T, useGT, useMessages } from "gt-react-native";
 import { Button } from "../../components/ui/Button";
+import { NumberField } from "../../components/ui/NumberField";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import {
   AuthSettingsWriteScope,
+  DEFAULT_HANDHELD_COMPACTION_THRESHOLD_RATIO,
+  HANDHELD_COMPACTION_MAX_THRESHOLD_RATIO,
+  HANDHELD_COMPACTION_MIN_THRESHOLD_RATIO,
   isManagedSettingPath,
   type ServerSettingsPatch,
 } from "@deva/contracts";
@@ -197,6 +205,8 @@ export function AutoSettleSettingsRows(props: {
     patch: Partial<AutoSettleSettings> & {
       autoResumeLimitedThreads?: boolean;
       snoozeLimitedThreads?: boolean;
+      handheldCompactionEnabled?: boolean;
+      handheldCompactionThresholdRatio?: number;
     },
   ) => props.write(patch);
 
@@ -218,6 +228,15 @@ export function AutoSettleSettingsRows(props: {
   const disabledFor = (...keys: string[]) =>
     disabled || managedSettingReason(displayTargets, keys, m) !== undefined;
   const afterDays = referenceSettings.sidebarAutoSettleAfterDays;
+  const handheldThresholdRatio =
+    referenceSettings.handheldCompactionThresholdRatio ??
+    DEFAULT_HANDHELD_COMPACTION_THRESHOLD_RATIO;
+  const handheldStepMin = Math.round(HANDHELD_COMPACTION_MIN_THRESHOLD_RATIO * 20);
+  const handheldStepMax = Math.round(HANDHELD_COMPACTION_MAX_THRESHOLD_RATIO * 20);
+  const handheldStepValue = Math.max(
+    handheldStepMin,
+    Math.min(handheldStepMax, Math.round(handheldThresholdRatio * 20)),
+  );
 
   return (
     <View className="gap-6">
@@ -239,6 +258,42 @@ export function AutoSettleSettingsRows(props: {
             disabled={disabledFor("snoozeLimitedThreads")}
             onValueChange={(value) => writeToAll({ snoozeLimitedThreads: value })}
           />
+        </SettingsSection>
+      ) : null}
+      {!projectSelected ? (
+        <SettingsSection title={gt`Handheld compaction`}>
+          <SettingsSwitchRow
+            icon="list.bullet.indent"
+            label={gt`Handheld pre-compaction`}
+            subtitle={m(handheldCompactionEnabledDescription)}
+            value={uniformMobileSetting(displayTargets, "handheldCompactionEnabled")}
+            disabled={disabledFor("handheldCompactionEnabled")}
+            onValueChange={(value) => writeToAll({ handheldCompactionEnabled: value })}
+          />
+          <View className="flex-row items-center gap-4 px-4 py-4 android:min-h-14 android:py-3">
+            <View className="w-[22px] android:w-6" />
+            <View className="flex-1 gap-0.5">
+              <Text className="text-foreground text-lg android:text-base">
+                <T>Pause threshold</T>
+              </Text>
+              <Text className="text-xs text-foreground-muted">
+                {m(handheldCompactionThresholdDescription)}
+              </Text>
+            </View>
+            <NumberField
+              label={gt`Pre-compaction pause threshold`}
+              min={handheldStepMin}
+              max={handheldStepMax}
+              value={handheldStepValue}
+              disabled={disabledFor("handheldCompactionThresholdRatio")}
+              formatValue={(step) => `${step * 5}%`}
+              onValueChange={(step) =>
+                writeToAll({
+                  handheldCompactionThresholdRatio: Number(((step * 5) / 100).toFixed(2)),
+                })
+              }
+            />
+          </View>
         </SettingsSection>
       ) : null}
       <SettingsSection title={gt`Auto-settle`}>

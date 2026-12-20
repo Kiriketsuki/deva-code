@@ -24,8 +24,11 @@ import {
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet";
 import type { useMissingWorkspace } from "./useThreadWorkspace";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
+import { handheldCompactionClosesComposer } from "@deva/client-runtime/state/handheld-compaction";
 import { threadHandoffClosesComposer } from "@deva/client-runtime/state/peerLinks";
+import { HandheldCompactionCard } from "./HandheldCompactionCard";
 import { ThreadHandoffCard } from "./ThreadHandoffCard";
+import { useHandheldCompactionSession } from "../../state/handheldCompaction";
 import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
 import { useAppActive } from "../../lib/appState";
 import {
@@ -1150,10 +1153,17 @@ function ThreadDetailBody(
   } | null>(null);
   const activeUserInputRequestId = props.activePendingUserInput?.requestId ?? null;
   const questionInFlow = Platform.OS === "android" && activeUserInputRequestId !== null;
+  const handheldCompactionSession = useHandheldCompactionSession(
+    props.selectedThread.environmentId,
+    props.selectedThread.id,
+  );
+  const handheldCompactionHiddenComposer =
+    handheldCompactionClosesComposer(handheldCompactionSession);
   const composerSlotHidden =
     activeUserInputRequestId !== null ||
     props.creationState?.kind === "failed" ||
-    threadHandoffClosesComposer(props.selectedThread.handoff);
+    threadHandoffClosesComposer(props.selectedThread.handoff) ||
+    handheldCompactionHiddenComposer;
   const pendingMessageEditBlocked =
     composerSlotHidden ||
     queuedRunEditBlockedReason(
@@ -1981,12 +1991,17 @@ function ThreadDetailBody(
                     <View
                       // With the composer closed, the card pads the home indicator itself.
                       style={
-                        threadHandoffClosesComposer(props.selectedThread.handoff)
+                        threadHandoffClosesComposer(props.selectedThread.handoff) ||
+                        handheldCompactionHiddenComposer
                           ? { paddingBottom: composerBottomInset }
                           : undefined
                       }
                     >
                       <ThreadHandoffCard thread={props.selectedThread} />
+                      <HandheldCompactionCard
+                        thread={props.selectedThread}
+                        session={handheldCompactionSession}
+                      />
                     </View>
                     <UsageLimitRecoveryCard
                       key={props.selectedThread.latestRun?.runId}

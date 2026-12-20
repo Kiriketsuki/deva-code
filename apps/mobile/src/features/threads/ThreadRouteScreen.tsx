@@ -10,7 +10,9 @@ import { useWorktreeSetup } from "./use-worktree-setup";
 import { worktreeSetupAgentStarted } from "@deva/client-runtime/worktree-setup";
 import { AppBar, type AppBarMenu, type AppBarMenuItem } from "../../components/ui/AppBar";
 import { resolveThreadRequest } from "@deva/client-runtime/state/thread-status";
+import { handheldCompactionClosesComposer } from "@deva/client-runtime/state/handheld-compaction";
 import { threadHandoffClosesComposer } from "@deva/client-runtime/state/peerLinks";
+import { useHandheldCompactionSession } from "../../state/handheldCompaction";
 import {
   StackActions,
   useIsFocused,
@@ -1525,8 +1527,14 @@ function ThreadRouteContent(
   const sideChats = useSideChats(selectedThreadDetailRef);
   const pendingSideChats = sideChats.filter(resolveThreadRequest);
   const tasks = selectedThread?.pendingBackgroundTasks ?? [];
+  const handheldCompactionSession = useHandheldCompactionSession(
+    selectedThread?.environmentId ?? null,
+    selectedThread?.id ?? null,
+  );
   const canShowActivity =
-    contentPresentation.kind === "ready" && !threadHandoffClosesComposer(selectedThread?.handoff);
+    contentPresentation.kind === "ready" &&
+    !threadHandoffClosesComposer(selectedThread?.handoff) &&
+    !handheldCompactionClosesComposer(handheldCompactionSession);
   // Work waiting on the user always shows its own line; the toggle is for the rest.
   const canShowBackground = canShowActivity && tasks.some((task) => task.needsUserAction !== true);
   const canShowSideChats = canShowActivity && sideChats.length > pendingSideChats.length;

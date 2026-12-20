@@ -84,6 +84,46 @@ const decodeTurnCompletedNotification = Schema.decodeEffect(
   CodexSchema.V2TurnCompletedNotification,
 );
 
+describe("CodexAdapter auto-compact threshold", () => {
+  const threshold = (
+    contextWindow: number | undefined,
+    asyncCompaction: boolean,
+    configLimit?: number,
+  ) => CodexAdapter.codexAutoCompactThreshold({ configLimit, contextWindow, asyncCompaction });
+
+  it("starts at 65% of the window with async compaction and 90% when it blocks", () => {
+    assert.strictEqual(threshold(272_000, true), 176_800);
+    assert.strictEqual(threshold(272_000, false), 244_800);
+    assert.strictEqual(threshold(500_000, true), 325_000);
+    assert.strictEqual(threshold(500_000, false), 450_000);
+  });
+
+  it("starts async compaction at 85% with the late threshold and keeps 90% when it blocks", () => {
+    const late = (asyncCompaction: boolean, configLimit?: number) =>
+      CodexAdapter.codexAutoCompactThreshold({
+        configLimit,
+        contextWindow: 272_000,
+        asyncCompaction,
+        lateAsyncCompaction: true,
+      });
+    assert.strictEqual(late(true), 231_200);
+    assert.strictEqual(late(false), 244_800);
+    assert.strictEqual(late(true, 200_000), 200_000);
+  });
+
+  it("lets model_auto_compact_token_limit cap the window threshold", () => {
+    assert.strictEqual(threshold(500_000, false, 300_000), 300_000);
+    assert.strictEqual(threshold(500_000, true, 400_000), 325_000);
+    assert.strictEqual(threshold(undefined, true, 300_000), 300_000);
+  });
+
+  it("reports nothing without a window or a usable limit", () => {
+    assert.isUndefined(threshold(undefined, true));
+    assert.isUndefined(threshold(0, true, 0));
+    assert.isUndefined(threshold(undefined, false, Number.NaN));
+  });
+});
+
 describe("CodexAdapter context usage", () => {
   it("uses the current context rather than cumulative processed tokens", () => {
     const usage = CodexAdapter.codexProviderTurnTokenUsage(
@@ -660,6 +700,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     readonly sampleUsage?: CodexAdapter.CodexAdapterOptions["sampleUsage"];
     readonly promptSuggestions?: Effect.Effect<boolean>;
     readonly backgroundCompaction?: Effect.Effect<boolean>;
+    readonly handheldCompaction?: Effect.Effect<boolean>;
     readonly attachmentsDir?: string;
     readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
     readonly ensureThread?: boolean;
@@ -720,6 +761,9 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, ...options.runtimePolicy },
     promptSuggestions: options.promptSuggestions ?? Effect.succeed(false),
     backgroundCompaction: options.backgroundCompaction ?? Effect.succeed(false),
+    ...(options.handheldCompaction === undefined
+      ? {}
+      : { handheldCompaction: options.handheldCompaction }),
   });
   const thread =
     options.ensureThread === false
@@ -3108,6 +3152,100 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
         };
         assert.equal(unreadStart.config?.["features.async_compaction"], true);
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  const CODEX_TEST_CONTEXT_WINDOW = 200_000;
+  const codexCompactionClient = (
+    configLimitFor: (cwd: string | undefined) => number | undefined,
+  ): FakeCodexClientOptions => ({
+    onRequest: (method, params, _ctrl, fallback) =>
+      method === "config/read"
+        ? Effect.succeed({
+            config: {
+              model_auto_compact_token_limit: configLimitFor(
+                (params as { readonly cwd?: string }).cwd,
+              ),
+            },
+            origins: {},
+          })
+        : fallback(),
+    onTurnStart: ({ threadId, turnId, controller }) =>
+      Effect.gen(function* () {
+        const usage = {
+          totalTokens: 10,
+          inputTokens: 8,
+          cachedInputTokens: 0,
+          outputTokens: 2,
+          reasoningOutputTokens: 0,
+        };
+        yield* controller.emitNotification("thread/tokenUsage/updated", {
+          threadId,
+          turnId,
+          tokenUsage: {
+            total: usage,
+            last: usage,
+            modelContextWindow: CODEX_TEST_CONTEXT_WINDOW,
+          },
+        });
+        yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+      }),
+  });
+
+  it.effect(
+    "names async compaction off under handheld compaction and reports the blocking threshold",
+    () =>
+      Effect.gen(function* () {
+        const capped = yield* openCodexHarness({
+          scenario: "codex-handheld-compaction-capped",
+          handheldCompaction: Effect.succeed(true),
+          client: codexCompactionClient(() => 150_000),
+        });
+        const cappedStart = capped.controller.requests().find((r) => r.method === "thread/start")
+          ?.params as {
+          readonly config?: Record<string, unknown>;
+        };
+        assert.strictEqual(cappedStart.config?.["features.async_compaction"], false);
+        yield* capped.thread.turn("work");
+        // The 150k config limit caps the 180k blocking point. Async would give 130k.
+        assert.strictEqual(
+          yield* capped.harness.session.compactionThreshold!(capped.nativeThreadId()),
+          150_000,
+        );
+
+        const uncapped = yield* openCodexHarness({
+          scenario: "codex-handheld-compaction-uncapped",
+          handheldCompaction: Effect.succeed(true),
+          client: codexCompactionClient(() => undefined),
+        });
+        yield* uncapped.thread.turn("work");
+        assert.strictEqual(
+          yield* uncapped.harness.session.compactionThreshold!(uncapped.nativeThreadId()),
+          180_000,
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("keeps model_auto_compact_token_limit per thread cwd", () =>
+    Effect.gen(function* () {
+      const { harness, thread, nativeThreadId } = yield* openCodexHarness({
+        scenario: "codex-compaction-limit-per-cwd",
+        handheldCompaction: Effect.succeed(true),
+        client: codexCompactionClient((cwd) => (cwd === "/repo-b" ? 90_000 : 120_000)),
+      });
+      const second = yield* harness.ensureThread({
+        threadId: ThreadId.make("thread-compaction-repo-b"),
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, cwd: "/repo-b" },
+      });
+      yield* thread.turn("work in repo a");
+      yield* second.turn("work in repo b");
+      const secondNativeId = second.currentProviderThread().nativeThreadRef?.nativeId;
+      assert.isDefined(secondNativeId);
+      assert.notStrictEqual(secondNativeId, nativeThreadId());
+      // Thread B read last. A shared limit would give thread A the 90k of repo B.
+      assert.strictEqual(yield* harness.session.compactionThreshold!(nativeThreadId()), 120_000);
+      assert.strictEqual(yield* harness.session.compactionThreshold!(secondNativeId!), 90_000);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("resumes a provider thread without requesting history and reports startup phases", () =>

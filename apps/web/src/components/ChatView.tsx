@@ -264,6 +264,15 @@ import {
   threadHandoffSendBlockReason,
   useThreadHandoffBannerItem,
 } from "./chat/ThreadHandoffBanner";
+import {
+  handheldCompactionSendBlockReason,
+  useHandheldCompactionBannerItem,
+} from "./chat/HandheldCompactionBanner";
+import { providerSupportsHandheldCompaction } from "./chat/handheldCompaction.logic";
+import {
+  handheldCompactionEnvironment,
+  useHandheldCompactionSession,
+} from "../state/handheldCompaction";
 import { BranchToolbar, type BranchToolbarHandle } from "./BranchToolbar";
 import { ComposerContextPermissions } from "./ComposerContextPermissions";
 import { makeWorkspaceFileDropHandlers } from "./chat/workspaceFileDrop";
@@ -272,7 +281,7 @@ import { DEFAULT_RESOLVED_KEYBINDINGS } from "@deva/shared/keybindings";
 import { effectiveShortcutsForCommand, shortcutLabelForCommand } from "../keybindings";
 import { cn } from "~/lib/utils";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
-import { toastManager } from "./ui/toast";
+import { stackedThreadToast, toastManager } from "./ui/toast";
 import { projectScriptIdFromCommand } from "~/projectScripts";
 import { newMessageId } from "~/lib/utils";
 import {
@@ -380,7 +389,9 @@ import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/Expand
 import { pendingDraftWork } from "./chat/pendingDraftWork";
 import {
   BranchRestoreConfirmHost,
+  HandheldCompactionSheetHost,
   openBranchRestoreConfirm,
+  openHandheldCompactionSheet,
   PullRequestThreadDialogHost,
   RevertConfirmHost,
 } from "./chat/ChatOverlayHosts";
@@ -3009,6 +3020,50 @@ export default function ChatView(props: ChatViewProps) {
     onDiffPanelOpen,
   });
   const pullRequestSurfaceAvailable = supportsPullRequests && pullRequestPanelTarget !== null;
+  const handheldCompactionSession = useHandheldCompactionSession(
+    isServerThread ? environmentId : null,
+    isServerThread ? activeThreadId : null,
+  );
+  const startHandheldCompactionCommand = useAtomCommand(handheldCompactionEnvironment.start, {
+    reportFailure: false,
+  });
+  const handheldCompactionAvailable =
+    isServerThread &&
+    canOperateThread &&
+    activeMessageCount > 0 &&
+    providerSupportsHandheldCompaction({
+      freshContextSupported: serverConfig?.environment.capabilities.freshContext === true,
+      driverKind: selectedProvider,
+    });
+  const triggerHandheldCompaction = () => {
+    if (!isServerThread || !activeThreadId || activeThreadKey === null) return;
+    if (handheldCompactionSession !== null) {
+      openHandheldCompactionSheet(activeThreadKey);
+      return;
+    }
+    if (!handheldCompactionAvailable) return;
+    void startHandheldCompactionCommand({
+      environmentId,
+      input: { threadId: activeThreadId, triggerReason: "manual" },
+    }).then((result) => {
+      if (result._tag === "Success") {
+        openHandheldCompactionSheet(activeThreadKey);
+        return;
+      }
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Could not start pre-compaction`,
+            ...(error instanceof Error ? { description: error.message } : {}),
+          }),
+        );
+      }
+    });
+  };
+  const triggerHandheldCompactionStable = useStableCallback(triggerHandheldCompaction);
+
   const {
     acknowledgeActiveThreadWoke,
     activeBranchMismatchKey,
@@ -3058,6 +3113,10 @@ export default function ChatView(props: ChatViewProps) {
     setOptimisticUserMessages,
     setThreadError,
     clearUsageLimitsFor,
+    onHandheldCompaction:
+      handheldCompactionAvailable || handheldCompactionSession !== null
+        ? triggerHandheldCompactionStable
+        : undefined,
     beginLocalDispatch,
     resetLocalDispatch,
     scrollToEnd,
@@ -3207,8 +3266,16 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
+  const handheldCompactionBannerItem = useHandheldCompactionBannerItem({
+    environmentId,
+    threadId: isServerThread ? activeThreadId : null,
+    threadKey: activeThreadKey,
+    session: handheldCompactionSession,
+  });
   const composerBannerItems = (() => {
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
+    const handheldCompactionItems =
+      handheldCompactionBannerItem === null ? [] : [handheldCompactionBannerItem];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
       draftDefaultModelSelection ??
@@ -3289,6 +3356,7 @@ export default function ChatView(props: ChatViewProps) {
         ...heldSendItems,
         ...systemComposerBannerItems,
         ...handoffItems,
+        ...handheldCompactionItems,
       ];
     }
     return [
@@ -3302,6 +3370,7 @@ export default function ChatView(props: ChatViewProps) {
       ...heldSendItems,
       ...systemComposerBannerItems,
       ...handoffItems,
+      ...handheldCompactionItems,
       branchMismatchBannerItem(
         {
           mismatchKey: activeBranchMismatchKey,
@@ -3803,6 +3872,12 @@ export default function ChatView(props: ChatViewProps) {
     keepFullHistory,
     freshSessionAvailable: freshSessionCommandAvailable,
     onForkLatest,
+    handheldCompactionAvailable:
+      (handheldCompactionAvailable || handheldCompactionSession !== null) &&
+      activePendingApproval === null &&
+      pendingUserInputs.length === 0 &&
+      !queuedRunEdit.isEditing,
+    onHandheldCompaction: triggerHandheldCompactionStable,
     resumeCompactionTokens,
     usageLimitsKey,
     usageLimitsOffered,
@@ -4623,6 +4698,10 @@ export default function ChatView(props: ChatViewProps) {
                                         ? gt`Workspace folder missing`
                                         : null) ??
                                       threadHandoffSendBlockReason(activeThreadShell, messages) ??
+                                      handheldCompactionSendBlockReason(
+                                        handheldCompactionSession,
+                                        messages,
+                                      ) ??
                                       (isEnvironmentChanging
                                         ? gt`Preparing machine`
                                         : isRevertingCheckpoint
@@ -4650,6 +4729,15 @@ export default function ChatView(props: ChatViewProps) {
                                 onForkLatest={onForkLatest}
                                 onFreshSession={
                                   freshSessionCommandAvailable ? armFreshSessionStable : undefined
+                                }
+                                onHandheldCompaction={
+                                  (handheldCompactionAvailable ||
+                                    handheldCompactionSession !== null) &&
+                                  activePendingApproval === null &&
+                                  pendingUserInputs.length === 0 &&
+                                  !queuedRunEdit.isEditing
+                                    ? triggerHandheldCompactionStable
+                                    : undefined
                                 }
                                 onUsageLimitsCommand={
                                   usageLimitsOffered && usageLimitsKey !== null
@@ -4929,7 +5017,25 @@ export default function ChatView(props: ChatViewProps) {
                     sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
                     contextWindow: activeContextWindow,
                   }}
+                  handheldCompaction={
+                    isServerThread
+                      ? {
+                          enabled: settings.handheldCompactionEnabled,
+                          thresholdRatio: settings.handheldCompactionThresholdRatio,
+                          driverKind: activeProviderThread?.driver ?? selectedProvider,
+                          active: handheldCompactionSession !== null,
+                          available: handheldCompactionAvailable,
+                          onTrigger: triggerHandheldCompactionStable,
+                        }
+                      : undefined
+                  }
                   taskList={detailsTaskList}
+                />
+
+                <HandheldCompactionSheetHost
+                  threadKey={activeThreadKey}
+                  environmentId={detailsEnvironmentId}
+                  threadId={detailsThreadId}
                 />
 
                 <PullRequestThreadDialogHost

@@ -468,6 +468,7 @@ const nativeGoal = (status: "active" | "paused" | "complete") => ({
 
 type ReplayOpts = Parameters<typeof openCode2ReplayAdapter>[1];
 type ResumedOpts = ReplayOpts & {
+  readonly handheldCompaction?: boolean;
   readonly version?: "2.2.1" | "2.2.5" | "2.2.6";
   readonly shellRecovery?: ReadonlyArray<ProviderReplayEntry>;
   readonly lastRunOrdinal?: number;
@@ -478,7 +479,7 @@ type ResumedOpts = ReplayOpts & {
 
 const openHarness = Effect.fn("openHarness")(function* (
   entries: ReadonlyArray<ProviderReplayEntry>,
-  opts?: ReplayOpts,
+  opts?: ReplayOpts & { readonly handheldCompaction?: boolean },
 ) {
   const adapter = yield* openCode2ReplayAdapter(entries, opts);
   return yield* AdapterHarness.open(adapter, {
@@ -486,6 +487,9 @@ const openHarness = Effect.fn("openHarness")(function* (
     providerSessionId,
     modelSelection: bigPickle,
     runtimePolicy: policy(),
+    ...(opts?.handheldCompaction === undefined
+      ? {}
+      : { handheldCompaction: Effect.succeed(opts.handheldCompaction) }),
   });
 });
 
@@ -849,6 +853,29 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         (yield* thread.turn("build", { runtimePolicy: policy() })).terminal.status,
         "completed",
       );
+    }),
+  );
+
+  it.effect.each([
+    ["reads the catalog limit minus OpenCode's default reserve", [], 140_000],
+    [
+      "uses the configured buffer as the reserve",
+      [{ type: "document", info: { compaction: { buffer: 10_000 } } }],
+      150_000,
+    ],
+    [
+      "never compacts when auto compaction is off",
+      [{ type: "document", info: { compaction: { auto: false } } }],
+      undefined,
+    ],
+  ] as const)("handheld compaction threshold %#: %s", ([, config, expected]) =>
+    Effect.gen(function* () {
+      const { thread, session } = yield* openResumed(
+        [...req("GET /api/config", "<any>", config), ...promptSeq(), execOk()],
+        { handheldCompaction: true },
+      );
+      assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+      assert.strictEqual(yield* session.compactionThreshold!(SESSION), expected);
     }),
   );
 

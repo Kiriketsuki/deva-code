@@ -630,6 +630,8 @@ export interface ProviderAdapterOpenSessionInput {
   readonly promptSuggestions?: Effect.Effect<boolean>;
   /** Labs flag, read live: compact a thread's context beside the turn, where the provider can. */
   readonly backgroundCompaction?: Effect.Effect<boolean>;
+  /** Flag, read live: pause near compaction threshold for human-curated checklist handoff. */
+  readonly handheldCompaction?: Effect.Effect<boolean>;
   readonly resumeFromSession?: OrchestrationV2ProviderSession;
   readonly initialNativeThreadId?: string;
   readonly initialProviderItemIdentityVersion?: 2;
@@ -986,7 +988,8 @@ export interface ProviderAdapterSessionRuntime {
   }) => Effect.Effect<OrchestrationV2ProviderThread | null, ProviderAdapterError>;
   /**
    * Where the provider compacts this native session by itself, when it knows and token usage
-   * leaves `autoCompactThreshold` out. Only background compaction reads it.
+   * leaves `autoCompactThreshold` out. Background compaction and handheld compaction read it,
+   * so an adapter gates it on `backgroundCompaction || handheldCompaction`.
    */
   readonly compactionThreshold?: (nativeThreadId: string) => Effect.Effect<number | undefined>;
   /** Best effort removal of a copy that will not be applied. */

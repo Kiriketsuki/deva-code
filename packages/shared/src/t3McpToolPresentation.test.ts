@@ -65,6 +65,12 @@ describe("resolveT3McpSummaryAction", () => {
     expect(resolveT3McpToolPresentation("deva_decision", { action: "log" })?.displayName).toBe(
       "Log a coordinator decision",
     );
+    for (const action of ["status", "start", "mutate", "confirm", "cancel"]) {
+      expect(resolveT3McpSummaryAction("mcp__deva-code__deva_compaction", { action }), action).toBe(
+        `compaction-${action}`,
+      );
+    }
+    expect(resolveT3McpToolId("mcp__deva-code__deva_compaction")).toBe("deva_compaction");
     expect(resolveT3McpSummaryAction("deva_thread_configure", {})).toBe("thread-configuration");
     expect(resolveT3McpSummaryAction("schedule_task", { scheduledTaskId: "task-1" })).toBe(
       "schedule-update",

@@ -114,7 +114,7 @@ describe("Kioku provider native-memory kill switch and context injection", () =>
     const baseRuntimeInput = {
       threadId: ThreadId.make("thread-kioku-codex"),
       mcpSession: undefined,
-      backgroundCompaction: false,
+      asyncCompaction: "default" as const,
     };
 
     it("injects CODEX_DISABLE_NATIVE_MEMORY_CONFIG when disableNativeProviderMemory is true", () => {

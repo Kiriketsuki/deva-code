@@ -52,4 +52,25 @@ describe("summarizeT3ToolCalls", () => {
       failedCount: 0,
     });
   });
+
+  it("keeps a summary label for each action of the consolidated compaction tool", () => {
+    const labels = {
+      "compaction-status": "Checked handheld compaction status 2 times",
+      "compaction-start": "Started handheld compaction 2 times",
+      "compaction-mutate": "Updated the handheld compaction checklist 2 times",
+      "compaction-confirm": "Confirmed handheld compaction reseed 2 times",
+      "compaction-cancel": "Cancelled handheld compaction 2 times",
+    } as const;
+    for (const [action, label] of Object.entries(labels)) {
+      expect(
+        summarizeT3ToolCalls(action as keyof typeof labels, [completed({}, {}), completed({}, {})])
+          .label,
+      ).toBe(label);
+    }
+    expect(
+      summarizeT3ToolCalls("compaction-cancel", [
+        completed({}, { isError: true, structuredContent: {} }),
+      ]),
+    ).toEqual({ label: "Tried to cancel handheld compaction 1 time", failedCount: 1 });
+  });
 });

@@ -338,7 +338,10 @@ const ev = {
 };
 
 const limitCatalog = (
-  limit: { context: number; output: number } | null = { context: 200_000, output: 8_000 },
+  limit: { context: number; input?: number; output: number } | null = {
+    context: 200_000,
+    output: 8_000,
+  },
 ) => ({
   list: async () =>
     ok({
@@ -356,6 +359,7 @@ const openHarness = Effect.fn("openHarness")(function* (
     cwd?: string | null;
     exitCode?: Effect.Effect<number>;
     bgCompaction?: boolean | Effect.Effect<boolean>;
+    handheldCompaction?: boolean;
     skipEnsure?: boolean;
     host?: Partial<ProviderHost.ProviderHost["Service"]>;
     session?: Record<string, unknown>;
@@ -436,6 +440,7 @@ const openHarness = Effect.fn("openHarness")(function* (
     backgroundCompaction: Effect.isEffect(opts.bgCompaction)
       ? opts.bgCompaction
       : Effect.succeed(opts.bgCompaction ?? false),
+    handheldCompaction: Effect.succeed(opts.handheldCompaction ?? false),
   });
   const thread = opts.skipEnsure
     ? undefined
@@ -2178,6 +2183,56 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
       );
     }),
   );
+
+  describe("handheld compaction threshold", () => {
+    const thresholdFor = Effect.fn("thresholdFor")(function* (opts: {
+      handheld: boolean;
+      config?: Record<string, unknown>;
+      limit?: { context: number; input?: number; output: number };
+    }) {
+      const ctx = yield* openHarness({
+        suffix: `handheld-${opts.handheld}`,
+        handheldCompaction: opts.handheld,
+        sdk: {
+          config: { get: async () => ok({ compaction: opts.config }) },
+          provider: limitCatalog(opts.limit ?? { context: 200_000, output: 32_000 }),
+        },
+      });
+      yield* ctx.thread.startTurn("hello");
+      return yield* ctx.session.compactionThreshold!("root");
+    });
+
+    it.effect("reports the native threshold when handheld is on and background is off", () =>
+      Effect.gen(function* () {
+        assert.equal(yield* thresholdFor({ handheld: true }), 168_000);
+      }),
+    );
+
+    it.effect("stays undefined when handheld and background are both off", () =>
+      Effect.gen(function* () {
+        assert.isUndefined(yield* thresholdFor({ handheld: false }));
+      }),
+    );
+
+    it.effect("stays undefined when OpenCode auto compaction is disabled", () =>
+      Effect.gen(function* () {
+        assert.isUndefined(yield* thresholdFor({ handheld: true, config: { auto: false } }));
+      }),
+    );
+
+    it.effect("uses the input limit minus the reserved buffer", () =>
+      Effect.gen(function* () {
+        assert.equal(
+          yield* thresholdFor({
+            handheld: true,
+            config: { reserved: 10_000 },
+            limit: { context: 200_000, input: 190_000, output: 32_000 },
+          }),
+          180_000,
+        );
+      }),
+    );
+  });
 
   it.effect.each(["streaming", "completed", "edited", "replaced"])(
     "retries a failed abort on close only for our own summary (%s)",

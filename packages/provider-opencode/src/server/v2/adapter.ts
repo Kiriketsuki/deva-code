@@ -46,6 +46,7 @@ import {
   ThreadId,
 } from "@deva/contracts";
 import type * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
@@ -65,8 +66,15 @@ import * as Stream from "effect/Stream";
 
 import * as HostProcess from "@deva/shared/HostProcess";
 import * as ProviderHost from "@deva/provider-core/server/ProviderHost";
+import {
+  OPENCODE_OUTPUT_TOKEN_MAX,
+  openCodeAutoCompactThreshold,
+  type OpenCodeCompactionConfig,
+  type OpenCodeContextLimit,
+} from "../autoCompactThreshold.ts";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
+import { makeRetryCooldown } from "./retryCooldown.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
 import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import * as McpProviderSession from "@deva/provider-core/server/mcpSession";
@@ -665,6 +673,7 @@ const RECONNECT_ATTEMPTS = 5;
 const RECONNECT_DELAY = "2 seconds";
 const RECONCILE_TIMEOUT = "15 seconds";
 const RECONNECT_WAIT = "30 seconds";
+const COMPACTION_CONFIG_RETRY_COOLDOWN_MS = 60_000;
 const OWNED_RECONNECT_SCHEDULE = Schedule.exponential(RECONNECT_DELAY).pipe(
   Schedule.modifyDelay(({ duration }) =>
     Effect.succeed(Duration.min(duration, Duration.seconds(30))),
@@ -900,8 +909,24 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const trimmed = normalized.replace(/\/+$/, "");
       return trimmed.length === 0 ? "/" : trimmed;
     };
+    const handheldCompactionEnabled = input.handheldCompaction ?? Effect.succeed(false);
+    // Only these two modes read OpenCode's own auto-compact point.
+    const compactionThresholdEnabled = Effect.zipWith(
+      input.backgroundCompaction ?? Effect.succeed(false),
+      handheldCompactionEnabled,
+      (background, handheld) => background || handheld,
+    );
     // Project config changes model limits; key by directory because this runtime serves all instance threads.
     const contextWindows = new Map<string, Map<string, number>>();
+    const contextLimits = new Map<string, Map<string, OpenCodeContextLimit>>();
+    // A key is present once the directory's config read worked, so an unread config never guesses.
+    const compactionConfigs = new Map<string, OpenCodeCompactionConfig | undefined>();
+    // A failed read waits out a cooldown, so each turn does not block on the 10 second timeout.
+    const compactionConfigCooldown = makeRetryCooldown(COMPACTION_CONFIG_RETRY_COOLDOWN_MS);
+    const compactionTargets = new Map<
+      string,
+      { readonly model: string; readonly cwd: string | null | undefined }
+    >();
     const modelVariants = new Map<string, Map<string, ReadonlySet<string>>>();
     const directoryOf = (cwd: string | null | undefined) => cwd ?? host.paths.cwd;
     const windowOf = (cwd: string | null | undefined, model: string) =>
@@ -946,13 +971,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               // Cold servers answer with an empty startup snapshot; keep it uncached.
               if (client !== currentClient || models.data.length === 0) return;
               const windows = new Map<string, number>();
+              const limits = new Map<string, OpenCodeContextLimit>();
               const variants = new Map<string, ReadonlySet<string>>();
               for (const model of models.data) {
                 const slug = `${model.providerID}/${model.id}`;
                 windows.set(slug, model.limit.input ?? model.limit.context);
+                limits.set(slug, model.limit);
                 variants.set(slug, new Set(model.variants.map((variant) => variant.id)));
               }
               contextWindows.set(key, windows);
+              contextLimits.set(key, limits);
               modelVariants.set(key, variants);
             }),
           ),
@@ -990,6 +1018,32 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       });
     const readModels = (directory: string) =>
       startModelRefresh(directory).pipe(Effect.flatMap(Deferred.await));
+    // Config layers merge in order, so a later document's compaction field wins.
+    const readCompactionConfig = Effect.fnUntraced(function* (cwd: string | null | undefined) {
+      const directory = directoryOf(cwd);
+      const key = directoryKey(directory);
+      if (compactionConfigs.has(key)) return;
+      if (compactionConfigCooldown.isCoolingDown(key, yield* Clock.currentTimeMillis)) return;
+      const entries = yield* client.config.get({ location: { directory } }).pipe(
+        Effect.timeout("10 seconds"),
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (entries === undefined) {
+        compactionConfigCooldown.recordFailure(key, yield* Clock.currentTimeMillis);
+        return;
+      }
+      compactionConfigCooldown.recordSuccess(key);
+      const merged: { auto?: boolean; buffer?: number } = {};
+      let found = false;
+      for (const entry of entries) {
+        if (entry.type !== "document" || entry.info.compaction === undefined) continue;
+        const { auto, buffer } = entry.info.compaction;
+        found = true;
+        if (auto !== undefined) merged.auto = auto;
+        if (buffer !== undefined) merged.buffer = buffer;
+      }
+      compactionConfigs.set(key, found ? merged : undefined);
+    });
     const readModelsOnce = (cwd: string | null | undefined) => {
       const directory = directoryOf(cwd);
       return (contextWindows.get(directoryKey(directory))?.size ?? 0) > 0
@@ -5626,6 +5680,20 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       compactThread: (turnInput) =>
         runtime.startTurn({ ...turnInput, message: { ...turnInput.message, text: "/compact" } }),
       resumeTurn: (input) => runtime.startTurn(ProviderAdapter.resumeTurnInput(input)),
+      compactionThreshold: (nativeThreadId: string) =>
+        compactionThresholdEnabled.pipe(
+          Effect.map((enabled) => {
+            const target = compactionTargets.get(nativeThreadId);
+            if (!enabled || target === undefined) return undefined;
+            const key = directoryKey(directoryOf(target.cwd));
+            if (!compactionConfigs.has(key)) return undefined;
+            return openCodeAutoCompactThreshold({
+              limit: contextLimits.get(key)?.get(target.model),
+              compaction: compactionConfigs.get(key),
+              outputTokenMax: OPENCODE_OUTPUT_TOKEN_MAX,
+            });
+          }),
+        ),
       startTurn: Effect.fn("OpenCode2Adapter.startTurn")(
         function* (turnInput) {
           // Waited out before the session's gate, so a rollback or fork is not
@@ -5695,6 +5763,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                     class: "validation_error",
                   }),
                 });
+              }
+              if (yield* compactionThresholdEnabled) {
+                compactionTargets.set(sessionId, {
+                  model: turnInput.modelSelection.model,
+                  cwd: turnInput.runtimePolicy.cwd,
+                });
+                yield* readCompactionConfig(turnInput.runtimePolicy.cwd);
               }
               // Switch to the plan agent before writing rules to retain its own path allows.
               const agent = agentFor(turnInput);

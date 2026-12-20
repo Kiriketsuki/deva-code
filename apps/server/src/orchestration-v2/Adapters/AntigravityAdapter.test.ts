@@ -74,9 +74,11 @@ import * as ProviderEventIngestor from "../ProviderEventIngestor.ts";
 import * as ThreadCommandExecutor from "../ThreadCommandExecutor.ts";
 import {
   type AntigravityAdapterOptions,
+  antigravityAutoCompactThreshold,
   type AntigravityAdapterRuntimeInput,
   makeAntigravityAcpAdapterFlavor,
   makeAntigravityAdapter,
+  parseAgyAutoCompactOverride,
 } from "./AntigravityAdapter.ts";
 
 const layerSession = AdapterHarness.testLayer();
@@ -610,6 +612,38 @@ const openRunningCommand = Effect.fn("openRunningCommand")(function* (
     awaitPromptSettled,
     releaseSteer: Deferred.succeed(releaseSteer, undefined),
   };
+});
+
+describe("AntigravityAdapter auto-compact threshold", () => {
+  it("parses AGY_CLI_AUTO_COMPACT_OVERRIDE as tokens, K, M, or a percent of the window", () => {
+    assert.strictEqual(parseAgyAutoCompactOverride("700000", 1_000_000), 700_000);
+    assert.strictEqual(parseAgyAutoCompactOverride("800K", 1_000_000), 800_000);
+    assert.strictEqual(parseAgyAutoCompactOverride("800k", undefined), 800_000);
+    assert.strictEqual(parseAgyAutoCompactOverride("0.5M", 1_000_000), 500_000);
+    assert.strictEqual(parseAgyAutoCompactOverride(" 1M ", undefined), 1_000_000);
+    assert.strictEqual(parseAgyAutoCompactOverride("80%", 1_000_000), 800_000);
+    assert.strictEqual(parseAgyAutoCompactOverride("80%", 512_000), 409_600);
+  });
+
+  it("rejects values agy would not accept", () => {
+    for (const raw of [undefined, "", "   ", "abc", "-5", "0", "0%", "12x", "1.2.3K", "NaN"]) {
+      assert.isUndefined(parseAgyAutoCompactOverride(raw, 1_000_000), String(raw));
+    }
+    assert.isUndefined(parseAgyAutoCompactOverride("80%", undefined));
+  });
+
+  it("stops at 256k without an override and clamps an override to the window", () => {
+    assert.strictEqual(antigravityAutoCompactThreshold({}, 1_000_000), 256_000);
+    assert.strictEqual(antigravityAutoCompactThreshold({}, 512_000), 256_000);
+    assert.strictEqual(antigravityAutoCompactThreshold({}, 128_000), 128_000);
+    assert.isUndefined(antigravityAutoCompactThreshold({}, undefined));
+    const env = (value: string) => ({ AGY_CLI_AUTO_COMPACT_OVERRIDE: value });
+    assert.strictEqual(antigravityAutoCompactThreshold(env("700000"), 1_000_000), 700_000);
+    assert.strictEqual(antigravityAutoCompactThreshold(env("800K"), 512_000), 512_000);
+    assert.strictEqual(antigravityAutoCompactThreshold(env("80%"), 1_000_000), 800_000);
+    assert.strictEqual(antigravityAutoCompactThreshold(env("0.5M"), undefined), 500_000);
+    assert.strictEqual(antigravityAutoCompactThreshold(env("junk"), 1_000_000), 256_000);
+  });
 });
 
 describe("AntigravityAdapter compaction", () => {

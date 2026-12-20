@@ -40,7 +40,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 167);
+      assert.isTrue(BUILD_MIGRATION_HEAD >= 167);
 
       // Run through 166 first, insert a legacy thread row without any constitution row.
       yield* runMigrations({ toMigrationInclusive: 166 });
@@ -86,7 +86,7 @@ it.effect(
       });
 
       // Apply Migration 167
-      const applied = yield* runMigrations();
+      const applied = yield* runMigrations({ toMigrationInclusive: 167 });
       assert.deepStrictEqual(applied, [[167, "ThreadConstitutions"]]);
 
       const columns = yield* sql<{ readonly name: string }>`

@@ -55,6 +55,7 @@ export const DEVA_TOOLKIT_TOOLS: Readonly<Record<DevaToolkitId, ReadonlyArray<st
     "deva_thread_constitution_update",
     "deva_governance_merge_authorize",
     "deva_governance_merge_execute",
+    "deva_compaction",
   ],
   workflow: ["deva_workflow"],
   attachment: [
@@ -145,7 +146,7 @@ export function toolkitForDevaTool(toolName: string): DevaToolkitId | undefined 
  */
 const DEVA_TOOLKIT_ESTIMATED_BYTES: Readonly<Record<DevaToolkitId, number>> = {
   orchestrator: 16_400,
-  thread: 7_200,
+  thread: 8_600,
   workflow: 1_200,
   attachment: 2_100,
   project: 5_800,

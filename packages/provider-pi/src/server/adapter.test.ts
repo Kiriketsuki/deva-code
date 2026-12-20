@@ -173,6 +173,7 @@ interface OpenPiOptions {
   readonly withOffers?: boolean;
   readonly initialNativeThreadId?: string;
   readonly backgroundCompaction?: Effect.Effect<boolean>;
+  readonly handheldCompaction?: Effect.Effect<boolean>;
   readonly promptSuggestions?: Effect.Effect<boolean>;
   readonly setup?: (fake: FakePi) => void;
 }
@@ -195,6 +196,9 @@ const openPiSession = Effect.fn("PiTest.openSession")(function* (options: OpenPi
     modelSelection: options.modelSelection ?? sel(options.model ?? "default"),
     runtimePolicy: { ...BASE_POLICY, ...options.runtimePolicy },
     backgroundCompaction: options.backgroundCompaction ?? Effect.succeed(false),
+    ...(options.handheldCompaction === undefined
+      ? {}
+      : { handheldCompaction: options.handheldCompaction }),
     ...(options.promptSuggestions === undefined
       ? {}
       : { promptSuggestions: options.promptSuggestions }),
@@ -3500,11 +3504,13 @@ describe("PiAdapter", () => {
 
       const plain = (yield* openPiSession()).harness.session;
       const enabled = yield* Ref.make(true);
+      const handheld = yield* Ref.make(false);
       const model = { provider: "openai", id: "model-a", contextWindow: 200_000 };
       const { harness, thread } = yield* openPi({
         fake,
         forkFake,
         backgroundCompaction: Ref.get(enabled),
+        handheldCompaction: Ref.get(handheld),
         setup: (f) => f.queueState({ sessionFile, model }),
       });
       const rt = harness.session;
@@ -3602,6 +3608,10 @@ describe("PiAdapter", () => {
       fake.queueState({ sessionFile, model: extModel });
       yield* prepFail();
       assert.isUndefined(yield* thresh());
+      // A model that cannot be copied blocks background compaction only. Handheld still needs the point.
+      yield* Ref.set(handheld, true);
+      assert.equal(yield* thresh(), 32_000 - 16_384);
+      yield* Ref.set(handheld, false);
       fake.queueState({ sessionFile, model: extModel });
       yield* prepFail();
       assert.lengthOf(

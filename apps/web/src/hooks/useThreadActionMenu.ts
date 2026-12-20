@@ -48,8 +48,18 @@ import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "..
 import { buildThreadRouteParams } from "../threadRoutes";
 import { threadChipCopyTarget } from "@deva/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@deva/client-runtime/state/peerLinks";
+import { openHandheldCompactionSheet } from "../components/chat/ChatOverlayHosts";
+import { providerSupportsHandheldCompaction } from "../components/chat/handheldCompaction.logic";
 import { openThreadWorkspaceDialog, readCanMoveThreadWorkspace } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
+import {
+  handheldCompactionEnvironment,
+  readCanRunHandheldCompaction,
+  readHandheldCompactionSession,
+} from "../state/handheldCompaction";
+import { useAtomCommand } from "../state/use-atom-command";
+import { environmentServerConfigsAtom } from "../state/server";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
@@ -132,6 +142,9 @@ export function useThreadActionMenu(input: {
     reportFailure: false,
   });
   const setThreadToolOverrides = useOrchestrationCommand(threadEnvironment.setToolOverrides, {
+    reportFailure: false,
+  });
+  const startHandheldCompaction = useAtomCommand(handheldCompactionEnvironment.start, {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
@@ -227,6 +240,19 @@ export function useThreadActionMenu(input: {
       : [];
     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
     const wasPoppedOut = isThreadPoppedOut(threadRef);
+    const serverConfig = appAtomRegistry
+      .get(environmentServerConfigsAtom)
+      .get(threadRef.environmentId);
+    const freshContextSupported = serverConfig?.environment.capabilities.freshContext === true;
+    const threadDriverKind = serverConfig?.providers.find(
+      (provider) => provider.instanceId === thread.modelSelection.instanceId,
+    )?.driver;
+    const canHandheldCompact =
+      readCanRunHandheldCompaction(threadRef.environmentId) &&
+      providerSupportsHandheldCompaction({
+        freshContextSupported,
+        driverKind: threadDriverKind,
+      });
     const items = buildThreadActionMenuItems(
       {
         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
@@ -256,6 +282,7 @@ export function useThreadActionMenu(input: {
         hasCompletedRun: canMarkLatestRunUnread(thread.latestRun, thread.source),
         supports,
         snoozePresets,
+        canHandheldCompact,
         canMoveWorkspace:
           thread.lineage.relationshipToParent !== "subagent" &&
           threadCanStartHandoff(thread.handoff) &&
@@ -506,6 +533,30 @@ export function useThreadActionMenu(input: {
         case "mark-unread":
           markThreadUnread(threadRef);
           return;
+        case "handheld-compact": {
+          const existingSession = readHandheldCompactionSession(
+            threadRef.environmentId,
+            threadRef.threadId,
+          );
+          if (existingSession !== null) {
+            openHandheldCompactionSheet(scopedThreadKey(threadRef));
+            return;
+          }
+          const result = await startHandheldCompaction({
+            environmentId: threadRef.environmentId,
+            input: { threadId: threadRef.threadId, triggerReason: "manual" },
+          });
+          if (result._tag === "Success") {
+            openHandheldCompactionSheet(scopedThreadKey(threadRef));
+          } else if (!isAtomCommandInterrupted(result)) {
+            failureToast(
+              m(msg("Could not start pre-compaction")),
+              squashAtomCommandFailure(result),
+              m,
+            );
+          }
+          return;
+        }
         case "move-workspace":
           openThreadWorkspaceDialog(threadRef, "project");
           return;

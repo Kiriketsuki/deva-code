@@ -5,6 +5,7 @@ import { thrownErrorMessage } from "@deva/client-runtime/errors";
 import {
   isClearComposerCommand,
   isForkComposerCommand,
+  isReseedComposerCommand,
   parseSideChatCommand,
 } from "@deva/shared/composerTrigger";
 import { readWorktreeBaseBranch } from "../../worktreeRepositoryChoiceStore";
@@ -281,6 +282,9 @@ interface ComposerSendInput {
   /** `/clear` can arm a fresh session on this thread. */
   readonly freshSessionAvailable: boolean;
   readonly onForkLatest: ForkLatest | undefined;
+  /** `/reseed` can start handheld pre-compaction on this thread. */
+  readonly handheldCompactionAvailable?: boolean;
+  readonly onHandheldCompaction?: (() => void) | undefined;
   readonly resumeCompactionTokens: number | null;
   readonly usageLimitsKey: string | null;
   readonly usageLimitsOffered: boolean;
@@ -382,6 +386,8 @@ export function useComposerSend(input: ComposerSendInput) {
     keepFullHistory,
     freshSessionAvailable,
     onForkLatest,
+    handheldCompactionAvailable,
+    onHandheldCompaction,
     resumeCompactionTokens,
     usageLimitsKey,
     usageLimitsOffered,
@@ -1021,6 +1027,20 @@ export function useComposerSend(input: ComposerSendInput) {
         promptRef.current = "";
         composerRef.current?.resetCursorState();
       }
+      return;
+    }
+    if (
+      handheldCompactionAvailable &&
+      onHandheldCompaction !== undefined &&
+      composerHoldsOnlyText &&
+      isReseedComposerCommand(trimmed)
+    ) {
+      clearComposerDraftContent(composerDraftTarget);
+      if (currentRouteThreadKeyRef.current === routeThreadKey) {
+        promptRef.current = "";
+        composerRef.current?.resetCursorState();
+      }
+      onHandheldCompaction();
       return;
     }
     // Read once: an arm made while this send is in flight belongs to the next message.

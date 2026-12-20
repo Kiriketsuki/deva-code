@@ -131,6 +131,7 @@ export function withCreationProvenance(
         notification: _notification,
         delegatedCompletion: _delegatedCompletion,
         idleCompaction: _idleCompaction,
+        bypassCompactionPause: _bypassCompactionPause,
         ...rest
       } = command;
       return {

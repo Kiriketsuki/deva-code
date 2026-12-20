@@ -27,6 +27,7 @@ import * as CommandPolicy from "./CommandPolicy.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as CoordinatorQueueService from "./CoordinatorQueueService.ts";
+import * as ContextReseedRegistry from "./ContextReseedRegistry.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EffectWorker from "./EffectWorker.ts";
@@ -34,6 +35,8 @@ import * as EventSink from "./EventSink.ts";
 import * as HumanPresenceService from "./HumanPresenceService.ts";
 import * as OrchestrationEventBus from "./OrchestrationEventBus.ts";
 import * as PullRequestWatchStateStore from "./PullRequestWatchStateStore.ts";
+import * as HandheldCompactionService from "./HandheldCompactionService.ts";
+import * as HandheldCompactionStore from "./HandheldCompactionStore.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
@@ -193,11 +196,15 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
   ),
 );
 
+const layerBackgroundCompactionsProvided = BackgroundCompactionService.layer.pipe(
+  Layer.provide(HandheldCompactionStore.layer),
+);
+
 const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       DelegateLaunches.layer,
-      BackgroundCompactionService.layer,
+      layerBackgroundCompactionsProvided,
       layerContextHandoffServiceProvided,
       layerEventSink,
       IdAllocator.layer,
@@ -247,7 +254,8 @@ const layerRunFinalizationServiceProvided = RunFinalizationService.layer.pipe(
 const layerOrchestratorProvided = Orchestrator.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
-      BackgroundCompactionService.layer,
+      layerBackgroundCompactionsProvided,
+      HandheldCompactionStore.layer,
       layerCheckpointServiceProvided,
       CommandPolicy.layer,
       layerStores,
@@ -430,6 +438,20 @@ const layerThreadGovernanceProvided = ThreadGovernanceService.layer.pipe(
   Layer.provideMerge(layerGovernanceInfra),
 );
 
+const layerHandheldCompactionProvided = HandheldCompactionService.layer.pipe(
+  Layer.provideMerge(Layer.mergeAll(HandheldCompactionStore.layer, ContextReseedRegistry.layer)),
+  Layer.provide(
+    Layer.mergeAll(
+      layerBackgroundCompactionsProvided,
+      layerOrchestratorProvided,
+      layerProviderSessionManagerProvided,
+      layerEventSink,
+      IdAllocator.layer,
+      ThreadViewers.layer,
+    ),
+  ),
+);
+
 /**
  * The orchestration graph over the services it reads and drives but does not own: provider
  * adapters and their continuation queue, runtime policy, projections, command output, text
@@ -438,9 +460,10 @@ const layerThreadGovernanceProvided = ThreadGovernanceService.layer.pipe(
  */
 export const layerCore = Layer.mergeAll(
   DelegateLaunches.layer,
-  BackgroundCompactionService.layer,
+  layerBackgroundCompactionsProvided,
   layerThreadConstitutionProvided,
   layerThreadGovernanceProvided,
+  layerHandheldCompactionProvided,
   layerOrchestratorProvided,
   layerOrchestrationEventBusProvided,
   PullRequestWatchStateStore.layer,
