@@ -854,32 +854,50 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
           Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope("auto")),
           Effect.provideService(McpSchema.McpServerClient, client),
         );
-    const update = yield* call("schedule_task", {
+    const update = yield* call("deva_schedule", {
+      action: "update",
       scheduledTaskId: "task-full-access",
       prompt: "Run something else",
     });
     expect(declaredFailure(update)).toMatchObject({ code: "runtime_mode_escalation_denied" });
-    const remove = yield* call("delete_scheduled_task", { scheduledTaskId: "task-full-access" });
+    const remove = yield* call("deva_schedule", {
+      action: "delete",
+      scheduledTaskId: "task-full-access",
+    });
     expect(declaredFailure(remove)).toMatchObject({ code: "runtime_mode_escalation_denied" });
-    const allowed = yield* call("schedule_task", {
+    const allowed = yield* call("deva_schedule", {
+      action: "update",
       scheduledTaskId: "task-auto",
       enabled: false,
     });
     expect(allowed.isError).toBe(false);
-    const fresh = yield* call("schedule_task", {
+    const fresh = yield* call("deva_schedule", {
+      action: "update",
       scheduledTaskId: "task-auto",
       freshSession: true,
     });
     expect(fresh.structuredContent).toMatchObject({ freshSession: true });
-    const steering = yield* call("schedule_task", {
+    const steering = yield* call("deva_schedule", {
+      action: "update",
       scheduledTaskId: "task-auto",
       sendMode: "auto",
     });
     // Stored for when the task binds a thread; a new thread per run has no turn to steer.
     expect(upserts.at(-1)).toMatchObject({ sendMode: "auto" });
     expect(steering.structuredContent).toMatchObject({ sendMode: "queue" });
-    const incomplete = yield* call("schedule_task", { prompt: "Run nightly" });
+    const incomplete = yield* call("deva_schedule", { action: "create", prompt: "Run nightly" });
     expect(declaredFailure(incomplete)).toMatchObject({ code: "invalid_request" });
+    const unnamed = yield* call("deva_schedule", { action: "delete" });
+    expect(declaredFailure(unnamed)).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("`scheduledTaskId`"),
+    });
+    const named = yield* call("deva_schedule", {
+      action: "create",
+      scheduledTaskId: "task-auto",
+      prompt: "Run nightly",
+    });
+    expect(declaredFailure(named)).toMatchObject({ code: "invalid_request" });
   }).pipe(
     Effect.provide(
       layerOrchestratorServer({

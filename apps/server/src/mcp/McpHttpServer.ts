@@ -137,7 +137,7 @@ const unauthorized = (input: {
   return HttpServerResponse.jsonUnsafe(
     {
       error: "invalid_mcp_credential",
-      message: "A valid T3 Code MCP credential is required.",
+      message: "A valid Deva Code MCP credential is required.",
     },
     {
       status: 401,
@@ -232,7 +232,7 @@ const parseModeLimit = (value: string) => {
 const invalidModeLimit = HttpServerResponse.jsonUnsafe(
   {
     error: "invalid_mode_limit",
-    message: "T3-Mode-Limit must be <runtimeMode>/<interactionMode>, e.g. auto/default.",
+    message: "Deva-Mode-Limit must be <runtimeMode>/<interactionMode>, e.g. auto/default.",
   },
   { status: 400, headers: { "cache-control": "no-store" } },
 );
@@ -242,7 +242,9 @@ const withModeLimit = (
   invocation: McpInvocationContext.McpInvocationScope,
   request: HttpServerRequest.HttpServerRequest,
 ): McpInvocationContext.McpInvocationScope | undefined => {
-  const header = request.headers[McpInvocationContext.MODE_LIMIT_HEADER];
+  const header =
+    request.headers[McpInvocationContext.MODE_LIMIT_HEADER] ??
+    request.headers[McpInvocationContext.LEGACY_MODE_LIMIT_HEADER];
   if (header === undefined || invocation.client === undefined) return invocation;
   const limit = parseModeLimit(header);
   return Option.isNone(limit)
@@ -1009,9 +1011,12 @@ export const layerHtmlToolkit = Layer.mergeAll(
 export const layerOrchestratorToolkit = servedToolkitRegistration(
   OrchestratorToolkit,
   OrchestratorHandlers.layer,
-).pipe(Layer.provide(OrchestratorMcpService.layer), Layer.provide(ThreadMetadataMcpService.layer));
+).pipe(Layer.provide(OrchestratorMcpService.layer));
 
-export const layerThreadToolkit = servedToolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
+export const layerThreadToolkit = servedToolkitRegistration(
+  ThreadToolkit,
+  ThreadHandlers.layer,
+).pipe(Layer.provide(ThreadMetadataMcpService.layer));
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
@@ -1087,7 +1092,7 @@ const layerHomeWidgetToolkit = Layer.unwrap(
 export const layerProjectRegistration = servedToolkitRegistration(
   ProjectToolkit,
   ProjectHandlers.layer,
-);
+).pipe(Layer.provide(OrchestratorMcpService.layer));
 
 export const layerAttachmentToolkit = servedToolkitRegistration(
   AttachmentToolkit,
@@ -1220,7 +1225,7 @@ const withoutUndeclaredToolSummary = (
 };
 
 /**
- * Runs a deferred T3 MCP tool by name for ACP harnesses that freeze their tool list
+ * Runs a deferred Deva MCP tool by name for ACP harnesses that freeze their tool list
  * per turn. Registered directly on `McpServer` so image results pass through intact.
  */
 const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* () {

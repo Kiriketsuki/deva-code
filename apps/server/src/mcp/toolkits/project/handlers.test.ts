@@ -3,6 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  type OrchestratorMcpCreateThreadsInput,
   EnvironmentId,
   EventId,
   ProjectId,
@@ -35,6 +36,7 @@ import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testkit.ts";
+import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ProjectHandlers from "./handlers.ts";
 import { ProjectToolkit } from "./tools.ts";
 
@@ -52,6 +54,8 @@ const clientLaunchHarness = (input: {
   readonly overrideModel?: ModelSelection;
   readonly defaultAutoPull?: boolean;
   readonly launched: Array<ThreadLaunch.ThreadLaunchInput>;
+  /** What `threads` batches reached the orchestrator service. */
+  readonly batches?: Array<OrchestratorMcpCreateThreadsInput>;
   readonly workspaceRoot?: string;
   readonly checkWorktreeBase?: ThreadLaunch.ThreadLaunchService["Service"]["checkWorktreeBase"];
   readonly hostedAppUrl?: string;
@@ -238,6 +242,23 @@ const clientLaunchHarness = (input: {
           ),
         ).pipe(Layer.provide(layerSupport));
 
+  const layerWrappedOrchestrator = Layer.effect(
+    OrchestratorMcpService.OrchestratorMcpService,
+    Effect.map(OrchestratorMcpService.OrchestratorMcpService, (real) =>
+      OrchestratorMcpService.OrchestratorMcpService.of({
+        ...real,
+        createThreads: (_scope, request) =>
+          Effect.sync(() => {
+            input.batches?.push(request);
+            return { threads: [] };
+          }),
+      }),
+    ),
+  ).pipe(
+    Layer.provide(OrchestratorMcpService.layer),
+    Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+    Layer.provide(layerSupport),
+  );
   const layerDependencies = Layer.mergeAll(
     layerSupport,
     ProviderRegistryMock.layer(input.providers ?? []),
@@ -274,6 +295,7 @@ const clientLaunchHarness = (input: {
       ]),
     }),
     DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer)),
+    layerWrappedOrchestrator,
   );
 
   return Effect.gen(function* () {
@@ -726,6 +748,50 @@ it.effect("a launch retried with the same clientRequestId replays the first one"
       expect(ids[2]).not.toEqual(ids[0]);
       // Without a key every launch is new.
       expect(ids[3]).not.toEqual(ids[4]);
+    }),
+  ),
+);
+
+it.effect("a launch with `threads` starts the batch in the caller's checkout", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const batches: Array<OrchestratorMcpCreateThreadsInput> = [];
+      const { call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        batches,
+        callerThread: {
+          ...liveThreadShell(ThreadId.make("thread:bot"), {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            activeRunId: RunId.make("run:bot"),
+          }),
+          projectId: ProjectId.make("project:client-target"),
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus",
+          },
+        },
+      });
+      const threads = [{ title: "One" }, { title: "Two", prompt: "Read the logs" }];
+
+      const batch = yield* call("deva_thread_launch", { threads, clientRequestId: "batch-1" });
+      const mixed = yield* call("deva_thread_launch", { threads, title: "Fix", message: "Go" });
+      const untitled = yield* call("deva_thread_launch", { message: "Go" });
+
+      expect(batch.at(-1)?.result).toEqual({ threads: [] });
+      expect(batches).toEqual([{ threads, clientRequestId: "batch-1" }]);
+      expect(mixed.at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("title, message"),
+      });
+      expect(untitled.at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("`title`"),
+      });
+      expect(launched).toEqual([]);
     }),
   ),
 );

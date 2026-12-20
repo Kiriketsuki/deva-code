@@ -266,7 +266,7 @@ describe("SettingsServerControlsRouteScreen", () => {
       server: "deva-code-direct",
       tool: "delegate_task",
     } as const;
-    const schedule = { ...delegate, server: "deva-code", tool: "schedule_task" } as const;
+    const schedule = { ...delegate, server: "deva-code", tool: "deva_schedule" } as const;
     local.serverConfig.settings.codexMcpToolApprovals = [
       delegate,
       schedule,

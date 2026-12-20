@@ -134,7 +134,7 @@ const makeHandler = Effect.gen(function* () {
       return HttpServerResponse.jsonUnsafe(
         {
           error: "invalid_mcp_credential",
-          message: "A valid T3 Code MCP credential is required.",
+          message: "A valid Deva Code MCP credential is required.",
         },
         {
           status: 401,

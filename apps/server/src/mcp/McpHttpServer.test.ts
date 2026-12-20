@@ -1085,7 +1085,7 @@ it.effect("lists watch tools only to threads that are not delegated children", (
 );
 
 it.effect(
-  "narrows an OAuth client's modes to the T3-Mode-Limit it sends, and never widens them",
+  "narrows an OAuth client's modes to the Deva-Mode-Limit it sends, and never widens them",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1163,13 +1163,17 @@ it.effect(
             ]),
           ),
         );
-        /** Starts a thread as the client, with `limit` as T3-Mode-Limit; the HTTP status or the outcome. */
-        const start = (limit: string | undefined, args: Record<string, string> = {}) =>
+        /** Starts a thread as the client, with `limit` as Deva-Mode-Limit; the HTTP status or the outcome. */
+        const start = (
+          limit: string | undefined,
+          args: Record<string, string> = {},
+          header = "deva-mode-limit",
+        ) =>
           Effect.gen(function* () {
             const headers = {
               accept: "application/json, text/event-stream",
               authorization: `Bearer ${clientToken}`,
-              ...(limit === undefined ? {} : { "t3-mode-limit": limit }),
+              ...(limit === undefined ? {} : { [header]: limit }),
             };
             const initialize = yield* httpClient.post("/mcp", {
               headers,
@@ -1221,6 +1225,11 @@ it.effect(
         expect(yield* start("auto")).toBe(400);
         expect(yield* start("auto/default/extra")).toBe(400);
         expect(yield* start("root/default")).toBe(400);
+        // An environment from before the rename sends the legacy name, which still narrows.
+        expect(yield* start("approval-required/plan", {}, "t3-mode-limit")).toBe(
+          "approval-required/plan",
+        );
+        expect(yield* start("auto", {}, "t3-mode-limit")).toBe(400);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -1274,7 +1283,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       const OptionalToolkit = Toolkit.make(
         tool("delegate_task", "Delegates a task."),
         tool("html_render", "Renders an HTML chart."),
-        tool("schedule_task", "Schedules a task."),
+        tool("deva_schedule", "Schedules a task."),
         oversizedTool,
         smallBudgetTool,
         disabledTool,
@@ -1288,7 +1297,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
             McpToolAccess.toLayer(OptionalToolkit, {
               delegate_task: reads,
               html_render: reads,
-              schedule_task: reads,
+              deva_schedule: reads,
               oversized_budget_tool: reads,
               small_budget_tool: reads,
               disabled_secret: reads,
@@ -1385,14 +1394,14 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       expect(yield* proxying.listed).toEqual(["delegate_task", "tool_call", "tool_search"]);
       expect(yield* other.listed).toEqual([
         "delegate_task",
+        "deva_schedule",
         "html_preview",
         "html_render",
         "oversized_budget_tool",
-        "schedule_task",
         "small_budget_tool",
       ]);
       // Unlisted tools stay callable.
-      expect((yield* deferring.call("schedule_task", {})).result?.structuredContent).toEqual({
+      expect((yield* deferring.call("deva_schedule", {})).result?.structuredContent).toEqual({
         ok: true,
       });
 
@@ -1437,7 +1446,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       ).toEqual({
         tools: [
           {
-            name: "schedule_task",
+            name: "deva_schedule",
             description: "Schedules a task.",
             inputSchema: expect.objectContaining({ type: "object" }),
           },
@@ -1468,13 +1477,13 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
 
       // tool_call invokes optional tools, preserves image content, blocks disabled/meta tools, and returns schema on bad args.
       expect(
-        (yield* proxying.call("tool_call", { name: "schedule_task", arguments: {} })).result
+        (yield* proxying.call("tool_call", { name: "deva_schedule", arguments: {} })).result
           ?.structuredContent,
       ).toEqual({ ok: true });
       // Antigravity models copy agy's display-only toolSummary into the proxied arguments.
       expect(
         (yield* proxying.call("tool_call", {
-          name: "schedule_task",
+          name: "deva_schedule",
           arguments: { toolSummary: "Schedule a task" },
         })).result?.structuredContent,
       ).toEqual({ ok: true });
@@ -1505,10 +1514,10 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       expect(badArgs.result?.content?.[0]?.text).toContain("Expected inputSchema:");
       expect(yield* other.listed).toEqual([
         "delegate_task",
+        "deva_schedule",
         "html_preview",
         "html_render",
         "oversized_budget_tool",
-        "schedule_task",
         "small_budget_tool",
       ]);
     }),

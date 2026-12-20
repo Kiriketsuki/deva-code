@@ -19,7 +19,7 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import type * as Schema from "effect/Schema";
 
-import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
+import { ProjectToolkit, ThreadLaunchResult } from "../mcp/toolkits/project/tools.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import {
@@ -217,30 +217,23 @@ export const make = Effect.gen(function* () {
     const projectId = isProjectPath(input.project)
       ? yield* projectAt(environment, input.project)
       : input.project;
-    const launched = yield* call(
-      environment,
-      "deva_thread_launch",
-      ProjectToolkit.tools.deva_thread_launch.successSchema,
-      {
-        projectId,
-        title: input.title,
-        ...(input.model === undefined ? {} : { modelSelection: input.model }),
-        ...(input.launch?.runtimeMode === undefined
-          ? {}
-          : { runtimeMode: input.launch.runtimeMode }),
-        ...(input.launch?.interactionMode === undefined
-          ? {}
-          : { interactionMode: input.launch.interactionMode }),
-        ...(input.launch?.workspace === undefined
-          ? {}
-          : { workspaceStrategy: input.launch.workspace }),
-        message: input.prompt,
-        ...outputSchema,
-        clientRequestId: requestId,
-        // The thread there says which run it is a step of, and where that run lives.
-        workflowRun: { environmentId: here, ...input.origin },
-      },
-    );
+    const launched = yield* call(environment, "deva_thread_launch", ThreadLaunchResult, {
+      projectId,
+      title: input.title,
+      ...(input.model === undefined ? {} : { modelSelection: input.model }),
+      ...(input.launch?.runtimeMode === undefined ? {} : { runtimeMode: input.launch.runtimeMode }),
+      ...(input.launch?.interactionMode === undefined
+        ? {}
+        : { interactionMode: input.launch.interactionMode }),
+      ...(input.launch?.workspace === undefined
+        ? {}
+        : { workspaceStrategy: input.launch.workspace }),
+      message: input.prompt,
+      ...outputSchema,
+      clientRequestId: requestId,
+      // The thread there says which run it is a step of, and where that run lives.
+      workflowRun: { environmentId: here, ...input.origin },
+    });
     if (launched.runId === null) {
       return yield* new WorkflowAgentError({
         reason: `Thread ${launched.threadId} in ${environment} started without a turn for its first message.`,

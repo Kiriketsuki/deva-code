@@ -96,7 +96,7 @@ describe("F4 governance tool gate", () => {
     "deva_worktree_handoff",
     "deva_project_update",
   ];
-  const spawnTools = ["delegate_task", "create_threads", "deva_thread_launch", "deva_workflow"];
+  const spawnTools = ["delegate_task", "deva_thread_launch", "deva_workflow", "deva_schedule"];
   const reportTools = [
     "deva_thread_read",
     "t3_thread_read",
@@ -121,6 +121,20 @@ describe("F4 governance tool gate", () => {
       refused("deva_thread_organize", reviewer, { threadId: ThreadId.make("thread-other") }),
     );
     assert.isUndefined(refused("deva_thread_transfer", reviewer, { action: "status" }));
+    assert.isUndefined(refused("deva_schedule", reviewer, { action: "list" }));
+    for (const action of ["create", "update", "delete", "run_now"]) {
+      assert.isDefined(refused("deva_schedule", reviewer, { action }), action);
+    }
+  });
+
+  it("a role that writes but cannot spawn deletes a schedule but cannot start one", () => {
+    const worker = roleAuthority("worker");
+    assert.isTrue(worker.canWrite);
+    assert.isUndefined(refused("deva_schedule", worker, { action: "delete" }));
+    assert.isUndefined(refused("deva_schedule", worker, { action: "list" }));
+    for (const action of ["create", "update", "run_now"]) {
+      assert.isDefined(refused("deva_schedule", worker, { action }), action);
+    }
   });
 
   it("an Owner and the none role keep write and spawn tools", () => {
@@ -196,6 +210,7 @@ describe("M1 read-only role allowlist", () => {
     "link_issue",
     "deva_widget_set",
     "deva_widget_delete",
+    "deva_schedule",
     "deva_fact_add",
     "deva_fact_retire",
     "deva_governance_merge_execute",

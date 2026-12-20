@@ -399,6 +399,13 @@ const make = Effect.gen(function* () {
               }),
           ),
         );
+      // A launch without `threads` answers with one thread.
+      if (!("threadId" in launched)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "The linked environment answered the launch with a thread batch.",
+        });
+      }
       const link = yield* links.get(target.environmentId).pipe(
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),

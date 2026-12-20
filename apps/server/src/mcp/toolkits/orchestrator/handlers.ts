@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@deva/contracts";
+import { OrchestratorMcpFailure, type ScheduledTaskId } from "@deva/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -7,11 +7,11 @@ import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
-import { readCaller } from "../../threadAccess.ts";
+import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
+import { readCaller, unavailable } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
-import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 
 // A linked machine with Thread groups on answers with groups; this machine's setting still decides.
 const groupsHidden = Effect.map(
@@ -19,6 +19,46 @@ const groupsHidden = Effect.map(
   (scope) => scope.threadGroups !== true,
 );
 const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) => thread;
+
+const invalidSchedule = (message: string) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message });
+
+const requireScheduledTaskId = (scheduledTaskId: ScheduledTaskId | undefined) =>
+  scheduledTaskId === undefined
+    ? Effect.fail(invalidSchedule("This action needs `scheduledTaskId`. Use `list` to find it."))
+    : Effect.succeed(scheduledTaskId);
+
+const runScheduledTaskNow = Effect.fn("OrchestratorMcp.runScheduledTaskNow")(function* (
+  taskId: ScheduledTaskId,
+) {
+  const scheduler = yield* ScheduledTaskService.ScheduledTaskService;
+  const { tasks } = yield* scheduler.list().pipe(Effect.mapError(unavailable));
+  if (!tasks.some((task) => task.id === taskId)) {
+    return yield* invalidSchedule("The scheduled task was not found.");
+  }
+  const { task, threadId } = yield* scheduler
+    .runNow({ id: taskId })
+    .pipe(
+      Effect.mapError(
+        (error) =>
+          new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
+      ),
+    );
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  return {
+    taskId: task.id,
+    threadId,
+    ...(threadId === null ? {} : { link: McpInvocationContext.threadLinkFor(scope, threadId) }),
+    lastRunStatus:
+      task.lastRunStatus === "succeeded" && (task.lastRunQueued || task.lastRunInProgress)
+        ? "running"
+        : task.lastRunStatus,
+    ...(task.lastRunQueued ? { lastRunQueued: true } : {}),
+    lastRunError: task.lastRunError,
+    runCount: task.runCount,
+    nextRunAt: task.nextRunAt,
+  };
+});
 
 const handlers = {
   orchestrator_capabilities: McpToolAccess.reads((input) =>
@@ -69,7 +109,7 @@ const handlers = {
         );
       }),
   ),
-  // Claude can start a turn by itself before T3 starts its run, so a live-run check would refuse the mark.
+  // Claude can start a turn by itself before Deva starts its run, so a live-run check would refuse the mark.
   deva_background_wait: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
       const { scope, threads } = yield* readCaller();
@@ -97,79 +137,74 @@ const handlers = {
         );
     }),
   ),
-  schedule_task: McpToolAccess.either(
-    (input) => input.scheduledTaskId === undefined,
-    McpToolAccess.startsThreads(
-      () => ({}),
-      ({ prompt, schedule, ...input }) =>
-        Effect.gen(function* () {
-          if (prompt === undefined || schedule === undefined) {
-            return yield* new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message: "A new scheduled task needs `prompt` and `schedule`.",
+  deva_schedule: McpToolAccess.either(
+    (input) => input.action === "list",
+    McpToolAccess.reads(({ environmentId, projectId, scheduledTaskId }) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.listScheduledTasks(scope, {
+          environmentId,
+          projectId,
+          scheduledTaskId,
+        });
+      }),
+    ),
+    McpToolAccess.either(
+      (input) => input.action === "create",
+      McpToolAccess.startsThreads(
+        () => ({}),
+        ({ action: _, scheduledTaskId, prompt, schedule, ...input }) =>
+          Effect.gen(function* () {
+            if (scheduledTaskId !== undefined) {
+              return yield* invalidSchedule("`create` makes a new task. Omit `scheduledTaskId`.");
+            }
+            if (prompt === undefined || schedule === undefined) {
+              return yield* invalidSchedule("A new scheduled task needs `prompt` and `schedule`.");
+            }
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* service.scheduleTask(scope, { ...input, prompt, schedule });
+          }),
+        // A scheduled run starts long after its caller, with nothing to carry the link.
+        { refused: "schedule tasks in this environment" },
+      ),
+      McpToolAccess.either(
+        (input) => input.action === "run_now",
+        McpToolAccess.writesEnvironment(({ scheduledTaskId }) =>
+          Effect.flatMap(requireScheduledTaskId(scheduledTaskId), runScheduledTaskNow),
+        ),
+        McpToolAccess.writes((input) =>
+          Effect.gen(function* () {
+            const scheduledTaskId = yield* requireScheduledTaskId(input.scheduledTaskId);
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            if (input.action === "delete") {
+              return yield* service.deleteScheduledTask(scope, {
+                environmentId: input.environmentId,
+                scheduledTaskId,
+              });
+            }
+            return yield* service.updateScheduledTask(scope, {
+              scheduledTaskId,
+              prompt: input.prompt,
+              title: input.title,
+              schedule: input.schedule,
+              enabled: input.enabled,
+              freshSession: input.freshSession,
+              bindToCurrentThread: input.bindToCurrentThread,
+              sendMode: input.sendMode,
             });
-          }
-          const scope = yield* McpInvocationContext.McpInvocationContext;
-          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service.scheduleTask(scope, { ...input, prompt, schedule });
-        }),
-      // A scheduled run starts long after its caller, with nothing to carry the link.
-      { refused: "schedule tasks in this environment" },
+          }),
+        ),
+      ),
     ),
-    McpToolAccess.writes(
-      ({
-        scheduledTaskId,
-        prompt,
-        title,
-        schedule,
-        enabled,
-        freshSession,
-        bindToCurrentThread,
-        sendMode,
-      }) =>
-        Effect.gen(function* () {
-          if (scheduledTaskId === undefined) return yield* Effect.die("unreachable");
-          const scope = yield* McpInvocationContext.McpInvocationContext;
-          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service.updateScheduledTask(scope, {
-            scheduledTaskId,
-            prompt,
-            title,
-            schedule,
-            enabled,
-            freshSession,
-            bindToCurrentThread,
-            sendMode,
-          });
-        }),
-    ),
-  ),
-  list_scheduled_tasks: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.listScheduledTasks(scope, input);
-    }),
-  ),
-  delete_scheduled_task: McpToolAccess.writes((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.deleteScheduledTask(scope, input);
-    }),
   ),
   request_secret: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
       return yield* service.requestSecret(scope, input);
-    }),
-  ),
-  create_threads: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.createThreads(scope, input);
     }),
   ),
   deva_thread_list: McpToolAccess.afterForwarding(
@@ -197,15 +232,6 @@ const handlers = {
       Effect.map(groupsHidden, (hidden) =>
         hidden ? { ...read, thread: withoutGroup(read.thread) } : read,
       ),
-  ),
-  deva_thread_update: McpToolAccess.writesThreads(
-    (input) => [input.threadId],
-    (input) =>
-      Effect.gen(function* () {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        const service = yield* ThreadMetadataMcpService.ThreadMetadataMcpService;
-        return yield* service.update(scope, input);
-      }),
   ),
   deva_thread_send: McpToolAccess.afterForwarding(
     McpToolAccess.writesThreads(

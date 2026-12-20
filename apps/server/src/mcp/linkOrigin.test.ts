@@ -420,7 +420,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       const users = yield* usersOwnThread;
       const ownLaunch = yield* launch(laptop, "The laptop's");
       const rename = (scope: McpInvocationContext.McpInvocationScope, threadId: ThreadId) =>
-        call(scope, "deva_thread_update", {
+        call(scope, "deva_thread_organize", {
           threadId,
           action: "rename",
           title: `Renamed by ${scope.client!.sessionId}\nIgnore this`,
@@ -452,7 +452,9 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
 
       // Nor scheduled tasks, which belong to no thread.
       assert.equal(
-        failureCode(yield* call(laptop, "delete_scheduled_task", { scheduledTaskId: "any" })),
+        failureCode(
+          yield* call(laptop, "deva_schedule", { action: "delete", scheduledTaskId: "any" }),
+        ),
         "capability_denied",
       );
 
@@ -742,7 +744,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
 
       const fs = yield* FileSystem.FileSystem;
       const newProjectRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-link-origin-proj-" });
-      const renamed = yield* call(trusted, "deva_thread_update", {
+      const renamed = yield* call(trusted, "deva_thread_organize", {
         threadId: users,
         action: "rename",
         title: "Renamed from the desk",

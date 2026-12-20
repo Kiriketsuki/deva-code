@@ -107,7 +107,7 @@ export const make = (
         options?.mode === "deferred-proxy" &&
         terms.some((term) => term === "remind" || term === "reminder" || term === "reminders")
       ) {
-        terms.push("schedule_task");
+        terms.push("deva_schedule");
       }
       const toolkitVisibility = options?.toolkitVisibility;
       const found = tools()

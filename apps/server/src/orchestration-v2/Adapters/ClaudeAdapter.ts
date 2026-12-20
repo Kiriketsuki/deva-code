@@ -3000,7 +3000,6 @@ export const CLAUDE_T3_MCP_TOOL_WILDCARD = "mcp__deva-code__*";
 // Keep in sync with OrchestratorToolkit Tool.Readonly annotations; ClaudeAdapter.test.ts checks this.
 export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__deva-code__orchestrator_capabilities",
-  "mcp__deva-code__list_scheduled_tasks",
   "mcp__deva-code__deva_background_wait",
   "mcp__deva-code__deva_thread_list",
   "mcp__deva-code__deva_thread_wait",
