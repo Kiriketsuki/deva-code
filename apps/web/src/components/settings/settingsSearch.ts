@@ -353,6 +353,28 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("new thread project provider reasoning effort")],
   },
   {
+    id: "decision-engine",
+    title: msg("Routing & decision engine"),
+    to: "/settings/threads",
+    scope: "environment",
+    environmentOnly: true,
+    searchTerms: [
+      msg(
+        "thread routing mode auto-route suggest cascade deKide Gemini paid tier local LLM endpoint model logprobs API key test connection",
+      ),
+    ],
+  },
+  {
+    id: "routing-safety",
+    title: msg("Routing thresholds and safety"),
+    to: "/settings/threads",
+    scope: "environment",
+    environmentOnly: true,
+    searchTerms: [
+      msg("confidence companion scope threshold timeout circuit breaker cooldown calibration"),
+    ],
+  },
+  {
     id: "fallback-model",
     title: msg("Fallback model"),
     to: "/settings/threads",

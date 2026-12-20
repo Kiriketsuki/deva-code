@@ -1,3 +1,5 @@
+import * as RouteRepository from "../decision/RouteRepository.ts";
+import * as DecisionEngineService from "../decision/DecisionEngineService.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -426,6 +428,7 @@ const makeLayerAllAdvertisedTools = () => {
   ).pipe(Layer.provideMerge(layerPeerForwarding));
   return McpHttpServer.layerTools.pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(DecisionEngineService.layer.pipe(Layer.provide(RouteRepository.layerUnknown))),
     Layer.provide(PullRequestSyncReactor.layer),
     // Merged so the governance wiring test can set a thread's role.
     Layer.provideMerge(layerPeersAndHandoff),

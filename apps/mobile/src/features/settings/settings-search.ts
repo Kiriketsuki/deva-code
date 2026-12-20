@@ -91,6 +91,14 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`new line`,
     msg({ context: "settings search keyword" })`hardware keyboard`,
   ],
+  SettingsRouting: [
+    msg({ context: "settings search keyword" })`decision engine`,
+    msg({ context: "settings search keyword" })`auto-route`,
+    msg({ context: "settings search keyword" })`confidence threshold`,
+    "deKide",
+    "Gemini",
+    "logprobs",
+  ],
   SettingsTemplates: [
     msg({ context: "settings search keyword" })`environment templates`,
     msg({ context: "settings search keyword" })`presets`,

@@ -1,4 +1,14 @@
 import {
+  DecisionRouteEvaluateInput,
+  DecisionRouteAnswer,
+  DecisionRouteFeedbackInput,
+  DecisionRouteFeedbackResult,
+  DecisionEngineError,
+  DecisionEngineTestInput,
+  DecisionEngineTestResult,
+  DecisionEngineStatusResult,
+} from "./decisionEngine.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -797,6 +807,10 @@ export const WS_METHODS = {
   serverGetResourceTelemetryHistory: "server.getResourceTelemetryHistory",
   serverRetryResourceTelemetry: "server.retryResourceTelemetry",
   serverCheckOtlpEndpoint: "server.checkOtlpEndpoint",
+  decisionEngineEvaluate: "decisionEngine.evaluate",
+  decisionEngineRecordFeedback: "decisionEngine.recordFeedback",
+  decisionEngineTestConnection: "decisionEngine.testConnection",
+  decisionEngineStatus: "decisionEngine.status",
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
@@ -1559,6 +1573,29 @@ const WsServerCheckOtlpEndpointRpc = Rpc.make(WS_METHODS.serverCheckOtlpEndpoint
   payload: OtlpEndpointCheckInput,
   success: OtlpEndpointCheckResult,
   error: EnvironmentAuthorizationError,
+});
+
+const WsDecisionEngineEvaluateRpc = Rpc.make(WS_METHODS.decisionEngineEvaluate, {
+  payload: DecisionRouteEvaluateInput,
+  success: DecisionRouteAnswer,
+  error: Schema.Union([DecisionEngineError, EnvironmentAuthorizationError]),
+});
+
+const WsDecisionEngineRecordFeedbackRpc = Rpc.make(WS_METHODS.decisionEngineRecordFeedback, {
+  payload: DecisionRouteFeedbackInput,
+  success: DecisionRouteFeedbackResult,
+  error: Schema.Union([DecisionEngineError, EnvironmentAuthorizationError]),
+});
+
+const WsDecisionEngineTestConnectionRpc = Rpc.make(WS_METHODS.decisionEngineTestConnection, {
+  payload: DecisionEngineTestInput,
+  success: DecisionEngineTestResult,
+  error: Schema.Union([DecisionEngineError, EnvironmentAuthorizationError]),
+});
+
+const WsDecisionEngineStatusRpc = Rpc.make(WS_METHODS.decisionEngineStatus, {
+  success: DecisionEngineStatusResult,
+  error: Schema.Union([DecisionEngineError, EnvironmentAuthorizationError]),
 });
 
 const WsServerListTextGeneratorModelsRpc = Rpc.make(WS_METHODS.serverListTextGeneratorModels, {
@@ -3273,6 +3310,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetResourceTelemetryHistoryRpc,
   WsServerRetryResourceTelemetryRpc,
   WsServerCheckOtlpEndpointRpc,
+  WsDecisionEngineEvaluateRpc,
+  WsDecisionEngineRecordFeedbackRpc,
+  WsDecisionEngineTestConnectionRpc,
+  WsDecisionEngineStatusRpc,
   WsServerListTextGeneratorModelsRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,

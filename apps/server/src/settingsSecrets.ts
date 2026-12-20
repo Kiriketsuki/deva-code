@@ -2,6 +2,7 @@ import {
   AntigravitySettings,
   ClaudeSettings,
   CodexSettings,
+  DecisionEngineSettings,
   type ProviderInstanceConfig,
   type ProviderInstanceId,
   type ServerSettings,
@@ -36,6 +37,7 @@ const providerSecretFields = new Map([
   ),
 ]);
 const usageLimitSecretFields = secretSettingsFields(UsageLimitSourceConfig);
+const decisionSecretFields = secretSettingsFields(DecisionEngineSettings);
 const textGeneratorSecretFields = secretSettingsFields(TextGeneratorConfig);
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
 
@@ -221,6 +223,11 @@ function mapSecretFieldGroups(
     providerInstances,
     sourceControlHosts,
     usageLimitSources,
+    decisionEngine: mapFields(
+      settings.decisionEngine,
+      decisionSecretFields,
+      (field) => "decision-engine-" + field,
+    ) as ServerSettings["decisionEngine"],
     textGenerators,
   };
 }
@@ -298,6 +305,17 @@ export function withoutRedirectedSecrets(
   };
   return {
     ...next,
+    decisionEngine: rebound(
+      rebound(
+        rebound(next.decisionEngine, current.decisionEngine, "dekideApiKey", "dekideProvider"),
+        current.decisionEngine,
+        "dekideApiKey",
+        "dekideEndpoint",
+      ),
+      current.decisionEngine,
+      "localApiKey",
+      "localEndpointUrl",
+    ),
     providerInstances: Object.fromEntries(
       Object.entries(next.providerInstances).map(([instanceId, instance]) => {
         const fields = providerSecretDestinations.get(instance.driver);

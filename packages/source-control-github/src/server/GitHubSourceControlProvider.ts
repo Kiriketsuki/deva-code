@@ -460,6 +460,7 @@ const notFound = (cause: string) => failure(PULL_REQUEST_NOT_FOUND, new Error(ca
 
 const RawRepositorySchema = Schema.Struct({
   full_name: TrimmedNonEmptyString,
+  visibility: Schema.optional(Schema.String),
   html_url: TrimmedNonEmptyString,
   ssh_url: TrimmedNonEmptyString,
   default_branch: Schema.optional(Schema.NullOr(Schema.String)),
@@ -470,7 +471,14 @@ const decodeRepositoryId = decodeJsonResult(Schema.Struct({ id: Schema.Number })
 function repositoryCloneUrls(
   raw: typeof RawRepositorySchema.Type,
 ): SourceControlRepositoryCloneUrls {
-  return { nameWithOwner: raw.full_name, url: raw.html_url, sshUrl: raw.ssh_url };
+  return {
+    nameWithOwner: raw.full_name,
+    url: raw.html_url,
+    sshUrl: raw.ssh_url,
+    ...(raw.visibility === "public" || raw.visibility === "private"
+      ? { visibility: raw.visibility }
+      : {}),
+  };
 }
 
 const decodeViewerLogin = decodeJsonResult(Schema.Struct({ login: TrimmedNonEmptyString }));

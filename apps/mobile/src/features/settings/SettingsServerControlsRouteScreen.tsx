@@ -435,6 +435,9 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     />
                   ))}
                 </SettingsSection>
+                <SettingsSection>
+                  <SettingsRow icon="brain" label={gt`Thread routing`} target="SettingsRouting" />
+                </SettingsSection>
                 <AutoSettleSettingsRows write={write} pending={pendingWrites > 0} />
                 <SettingsSection>
                   <ListActionRow

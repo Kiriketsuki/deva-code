@@ -316,6 +316,7 @@ function createTextGeneration(
       Effect.succeed({
         title: "Update workflow",
       }),
+    generateRoute: () => Effect.die("Unexpected routing request"),
     generateReviewGuide: () => Effect.succeed({ stops: [] }),
     ...overrides,
   };
@@ -365,6 +366,7 @@ function createTextGeneration(
             }),
         ),
       ),
+    generateRoute: implementation.generateRoute,
     generateReviewGuide: (input) => implementation.generateReviewGuide(input),
   };
 }

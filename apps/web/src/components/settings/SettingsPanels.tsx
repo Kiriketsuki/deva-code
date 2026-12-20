@@ -150,6 +150,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "./settingsLayout";
+import { DecisionEngineSettings } from "./DecisionEngineSettings";
 import { useSearchableSetting } from "./settingsSearch";
 import { nativeLanguageName, SYSTEM_LANGUAGE } from "@deva/client-runtime/locales";
 import { SUPPORTED_LOCALES } from "../../i18n/locales";
@@ -2645,6 +2646,7 @@ export function ThreadsSettingsPanel() {
           }
         />
       </SettingsSection>
+      <DecisionEngineSettings />
     </SettingsPageContainer>
   );
 }

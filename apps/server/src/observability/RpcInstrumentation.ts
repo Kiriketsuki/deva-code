@@ -336,6 +336,10 @@ const RPC_AGGREGATES = {
   [WS_METHODS.handheldCompactionMutate]: "handheldCompaction",
   [WS_METHODS.handheldCompactionConfirmReseed]: "handheldCompaction",
   [WS_METHODS.handheldCompactionCancel]: "handheldCompaction",
+  [WS_METHODS.decisionEngineEvaluate]: "decisionEngine",
+  [WS_METHODS.decisionEngineRecordFeedback]: "decisionEngine",
+  [WS_METHODS.decisionEngineTestConnection]: "decisionEngine",
+  [WS_METHODS.decisionEngineStatus]: "decisionEngine",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

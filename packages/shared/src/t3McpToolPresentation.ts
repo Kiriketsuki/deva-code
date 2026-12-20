@@ -523,6 +523,12 @@ const T3_MCP_TOOL_DEFINITIONS = {
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
+  deva_route: tool(["Check", "Checking", "Checked", "thread routing"], "event-list"),
+  deva_route_evaluate: tool(
+    ["Evaluate", "Evaluating", "Evaluated", "thread routing"],
+    "event-list",
+  ),
+  deva_route_status: tool(["Check", "Checking", "Checked", "routing status"], "event-list"),
   deva_events: tool(["Use", "Using", "Used", "event subscriptions"], "event-list"),
   deva_events_subscribe: tool(
     ["Subscribe", "Subscribing", "Subscribed", "to orchestration events"],
@@ -666,6 +672,7 @@ const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefin
   deva_needs_you: (action) => `deva_needs_you_${action}`,
   deva_decision: (action) => `deva_decision_${action}`,
   deva_skill: (action) => `deva_skill_${action}`,
+  deva_route: (action) => "deva_route_" + action,
   deva_events: (action) => `deva_events_${action}`,
   deva_compaction: (action) => `deva_compaction_${action}`,
   deva_thread_transfer: (action) =>

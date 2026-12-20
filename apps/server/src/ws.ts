@@ -1,3 +1,4 @@
+import * as DecisionEngineService from "./decision/DecisionEngineService.ts";
 import {
   formatTemplateTitleWithPrefix,
   resolveTemplateHierarchyRole,
@@ -3685,6 +3686,7 @@ const layerWsRpc = (
         const sourceControlDiscovery = yield* SourceControlDiscovery.SourceControlDiscovery;
         const secretCheck = yield* SecretCheck.SecretCheck;
         const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
+        const decisionEngine = yield* DecisionEngineService.DecisionEngineService;
         const textGenerators = yield* TextGenerators.TextGenerators;
         const sourceControlRepositories =
           yield* SourceControlRepositoryService.SourceControlRepositoryService;
@@ -4846,6 +4848,12 @@ const layerWsRpc = (
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
+          [WS_METHODS.decisionEngineEvaluate]: (input) => decisionEngine.evaluateRoute(input),
+          [WS_METHODS.decisionEngineRecordFeedback]: (input) =>
+            decisionEngine.recordFeedback(input),
+          [WS_METHODS.decisionEngineTestConnection]: (input) =>
+            decisionEngine.testConnection(input),
+          [WS_METHODS.decisionEngineStatus]: () => decisionEngine.getStatus(),
           [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
           [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
           [WS_METHODS.cloudGetRelayClientStatus]: (_input) => relayClient.resolve,

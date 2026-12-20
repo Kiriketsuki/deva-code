@@ -2297,6 +2297,22 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId }) => environmentId,
       },
     }),
+    decisionEngineEvaluate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:decision-engine:evaluate",
+      tag: WS_METHODS.decisionEngineEvaluate,
+    }),
+    decisionEngineRecordFeedback: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:decision-engine:record-feedback",
+      tag: WS_METHODS.decisionEngineRecordFeedback,
+    }),
+    decisionEngineTestConnection: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:decision-engine:test-connection",
+      tag: WS_METHODS.decisionEngineTestConnection,
+    }),
+    decisionEngineStatus: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:decision-engine:status",
+      tag: WS_METHODS.decisionEngineStatus,
+    }),
     checkOtlpEndpoint: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:check-otlp-endpoint",
       tag: WS_METHODS.serverCheckOtlpEndpoint,

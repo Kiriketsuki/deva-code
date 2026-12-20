@@ -297,6 +297,7 @@ it.effect(
             generatePrContent: () => unsupported("generatePrContent"),
             generateBranchName: () => unsupported("generateBranchName"),
             generateThreadTitle: () => Effect.succeed({ title: `title:${dep.label}` }),
+            generateRoute: () => unsupported("generateRoute"),
             generateReviewGuide: () => unsupported("generateReviewGuide"),
           } satisfies ProviderTextGeneration;
         }),

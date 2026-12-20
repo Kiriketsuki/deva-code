@@ -30,6 +30,7 @@ import { MessageToolkit } from "./toolkits/message/tools.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
+import { RoutingToolkit } from "./toolkits/routing/tools.ts";
 import { SkillsToolkit } from "./toolkits/skills/tools.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
@@ -55,6 +56,7 @@ const SERVED_TOOLKITS: ReadonlyArray<{ readonly tools: Readonly<Record<string, T
   OrchestratorToolkit,
   ProjectToolkit,
   PullRequestsToolkit,
+  RoutingToolkit,
   SkillsToolkit,
   ThemeToolkit,
   ThreadToolkit,
@@ -178,6 +180,16 @@ describe("F4 governance tool gate", () => {
     assert.isUndefined(refused("deva_compaction", reviewer, { action: "status" }));
     for (const action of ["start", "mutate", "confirm", "cancel"]) {
       assert.isDefined(refused("deva_compaction", reviewer, { action }), action);
+    }
+  });
+
+  it("allows reviewers to inspect and evaluate routing only", () => {
+    const reviewer = roleAuthority("reviewer");
+    for (const name of ["deva_route", "t3_route"]) {
+      assert.isUndefined(refused(name, reviewer, { action: "status" }));
+      assert.isUndefined(refused(name, reviewer, { action: "evaluate", prompt: "Review" }));
+      assert.isDefined(refused(name, reviewer, { action: "feedback" }));
+      assert.isDefined(refused(name, reviewer));
     }
   });
 
