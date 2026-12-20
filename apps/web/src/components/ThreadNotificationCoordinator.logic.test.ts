@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  createNotificationOverlapGate,
   createThreadNotificationGate,
   isSnoozedForNotification,
   RELEASED_COMPLETION_GRACE_MS,
@@ -165,4 +166,16 @@ describe("isSnoozedForNotification", () => {
   ])("a completion %s is suppressed: %s", (_name, shell, completedAt, now, expected) => {
     expect(isSnoozedForNotification(shell, completedAt, now)).toBe(expected);
   });
+});
+
+it("deduplicates matching transitions across streams in either order without losing other alerts", () => {
+  const duplicate = createNotificationOverlapGate();
+  expect(duplicate("thread", "a", "failure", 0)).toBe(false);
+  expect(duplicate("away", "a", "failure", 5100)).toBe(true);
+  expect(duplicate("away", "a", "sirke-escalation", 5100)).toBe(false);
+  expect(duplicate("away", "a", "needs-you", 5100)).toBe(false);
+  expect(duplicate("away", "a", "needs-you", 5100)).toBe(false);
+  expect(duplicate("thread", "a", "needs-you", 5200)).toBe(true);
+  expect(duplicate("thread", "b", "needs-you", 5200)).toBe(false);
+  expect(duplicate("away", "a", "failure", 8000)).toBe(false);
 });

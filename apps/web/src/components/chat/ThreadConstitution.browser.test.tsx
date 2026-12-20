@@ -266,7 +266,7 @@ describe("Thread constitution UI", () => {
       .toBeVisible();
   });
 
-  it("edits THREAD.md live, toggles preview, saves with expectedRevision, and updates revision", async () => {
+  it("edits THREAD.md and standing authority, toggles preview, saves with expectedRevision, and updates revision", async () => {
     const updates: Array<ThreadConstitutionUpdateInput> = [];
     using env = await createConstitutionHarness({
       canEdit: true,
@@ -276,6 +276,7 @@ describe("Thread constitution UI", () => {
           updates.push(input);
           return {
             constitution: makeConstitution({
+              standingAuthority: input.standingAuthority ?? "ask-first",
               threadRole: input.threadRole ?? "worker",
               threadDoc: input.threadDoc ?? "",
               revision: NonNegativeInt.make(2),
@@ -293,6 +294,8 @@ describe("Thread constitution UI", () => {
     const editor = page.getByRole("textbox", { name: "THREAD.md directives" });
     await expect.element(editor).toHaveValue("Write tests first.");
 
+    await page.getByRole("button", { name: "Act on routine and log" }).click();
+    await expect.element(page.getByText("Unsaved changes")).toBeVisible();
     await editor.fill("## Directives\n\nKeep diffs minimal.");
     await expect.element(page.getByText("Unsaved changes")).toBeVisible();
 
@@ -306,10 +309,13 @@ describe("Thread constitution UI", () => {
 
     await expect.element(page.getByText("rev 2")).toBeVisible();
     await expect.element(page.getByText("Saved", { exact: true })).toBeVisible();
-    // Only the changed field goes to the server.
+    await expect
+      .element(page.getByText("Handle routine work and record each choice."))
+      .toBeVisible();
     expect(updates).toEqual([
       {
         threadId: THREAD_ID,
+        standingAuthority: "act-and-log",
         threadDoc: "## Directives\n\nKeep diffs minimal.",
         expectedRevision: 1,
       },
@@ -388,6 +394,9 @@ describe("Thread constitution UI", () => {
     await expect.element(page.getByText("Read-only access")).toBeVisible();
     await expect
       .element(page.getByRole("textbox", { name: "THREAD.md directives" }))
+      .toBeDisabled();
+    await expect
+      .element(page.getByRole("button", { name: "Autonomous within scope" }))
       .toBeDisabled();
     await expect.element(page.getByRole("button", { name: "Save" })).toBeDisabled();
     await expect.element(page.getByRole("button", { name: "Revert" })).toBeDisabled();

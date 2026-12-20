@@ -1,4 +1,6 @@
 import type { AnyRouter } from "@tanstack/react-router";
+import { AsyncResult } from "effect/reactivity";
+import { awayCardAtom } from "../state/awayNotifications";
 import { EnvironmentId } from "@deva/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -28,6 +30,16 @@ vi.mock(import("./ui/toast"), async (original) => {
       ...actual.toastManager,
       add: state.toast as never,
       close: state.closeToast as never,
+    },
+  };
+});
+vi.mock(import("../state/awayNotifications"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    awayNotifications: {
+      ...actual.awayNotifications,
+      alertsAtom: ((id: string) => alertsAtom(id)) as never,
     },
   };
 });
@@ -103,6 +115,7 @@ import { useUiStateStore } from "../uiStateStore";
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
 let registry: AtomRegistry.AtomRegistry;
+const alertsAtom = Atom.family((_id: string) => Atom.make<unknown>(AsyncResult.initial()));
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make<ReadonlyMap<string, "approval" | "user_input">>(new Map());
@@ -531,4 +544,34 @@ it("notifies like the sidebar when the filtered project has not loaded", async (
   );
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
+});
+
+it("opens the urgent Needs You card from one notification for the whole away batch", async () => {
+  await using app = setup();
+  app.start();
+  const failure = {
+    threadId: "thread",
+    kind: "failure",
+    body: "Build",
+    urgency: "high",
+    deepLink: { threadId: "thread" },
+  };
+  const request = {
+    threadId: "other",
+    kind: "needs-you",
+    body: "Select a target",
+    urgency: "urgent",
+    deepLink: { threadId: "other", needsYouId: "request" },
+  };
+  registry.set(alertsAtom("two"), AsyncResult.success({ items: [failure, request] }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  const notification = TestNotification.sent[0]!;
+  expect(notification.title).toBe("2 updates while you were away");
+  expect(notification.options.body).toContain("Select a target");
+  notification.dispatchEvent(new Event("click"));
+  expect(registry.get(awayCardAtom)).toEqual({ environmentId: "two", ...request.deepLink });
+  expect(state.navigate).toHaveBeenCalledWith({
+    to: "/$environmentId/$threadId",
+    params: { environmentId: "two", threadId: "other" },
+  });
 });

@@ -7,6 +7,7 @@ import {
   type SupervisorConnectionState,
 } from "@deva/client-runtime/connection";
 import { layerRemoteHttpClient, type RpcSession } from "@deva/client-runtime/rpc";
+import { createAwayNotificationsEnvironmentAtoms } from "@deva/client-runtime/state/away-notifications";
 import {
   createCoordinatorQueuesEnvironmentAtoms,
   createCoordinatorQueuesGlobalAtoms,
@@ -183,6 +184,7 @@ export function createPanelTestHarness(options: {
 }) {
   const { environmentId, threadId, canOperate = true, deferResolveNeedsYou = false } = options;
   const snapshot = createFixtureSnapshot(threadId);
+  const ackCalls: Array<unknown> = [];
   const resolveCalls: Array<unknown> = [];
   const retryCalls: unknown[] = [];
   const dismissCalls: unknown[] = [];
@@ -230,6 +232,10 @@ export function createPanelTestHarness(options: {
   const rpcSession = {
     closed: Effect.never,
     client: {
+      [WS_METHODS.awayDigestAck]: (payload: unknown) => {
+        ackCalls.push(payload);
+        return Effect.succeed({});
+      },
       [WS_METHODS.coordinatorQueuesSubscribe]: () => Stream.make(snapshot),
       [WS_METHODS.coordinatorQueuesAnswerNeedsYouBatch]: (payload: unknown) => {
         resolveCalls.push(payload);
@@ -326,6 +332,8 @@ export function createPanelTestHarness(options: {
 
   return {
     registry,
+    away: createAwayNotificationsEnvironmentAtoms(testRuntime),
+    ackCalls,
     runtimeValue,
     resolveCalls,
     dismissCalls,

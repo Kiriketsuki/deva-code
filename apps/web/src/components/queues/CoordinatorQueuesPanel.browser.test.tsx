@@ -11,8 +11,13 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { CoordinatorQueuesRuntimeContext } from "~/state/coordinatorQueues";
-import { createPanelTestHarness, TARGET_THREAD_ID } from "../../../test/coordinatorQueuesHarness";
+import {
+  createFixtureSnapshot,
+  createPanelTestHarness,
+  TARGET_THREAD_ID,
+} from "../../../test/coordinatorQueuesHarness";
 import { render } from "../../../test/render";
+import { AwayDigestDialog } from "./AwayNotificationsHost";
 import { CoordinatorQueuesPanel } from "./CoordinatorQueuesPanel";
 
 describe("CoordinatorQueuesPanel", () => {
@@ -253,5 +258,76 @@ describe("CoordinatorQueuesPanel", () => {
       overrideChoice: "Archive table",
       steerThread: true,
     });
+  });
+});
+
+describe("AwayDigestDialog", () => {
+  it.each(["Later", "Mark all reviewed"])("renders groups and respects %s", async (action) => {
+    const environmentId = EnvironmentId.make("env-digest");
+    const threadId = ThreadId.make("thread-digest");
+    using harness = createPanelTestHarness({ environmentId, threadId });
+    const { needsYou, decisions } = createFixtureSnapshot(threadId);
+    const group = {
+      key: "build",
+      name: "Build team",
+      needsYou,
+      decisions,
+      readyForReview: [],
+      blockedOrFailed: [],
+    };
+    const digest = {
+      digestId: "window",
+      windowStart: "2026-12-18T09:00:00.000Z",
+      windowEnd: "2026-12-18T10:00:00.000Z",
+      groups: [
+        group,
+        {
+          ...group,
+          key: "review",
+          name: "Review team",
+          needsYou: [],
+          decisions: [],
+          blockedOrFailed: [
+            {
+              threadId,
+              title: "Build failed",
+              reason: "failed" as const,
+              updatedAt: "2026-12-18T09:50:00.000Z",
+            },
+          ],
+        },
+      ],
+      truncated: { needsYou: 2, decisions: 0, readyForReview: 0, blockedOrFailed: 0 },
+    };
+    await using _screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+          <AwayDigestDialog environmentId={environmentId} digest={digest} runtime={harness.away} />
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+    await expect.element(page.getByText("Build team")).toBeVisible();
+    await expect.element(page.getByText("Review team")).toBeVisible();
+    await expect.element(page.getByText(/and 2 more/)).toBeVisible();
+    if (action === "Later") {
+      await page.getByRole("button", { name: action }).click();
+      await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+      expect(harness.ackCalls).toEqual([]);
+    } else {
+      await page.getByRole("button", { name: "Use Cloudflare Worker" }).click();
+      await expect.element(page.getByText("Answered")).toBeVisible();
+      expect(harness.resolveCalls).toEqual([
+        { id: "ny-1", chosenOptionId: "opt-cf", steerThread: true },
+      ]);
+      await page.getByRole("button", { name: "Override", exact: true }).first().click();
+      await page.getByRole("textbox", { name: "New choice" }).fill("Underline tabs");
+      await page.getByRole("button", { name: "Apply override & steer" }).click();
+      await expect.element(page.getByText("Decision overridden and steered")).toBeVisible();
+      expect(harness.overrideCalls).toEqual([
+        { id: "dec-rev", expectedVersion: 2, overrideChoice: "Underline tabs", steerThread: true },
+      ]);
+      await page.getByRole("button", { name: action }).click();
+      await vi.waitFor(() => expect(harness.ackCalls).toEqual([{ digestId: "window" }]));
+    }
   });
 });

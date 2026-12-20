@@ -740,6 +740,10 @@
       "types": "./src/state/priorityQuota.ts",
       "default": "./src/state/priorityQuota.ts"
     },
+    "./state/away-notifications": {
+      "types": "./src/state/awayNotifications.ts",
+      "default": "./src/state/awayNotifications.ts"
+    },
     "./state/coordinator-queues": {
       "types": "./src/state/coordinatorQueues.ts",
       "default": "./src/state/coordinatorQueues.ts"

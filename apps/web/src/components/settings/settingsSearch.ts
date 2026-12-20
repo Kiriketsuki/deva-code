@@ -793,6 +793,17 @@ const SETTINGS_SEARCH_ITEMS = [
     scope: "project-defaults",
   },
   {
+    id: "away-alerts",
+    title: msg("Away alerts"),
+    to: "/settings/general",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg(
+        "notifications needs you Sirke escalations failed coordinator runs mute welcome back digest",
+      ),
+    ],
+  },
+  {
     id: "thread-notifications",
     title: msg("Thread notifications"),
     to: "/settings/general",

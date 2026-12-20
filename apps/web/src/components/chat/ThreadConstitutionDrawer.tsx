@@ -43,6 +43,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 
+import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { serverEnvironment } from "~/state/server";
 import { threadConstitutionEnvironment } from "~/state/threadConstitution";
 import { threadGovernanceEnvironment } from "~/state/threadGovernance";
@@ -107,6 +108,7 @@ export function ThreadConstitutionDrawer({
   roleSettings,
 }: ThreadConstitutionDrawerProps) {
   const gt = useGT();
+  const narrow = useMediaQuery("max-sm");
   const m = useMessages();
   const registry = useContext(RegistryContext);
   const threadRef = scopeThreadRef(environmentId, threadId);
@@ -225,6 +227,7 @@ export function ThreadConstitutionDrawer({
     : (cachedConstitution?.mainMergeGrant ?? null);
   const rendered = renderThreadConstitutionPrompt(
     {
+      standingAuthority: draft.standingAuthority,
       threadRole: draft.threadRole,
       ...(draft.customRoleId === undefined ? {} : { customRoleId: draft.customRoleId }),
       ...(draft.ownerScope === null ? {} : { ownerScope: draft.ownerScope }),
@@ -548,6 +551,48 @@ export function ThreadConstitutionDrawer({
                   </section>
 
                   <Separator />
+
+                  <section className="flex flex-col gap-2">
+                    <Label>
+                      <T>Standing authority</T>
+                    </Label>
+                    <div className="overflow-x-auto">
+                      <ToggleGroup
+                        aria-label={gt`Standing authority`}
+                        variant="segmented"
+                        orientation={narrow ? "vertical" : "horizontal"}
+                        disabled={!canEdit || saving}
+                        value={[draft.standingAuthority]}
+                        onValueChange={([value]) => {
+                          if (
+                            value === "ask-first" ||
+                            value === "act-and-log" ||
+                            value === "autonomous"
+                          )
+                            setDraft({ ...draft, standingAuthority: value });
+                        }}
+                      >
+                        <Toggle value="ask-first">
+                          <T>Ask first</T>
+                        </Toggle>
+                        <Toggle value="act-and-log">
+                          <T>Act on routine and log</T>
+                        </Toggle>
+                        <Toggle value="autonomous">
+                          <T>Autonomous within scope</T>
+                        </Toggle>
+                      </ToggleGroup>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {draft.standingAuthority === "ask-first" ? (
+                        <T>Ask before making decisions on your behalf.</T>
+                      ) : draft.standingAuthority === "act-and-log" ? (
+                        <T>Handle routine work and record each choice.</T>
+                      ) : (
+                        <T>Make decisions within the assigned scope and permissions.</T>
+                      )}
+                    </p>
+                  </section>
 
                   <ThreadConstitutionAuthoritySection
                     header={rendered.authorityHeader}
