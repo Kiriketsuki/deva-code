@@ -14,28 +14,20 @@ const GOVERNANCE_SPAWN_TOOLS: ReadonlySet<string> = new Set([
 
 /**
  * The only tools without a read-only annotation that a thread without write authority may call:
- * it reads threads, reports to its parent, submits output, reviews or replies on a pull request,
- * and records independent review verdicts. The gate refuses every other such tool, so a new tool
+ * it reads threads, reports to its parent, submits output, and records independent review
+ * verdicts. The gate refuses every other such tool, so a new tool
  * stays refused until someone lists it here.
  */
 const READ_ONLY_ROLE_REPORT_TOOLS: ReadonlySet<string> = new Set([
   "deva_thread_read",
   "deva_thread_send",
   "deva_submit_output",
-  "pull_request_review",
-  "pull_request_respond",
   "deva_sim_observe",
   "deva_sirke_verdict",
 ]);
 
 /** A thread without write authority may call these tools only on its own thread. */
 const READ_ONLY_ROLE_SELF_TOOLS: ReadonlySet<string> = new Set(["deva_thread_organize"]);
-
-/**
- * Tools that merge on the host directly and skip the merge gate. A thread with a constitution
- * merges only through `deva_governance_merge_execute`, whatever its role.
- */
-const DIRECT_MERGE_TOOLS: ReadonlySet<string> = new Set(["pull_request_merge"]);
 
 /**
  * A linked environment sees a forwarded call as an outside client, so it cannot check that the
@@ -71,8 +63,6 @@ export function governanceToolRefusal(input: {
   readonly callerThreadId: ThreadId;
   readonly roleLabel: string;
   readonly authority: GovernanceAuthority;
-  /** The thread has an active constitution. Threads without one keep the plain tool set. */
-  readonly governed: boolean;
   /** The tool carries the `Tool.Readonly` annotation. */
   readonly readOnlyTool: boolean;
   /** The call goes to a linked environment. */
@@ -80,11 +70,6 @@ export function governanceToolRefusal(input: {
 }): OrchestratorMcpFailure | undefined {
   const { authority, roleLabel } = input;
   const toolName = canonicalToolName(input.toolName);
-  if (input.governed && DIRECT_MERGE_TOOLS.has(toolName)) {
-    return refusal(
-      `This thread has a constitution, so ${toolName} is refused. Merge through deva_governance_merge_execute, which checks the merge gate.`,
-    );
-  }
   if (input.remote && LOCAL_LINEAGE_TOOLS.has(toolName)) {
     return refusal(
       `${toolName} is refused in a linked environment, because that environment cannot check the thread lineage. Ask the user to change it there.`,

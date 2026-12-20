@@ -74,7 +74,6 @@ const refused = (
   toolName: string,
   authority: GovernanceAuthority,
   params: unknown = {},
-  governed = false,
   remote = false,
 ): string | undefined =>
   governanceToolRefusal({
@@ -83,7 +82,6 @@ const refused = (
     callerThreadId: CALLER,
     roleLabel: "Test",
     authority,
-    governed,
     readOnlyTool: isReadOnlyTool(toolName),
     remote,
   })?.message;
@@ -94,8 +92,6 @@ const roleAuthority = (role: GovernanceRoleId) =>
 describe("F4 governance tool gate", () => {
   const writeTools = [
     "deva_governance_merge_execute",
-    "pull_request_merge",
-    "pull_request_create",
     "deva_thread_constitution_update",
     "deva_worktree_handoff",
     "deva_project_update",
@@ -107,8 +103,6 @@ describe("F4 governance tool gate", () => {
     "deva_thread_send",
     "t3_thread_send",
     "deva_submit_output",
-    "pull_request_review",
-    "pull_request_respond",
     "deva_sim_observe",
     "deva_sirke_verdict",
   ];
@@ -137,18 +131,10 @@ describe("F4 governance tool gate", () => {
     }
   });
 
-  it("a thread with a constitution merges only through the merge gate tool", () => {
+  it("a role that writes can ask the merge gate for a merge", () => {
     for (const role of ["owner", "orch", "worker"] as const) {
-      const authority = roleAuthority(role);
-      assert.include(
-        refused("pull_request_merge", authority, {}, true),
-        "deva_governance_merge_execute",
-        role,
-      );
-      assert.isUndefined(refused("deva_governance_merge_authorize", authority, {}, true), role);
+      assert.isUndefined(refused("deva_governance_merge_authorize", roleAuthority(role)), role);
     }
-    // A thread without a constitution keeps the plain tool.
-    assert.isUndefined(refused("pull_request_merge", roleAuthority("none"), {}, false));
   });
 
   it("a deleted custom role refuses every write and spawn tool", () => {
@@ -165,7 +151,7 @@ describe("F4 governance tool gate", () => {
       deny: ["spawn"],
     });
     assert.isDefined(refused("delegate_task", authority));
-    assert.isUndefined(refused("pull_request_create", authority));
+    assert.isUndefined(refused("deva_project_update", authority));
   });
 });
 
@@ -177,8 +163,6 @@ describe("M1 read-only role allowlist", () => {
     "deva_thread_read",
     "deva_thread_send",
     "deva_submit_output",
-    "pull_request_review",
-    "pull_request_respond",
     "deva_sim_observe",
     "deva_sirke_verdict",
   ]);
@@ -209,14 +193,11 @@ describe("M1 read-only role allowlist", () => {
     "link_pull_request",
     "unlink_pull_request",
     "watch_pull_request",
-    "create_issue",
-    "set_issue_state",
+    "link_issue",
     "deva_widget_set",
     "deva_widget_delete",
-    "write_pull_request_guides",
     "deva_fact_add",
     "deva_fact_retire",
-    "pull_request_merge",
     "deva_governance_merge_execute",
     "an_unknown_tool",
   ])("refuses %s for a reviewer", (toolName) => {
@@ -237,7 +218,7 @@ describe("M1 read-only role allowlist", () => {
   it("refuses a constitution update in a linked environment for every role", () => {
     for (const role of ["owner", "orch", "worker", "reviewer", "none"] as const) {
       assert.isDefined(
-        refused("deva_thread_constitution_update", roleAuthority(role), {}, false, true),
+        refused("deva_thread_constitution_update", roleAuthority(role), {}, true),
         role,
       );
     }
@@ -246,7 +227,7 @@ describe("M1 read-only role allowlist", () => {
   });
 
   it("refuses organizing a thread in a linked environment for a reviewer", () => {
-    assert.isDefined(refused("deva_thread_organize", reviewer, {}, false, true));
+    assert.isDefined(refused("deva_thread_organize", reviewer, {}, true));
   });
 });
 

@@ -147,9 +147,6 @@ const make = Effect.gen(function* () {
     key: target.key,
   });
 
-  const readIssue = (target: ResolvedTarget) =>
-    target.issue === undefined ? issues.detail(refOf(target)) : Effect.succeed(target.issue);
-
   /** A link needs the issue's URL, which a key-only reference does not carry; one read fills it. */
   const linkFailure = <E>(cause: Cause.Cause<E>) =>
     Cause.hasInterruptsOnly(cause)
@@ -162,113 +159,6 @@ const make = Effect.gen(function* () {
   ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
 
   return {
-    list_issues: McpToolAccess.reads((input) =>
-      Effect.gen(function* () {
-        const { projectId } = yield* requireProjectScope(input.projectId);
-        const result = yield* issues.list({
-          projectId,
-          state: input.state ?? "open",
-          ...(input.query === undefined ? {} : { query: input.query }),
-          ...(input.limit === undefined ? {} : { limit: input.limit }),
-          ...(input.cursors === undefined ? {} : { cursors: input.cursors }),
-        });
-        return {
-          issues: result.entries.map((entry) => ({
-            projectId: entry.projectId,
-            tracker: entry.tracker,
-            host: entry.host,
-            scope: entry.scope,
-            key: entry.key,
-            url: entry.url,
-            displayKey: entry.displayKey,
-            title: entry.title,
-            state: entry.state,
-            author: entry.author?.login ?? null,
-            assignees: entry.assignees.map((actor) => actor.login),
-            labels: entry.labels.map((label) => label.name),
-            updatedAt: entry.updatedAt,
-            commentCount: entry.commentCount,
-          })),
-          nextCursors: result.nextCursors,
-          errors: result.errors.map((error) => ({
-            projectId: error.projectId,
-            message: error.message,
-          })),
-        };
-      }),
-    ),
-    read_issue: McpToolAccess.reads((input) =>
-      Effect.gen(function* () {
-        const target = yield* resolveTarget(input);
-        const detail = yield* readIssue(target);
-        return {
-          ...identityOf(target),
-          url: target.url ?? detail.url,
-          displayKey: detail.displayKey,
-          title: detail.title,
-          state: detail.state,
-          writable: detail.writable,
-          capabilities: detail.capabilities,
-          states: detail.states,
-          author: detail.author?.login ?? null,
-          assignees: detail.assignees.map((actor) => actor.login),
-          labels: detail.labels.map((label) => label.name),
-          createdAt: detail.createdAt,
-          updatedAt: detail.updatedAt,
-          closedAt: detail.closedAt,
-          body: detail.body,
-          comments: detail.comments.map((comment) => ({
-            id: comment.id,
-            author: comment.author?.login ?? null,
-            body: comment.body,
-            createdAt: comment.createdAt,
-            ...(comment.internal === true ? { internal: true } : {}),
-          })),
-          commentsTruncated: detail.commentsCursor !== null || detail.commentsUnavailable === true,
-          linkedPullRequests: detail.linkedPullRequests.map((pullRequest) => ({
-            url: pullRequest.url,
-            title: pullRequest.title,
-            state: pullRequest.state,
-            closesIssue: pullRequest.closesIssue,
-          })),
-        };
-      }),
-    ),
-    create_issue: McpToolAccess.writesWithCapability((input) =>
-      Effect.gen(function* () {
-        const scope = yield* requireProjectScope(input.projectId, { scope: input.scope });
-        const created = yield* issues.create({
-          ...scope,
-          title: input.title,
-          body: input.body ?? "",
-          labels: input.labels ?? [],
-          assignees: input.assignees ?? [],
-        });
-        return {
-          ...scope,
-          key: created.key,
-          url: created.url,
-          displayKey: created.displayKey,
-        };
-      }),
-    ),
-    comment_on_issue: McpToolAccess.writesWithCapability((input) =>
-      Effect.gen(function* () {
-        const target = yield* resolveTarget(input);
-        yield* issues.comment({ ...refOf(target), body: input.body, audience: input.audience });
-        return identityOf(target);
-      }),
-    ),
-    set_issue_state: McpToolAccess.writesWithCapability((input) =>
-      Effect.gen(function* () {
-        const target = yield* resolveTarget(input);
-        yield* issues.setState({
-          ...refOf(target),
-          state: input.state,
-        });
-        return identityOf(target);
-      }),
-    ),
     link_issue: writesThread((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(input.threadId);
