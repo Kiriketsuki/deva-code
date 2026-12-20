@@ -1,4 +1,8 @@
 import { createChildThreadApprovalsAtom } from "@deva/client-runtime/state/thread-requests";
+import {
+  delegatedTaskMapsEqual,
+  resolveDelegatedTasksByParent,
+} from "@deva/client-runtime/state/thread-topology";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   createEnvironmentThreadDetailAtoms,
@@ -131,6 +135,16 @@ const steadyNavigationShells = createEnvironmentThreadShellAtoms({
 export const steadyNavigationThreadShellsAtom = steadyNavigationShells.navigationThreadShellsAtom;
 /** Search lists read the live rows, so a match that arrives while searching shows. */
 export const searchThreadShellsAtom = environmentThreadShells.liveNavigationThreadShellsAtom;
+/**
+ * App-owned delegated tasks by parent key. It reads the quiet shells, which keep every lineage
+ * (the navigation list drops them), and keeps its identity until a title, status or order changes.
+ */
+export const delegatedTasksByParentKeyAtom = Atom.make((get) =>
+  resolveDelegatedTasksByParent(get(environmentThreadShells.quietThreadShellsAtom)),
+).pipe(
+  Atom.withEquality(delegatedTaskMapsEqual),
+  Atom.withLabel("mobile-delegated-tasks-by-parent"),
+);
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,

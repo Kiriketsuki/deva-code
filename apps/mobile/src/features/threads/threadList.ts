@@ -1,9 +1,19 @@
+import { scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environment";
 import {
   adjacentGroupMembers,
   threadGroupIcons,
   groupRowsEqual,
   type ThreadGroupRow,
 } from "@deva/client-runtime/state/thread-groups";
+import {
+  delegatedTasksEqual,
+  resolveDelegatedTaskSummary,
+  resolveThreadCoordinationStates,
+  threadCoordinationStatesEqual,
+  type DelegatedTaskItem,
+  type DelegatedTaskSummary,
+  type ThreadCoordinationState,
+} from "@deva/client-runtime/state/thread-topology";
 import { type M, mSource, msg, plural, part as gtPart } from "gt-react-native";
 import {
   canSnooze,
@@ -331,10 +341,13 @@ export function getThreadListOrderedSection(input: {
 
 export interface ThreadListItem {
   readonly outline?: ThreadGroupRow | undefined;
+  /** 0-based nesting depth of the row's thread group (absent when ungrouped). */
+  readonly groupDepth?: number | undefined;
   /** The last row its group's heading lists. */
   readonly groupEnd?: boolean;
   /** Its group holds the selected thread. */
   readonly groupActive?: boolean;
+  readonly coordination?: ThreadCoordinationState | undefined;
   readonly thread: EnvironmentThreadShell;
   readonly variant: ThreadListVariant;
   readonly snoozed: boolean;
@@ -376,6 +389,27 @@ export interface ThreadListThreadRow {
   readonly reorderSupported: boolean;
   readonly canMoveUp: boolean;
   readonly canMoveDown: boolean;
+  /** The row's app-owned delegated tasks. Absent when it has none, or while a search is active. */
+  readonly delegatedTasks?: ThreadListDelegatedTaskPill | undefined;
+}
+
+/** What a row shows about its delegated tasks, and whether their nested rows are listed. */
+export interface ThreadListDelegatedTaskPill {
+  readonly summary: DelegatedTaskSummary;
+  readonly expanded: boolean;
+}
+
+/**
+ * A delegated task nested under its parent row. It sits beside the layout items, not in them,
+ * because shelf, group and folder indices count layout items only.
+ */
+export interface ThreadListDelegatedTaskRow {
+  readonly type: "list-delegated-task";
+  readonly key: string;
+  readonly item: DelegatedTaskItem<EnvironmentThreadShell>;
+  readonly depth: number;
+  readonly subTasks: ThreadListDelegatedTaskPill | undefined;
+  readonly showTrailingDivider: boolean;
 }
 
 export interface ThreadListPendingListItem {
@@ -413,6 +447,7 @@ export interface ThreadListSettledShelfListItem {
 
 export type ThreadListRowItem =
   | ThreadListThreadRow
+  | ThreadListDelegatedTaskRow
   | ThreadListGroupListItem
   | ThreadListPendingListItem
   | ThreadListProjectFolderListItem
@@ -424,6 +459,7 @@ export type ThreadListRowItem =
 export function isThreadListRowItem(value: { readonly type: string }): value is ThreadListRowItem {
   return (
     value.type === "list-thread" ||
+    value.type === "list-delegated-task" ||
     value.type === "list-group" ||
     value.type === "list-pending" ||
     value.type === "list-project-folder" ||
@@ -431,6 +467,21 @@ export function isThreadListRowItem(value: { readonly type: string }): value is 
     value.type === "list-working-shelf" ||
     value.type === "list-snoozed-shelf" ||
     value.type === "list-settled-shelf"
+  );
+}
+
+function delegatedTaskPillsEqual(
+  a: ThreadListDelegatedTaskPill | undefined,
+  b: ThreadListDelegatedTaskPill | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    a.expanded === b.expanded &&
+    a.summary.totalCount === b.summary.totalCount &&
+    a.summary.runningCount === b.summary.runningCount &&
+    a.summary.attentionCount === b.summary.attentionCount &&
+    a.summary.completedCount === b.summary.completedCount
   );
 }
 
@@ -446,8 +497,10 @@ export function threadListRowsAreEqual(
         previous.key === item.key &&
         previous.item.thread === item.item.thread &&
         groupRowsEqual(previous.item.outline, item.item.outline) &&
+        previous.item.groupDepth === item.item.groupDepth &&
         previous.item.groupEnd === item.item.groupEnd &&
         previous.item.groupActive === item.item.groupActive &&
+        threadCoordinationStatesEqual(previous.item.coordination, item.item.coordination) &&
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
         previous.item.pinned === item.item.pinned &&
@@ -459,7 +512,17 @@ export function threadListRowsAreEqual(
         previous.hasQueuedMessages === item.hasQueuedMessages &&
         previous.reorderSupported === item.reorderSupported &&
         previous.canMoveUp === item.canMoveUp &&
-        previous.canMoveDown === item.canMoveDown
+        previous.canMoveDown === item.canMoveDown &&
+        delegatedTaskPillsEqual(previous.delegatedTasks, item.delegatedTasks)
+      );
+    case "list-delegated-task":
+      return (
+        previous.type === "list-delegated-task" &&
+        previous.key === item.key &&
+        previous.depth === item.depth &&
+        previous.showTrailingDivider === item.showTrailingDivider &&
+        delegatedTasksEqual([previous.item], [item.item]) &&
+        delegatedTaskPillsEqual(previous.subTasks, item.subTasks)
       );
     case "list-group":
       return (
@@ -525,6 +588,87 @@ function resolveThreadListItemTimeLabel(
   );
 }
 
+const EMPTY_KEYS: ReadonlySet<string> = new Set();
+
+type DelegatedTasksByParent = ReadonlyMap<
+  string,
+  ReadonlyArray<DelegatedTaskItem<EnvironmentThreadShell>>
+>;
+
+/** Matches the web sidebar: a longer chain opens in the thread, not in the list. */
+const THREAD_LIST_DELEGATED_TASK_MAX_DEPTH = 2;
+
+function delegatedTaskPill(
+  tasks: ReadonlyArray<DelegatedTaskItem>,
+  expanded: boolean,
+): ThreadListDelegatedTaskPill {
+  return { summary: resolveDelegatedTaskSummary(tasks), expanded };
+}
+
+function delegatedTaskRowsUnder(
+  parentKey: string,
+  depth: number,
+  tasksByParent: DelegatedTasksByParent,
+  expandedKeys: ReadonlySet<string>,
+  visited: ReadonlySet<string>,
+): ThreadListDelegatedTaskRow[] {
+  const rows: ThreadListDelegatedTaskRow[] = [];
+  for (const task of tasksByParent.get(parentKey) ?? []) {
+    // A cycle in the delegation links must not list a row twice.
+    if (visited.has(task.threadKey)) continue;
+    const subTasks =
+      depth < THREAD_LIST_DELEGATED_TASK_MAX_DEPTH ? tasksByParent.get(task.threadKey) : undefined;
+    const pill =
+      subTasks !== undefined && subTasks.length > 0
+        ? delegatedTaskPill(subTasks, expandedKeys.has(task.threadKey))
+        : undefined;
+    rows.push({
+      type: "list-delegated-task",
+      key: `list-delegated-task:${task.threadKey}`,
+      item: task,
+      depth,
+      subTasks: pill,
+      showTrailingDivider: false,
+    });
+    if (pill?.expanded) {
+      rows.push(
+        ...delegatedTaskRowsUnder(
+          task.threadKey,
+          depth + 1,
+          tasksByParent,
+          expandedKeys,
+          new Set([...visited, task.threadKey]),
+        ),
+      );
+    }
+  }
+  return rows;
+}
+
+/** Gives each thread row with tasks its pill, and lists the nested rows of an expanded one after it. */
+function withDelegatedTaskRows(
+  rows: ReadonlyArray<ThreadListRowItem>,
+  tasksByParent: DelegatedTasksByParent | undefined,
+  expandedKeys: ReadonlySet<string> = EMPTY_KEYS,
+): ReadonlyArray<ThreadListRowItem> {
+  if (tasksByParent === undefined || tasksByParent.size === 0) return rows;
+  return rows.flatMap((row): ThreadListRowItem[] => {
+    if (row.type !== "list-thread") return [row];
+    const parentKey = scopedThreadKey(
+      scopeThreadRef(row.item.thread.environmentId, row.item.thread.id),
+    );
+    const tasks = tasksByParent.get(parentKey);
+    if (tasks === undefined || tasks.length === 0) return [row];
+    const pill = delegatedTaskPill(tasks, expandedKeys.has(parentKey));
+    return [
+      { ...row, delegatedTasks: pill },
+      ...(pill.expanded
+        ? delegatedTaskRowsUnder(parentKey, 1, tasksByParent, expandedKeys, new Set([parentKey]))
+        : []),
+    ];
+  });
+}
+
 export function buildThreadListRowItems(input: {
   readonly items: ReadonlyArray<ThreadListItem>;
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
@@ -547,6 +691,9 @@ export function buildThreadListRowItems(input: {
   readonly moveAvailability?: ReadonlyMap<string, ThreadMoveAvailability>;
   readonly shelfPreferencesLoading?: boolean;
   readonly groupHeadings?: ThreadListLayout["groupHeadings"];
+  /** Leave it out while a search is active: search results list every match flat. */
+  readonly delegatedTasksByParentKey?: DelegatedTasksByParent;
+  readonly expandedDelegatedTaskKeys?: ReadonlySet<string>;
   readonly resolve?: MessageResolver;
 }): ThreadListRowItem[] {
   const resolve = input.resolve ?? mSource;
@@ -669,9 +816,21 @@ export function buildThreadListRowItems(input: {
     });
     result.push(...section(settledShelfHeaderIndex, threadItems.length, ["settled"]));
   }
-  return result.map((entry, index) => {
-    if (entry.type !== "list-thread" && entry.type !== "list-pending") return entry;
-    const next = result[index + 1];
+  // Nested rows go in after the sections are built, so no section index shifts.
+  const nested = withDelegatedTaskRows(
+    result,
+    input.delegatedTasksByParentKey,
+    input.expandedDelegatedTaskKeys,
+  );
+  return nested.map((entry, index) => {
+    if (
+      entry.type !== "list-thread" &&
+      entry.type !== "list-pending" &&
+      entry.type !== "list-delegated-task"
+    ) {
+      return entry;
+    }
+    const next = nested[index + 1];
     const showTrailingDivider =
       next?.type === "list-thread" || (next?.type === "list-pending" && !next.showPendingDivider);
     return showTrailingDivider === entry.showTrailingDivider
@@ -730,6 +889,7 @@ export function buildThreadListItems(input: {
     : null;
   const projectFolders = input.projectFolders ?? null;
   const workingShelfEnabled = input.workingShelfEnabled === true && projectFolders === null;
+  const coordinationByThreadKey = resolveThreadCoordinationStates(input.threads, { now });
   const partition = partitionThreadList({
     threads: input.threads,
     now,
@@ -780,6 +940,9 @@ export function buildThreadListItems(input: {
     return {
       items: results.map((thread, index) => ({
         thread,
+        coordination: coordinationByThreadKey.get(
+          scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+        ),
         variant: slim.has(thread) ? "slim" : "card",
         snoozed: snoozedThreads.has(thread),
         pinned: pinnedThreads.has(thread),
@@ -848,12 +1011,21 @@ export function buildThreadListItems(input: {
             selectedThreadKey,
           });
     groupHeadings.push(...grouped.headings);
+    const depthByGroupId = new Map(
+      grouped.headings.map(({ heading }) => [heading.group.id, heading.depth] as const),
+    );
     for (const thread of grouped.threads) {
+      const groupDepth = thread.group ? depthByGroupId.get(thread.group.id) : undefined;
+      const coordination = coordinationByThreadKey.get(
+        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+      );
       items.push({
         thread,
         outline: grouped.outlines?.get(thread),
+        ...(groupDepth !== undefined ? { groupDepth } : {}),
         ...(grouped.ends?.has(thread) ? { groupEnd: true } : {}),
         ...(thread.group && grouped.activeIds?.has(thread.group.id) ? { groupActive: true } : {}),
+        ...(coordination !== undefined ? { coordination } : {}),
         ...shape,
         // A pinned group brings its unpinned members into Pinned.
         pinned: shape.pinned && thread.pinnedAt != null,

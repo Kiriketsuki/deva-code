@@ -206,8 +206,10 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Thread shells carry `handoffBlocked`. Older servers hide held runs from the shell and never
       send it, so its absence there does not mean a move would be accepted. */
   threadHandoffBlocked: Schema.optionalKey(Schema.Boolean),
-  /** Server has the Thread groups beta and its `threadGroupsEnabled` setting. */
+  /** Server supports thread groups and its `threadGroupsEnabled` setting. */
   threadGroups: Schema.optionalKey(Schema.Boolean),
+  /** Server supports nested sub-groups, thread hierarchy, and atomic topology cleanup. */
+  threadTopology: Schema.optionalKey(Schema.Boolean),
   /** Server's `/mcp` narrows an OAuth client's modes from `Deva-Mode-Limit`, so
       a linked environment's calls keep its agent's limits. Another environment
       links to this one only when it is set. */

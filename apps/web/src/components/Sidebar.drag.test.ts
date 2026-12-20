@@ -457,6 +457,106 @@ describe("sidebar drag projection", () => {
     expect(["a", "g1", "g2"].map((id) => lifted.get(id)?.y)).toEqual([111, -83, -83]);
   });
 
+  it("moves a parent group heading together with nested sub-group headings and their members", () => {
+    const items: SidebarListItem[] = [
+      pinnedHeader,
+      divider,
+      {
+        kind: "group",
+        key: "heading:Q",
+        section: "active",
+        group: "Q",
+        depth: 0,
+        parentGroupId: null,
+      },
+      { kind: "thread", key: "q1", section: "active", group: "Q", ancestorGroups: ["Q"] },
+      {
+        kind: "group",
+        key: "heading:P",
+        section: "active",
+        group: "P",
+        depth: 0,
+        parentGroupId: null,
+      },
+      { kind: "thread", key: "p1", section: "active", group: "P", ancestorGroups: ["P"] },
+      {
+        kind: "group",
+        key: "heading:C",
+        section: "active",
+        group: "C",
+        depth: 1,
+        parentGroupId: "P",
+        ancestorGroups: ["P"],
+      },
+      { kind: "thread", key: "c1", section: "active", group: "C", ancestorGroups: ["P", "C"] },
+      settledHeader,
+      marker("settled-placeholder"),
+    ];
+    const lifted = preview(
+      { items, settledOrder: [], settledExpanded: true },
+      "heading:P",
+      "heading:Q",
+    );
+    // Q (36+1 + 36+1 = 74) shifts down by P's whole subtree height (4 slim rows = 4 * 37 = 148).
+    expect(lifted.get("heading:Q")?.y).toBe(148);
+    expect(lifted.get("q1")?.y).toBe(148);
+    // P's direct member, child heading, and child member all shift up together by Q's height (74).
+    expect(["p1", "heading:C", "c1"].map((id) => lifted.get(id)?.y)).toEqual([-74, -74, -74]);
+  });
+
+  it("moves a sub-group past a sibling inside its parent, and into another group", () => {
+    const heading = (group: string, ancestors: readonly string[]): SidebarListItem => ({
+      kind: "group",
+      key: `heading:${group}`,
+      section: "active",
+      group,
+      depth: ancestors.length,
+      parentGroupId: ancestors.at(-1) ?? null,
+      ...(ancestors.length > 0 ? { ancestorGroups: ancestors } : {}),
+    });
+    const member = (key: string, chain: readonly string[]): SidebarListItem => ({
+      kind: "thread",
+      key,
+      section: "active",
+      group: chain.at(-1)!,
+      ancestorGroups: chain,
+    });
+    const items: SidebarListItem[] = [
+      pinnedHeader,
+      divider,
+      heading("P", []),
+      member("p1", ["P"]),
+      heading("S1", ["P"]),
+      member("s1a", ["P", "S1"]),
+      heading("S2", ["P"]),
+      member("s2a", ["P", "S2"]),
+      heading("Q", []),
+      member("q1", ["Q"]),
+      settledHeader,
+      marker("settled-placeholder"),
+    ];
+    const groups = new Map<string, string | null>([
+      ["P", null],
+      ["S1", "P"],
+      ["S2", "P"],
+      ["Q", null],
+    ]);
+    const input = { items, settledOrder: [], settledExpanded: true, groups };
+    // S2 swaps with S1 (2 rows, 74px). Its parent P and P's thread stay put.
+    const reordered = preview(input, "heading:S2", "heading:S1");
+    expect(
+      ["heading:P", "p1", "heading:S1", "s1a", "heading:S2", "s2a"].map(
+        (id) => reordered.get(id)?.y,
+      ),
+    ).toEqual([0, 0, 74, 74, 0, -74]);
+    // Down onto Q's heading, S2 goes into Q, below Q's thread.
+    const nested = preview(input, "heading:S2", "heading:Q");
+    expect(["heading:Q", "q1", "s2a"].map((id) => nested.get(id)?.y)).toEqual([-74, -74, 74]);
+    // Without the stored groups, the old top-level rule moves S2 above its parent.
+    const legacy = preview({ ...input, groups: undefined }, "heading:S2", "heading:S1");
+    expect(legacy.get("heading:P")?.y).toBe(74);
+  });
+
   // regression: #52953 a group drag counted an empty shelf's hint and lifted the bottom shelves
   it("keeps bottom-pinned shelves in place while a group moves", () => {
     const items: SidebarListItem[] = [

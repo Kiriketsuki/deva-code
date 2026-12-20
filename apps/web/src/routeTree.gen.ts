@@ -19,6 +19,7 @@ import { Route as ChatIndexRouteImport } from './routes/_chat.index'
 import { Route as ProjectsProjectKeyRouteImport } from './routes/projects.$projectKey'
 import { Route as ChatWorkflowsRouteImport } from './routes/_chat.workflows'
 import { Route as ChatUsageRouteImport } from './routes/_chat.usage'
+import { Route as ChatTopologyRouteImport } from './routes/_chat.topology'
 import { Route as ChatSettingsRouteImport } from './routes/_chat.settings'
 import { Route as ChatPullRequestsRouteImport } from './routes/_chat.pull-requests'
 import { Route as ChatIssuesRouteImport } from './routes/_chat.issues'
@@ -102,6 +103,11 @@ const ChatWorkflowsRoute = ChatWorkflowsRouteImport.update({
 const ChatUsageRoute = ChatUsageRouteImport.update({
   id: '/usage',
   path: '/usage',
+  getParentRoute: () => ChatRoute,
+} as any)
+const ChatTopologyRoute = ChatTopologyRouteImport.update({
+  id: '/topology',
+  path: '/topology',
   getParentRoute: () => ChatRoute,
 } as any)
 const ChatSettingsRoute = ChatSettingsRouteImport.update({
@@ -299,6 +305,7 @@ export interface FileRoutesByFullPath {
   '/issues': typeof ChatIssuesRoute
   '/pull-requests': typeof ChatPullRequestsRoute
   '/settings': typeof ChatSettingsRouteWithChildren
+  '/topology': typeof ChatTopologyRoute
   '/usage': typeof ChatUsageRoute
   '/workflows': typeof ChatWorkflowsRoute
   '/projects/$projectKey': typeof ProjectsProjectKeyRoute
@@ -344,6 +351,7 @@ export interface FileRoutesByTo {
   '/issues': typeof ChatIssuesRoute
   '/pull-requests': typeof ChatPullRequestsRoute
   '/settings': typeof ChatSettingsRouteWithChildren
+  '/topology': typeof ChatTopologyRoute
   '/usage': typeof ChatUsageRoute
   '/workflows': typeof ChatWorkflowsRoute
   '/projects/$projectKey': typeof ProjectsProjectKeyRoute
@@ -392,6 +400,7 @@ export interface FileRoutesById {
   '/_chat/issues': typeof ChatIssuesRoute
   '/_chat/pull-requests': typeof ChatPullRequestsRoute
   '/_chat/settings': typeof ChatSettingsRouteWithChildren
+  '/_chat/topology': typeof ChatTopologyRoute
   '/_chat/usage': typeof ChatUsageRoute
   '/_chat/workflows': typeof ChatWorkflowsRoute
   '/projects/$projectKey': typeof ProjectsProjectKeyRoute
@@ -441,6 +450,7 @@ export interface FileRouteTypes {
     | '/issues'
     | '/pull-requests'
     | '/settings'
+    | '/topology'
     | '/usage'
     | '/workflows'
     | '/projects/$projectKey'
@@ -486,6 +496,7 @@ export interface FileRouteTypes {
     | '/issues'
     | '/pull-requests'
     | '/settings'
+    | '/topology'
     | '/usage'
     | '/workflows'
     | '/projects/$projectKey'
@@ -533,6 +544,7 @@ export interface FileRouteTypes {
     | '/_chat/issues'
     | '/_chat/pull-requests'
     | '/_chat/settings'
+    | '/_chat/topology'
     | '/_chat/usage'
     | '/_chat/workflows'
     | '/projects/$projectKey'
@@ -652,6 +664,13 @@ declare module '@tanstack/react-router' {
       path: '/usage'
       fullPath: '/usage'
       preLoaderRoute: typeof ChatUsageRouteImport
+      parentRoute: typeof ChatRoute
+    }
+    '/_chat/topology': {
+      id: '/_chat/topology'
+      path: '/topology'
+      fullPath: '/topology'
+      preLoaderRoute: typeof ChatTopologyRouteImport
       parentRoute: typeof ChatRoute
     }
     '/_chat/settings': {
@@ -972,6 +991,7 @@ interface ChatRouteChildren {
   ChatIssuesRoute: typeof ChatIssuesRoute
   ChatPullRequestsRoute: typeof ChatPullRequestsRoute
   ChatSettingsRoute: typeof ChatSettingsRouteWithChildren
+  ChatTopologyRoute: typeof ChatTopologyRoute
   ChatUsageRoute: typeof ChatUsageRoute
   ChatWorkflowsRoute: typeof ChatWorkflowsRoute
   ChatIndexRoute: typeof ChatIndexRoute
@@ -984,6 +1004,7 @@ const ChatRouteChildren: ChatRouteChildren = {
   ChatIssuesRoute: ChatIssuesRoute,
   ChatPullRequestsRoute: ChatPullRequestsRoute,
   ChatSettingsRoute: ChatSettingsRouteWithChildren,
+  ChatTopologyRoute: ChatTopologyRoute,
   ChatUsageRoute: ChatUsageRoute,
   ChatWorkflowsRoute: ChatWorkflowsRoute,
   ChatIndexRoute: ChatIndexRoute,

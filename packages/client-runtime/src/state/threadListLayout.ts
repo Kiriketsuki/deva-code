@@ -5,9 +5,9 @@ import {
   adjacentGroupMembers,
   threadGroupIcons,
   threadGroupCollapsed,
-  threadGroups,
   threadGroupPullRequestCount,
 } from "./threadGroups.ts";
+import { buildThreadGroupTree, flattenGroupTreeForSection } from "./threadTopology.ts";
 import type { EnvironmentId, ProjectId, ScopedProjectRef, ThreadGroup } from "@deva/contracts";
 import {
   sameThreadGroup,
@@ -496,6 +496,9 @@ export interface ThreadListGroupHeading {
   readonly key: string;
   readonly group: ThreadGroup;
   readonly section: ThreadListSection;
+  /** 0-based visual nesting depth in this section (root = 0). */
+  readonly depth: number;
+  readonly parentGroupId: string | null;
   readonly count: number;
   /** The shelf lists only some of the group's loaded threads, so the count reads "3+". */
   readonly partial: boolean;
@@ -521,6 +524,8 @@ export function threadGroupHeadingsEqual(a: ThreadListGroupHeading, b: ThreadLis
   return (
     a.key === b.key &&
     sameThreadGroup(a.group, b.group) &&
+    a.depth === b.depth &&
+    a.parentGroupId === b.parentGroupId &&
     a.count === b.count &&
     a.partial === b.partial &&
     a.collapsed === b.collapsed &&
@@ -534,8 +539,8 @@ export function threadGroupHeadingsEqual(a: ThreadListGroupHeading, b: ThreadLis
 
 /**
  * Headings for the groups in one section's rows, and the rows left once collapsed groups hide
- * theirs. A collapsed group still lists the selected thread. `loaded` is every loaded thread of
- * the shelf when `threads` shows part of it.
+ * theirs. A collapsed group still lists the selected thread and its ancestor headings. `loaded` is
+ * every loaded thread of the shelf when `threads` shows part of it.
  */
 export function layoutThreadGroupSection(input: {
   readonly groupIcons: ReturnType<typeof threadGroupIcons>;
@@ -548,57 +553,58 @@ export function layoutThreadGroupSection(input: {
   readonly selectedThreadKey: string | null;
 }) {
   const { threads, section } = input;
-  const groups = threadGroups(threads);
+  const tree = buildThreadGroupTree(threads);
   const headings: ThreadListGroupHeadingPlacement[] = [];
   const ends = new Set<EnvironmentThreadShell>();
   const activeIds = new Set<string>();
-  if (groups.size === 0) return { threads, outlines: null, headings, ends, activeIds };
-  const loadedGroups =
-    input.loaded === undefined || input.loaded === threads ? null : threadGroups(input.loaded);
+  if (tree.rootGroupIds.length === 0) return { threads, outlines: null, headings, ends, activeIds };
+  const loadedTree =
+    input.loaded === undefined || input.loaded === threads
+      ? null
+      : buildThreadGroupTree(input.loaded);
   const outlines = threadGroupRows(threads, input.groupIcons);
   const shown: EnvironmentThreadShell[] = [];
-  const collapsedIds = new Set<string>();
-  for (const thread of threads) {
-    const key = `${thread.environmentId}:${thread.id}`;
-    const group = thread.group;
-    if (!group) {
-      shown.push(thread);
-      continue;
-    }
-    const members = groups.get(group.id);
-    if (members) {
-      groups.delete(group.id);
-      const collapsed = threadGroupCollapsed(section, group.id, input.toggledGroupKeys);
-      if (collapsed) collapsedIds.add(group.id);
-      const wake = members[0]!.snoozedUntil ?? null;
-      const selected = members.find(
-        (member) => `${member.environmentId}:${member.id}` === input.selectedThreadKey,
-      );
-      const last = collapsed ? selected : members.at(-1);
-      if (last) ends.add(last);
-      if (selected) activeIds.add(group.id);
-      const icon = input.groupIcons.get(group.id);
+  const flattened = flattenGroupTreeForSection({
+    threads,
+    tree,
+    isCollapsed: (groupId) => threadGroupCollapsed(section, groupId, input.toggledGroupKeys),
+    getThreadKey: (thread) => `${thread.environmentId}:${thread.id}`,
+    activeThreadKey: input.selectedThreadKey,
+  });
+  for (const entry of flattened) {
+    if (entry.kind === "group") {
+      const members = entry.node.allMembers;
+      const wake = members[0]?.snoozedUntil ?? null;
+      if (entry.containsActiveThread) activeIds.add(entry.groupId);
+      const loadedCount = loadedTree?.nodesById.get(entry.groupId)?.totalMemberCount ?? 0;
+      const groupIcon = input.groupIcons.get(entry.groupId);
       headings.push({
         index: input.startIndex + shown.length,
         heading: {
-          key: `group:${section}:${group.id}`,
-          group: icon ? { ...group, icon } : group,
+          key: `group:${section}:${entry.groupId}`,
+          group: groupIcon ? { ...entry.node.group, icon: groupIcon } : entry.node.group,
           section,
+          depth: entry.depth,
+          parentGroupId: entry.parentGroupId,
           count: members.length,
-          partial: (loadedGroups?.get(group.id)?.length ?? 0) > members.length,
-          collapsed,
-          active: selected !== undefined,
-          dot: collapsed ? resolveProjectFolderDot(members) : null,
+          partial: loadedCount > members.length,
+          collapsed: entry.collapsed,
+          active: entry.containsActiveThread,
+          dot: entry.collapsed ? resolveProjectFolderDot(members) : null,
           pullRequestCount: threadGroupPullRequestCount(members),
           sharedWakeAt:
-            section === "snoozed" && members.every((member) => member.snoozedUntil === wake)
+            section === "snoozed" &&
+            members.length > 0 &&
+            members.every((member) => member.snoozedUntil === wake)
               ? wake
               : null,
           environmentIds: [...new Set(members.map((member) => member.environmentId))].sort(),
         },
       });
+      continue;
     }
-    if (!collapsedIds.has(group.id) || key === input.selectedThreadKey) shown.push(thread);
+    shown.push(entry.thread);
+    if (entry.lastVisibleInGroup) ends.add(entry.thread);
   }
   return { threads: shown, outlines, headings, ends, activeIds };
 }

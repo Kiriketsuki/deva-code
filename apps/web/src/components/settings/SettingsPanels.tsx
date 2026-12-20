@@ -2169,6 +2169,27 @@ export function ThreadsSettingsPanel() {
         </SettingsSection>
       ) : null}
 
+      {!isProjectScope ? (
+        <SettingsSection id="thread-groups" title={gt`Thread groups`}>
+          <SettingsRow
+            serverScoped
+            title={setting("thread-groups").title}
+            settingKeys={["threadGroupsEnabled"]}
+            description={gt`Organize threads into nested groups and hierarchies. In the sidebar, choose Add to group… or Move to group… (under Organize if shown). Forks and agent-started threads join automatically. Subagents stay separate.`}
+            control={
+              <ScopedSwitch
+                settingKeys={["threadGroupsEnabled"]}
+                checked={settings.threadGroupsEnabled}
+                onCheckedChange={(checked) =>
+                  updateSettings({ threadGroupsEnabled: Boolean(checked) })
+                }
+                aria-label={gt`Thread groups`}
+              />
+            }
+          />
+        </SettingsSection>
+      ) : null}
+
       <SettingsSection id="usage-limits" title={gt`Usage limits`}>
         <SettingsRow
           serverScoped

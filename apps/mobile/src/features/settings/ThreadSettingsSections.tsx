@@ -123,17 +123,6 @@ export function SettingsLabsRouteScreen() {
           </Text>
         </View>
         <MachineBetaSection
-          title={gt`Thread groups`}
-          icon="square.grid.2x2"
-          capability="threadGroups"
-          setting="threadGroupsEnabled"
-          description={
-            Platform.OS === "ios"
-              ? gt`Long-press a thread. Choose More → Add to group, or More → Group if already grouped. Forks and agent-started threads join automatically. Subagents stay separate.`
-              : gt`Long-press a thread. Under More (then Organize if shown), choose Add to group or Move to group. Forks and agent-started threads join automatically. Subagents stay separate.`
-          }
-        />
-        <MachineBetaSection
           title={gt`Fast worktree checkout`}
           icon="bolt.circle"
           capability="fastWorktreeCheckout"
@@ -357,10 +346,61 @@ export function NewThreadSettingsSection() {
   );
 }
 
-type MachineBetaSetting =
-  | "fastWorktreeCheckout"
-  | "threadGroupsEnabled"
-  | "backgroundCompactionEnabled";
+export function ThreadGroupsSettingsSection() {
+  const gt = useGT();
+  const { environments } = useEnvironments();
+  const supported = environments.filter(
+    (environment) =>
+      environment.connection.phase === "connected" &&
+      environment.serverConfig != null &&
+      environment.serverConfig.environment.capabilities.threadGroups === true,
+  );
+  const writable = useEnvironmentsWithScope(supported, AuthSettingsWriteScope);
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    label: "threadGroupsEnabled update",
+    reportFailure: true,
+  });
+  if (supported.length === 0) return null;
+  const description =
+    Platform.OS === "ios"
+      ? gt`Long-press a thread. Choose More → Add to group, or More → Group if already grouped. Forks and agent-started threads join automatically. Subagents stay separate.`
+      : gt`Long-press a thread. Under More (then Organize if shown), choose Add to group or Move to group. Forks and agent-started threads join automatically. Subagents stay separate.`;
+  return (
+    <View className="gap-3">
+      <SettingsSection title={gt`Thread groups`}>
+        {supported.map((environment) => {
+          const policy = environment.serverConfig?.managedPolicy;
+          const managed = isManagedSettingPath(policy, "threadGroupsEnabled");
+          return (
+            <SettingsSwitchRow
+              key={environment.environmentId}
+              icon="square.grid.2x2"
+              label={environment.label}
+              {...(managed
+                ? {
+                    subtitle: gt`Managed by ${{ organization: policy?.organization }}.`,
+                  }
+                : {})}
+              value={environment.serverConfig?.settings.threadGroupsEnabled === true}
+              disabled={managed || !writable.has(environment.environmentId)}
+              onValueChange={(value) =>
+                void updateSettings({
+                  environmentId: environment.environmentId,
+                  input: {
+                    patch: { threadGroupsEnabled: value },
+                  },
+                })
+              }
+            />
+          );
+        })}
+      </SettingsSection>
+      <Text className="px-2 text-sm text-foreground-muted">{description}</Text>
+    </View>
+  );
+}
+
+type MachineBetaSetting = "fastWorktreeCheckout" | "backgroundCompactionEnabled";
 
 /** One switch per connected machine that offers the beta, since each machine's own setting decides. */
 function MachineBetaSection({
@@ -372,7 +412,7 @@ function MachineBetaSection({
 }: {
   readonly title: string;
   readonly icon: ComponentProps<typeof SettingsSwitchRow>["icon"];
-  readonly capability?: "fastWorktreeCheckout" | "threadGroups";
+  readonly capability?: "fastWorktreeCheckout";
   readonly setting: MachineBetaSetting;
   readonly description: string;
 }) {

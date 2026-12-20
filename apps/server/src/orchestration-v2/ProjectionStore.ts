@@ -69,6 +69,7 @@ import type {
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
+  ThreadGroupId,
 } from "@deva/contracts";
 import {
   IDLE_COMPACTION_TEXT,
@@ -795,6 +796,27 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<{ readonly threadId: ThreadId; readonly parentThreadId: ThreadId }>,
     ProjectionStoreV2Error
   >;
+  /** Live (undeleted) thread group topology: group id to its parentGroupId and live member count. */
+  readonly listLiveThreadGroupTopology: () => Effect.Effect<
+    ReadonlyMap<
+      ThreadGroupId,
+      { readonly parentGroupId: ThreadGroupId | null; readonly memberCount: number }
+    >,
+    ProjectionStoreV2Error
+  >;
+  /** Live (undeleted) organizational hierarchy edges: child threadId to its hierarchyParentThreadId. */
+  readonly listLiveHierarchyParents: () => Effect.Effect<
+    ReadonlyMap<ThreadId, ThreadId>,
+    ProjectionStoreV2Error
+  >;
+  /** Live (undeleted) threads whose hierarchyParentThreadId equals `parentThreadId`. */
+  readonly listLiveHierarchyChildThreadIds: (
+    parentThreadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
+  /** Live (undeleted) member thread ids of any group whose parentGroupId equals `parentGroupId`. */
+  readonly listLiveChildGroupMemberThreadIds: (
+    parentGroupId: ThreadGroupId,
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
   readonly hasPendingDelegatedCompletion: (
     childThreadId: ThreadId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
@@ -2480,10 +2502,19 @@ export function threadShellFromProjection(
     snoozedUntil: projection.thread.snoozedUntil ?? null,
     snoozedAt: projection.thread.snoozedAt ?? null,
     pinnedAt: projection.thread.pinnedAt ?? null,
+    ...(projection.thread.groupPinnedAt == null
+      ? {}
+      : { groupPinnedAt: projection.thread.groupPinnedAt }),
 
     autoSettleDisabledAt: projection.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: projection.thread.pinOrderKey ?? null,
     ...(projection.thread.group ? { group: projection.thread.group } : {}),
+    ...(projection.thread.hierarchyParentThreadId == null
+      ? {}
+      : { hierarchyParentThreadId: projection.thread.hierarchyParentThreadId }),
+    ...(projection.thread.hierarchyRole == null
+      ? {}
+      : { hierarchyRole: projection.thread.hierarchyRole }),
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
     ...(projection.thread.toolOverrides === undefined
       ? {}
@@ -2765,10 +2796,19 @@ function shellFromState(input: {
     snoozedUntil: input.state.thread.snoozedUntil ?? null,
     snoozedAt: input.state.thread.snoozedAt ?? null,
     pinnedAt: input.state.thread.pinnedAt ?? null,
+    ...(input.state.thread.groupPinnedAt == null
+      ? {}
+      : { groupPinnedAt: input.state.thread.groupPinnedAt }),
 
     autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: input.state.thread.pinOrderKey ?? null,
     ...(input.state.thread.group ? { group: input.state.thread.group } : {}),
+    ...(input.state.thread.hierarchyParentThreadId == null
+      ? {}
+      : { hierarchyParentThreadId: input.state.thread.hierarchyParentThreadId }),
+    ...(input.state.thread.hierarchyRole == null
+      ? {}
+      : { hierarchyRole: input.state.thread.hierarchyRole }),
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),
     ...(input.state.thread.toolOverrides === undefined
       ? {}
@@ -9073,6 +9113,81 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ),
         Effect.mapError(controlReadError(threadId)),
       );
+    const topologyReadError = (cause: unknown) =>
+      new ProjectionStoreReadError({ threadId: ThreadId.make("thread:topology"), cause });
+    const listLiveThreadGroupTopology: ProjectionStoreV2Shape["listLiveThreadGroupTopology"] =
+      Effect.fn("ProjectionStore.listLiveThreadGroupTopology")(function* () {
+        const rows = yield* sql<{
+          readonly group_id: string;
+          readonly parent_group_id: string | null;
+        }>`SELECT
+            (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.group.id') END) AS group_id,
+            (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.group.parentGroupId') END) AS parent_group_id
+          FROM orchestration_v2_projection_threads
+          WHERE deleted_at IS NULL
+            AND (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.group.id') END) IS NOT NULL`;
+        const topology = new Map<
+          ThreadGroupId,
+          { parentGroupId: ThreadGroupId | null; memberCount: number }
+        >();
+        for (const row of rows) {
+          const groupId = row.group_id;
+          const parentGroupId =
+            typeof row.parent_group_id === "string" && row.parent_group_id.length > 0
+              ? row.parent_group_id
+              : null;
+          const existing = topology.get(groupId);
+          if (existing === undefined) {
+            topology.set(groupId, { parentGroupId, memberCount: 1 });
+          } else {
+            existing.memberCount += 1;
+            if (existing.parentGroupId === null && parentGroupId !== null) {
+              existing.parentGroupId = parentGroupId;
+            }
+          }
+        }
+        return topology;
+      }, Effect.mapError(topologyReadError));
+    const listLiveHierarchyParents: ProjectionStoreV2Shape["listLiveHierarchyParents"] = Effect.fn(
+      "ProjectionStore.listLiveHierarchyParents",
+    )(function* () {
+      const rows = yield* sql<{
+        readonly thread_id: string;
+        readonly parent_thread_id: string;
+      }>`SELECT
+          thread_id,
+          (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.hierarchyParentThreadId') END) AS parent_thread_id
+        FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NULL
+          AND (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.hierarchyParentThreadId') END) IS NOT NULL`;
+      const parents = new Map<ThreadId, ThreadId>();
+      for (const row of rows) {
+        parents.set(ThreadId.make(row.thread_id), ThreadId.make(row.parent_thread_id));
+      }
+      return parents;
+    }, Effect.mapError(topologyReadError));
+    const listLiveHierarchyChildThreadIds: ProjectionStoreV2Shape["listLiveHierarchyChildThreadIds"] =
+      Effect.fn("ProjectionStore.listLiveHierarchyChildThreadIds")(
+        function* (parentThreadId) {
+          const rows = yield* sql<{ readonly thread_id: string }>`SELECT thread_id
+            FROM orchestration_v2_projection_threads
+            WHERE deleted_at IS NULL
+              AND (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.hierarchyParentThreadId') END) IS NOT NULL
+              AND (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.hierarchyParentThreadId') END) = ${parentThreadId}
+            ORDER BY thread_id`;
+          return rows.map((row) => ThreadId.make(row.thread_id));
+        },
+        (effect, parentThreadId) => effect.pipe(Effect.mapError(controlReadError(parentThreadId))),
+      );
+    const listLiveChildGroupMemberThreadIds: ProjectionStoreV2Shape["listLiveChildGroupMemberThreadIds"] =
+      Effect.fn("ProjectionStore.listLiveChildGroupMemberThreadIds")(function* (parentGroupId) {
+        const rows = yield* sql<{ readonly thread_id: string }>`SELECT thread_id
+          FROM orchestration_v2_projection_threads
+          WHERE deleted_at IS NULL
+            AND (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.group.id') END) IS NOT NULL
+            AND (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.group.parentGroupId') END) = ${parentGroupId}`;
+        return rows.map((row) => ThreadId.make(row.thread_id)).toSorted();
+      }, Effect.mapError(topologyReadError));
     const hasPendingDelegatedCompletion: ProjectionStoreV2Shape["hasPendingDelegatedCompletion"] =
       Effect.fn("ProjectionStore.hasPendingDelegatedCompletion")((childThreadId) =>
         sql`SELECT 1 FROM orchestration_v2_projection_subagents AS task
@@ -13647,6 +13762,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),
       findAppOwnedTaskThreadId: readOnReader(findAppOwnedTaskThreadId),
       listLiveNestedThreads: readOnReader(listLiveNestedThreads),
+      listLiveThreadGroupTopology: readOnReader(listLiveThreadGroupTopology),
+      listLiveHierarchyParents: readOnReader(listLiveHierarchyParents),
+      listLiveHierarchyChildThreadIds: readOnReader(listLiveHierarchyChildThreadIds),
+      listLiveChildGroupMemberThreadIds: readOnReader(listLiveChildGroupMemberThreadIds),
       hasPendingDelegatedCompletion: readOnReader(hasPendingDelegatedCompletion),
       getNextTurnItemOrdinal: readOnReader(getNextTurnItemOrdinal),
       getTurnItem: readOnReader(getTurnItem),

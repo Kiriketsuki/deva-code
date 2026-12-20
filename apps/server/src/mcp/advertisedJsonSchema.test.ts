@@ -149,3 +149,22 @@ it("keeps deva_thread_constitution_read and deva_thread_constitution_update symm
     Context.getOrUndefined(updateTool.annotations, McpSchema.EnabledWhen),
   );
 });
+
+it("advertises null for topology detach parameters on deva_thread_launch and deva_thread_organize", () => {
+  const launchSchema = advertisedJsonSchema(ProjectToolkit.tools.deva_thread_launch) as {
+    properties: Record<string, unknown>;
+  };
+  expect(launchSchema.properties.parentThreadId).toMatchObject({
+    anyOf: [{ type: "string" }, { type: "null" }],
+  });
+
+  const organizeSchema = advertisedJsonSchema(ThreadToolkit.tools.deva_thread_organize) as {
+    properties: Record<string, unknown>;
+  };
+  expect(organizeSchema.properties.parentThreadId).toEqual({
+    anyOf: [{ type: "string" }, { type: "null" }],
+  });
+  expect(organizeSchema.properties.hierarchyRole).toMatchObject({
+    anyOf: [{ type: "string" }, { type: "null" }],
+  });
+});

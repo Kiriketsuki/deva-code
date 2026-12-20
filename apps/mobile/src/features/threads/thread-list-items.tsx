@@ -1,4 +1,12 @@
 import type { ThreadGroupRow } from "@deva/client-runtime/state/thread-groups";
+import {
+  coordinationOwnStatusThread,
+  delegatedTasksCoverCoordination,
+  formatGroupBreadcrumb,
+  hidesOwnWaitingStatus,
+  resolveCoordinationBadge,
+  type ThreadCoordinationState,
+} from "@deva/client-runtime/state/thread-topology";
 import { useAtomValue } from "@effect/atom-react";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ThreadRowProviderInstance } from "./thread-provider-instance";
@@ -29,7 +37,12 @@ import {
   resolveThreadWorkingStartedAt,
   workingDurationShownMs,
 } from "@deva/client-runtime/state/models";
-import { type EnvironmentId, type EnvironmentMachineKind, type ThreadGroup } from "@deva/contracts";
+import {
+  THREAD_GROUP_MAX_DEPTH,
+  type EnvironmentId,
+  type EnvironmentMachineKind,
+  type ThreadGroup,
+} from "@deva/contracts";
 import { toServerClock } from "@deva/client-runtime/clock";
 import type { SnoozePresetSetting } from "@deva/contracts/settings";
 import { canMarkThreadUnread } from "@deva/client-runtime/state/thread-selection";
@@ -119,6 +132,8 @@ import {
   addThreadToNewGroup,
   joinThreadGroup,
   removeThreadFromGroup,
+  setThreadGroupPinned,
+  toggleSubgroupPin,
   ungroupThreadGroup,
 } from "./threadGroupActions";
 import {
@@ -140,8 +155,10 @@ import {
   resolveThreadListProviderStack,
   layoutThreadListRowMenuActions,
   threadListRowAccessibilityLabel,
+  type ThreadListDelegatedTaskPill,
   type ThreadListStatus,
 } from "./threadList";
+import { ThreadDelegatedTasksPill } from "./thread-list-delegated-tasks";
 import { QueuedMessageIcon } from "./queued-message-icon";
 import { shouldFadeThreadRow } from "./thread-row-emphasis";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
@@ -727,7 +744,11 @@ function ThreadGroupRail(props: {
   );
 }
 
-const GROUP_MENU_ACTION_IDS = { edit: "group:edit", ungroup: "group:ungroup" } as const;
+const GROUP_MENU_ACTION_IDS = {
+  pinSubgroup: "group:toggle-pin",
+  edit: "group:edit",
+  ungroup: "group:ungroup",
+} as const;
 
 /** A thread group's heading: toggles its rows, and long press or ⋯ renames or ungroups it. */
 export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: {
@@ -757,6 +778,19 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
   const countLabel = `${heading.count}${heading.partial ? "+" : ""}`;
   const pullRequestLabel = `${heading.pullRequestCount}${heading.partial ? "+" : ""}`;
   const menuActions: MenuAction[] = [
+    ...(heading.depth > 0
+      ? [
+          {
+            id: GROUP_MENU_ACTION_IDS.pinSubgroup,
+            title:
+              heading.group.pinned === true
+                ? gt`Unpin sub-group from top`
+                : gt`Pin sub-group to top`,
+            image: heading.group.pinned === true ? "pin.slash" : "pin",
+            attributes: { disabled: !props.canEdit },
+          } satisfies MenuAction,
+        ]
+      : []),
     {
       id: GROUP_MENU_ACTION_IDS.edit,
       title: gt`Edit group`,
@@ -771,6 +805,9 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
     },
   ];
   const onMenuAction = ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
+    if (nativeEvent.event === GROUP_MENU_ACTION_IDS.pinSubgroup) {
+      toggleSubgroupPin(heading.group, m);
+    }
     if (nativeEvent.event === GROUP_MENU_ACTION_IDS.edit)
       navigation.navigate("ThreadGroupEdit", heading.group);
     if (nativeEvent.event === GROUP_MENU_ACTION_IDS.ungroup) ungroupThreadGroup(heading.group, m);
@@ -787,6 +824,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
     ...(props.sharedWakeLabelText ? [props.sharedWakeLabelText] : []),
     ...(heading.pullRequestCount > 0 ? [gt`Pull requests: ${{ count: pullRequestLabel }}`] : []),
   ].join(", ");
+  const depthIndent = Math.min(heading.depth, THREAD_GROUP_MAX_DEPTH - 1) * 14;
   return (
     <View
       className={cn(
@@ -794,7 +832,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
         !sidebarPane && THREAD_LIST_GROUP_INSETS.headingClassName,
       )}
       style={{
-        marginLeft: THREAD_LIST_GROUP_INSETS.marginLeft,
+        marginLeft: THREAD_LIST_GROUP_INSETS.marginLeft + depthIndent,
         ...(sidebarPane ? { paddingLeft: THREAD_LIST_SIDEBAR_ROW_STYLE.paddingHorizontal } : {}),
       }}
     >
@@ -844,6 +882,9 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
           >
             {heading.group.name}
           </Text>
+          {heading.depth > 0 && heading.group.pinned === true ? (
+            <SymbolView name="pin" size={11} tintColorClassName={mutedTint} type="monochrome" />
+          ) : null}
           {heading.dot ? (
             <View className={cn("h-1.5 w-1.5 rounded-full", FOLDER_DOT_CLASS_NAME[heading.dot])} />
           ) : null}
@@ -1277,12 +1318,75 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
   );
 });
 
+/** Static coordination badge for parent rows (no looping animations). */
+function ThreadCoordinationBadge(props: {
+  readonly status: "child_needs_attention" | "waiting_on_children" | "waiting_on_pr";
+  readonly label: string;
+  readonly selected: boolean;
+}) {
+  const { status, label, selected } = props;
+  const icon: AppSymbolName =
+    status === "child_needs_attention"
+      ? "exclamationmark.circle.fill"
+      : status === "waiting_on_children"
+        ? "clock"
+        : PullRequestGlyph.pullRequest;
+  const bgClassName = selected
+    ? "bg-user-bubble-foreground/15"
+    : status === "child_needs_attention"
+      ? "bg-warning-foreground/15"
+      : status === "waiting_on_children"
+        ? "bg-adaptive-sky-600-400/15"
+        : "bg-foreground-muted/15";
+  const textClassName = selected
+    ? selectedThreadRowColors.foregroundClassName
+    : status === "child_needs_attention"
+      ? "text-warning-foreground"
+      : status === "waiting_on_children"
+        ? "text-adaptive-sky-600-400"
+        : "text-foreground-muted";
+  const tintClassName = selected
+    ? selectedThreadRowColors.iconTintClassName
+    : status === "child_needs_attention"
+      ? "accent-warning-foreground"
+      : status === "waiting_on_children"
+        ? "accent-adaptive-sky-600-400"
+        : "accent-foreground-muted";
+  return (
+    <View
+      testID={`thread-coordination-badge-${status}`}
+      className={cn(
+        "max-w-[132px] shrink flex-row items-center gap-1 rounded-md px-1.5 py-0.5",
+        bgClassName,
+      )}
+    >
+      <SymbolView
+        name={icon}
+        size={11}
+        tintColorClassName={tintClassName}
+        type="monochrome"
+        weight="semibold"
+      />
+      <Text
+        className={cn("shrink text-3xs font-t3-semibold tabular-nums", textClassName)}
+        numberOfLines={1}
+      >
+        {label}
+      </Text>
+    </View>
+  );
+}
+
 export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly outline?: ThreadGroupRow | undefined;
   /** The last row under its group's heading: the connector ends here. */
   readonly groupEnd?: boolean;
   /** The group holds the selected thread, which brightens its connector. */
   readonly groupActive?: boolean;
+  readonly coordination?: ThreadCoordinationState | undefined;
+  /** The row's delegated tasks, when it has any. Pressing the pill lists or hides them. */
+  readonly delegatedTasks?: ThreadListDelegatedTaskPill | undefined;
+  readonly onToggleDelegatedTasks?: (threadKey: string) => void;
   readonly thread: EnvironmentThreadShell;
   readonly variant: ThreadListVariant;
   readonly hasQueuedMessages?: boolean;
@@ -1382,11 +1486,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     onStartMultiSelect,
     onToggleMultiSelect,
   } = props;
+  const inFolder = variant === "folder";
   const snoozedRow = props.snoozed === true;
   const pinnedRow = props.pinned === true;
+  const showPinIndicator =
+    pinnedRow || (!inFolder && thread.group != null && thread.groupPinnedAt != null);
   const selectionMode = props.selectionMode === true;
   const multiSelected = selectionMode && props.multiSelected === true;
-  const inFolder = variant === "folder";
   const dormant = useSwipeRowDormant(props.activationKey);
 
   const { providerStack, providerIconUrl } = useMemo(() => {
@@ -1436,11 +1542,30 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     ids.has(thread.environmentId),
   );
   const syncing = !props.preview && liveSyncing;
-  const statusEntry = threadRowStatusLabel(status, {
-    goalActive: thread.goal?.status === "active",
-    // A completion read from rows that are still checking in can be old news.
-    unread: isUnread && !syncing,
-  });
+  const coordination = props.coordination;
+  // The shell copies a child's request and remote work onto this row; its badge shows them.
+  const ownStatusThread = coordinationOwnStatusThread(thread, coordination);
+  const ownStatus =
+    ownStatusThread === thread ? status : resolveThreadListRowStatus(ownStatusThread);
+  const coordinationBadgeKind = resolveCoordinationBadge(coordination, ownStatus);
+  // The task pill already says what a waiting badge says when its tasks cover every active child.
+  const coveredByTasks = delegatedTasksCoverCoordination(
+    coordination,
+    props.delegatedTasks?.summary,
+  );
+  const coordinationStatus =
+    coordinationBadgeKind === "working" ||
+    (coveredByTasks && coordinationBadgeKind === "waiting_on_children")
+      ? null
+      : coordinationBadgeKind;
+  const hideDuplicateWaitingStatus = hidesOwnWaitingStatus(coordinationStatus, ownStatus);
+  const statusEntry = hideDuplicateWaitingStatus
+    ? null
+    : threadRowStatusLabel(ownStatus, {
+        goalActive: thread.goal?.status === "active",
+        // A completion read from rows that are still checking in can be old news.
+        unread: ownStatus === "ready" && threadHasUnseenCompletion(thread) && !syncing,
+      });
   const statusLabel = statusEntry && {
     ...statusEntry,
     label: statusEntry.label === null ? null : m(statusEntry.label),
@@ -1480,6 +1605,24 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             },
           )}`
         : null;
+  const attentionChildCount = Math.max(1, coordination?.attentionChildCount ?? 0);
+  const runningChildCount = coordination?.runningChildCount ?? 0;
+  const coordinationBadgeLabel =
+    coordinationStatus === "child_needs_attention"
+      ? gt`${plural(
+          { count: attentionChildCount },
+          {
+            "=1": "Child needs you",
+            other: part`${{ count: attentionChildCount }} children need you`,
+          },
+        )}`
+      : coordinationStatus === "waiting_on_children"
+        ? runningChildCount > 0
+          ? gt`Waiting · ${{ count: runningChildCount }}`
+          : gt({ context: "thread status" })`Waiting`
+        : coordinationStatus === "waiting_on_pr"
+          ? gt`Waiting on PR`
+          : null;
   const baseAccessibilityLabel = threadListRowAccessibilityLabel(
     {
       title: thread.title,
@@ -1494,10 +1637,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     },
     m,
   );
-  const rowAccessibilityLabel =
-    hostPressure === null
-      ? baseAccessibilityLabel
-      : `${baseAccessibilityLabel}, ${hostPressure.title}`;
+  const rowAccessibilityLabel = [
+    baseAccessibilityLabel,
+    coordinationBadgeLabel,
+    hostPressure?.title ?? null,
+  ]
+    .filter(Boolean)
+    .join(", ");
 
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const markThreadUnread = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
@@ -1512,9 +1658,35 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       input: { threadId: thread.id, visitedAt: props.wokeAt },
     });
   }, [onToggleMultiSelect, props.preview, props.wokeAt, selectionMode, thread, visitThread]);
+  const onToggleDelegatedTasksProp = props.onToggleDelegatedTasks;
+  const delegatedTaskCount = props.delegatedTasks?.summary.totalCount ?? 0;
+  const toggleDelegatedTasksLabel =
+    props.delegatedTasks !== undefined && onToggleDelegatedTasksProp !== undefined && !props.preview
+      ? props.delegatedTasks.expanded
+        ? gt`${plural(
+            { count: delegatedTaskCount },
+            {
+              "=1": part`Hide ${{ count: delegatedTaskCount }} task`,
+              other: part`Hide ${{ count: delegatedTaskCount }} tasks`,
+            },
+          )}`
+        : gt`${plural(
+            { count: delegatedTaskCount },
+            {
+              "=1": part`Show ${{ count: delegatedTaskCount }} task`,
+              other: part`Show ${{ count: delegatedTaskCount }} tasks`,
+            },
+          )}`
+      : null;
+  const handleToggleDelegatedTasks = useCallback(() => {
+    onToggleDelegatedTasksProp?.(`${thread.environmentId}:${thread.id}`);
+  }, [onToggleDelegatedTasksProp, thread.environmentId, thread.id]);
   // VoiceOver cannot focus buttons inside the accessible row.
   const rowAccessibilityActions = useMemo(
     () => [
+      ...(toggleDelegatedTasksLabel !== null
+        ? [{ name: "toggleDelegatedTasks", label: toggleDelegatedTasksLabel }]
+        : []),
       ...(prBadgeLabel && !props.preview
         ? [{ name: "openPullRequests", label: prBadgeLabel }]
         : []),
@@ -1526,7 +1698,16 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         : []),
       ...(hostPressure ? [{ name: "hostPressure", label: hostPressure.title }] : []),
     ],
-    [gt, hostPressure, issueBadgeLabel, pendingSync, prBadgeLabel, props.preview, showsWoke],
+    [
+      gt,
+      hostPressure,
+      issueBadgeLabel,
+      pendingSync,
+      prBadgeLabel,
+      props.preview,
+      showsWoke,
+      toggleDelegatedTasksLabel,
+    ],
   );
 
   const handleDelete = useCallback(() => onDeleteThread(thread), [onDeleteThread, thread]);
@@ -1646,21 +1827,44 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           : [],
     [gt, props.canMoveDown, props.canMoveUp, props.pinningSupported, props.reorderSupported],
   );
-  const pinMenuItems = useMemo<MenuAction[]>(
-    () =>
-      props.pinningSupported
-        ? [
-            thread.pinnedAt != null
-              ? {
-                  id: "unpin",
-                  title: gt({ context: "verb, thread action" })`Unpin`,
-                  image: "pin.slash",
-                }
-              : { id: "pin", title: gt({ context: "verb, thread action" })`Pin`, image: "pin" },
-          ]
-        : [],
-    [gt, props.pinningSupported, thread.pinnedAt],
-  );
+  const pinMenuItems = useMemo<MenuAction[]>(() => {
+    const items: MenuAction[] = [];
+    if (props.pinningSupported) {
+      items.push(
+        thread.pinnedAt != null
+          ? {
+              id: "unpin",
+              title: gt({ context: "verb, thread action" })`Unpin`,
+              image: "pin.slash",
+            }
+          : { id: "pin", title: gt({ context: "verb, thread action" })`Pin`, image: "pin" },
+      );
+    }
+    if (props.canGroupThreads === true && thread.group != null) {
+      const inSubgroup = thread.group.parentGroupId != null;
+      items.push(
+        thread.groupPinnedAt != null
+          ? {
+              id: "unpin-in-group",
+              title: inSubgroup ? gt`Unpin from sub-group` : gt`Unpin from group`,
+              image: "pin.slash",
+            }
+          : {
+              id: "pin-in-group",
+              title: inSubgroup ? gt`Pin to top of sub-group` : gt`Pin to top of group`,
+              image: "pin",
+            },
+      );
+    }
+    return items;
+  }, [
+    gt,
+    props.canGroupThreads,
+    props.pinningSupported,
+    thread.group,
+    thread.groupPinnedAt,
+    thread.pinnedAt,
+  ]);
   const autoSettleMenuItems = useMemo<MenuAction[]>(
     () =>
       props.autoSettleOptOutSupported
@@ -1689,7 +1893,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
   const groupMenuItems = useMemo<MenuAction[]>(() => {
     if (props.canGroupThreads !== true) return [];
-    const joinable = (props.threadGroups ?? []).filter((group) => group.id !== thread.group?.id);
+    const allGroups = props.threadGroups ?? [];
+    const joinable = allGroups.filter((group) => group.id !== thread.group?.id);
+    const groupLabel = (group: ThreadGroup) =>
+      formatGroupBreadcrumb(group.id, allGroups) || group.name;
     const grouped = thread.group != null;
     // iOS menus hold three levels, so a grouped thread's moves and removal share one submenu.
     if (grouped && Platform.OS === "ios") {
@@ -1699,7 +1906,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           title: gt({ context: "submenu, a thread's group actions" })`Group`,
           image: "list.bullet.indent",
           subactions: [
-            ...joinable.map((group) => ({ id: `group:join:${group.id}`, title: group.name })),
+            ...joinable.map((group) => ({
+              id: `group:join:${group.id}`,
+              title: groupLabel(group),
+            })),
             { id: "group:new", title: gt`New group…`, image: "plus" },
             { id: "group:remove", title: gt`Remove from group`, image: "minus" },
           ],
@@ -1717,7 +1927,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             title,
             image: "list.bullet.indent",
             subactions: [
-              ...joinable.map((group) => ({ id: `group:join:${group.id}`, title: group.name })),
+              ...joinable.map((group) => ({
+                id: `group:join:${group.id}`,
+                title: groupLabel(group),
+              })),
               { id: "group:new", title: gt`New group…`, image: "plus" },
             ],
           },
@@ -1920,6 +2133,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       if (nativeEvent.event === "unsnooze") handleUnsnooze();
       if (nativeEvent.event === "pin") handlePin();
       if (nativeEvent.event === "unpin") handleUnpin();
+      if (nativeEvent.event === "pin-in-group") setThreadGroupPinned(thread, true, m);
+      if (nativeEvent.event === "unpin-in-group") setThreadGroupPinned(thread, false, m);
       if (nativeEvent.event === "auto-settle:enabled") handleSetAutoSettle(true);
       if (nativeEvent.event === "auto-settle:disabled") handleSetAutoSettle(false);
       if (nativeEvent.event === "arrange") appAtomRegistry.set(threadArrangementOpenAtom, true);
@@ -2184,7 +2399,30 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   };
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
-  const hasTopTrailing = Boolean(props.hasQueuedMessages || pinnedRow || hostPressure);
+  const coordinationBadge =
+    !pendingSync && coordinationStatus !== null && coordinationBadgeLabel !== null ? (
+      <ThreadCoordinationBadge
+        status={coordinationStatus}
+        label={coordinationBadgeLabel}
+        selected={selected}
+      />
+    ) : null;
+  const onToggleDelegatedTasks = props.onToggleDelegatedTasks;
+  const delegatedTasksPill =
+    props.delegatedTasks !== undefined && onToggleDelegatedTasks !== undefined ? (
+      <ThreadDelegatedTasksPill
+        pill={props.delegatedTasks}
+        selected={selected}
+        onToggle={() => onToggleDelegatedTasks(`${thread.environmentId}:${thread.id}`)}
+      />
+    ) : null;
+  const hasTopTrailing = Boolean(
+    coordinationBadge ||
+    delegatedTasksPill ||
+    props.hasQueuedMessages ||
+    showPinIndicator ||
+    hostPressure,
+  );
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
   ) : showsWoke ? (
@@ -2273,8 +2511,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       topTrailing={
         hasTopTrailing ? (
           <>
+            {coordinationBadge}
+            {delegatedTasksPill}
             {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
-            {pinnedRow ? (
+            {showPinIndicator ? (
               <SymbolView
                 name="pin"
                 size={11}
@@ -2345,6 +2585,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     Boolean(firstIssue) && !rowLayout.hidden.some((token) => token.id === "issues");
   const slimAccessibilityActions = useMemo(
     () => [
+      ...(toggleDelegatedTasksLabel !== null
+        ? [{ name: "toggleDelegatedTasks", label: toggleDelegatedTasksLabel }]
+        : []),
       ...(showsSlimIssues && issueBadgeLabel && !props.preview
         ? [{ name: "openIssues", label: issueBadgeLabel }]
         : []),
@@ -2362,6 +2605,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       props.preview,
       showsSlimIssues,
       showsWoke,
+      toggleDelegatedTasksLabel,
     ],
   );
 
@@ -2418,6 +2662,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           selectionMode
             ? undefined
             : (event) => {
+                if (event.nativeEvent.actionName === "toggleDelegatedTasks")
+                  handleToggleDelegatedTasks();
                 if (event.nativeEvent.actionName === "openPullRequests") handleOpenPullRequests();
                 if (event.nativeEvent.actionName === "openIssues") handleOpenIssues();
                 if (event.nativeEvent.actionName === "dismissWoke") handleAcknowledgeWoke();
@@ -2468,6 +2714,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           selectionMode
             ? undefined
             : (event) => {
+                if (event.nativeEvent.actionName === "toggleDelegatedTasks")
+                  handleToggleDelegatedTasks();
                 if (event.nativeEvent.actionName === "openIssues") handleOpenIssues();
                 if (event.nativeEvent.actionName === "dismissWoke") handleAcknowledgeWoke();
                 if (event.nativeEvent.actionName === "hostPressure" && hostPressure) {
@@ -2548,7 +2796,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
               />
             ) : null}
           </View>
-          {pinnedRow ? (
+          {coordinationBadge}
+          {delegatedTasksPill}
+          {showPinIndicator ? (
             <SymbolView
               name="pin"
               size={11}

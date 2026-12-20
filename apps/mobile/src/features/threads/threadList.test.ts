@@ -14,6 +14,7 @@ import {
   toggleThreadSelection,
 } from "@deva/client-runtime/state/thread-selection";
 import { presentThreadShell } from "@deva/client-runtime/state/models";
+import { resolveDelegatedTasksByParent } from "@deva/client-runtime/state/thread-topology";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { planPinnedReorder } from "@deva/client-runtime/state/thread-sort";
@@ -1577,5 +1578,284 @@ describe("thread multi-select state and bulk action planning", () => {
       "queued",
       "legacy",
     ]);
+  });
+});
+
+describe("thread list coordination state", () => {
+  const runningRuntime = {
+    status: "running" as const,
+    activeRunId: RunId.make("run-working"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerName: "Codex",
+    lastError: null,
+    updatedAt: NOW,
+  };
+
+  it("attaches coordination state to parent items and detects coordination changes in threadListRowsAreEqual", () => {
+    const parent = makeThread({
+      id: ThreadId.make("parent-orch"),
+      title: "Orch: parent",
+    });
+    const workingChild = makeThread({
+      id: ThreadId.make("child-build"),
+      title: "Build: worker",
+      hierarchyParentThreadId: parent.id,
+      runtime: runningRuntime,
+    });
+    const attentionChild = makeThread({
+      id: ThreadId.make("child-build"),
+      title: "Build: worker",
+      hierarchyParentThreadId: parent.id,
+      hasPendingApprovals: true,
+    });
+    const forkChild = makeThread({
+      id: ThreadId.make("fork-branch"),
+      title: "Independent fork",
+      lineage: {
+        parentThreadId: parent.id,
+        rootThreadId: parent.id,
+        relationshipToParent: "fork",
+      },
+      hasPendingApprovals: true,
+    });
+
+    const layoutWaiting = buildThreadListItems({
+      threads: [parent, workingChild, forkChild],
+      environmentId,
+      searchQuery: "",
+      now: NOW,
+    });
+    const waitingParentItem = layoutWaiting.items.find((item) => item.thread.id === parent.id)!;
+    expect(waitingParentItem.coordination?.status).toBe("waiting_on_children");
+    expect(waitingParentItem.coordination?.runningChildCount).toBe(1);
+    expect(waitingParentItem.coordination?.attentionChildCount).toBe(0);
+
+    // Identical rebuild compares equal.
+    const rowsWaitingA = buildThreadListRowItems({
+      items: layoutWaiting.items,
+      pendingTasks: [],
+      snoozeLabelNow: NOW,
+    });
+    const rowsWaitingB = buildThreadListRowItems({
+      items: buildThreadListItems({
+        threads: [parent, workingChild, forkChild],
+        environmentId,
+        searchQuery: "",
+        now: NOW,
+      }).items,
+      pendingTasks: [],
+      snoozeLabelNow: NOW,
+    });
+    const rowA = rowsWaitingA.find(
+      (row) => row.key === `list-thread:${environmentId}:${parent.id}`,
+    )!;
+    const rowB = rowsWaitingB.find(
+      (row) => row.key === `list-thread:${environmentId}:${parent.id}`,
+    )!;
+    expect(threadListRowsAreEqual(rowA, rowB)).toBe(true);
+
+    // When the child needs approval (while parent shell object reference stays identical!),
+    // threadListRowsAreEqual MUST detect the coordination change.
+    const layoutAttention = buildThreadListItems({
+      threads: [parent, attentionChild, forkChild],
+      environmentId,
+      searchQuery: "",
+      now: NOW,
+    });
+    const attentionParentItem = layoutAttention.items.find((item) => item.thread.id === parent.id)!;
+    expect(attentionParentItem.coordination?.status).toBe("child_needs_attention");
+    expect(attentionParentItem.coordination?.attentionChildCount).toBe(1);
+
+    const rowsAttention = buildThreadListRowItems({
+      items: layoutAttention.items,
+      pendingTasks: [],
+      snoozeLabelNow: NOW,
+    });
+    const rowC = rowsAttention.find(
+      (row) => row.key === `list-thread:${environmentId}:${parent.id}`,
+    )!;
+    expect(threadListRowsAreEqual(rowA, rowC)).toBe(false);
+  });
+});
+
+describe("delegated task rows", () => {
+  const parent = makeThread({ id: ThreadId.make("task-parent"), title: "Orch: parent" });
+  const other = makeThread({ id: ThreadId.make("task-other"), title: "Other thread" });
+  const keyOf = (thread: EnvironmentThreadShell) => `${thread.environmentId}:${thread.id}`;
+  const parentKey = keyOf(parent);
+
+  function child(
+    id: string,
+    parentThread: EnvironmentThreadShell,
+    creationSource: "server" | "provider",
+    overrides: Partial<EnvironmentThreadShell> = {},
+  ): EnvironmentThreadShell {
+    const base = makeThread({ id: ThreadId.make(id), title: id });
+    return {
+      ...base,
+      lineage: {
+        parentThreadId: parentThread.id,
+        rootThreadId: parent.id,
+        relationshipToParent: "subagent",
+      },
+      source: { ...base.source, creationSource },
+      ...overrides,
+    };
+  }
+
+  const task = child("task-a", parent, "server", { title: "Task A" });
+  const subTask = child("task-a-1", task, "server", { title: "Task A1" });
+  const lookup = child("lookup-a", parent, "provider", { title: "Lookup A" });
+
+  const rowsFor = (
+    threads: readonly EnvironmentThreadShell[],
+    expanded: readonly string[] = [],
+    withTasks = true,
+  ) => {
+    const layout = buildThreadListItems({
+      // The navigation list has no subagents, so only the roots reach the layout.
+      threads: [parent, other],
+      environmentId,
+      searchQuery: "",
+      now: NOW,
+    });
+    return {
+      layout,
+      rows: buildThreadListRowItems({
+        items: layout.items,
+        pendingTasks: [],
+        snoozeLabelNow: NOW,
+        ...(withTasks
+          ? {
+              delegatedTasksByParentKey: resolveDelegatedTasksByParent(threads),
+              expandedDelegatedTaskKeys: new Set(expanded),
+            }
+          : {}),
+      }),
+    };
+  };
+  const parentRow = (rows: ReturnType<typeof rowsFor>["rows"]) =>
+    rows.find((row) => row.key === `list-thread:${parentKey}`)!;
+
+  it("gives a parent a collapsed pill and lists no nested rows", () => {
+    const { rows } = rowsFor([parent, other, task, lookup]);
+    const row = parentRow(rows);
+    expect(row.type === "list-thread" && row.delegatedTasks).toMatchObject({
+      expanded: false,
+      summary: { totalCount: 1 },
+    });
+    expect(rows.some((entry) => entry.type === "list-delegated-task")).toBe(false);
+  });
+
+  it("lists nested task rows after an expanded parent, never provider lookups", () => {
+    const { rows } = rowsFor([parent, other, task, lookup], [parentKey]);
+    const index = rows.findIndex((row) => row.key === `list-thread:${parentKey}`);
+    const nested = rows[index + 1];
+    expect(nested?.type).toBe("list-delegated-task");
+    expect(nested?.type === "list-delegated-task" && nested.depth).toBe(1);
+    expect(rows.filter((entry) => entry.type === "list-delegated-task")).toHaveLength(1);
+    expect(JSON.stringify(rows.map((row) => row.key))).not.toContain("lookup-a");
+  });
+
+  it("opens sub-tasks only when their own row is expanded", () => {
+    const closed = rowsFor([parent, other, task, subTask], [parentKey]).rows;
+    const taskRow = closed.find((row) => row.type === "list-delegated-task");
+    expect(taskRow?.type === "list-delegated-task" && taskRow.subTasks).toMatchObject({
+      expanded: false,
+    });
+    expect(closed.filter((row) => row.type === "list-delegated-task")).toHaveLength(1);
+
+    const open = rowsFor([parent, other, task, subTask], [parentKey, keyOf(task)]).rows;
+    const depths = open.flatMap((row) => (row.type === "list-delegated-task" ? [row.depth] : []));
+    expect(depths).toEqual([1, 2]);
+  });
+
+  it("caps the nesting depth at two", () => {
+    const chain: EnvironmentThreadShell[] = [parent, other];
+    let previous = parent;
+    for (let index = 1; index <= 5; index += 1) {
+      const next = child(`deep-${index}`, previous, "server");
+      chain.push(next);
+      previous = next;
+    }
+    const expanded = chain.map(keyOf);
+    const depths = rowsFor(chain, expanded).rows.flatMap((row) =>
+      row.type === "list-delegated-task" ? [row.depth] : [],
+    );
+    expect(depths).toEqual([1, 2]);
+  });
+
+  it("leaves the layout and its shelf indices alone", () => {
+    const { layout } = rowsFor([parent, other, task], [parentKey]);
+    const plain = rowsFor([parent, other], [], false).layout;
+    expect(layout.items.map((item) => item.thread.id)).toEqual(
+      plain.items.map((item) => item.thread.id),
+    );
+    expect(layout.settledShelfHeaderIndex).toBe(plain.settledShelfHeaderIndex);
+  });
+
+  it("returns the rows unchanged without a task map", () => {
+    const { rows } = rowsFor([parent, other, task], [parentKey], false);
+    expect(rows.some((entry) => entry.type === "list-delegated-task")).toBe(false);
+    const row = parentRow(rows);
+    expect(row.type === "list-thread" && row.delegatedTasks).toBeUndefined();
+  });
+
+  it("compares parent and nested rows by what they show", () => {
+    const a = rowsFor([parent, other, task], [parentKey]).rows;
+    const b = rowsFor([parent, other, task], [parentKey]).rows;
+    const nestedA = a.find((row) => row.type === "list-delegated-task")!;
+    const nestedB = b.find((row) => row.type === "list-delegated-task")!;
+    expect(threadListRowsAreEqual(parentRow(a), parentRow(b))).toBe(true);
+    expect(threadListRowsAreEqual(nestedA, nestedB)).toBe(true);
+
+    const collapsed = rowsFor([parent, other, task]).rows;
+    expect(threadListRowsAreEqual(parentRow(a), parentRow(collapsed))).toBe(false);
+
+    const needsYou = child("task-a", parent, "server", {
+      title: "Task A",
+      hasPendingApprovals: true,
+    });
+    const changed = rowsFor([parent, other, needsYou], [parentKey]).rows;
+    const nestedChanged = changed.find((row) => row.type === "list-delegated-task")!;
+    expect(threadListRowsAreEqual(nestedA, nestedChanged)).toBe(false);
+    expect(threadListRowsAreEqual(parentRow(a), parentRow(changed))).toBe(false);
+  });
+
+  it("ends the list with no divider when the parent is the last thread", () => {
+    // The layout sorts the plain thread first, so the parent and its tasks close the list.
+    const { rows } = rowsFor([parent, other, task], [parentKey]);
+    const last = rows.at(-1);
+    expect(last?.type).toBe("list-delegated-task");
+    expect(last?.type === "list-delegated-task" && last.showTrailingDivider).toBe(false);
+    const parentEntry = rows.find((row) => row.key === `list-thread:${parentKey}`);
+    expect(parentEntry?.type === "list-thread" && parentEntry.showTrailingDivider).toBe(false);
+  });
+
+  it("puts a trailing divider on the last nested row when a thread row follows", () => {
+    const third = makeThread({ id: ThreadId.make("task-third"), title: "Third thread" });
+    const layout = buildThreadListItems({
+      threads: [parent, other, third],
+      environmentId,
+      searchQuery: "",
+      now: NOW,
+    });
+    const rows = buildThreadListRowItems({
+      items: layout.items,
+      pendingTasks: [],
+      snoozeLabelNow: NOW,
+      delegatedTasksByParentKey: resolveDelegatedTasksByParent([parent, other, third, task]),
+      expandedDelegatedTaskKeys: new Set([parentKey]),
+    });
+    expect(rows.map((row) => row.type)).toEqual([
+      "list-thread",
+      "list-thread",
+      "list-delegated-task",
+      "list-thread",
+    ]);
+    const nested = rows[2];
+    expect(nested?.type === "list-delegated-task" && nested.showTrailingDivider).toBe(true);
+    const parentEntry = rows[1];
+    expect(parentEntry?.type === "list-thread" && parentEntry.showTrailingDivider).toBe(false);
   });
 });

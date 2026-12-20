@@ -100,19 +100,24 @@ describe("v2 thread shell lists", () => {
     for (const id of [environmentId, remoteEnvironmentId]) {
       registry.set(snapshotAtom(id), {
         ...v2ShellSnapshot,
-        threads: [{ ...v2ThreadShell, group }],
+        threads: [{ ...v2ThreadShell, group, groupPinnedAt: v2Now }],
       });
     }
     const remoteRef = { environmentId: remoteEnvironmentId, threadId: v2ThreadShell.id };
     const groups = () =>
       registry.get(threads.threadShellsAtom).map((thread) => thread.group ?? null);
+    const groupPins = () =>
+      registry.get(threads.threadShellsAtom).map((thread) => thread.groupPinnedAt ?? null);
 
     registry.set(threadGroupsEnabledAtom(remoteEnvironmentId), false);
     expect(groups()).toEqual([group, null]);
+    expect(groupPins()).toEqual([DateTime.formatIso(v2Now), null]);
     expect(registry.get(threads.threadShellAtom(remoteRef))?.group ?? null).toBeNull();
+    expect(registry.get(threads.threadShellAtom(remoteRef))?.groupPinnedAt ?? null).toBeNull();
 
     registry.set(threadGroupsEnabledAtom(remoteEnvironmentId), true);
     expect(groups()).toEqual([group, group]);
+    expect(groupPins()).toEqual([DateTime.formatIso(v2Now), DateTime.formatIso(v2Now)]);
   });
 
   it("hides a moved thread's copy only once its continuation is known to be archived or deleted", () => {

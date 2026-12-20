@@ -2,6 +2,7 @@ import {
   CommandId,
   type EnvironmentId,
   GitRefName,
+  isListedThreadLineage,
   linkOriginIsFenced,
   MessageId,
   type ModelSelection,
@@ -22,7 +23,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
-import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorDispatchError,
+  OrchestratorRuntimeModeAboveCeilingError,
+} from "../../../orchestration-v2/Orchestrator.ts";
 import * as OrchestrationEventBus from "../../../orchestration-v2/OrchestrationEventBus.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
@@ -73,6 +77,7 @@ import { ThreadToolkit } from "../thread/tools.ts";
 import { ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
+const isDispatchError = Schema.is(OrchestratorDispatchError);
 
 function projectFailure(error: Project.ProjectServiceError) {
   if (error._tag === "ProjectOperationError") return unavailable();
@@ -353,6 +358,9 @@ const SINGLE_LAUNCH_FIELDS = [
   "attachments",
   "outputSchema",
   "notifyOnCompletion",
+  "parentThreadId",
+  "hierarchyRole",
+  "groupPinned",
   "delegatedFrom",
   "workflowRun",
 ] as const satisfies ReadonlyArray<keyof LaunchInput>;
@@ -708,6 +716,35 @@ const makeLaunchesThread = (
             )?.supportedRuntimeModes,
           });
         }
+        if (input.groupPinned === true && scope.threadGroups !== true) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message:
+              "Thread groups is off on this machine. The user can turn it on in its Settings.",
+          });
+        }
+        const isListedCaller = caller !== undefined && isListedThreadLineage(caller.lineage);
+        const canJoinSpawnGroup =
+          isListedCaller && input.delegatedFrom === undefined && input.workflowRun === undefined;
+        const hierarchyParentThreadId =
+          input.parentThreadId !== undefined
+            ? input.parentThreadId
+            : canJoinSpawnGroup
+              ? caller.id
+              : undefined;
+        const inheritedGroup =
+          input.groupPinned === true && canJoinSpawnGroup && caller.group != null
+            ? caller.group
+            : undefined;
+        // Ungrouped listed callers rely on SpawnGroup to create/join the group after thread.create.
+        const launchGroupPinned =
+          input.groupPinned === true
+            ? inheritedGroup !== undefined
+              ? true
+              : canJoinSpawnGroup
+                ? undefined
+                : true
+            : input.groupPinned;
         const result = yield* ThreadMessageIntake.launchThread({
           commandId,
           threadId,
@@ -723,6 +760,10 @@ const makeLaunchesThread = (
           ...(spawnedTemplate.toolOverrides === undefined
             ? {}
             : { toolOverrides: spawnedTemplate.toolOverrides }),
+          ...(inheritedGroup === undefined ? {} : { group: inheritedGroup }),
+          ...(launchGroupPinned === undefined ? {} : { groupPinned: launchGroupPinned }),
+          ...(hierarchyParentThreadId === undefined ? {} : { hierarchyParentThreadId }),
+          ...(input.hierarchyRole === undefined ? {} : { hierarchyRole: input.hierarchyRole }),
           workspaceStrategy: strategy ?? { type: "root" },
           // A blank message is no message: clients that fill every optional field send "".
           ...(!input.message?.trim() && attachments.length === 0
@@ -775,6 +816,17 @@ const makeLaunchesThread = (
                 message: error.cause.message,
               });
             }
+            if (
+              error._tag === "ThreadLaunchError" &&
+              isDispatchError(error.cause) &&
+              typeof error.cause.cause === "string" &&
+              error.cause.cause.length > 0
+            ) {
+              return new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: error.cause.cause,
+              });
+            }
             return unavailable();
           }),
         );
@@ -782,9 +834,21 @@ const makeLaunchesThread = (
         const run = result.projection.runs.find((run) => run.userMessageId === messageId);
         // A retry leaves the thread's group to the user. One that raced the first call only
         // shows as resumed.
-        if (caller !== undefined && !replaying && !result.resumed)
+        if (caller !== undefined && !replaying && !result.resumed && thread.group == null)
           yield* SpawnGroup.groupSpawnedThread(scope, context.threads, caller.id, (group) =>
-            SpawnGroup.joinSpawnGroup(context.threads, thread.id, group),
+            Effect.gen(function* () {
+              yield* SpawnGroup.joinSpawnGroup(context.threads, thread.id, group);
+              if (input.groupPinned === true) {
+                yield* context.threads
+                  .dispatch({
+                    type: "thread.group-pin.set",
+                    commandId: CommandId.make(`spawn-group:pin:${thread.id}`),
+                    threadId: thread.id,
+                    pinned: true,
+                  })
+                  .pipe(Effect.ignore);
+              }
+            }),
           );
         const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
         if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined) {

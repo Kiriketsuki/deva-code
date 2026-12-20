@@ -52,7 +52,7 @@ import {
   type ScopedMobileSettingsTarget,
 } from "./settings-scoped-server";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
-import { AutoSettleSettingsRows } from "./ThreadSettingsSections";
+import { AutoSettleSettingsRows, ThreadGroupsSettingsSection } from "./ThreadSettingsSections";
 import {
   T3_TOOLS_TITLE,
   alwaysAllowedCount,
@@ -444,6 +444,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     onPress={() => navigation.navigate("SettingsGovernance")}
                   />
                 </SettingsSection>
+                {!projectSelected ? <ThreadGroupsSettingsSection /> : null}
                 {rememberedApprovals.length > 0 ? (
                   <SettingsSection>
                     <Pressable

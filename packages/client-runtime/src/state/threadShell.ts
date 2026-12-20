@@ -579,12 +579,14 @@ export function createEnvironmentThreadShellAtoms(input: {
       let threads = get(input.snapshotAtom(environmentId))?.threads ?? EMPTY_THREADS;
       if (
         !get(input.threadGroupsEnabledAtom(environmentId)) &&
-        threads.some((thread) => thread.group)
+        threads.some((thread) => thread.group || thread.groupPinnedAt != null)
       ) {
         threads = threads.map((thread) => {
-          if (!thread.group) return thread;
+          if (!thread.group && thread.groupPinnedAt == null) return thread;
           let copy = ungrouped.get(thread);
-          if (!copy) ungrouped.set(thread, (copy = { ...thread, group: null }));
+          if (!copy) {
+            ungrouped.set(thread, (copy = { ...thread, group: null, groupPinnedAt: null }));
+          }
           return copy;
         });
       }

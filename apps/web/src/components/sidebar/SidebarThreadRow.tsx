@@ -31,14 +31,24 @@ import {
   workingDurationShownMs,
 } from "@deva/client-runtime/state/models";
 import { scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environment";
+import {
+  coordinationOwnStatusThread,
+  delegatedTasksCoverCoordination,
+  hidesOwnWaitingStatus,
+  resolveCoordinationBadge,
+  type DelegatedTaskSummary,
+  type ThreadCoordinationState,
+} from "@deva/client-runtime/state/thread-topology";
 import { secondTick, toServerClock } from "@deva/client-runtime/clock";
 import {
   AuthOrchestrationOperateScope,
+  THREAD_GROUP_MAX_DEPTH,
   type ContextMenuSource,
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ProjectIconColor,
   type ScopedThreadRef,
+  type ThreadHierarchyRole,
 } from "@deva/contracts";
 
 import type { TimestampFormat } from "@deva/contracts/settings";
@@ -48,13 +58,17 @@ import {
   ArrowRightLeftIcon,
   BotIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDashedIcon,
   CircleDotDashedIcon,
   ClockIcon,
+  CornerDownRightIcon,
   FolderGit2Icon,
   GitBranchIcon,
+  GitForkIcon,
   PinIcon,
   PinOffIcon,
   SquarePenIcon,
@@ -75,7 +89,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { msg, T, useGT, useMessages, Var, plural, part, n } from "gt-react";
+import { msg, T, useGT, useMessages, Var, plural, part, n, type Msg } from "gt-react";
 
 import type { MessageResolver } from "../../i18n/messages";
 
@@ -155,6 +169,8 @@ import { InlineButton } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
+import { CoordinationTooltipContent } from "../topology/coordinationPresentation";
 import {
   SidebarThreadHostPressureIcon,
   SidebarThreadHostPressureLine,
@@ -871,12 +887,46 @@ export function ThreadTopStatusLabel(props: {
   );
 }
 
+export interface SidebarThreadHierarchyCue {
+  readonly hasParent: boolean;
+  readonly parentTitle: string | null;
+  readonly childCount: number;
+  readonly role: ThreadHierarchyRole | null;
+  readonly coordination?: ThreadCoordinationState | undefined;
+  /** Set when the row has app-owned `delegate_task` children. Provider lookups never count. */
+  readonly delegatedTaskSummary?: DelegatedTaskSummary | undefined;
+}
+
+const HIERARCHY_ROLE_LABELS: Record<ThreadHierarchyRole, string | Msg> = {
+  owner: msg({ context: "thread hierarchy role badge" })`Owner`,
+  orch: msg({ context: "thread hierarchy role badge" })`Orch`,
+  build: msg({ context: "thread hierarchy role badge" })`Build`,
+  fix: msg({ context: "thread hierarchy role badge" })`Fix`,
+  test: msg({ context: "thread hierarchy role badge" })`Test`,
+  review: msg({ context: "thread hierarchy role badge" })`Review`,
+  diagnose: msg({ context: "thread hierarchy role badge" })`Diagnose`,
+  plan: msg({ context: "thread hierarchy role badge" })`Plan`,
+  research: msg({ context: "thread hierarchy role badge" })`Research`,
+  ops: msg({ context: "thread hierarchy role badge" })`Ops`,
+  scratch: msg({ context: "thread hierarchy role badge" })`Scratch`,
+  worker: msg({ context: "thread hierarchy role badge" })`Worker`,
+  custom: msg({ context: "thread hierarchy role badge" })`Custom`,
+};
+
 type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
   // "folder" is a one-line row inside a boring sidebar project folder;
   // "folder-multiline" adds the card's top and bottom line items under it.
   // "outline" is a row under a thread group.
   variant: "card" | "slim" | "folder" | "folder-multiline" | "outline";
+  /** Outline rows: 0-based visual nesting depth of the row's thread group (default 0). */
+  groupDepth?: number | undefined;
+  /** Restrained organizational hierarchy cues (supervised child / parent child count). */
+  hierarchyCue?: SidebarThreadHierarchyCue | undefined;
+  /** Whether the task rows under this row show. Derived by the list, so a click only reports intent. */
+  delegatedTasksExpanded?: boolean | undefined;
+  /** Stable across renders, so memoized rows keep their identity. */
+  onToggleDelegatedTasks?: ((threadKey: string, expanded: boolean) => void) | undefined;
   /** Outline rows: the last row ends the group's connector line. */
   lastInGroup?: boolean | undefined;
   /** The heading of this row's group is being dragged, and the row moves with it. */
@@ -897,6 +947,8 @@ type SidebarThreadRowProps = {
   pinningSupported: boolean;
   multiplePullRequestsSupported: boolean;
   isPinned: boolean;
+  groupPinned?: boolean | undefined;
+  groupName?: string | undefined;
   sortable?: SortableThreadRowBag | undefined;
   dropVerb: SidebarDropVerb | null;
   dragOverPinned: boolean;
@@ -943,6 +995,7 @@ type SidebarThreadRowProps = {
   onSnooze: (threadRef: ScopedThreadRef, preset: Pick<SnoozePreset, "snoozedUntil">) => void;
   onUnsnooze: (threadRef: ScopedThreadRef) => void;
   onUnpin: (threadRef: ScopedThreadRef) => void;
+  onUnpinInGroup?: ((threadRef: ScopedThreadRef) => void) | undefined;
   onAcknowledgeWoke: (threadRef: ScopedThreadRef, visitedAt: string) => void;
   onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
   /** A sample row in the layout editor: no live git, pull request or issue lookups, no hover card. */
@@ -1032,6 +1085,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     onUnsettle,
     onUnsnooze,
     onUnpin,
+    onUnpinInGroup,
     onAcknowledgeWoke,
     readOpensPullRequestsInRightPanel,
     renamingTitle,
@@ -1117,12 +1171,29 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
-  const { isUnread, status, isWoke, topStatus } = resolveSidebarThreadStatus(
-    thread,
-    lastVisitedAt,
-    props.wokeAt,
-    gt,
+  const {
+    isUnread,
+    status,
+    isWoke,
+    topStatus: rowTopStatus,
+  } = resolveSidebarThreadStatus(thread, lastVisitedAt, props.wokeAt, gt);
+  const coordination = props.hierarchyCue?.coordination;
+  const ownStatusThread = coordinationOwnStatusThread(thread, coordination);
+  const ownStatus =
+    ownStatusThread === thread
+      ? { status, topStatus: rowTopStatus }
+      : resolveSidebarThreadStatus(ownStatusThread, lastVisitedAt, props.wokeAt, gt);
+  const coordinationBadge = resolveCoordinationBadge(coordination, ownStatus.status);
+  const delegatedSummary = props.hierarchyCue?.delegatedTaskSummary;
+  const coordinationCoveredByTasks = delegatedTasksCoverCoordination(
+    coordination,
+    delegatedSummary,
   );
+  // The coordination pill shows the child state, so the own label drops what only echoes it.
+  const topStatus =
+    !coordinationCoveredByTasks && hidesOwnWaitingStatus(coordinationBadge, ownStatus.status)
+      ? null
+      : ownStatus.topStatus;
   const shouldRecede = shouldRecedeThreadListRow({
     status,
     isUnread,
@@ -1248,6 +1319,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     event.preventDefault();
     event.stopPropagation();
     onUnpin(threadRef);
+  };
+  const handleUnpinInGroupClick = (event: ReactMouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onUnpinInGroup?.(threadRef);
   };
   const handleSnoozePreset = (preset: Pick<SnoozePreset, "snoozedUntil">) => {
     onSnooze(threadRef, preset);
@@ -1480,6 +1556,248 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       onThreadActivate={onThreadActivate}
     />
   );
+  const hierarchyCue = props.hierarchyCue;
+  const hierarchyParentTooltip = hierarchyCue?.hasParent
+    ? hierarchyCue.parentTitle
+      ? gt`Child of ${{ parent: hierarchyCue.parentTitle }}`
+      : gt`Child thread`
+    : null;
+  const hierarchyChildPrefix =
+    hierarchyCue && (hierarchyCue.hasParent || hierarchyCue.role !== null) ? (
+      <span className="inline-flex shrink-0 items-center gap-1">
+        {hierarchyCue.hasParent && hierarchyParentTooltip ? (
+          <SharedTooltipTrigger
+            render={
+              <span
+                role="img"
+                aria-label={hierarchyParentTooltip}
+                data-testid="sidebar-hierarchy-child-cue"
+                className="inline-flex shrink-0 items-center text-icon-muted"
+              />
+            }
+            side="top"
+            label={hierarchyParentTooltip}
+          >
+            <CornerDownRightIcon aria-hidden className="size-3 shrink-0" />
+          </SharedTooltipTrigger>
+        ) : null}
+        {hierarchyCue.role !== null ? (
+          <span
+            data-testid="sidebar-hierarchy-role-chip"
+            className="inline-flex shrink-0 items-center rounded border border-border/60 bg-muted/50 px-1 py-px text-3xs leading-tight font-medium text-secondary-label"
+          >
+            {messages(HIERARCHY_ROLE_LABELS[hierarchyCue.role])}
+          </span>
+        ) : null}
+      </span>
+    ) : null;
+  const hierarchyChildrenLabel =
+    hierarchyCue && hierarchyCue.childCount > 0
+      ? gt`${plural(
+          { count: hierarchyCue.childCount },
+          {
+            one: part`${{ count: hierarchyCue.childCount }} child thread`,
+            other: part`${{ count: hierarchyCue.childCount }} child threads`,
+          },
+        )}`
+      : null;
+  const coordinationAttentionLabel =
+    coordinationBadge === "child_needs_attention" && coordination
+      ? gt`${plural(
+          { count: coordination.attentionChildCount },
+          {
+            "=1": "Child needs you",
+            other: part`${{ count: coordination.attentionChildCount }} children need you`,
+          },
+        )}`
+      : null;
+  const coordinationWaitingTooltipHeading =
+    coordinationBadge === "waiting_on_children" && coordination && !coordinationCoveredByTasks
+      ? coordination.runningChildCount > 0
+        ? gt`${plural(
+            { count: coordination.runningChildCount },
+            {
+              one: part`Waiting on ${{ count: coordination.runningChildCount }} active child`,
+              other: part`Waiting on ${{ count: coordination.runningChildCount }} active children`,
+            },
+          )}`
+        : gt`Waiting on child threads`
+      : null;
+  const coordinationWorkingTooltipHeading =
+    coordinationBadge === "working" && coordination && !coordinationCoveredByTasks
+      ? gt`${plural(
+          { count: coordination.totalActiveChildCount },
+          {
+            one: part`Working alongside ${{ count: coordination.totalActiveChildCount }} active child`,
+            other: part`Working alongside ${{ count: coordination.totalActiveChildCount }} active children`,
+          },
+        )}`
+      : null;
+  const coordinationPrTooltip =
+    coordinationBadge === "waiting_on_pr" && coordination
+      ? gt`${plural(
+          { count: coordination.watchedPullRequestCount },
+          {
+            "=1": "Waiting on watched PR checks",
+            other: part`Waiting on ${{ count: coordination.watchedPullRequestCount }} watched PRs`,
+          },
+        )}`
+      : null;
+  // Pills stay icon and count, so a nested title in a narrow sidebar keeps its room.
+  const coordinationPillClassName =
+    "inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-px text-3xs leading-tight font-medium tabular-nums";
+  const hierarchyChildrenPill =
+    coordination && coordinationAttentionLabel ? (
+      <SharedTooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={coordinationAttentionLabel}
+            data-testid="sidebar-coordination-pill"
+            data-coordination-status="child_needs_attention"
+            className={cn(coordinationPillClassName, "bg-warning/15 text-warning-foreground")}
+          />
+        }
+        side="top"
+        label={
+          <CoordinationTooltipContent
+            heading={coordinationAttentionLabel}
+            activeChildren={coordination.activeChildren}
+          />
+        }
+      >
+        <CircleAlertIcon aria-hidden className="size-2.5 shrink-0" />
+        <span aria-hidden>{Math.max(1, coordination.attentionChildCount)}</span>
+      </SharedTooltipTrigger>
+    ) : coordination && coordinationWaitingTooltipHeading ? (
+      <SharedTooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={coordinationWaitingTooltipHeading}
+            data-testid="sidebar-coordination-pill"
+            data-coordination-status="waiting_on_children"
+            className={cn(coordinationPillClassName, "bg-info/12 text-info-foreground")}
+          />
+        }
+        side="top"
+        label={
+          <CoordinationTooltipContent
+            heading={coordinationWaitingTooltipHeading}
+            activeChildren={coordination.activeChildren}
+          />
+        }
+      >
+        <ClockIcon aria-hidden className="size-2.5 shrink-0" />
+        {coordination.runningChildCount > 0 ? (
+          <span aria-hidden>{coordination.runningChildCount}</span>
+        ) : null}
+      </SharedTooltipTrigger>
+    ) : coordination && coordinationWorkingTooltipHeading ? (
+      <SharedTooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={coordinationWorkingTooltipHeading}
+            data-testid="sidebar-coordination-pill"
+            data-coordination-status="working"
+            className={cn(coordinationPillClassName, "bg-info/12 text-info-foreground")}
+          />
+        }
+        side="top"
+        label={
+          <CoordinationTooltipContent
+            heading={coordinationWorkingTooltipHeading}
+            activeChildren={coordination.activeChildren}
+          />
+        }
+      >
+        <GitForkIcon aria-hidden className="size-2.5 shrink-0" />
+        <span aria-hidden>{coordination.totalActiveChildCount}</span>
+      </SharedTooltipTrigger>
+    ) : coordinationPrTooltip ? (
+      <SharedTooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={coordinationPrTooltip}
+            data-testid="sidebar-coordination-pill"
+            data-coordination-status="waiting_on_pr"
+            className={cn(coordinationPillClassName, "bg-muted/70 text-secondary-label")}
+          />
+        }
+        side="top"
+        label={coordinationPrTooltip}
+      >
+        <PullRequestGlyph.pullRequest aria-hidden className="size-2.5 shrink-0" />
+      </SharedTooltipTrigger>
+    ) : hierarchyCue && hierarchyCue.childCount > 0 && hierarchyChildrenLabel ? (
+      <SharedTooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={hierarchyChildrenLabel}
+            data-testid="sidebar-hierarchy-children-pill"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted/60 px-1 py-px text-3xs leading-tight font-medium text-secondary-label tabular-nums"
+          />
+        }
+        side="top"
+        label={hierarchyChildrenLabel}
+      >
+        <GitForkIcon aria-hidden className="size-2.5 shrink-0" />
+        <span aria-hidden>{hierarchyCue.childCount}</span>
+      </SharedTooltipTrigger>
+    ) : null;
+
+  const delegatedTasksExpanded = props.delegatedTasksExpanded === true;
+  const delegatedTasksLabel =
+    delegatedSummary !== undefined
+      ? gt`${plural(
+          { count: delegatedSummary.totalCount },
+          {
+            one: part`${{ count: delegatedSummary.totalCount }} task`,
+            other: part`${{ count: delegatedSummary.totalCount }} tasks`,
+          },
+        )}`
+      : null;
+  const delegatedTasksTone =
+    delegatedSummary === undefined
+      ? "done"
+      : delegatedSummary.attentionCount > 0
+        ? "attention"
+        : delegatedSummary.runningCount > 0
+          ? "running"
+          : "done";
+  const delegatedTasksToggle =
+    delegatedTasksLabel !== null && props.onToggleDelegatedTasks ? (
+      <button
+        type="button"
+        aria-expanded={delegatedTasksExpanded}
+        aria-label={delegatedTasksLabel}
+        data-testid="sidebar-delegated-tasks-toggle"
+        data-task-tone={delegatedTasksTone}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          props.onToggleDelegatedTasks?.(threadKey, !delegatedTasksExpanded);
+        }}
+        onDoubleClick={(event) => event.stopPropagation()}
+        className={cn(
+          "inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded px-1 py-px text-3xs leading-tight font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          delegatedTasksTone === "attention" && "bg-warning/15 text-warning-foreground",
+          delegatedTasksTone === "running" && "bg-info/12 text-info-foreground",
+          delegatedTasksTone === "done" && "bg-muted/60 text-secondary-label",
+        )}
+      >
+        {delegatedTasksExpanded ? (
+          <ChevronDownIcon aria-hidden className="size-2.5 shrink-0" />
+        ) : (
+          <ChevronRightIcon aria-hidden className="size-2.5 shrink-0" />
+        )}
+        <span aria-hidden>{delegatedTasksLabel}</span>
+      </button>
+    ) : null;
+
   const draftIndicator = hasUnsentDraft ? (
     <SharedTooltipTrigger
       render={
@@ -1499,9 +1817,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <SquarePenIcon aria-hidden className={draftPenClassName} />
     </SharedTooltipTrigger>
   ) : null;
-  const showPin =
+  const isGroupPinned = props.groupPinned === true && thread.group != null;
+  const resolvedGroupName = props.groupName ?? thread.group?.name;
+  const groupPinnedLabel = resolvedGroupName
+    ? gt`Pinned to top of ${{ name: resolvedGroupName }}`
+    : gt`Pinned to top of group`;
+  const unpinFromGroupLabel = resolvedGroupName
+    ? gt`Unpin from ${{ name: resolvedGroupName }}`
+    : gt`Unpin from group`;
+  const showGlobalPin =
     props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
-  const pinIndicator = showPin ? (
+  const showGroupPin = isGroupPinned && !showGlobalPin && !sortable?.isDragging;
+  const pinIndicator = showGlobalPin ? (
     props.pinningSupported && canOperateThread && !sortable?.isDragging ? (
       <SharedTooltipTrigger
         render={
@@ -1512,11 +1839,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           />
         }
-        label={
-          <>
-            <T>Unpin thread</T>
-          </>
-        }
+        label={<T>Unpin thread</T>}
       >
         <PinIcon
           aria-hidden
@@ -1533,6 +1856,42 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         role="img"
         className="size-3 shrink-0 text-muted-foreground/65"
       />
+    )
+  ) : showGroupPin ? (
+    canOperateThread && onUnpinInGroup !== undefined ? (
+      <SharedTooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-label={unpinFromGroupLabel}
+            onClick={handleUnpinInGroupClick}
+            className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          />
+        }
+        label={unpinFromGroupLabel}
+      >
+        <PinIcon
+          aria-hidden
+          className="size-3 shrink-0 group-hover/unpin:hidden group-focus-visible/unpin:hidden"
+        />
+        <PinOffIcon
+          aria-hidden
+          className="hidden size-3 shrink-0 group-hover/unpin:block group-focus-visible/unpin:block"
+        />
+      </SharedTooltipTrigger>
+    ) : (
+      <SharedTooltipTrigger
+        render={
+          <span
+            aria-label={groupPinnedLabel}
+            role="img"
+            className="inline-flex items-center text-muted-foreground/65"
+          />
+        }
+        label={groupPinnedLabel}
+      >
+        <PinIcon aria-hidden className="size-3 shrink-0" />
+      </SharedTooltipTrigger>
     )
   ) : null;
 
@@ -1635,7 +1994,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const statusNode = pendingSync ? (
     <PendingSyncLabel />
   ) : topStatus ? (
-    <ThreadTopStatusLabel topStatus={topStatus} status={status} thread={thread} />
+    <ThreadTopStatusLabel topStatus={topStatus} status={ownStatus.status} thread={thread} />
   ) : null;
   const itemNode = (token: SidebarRowToken): ReactNode => {
     switch (token.id) {
@@ -1719,7 +2078,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "title":
         return (
           <>
+            {hierarchyChildPrefix}
             {title}
+            {hierarchyChildrenPill}
+            {delegatedTasksToggle}
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
                 <T>Regenerating title</T>
@@ -1888,11 +2250,22 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       variantAction === "unsnooze"
         ? props.snoozeSupported
         : props.settlementSupported || (variantAction !== "unsettle" && showSnoozeButton);
+    const visualGroupDepth = Math.min(props.groupDepth ?? 0, THREAD_GROUP_MAX_DEPTH - 1);
+    const inIndentedGroup = props.dragInGroup ?? outline;
+    const ancestorRailLevels =
+      outline && props.dragInGroup !== false
+        ? Array.from({ length: visualGroupDepth }, (_, level) => level)
+        : [];
+    const mergedOutlineStyle =
+      inIndentedGroup && visualGroupDepth > 0
+        ? { ...sortableRootProps.style, paddingInlineStart: 20 + visualGroupDepth * 14 }
+        : sortableRootProps.style;
     return (
       <li
         data-thread-item={threadKey}
         data-sidebar-section={props.section}
         {...sortableRootProps}
+        style={mergedOutlineStyle}
         {...(fileDropHandlers ?? {})}
         className={cn(
           "list-none",
@@ -1900,7 +2273,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           sortable?.isDragging && "relative z-20",
           props.followsGroupDrag && "z-20 bg-sidebar",
           // A dragged row sits at the depth the drop gives it.
-          (props.dragInGroup ?? outline) && "ps-5",
+          inIndentedGroup && visualGroupDepth === 0 && "ps-5",
           outline && "relative",
           // A thread dragged on its own can land in another group, so it drops its tint.
           outline &&
@@ -1913,16 +2286,31 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ),
         )}
       >
+        {ancestorRailLevels.map((level) => (
+          <span
+            key={level}
+            aria-hidden
+            className={cn(
+              "pointer-events-none absolute -top-px bottom-0 w-px bg-sidebar-foreground",
+              props.activeGroup ? "opacity-40" : "opacity-20",
+            )}
+            style={{ insetInlineStart: 12 + level * 14 }}
+          />
+        ))}
         {outline && props.dragInGroup !== false ? (
           // One opacity group: the rail and the branch share pixels where they meet, and two
           // translucent lines add up there. It ends at the row surface.
           <span
             aria-hidden
             className={cn(
-              "pointer-events-none absolute start-3 -top-px bottom-0 w-2",
+              "pointer-events-none absolute -top-px bottom-0 w-2",
+              visualGroupDepth === 0 && "start-3",
               "text-sidebar-foreground",
               props.activeGroup ? "opacity-40" : "opacity-20",
             )}
+            style={
+              visualGroupDepth > 0 ? { insetInlineStart: 12 + visualGroupDepth * 14 } : undefined
+            }
           >
             {props.lastInGroup ? null : (
               <span className="absolute inset-y-0 start-0 w-px bg-current" />
@@ -1991,7 +2379,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             )}
             {outline ? projectFavicon : null}
             {draftIndicator}
+            {hierarchyChildPrefix}
             {title}
+            {hierarchyChildrenPill}
+            {delegatedTasksToggle}
             {outline ? (
               // The title keeps most of the line: a long machine name truncates first.
               <span className="flex max-w-[40%] min-w-0 items-center gap-1.5">

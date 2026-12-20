@@ -1,4 +1,4 @@
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@deva/contracts";
+import { EnvironmentId, ProviderInstanceId, ThreadGroupId, ThreadId } from "@deva/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { editedThreadGroup, groupDraft, threadGroupEdits } from "../threadGroupEditor.ts";
@@ -205,6 +205,11 @@ describe("buildThreadListItems", () => {
       id: groupA.id,
       name: live.name,
     });
+    const nested = { ...live, parentGroupId: ThreadGroupId.make("parent"), pinned: true };
+    expect(
+      threadGroupEdits({ ...draft, iconName: undefined }, [{ ...active!, group: nested }])[0]
+        ?.group,
+    ).toEqual({ id: groupA.id, name: live.name, parentGroupId: "parent", pinned: true });
     expect(threadGroupHeadingsEqual(heading, { ...heading, group: groupA })).toBe(false);
     expect(rows[0]).toMatchObject({ heading: { pullRequestCount: 2 } });
     // Active groupA is toggled collapsed (no selected thread -> 0 rows under its heading).

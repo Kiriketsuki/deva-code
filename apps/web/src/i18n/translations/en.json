@@ -6618,6 +6618,7 @@
   "6e63446be265174c": "Open issues",
   "6a2a37b504879ea1": "Use Deva Code in another app (MCP)",
   "c4a57796810f295b": "Open workflows",
+  "c14d209714891932": "Open thread graph",
   "cb786d50180baabf": "Open usage",
   "43bf8f748f083289": "Focus Next Workspace Area",
   "b67bb846c01caafa": "Focus Previous Workspace Area",
@@ -7814,6 +7815,8 @@
   "99b72aeecee88e20": "Failed to wake thread",
   "aaaf9d1c347e7d96": "Failed to pin thread",
   "00659cc1f70ba570": "Failed to unpin thread",
+  "7ecb48175f667caa": "Failed to pin thread to group",
+  "4040cf8f123d1818": "Failed to unpin thread from group",
   "b06495be9eda6e6c": "Failed to reorder active threads",
   "dff11c9fb579760b": "Failed to reorder pinned threads",
   "28aac5ae57d05f80": "Failed to snooze thread",
@@ -7847,6 +7850,8 @@
   ],
   "fda0450ccea561e4": "This permanently clears conversation history for these threads.",
   "2f1902bea5d4da3c": "Failed to delete threads",
+  "5fdcddee4404cc57": "Failed to update parent thread",
+  "30e63e9059859bd0": "Failed to clear parent thread",
   "d8110806b37e275e": "Could not create thread",
   "d83ad0e030e11756": "Project created",
   "34a59f5a86403a52": "Could not turn thread into a project",
@@ -7924,8 +7929,12 @@
   "44ef83b3044fe629": "Failed to update the thread group",
   "69b4919df47f81df": "Check the connection and try again.",
   "016a8894ec3445da": "Ungroup threads",
+  "99a0dce94e2b82fe": "New sub-group",
+  "c80228412e2e51bc": "None (top-level)",
+  "aa96c6c980f2dd03": "Sub-group name",
   "3f6d72fd4277b411": "Add to group",
   "1d712cbfb1c36bc6": "Group name",
+  "93fd4fe739dcb665": "Parent group",
   "91dd9851247de1ac": "this environment",
   "02158996aa76f7f1": "Searching…",
   "4fb8f22ba6bb3b31": "Search failed",
@@ -8578,6 +8587,9 @@
   "3c857a9759c68dc6": "Regenerating…",
   "a63790d180d14271": "Regenerate title",
   "9d28d58651b90271": "Mark unread",
+  "b06dbdc934672b60": "Change parent thread",
+  "6c19573101252b73": "Set parent thread",
+  "815a3071269de979": "Clear parent thread",
   "37217296b2d03faf": "Move to project…",
   "73b1134b02efda15": "Continue on another machine…",
   "be9c6f9e4e9bd781": "Turn into project",
@@ -10158,8 +10170,13 @@
   "ab327fb1fdb92a79": "Expand plan",
   "0a9329ecdd07ae0d": "Saving...",
   "ab72d114d0d156a9": "Save",
+  "7d8ab3ec237e8c81": "Create sub-group",
   "17a26127d9e6c769": "Create group",
+  "b9610b37e7689355": "Threads stay in their current lists. Direct sub-groups will be promoted one level.",
   "b1d47cb8da547ee1": "Threads stay in their current lists.",
+  "481f0aaecc3f3f25": "Change the group's name, parent group, icon, and color.",
+  "4b15002df16055ef": "Create a nested sub-group inside another group.",
+  "76faedffd302d690": "Parent group",
   "ac670afc4c280e6f": "Download as markdown",
   "7b4d16e6e203579d": "Save to workspace",
   "2e6574ee1fa81515": "Save plan to workspace",
@@ -16939,6 +16956,7 @@
   "51bd15d8252ba5c0": "File Picker: Toggle",
   "cee9ef2f56b8a6fe": "Project Search: Toggle",
   "f5ba039534aba954": "Usage: Toggle",
+  "2d7c5b24ed51ce21": "Topology: Open Thread Graph",
   "29da4b42e31e8c18": "Theme: Select",
   "3c179a2c2a4a2564": "Appearance: Cycle",
   "5e3be85aabbe71d4": "Theme Editor: Toggle",
@@ -17039,14 +17057,12 @@
   "36cb362e5532a52c": "Turn off boring sidebar",
   "2538540e3b2f58ed": "Turn on boring sidebar",
   "ccc1e5c173b087a2": "Boring sidebar (group by project)",
-  "163de303cac06994": "In the sidebar, choose Add to group… or Move to group… (under Organize if shown). Forks and agent-started threads join automatically. Subagents stay separate.",
   "2f50aa20dc2b1bf0": "Thread groups",
-  "5e44213d3518a6cd": "beta group related threads sidebar machines add to group move to group organize by topic projects forks subagents",
+  "515ec2f83b3136ec": "Organize threads into nested groups and hierarchies. In the sidebar, choose Add to group… or Move to group… (under Organize if shown). Forks and agent-started threads join automatically. Subagents stay separate.",
   "d15c3375b72fa1de": "Show folder threads on two lines: the title, then the items you place on the sidebar thread card in Appearance.",
   "6601877529f4e924": "Two-line folder rows",
   "ce10c93218c1a0df": "Tint a thread group and its threads with the group's icon color.",
   "76d55f86413808ad": "Group color background",
-  "0fe6e693462795bc": "beta thread group tint colour background highlight sidebar",
   "1c1929d5704758d3": "Linked environments",
   "b43641ed4dc3539a": "Workflows",
   "1740c3938dd7faa9": "How many skipped runs each workflow keeps in its history. Older skipped runs are deleted; runs that did something are always kept.",
@@ -20466,6 +20482,8 @@
   "97159b8f9c3349a4": "usage quota rate limit reset recover continue",
   "cac7d70a0cd22347": "hide fold running monitoring threads inbox sidebar shelf",
   "743dda5e37bdd614": "beta folders project tree classic sidebar",
+  "240c107302a5b7bd": "group related threads sidebar machines add to group move to group organize by topic projects forks subagents hierarchy subgroup topology graph",
+  "0eaddee4fc668f8b": "thread group tint colour background highlight sidebar hierarchy subgroup topology graph",
   "43eeee8c6cc810b8": "beta boring sidebar folder rows multiline branch pull request details",
   "87826b0c9c56666e": "hide tool calls commands edits searches work log activity quiet chat zen final answers only",
   "c5fe746ec731243f": "accessibility a11y screen reader nvda jaws voiceover orca narrator speech announce read aloud messages activity steps",
@@ -20647,6 +20665,18 @@
   "e00aea40fefff80a": ["Coordinator queues (", ["count"], ")"],
   "84b20ea99fb739d2": "Coordinator queues",
   "94f651aeecf03f96": "Wait for events, flag the user, and record decisions.",
+  "3cd0c3ec69c24550": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " task"],
+        "other": [["count"], " tasks"]
+      }
+    ]
+  ],
+  "c8619783242420ef": [["title"], ", task, ", ["status"]],
+  "ee96c77fb4c519fb": [["title"], ", task"],
   "aba2fe3ecdb4e1ed": [
     [
       "count",
@@ -20732,7 +20762,30 @@
   "ed6d7d499e49f776": ", working",
   "e2d530b6975f1016": "Dismiss provider update notice",
   "3cef7762c22f5fb1": "Dismiss until provider status changes",
+  "ca7407e513edfe38": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Child needs you",
+        "other": [["count"], " children need you"]
+      }
+    ]
+  ],
+  "024296ff46346f62": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Waiting on ", ["count"], " active child"],
+        "other": ["Waiting on ", ["count"], " active children"]
+      }
+    ]
+  ],
+  "415f02059dc90169": "Waiting on child threads",
+  "47369da9d8cd311e": "Pinned to top of parent group",
   "0d3c18666db35887": ["Group actions for ", ["name"]],
+  "517ae0d5956ec359": "Pinned to top of parent group",
   "e63f39d2dec63ede": "Unpin group",
   "9f574222c0dc9b59": "Pin group",
   "d13b02f1d40e3334": "Reopen group",
@@ -20741,9 +20794,16 @@
   "4f6d4b853f5e7adc": "Snooze group",
   "67f766e89d72d0c8": "Ungroup threads",
   "fff4e0dabbb7668d": "New thread in group",
+  "86d95da333bb2750": "New sub-group…",
+  "b2466ad6a011c3d8": "View in graph",
+  "cc78ead4743f0f0d": "Unpin sub-group from top",
+  "f79c5545b0cebffe": "Pin sub-group to top",
   "3054a3b9fe618eeb": ["In group ", ["name"]],
   "4664667a41b1589c": "Initial thread role",
   "689aaab6a2ebc383": ["New thread (", ["shortcut"], ")"],
+  "6dab6fc8e4eb311b": "Switch to thread list",
+  "2a0e3ac02c3d477d": ["Switch to thread list (", ["shortcut"], ")"],
+  "7e26afb4712b74bf": ["Open thread graph (", ["shortcut"], ")"],
   "ec7b0cdfbad3781b": "Recent searches",
   "864ca44018ff0359": "Clear search history",
   "fb3e47fd490abb12": "Clear thread search",
@@ -20769,6 +20829,19 @@
       }
     ]
   ],
+  "73d6e64164bb9ef7": "Owner",
+  "59d4480c06f14404": "Orch",
+  "5397846463e294c8": "Build",
+  "61a6313d734d2ec8": "Fix",
+  "f76ede4fdcf9cddd": "Test",
+  "ce28830d59541751": "Review",
+  "ff7382315f0ec862": "Diagnose",
+  "25d946c8ca3c66bc": "Plan",
+  "e87f5eb240e4ed37": "Research",
+  "2858e780cd3f8c04": "Ops",
+  "d3e21a5e1300a7b1": "Scratch",
+  "fdb90edf27455fa4": "Worker",
+  "102df1da9c2ba6c2": "Custom",
   "5b43574dce682f85": "Error occurred",
   "f923e3ed6cf7fd31": "Snooze thread",
   "9440a93941cd8f94": "Setting up",
@@ -20782,6 +20855,42 @@
   "615d2fdc0a93bb24": "Woke",
   "3289313a9cc92802": "Done",
   "915c92ecde05b381": "Pending",
+  "058a89453f42c2b1": ["Child of ", ["parent"]],
+  "e9b9744cb4396133": "Child thread",
+  "51ac9a87c96738cd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " child thread"],
+        "other": [["count"], " child threads"]
+      }
+    ]
+  ],
+  "3e07f72c15377ee1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Working alongside ", ["count"], " active child"],
+        "other": ["Working alongside ", ["count"], " active children"]
+      }
+    ]
+  ],
+  "6fe09246a7e0e103": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Waiting on watched PR checks",
+        "other": ["Waiting on ", ["count"], " watched PRs"]
+      }
+    ]
+  ],
+  "436a67f9af336f99": "Waiting on PR",
+  "7117397a1ef2248d": ["Pinned to top of ", ["name"]],
+  "0ad235229856a4a8": "Pinned to top of group",
+  "7742f7bca5024d2f": ["Unpin from ", ["name"]],
   "231c9f85d96ddef0": ["Issue ", ["key"], ": ", ["title"], ", ", ["state"]],
   "aa39617918698ec0": [
     [
@@ -21281,6 +21390,85 @@
     " again from the update button."
   ],
   "9e415f0ae5ad30e1": "Provider update interrupted",
+  "346f99d10a7809bc": "Approval",
+  "0b65c0e029ad4005": "Input",
+  "fd002c63d36eab79": "Needs you",
+  "8ab62bc4102e401c": "Failed",
+  "8c2e383b2b132e30": "Limited",
+  "e2f49e782ec9fb6f": "Working",
+  "9c9a1d28712e2839": "Waiting",
+  "91df5cdc9f347427": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["+", ["count"], " more child"],
+        "other": ["+", ["count"], " more children"]
+      }
+    ]
+  ],
+  "05067e246fb1c71e": [["title"], " (", ["status"], ")"],
+  "7bf80b0f25115d02": "Task",
+  "60e714ac123f91fd": ["Child needs you · ", ["count"]],
+  "6fd6b70e9a4a8bf0": "Child needs you",
+  "a3220694b3fc4e35": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Waiting · ", ["count"], " child"],
+        "other": ["Waiting · ", ["count"], " children"]
+      }
+    ]
+  ],
+  "80d9bd73a4cd5cb5": "Waiting on children",
+  "0a5ad5a705e64c32": "Ready",
+  "30ff4bdce0b555f6": "All groups",
+  "d5d6d66bbd43a0e3": [
+    [
+      "threads",
+      "plural",
+      {
+        "one": [["threads"], " thread"],
+        "other": [["threads"], " threads"]
+      }
+    ],
+    " · ",
+    [
+      "groups",
+      "plural",
+      {
+        "one": [["groups"], " group"],
+        "other": [["groups"], " groups"]
+      }
+    ]
+  ],
+  "1817df95df610181": [
+    [
+      "threads",
+      "plural",
+      {
+        "one": [["threads"], " thread"],
+        "other": [["threads"], " threads"]
+      }
+    ]
+  ],
+  "f7ca57321b85e3c1": "Fit graph to view",
+  "ff3e5a84421009f2": "Graph layout direction",
+  "bd42d904836e6667": "Radial nexus layout",
+  "35361d52e2aa0162": "Left to right layout",
+  "2c5927b426d10f2a": "Top to bottom layout",
+  "ae10bbbd0be72dfe": "Graph thread scope",
+  "e1a83a39acfd2777": "Show provider lookups",
+  "144c36399c2bc6d0": "Filter by environment",
+  "b50b8da87d02a041": "Filter by group",
+  "24e1c71c93a1724c": "Fit",
+  "cd677c8729cd0b50": "Radial",
+  "3ed9cb834039a3b8": "LR",
+  "bb63f4a68905cbf6": "TB",
+  "93f75d72bd09f08a": "Active",
+  "563a79c1b75fd982": "All",
+  "d967037d31384ffd": "Lookups",
   "aed147971ae54e39": "Failed to copy",
   "6f1987ad33d55517": [["label"], " saturation and brightness"],
   "7370efcc114209eb": [["label"], " saturation"],
@@ -21518,6 +21706,14 @@
   "0a492183a4c7bb3d": "Unpriced",
   "7853bd9e23f25bb6": "Total",
   "873ae13250e5bc5c": "All environments",
+  "eb36f9f3183d1bf9": "All groups",
+  "f8cf231f783a6acc": "Thread topology graph",
+  "e02d0b6f29697f7d": "Topology breadcrumb",
+  "9e1a5e2af9d37818": "No threads to map",
+  "297700e9aa94cf68": "No threads match the current scope and filters.",
+  "23ea83a742ce120f": "Start a thread or group threads together to see their topology here.",
+  "acf61e222a12bbef": "Show all threads",
+  "4a415e1a167aab58": "Thread topology",
   "e051bdc6c63a0b4b": "No environments connected.",
   "b11af3f3da3d494e": "Totals are partial while selected environments scan.",
   "8062808b87ce6032": "Model prices",
@@ -22412,6 +22608,7 @@
   "42b160509203f90d": "Show window",
   "4e4aef4304d3d46b": "Return to main window",
   "fdce7a834dd0dc4e": "Pop out into window",
+  "c9509c61629c3591": "Reveal in graph",
   "1fc9a5b50f2757e7": "Could not open the thread window",
   "9bcd5d376f71671d": "This browser tab is in the main window",
   "8d5cae422ef84b98": "Return to main window to view browser",
@@ -22548,6 +22745,10 @@
   "fcdec2506ba52c87": "Organize",
   "73d28359cd450c43": "Rename…",
   "1d0c0c1419decff5": "Pin",
+  "e30618ccf42d52db": "Unpin from sub-group",
+  "0f3cec8d9482007d": "Unpin from group",
+  "0568f26c95684e09": "Pin to top of sub-group",
+  "f5f6032ce156a07b": "Pin to top of group",
   "aefb74928bd5de6a": "Settle",
   "4412f47232ce48f8": "Hand off",
   "5ca008b1629ffacb": ["Pull requests: ", ["count"]],
@@ -22599,7 +22800,6 @@
   "f2e105ed82b1ed6f": "Loading skipped items…",
   "6b499328e2821246": "Load skipped items",
   "8e13d7c081a05ceb": "Edit group",
-  "4ee6b4e9f9d6e111": "Change the group's name, icon, and color.",
   "6e2bc642c17e5d14": "Remove icon",
   "69d1141bccec3edb": "Edit group",
   "59ca3b2b117d0f54": "Work",

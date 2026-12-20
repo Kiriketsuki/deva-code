@@ -5,6 +5,7 @@ import {
   type HomeProjectScope,
 } from "@deva/client-runtime/state/home-project-scopes";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
+import type { DelegatedTaskItem } from "@deva/client-runtime/state/thread-topology";
 import {
   resolveOlderSettledScopes,
   type ThreadListProjectFolders,
@@ -187,6 +188,14 @@ export function useThreadList(input: {
   readonly snoozedShelfExpanded: boolean;
   readonly settledShelfExpanded: boolean;
   readonly selectedThreadKey: string | null;
+  /** Delegated tasks to nest under their parent rows. A search lists matches flat, so it skips them. */
+  readonly delegatedTasks?: {
+    readonly tasksByParentKey: ReadonlyMap<
+      string,
+      ReadonlyArray<DelegatedTaskItem<LayoutInput["threads"][number]>>
+    >;
+    readonly expandedKeys: ReadonlySet<string>;
+  };
 }) {
   // Rows hold resolved text, so two builds of an unchanged row compare equal; a language switch rebuilds them.
   const messages = useMessages();
@@ -380,6 +389,7 @@ export function useThreadList(input: {
     input.activeReorderEnvironmentIds,
     activeReorderDisabled,
   );
+  const nestedTasks = input.searchQuery.trim().length === 0 ? input.delegatedTasks : undefined;
   const items = useMemo(() => {
     const visibleReorderEnvironmentIds = visibleReorderEnvironmentIdsForMask(
       layout.items,
@@ -407,9 +417,16 @@ export function useThreadList(input: {
       moveAvailability,
       shelfPreferencesLoading: !input.shelfPreferencesLoaded,
       groupHeadings: layout.groupHeadings,
+      ...(nestedTasks === undefined
+        ? {}
+        : {
+            delegatedTasksByParentKey: nestedTasks.tasksByParentKey,
+            expandedDelegatedTaskKeys: nestedTasks.expandedKeys,
+          }),
       resolve: messages,
     });
   }, [
+    nestedTasks,
     layout,
     pendingTasks,
     input.workingShelfExpanded,
