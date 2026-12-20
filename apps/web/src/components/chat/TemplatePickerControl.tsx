@@ -3,7 +3,10 @@ import {
   type EnvironmentTemplate,
   type EnvironmentTemplateId,
 } from "@deva/contracts";
-import { estimateTemplateStartupBudget } from "@deva/shared/environmentTemplates";
+import {
+  resolveTemplateTitlePreview,
+  estimateTemplateStartupBudget,
+} from "@deva/shared/environmentTemplates";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { LayersIcon, RotateCcwIcon } from "lucide-react";
 
@@ -31,6 +34,7 @@ import {
 
 interface TemplatePickerOption {
   readonly template: EnvironmentTemplate;
+  readonly titlePreview: string | undefined;
   readonly compactBudget: string;
 }
 
@@ -48,6 +52,7 @@ function buildTemplatePickerOptions(input: {
     });
     return {
       template,
+      titlePreview: resolveTemplateTitlePreview({ template }).preview,
       compactBudget: formatCompactTemplateBudget(estimate, input.resolve),
     };
   });
@@ -97,7 +102,7 @@ export function TemplatePickerMenuItems({
             }
           }}
         >
-          {options.map(({ template, compactBudget }) => (
+          {options.map(({ template, compactBudget, titlePreview }) => (
             <MenuRadioItem key={template.id} value={template.id} disabled={disabled} closeOnClick>
               <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
                 <span className="min-w-0 flex-1">
@@ -105,6 +110,11 @@ export function TemplatePickerMenuItems({
                   {template.description ? (
                     <span className="block truncate text-2xs text-muted-foreground">
                       {template.description}
+                    </span>
+                  ) : null}
+                  {titlePreview ? (
+                    <span className="block truncate font-mono text-2xs text-muted-foreground">
+                      {titlePreview}
                     </span>
                   ) : null}
                   {template.starterPrompt?.trim() ? (

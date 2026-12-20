@@ -11,6 +11,7 @@ import {
   type ServerSettings,
 } from "@deva/contracts";
 import {
+  resolveTemplateTitlePreview,
   estimateTemplateStartupBudget,
   findJitUnlockableComposerSkills,
   listEnvironmentTemplates,
@@ -248,6 +249,24 @@ describe("SettingsTemplatesRouteScreen logic", () => {
       defaultEnvironmentTemplateId: DEFAULT_ENVIRONMENT_TEMPLATE_ID,
     });
 
+    const legacy = createEditTemplateDraft({ ...existing, id: "review", name: "Mine" }, []);
+    const persisted = new Set(["review"]);
+    expect(validateCustomTemplateDraft(legacy, persisted).ok).toBe(true);
+    expect(validateCustomTemplateDraft(legacy, new Set()).ok).toBe(false);
+    expect(validateCustomTemplateDraft({ ...legacy, idLocked: false }, persisted).ok).toBe(false);
+    const removal = { templateId: "review", currentDefaultTemplateId: "coder" };
+    expect(planCustomTemplateDeletePatch(removal)).toBeNull();
+    expect(planCustomTemplateDeletePatch({ ...removal, allowLegacyBuiltInDelete: true })).toEqual({
+      environmentTemplates: { review: null },
+    });
+    expect(
+      planCustomTemplateDeletePatch({
+        ...removal,
+        templateId: "minimal",
+        allowLegacyBuiltInDelete: true,
+      }),
+    ).toBeNull();
+
     // Built-in presets cannot be deleted.
     expect(
       planCustomTemplateDeletePatch({
@@ -477,4 +496,26 @@ describe("SettingsTemplatesRouteScreen logic", () => {
       }),
     ).toEqual([]);
   });
+});
+
+it("round trips naming through clones, edits, and preview and checks length limits", () => {
+  const fields = { titlePrefix: "Team:", titlePattern: "Team: {{area}}", hierarchyRole: "build" };
+  const draft = {
+    ...createCloneTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder, new Set(), []),
+    titlePrefix: " Team: ",
+    titlePattern: "Team: {{area}}",
+  };
+  const template = draftToPreviewTemplate(draft);
+  expect(template).toMatchObject(fields);
+  expect(createEditTemplateDraft(template, [])).toMatchObject(fields);
+  expect(resolveTemplateTitlePreview({ template, sampleTitle: "Login" }).preview).toBe(
+    "Team: Login",
+  );
+  for (const [field, max] of [
+    ["titlePrefix", 32],
+    ["titlePattern", 120],
+  ] as const) {
+    const invalid = { ...draft, [field]: "x".repeat(max + 1) };
+    expect(validateCustomTemplateDraft(invalid, new Set()).ok).toBe(false);
+  }
 });

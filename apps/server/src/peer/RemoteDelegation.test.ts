@@ -3,6 +3,7 @@ import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  BUILTIN_ENVIRONMENT_TEMPLATES,
   type AuthMcpClientAccess,
   CommandId,
   EventId,
@@ -87,13 +88,23 @@ const box = descriptorOf("environment-box", "Box", { runScopedThreadWait: true }
 /** The box on a version whose thread waits name the thread's latest answer, whoever sent it. */
 const olderBox = descriptorOf("environment-box", "Box");
 const boxProject = ProjectId.make("project:box");
+const customTemplateSettings = (titlePrefix: string) => ({
+  environmentTemplates: {
+    "custom-qa": {
+      ...BUILTIN_ENVIRONMENT_TEMPLATES.minimal,
+      id: "custom-qa",
+      builtIn: false,
+      titlePrefix,
+    },
+  },
+});
 const instanceId = ProviderInstanceId.make("codex");
 const driver = ProviderDriverKind.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.4" };
 
 type LaunchedWith = Pick<
   ThreadLaunch.ThreadLaunchInput,
-  "modelSelection" | "runtimeMode" | "interactionMode"
+  "modelSelection" | "runtimeMode" | "interactionMode" | "title" | "toolOverrides"
 >;
 
 /** The thread the box launches for the task, which the test finishes. */
@@ -699,6 +710,8 @@ const boxToolkitLayer = (thread: BoxThread) => {
                 Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
                 Effect.andThen(
                   Ref.set(thread.launchedWith, {
+                    title: input.title,
+                    ...(input.toolOverrides ? { toolOverrides: input.toolOverrides } : {}),
                     modelSelection: input.modelSelection,
                     runtimeMode: input.runtimeMode,
                     interactionMode: input.interactionMode,
@@ -954,6 +967,7 @@ const makeLaptop = (
     const server = Context.get(here, McpServer.McpServer);
     return {
       links: Context.get(linking, PeerLinks.PeerLinks),
+      settings: Context.get(linking, ServerSettings.ServerSettingsService),
       orchestrator: Context.get(here, Orchestrator.OrchestratorV2),
       remote: Context.get(here, RemoteDelegation.RemoteDelegation),
       threads: Context.get(here, ThreadManagement.ThreadManagementService),
@@ -1381,6 +1395,28 @@ it.effect("preserves remote observation guards with no active parent run", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("resolves a delegated custom template on the destination peer", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a, b } = yield* setupDelegation();
+      yield* a.settings.updateSettings(customTemplateSettings("Laptop:"));
+      yield* b.settings.updateSettings(customTemplateSettings("Box:"));
+      const result = yield* a.call("delegate_task", {
+        title: "Inspect auth",
+        task: "Inspect auth",
+        templateId: "custom-qa",
+        role: "review",
+        target: { environmentId: box.environmentId },
+      });
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
+        title: "Box: Inspect auth",
+        toolOverrides: { templateId: "custom-qa" },
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("a task named only by environment inherits the parent's model, within the link", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1405,6 +1441,7 @@ it.effect("a task named only by environment inherits the parent's model, within 
       expect(result.isError, JSON.stringify(result.content)).toBe(false);
       // The parent's model and options, and the link's modes rather than the parent's.
       expect(yield* Ref.get(thread.launchedWith)).toEqual({
+        title: "Laptop parent",
         modelSelection: parentModelSelection,
         runtimeMode: "auto-accept-edits",
         interactionMode: "default",

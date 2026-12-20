@@ -1,12 +1,12 @@
 import {
   AuthSettingsWriteScope,
-  BUILTIN_ENVIRONMENT_TEMPLATE_IDS,
+  isLegacyOverridableBuiltInEnvironmentTemplateId,
   DEFAULT_ENVIRONMENT_TEMPLATE_ID,
-  isBuiltInEnvironmentTemplateId,
   type EnvironmentId,
   type EnvironmentTemplate,
 } from "@deva/contracts";
 import {
+  resolveTemplateTitlePreview,
   estimateTemplateStartupBudget,
   listEnvironmentTemplates,
 } from "@deva/shared/environmentTemplates";
@@ -102,14 +102,8 @@ function TemplatesSections({ environmentId }: { readonly environmentId: Environm
 
   const templateSettingsSource = serverSettings ?? scopedSettings;
   const allTemplates = listEnvironmentTemplates(templateSettingsSource);
-  const builtInTemplates = allTemplates.filter((template) =>
-    BUILTIN_ENVIRONMENT_TEMPLATE_IDS.includes(
-      template.id as (typeof BUILTIN_ENVIRONMENT_TEMPLATE_IDS)[number],
-    ),
-  );
-  const customTemplates = allTemplates.filter(
-    (template) => !isBuiltInEnvironmentTemplateId(template.id),
-  );
+  const builtInTemplates = allTemplates.filter((template) => template.builtIn === true);
+  const customTemplates = allTemplates.filter((template) => template.builtIn !== true);
   const existingCustomIds = new Set(customTemplates.map((template) => template.id));
 
   const configuredMcpServerNames = Object.keys(serverSettings?.mcpServers ?? {});
@@ -346,6 +340,7 @@ function TemplateListRow({
     knownSkillCount,
   });
   const toolkits = summarizeTemplateToolkits(template);
+  const titlePreview = resolveTemplateTitlePreview({ template }).preview;
   const starterPrompt = template.starterPrompt?.trim();
 
   return (
@@ -377,6 +372,9 @@ function TemplateListRow({
           ) : (
             <T>Custom capability profile.</T>
           )}
+          {titlePreview ? (
+            <span className="mt-1 block truncate font-mono text-xs">{titlePreview}</span>
+          ) : null}
           {starterPrompt ? (
             <span className="mt-1 flex min-w-0 items-center gap-1.5">
               <Badge variant="outline" size="sm">
@@ -467,10 +465,17 @@ function DeleteTemplateButton({
           <AlertDialogHeader>
             <AlertDialogTitle>{gt`Delete ${{ name: template.name }}?`}</AlertDialogTitle>
             <AlertDialogDescription>
-              <T>
-                This removes custom template <Var>{template.id}</Var> from this environment. Threads
-                that referenced it will fall back to the default template.
-              </T>
+              {isLegacyOverridableBuiltInEnvironmentTemplateId(template.id) ? (
+                <T>
+                  Threads pinned to <Var>{template.id}</Var> will use the built-in template with the
+                  same ID. This may change which tools they can use.
+                </T>
+              ) : (
+                <T>
+                  This removes custom template <Var>{template.id}</Var> from this environment.
+                  Threads that referenced it will fall back to the default template.
+                </T>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -1,7 +1,13 @@
+import {
+  formatTemplateTitleWithPrefix,
+  resolveTemplateTitlePrefix,
+  resolveTemplateHierarchyRole,
+} from "@deva/shared/environmentTemplates";
 import { useMessages, msg, plural, part } from "gt-react";
 import { thrownErrorMessage } from "@deva/client-runtime/errors";
 
 import {
+  type EnvironmentTemplate,
   type EnvironmentId,
   type ModelSelection,
   type RuntimeMode,
@@ -48,6 +54,7 @@ import {
 import type { useLocalDispatchState } from "./useLocalDispatchState";
 
 interface MultipleModelSendInput {
+  readonly effectiveTemplate: EnvironmentTemplate;
   readonly environmentId: EnvironmentId;
   readonly routeThreadKey: string;
   readonly currentRouteThreadKeyRef: { readonly current: string | null };
@@ -143,7 +150,12 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
       const context = buildOutgoingMessageContext(
         boundAttachmentIds(attachments, attachmentsSnapshot),
       );
-      const title = deriveComposerSendTitle(sendSnapshot, m);
+      const naming = { template: input.effectiveTemplate };
+      const hierarchyRole = resolveTemplateHierarchyRole(naming);
+      const title = formatTemplateTitleWithPrefix(
+        deriveComposerSendTitle(sendSnapshot, m),
+        resolveTemplateTitlePrefix(naming),
+      );
       clearComposerDraftContent(composerDraftTarget);
       if (currentRouteThreadKeyRef.current === routeThreadKey) {
         promptRef.current = "";
@@ -200,6 +212,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                   interactionMode: DEFAULT_INTERACTION_MODE,
                   bootstrap: {
                     createThread: {
+                      ...(hierarchyRole === undefined ? {} : { hierarchyRole }),
                       projectId: project.id,
                       title,
                       modelSelection: target.selection,

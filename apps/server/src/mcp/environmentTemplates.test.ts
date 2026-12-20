@@ -1716,6 +1716,7 @@ describe("spawn privilege attenuation", () => {
       const makeParentProjection = (templateId: string) => ({
         ...McpToolAccessTestkit.idleThreadProjection({
           ...McpToolAccessTestkit.liveThreadShell(parentThreadId),
+          title: "Orch: x",
           projectId,
           runtimeMode: "full-access" as const,
           interactionMode: "default" as const,
@@ -1760,7 +1761,13 @@ describe("spawn privilege attenuation", () => {
         prefix: "t3-env-template-spawn-",
         name: "t3-env-template-spawn",
         environmentDescriptor: envDescriptor,
-        settings,
+        settings: {
+          ...settings,
+          environmentTemplates: {
+            ...settings.environmentTemplates,
+            legacy: { ...customAllowlistTemplate, id: "legacy", defaultRole: "implementation" },
+          },
+        },
       });
 
       const customThreadManagement = Layer.effect(
@@ -1912,6 +1919,40 @@ describe("spawn privilege attenuation", () => {
         instanceId: codex,
         model: "gpt-5.4",
       });
+
+      expect(delegatedCmd?.title).toBeUndefined();
+      expect(delegatedCmd?.hierarchyRole).toBeUndefined();
+      for (const [options, title] of [
+        [{ templateId: "coder" }, "Build: Login"],
+        [{ templateId: "fix", title: "Fix: Login" }, "Fix: Login"],
+        [{ role: "design" }, "Plan: Login"],
+        [{ templateId: "legacy", title: "Login" }, "Login"],
+        [{ templateId: "legacy", role: "review" }, "Review: Login"],
+        [{ title: "Login" }, "Login"],
+        [{}, undefined],
+      ] as const) {
+        dispatchedCommands.length = 0;
+        yield* svc.delegateTask(scope, { task: "Login", ...options }).pipe(Effect.ignore);
+        const request = dispatchedCommands.find((cmd) => cmd.type === "delegated_task.request");
+        expect(request).toBeDefined();
+        expect(request?.title).toBe(title);
+        expect(request?.hierarchyRole).toBeUndefined();
+      }
+      for (const [request, title] of [
+        [{ title: "Login" }, "Build: Login"],
+        [{ title: "Fix: Login" }, "Fix: Login"],
+        [{}, "Build: x thread 1"],
+      ] as const) {
+        dispatchedCommands.length = 0;
+        yield* svc
+          .createThreads(scope, { threads: [{ ...request, templateId: "coder" }] })
+          .pipe(Effect.ignore);
+        expect(dispatchedCommands.find((cmd) => cmd.type === "thread.create")).toMatchObject({
+          title,
+          hierarchyRole: "build",
+          toolOverrides: { templateId: "coder" },
+        });
+      }
 
       // create_threads enforces attenuation upfront: coder trying to spawn [minimal, default] creates NOTHING!
       dispatchedCommands.length = 0;

@@ -2,7 +2,11 @@ import {
   DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   DEVA_TOOLKIT_IDS,
   ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS,
+  type ThreadHierarchyRole,
+  ENVIRONMENT_TEMPLATE_TITLE_PREFIX_MAX_CHARS,
+  ENVIRONMENT_TEMPLATE_TITLE_PATTERN_MAX_CHARS,
   isBuiltInEnvironmentTemplateId,
+  isLegacyOverridableBuiltInEnvironmentTemplateId,
   PROVIDER_TEMPLATE_SUPPRESSION_MATRIX,
   type AllowChildTemplates,
   type DevaToolkitId,
@@ -38,6 +42,21 @@ export const PROVIDER_SUPPRESSION_ORDER = [
   "acpRegistry",
 ] as const satisfies ReadonlyArray<keyof typeof PROVIDER_TEMPLATE_SUPPRESSION_MATRIX>;
 
+export const HIERARCHY_ROLE_LABELS: Readonly<Record<ThreadHierarchyRole, string | Msg>> = {
+  owner: msg("Owner"),
+  orch: msg("Orchestrator"),
+  build: msg("Build"),
+  fix: msg("Fix"),
+  test: msg("Test"),
+  review: msg("Review"),
+  diagnose: msg("Diagnose"),
+  plan: msg("Plan"),
+  research: msg("Research"),
+  ops: msg("Ops"),
+  scratch: msg("Scratch"),
+  worker: msg("Worker"),
+  custom: msg("Custom"),
+};
 export const TEMPLATE_MODE_LABELS: Readonly<Record<EnvironmentTemplateMode, string | Msg>> = {
   inherit: msg({ context: "environment template mode" })`Inherit`,
   allowlist: msg({ context: "environment template mode" })`Allowlist`,
@@ -86,6 +105,9 @@ export interface CustomTemplateDraft {
   readonly idTouched: boolean;
   readonly name: string;
   readonly description: string;
+  readonly hierarchyRole?: ThreadHierarchyRole | undefined;
+  readonly titlePrefix: string;
+  readonly titlePattern: string;
   readonly starterPrompt: string;
   readonly mode: EnvironmentTemplateMode;
   readonly devaToolkits: Readonly<Record<DevaToolkitId, DevaToolkitVisibility>>;
@@ -149,6 +171,8 @@ export function createEmptyCustomTemplateDraft(
     idTouched: false,
     name: "",
     description: "",
+    titlePrefix: "",
+    titlePattern: "",
     starterPrompt: "",
     mode: "allowlist",
     devaToolkits,
@@ -184,6 +208,9 @@ export function createCloneTemplateDraft(
     idTouched: false,
     name: copyName,
     description: source.description,
+    hierarchyRole: source.hierarchyRole,
+    titlePrefix: source.titlePrefix ?? "",
+    titlePattern: source.titlePattern ?? "",
     starterPrompt: source.starterPrompt ?? "",
     mode: source.mode,
     devaToolkits: resolveTemplateToolkitVisibility(source),
@@ -223,6 +250,9 @@ export function createEditTemplateDraft(
     idTouched: true,
     name: source.name,
     description: source.description,
+    hierarchyRole: source.hierarchyRole,
+    titlePrefix: source.titlePrefix ?? "",
+    titlePattern: source.titlePattern ?? "",
     starterPrompt: source.starterPrompt ?? "",
     mode: source.mode,
     devaToolkits: resolveTemplateToolkitVisibility(source),
@@ -260,10 +290,15 @@ export function draftToPreviewTemplate(draft: CustomTemplateDraft): EnvironmentT
         ? "attenuated"
         : [...draft.allowedChildTemplateIds];
   const starterPrompt = draft.starterPrompt.trim();
+  const titlePrefix = draft.titlePrefix.trim();
+  const titlePattern = draft.titlePattern.trim();
   return {
     id: (draft.id.trim() || "custom") as EnvironmentTemplateId,
     name: draft.name.trim() || "Custom",
     description: draft.description.trim(),
+    ...(draft.hierarchyRole ? { hierarchyRole: draft.hierarchyRole } : {}),
+    ...(titlePrefix ? { titlePrefix } : {}),
+    ...(titlePattern ? { titlePattern } : {}),
     ...(starterPrompt.length === 0 ? {} : { starterPrompt }),
     builtIn: false,
     mode: draft.mode,
@@ -319,7 +354,14 @@ export function validateCustomTemplateDraft(
       ),
     };
   }
-  if (isBuiltInEnvironmentTemplateId(trimmedId)) {
+  if (
+    isBuiltInEnvironmentTemplateId(trimmedId) &&
+    !(
+      draft.idLocked &&
+      existingCustomIds.has(trimmedId) &&
+      isLegacyOverridableBuiltInEnvironmentTemplateId(trimmedId)
+    )
+  ) {
     return {
       ok: false,
       error: resolve(msg("Built-in template IDs are reserved. Choose a different ID.")),
@@ -335,6 +377,10 @@ export function validateCustomTemplateDraft(
   if (trimmedDescription.length > 500) {
     return { ok: false, error: resolve(msg("Description must be 500 characters or fewer.")) };
   }
+  if (draft.titlePrefix.trim().length > ENVIRONMENT_TEMPLATE_TITLE_PREFIX_MAX_CHARS)
+    return { ok: false, error: resolve(msg("Title prefix must be 32 characters or fewer.")) };
+  if (draft.titlePattern.trim().length > ENVIRONMENT_TEMPLATE_TITLE_PATTERN_MAX_CHARS)
+    return { ok: false, error: resolve(msg("Title pattern must be 120 characters or fewer.")) };
   if (draft.starterPrompt.trim().length > ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS) {
     const max = ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS.toLocaleString("en-US");
     return {
@@ -373,9 +419,16 @@ export function planCustomTemplateSavePatch(template: EnvironmentTemplate): Serv
 
 export function planCustomTemplateDeletePatch(input: {
   readonly templateId: EnvironmentTemplateId;
+  readonly allowLegacyBuiltInDelete?: boolean;
   readonly currentDefaultTemplateId: EnvironmentTemplateId | null;
 }): ServerSettingsPatch | null {
-  if (isBuiltInEnvironmentTemplateId(input.templateId)) {
+  if (
+    isBuiltInEnvironmentTemplateId(input.templateId) &&
+    !(
+      input.allowLegacyBuiltInDelete &&
+      isLegacyOverridableBuiltInEnvironmentTemplateId(input.templateId)
+    )
+  ) {
     return null;
   }
   return {

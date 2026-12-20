@@ -1239,6 +1239,8 @@ export function createThreadOutboxDelivery(): {
           messageId: queuedMessage.messageId,
           createdAt: queuedMessage.createdAt,
           titleText: queuedMessage.text,
+          titlePrefix: creation.titlePrefix,
+          hierarchyRole: creation.hierarchyRole,
           ...serializeComposerMessageForServer(
             trimMessageText(queuedMessage.text),
             uploadedComposerContext(

@@ -17,6 +17,8 @@ import {
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   AuthSessionId,
+  BUILTIN_ENVIRONMENT_TEMPLATES,
+  DEFAULT_SERVER_SETTINGS,
   CALM_HOST_PRESSURE,
   CheckpointId,
   CheckpointRef,
@@ -5161,3 +5163,39 @@ it.effect(
       }
     }).pipe(Effect.provide(Layer.fresh(ReplayTestLayer)), Effect.scoped),
 );
+
+it("names client thread creation from project defaults, persisted overrides and explicit roles", () => {
+  const projectId = ProjectId.make("client-template");
+  const settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    projectSettingsOverrides: { [projectId]: { defaultEnvironmentTemplateId: "coder" } },
+  };
+  const input = { projectId, title: "Login" };
+  const legacy = {
+    ...BUILTIN_ENVIRONMENT_TEMPLATES.minimal,
+    id: "legacy",
+    builtIn: false,
+    defaultRole: "implementation" as const,
+  };
+  assert.deepEqual(
+    Ws.clientThreadNaming({ ...settings, environmentTemplates: { legacy } }, input, {
+      templateId: "legacy",
+    }),
+    { title: "Login" },
+  );
+  assert.deepEqual(Ws.clientThreadNaming(settings, input), {
+    title: "Build: Login",
+    hierarchyRole: "build",
+  });
+  assert.deepEqual(
+    Ws.clientThreadNaming(settings, { ...input, title: "Fix: Login" }, { templateId: "fix" }),
+    { title: "Fix: Login", hierarchyRole: "fix" },
+  );
+  assert.deepEqual(Ws.clientThreadNaming(settings, { ...input, hierarchyRole: "review" }), {
+    title: "Review: Login",
+    hierarchyRole: "review",
+  });
+  assert.deepEqual(Ws.clientThreadNaming(settings, input, { templateId: "minimal" }), {
+    title: "Login",
+  });
+});
