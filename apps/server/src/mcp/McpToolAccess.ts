@@ -334,6 +334,9 @@ export const either = <P, A, E, R, A2, E2, R2>(
   const remotes = [remoteCheckOf(first), remoteCheckOf(second)] as ReadonlyArray<
     RemoteCheck<P> | undefined
   >;
+  const forwards = [forwardedOf(first), forwardedOf(second)] as ReadonlyArray<
+    Forwarded<P, A | A2, E | E2, R | R2> | undefined
+  >;
   return declare(
     (params: P): Effect.Effect<A | A2, E | E2, R | R2> =>
       useFirst(params) ? checkedHandler(first)(params) : checkedHandler(second)(params),
@@ -345,6 +348,12 @@ export const either = <P, A, E, R, A2, E2, R2>(
           message: "This action acts as the calling thread, which is here. Omit environmentId.",
         }),
       ),
+    // Each branch keeps what it records here about a call a linked environment answered.
+    forwards.some((forwarded) => forwarded !== undefined)
+      ? (params, environmentId, result) =>
+          forwards[useFirst(params) ? 0 : 1]?.(params, environmentId, result) ??
+          Effect.succeed(result)
+      : undefined,
   );
 };
 

@@ -335,13 +335,59 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
   (effect) => effect.pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
 );
 
+type LaunchInput = Tool.Parameters<typeof ProjectToolkit.tools.deva_thread_launch>;
+
+// The batch keeps the caller's own checkout, so it takes nothing that picks one thread's setup.
+const SINGLE_LAUNCH_FIELDS = [
+  "projectId",
+  "scratch",
+  "reviewPullRequest",
+  "title",
+  "generateTitle",
+  "modelSelection",
+  "runtimeMode",
+  "interactionMode",
+  "templateId",
+  "workspaceStrategy",
+  "message",
+  "attachments",
+  "outputSchema",
+  "notifyOnCompletion",
+  "delegatedFrom",
+  "workflowRun",
+] as const satisfies ReadonlyArray<keyof LaunchInput>;
+
+const launchThreadBatch = Effect.fn("ProjectMcp.launchThreadBatch")(function* ({
+  threads,
+  clientRequestId,
+  ...input
+}: LaunchInput) {
+  if (threads === undefined) return yield* Effect.die("unreachable");
+  const extra = SINGLE_LAUNCH_FIELDS.filter((field) => input[field] !== undefined);
+  if (extra.length > 0) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: `\`threads\` takes only \`clientRequestId\` beside it. Remove: ${extra.join(", ")}.`,
+    });
+  }
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const service = yield* OrchestrationMcp.OrchestratorMcpService;
+  return yield* service.createThreads(scope, { threads, clientRequestId });
+});
+
 const makeLaunchesThread = (
   layerEventBusOption: Option.Option<OrchestrationEventBus.OrchestrationEventBus["Service"]>,
 ) =>
   McpToolAccess.startsThreads(
-    (input: Tool.Parameters<typeof ProjectToolkit.tools.deva_thread_launch>) => input,
-    (input, { runtimeMode, interactionMode, linkOrigin }) =>
+    (input: LaunchInput) => input,
+    ({ title, ...input }, { runtimeMode, interactionMode, linkOrigin }) =>
       Effect.gen(function* () {
+        if (title === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "A thread needs `title`. For several threads, pass `threads`.",
+          });
+        }
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const context = yield* readCaller();
         const { caller } = context;
@@ -667,7 +713,7 @@ const makeLaunchesThread = (
           threadId,
           projectId,
           ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }),
-          title: firstLineTitle(input.title) ?? input.title,
+          title: firstLineTitle(title) ?? title,
           ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
           ...(input.generateTitle === true ? {} : { titleRenamed: true }),
           modelSelection,
@@ -803,10 +849,13 @@ export const layer = McpToolAccess.toLayer(
     );
     const launchesThread = makeLaunchesThread(layerEventBusOption);
     return {
-      deva_thread_launch: McpToolAccess.afterForwarding(
-        launchesThread,
-        (input, environmentId, launched) =>
+      deva_thread_launch: McpToolAccess.either(
+        (input) => input.threads !== undefined,
+        McpToolAccess.actsAsCaller(launchThreadBatch),
+        McpToolAccess.afterForwarding(launchesThread, (input, environmentId, launched) =>
           Effect.gen(function* () {
+            // A batch never leaves this environment, so a forwarded answer is one thread.
+            if (!("threadId" in launched)) return launched;
             const { scope, threads, caller } = yield* loadCaller();
             const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
             if (
@@ -847,6 +896,7 @@ export const layer = McpToolAccess.toLayer(
             );
             return launched;
           }).pipe(Effect.orElseSucceed(() => launched)),
+        ),
       ),
       deva_thread_import: McpToolAccess.startsThreads(
         (input) => input,

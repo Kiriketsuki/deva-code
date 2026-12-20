@@ -46,6 +46,7 @@ import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as ProviderRegistryMock from "../../../provider/testUtils/providerRegistryMock.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import * as ProjectHandlers from "../project/handlers.ts";
 import { ProjectToolkit } from "../project/tools.ts";
@@ -402,6 +403,11 @@ describe("EventToolkit handlers", () => {
           layerWrappedProjects,
           Layer.succeed(McpInvocationContext.McpInvocationContext, makeThreadScope(callerId)),
           DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer)),
+          // deva_thread_launch sends a `threads` batch through this service.
+          OrchestratorMcpService.layer.pipe(
+            Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+            Layer.provide(layerSupport),
+          ),
         );
 
         const built = yield* Layer.build(
@@ -427,6 +433,7 @@ describe("EventToolkit handlers", () => {
           })
           .pipe(Stream.unwrap, Stream.runCollect, Effect.provideContext(built));
         const launched = expectToolSuccess(launchResults[0]!);
+        if (!("threadId" in launched)) return yield* Effect.die("expected a single launch");
         const childThreadId = launched.threadId;
 
         // Verify initialMessage carries typed inter_thread envelope with senderRole "orch".

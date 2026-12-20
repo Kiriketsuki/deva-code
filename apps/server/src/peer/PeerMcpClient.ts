@@ -36,7 +36,7 @@ export interface PeerCallLimits {
 
 /**
  * Calls a linked environment's T3 MCP tools as this environment's outside
- * agent. Each call carries the calling agent's limits in `T3-Mode-Limit`, so
+ * agent. Each call carries the calling agent's limits in `Deva-Mode-Limit`, so
  * the peer enforces the narrower of those and the link's own access.
  */
 export class PeerMcpClient extends Context.Service<
@@ -252,8 +252,11 @@ const make = Effect.gen(function* () {
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
       const resolved = yield* links.resolve(input.environmentId);
+      const limit = `${input.limits.runtimeMode}/${input.limits.interactionMode}`;
+      // A peer from before the rename reads only the legacy name.
       const limitHeader = {
-        [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
+        [McpInvocationContext.MODE_LIMIT_HEADER]: limit,
+        [McpInvocationContext.LEGACY_MODE_LIMIT_HEADER]: limit,
       };
       const senderHeader =
         input.sender === undefined

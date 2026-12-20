@@ -13,6 +13,7 @@ import {
   type RunId,
   OrchestratorMcpFailure,
   type OrchestrationV2Command,
+  ThreadMetadataMcpUpdateInput,
 } from "@deva/contracts";
 import { INDEFINITE_SNOOZE_UNTIL } from "@deva/contracts/settings";
 import * as Effect from "effect/Effect";
@@ -23,6 +24,7 @@ import { topOfPinnedRunOrderKey } from "@deva/shared/pinOrderKey";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 import {
   dispatchFailure,
   newCommandId,
@@ -38,13 +40,13 @@ import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageInt
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ThreadConstitutionService from "../../../orchestration-v2/ThreadConstitutionService.ts";
 import * as ThreadGovernanceService from "../../../orchestration-v2/ThreadGovernanceService.ts";
-import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
 
 const MARK = /^\p{M}/u;
+const decodeMetadataUpdate = Schema.decodeUnknownEffect(ThreadMetadataMcpUpdateInput);
 
 // Keep whole grapheme clusters within the code point limit so a flag or joined emoji is never cut.
 function cutQueuedText(text: string, limit: number) {
@@ -275,43 +277,6 @@ const assertConstitutionTarget = Effect.fn("mcp.assertConstitutionTarget")(funct
 });
 
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
-  run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
-    Effect.gen(function* () {
-      const scheduler = yield* ScheduledTasks.ScheduledTaskService;
-      const { tasks } = yield* scheduler.list().pipe(Effect.mapError(unavailable));
-      if (!tasks.some((task) => task.id === input.taskId))
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "The scheduled task was not found.",
-        });
-      const { task, threadId } = yield* scheduler
-        .runNow({ id: input.taskId })
-        .pipe(
-          Effect.mapError(
-            (error) =>
-              new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
-          ),
-        );
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      return {
-        taskId: task.id,
-        threadId,
-        ...(threadId === null
-          ? {}
-          : {
-              link: McpInvocationContext.threadLinkFor(scope, threadId),
-            }),
-        lastRunStatus:
-          task.lastRunStatus === "succeeded" && (task.lastRunQueued || task.lastRunInProgress)
-            ? "running"
-            : task.lastRunStatus,
-        ...(task.lastRunQueued ? { lastRunQueued: true } : {}),
-        lastRunError: task.lastRunError,
-        runCount: task.runCount,
-        nextRunAt: task.nextRunAt,
-      };
-    }),
-  ),
   deva_thread_search: McpToolAccess.readsHistory((input) =>
     Effect.gen(function* () {
       const { caller } = yield* readCaller();
@@ -588,6 +553,24 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   deva_thread_organize: writesThread((input) =>
     Effect.gen(function* () {
+      if (input.action === "rename" || input.action === "regenerate_title") {
+        const { environmentId: _, snoozedUntil: __, ...update } = input;
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const metadata = yield* ThreadMetadataMcpService.ThreadMetadataMcpService;
+        const valid = yield* decodeMetadataUpdate(update).pipe(
+          Effect.mapError(
+            (cause) =>
+              new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
+          ),
+        );
+        return yield* metadata.update(scope, valid);
+      }
+      if (input.title !== undefined) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "`title` goes with rename only.",
+        });
+      }
       const { threads, projection, caller } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
       if (input.action === "settle") {

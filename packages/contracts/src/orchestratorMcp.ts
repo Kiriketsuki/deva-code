@@ -956,7 +956,7 @@ export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
 });
 export type OrchestratorMcpScheduleTaskInput = typeof OrchestratorMcpScheduleTaskInput.Type;
 
-/** `schedule_task` creates a task, or updates one when `scheduledTaskId` is given. */
+/** `deva_schedule` input: `create` makes a task, and the other actions name one by `scheduledTaskId`. */
 export const OrchestratorMcpSaveScheduledTaskInput = Schema.Struct({
   ...OrchestratorMcpScheduleTaskInput.fields,
   scheduledTaskId: Schema.optional(ScheduledTaskId),

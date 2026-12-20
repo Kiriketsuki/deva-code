@@ -1081,7 +1081,7 @@ it.effect(
           });
         const TestToolkit = Toolkit.make(
           testTool("delegate_task", "Delegates a task."),
-          testTool("schedule_task", "Schedules a task."),
+          testTool("deva_schedule", "Schedules a task."),
           testTool("html_render", "Renders an HTML chart."),
           testTool("send_to_user", "Sends a message to the user."),
         );
@@ -1120,7 +1120,7 @@ it.effect(
               TestToolkit,
               McpToolAccess.toLayer(TestToolkit, {
                 delegate_task: handlerFor("delegate_task"),
-                schedule_task: handlerFor("schedule_task"),
+                deva_schedule: handlerFor("deva_schedule"),
                 html_render: handlerFor("html_render"),
                 send_to_user: handlerFor("send_to_user"),
               }),

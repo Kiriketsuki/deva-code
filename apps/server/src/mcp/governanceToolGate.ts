@@ -3,14 +3,21 @@ import { type GovernanceAuthority, OrchestratorMcpFailure, type ThreadId } from 
 /** Tools that start a thread, a delegated task, a workflow run, or a scheduled run. */
 const GOVERNANCE_SPAWN_TOOLS: ReadonlySet<string> = new Set([
   "delegate_task",
-  "create_threads",
   "deva_thread_launch",
   "deva_thread_import",
   "deva_thread_transfer",
   "deva_workflow",
-  "schedule_task",
-  "run_scheduled_task_now",
+  "deva_schedule",
 ]);
+
+/** Actions of a spawn tool that start nothing. A delete removes a schedule. */
+const NON_SPAWN_ACTIONS: Readonly<Record<string, string>> = { deva_schedule: "delete" };
+
+/** The action that only reads, for each tool that takes an `action` field. */
+const READ_ACTIONS: Readonly<Record<string, string>> = {
+  deva_thread_transfer: "status",
+  deva_schedule: "list",
+};
 
 /**
  * The only tools without a read-only annotation that a thread without write authority may call:
@@ -48,10 +55,13 @@ const targetThreadId = (params: unknown): ThreadId | undefined => {
   return typeof threadId === "string" ? (threadId as ThreadId) : undefined;
 };
 
-const readsOnly = (params: unknown) =>
-  typeof params === "object" &&
-  params !== null &&
-  (params as { readonly action?: unknown }).action === "status";
+const actionOf = (params: unknown): unknown =>
+  typeof params === "object" && params !== null
+    ? (params as { readonly action?: unknown }).action
+    : undefined;
+
+const hasAction = (actions: Readonly<Record<string, string>>, toolName: string, params: unknown) =>
+  Object.hasOwn(actions, toolName) && actionOf(params) === actions[toolName];
 
 /**
  * The governance refusal for one MCP call, or undefined when the call may run. The server checks
@@ -75,8 +85,12 @@ export function governanceToolRefusal(input: {
       `${toolName} is refused in a linked environment, because that environment cannot check the thread lineage. Ask the user to change it there.`,
     );
   }
-  if (toolName === "deva_thread_transfer" && readsOnly(input.params)) return undefined;
-  if (!authority.canSpawn && GOVERNANCE_SPAWN_TOOLS.has(toolName)) {
+  if (hasAction(READ_ACTIONS, toolName, input.params)) return undefined;
+  if (
+    !authority.canSpawn &&
+    GOVERNANCE_SPAWN_TOOLS.has(toolName) &&
+    !hasAction(NON_SPAWN_ACTIONS, toolName, input.params)
+  ) {
     return refusal(
       `The ${roleLabel} role cannot spawn threads, tasks, or runs, so ${toolName} is refused. Report back to your parent instead.`,
     );

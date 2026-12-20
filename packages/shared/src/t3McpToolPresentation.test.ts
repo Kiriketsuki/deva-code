@@ -71,4 +71,27 @@ describe("resolveT3McpSummaryAction", () => {
     );
     expect(resolveT3McpSummaryAction("delegate_task", { task: "x" })).toBe("delegate");
   });
+
+  it("summarizes a merged tool by the action or batch each call ran", () => {
+    expect(resolveT3McpSummaryAction("deva_schedule", { action: "create" })).toBe(
+      "schedule-create",
+    );
+    expect(resolveT3McpSummaryAction("deva_schedule", { action: "list" })).toBe("schedule-list");
+    expect(resolveT3McpSummaryAction("deva_schedule", { action: "run_now" })).toBe("schedule-run");
+    expect(resolveT3McpSummaryAction("deva_thread_organize", { action: "rename" })).toBe(
+      "thread-update",
+    );
+    expect(resolveT3McpSummaryAction("deva_thread_organize", { action: "pin" })).toBe(
+      "thread-organize",
+    );
+    expect(resolveT3McpSummaryAction("deva_thread_launch", { threads: [{}] })).toBe(
+      "thread-create",
+    );
+    expect(resolveT3McpToolPresentation("link_pull_request", { urls: ["u"] })?.displayName).toBe(
+      resolveT3McpToolPresentation("link_pull_requests")?.displayName,
+    );
+    expect(resolveT3McpToolPresentation("unlink_pull_request", { states: ["merged"] })).toEqual(
+      resolveT3McpToolPresentation("unlink_pull_requests"),
+    );
+  });
 });

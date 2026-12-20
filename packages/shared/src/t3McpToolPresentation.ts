@@ -259,6 +259,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Cancel", "Canceling", "Requested cancellation of", "a delegated task"],
     "task-cancel",
   ),
+  deva_schedule: tool(["Manage", "Managing", "Managed", "scheduled tasks"], "schedule-update"),
   schedule_task: tool(["Schedule", "Scheduling", "Scheduled", "a task"], "schedule-create"),
   list_scheduled_tasks: tool(["List", "Listing", "Listed", "scheduled tasks"], "schedule-list"),
   update_scheduled_task: tool(
@@ -643,6 +644,23 @@ const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefin
       merge_back: "deva_thread_merge_back",
       status: "deva_thread_transfers",
     })[action],
+  deva_schedule: (action) =>
+    ({
+      create: "schedule_task",
+      update: "update_scheduled_task",
+      list: "list_scheduled_tasks",
+      delete: "delete_scheduled_task",
+      run_now: "run_scheduled_task_now",
+    })[action],
+  deva_thread_organize: (action) =>
+    action === "rename" || action === "regenerate_title" ? "deva_thread_update" : undefined,
+};
+
+/** Merged tools present a batch call as the batch tool it replaced. */
+const BATCH_TOOLS: Readonly<Record<string, readonly [field: string, tool: string]>> = {
+  link_pull_request: ["urls", "link_pull_requests"],
+  unlink_pull_request: ["states", "unlink_pull_requests"],
+  deva_thread_launch: ["threads", "create_threads"],
 };
 
 /** Pass the call's input so an action tool resolves to the labels and summary of its action. */
@@ -658,6 +676,8 @@ export function resolveT3McpToolDefinition(
     if (typeof query === "string" && query.trim() !== "") return PULL_REQUEST_SEARCH;
   }
   if (name === "deva_mcp_server_update" && fields?.server === null) return MCP_SERVER_REMOVE;
+  const batch = BATCH_TOOLS[name];
+  if (batch !== undefined && fields?.[batch[0]] !== undefined) return T3_MCP_TOOLS[batch[1]]!;
   const action = fields?.action;
   const actionTool = typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined;
   return actionTool !== undefined && Object.hasOwn(T3_MCP_TOOLS, actionTool)

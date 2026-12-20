@@ -1,7 +1,5 @@
 import {
   OrchestratorMcpEnvironmentTarget,
-  ScheduledTaskId,
-  ScheduledTask,
   OrchestrationSearchThreadsInput,
   OrchestrationThreadSearchMatch,
   OrchestrationV2ThreadForkSourcePoint,
@@ -27,6 +25,9 @@ import {
   PositiveInt,
   ProjectId,
   clampedPositiveInt,
+  ThreadMetadataMcpAction,
+  ThreadMetadataMcpUpdateInput,
+  ThreadMetadataMcpUpdateResult,
 } from "@deva/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
@@ -34,15 +35,15 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
-import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadConstitutionService from "../../../orchestration-v2/ThreadConstitutionService.ts";
 import * as ThreadGovernanceService from "../../../orchestration-v2/ThreadGovernanceService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 
 const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
   description:
-    "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread, `snoozedUntil` to never wake. Settling this thread applies at turn end. A failed turn or queued message leaves it active.",
+    "Pin, snooze, settle, archive, mark unread, or retitle a thread. Omit `threadId` for this thread, `snoozedUntil` to never wake. rename needs `title`; regenerate_title takes none. Settling this thread applies at turn end. A failed turn or queued message leaves it active.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -56,10 +57,15 @@ const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
       "archive",
       "unarchive",
       "mark_unread",
+      ...ThreadMetadataMcpAction.literals,
     ]),
     snoozedUntil: Schema.optional(IsoDateTime),
+    title: ThreadMetadataMcpUpdateInput.fields.title,
+    clientRequestId: ThreadMetadataMcpUpdateInput.fields.clientRequestId,
   }),
+  // The richest member goes first: a union encodes with the first member that fits.
   success: Schema.Union([
+    ThreadMetadataMcpUpdateResult,
     OrchestrationV2DispatchCommandResult,
     Schema.Struct({ settlesWhenTurnEnds: Schema.Literal(true) }),
   ]),
@@ -69,6 +75,7 @@ const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     SecureRandom.SecureRandom,
+    ThreadMetadataMcpService.ThreadMetadataMcpService,
   ],
 })
   .annotate(Tool.Title, "Organize a thread")
@@ -248,29 +255,6 @@ const ThreadSearchTool = Tool.make("deva_thread_search", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
 
-const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
-  ...commandTool,
-  description:
-    "Run one scheduled task now. Needs a full-access or default caller. Returns its thread, or null if not started. Success means started, not finished.",
-  parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
-    taskId: ScheduledTaskId,
-  }),
-  success: Schema.Struct({
-    taskId: ScheduledTaskId,
-    threadId: ScheduledTask.fields.threadId,
-    link: Schema.optional(Schema.String),
-    lastRunStatus: ScheduledTask.fields.lastRunStatus,
-    lastRunQueued: ScheduledTask.fields.lastRunQueued,
-    lastRunError: ScheduledTask.fields.lastRunError,
-    runCount: NonNegativeInt,
-    nextRunAt: ScheduledTask.fields.nextRunAt,
-  }),
-  dependencies: [...commandTool.dependencies, ScheduledTaskService.ScheduledTaskService],
-})
-  .annotate(Tool.Destructive, true)
-  .annotate(Tool.OpenWorld, true);
-
 const SubmitOutputTool = Tool.make("deva_submit_output", {
   ...commandTool,
   description:
@@ -363,7 +347,6 @@ const GovernanceMergeExecuteTool = Tool.make("deva_governance_merge_execute", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 export const ThreadToolkit = Toolkit.make(
-  ScheduledTaskRunTool,
   ThreadSearchTool,
   ThreadConfigureTool,
   ThreadTransferTool,

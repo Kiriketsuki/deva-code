@@ -19,6 +19,8 @@ import {
   ProjectUpdatePayload,
   ProjectId,
   OrchestratorMcpClientRequestId,
+  OrchestratorMcpCreateThreadsInput,
+  OrchestratorMcpCreateThreadsResult,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
@@ -46,6 +48,7 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import * as SourceControlRepositoryService from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 
 const shared = {
   success: Project,
@@ -161,10 +164,20 @@ const ThreadLaunchWorkspaceStrategy = Schema.Union([
     ),
   }),
 ]);
+/** One launched thread. Callers that launch one thread decode with it. */
+export const ThreadLaunchResult = Schema.Struct({
+  threadId: ThreadId,
+  link: Schema.optional(Schema.String),
+  projectId: ProjectId,
+  modelSelection: ModelSelection,
+  runId: Schema.NullOr(RunId),
+  status: Schema.NullOr(OrchestrationV2RunStatus),
+});
+
 const ThreadLaunchTool = Tool.make("deva_thread_launch", {
   ...shared,
   description:
-    "Top-level thread. Task in `message`. Inherits project, model, modes (cannot exceed yours). Outside a thread: `projectId` or `scratch`. Reuse `clientRequestId` to retry or check via `deva_thread_list`. Follow: `deva_thread_read`/`deva_thread_wait`. Cite `link`.",
+    "Top-level thread. Task in `message`. Inherits project, model, modes (cannot exceed yours). Outside a thread: `projectId` or `scratch`. Several threads in this checkout: `threads` alone, not delegation. Reuse `clientRequestId` to retry or check via `deva_thread_list`. Follow: `deva_thread_read`/`deva_thread_wait`. Cite `link`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -179,7 +192,15 @@ const ThreadLaunchTool = Tool.make("deva_thread_launch", {
         description: "Dedicated review thread's PR URL; it settles on merge.",
       }),
     ),
-    title: TrimmedNonEmptyString,
+    title: Schema.optional(
+      TrimmedNonEmptyString.annotate({ description: "Required without `threads`." }),
+    ),
+    threads: Schema.optional(
+      OrchestratorMcpCreateThreadsInput.fields.threads.annotate({
+        description:
+          "Several threads in your checkout, with your project, branch and worktree. Use only with `clientRequestId`.",
+      }),
+    ),
     generateTitle: Schema.optional(Schema.Boolean),
     modelSelection: Schema.optional(OrchestratorMcpModelSelection),
     runtimeMode: Schema.optional(RuntimeMode),
@@ -214,16 +235,10 @@ const ThreadLaunchTool = Tool.make("deva_thread_launch", {
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   }),
-  success: Schema.Struct({
-    threadId: ThreadId,
-    link: Schema.optional(Schema.String),
-    projectId: ProjectId,
-    modelSelection: ModelSelection,
-    runId: Schema.NullOr(RunId),
-    status: Schema.NullOr(OrchestrationV2RunStatus),
-  }),
+  success: Schema.Union([ThreadLaunchResult, OrchestratorMcpCreateThreadsResult]),
   dependencies: [
     ...shared.dependencies,
+    OrchestratorMcpService.OrchestratorMcpService,
     ThreadLaunchService.ThreadLaunchService,
     ManagedProjectFolders.ManagedProjectFolders,
     GitVcsDriver.GitVcsDriver,
