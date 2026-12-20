@@ -209,10 +209,11 @@ const make = Effect.gen(function* () {
         state.last_digest_ack_at && state.last_digest_ack_at > watermark
           ? state.last_digest_ack_at
           : watermark;
-      const pending =
-        Date.parse(at) - Date.parse(state.away_started_at) >= threshold
-          ? yield* build(start, at)
-          : null;
+      let pending = state.pending_json;
+      if (Date.parse(at) - Date.parse(state.away_started_at) >= threshold) {
+        const previousStart = pending ? (yield* decode(pending)).windowStart : start;
+        pending = yield* build(previousStart < start ? previousStart : start, at);
+      }
       yield* sql`
         UPDATE away_digest_state SET away_started_at = NULL, away_watermark_at = NULL,
           pending_json = ${pending}, updated_at = ${at}

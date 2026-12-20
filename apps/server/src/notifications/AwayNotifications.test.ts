@@ -344,6 +344,40 @@ it.effect("ignores a short manual absence and preserves a longer one across rest
   }).pipe(Effect.provide(harness)),
 );
 
+it.effect.each([1, 5])("keeps unreviewed items after another %i minute absence", (minutes) =>
+  Effect.gen(function* () {
+    const { presence } = yield* setup;
+    yield* presence.recordHumanInteraction();
+    yield* presence.setPresence({ mode: "away" });
+    yield* Effect.gen(function* () {
+      const { next, service } = yield* watch;
+      yield* TestClock.adjust(300000);
+      yield* card("first");
+      yield* presence.setPresence({ mode: "present" });
+      const first = (yield* next).digest;
+      assert.isNotNull(first);
+      yield* TestClock.adjust(1000);
+      yield* presence.recordHumanInteraction();
+      yield* presence.setPresence({ mode: "away" });
+      yield* TestClock.adjust(minutes * 60000);
+      yield* card("second");
+      yield* presence.setPresence({ mode: "present" });
+      const second = (yield* next).digest;
+      if (minutes === 1) {
+        assert.deepStrictEqual(second, first);
+      } else {
+        assert.strictEqual(second?.windowStart, first!.windowStart);
+        assert.sameMembers(
+          second!.groups.flatMap((group) => group.needsYou.map((item) => item.title)),
+          ["first", "second"],
+        );
+        yield* service.ack({ digestId: first!.digestId });
+        assert.deepStrictEqual((yield* service.get()).digest, second);
+      }
+    }).pipe(Effect.provide(Digest.layer), Effect.scoped);
+  }).pipe(Effect.provide(harness)),
+);
+
 it.effect("omits empty windows and limits each section across all groups", () =>
   Effect.gen(function* () {
     const { presence } = yield* setup;
