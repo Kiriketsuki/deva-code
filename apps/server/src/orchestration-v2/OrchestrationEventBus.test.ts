@@ -118,17 +118,30 @@ const settledEvent = (
 });
 
 describe("OrchestrationEventBus", () => {
-  it("resolveParentThreadId gives hierarchyParentThreadId precedence over lineage and ignores forks", () => {
+  it("resolveParentThreadId keeps subagents on lineage parent and gives hierarchy precedence for top-level and forks", () => {
     const parentFromLineage = ThreadId.make("thread-lineage-parent");
     const parentFromHierarchy = ThreadId.make("thread-hierarchy-parent");
     const root = ThreadId.make("thread-root");
 
+    // Subagents always report to their direct spawner, never an inherited grandparent.
     assert.strictEqual(
       OrchestrationEventBus.resolveParentThreadId({
         lineage: {
           rootThreadId: root,
           parentThreadId: parentFromLineage,
           relationshipToParent: "subagent",
+        },
+        hierarchyParentThreadId: parentFromHierarchy,
+      }),
+      parentFromLineage,
+    );
+
+    assert.strictEqual(
+      OrchestrationEventBus.resolveParentThreadId({
+        lineage: {
+          rootThreadId: root,
+          parentThreadId: null,
+          relationshipToParent: null,
         },
         hierarchyParentThreadId: parentFromHierarchy,
       }),

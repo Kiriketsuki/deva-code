@@ -121,14 +121,18 @@ export class OrchestrationEventBusError extends Schema.TaggedError<Orchestration
 }
 
 /**
- * Resolves the owning parent thread for hierarchy callbacks, preferring sibling #27's
- * explicit `hierarchyParentThreadId` over immutable `lineage.parentThreadId` (ignoring forks).
+ * Resolves the owning parent thread for hierarchy callbacks.
+ * Subagents always belong to their direct lineage parent (never an inherited grandparent).
+ * Top-level threads and forks prefer explicit `hierarchyParentThreadId` over lineage.
  */
 export function resolveParentThreadId(
   thread: Pick<OrchestrationV2AppThread, "lineage"> & {
     readonly hierarchyParentThreadId?: ThreadId | null | undefined;
   },
 ): ThreadId | null {
+  if (thread.lineage.relationshipToParent === "subagent") {
+    return thread.lineage.parentThreadId;
+  }
   return (
     thread.hierarchyParentThreadId ??
     (thread.lineage.relationshipToParent !== "fork" ? thread.lineage.parentThreadId : null)
@@ -289,7 +293,9 @@ const summarizeSingleEvent = (event: OrchestrationBusEvent): string => {
     case "thread.run_completed":
       return `Thread ${event.sourceThreadId} run ${event.runId} ended (${event.status}). [thread.run_completed]`;
     case "thread.settled":
-      return `Child thread ${event.sourceThreadId}${event.title ? ` (${event.title})` : ""} settled at ${event.settledAt}. [thread.settled]`;
+      return event.title
+        ? `${event.title} settled (${event.sourceThreadId}) at ${event.settledAt}. [thread.settled]`
+        : `Child thread ${event.sourceThreadId} settled at ${event.settledAt}. [thread.settled]`;
     case "thread.blocked":
       return `Thread ${event.sourceThreadId} is blocked on ${event.requestKind} request ${event.requestId}${event.summary ? `: ${event.summary}` : ""}. [thread.blocked]`;
     case "thread.failed":

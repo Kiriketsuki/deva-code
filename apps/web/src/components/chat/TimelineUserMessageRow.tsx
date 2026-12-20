@@ -38,6 +38,7 @@ import {
 } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
 import {
+  ActivityIcon,
   ArrowRightIcon,
   CalendarClockIcon,
   ChevronDownIcon,
@@ -410,6 +411,8 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
         </>
       ) : resolveUserMessagePresentation(row.message).attribution === "automation" ? (
         <AutomationMessageRow row={row} note={note} />
+      ) : resolveUserMessagePresentation(row.message).attribution === "t3code" ? (
+        <SystemEventMessageRow row={row} note={note} />
       ) : (
         <UserTimelineRow row={row} note={note} />
       )}
@@ -456,6 +459,94 @@ function ThreadMovedRow(props: {
         </span>
       }
     />
+  );
+}
+
+function summarizeSystemEventText(text: string): string {
+  const firstLine =
+    text
+      .split(/\r?\n/)
+      .find((line) => line.trim().length > 0)
+      ?.trim() ?? "";
+  const withoutTag = firstLine.replace(/\s+\[[a-z0-9_.-]+\]$/i, "").trim();
+  const legacySettled = /^Child thread \S+ \((.+)\) settled at .+\.?$/.exec(withoutTag);
+  if (legacySettled?.[1]) {
+    return `${legacySettled[1].trim()} settled`;
+  }
+  const titledSettled = /^(.+) settled (?:\([^)]+\) )?at \d{4}-\d{2}-\d{2}T[^.\s]+\.?$/.exec(
+    withoutTag,
+  );
+  if (titledSettled?.[1]) {
+    return `${titledSettled[1].trim()} settled`;
+  }
+  return withoutTag || firstLine;
+}
+
+/** Server-originated system wakes fold into a quiet left-aligned strip instead of a user bubble. */
+function SystemEventMessageRow({
+  row,
+  note,
+}: {
+  row: Extract<TimelineRow, { kind: "message" }>;
+  note: ReactNode;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const [expanded, setExpanded] = useState(false);
+  const revealRef = findRevealRef(() => setExpanded(true));
+  const { text } = resolveUserMessagePresentation(row.message);
+  const summary = summarizeSystemEventText(text);
+  const bodyMounted = expanded || ctx.findActive;
+
+  return (
+    <div className="group flex flex-col items-start gap-1" data-user-message-attribution="t3code">
+      <div
+        className={cn(
+          "min-w-0 max-w-[85%] rounded-xl border border-border/60 bg-muted/40 text-muted-foreground",
+          expanded && "w-full",
+        )}
+      >
+        {/* oxlint-disable-next-line deva/no-untranslated-copy -- product name */}
+        <MessageAuthorHeading>Deva Code</MessageAuthorHeading>
+        <FoldedMessageHeader
+          icon={ActivityIcon}
+          // oxlint-disable-next-line deva/no-untranslated-copy -- product name
+          label="Deva Code"
+          fitLabel
+          summary={summary}
+          expanded={expanded}
+          onToggle={() => setExpanded((value) => !value)}
+        />
+        {bodyMounted ? (
+          <div className={FOLDED_BODY_CLIP_CLASS_NAME}>
+            <div
+              ref={revealRef}
+              hidden={!expanded}
+              className={cn(
+                "px-3 pb-3 text-xs text-foreground/85",
+                !ctx.findActive && "max-h-96 overflow-auto",
+              )}
+              data-thread-find-text="true"
+            >
+              <UserMessageBody text={text} skills={ctx.skills} markdownCwd={ctx.markdownCwd} />
+            </div>
+          </div>
+        ) : null}
+      </div>
+      <UserMessageProjectedStatus row={row} />
+      {note ? <div className="flex max-w-full justify-start ps-1">{note}</div> : null}
+      {expanded ? (
+        <div className="flex w-full max-w-[85%] items-center justify-start ps-1 text-xs tabular-nums opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover:opacity-100">
+          <div className="flex shrink-0 items-center gap-2">
+            <TimelineRowTimestamp
+              createdAt={row.message.createdAt}
+              timestampFormat={ctx.timestampFormat}
+              alwaysVisible
+            />
+            <MessageCopyButton text={text} variant="ghost" />
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -1041,8 +1132,12 @@ function UserTimelineRow({
     !folded || expanded ? (
       <div
         className={cn(
-          "flex justify-end",
-          note ? "max-w-full shrink-0" : "w-full max-w-[80%] pe-1",
+          folded ? "flex justify-start" : "flex justify-end",
+          note
+            ? "max-w-full shrink-0"
+            : folded
+              ? "w-full max-w-[85%] ps-1"
+              : "w-full max-w-[80%] pe-1",
           floatActions && "@min-[37rem]:hidden",
           ACTIONS_REVEAL_CLASS_NAME,
         )}
@@ -1052,17 +1147,9 @@ function UserTimelineRow({
     ) : null;
   return (
     <div
-      className="group @container flex flex-col items-end gap-1"
+      className={cn("group @container flex flex-col gap-1", folded ? "items-start" : "items-end")}
       data-user-message-attribution={folded ? "agent" : undefined}
     >
-      {userMessage.attribution === "t3code" ? (
-        <p
-          className="me-1 text-2xs text-muted-foreground/70"
-          data-user-message-attribution="t3code"
-        >
-          <T>Sent by Deva Code</T>
-        </p>
-      ) : null}
       {(row.message.inputIntent === "steer" ||
         row.message.inputIntent === "promoted_queued_to_steer") &&
       !row.continuesSteer ? (
@@ -1093,11 +1180,15 @@ function UserTimelineRow({
       ) : null}
       <div
         className={cn(
-          "relative min-w-0 max-w-[80%] rounded-2xl text-message-foreground",
-          (mediaAboveText || filesAboveText || row.groupedWithPrevious) && "rounded-tr-md",
-          row.groupedWithNext && "rounded-br-md",
+          folded
+            ? "relative min-w-0 max-w-[85%] rounded-xl border border-border/60 bg-muted/35 text-foreground/90"
+            : "relative min-w-0 max-w-[80%] rounded-2xl text-message-foreground",
+          !folded &&
+            (mediaAboveText || filesAboveText || row.groupedWithPrevious) &&
+            "rounded-tr-md",
+          !folded && row.groupedWithNext && "rounded-br-md",
           BUBBLE_CHIP_CLASS_NAME,
-          !mediaOnly && !fileCardsOnly && !audioOnly && "bg-message",
+          !folded && !mediaOnly && !fileCardsOnly && !audioOnly && "bg-message",
           !folded && !mediaOnly && !fileCardsOnly && !audioOnly && "p-3",
           folded && expanded && "w-full",
         )}
