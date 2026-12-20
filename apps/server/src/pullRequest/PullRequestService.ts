@@ -884,7 +884,7 @@ function httpRemoteHost(remoteUrl: string): string | null {
 }
 
 /** Whether `expected` names `head`: the full SHA, or a hex prefix of at least 7 characters. */
-export const isHeadSha = (head: string, expected: string) => {
+const isHeadSha = (head: string, expected: string) => {
   const wanted = expected.toLowerCase();
   return /^[0-9a-f]{7,}$/.test(wanted) ? head.toLowerCase().startsWith(wanted) : head === expected;
 };

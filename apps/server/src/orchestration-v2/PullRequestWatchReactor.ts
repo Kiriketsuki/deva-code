@@ -22,8 +22,7 @@ import {
   type ThreadId,
   type ThreadPullRequestWatch,
 } from "@deva/contracts";
-import { resolveT3McpToolId } from "@deva/shared/t3McpToolPresentation";
-import { commandIndicatesFailure, compactDynamicToolOutput } from "@deva/shared/toolOutput";
+import { commandIndicatesFailure } from "@deva/shared/toolOutput";
 import {
   changeRequestsClosedBy,
   isChangeRequestCloseCommand,
@@ -72,27 +71,6 @@ import {
   pullRequestWatchEndMessage,
   pullRequestWatchMessage,
 } from "./pullRequestWatch.ts";
-
-/**
- * The pull requests a `pull_request_merge` call merges, or undefined for any other tool or an
- * `auto` merge, which the host makes later. Some providers nest the arguments under `args`.
- */
-const changeRequestsMergedByTool = (
-  toolName: string | null,
-  input: unknown,
-): ReadonlySet<number> | "any" | undefined => {
-  if (resolveT3McpToolId(toolName) !== "pull_request_merge") return undefined;
-  const fields = Predicate.isObject(input)
-    ? Predicate.isObject(input.args)
-      ? input.args
-      : input
-    : undefined;
-  if (fields?.auto === true) return undefined;
-  // A stack merge also merges the layers below the one it names.
-  return typeof fields?.number === "number" && fields.stack !== true
-    ? new Set([fields.number])
-    : "any";
-};
 
 /** Full sweeps spend the account's shared host quota on reviews as well as CI. */
 const SWEEP_MINUTES = 2;
@@ -2026,13 +2004,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         const item = event.payload;
         if (finished.has(item.id)) return Effect.void;
         const closes =
-          item.type === "command_execution"
-            ? isChangeRequestCloseCommand(item.input)
-              ? changeRequestsClosedBy(item.input)
-              : undefined
-            : item.type === "dynamic_tool"
-              ? changeRequestsMergedByTool(item.toolName, item.input)
-              : undefined;
+          item.type === "command_execution" && isChangeRequestCloseCommand(item.input)
+            ? changeRequestsClosedBy(item.input)
+            : undefined;
         if (closes === undefined) {
           // An update can reveal `auto` after an earlier one, without the input, counted it.
           const commands = agentEnds.get(event.threadId);
@@ -2055,10 +2029,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         // Some providers report a command that failed as completed.
         return Effect.andThen(
           item.status === "completed" &&
-            !(item.type === "command_execution"
-              ? commandIndicatesFailure(item)
-              : item.type === "dynamic_tool" &&
-                compactDynamicToolOutput(item.output, item.toolName)?.isError === true)
+            !(item.type === "command_execution" && commandIndicatesFailure(item))
             ? Effect.void
             : done,
           FiberMap.run(

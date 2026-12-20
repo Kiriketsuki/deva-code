@@ -361,90 +361,6 @@ const makeLinearTracker = (
 });
 
 describe("issue toolkit handlers", () => {
-  it.effect("returns a Linear issue by URL with one issue read left before the rate limit", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const url = "https://linear.app/acme/issue/ENG-7/seven";
-        const readsLeft = yield* Ref.make(1);
-        const linear = makeLinearTracker({
-          parseIssueUrl: (link) =>
-            link.href === url
-              ? { host: "linear.app", workspace: "acme", scope: "ENG", key: "ENG-7" }
-              : null,
-          getIssue: ({ key }) =>
-            Ref.getAndUpdate(readsLeft, (left) => left - 1).pipe(
-              Effect.flatMap((left) =>
-                left > 0
-                  ? Effect.succeed({
-                      ...detail,
-                      reactions: [],
-                      key,
-                      url,
-                      displayKey: key,
-                      body: "Repro steps",
-                    })
-                  : Effect.fail(
-                      new IssueTrackerError({
-                        tracker: LINEAR,
-                        operation: "getIssue",
-                        reason: "rate-limited",
-                        detail: "Linear's rate limit was reached.",
-                      }),
-                    ),
-              ),
-            ),
-        });
-        const harness = yield* makeHarness({
-          trackers: [linear],
-          binding: { tracker: LINEAR, scope: "ENG" },
-          issueOverrides: null,
-        });
-        const result = yield* harness.call("read_issue", { url }).pipe(Effect.result);
-        expect(result).toMatchObject({
-          _tag: "Success",
-          success: { url, displayKey: "ENG-7", title: "Seven", body: "Repro steps" },
-        });
-      }),
-    ),
-  );
-
-  it.effect("files an issue in the bound Linear team an agent names", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const filedIn = yield* Ref.make<ReadonlyArray<string>>([]);
-        const linear = makeLinearTracker({
-          create: ({ scope }) =>
-            Ref.update(filedIn, (teams) => [...teams, scope]).pipe(
-              Effect.as({
-                key: `${scope}-1`,
-                url: `https://linear.app/acme/issue/${scope}-1`,
-                displayKey: `${scope}-1`,
-              }),
-            ),
-        });
-        const harness = yield* makeHarness({
-          trackers: [linear],
-          binding: { tracker: LINEAR, scope: "ENG", additionalScopes: ["OPS"] },
-          issueOverrides: null,
-        });
-
-        expect(
-          yield* harness.call("create_issue", { title: "Backup ran twice", scope: "ops" }),
-        ).toMatchObject({ tracker: LINEAR, scope: "OPS", key: "OPS-1" });
-        expect(yield* harness.call("create_issue", { title: "Label typo" })).toMatchObject({
-          scope: "ENG",
-          key: "ENG-1",
-        });
-        const unbound = yield* harness
-          .call("create_issue", { title: "Flaky test", scope: "QA" })
-          .pipe(Effect.flip);
-        expect(unbound).toMatchObject({ _tag: "IssueOperationError", reason: "not-found" });
-        expect(unbound.message).toContain("Use one of: ENG, OPS.");
-        expect(yield* Ref.get(filedIn)).toEqual(["OPS", "ENG"]);
-      }),
-    ),
-  );
-
   it.effect("refuses a credential without the issues capability", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -460,17 +376,12 @@ describe("issue toolkit handlers", () => {
         const refused = { _tag: "McpCapabilityUnavailableError", capability: "issues" };
         expect(
           yield* harness
-            .call("list_issues", { projectId: PROJECT_ID }, ["pull-requests"])
+            .call("link_issue", { projectId: PROJECT_ID, key: "7" }, ["pull-requests"])
             .pipe(Effect.flip),
         ).toMatchObject(refused);
         expect(
           yield* harness
-            .call("read_issue", { projectId: PROJECT_ID, key: "7" }, ["pull-requests"])
-            .pipe(Effect.flip),
-        ).toMatchObject(refused);
-        expect(
-          yield* harness
-            .call("read_issue", { projectId: PROJECT_ID, url: detail.url }, ["pull-requests"])
+            .call("unlink_issue", { projectId: PROJECT_ID, url: detail.url }, ["pull-requests"])
             .pipe(Effect.flip),
         ).toMatchObject(refused);
       }),
@@ -513,7 +424,7 @@ describe("issue toolkit handlers", () => {
     ),
   );
 
-  it.effect("reads but refuses to link an issue another project only lends its tracker for", () =>
+  it.effect("refuses to link an issue another project only lends its tracker for", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const lent = { ...detail, projectId: ProjectId.make("other"), writable: false };
@@ -533,7 +444,6 @@ describe("issue toolkit handlers", () => {
           },
         });
         const url = "https://github.com/acme/api/issues/5";
-        expect(yield* harness.call("read_issue", { url })).toMatchObject({ key: "5" });
         for (const params of [{ url }, { url, projectId: PROJECT_ID }]) {
           expect(yield* harness.call("link_issue", params).pipe(Effect.flip)).toMatchObject({
             _tag: "IssueOperationError",

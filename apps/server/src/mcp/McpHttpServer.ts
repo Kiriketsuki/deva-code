@@ -1,9 +1,7 @@
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
-import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -44,7 +42,6 @@ import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecuto
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
-import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
@@ -302,10 +299,6 @@ const withLinkLabel = (
     : { ...invocation, client: { ...invocation.client, label } };
 };
 
-// Unanswered by then, the request goes on with forge tools listed, as when the lookup fails.
-const FORGE_LOOKUP_WAIT = Duration.seconds(1);
-const FORGE_LOOKUP_WAIT_NANOS = Duration.toNanosUnsafe(FORGE_LOOKUP_WAIT);
-
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
@@ -340,7 +333,6 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   );
   const hostEnvironment = yield* HostProcess.Environment;
   const projectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
-  const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
   const mcpSessions = yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions);
@@ -367,23 +359,6 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       ),
     );
   };
-  const lookupScope = yield* Effect.scope;
-  // Every request reads it, and a remote added mid-thread shows the tools within a minute.
-  const forgeOfThread = yield* Cache.make({
-    capacity: 1_000,
-    timeToLive: Duration.minutes(1),
-    lookup: (threadId: ThreadId): Effect.Effect<boolean | undefined> =>
-      Option.isNone(pullRequests) || Option.isNone(projections)
-        ? Effect.undefined
-        : projections.value.getThreadShell(threadId).pipe(
-            Effect.flatMap((thread) =>
-              thread === null
-                ? Effect.undefined
-                : pullRequests.value.servesProject(thread.projectId),
-            ),
-            Effect.orElseSucceed(() => undefined),
-          ),
-  });
   // The checkout a thread works in, for Kioku scope. A worktree attach shows within seconds.
   const checkoutOfThread = yield* Cache.make({
     capacity: 1_000,
@@ -408,52 +383,6 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             }),
             Effect.orElseSucceed(() => null),
           ),
-  });
-  interface InFlightForgeLookup {
-    readonly result: Deferred.Deferred<boolean | undefined>;
-    readonly waitUntilNanos: bigint;
-  }
-  const inFlightForgeLookups = new Map<ThreadId, InFlightForgeLookup>();
-  // Untraced: called inside `McpHttpServer.authenticateRequest`, which already owns the span.
-  // A hung forge CLI must not hold requests past the client's connect timeout, an abandoned wait
-  // must not interrupt the lookup, and one in-flight lookup only charges its wait budget once.
-  const lookupForge = Effect.fnUntraced(function* (threadId: ThreadId) {
-    if (Option.isNone(pullRequests) || Option.isNone(projections)) return undefined;
-    const cached = yield* Cache.getSuccess(forgeOfThread, threadId);
-    if (Option.isSome(cached)) return cached.value;
-
-    const clock = yield* Clock.Clock;
-    const entry = yield* Effect.uninterruptible(
-      Effect.gen(function* () {
-        const existing = inFlightForgeLookups.get(threadId);
-        if (existing !== undefined) return existing;
-        const created: InFlightForgeLookup = {
-          result: Deferred.makeUnsafe<boolean | undefined>(),
-          waitUntilNanos: clock.monotonicTimeNanosUnsafe() + FORGE_LOOKUP_WAIT_NANOS,
-        };
-        inFlightForgeLookups.set(threadId, created);
-        const fiber = yield* Cache.get(forgeOfThread, threadId).pipe(Effect.forkIn(lookupScope));
-        fiber.addObserver((exit) => {
-          if (inFlightForgeLookups.get(threadId) === created) {
-            inFlightForgeLookups.delete(threadId);
-          }
-          Deferred.doneUnsafe(
-            created.result,
-            Effect.succeed(exit._tag === "Success" ? exit.value : undefined),
-          );
-        });
-        return created;
-      }),
-    );
-
-    const completed = yield* Deferred.poll(entry.result);
-    if (Option.isSome(completed)) return yield* completed.value;
-    const remainingNanos = entry.waitUntilNanos - clock.monotonicTimeNanosUnsafe();
-    if (remainingNanos <= 0n) return undefined;
-    return yield* Deferred.await(entry.result).pipe(
-      Effect.timeoutOption(Duration.nanos(remainingNanos)),
-      Effect.map(Option.getOrUndefined),
-    );
   });
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
     request: HttpServerRequest.HttpServerRequest,
@@ -493,8 +422,6 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       return linkedEnvironmentsOff;
     }
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
-    const forge =
-      limited.thread === undefined ? undefined : yield* lookupForge(limited.thread.threadId);
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     // A caller outside a thread has no checkout and no provider instance, so it gets no session.
     const kiokuSession: McpInvocationContext.McpKiokuSession | undefined =
@@ -524,7 +451,6 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       kiokuMemoryEnabled,
       ...(kiokuSession === undefined ? {} : { kiokuSession }),
       origin,
-      ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
       ...(sessionTools?.templateId === undefined ? {} : { templateId: sessionTools.templateId }),
       ...(sessionTools?.toolkitVisibility === undefined

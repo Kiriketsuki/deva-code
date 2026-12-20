@@ -8,7 +8,6 @@ import {
   type RunId,
   type RuntimeMode,
   type ThreadId,
-  hasActiveThreadConstitution,
   resolveConstitutionAuthority,
 } from "@deva/contracts";
 import * as Context from "effect/Context";
@@ -572,7 +571,6 @@ const governedHandlers = Effect.fn("McpToolAccess.governedHandlers")(function* <
       callerThreadId,
       roleLabel: GOVERNANCE_ROLE_PRESETS[constitution.threadRole].label,
       authority,
-      governed: hasActiveThreadConstitution(constitution),
       readOnlyTool: readOnlyTool(toolName),
       remote,
     });
