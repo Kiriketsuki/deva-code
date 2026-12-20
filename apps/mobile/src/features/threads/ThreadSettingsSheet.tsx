@@ -1238,9 +1238,14 @@ function ThreadSettingsMainContent(props: {
   const animationsReady = listLoaded && !reducedMotion && !reduceMotionEnabled;
   const catalogItems = buildThreadSettingsCatalogItems(session, m, locale);
   const [height, setHeight] = useState(0);
+  const [pinnedOptionsHeight, setPinnedOptionsHeight] = useState(0);
   const searching = session.searchQuery.trim().length > 0;
+  // Reserve the expanded card up front. Only measure while pinned so moving into the list cannot repin it.
+  const promptReserve = session.threadId ? 350 : 0;
   const pinsOptions =
-    !searching && height >= Math.max(480, 290 + session.displayedDescriptors.length * 50);
+    !searching &&
+    height >= Math.max(480, 290 + session.displayedDescriptors.length * 50) + promptReserve &&
+    height - pinnedOptionsHeight >= 190;
   const showModel = !catalogItems.some(
     (item) => item.kind === "model" && session.isApplied(item.option),
   );
@@ -1333,7 +1338,7 @@ function ThreadSettingsMainContent(props: {
       <ModelRail />
       <View className="my-2 w-px bg-foreground/[0.08]" />
       <View className="flex-1" onLayout={(event) => setHeight(event.nativeEvent.layout.height)}>
-        <View className="flex-1">
+        <View className={pinsOptions ? "min-h-[190px] flex-1" : "flex-1"}>
           {
             // oxlint-disable-next-line deva/require-registered-list-scroll -- Sheet content; sheets sit outside workspace columns and keep their own header handling.
             <AnimatedLegendList
@@ -1369,12 +1374,10 @@ function ThreadSettingsMainContent(props: {
           {props.topInset > 0 ? <PickerFade edge="top" colorClassName="accent-screen" /> : null}
           {pinsOptions ? <PickerFade edge="bottom" colorClassName="accent-screen" /> : null}
         </View>
-        {pinsOptions && session.threadId ? (
-          <ScrollView className="max-h-[70%] grow-0" keyboardShouldPersistTaps="handled">
+        {pinsOptions ? (
+          <View onLayout={(event) => setPinnedOptionsHeight(event.nativeEvent.layout.height)}>
             {options}
-          </ScrollView>
-        ) : pinsOptions ? (
-          options
+          </View>
         ) : null}
       </View>
     </View>

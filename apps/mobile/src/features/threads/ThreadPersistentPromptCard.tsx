@@ -4,7 +4,6 @@ import {
   THREAD_DOC_FILENAME,
   derivePersistentPromptPreview,
 } from "@deva/client-runtime/state/thread-constitution";
-import { findCustomRoleDefinition } from "@deva/client-runtime/state/thread-governance";
 import {
   DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   type EnvironmentId,
@@ -16,12 +15,12 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { use, useEffect, useState } from "react";
-import { Pressable, View } from "react-native";
+import { Pressable, ScrollView, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { ROLE_LABELS } from "../../lib/threadRoleLabels";
+import { resolveMobileThreadRoleLabel } from "../../lib/threadRoleLabels";
 import { serverEnvironment } from "../../state/server";
 import { threadConstitutionEnvironment } from "../../state/threadConstitution";
 
@@ -46,7 +45,9 @@ export function ThreadPersistentPromptCard({
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const preview = derivePersistentPromptPreview({ cached, summary });
   const [expanded, setExpanded] = useState(false);
-  const [failedRevision, setFailedRevision] = useState<number | null>(null);
+  const [retry, setRetry] = useState(0);
+  const [failedRequest, setFailedRequest] = useState<string | null>(null);
+  const requestKey = JSON.stringify([environmentId, threadId, preview.revision, retry]);
   const open = () => navigation.navigate("ThreadConstitution", { environmentId, threadId });
 
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- hydrate only revisions advertised by the server shell
@@ -63,12 +64,12 @@ export function ThreadPersistentPromptCard({
         active &&
         (result._tag !== "Success" || result.value.constitution.revision < preview.revision)
       )
-        setFailedRevision(preview.revision);
+        setFailedRequest(requestKey);
     });
     return () => {
       active = false;
     };
-  }, [registry, environmentId, threadId, preview.revision, preview.needsHydration]);
+  }, [registry, environmentId, threadId, preview.revision, preview.needsHydration, requestKey]);
 
   const templateName = template.id !== DEFAULT_ENVIRONMENT_TEMPLATE_ID ? template.name : undefined;
   if (!preview.isConfigured && !preview.needsHydration && !templateName) {
@@ -88,10 +89,7 @@ export function ThreadPersistentPromptCard({
     );
   }
 
-  const roleLabel =
-    preview.customRoleName ??
-    findCustomRoleDefinition(settings, preview.customRoleId)?.name ??
-    m(ROLE_LABELS[preview.role]);
+  const roleLabel = resolveMobileThreadRoleLabel({ ...preview, settings, m });
   return (
     <View className="mb-3 rounded-2xl bg-grouped-card px-4 pb-3 pt-1">
       <View className="flex-row items-center justify-between">
@@ -116,25 +114,46 @@ export function ThreadPersistentPromptCard({
         ) : null}
       </View>
       {preview.needsHydration ? (
-        <Text className="pt-2 text-sm text-foreground-muted">
-          {failedRevision === preview.revision
-            ? gt`Could not load persistent prompt.`
-            : gt`Loading…`}
-        </Text>
+        failedRequest === requestKey ? (
+          <View className="flex-row items-center gap-2 pt-2">
+            <Text accessibilityRole="alert" className="shrink text-sm text-danger-foreground">
+              {gt`Could not load persistent prompt.`}
+            </Text>
+            <Button
+              label={gt`Retry`}
+              size="compact"
+              tone="text"
+              onPress={() => setRetry((n) => n + 1)}
+            />
+          </View>
+        ) : (
+          <Text className="pt-2 text-sm text-foreground-muted">{gt`Loading…`}</Text>
+        )
+      ) : preview.isTruncated ? (
+        <View className="gap-1 pt-2">
+          {expanded ? (
+            <ScrollView nestedScrollEnabled className="max-h-48">
+              <Text className="text-sm text-foreground-secondary">{preview.fullText}</Text>
+            </ScrollView>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded }}
+            onPress={() => setExpanded((value) => !value)}
+            className="gap-1 active:opacity-70"
+          >
+            {!expanded ? (
+              <Text numberOfLines={3} className="text-sm text-foreground-secondary">
+                {preview.previewText}
+              </Text>
+            ) : null}
+            <Text className="text-xs text-primary-text">
+              {expanded ? gt`Show less` : gt`Show more`}
+            </Text>
+          </Pressable>
+        </View>
       ) : preview.fullText ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded }}
-          onPress={() => setExpanded((value) => !value)}
-          className="gap-1 pt-2 active:opacity-70"
-        >
-          <Text numberOfLines={expanded ? 0 : 3} className="text-sm text-foreground-secondary">
-            {expanded ? preview.fullText : preview.previewText}
-          </Text>
-          <Text className="text-xs text-primary-text">
-            {expanded ? gt`Show less` : gt`Show more`}
-          </Text>
-        </Pressable>
+        <Text className="pt-2 text-sm text-foreground-secondary">{preview.previewText}</Text>
       ) : null}
     </View>
   );

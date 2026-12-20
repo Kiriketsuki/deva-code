@@ -1355,7 +1355,12 @@ export default function ChatView(props: ChatViewProps) {
       : EMPTY_CACHED_CONSTITUTION_ATOM,
   );
   const [constitutionDrawerOpen, setConstitutionDrawerOpen] = useState(false);
-  const openConstitutionDrawerStable = useStableCallback(() => setConstitutionDrawerOpen(true));
+  const openConstitutionDrawerStable = useStableCallback(() => {
+    if (activeThreadRef) {
+      useRightPanelStore.getState().setThreadPanelOpen(activeThreadRef, "popover", false);
+    }
+    setConstitutionDrawerOpen(true);
+  });
   const browserAvailable = isPreviewSupportedInRuntime();
   const activeThreadShell = serverThread;
   const activeConstitutionSummary = isServerThread
