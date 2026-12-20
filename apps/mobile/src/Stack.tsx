@@ -70,8 +70,10 @@ import { GitOverviewSheet } from "./features/threads/git/GitOverviewSheet";
 import { ThreadPullRequestsSheet } from "./features/threads/ThreadPullRequestsSheet";
 import { ThreadGroupEditSheet } from "./features/threads/ThreadGroupEditSheet";
 import { ThreadAgentsSheet } from "./features/threads/ThreadAgentsSheet";
+import { ThreadSwarmBoardSheet } from "./features/threads/ThreadSwarmBoardSheet";
 import { LinkedThreadSheet } from "./features/threads/LinkedThreadSheet";
 import { ThreadWorkspaceSheet } from "./features/threads/ThreadWorkspaceSheet";
+import { ThreadConstitutionSheet } from "./features/threads/ThreadConstitutionSheet";
 import { ThreadHandoffSheet } from "./features/threads/ThreadHandoffSheet";
 import { ThreadBackgroundWorkSheet } from "./features/threads/ThreadBackgroundWorkSheet";
 import { ThreadQueueSheet } from "./features/threads/ThreadQueueControl";
@@ -145,6 +147,7 @@ import {
 } from "./features/settings/SettingsOpenSourceLicensesRouteScreen";
 import { SettingsProjectGroupingRouteScreen } from "./features/settings/SettingsProjectGroupingRouteScreen";
 import { SettingsProjectOverviewRouteScreen } from "./features/settings/SettingsProjectOverviewRouteScreen";
+import { MemoryRouteScreen } from "./features/memory/MemoryRouteScreen";
 import { UsageLimitAccountScreen } from "./features/usage/UsageLimitsPooled";
 import { UsageRouteScreen } from "./features/usage/UsageRouteScreen";
 import { WorkflowRunRouteScreen } from "./features/workflows/WorkflowRunRouteScreen";
@@ -218,6 +221,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsOpenSourceLicenses: msg("Open source licenses"),
   SettingsOpenSourceLicense: msg("License notice"),
   SettingsUsage: msg("Usage"),
+  SettingsMemoryExplorer: msg("Memory mindmap"),
   ComponentCatalog: msg("UI components"),
   NewTaskProject: msg("Choose project"),
   NewTaskEnvironment: msg("Environment"),
@@ -460,6 +464,11 @@ const SETTINGS_SCREENS = {
   SettingsUsage: createNativeStackScreen({
     screen: UsageRouteScreen,
     linking: "settings/usage",
+    options: settingsPage(),
+  }),
+  SettingsMemoryExplorer: createNativeStackScreen({
+    screen: MemoryRouteScreen,
+    linking: { path: "settings/memory-explorer", alias: ["memory"] },
     options: settingsPage(),
   }),
   SettingsAuth: createNativeStackScreen({
@@ -802,6 +811,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
       linking: `${THREAD_LINKING_PREFIX}/attachments/:attachmentId`,
       options: pageRoute({ header: "solid" }),
     }),
+    ThreadConstitution: createNativeStackScreen({
+      screen: ThreadConstitutionSheet,
+      options: sheetRoute({ detent: 0.78, androidMaxDetent: 0.95 }),
+    }),
     ThreadSettingsSheet: createNativeStackScreen({
       screen: ExistingThreadSettingsRouteScreen,
       options: THREAD_SETTINGS_ROUTE,
@@ -830,6 +843,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadAgents: createNativeStackScreen({
       screen: ThreadAgentsSheet,
       options: sheetRoute({ detent: 0.5, androidMaxDetent: 0.9 }),
+    }),
+    ThreadSwarmBoard: createNativeStackScreen({
+      screen: ThreadSwarmBoardSheet,
+      options: sheetRoute({ detent: 0.6, androidMaxDetent: 0.92 }),
     }),
     LinkedThread: createNativeStackScreen({
       screen: LinkedThreadSheet,

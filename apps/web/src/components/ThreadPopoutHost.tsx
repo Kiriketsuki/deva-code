@@ -74,6 +74,7 @@ const MAIN_WINDOW_COMMANDS = [
   "chat.newWithoutProject",
   "usage.open",
   "topology.open",
+  "memory.open",
 ] as const satisfies ReadonlyArray<KeybindingCommand>;
 
 /**

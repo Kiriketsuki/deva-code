@@ -3148,6 +3148,18 @@
     ["cause"],
     ")."
   ],
+  "318412a6d72832a8": "Memory server is disconnected. The write was not saved.",
+  "a45be099b436294e": "Restore the retired fact before you edit it.",
+  "0298a8dc3bd10ae5": ["Fact ", ["id"], " was not found."],
+  "1bbe5107241af5f8": "Cannot link a memory node to itself.",
+  "b7016685226a416d": "Both link endpoints must exist in the memory graph.",
+  "3ec5f4dc800513e0": ["Attempt ", ["id"], " was not found."],
+  "5392c1486fda8fbe": ["Attempt ", ["id"], " already has an observation."],
+  "599b9f087c499e61": "A judge and non-empty evidence are required.",
+  "1a5fd8414b57b4b9": "The judge cannot be the same as the attempt author.",
+  "01fa228c9eabb0bb": "Cannot merge a problem into itself.",
+  "251bac12501f5b5c": "Both source and target problems must exist to merge.",
+  "58a323776fb79356": "No Kioku git repository is configured for this environment.",
   "699cbc0e36dd2d82": [["host"], " could not establish a WebSocket connection."],
   "b98f498706dbc6e7": [["host"], " stopped responding for ", ["seconds"], "s."],
   "6fe3385a8943d5ae": [["host"], " disconnected."],
@@ -6633,6 +6645,7 @@
   "c4a57796810f295b": "Open workflows",
   "c14d209714891932": "Open thread graph",
   "cb786d50180baabf": "Open usage",
+  "47315c8676509a13": "Open Memory Mindmap",
   "43bf8f748f083289": "Focus Next Workspace Area",
   "b67bb846c01caafa": "Focus Previous Workspace Area",
   "534ca1f3a56c84db": "Open settings",
@@ -10386,6 +10399,26 @@
   "bfec903268f98568": "failed",
   "f89100d54ae622a7": "cancelled",
   "80c1884a08d542b2": "interrupted",
+  "2074fd9a43d1a0e4": ["Open swarm board: ", ["working"], " working, ", ["waiting"], " waiting"],
+  "f0d68196f9aed7f0": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " working, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " waiting"
+  ],
+  "230655f976b020e3": [
+    "Swarm · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "28fb63245f4ac194": ["Starter: ", ["prompt"]],
   "dc593d582e146900": ["Template: ", ["name"], " (", ["budget"], ")"],
   "65a0633048ca9789": ["Template: ", ["name"]],
@@ -10628,6 +10661,13 @@
   "2a38ecc77815d9a8": "Agents keep waiting while the system frees up memory.",
   "b4d3e3d43fd03323": "Disk",
   "8ab1235557b08956": "Choose what to show",
+  "5412f95d94a1d8fa": "Edit persistent prompt",
+  "c946c2bfd0f0d817": "View persistent prompt",
+  "9823514512214623": "Add persistent prompt",
+  "e2fe7ec20aac50ce": "No persistent prompt",
+  "ed522848e395bf54": "Collapse persistent prompt",
+  "af12cc338022f739": "Expand persistent prompt",
+  "4770c18425335386": "Could not load persistent prompt.",
   "f3e7ef7251a8e6f4": "Added to the composer",
   "14f9582ca9470f21": "The task is in the composer. Read it over, then send.",
   "3ea879ebf405b05e": [
@@ -11443,6 +11483,7 @@
   "d7cb45af5c78b157": "Local checkout or worktree",
   "4a5b2fa42b4f00e5": "Branch and pull request",
   "aa3c0b142e86e0b7": "Changes",
+  "6ee8f84e02c6edc3": "Persistent prompt",
   "89b47ad6c14843e3": "Servers",
   "bc3eb65b3b8e1dd9": "Lineage",
   "ae019410a77801db": "Agent tasks",
@@ -12122,6 +12163,7 @@
   "b0e67819483ba238": "Failed to copy mention",
   "95acc5776c80a51d": "Open a chat for this project and try again.",
   "da538f16f19de0d3": "Loading…",
+  "73a06fd74d8f6ed1": "Add THREAD.md",
   "4a60f865b23293c1": ["Search ", ["projectName"], " files"],
   "2a318dcf1e4415f9": [["error"], " Click to retry."],
   "2610f6db57c5e312": [["projectName"], " files"],
@@ -12746,6 +12788,16 @@
   "98ee8f5ba993e3fd": "Play video",
   "0d28925bafe62ee3": "Open original",
   "9dbc2a4add6ed9b7": "Download video",
+  "e6a26e148e451b3e": "Decision",
+  "6e35f9ef9bf19209": "Reference",
+  "6d9e35f578d63286": "User",
+  "ab08c80a4ab39d91": "Relates to",
+  "03a612d1e2a38f9a": "Supersedes",
+  "01ce42e31e682b8d": "Contradicts",
+  "6f8bec850440afc6": "Belongs to",
+  "7b0aa21dde485b57": "Open",
+  "2263d9174fc07d1d": "Resolved",
+  "d60b6b409d88cae5": "Merged",
   "19a6b04527769b10": "Missing data URL payload.",
   "b8c60be2df7aa20e": "This inline media could not be decoded.",
   "314c87d544d027f4": ["The file could not be fetched (HTTP ", ["status"], ")."],
@@ -14135,6 +14187,7 @@
   ],
   "17d60a07476eb42f": "Reviewers",
   "ab8222ce9132da09": "Description",
+  "dfe6147e3eec54eb": "Body (Markdown)",
   "6c14b6f2efbf820c": "Check the review guide model in Settings → Source control & issues.",
   "0ca61af04ea4ec60": "Reading the change...",
   "8ef41b4800721c82": "Writing a review guide",
@@ -14229,6 +14282,31 @@
   "3f3beaaa9958fb00": "Project",
   "be82c3e203203181": "Anyone",
   "fcc675dbe55a5611": "Author",
+  "fdb6f7c1142e7eae": "Recorded evidence",
+  "1f1b2b41e45074e5": "No Sirke spokes recorded yet.",
+  "9d804a33edf04e8a": "Axis",
+  "96231aae221f98ec": "Depth",
+  "35dfd187a3f73c68": "Kind",
+  "204167c06dc9fb6e": "Status",
+  "d4e8daccf633ad89": "Scores",
+  "7d86b529b88e1aa6": "Problem:",
+  "f677ad0c651668f4": [
+    "Spokes ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "/",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "293ea4e1f833234a": "Spokes comparison",
+  "2911c8b2d0bbde0d": "Sirke loop:",
+  "07beba1be5296da7": "Assumption",
+  "953ff0247ec876db": "Findings",
+  "86f53b7a1bad9529": "Loop spokes",
   "a11d1a8b55c4f3d4": "Pull request video",
   "308e55392bd026ba": [
     "Open attachment on",
@@ -14239,6 +14317,17 @@
     }
   ],
   "878157f103d02582": "Markdown editor mode",
+  "fbcbf0c381bfbd12": "Write details, rationale, or links in Markdown…",
+  "0d582bf91856781b": "Fact type",
+  "54f3be5e4f6c918c": "personal",
+  "8225d662f4c3fb20": "deva-code",
+  "f8ac4f030e3653e8": "Retire reason",
+  "1d311acacecc5f43": "Reason for retiring this fact…",
+  "ca73627e841ff5b6": ["Remove link to ", ["id"]],
+  "4af9d25a70b9db77": "Link target",
+  "401cdce9d70ce727": "Link relationship",
+  "f7a33a55765cd35b": "Optional note explaining the link…",
+  "f5c21a580ae719da": "Retired:",
   "52c1065afd9755da": "Write",
   "40c823d072934fae": "Preview",
   "64d6453a7c8a61cc": "No THREAD.md directives yet.",
@@ -17018,6 +17107,7 @@
   "7cdfefe912b362f2": "Right Panel: Close",
   "f2d73578c953931c": "Pull Request: Copy Number",
   "d12fb55031575b0c": "Diff: Toggle",
+  "5527affc4f382ced": "Swarm Board: Open",
   "b7b65f4451c1812c": "Preview: Toggle",
   "66466e3e705b50e2": "Preview: Refresh",
   "4f8c1ef245d85427": "Preview: Zoom In",
@@ -17028,6 +17118,7 @@
   "cee9ef2f56b8a6fe": "Project Search: Toggle",
   "f5ba039534aba954": "Usage: Toggle",
   "2d7c5b24ed51ce21": "Topology: Open Thread Graph",
+  "cc6288b4327b0725": "Memory: Open mindmap",
   "29da4b42e31e8c18": "Theme: Select",
   "3c179a2c2a4a2564": "Appearance: Cycle",
   "5e3be85aabbe71d4": "Theme Editor: Toggle",
@@ -18169,6 +18260,7 @@
   "33fbdf6330826565": "Peak Mem",
   "6cd3e5943e8d66ff": "Read",
   "e8dc787924305b25": "Write",
+  "1887810a47be4798": "Nothing to preview yet.",
   "9eaae4f44b451990": "Samples",
   "965a5499763f144d": "No retained process samples in this window.",
   "0922aa905447181f": "Component",
@@ -18503,6 +18595,59 @@
   "96f46fc6fb6f61f4": ["Edit ", ["label"]],
   "bfea440b9c1f4c9d": "Save changes",
   "daf8daec701f0863": "Account",
+  "e79641526dfb0f28": "Repo",
+  "c4cc81dd93caeb26": "Create fact",
+  "13781e0ed872b12f": "Unretire fact",
+  "5ef46adddfb47fc9": "Retire fact",
+  "0b054de69d7c2b0f": "Links",
+  "41e3ce59045ec2f5": "No explicit links yet.",
+  "88e432d5f84b78f8": "Target node",
+  "a48aafd2050aa681": "Relationship",
+  "888970bd34c8d4af": "Add link",
+  "6769075b4777b74f": "Memory mindmap graph",
+  "7654da33080fb43f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " node"],
+        "other": [["count"], " nodes"]
+      }
+    ]
+  ],
+  "0fcf6fcc146c1c45": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " edge"],
+        "other": [["count"], " edges"]
+      }
+    ]
+  ],
+  "355888dd870327db": "Fit to view",
+  "9358dde1891bef51": "Reheat layout",
+  "946196e49bad6204": "Settled",
+  "33a5934dc240108a": [
+    "Settling (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "0ed07f78522b19cb": "An independent judge name is required.",
+  "cf4428a667c80f79": "Observation evidence cannot be empty.",
+  "4b518ff60d11a49c": "Passed and total must be whole numbers, and passed cannot exceed total.",
+  "349b049242e5334a": "Failed to submit attempt judgment.",
+  "4b0b1aac6366a550": "human",
+  "e38e45aac8d74001": "Record concrete verification output or observations…",
+  "5c1c9e20fa1a3262": "Human judge",
+  "fe8d7efe0d674820": "Judge",
+  "ba343e62583ffa13": "Evidence",
+  "8825359440a328f5": "Fixed (comma separated)",
+  "516d4e136c6172f5": "Missed (comma separated)",
+  "f5ed5aa5624019b8": "Passed",
   "455cb08bf8dff9c6": "Value",
   "d80eb0fbe8db13df": [["label"], " source"],
   "d9f3b43b0caae8f3": "Could not reach the server",
@@ -19128,6 +19273,38 @@
   "d09966287c279086": "Sidebar thread rows",
   "7d30d1a52baa9b9e": "Choose what each thread row shows, and where.",
   "6d49999f19231b80": "Reset",
+  "c767c8cdc5de1eec": "Local preview",
+  "0cd57869cb4fb8c9": "Showing local in-memory preview data because this server does not yet expose Kioku memory RPCs.",
+  "9ec1b1c3586e2c08": "Load sample mindmap",
+  "97381d069ea934e5": "Loading memory mindmap…",
+  "d7fe08882a17da28": "Memory graph unavailable",
+  "375ca284328a6a8d": "Refresh to try loading the Kioku memory snapshot again.",
+  "f20432696e5b7d4b": "No memory entries yet",
+  "f9e48290a6399b0a": "Create a new fact or load the sample mindmap to explore facts, attempts, and Sirke beams.",
+  "32c636c60e6ceeda": "Create a new fact to start the memory mindmap.",
+  "1c29715e3bb4481f": "No matching memory nodes",
+  "a786a8660adca230": [
+    "No nodes match the current filters on the ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " layer."
+  ],
+  "9d67576540538403": "Reset filters",
+  "80871fc9e884c58b": "This fact type cannot be written. Pick user, project, reference or decision.",
+  "06f88d30708f81e9": "Failed to save fact.",
+  "95560290383f292a": "Fact name is required.",
+  "49d07419588d2710": "Fact created.",
+  "324b71c5b914bfef": "Changes saved.",
+  "3cf62070371a39f2": "A reason is required to retire a fact.",
+  "0f6736667c04f666": "Failed to retire fact.",
+  "2d0fd2c5d6a0da32": "Fact retired.",
+  "09c41d561242dcbe": "Fact restored.",
+  "ecf670ef8f3d3f2e": "Failed to add link.",
+  "4f9526711dff567c": "Failed to remove link.",
+  "ce3246edc0c10484": "Short name of the memory fact",
+  "101e7377cd7399be": "One-line summary (optional)",
   "5a0b65cefe9ba43f": "Layout · drag items to move them",
   "7a867ef413c4517b": "Spacer",
   "0f7bd4a3bc5eb8e5": "A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line.",
@@ -19762,6 +19939,8 @@
   "9e7f08a3bd0ad5d5": "Template ID",
   "e0bcb67927f58073": "Thread naming",
   "47b8c43e6324842a": "Default hierarchy role",
+  "942fec1788c080c4": "Title prefix",
+  "1384406d575b5788": "Title pattern",
   "735cd8120cca9330": "Starter prompt",
   "ef0b7de86422c8e7": "Advisory context added to the first turn of a thread. It never changes tools, skills, or permissions.",
   "5b0b0333490b4861": "Capability mode",
@@ -19788,8 +19967,42 @@
   "1c95412a757ab8c6": "Explicit template list",
   "8312fa4d4196d618": "Default role",
   "a87212dee280b4c9": "None",
-  "942fec1788c080c4": "Title prefix",
-  "1384406d575b5788": "Title pattern",
+  "5dafce1de4d46317": "Merge duplicate problem",
+  "ce0aeaa2e95f8368": "Merging…",
+  "7b43f78dd979240d": "Merge into target",
+  "deeabdd38aca0689": [
+    "Attempts timeline (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "6a6c7b2c0f754b35": "No attempts recorded for this problem.",
+  "dc07bdc8d202fb5e": [
+    "Author: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "035bf3effdbb6c53": [
+    "Judge: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "6f40c9931c358b69": [
+    "Sirke loops & spokes (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "31011deefd716a88": "No Sirke loops attached to this problem.",
+  "74fd196440084d83": "Prediction",
   "d98d63412727c8e2": "Allowed child templates",
   "4c5aa9c8dc51129b": "Clone to custom template",
   "24ecdd0bfd4201b0": "Create template",
@@ -20771,6 +20984,7 @@
   "c4828c33d09ed09c": "Go forward",
   "25db51bf0e48a58c": "Deva Code home",
   "e00aea40fefff80a": ["Coordinator queues (", ["count"], ")"],
+  "a027a844b49f59b3": "Memory mindmap",
   "84b20ea99fb739d2": "Coordinator queues",
   "94f651aeecf03f96": "Wait for events, flag the user, and record decisions.",
   "3cd0c3ec69c24550": [
@@ -20963,6 +21177,20 @@
   "615d2fdc0a93bb24": "Woke",
   "3289313a9cc92802": "Done",
   "915c92ecde05b381": "Pending",
+  "77cac517bf77bdb2": "Observed",
+  "847ea87262d15586": "Backfilled",
+  "cefeebfe7a892baa": "Go",
+  "f4fc889cfef3cf5f": "No-go",
+  "90ccec40604a0e75": "Passed",
+  "f4029bdf9fb57157": "Winner",
+  "8baf254b0d26c394": "Pruned",
+  "faef9fd90c9198ac": "Merged in",
+  "ac3e7940398962e8": "Parked",
+  "6bc87d92b37ee1d2": "Escalated",
+  "1d23271256fae75d": "Premise",
+  "903ff34c7a4f7d3f": "Approach",
+  "d290cf921347d28d": "Scope",
+  "19b5de43dfdebc14": "Tool",
   "058a89453f42c2b1": ["Child of ", ["parent"]],
   "e9b9744cb4396133": "Child thread",
   "51ac9a87c96738cd": [
@@ -21497,6 +21725,122 @@
     ["version"],
     " again from the update button."
   ],
+  "ec0ad3776b41eef3": ["Go to post ", ["seq"]],
+  "abfaaaf6cba852ab": ["Open screenshot ", ["label"]],
+  "66489cd5740e4567": "Screenshot preview",
+  "20ab7596eb98744b": "Close screenshot preview",
+  "4db7d0ab83ce3809": [
+    "Posted by ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " in #",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "c349038d9bf5447a": "Refresh swarm board",
+  "c8b8eb2c6f64ceb4": "Collapse swarm board",
+  "66afa12203bedc2a": "Expand swarm board",
+  "b5f8708158e6430a": "Swarm Board",
+  "f0184da87bd7157c": "Swarm board views",
+  "a99eec4ab0b94064": "No swarm on this thread",
+  "de4575c18918e95b": [
+    "Start one with ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "/swarm"
+    },
+    " in an Antigravity thread. The board shows its members, posts and mentions here as they happen."
+  ],
+  "75b44957219fd85e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " working, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " waiting,",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " killed"
+  ],
+  "983b2732ffbd773c": "Live",
+  "29f0824614831f53": "Overview",
+  "700eef3914e9cbb6": "Board",
+  "3dab2156106c4598": "Roster & Mentions",
+  "1c346da947b98fba": "Search posts",
+  "3fc0bd9f66e438e2": "All",
+  "443aae7cc909c4e5": "Board posts",
+  "f00bb9eab098830c": "Follow",
+  "83a17f37e8497e44": "No posts match these filters.",
+  "dcdb8d9e223ca92a": "No posts on the board yet.",
+  "3fe9728594a7340c": "Clear filters",
+  "542cd891ac603cbf": "Mention graph",
+  "8d3896eef361e8c5": ["Show posts for ", ["name"]],
+  "9cc97a07602b6cea": "No members to draw yet.",
+  "2e26226924460e71": "you",
+  "6db6491ad27026c9": "Goal",
+  "992f4e987de36490": "Outcome threads",
+  "77778bad196b035f": "Members",
+  "450b349f6047c1fe": "Screenshots",
+  "2ee1dc9bd13ec6e7": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "b344b80f26b4ed67": "Killed",
+  "13540218591f694b": [["count"], " unread"],
+  "a676d82d18336c68": "Quota reached.",
+  "3bdb90001a17e34a": "Last step failed.",
+  "701d718f4204b07d": [
+    "Wake: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "70d12c82637f213d": [
+    "Steps: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8a1f14190c8d8804": [
+    "Posts: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "38a46867af3fe370": "Mentions",
+  "84847411d9d45523": "Hide inactive",
+  "5dcae81467692bcb": "Roster",
+  "e1e580749ae5765a": "Hide killed",
+  "ef43926b599b88fb": [
+    "Show killed (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "9e415f0ae5ad30e1": "Provider update interrupted",
   "346f99d10a7809bc": "Approval",
   "0b65c0e029ad4005": "Input",
@@ -21813,6 +22157,13 @@
   "49c4cd88ca4d260a": "No activity in this window.",
   "0a492183a4c7bb3d": "Unpriced",
   "7853bd9e23f25bb6": "Total",
+  "ca18927b3e95d65c": "Submitting…",
+  "c12c4f995b02d4fa": "Submit judgment",
+  "cfe7492ff4ede3f7": "Failed to merge problems.",
+  "fd7d952b040bbc9a": "No root cause recorded.",
+  "6b4ace3fcae277ec": "Canonical target problem",
+  "24f10b9f234167c2": "Root cause",
+  "1703fb827e2c66e0": "Canonical aliases",
   "873ae13250e5bc5c": "All environments",
   "eb36f9f3183d1bf9": "All groups",
   "f8cf231f783a6acc": "Thread topology graph",
@@ -21965,6 +22316,41 @@
   "1678039af0cea7ea": "Kind of question",
   "543a3951db444a35": "All kinds",
   "a38e1ea592180dcf": "Order",
+  "6f79e44e1a5dc0c0": "Source of truth",
+  "a0f6c240f1cf52ad": "Memory inspector",
+  "bb48cde32e9806cb": "Close inspector",
+  "40c8afaa33ae36a8": "New fact",
+  "cd1f767c01a2e404": "Retired",
+  "dde6b24b037c6cd0": "This memory node is no longer in the current snapshot.",
+  "bc8a80b073b7c898": "Synced",
+  "80fa3742539617b7": "Behind",
+  "468abaa7eb0bb12f": "Diverged",
+  "ad386c6ab6e5fc9a": "Sync unavailable",
+  "06ccb463d691c1dd": "Failed to sync Kioku memory repository.",
+  "b75e40e77b4f1366": "Failed to load sample mindmap.",
+  "255ce55aa6ec60dc": "Memory mindmap breadcrumb",
+  "f4d29d6ea1b49414": "Environment",
+  "e66fbafd0ae1263f": "Memory graph layer",
+  "926cd2a9f18c0e54": "Search memory",
+  "93b97bd6869cdaab": "Search facts, problems, attempts…",
+  "f57ada42c7349938": "Filter by account",
+  "2aaf4a851eac4a73": "All accounts",
+  "3e856c7815b1b0d0": "Filter by repository",
+  "f639acb56a96a80c": "All repos",
+  "b64c755fe996e96b": "Filter by fact type",
+  "9cb19a6dea98e38c": "All types",
+  "7f826a9cdcaf63de": "Memory Mindmap",
+  "24ff6e2760fd26d8": "Sync",
+  "831b4869a1845f56": "New Fact",
+  "a9a2220a7676e90e": "No environment connected",
+  "db27d5e97d58f0d9": "Connect an environment to inspect and edit its Kioku memory mindmap.",
+  "638233260b84d58b": "Facts Mindmap",
+  "120f832b73e57048": "Attempts & Sirke Tree",
+  "978de8b34566c185": "Combined",
+  "93ce5b0466ca1b4c": "All accounts",
+  "71b9193b58446f0f": "All repos",
+  "830bb4e7897d09b1": "All types",
+  "cc7a55fbb3541ea6": "Show retired",
   "ac0aa5d12ede894b": "Loading workflow runs",
   "cbffef669b8d6c8f": "Has not run yet.",
   "3c5913885f50099a": "No run matches the filter.",
@@ -22726,14 +23112,19 @@
   "46b70be5de3260a0": "Run multi-step workflows from files in the workflows folder of this server's Deva home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.",
   "0419a86dcbff1088": "beta popout pop out detach floating standalone thread window",
   "1157f537c401b4c1": "Show subagents",
+  "915022837d75c3c5": "Open Swarm Board",
   "812a2837be6f89a7": "This thread has no subagents yet.",
   "3cd0f65626793e01": "Coordinator queues are only available for server threads.",
+  "cc4ed2aefb8d4b93": "The swarm board needs a server that serves Antigravity swarms.",
   "af78759c2937cec5": "No subagents in this thread yet.",
   "f103c4875cc0841e": "Available for server threads.",
+  "36dd1cf07cc5b8ad": "Available on servers that serve swarms.",
   "9a471246c0b75e69": "Subagents",
   "87c43dba480dd8e0": "Watch and open subagents running for this thread.",
   "9169204379c4573c": "Queues",
   "aec2595c3936749b": "Review needs-you decisions, active waits, and made decisions.",
+  "879e4616c9c496c7": "Swarm",
+  "aa64a3fbfe0a9212": "Follow the Antigravity swarm board for this thread.",
   "37369a29116b293b": "Back to subagents",
   "8d085c9ed0273724": "Stop entire workflow",
   "e7f34f4a3a1ad8ad": "Stop subagent",

@@ -138,6 +138,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.coordinatorQueuesOverrideDecision]: "coordinatorQueues",
   [WS_METHODS.coordinatorQueuesResolveWait]: "coordinatorQueues",
   [WS_METHODS.coordinatorQueuesRetrySteer]: "coordinatorQueues",
+  [WS_METHODS.swarmBoardGet]: "swarmBoard",
+  [WS_METHODS.swarmBoardSubscribe]: "swarmBoard",
   [WS_METHODS.scheduledTasksUpsert]: "scheduledTasks",
   [WS_METHODS.scheduledTasksSetEnabled]: "scheduledTasks",
   [WS_METHODS.scheduledTasksDelete]: "scheduledTasks",

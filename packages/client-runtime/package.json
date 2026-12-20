@@ -311,6 +311,10 @@
       "types": "./src/state/connections.ts",
       "default": "./src/state/connections.ts"
     },
+    "./state/swarm-board": {
+      "types": "./src/state/swarmBoard.ts",
+      "default": "./src/state/swarmBoard.ts"
+    },
     "./state/entities": {
       "types": "./src/state/entities.ts",
       "default": "./src/state/entities.ts"
@@ -330,6 +334,10 @@
     "./state/item-support": {
       "types": "./src/state/itemSupport.ts",
       "default": "./src/state/itemSupport.ts"
+    },
+    "./state/memoryGraph": {
+      "types": "./src/state/memoryGraph.ts",
+      "default": "./src/state/memoryGraph.ts"
     },
     "./state/models": {
       "types": "./src/state/models.ts",

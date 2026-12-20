@@ -237,6 +237,8 @@ export const make = Effect.gen(function* () {
       issueLinkedThreads: true,
       gitLabIssueSummaries: true,
       issueTrackerAccounts: true,
+      kiokuMemory: true,
+      swarmBoard: true,
       sideChats: true,
       vcsBranchStatus: true,
       inlineMessageContext: true,

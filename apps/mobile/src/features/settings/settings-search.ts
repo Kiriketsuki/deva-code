@@ -118,6 +118,16 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`roots`,
     "SKILL.md",
   ],
+  SettingsMemoryExplorer: [
+    msg({ context: "settings search keyword" })`memory`,
+    msg({ context: "settings search keyword" })`mindmap`,
+    "kioku",
+    msg({ context: "settings search keyword" })`facts`,
+    "sim",
+    "sirke",
+    msg({ context: "settings search keyword" })`problems`,
+    msg({ context: "settings search keyword" })`judge`,
+  ],
   SettingsProjectOverview: [
     msg({ context: "settings search keyword" })`project`,
     msg({ context: "settings search keyword" })`overview`,

@@ -3,6 +3,10 @@ import {
   ThreadConstitutionRevisionConflictError,
   WS_METHODS,
   type EnvironmentId,
+  type GovernanceRoleId,
+  type OwnerScope,
+  type StakeholderEdge,
+  type ThreadConstitutionInput,
   type ScopedThreadRef,
   type ThreadConstitution,
   type ThreadConstitutionSummary,
@@ -14,6 +18,8 @@ import { Atom, type AtomRegistry } from "effect/reactivity";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { scopedThreadKey, scopeThreadRef } from "../environment/index.ts";
 import { createAtomCommandScheduler, createEnvironmentRpcCommand } from "./runtime.ts";
+
+export const THREAD_DOC_FILENAME = "THREAD.md";
 
 const CACHE_IDLE_TTL_MS = 5 * 60_000;
 
@@ -34,6 +40,128 @@ export function resolveThreadConstitutionSummary(
     return summarizeThreadConstitution(cached);
   }
   return shellSummary;
+}
+
+export function shouldFetchThreadConstitution(
+  cached: ThreadConstitution | null | undefined,
+  summary: ThreadConstitutionSummary | null | undefined,
+) {
+  return (
+    summary != null &&
+    (summary.hasThreadDoc ||
+      summary.threadRole !== "none" ||
+      summary.customRoleId !== undefined ||
+      summary.revision > 0) &&
+    (cached == null || summary.revision > cached.revision)
+  );
+}
+
+export function derivePersistentPromptPreview({
+  cached,
+  summary,
+  maxLines = 3,
+  maxChars = 180,
+}: {
+  cached: ThreadConstitution | null | undefined;
+  summary: ThreadConstitutionSummary | null | undefined;
+  maxLines?: number;
+  maxChars?: number;
+}) {
+  const current = resolveThreadConstitutionSummary(cached, summary);
+  const needsHydration = shouldFetchThreadConstitution(cached, summary);
+  const role = current?.threadRole ?? "none";
+  const customRoleId = current?.customRoleId;
+  const customRoleName =
+    customRoleId === summary?.customRoleId ? summary?.customRoleName : undefined;
+  const hasRole = role !== "none" || customRoleId !== undefined;
+  const hasDoc = current?.hasThreadDoc === true;
+  // Do not pair a new role with the previous revision's prompt.
+  const doc = needsHydration ? "" : (cached?.threadDoc ?? "");
+  const snapshot = needsHydration ? "" : (cached?.promptSnapshot ?? "");
+  const hasPromptSnapshot = snapshot.trim().length > 0;
+  const source = doc.trim() ? "threadDoc" : hasPromptSnapshot ? "promptSnapshot" : "none";
+  const fullText = source === "threadDoc" ? doc : hasPromptSnapshot ? snapshot : "";
+  const lines = fullText
+    .trim()
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n(?:[ \t]*\n)+/g, "\n")
+    .split("\n");
+  const compact = lines.slice(0, maxLines).join("\n");
+  const chars = Array.from(compact);
+  const isTruncated = lines.length > maxLines || chars.length > maxChars;
+  const previewText = isTruncated ? chars.slice(0, maxChars).join("").trimEnd() + "…" : compact;
+  return {
+    hasRole,
+    hasDoc,
+    hasPromptSnapshot,
+    isConfigured: hasRole || hasDoc || hasPromptSnapshot,
+    source,
+    fullText,
+    previewText,
+    isTruncated,
+    revision: current?.revision ?? 0,
+    role,
+    customRoleId,
+    customRoleName,
+    needsHydration,
+  } as const;
+}
+
+export interface ConstitutionDraft {
+  readonly threadRole: GovernanceRoleId;
+  readonly customRoleId: string | undefined;
+  readonly ownerScope: OwnerScope | null;
+  readonly stakeholders: ReadonlyArray<StakeholderEdge>;
+  readonly promptSnapshot: string;
+  readonly threadDoc: string;
+}
+
+export function constitutionDraftFrom(constitution: ThreadConstitution | null): ConstitutionDraft {
+  return {
+    threadRole: constitution?.threadRole ?? "none",
+    customRoleId: constitution?.customRoleId,
+    ownerScope: constitution?.ownerScope ?? null,
+    stakeholders: constitution?.stakeholders ?? [],
+    promptSnapshot: constitution?.promptSnapshot ?? "",
+    threadDoc: constitution?.threadDoc ?? "",
+  };
+}
+
+const sameJson = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
+
+export function isRoleSelectionChanged(base: ConstitutionDraft, draft: ConstitutionDraft): boolean {
+  return draft.threadRole !== base.threadRole || draft.customRoleId !== base.customRoleId;
+}
+
+/**
+ * Sends only the fields that changed. A role change never sends the prompt snapshot: the server
+ * then takes the new role's prompt source and its hash. A sent snapshot would keep the old text.
+ */
+export function buildConstitutionPatch(
+  base: ConstitutionDraft,
+  draft: ConstitutionDraft,
+): ThreadConstitutionInput {
+  const roleChanged = isRoleSelectionChanged(base, draft);
+  return {
+    ...(roleChanged
+      ? { threadRole: draft.threadRole, customRoleId: draft.customRoleId ?? null }
+      : {}),
+    ...(!roleChanged && draft.promptSnapshot !== base.promptSnapshot
+      ? { promptSnapshot: draft.promptSnapshot }
+      : {}),
+    ...(sameJson(draft.ownerScope, base.ownerScope) ? {} : { ownerScope: draft.ownerScope }),
+    ...(sameJson(draft.stakeholders, base.stakeholders)
+      ? {}
+      : { stakeholders: draft.stakeholders }),
+    ...(draft.threadDoc === base.threadDoc ? {} : { threadDoc: draft.threadDoc }),
+  };
+}
+
+export function isConstitutionDraftDirty(
+  base: ConstitutionDraft,
+  draft: ConstitutionDraft,
+): boolean {
+  return Object.keys(buildConstitutionPatch(base, draft)).length > 0;
 }
 
 export function createThreadConstitutionEnvironmentAtoms<R, E>(

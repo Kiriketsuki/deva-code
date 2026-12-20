@@ -106,6 +106,12 @@ import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { threadCanStartHandoff } from "@deva/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { coordinatorQueuesEnvironment } from "../state/coordinatorQueues";
+import { swarmBoardStreamAtom, useSwarmBoardEnabled } from "../state/swarmBoard";
+import {
+  selectSwarmWaitingCount,
+  selectSwarmWorkerCount,
+  selectSwarmWorkingCount,
+} from "./swarm/swarmBoard.logic";
 import { threadQueueTabStatus } from "./queues/coordinatorQueues.logic";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
@@ -1355,7 +1361,12 @@ export default function ChatView(props: ChatViewProps) {
       : EMPTY_CACHED_CONSTITUTION_ATOM,
   );
   const [constitutionDrawerOpen, setConstitutionDrawerOpen] = useState(false);
-  const openConstitutionDrawerStable = useStableCallback(() => setConstitutionDrawerOpen(true));
+  const openConstitutionDrawerStable = useStableCallback(() => {
+    if (activeThreadRef) {
+      useRightPanelStore.getState().setThreadPanelOpen(activeThreadRef, "popover", false);
+    }
+    setConstitutionDrawerOpen(true);
+  });
   const browserAvailable = isPreviewSupportedInRuntime();
   const activeThreadShell = serverThread;
   const activeConstitutionSummary = isServerThread
@@ -2548,6 +2559,25 @@ export default function ChatView(props: ChatViewProps) {
     threadQueuesCounts === null
       ? 0
       : threadQueuesCounts.openNeedsYou + threadQueuesCounts.openWaits;
+  const swarmBoardEnabled = useSwarmBoardEnabled(activeThreadRef?.environmentId ?? null);
+  const swarmSurfaceAvailable = isServerThread && swarmBoardEnabled;
+  // The thread's own provider, not the composer's pick: a swarm runs where the thread runs.
+  const activeThreadInstanceId =
+    activeRuntime?.providerInstanceId ?? activeThreadModelInstanceId ?? null;
+  const activeThreadDriverKind =
+    providerInstanceEntries.find((entry) => entry.instanceId === activeThreadInstanceId)
+      ?.driverKind ?? null;
+  // Only Antigravity threads, or an open swarm tab, pay for the header pill's subscription.
+  const swarmPillAtom = swarmBoardStreamAtom(
+    activeThreadRef,
+    swarmSurfaceAvailable &&
+      !embedded &&
+      (activeThreadDriverKind === "antigravity" ||
+        rightPanelState.surfaces.some((surface) => surface.kind === "swarm")),
+  );
+  const swarmWorkerCount = useAtomValue(swarmPillAtom, selectSwarmWorkerCount);
+  const swarmWorkingCount = useAtomValue(swarmPillAtom, selectSwarmWorkingCount);
+  const swarmWaitingCount = useAtomValue(swarmPillAtom, selectSwarmWaitingCount);
   const proactiveSubagents =
     isServerThread && !embedded
       ? deriveProactiveSubagentsKey({
@@ -2982,6 +3012,7 @@ export default function ChatView(props: ChatViewProps) {
     addPullRequestsSurfaceStable,
     addSubagentsSurfaceStable,
     addCoordinatorQueuesSurfaceStable,
+    addSwarmSurfaceStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
     createBrowserSurface,
@@ -3015,6 +3046,7 @@ export default function ChatView(props: ChatViewProps) {
     supportsPullRequests,
     pullRequestsSurfaceAvailable: linkedItemsSurfaceAvailable,
     subagentsSurfaceAvailable,
+    swarmSurfaceAvailable,
     gitCwd,
     activeProjectCwd,
     onDiffPanelOpen,
@@ -4378,6 +4410,10 @@ export default function ChatView(props: ChatViewProps) {
               templatePicker={templatePicker}
               constitutionSummary={activeConstitutionSummary}
               {...(isServerThread ? { onOpenConstitution: openConstitutionDrawerStable } : {})}
+              swarmWorkerCount={swarmWorkerCount}
+              swarmWorkingCount={swarmWorkingCount}
+              swarmWaitingCount={swarmWaitingCount}
+              onOpenSwarm={addSwarmSurfaceStable}
             />
           </header>
         )}
@@ -4952,6 +4988,8 @@ export default function ChatView(props: ChatViewProps) {
                 />
 
                 <ThreadDetailsPanel
+                  onOpenConstitution={openConstitutionDrawerStable}
+                  workspaceCwd={activeWorkspaceRoot}
                   anchor={threadPanelPopoverAnchorRef}
                   handle={threadPanelPopoverHandle}
                   forceNewWorktree={multipleModelSelections !== null}
@@ -5129,6 +5167,7 @@ export default function ChatView(props: ChatViewProps) {
           onAddPullRequests={addPullRequestsSurfaceStable}
           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
           onAddCoordinatorQueues={isServerThread ? addCoordinatorQueuesSurfaceStable : undefined}
+          onAddSwarm={isServerThread ? addSwarmSurfaceStable : undefined}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={activeProject !== null && canOperateTerminal}
@@ -5141,6 +5180,8 @@ export default function ChatView(props: ChatViewProps) {
           coordinatorQueuesAvailable={isServerThread}
           coordinatorQueuesStatus={coordinatorQueuesTabStatus}
           coordinatorQueuesAttentionCount={coordinatorQueuesAttentionCount}
+          swarmAvailable={swarmSurfaceAvailable}
+          swarmWorkingCount={swarmWorkingCount}
           sideChatAvailable={sideChat.available}
           sideChatDisabledReason={sideChatDisabledReason}
         >

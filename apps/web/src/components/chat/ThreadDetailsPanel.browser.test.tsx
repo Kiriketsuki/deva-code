@@ -419,6 +419,9 @@ it("updates the draft base branch instead of checking out a previous worktree wh
   await branchTrigger.click();
   await page.getByRole("option", { name: "feature", exact: true }).click();
 
+  await expect
+    .element(page.getByRole("region", { name: "Persistent prompt" }))
+    .not.toBeInTheDocument();
   await expect.element(branchTrigger).toHaveAccessibleName("Branch: From feature");
   expect(useComposerDraftStore.getState().getDraftSession(draftId)).toMatchObject({
     branch: "feature",
@@ -440,6 +443,7 @@ it("names the Changes row's line counts in words for screen readers", async () =
 
   await using _screen = await render(<Panel fixture={fixture} isGitRepo />);
 
+  await expect.element(page.getByRole("region", { name: "Persistent prompt" })).toBeVisible();
   const changes = page.getByRole("button", { name: /^Changes/ });
   await expect.element(changes).toHaveAccessibleName(/84 additions, 2 deletions/);
 });

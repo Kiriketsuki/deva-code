@@ -5,6 +5,7 @@ import {
   squashAtomCommandFailure,
 } from "@deva/client-runtime/state/runtime";
 import { threadRuntimeIsActive } from "@deva/client-runtime/state/shell";
+import { ThreadPersistentPromptCard } from "./ThreadPersistentPromptCard";
 import { Menu } from "../../components/ui/Menu";
 import { T, useGT, useLocale, useMessages, plural, part } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
@@ -39,6 +40,7 @@ import type {
   RuntimeMode,
   ServerSettings,
   ThreadId,
+  ThreadConstitutionSummary,
   ThreadToolOverrides,
 } from "@deva/contracts";
 import type { LegendListRenderItemProps } from "@legendapp/list/react-native";
@@ -313,6 +315,8 @@ function SwitchRow(props: {
 }
 
 type ThreadSettingsSessionProps = {
+  readonly threadId?: ThreadId | undefined;
+  readonly constitutionSummary?: ThreadConstitutionSummary | undefined;
   readonly environmentId: EnvironmentId | null;
   readonly projectId: ProjectId | null;
   readonly cwd: string | null;
@@ -343,6 +347,8 @@ export type ExistingThreadSettingsRouteParams = {
 };
 
 type ThreadSettingsSessionValue = {
+  readonly threadId?: ThreadId | undefined;
+  readonly constitutionSummary?: ThreadConstitutionSummary | undefined;
   readonly environmentId: EnvironmentId | null;
   readonly providerInstanceId?: ProviderInstanceId;
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
@@ -639,6 +645,8 @@ function ThreadSettingsSessionProvider(
 
   const value = {
     environmentId,
+    threadId: props.threadId,
+    constitutionSummary: props.constitutionSummary,
     ...(providerInstanceId ? { providerInstanceId } : {}),
     providerGroups,
     runtimeMode: compatibleRuntimeMode,
@@ -902,6 +910,14 @@ function ThreadSettingsOptionsItem(props: {
   return (
     <View className="px-[10px] pt-[10px] pb-[12px]">
       <ChatGptSharingStatus provider={selectedProvider} />
+      {session.environmentId && session.threadId ? (
+        <ThreadPersistentPromptCard
+          environmentId={session.environmentId}
+          threadId={session.threadId}
+          summary={session.constitutionSummary}
+          template={session.activeTemplate}
+        />
+      ) : null}
       <View className="mb-1.5 flex-row items-center gap-1.5 pl-1.5">
         <Text className="text-xs font-t3-semibold text-foreground-muted">
           <T>Options</T>
@@ -1233,9 +1249,14 @@ function ThreadSettingsMainContent(props: {
   const animationsReady = listLoaded && !reducedMotion && !reduceMotionEnabled;
   const catalogItems = buildThreadSettingsCatalogItems(session, m, locale);
   const [height, setHeight] = useState(0);
+  const [pinnedOptionsHeight, setPinnedOptionsHeight] = useState(0);
   const searching = session.searchQuery.trim().length > 0;
+  // Reserve the expanded card up front. Only measure while pinned so moving into the list cannot repin it.
+  const promptReserve = session.threadId ? 350 : 0;
   const pinsOptions =
-    !searching && height >= Math.max(480, 290 + session.displayedDescriptors.length * 50);
+    !searching &&
+    height >= Math.max(480, 290 + session.displayedDescriptors.length * 50) + promptReserve &&
+    height - pinnedOptionsHeight >= 190;
   const showModel = !catalogItems.some(
     (item) => item.kind === "model" && session.isApplied(item.option),
   );
@@ -1328,7 +1349,7 @@ function ThreadSettingsMainContent(props: {
       <ModelRail />
       <View className="my-2 w-px bg-foreground/[0.08]" />
       <View className="flex-1" onLayout={(event) => setHeight(event.nativeEvent.layout.height)}>
-        <View className="flex-1">
+        <View className={pinsOptions ? "min-h-[190px] flex-1" : "flex-1"}>
           {
             // oxlint-disable-next-line deva/require-registered-list-scroll -- Sheet content; sheets sit outside workspace columns and keep their own header handling.
             <AnimatedLegendList
@@ -1364,7 +1385,11 @@ function ThreadSettingsMainContent(props: {
           {props.topInset > 0 ? <PickerFade edge="top" colorClassName="accent-screen" /> : null}
           {pinsOptions ? <PickerFade edge="bottom" colorClassName="accent-screen" /> : null}
         </View>
-        {pinsOptions ? options : null}
+        {pinsOptions ? (
+          <View onLayout={(event) => setPinnedOptionsHeight(event.nativeEvent.layout.height)}>
+            {options}
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -1431,8 +1456,12 @@ export function ExistingThreadSettingsRouteScreen({
   const m = useMessages();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   // Reads the same environmentId/threadId params as the Thread route beneath it.
-  const { selectedThread, selectedThreadDetailRef, selectedEnvironmentRuntime } =
-    useThreadSelection();
+  const {
+    selectedThread,
+    selectedThreadCreation,
+    selectedThreadDetailRef,
+    selectedEnvironmentRuntime,
+  } = useThreadSelection();
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   // Streamed text would otherwise re-render the whole model picker on every delta.
   const structure = useQuietThreadStructure(selectedThreadDetailRef);
@@ -1520,6 +1549,8 @@ export function ExistingThreadSettingsRouteScreen({
   return (
     <ThreadSettingsPickerScreen
       key={draftKey}
+      threadId={selectedThreadCreation === null ? selectedThread.id : undefined}
+      constitutionSummary={selectedThread.constitutionSummary}
       environmentId={selectedThread.environmentId}
       projectId={selectedThread.projectId}
       cwd={selectedThreadCwd}

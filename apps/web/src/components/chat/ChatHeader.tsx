@@ -56,6 +56,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { ComposerTemplatePickerConfig } from "./CompactComposerControlsMenu";
 import { ChatHeaderTemplateBadge } from "./TemplatePickerControl";
 import { ThreadConstitutionBadge } from "./ThreadConstitutionBadge";
+import { SwarmHeaderPill } from "./SwarmHeaderPill";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
@@ -74,6 +75,11 @@ interface ChatHeaderProps {
   templatePicker?: ComposerTemplatePickerConfig | undefined;
   constitutionSummary?: ThreadConstitutionSummary | null | undefined;
   onOpenConstitution?: (() => void) | undefined;
+  /** Non-role swarm members, or null when the thread has no swarm board to show. */
+  swarmWorkerCount?: number | null;
+  swarmWorkingCount?: number;
+  swarmWaitingCount?: number;
+  onOpenSwarm?: (() => void) | undefined;
 }
 
 function resolveRenameCommit(input: {
@@ -102,6 +108,10 @@ export const ChatHeader = memo(function ChatHeader({
   templatePicker,
   constitutionSummary,
   onOpenConstitution,
+  swarmWorkerCount,
+  swarmWorkingCount,
+  swarmWaitingCount,
+  onOpenSwarm,
 }: ChatHeaderProps) {
   const gt = useGT();
   const projects = useProjects();
@@ -483,6 +493,14 @@ export const ChatHeader = memo(function ChatHeader({
           summary={constitutionSummary}
           onClick={onOpenConstitution}
           customRoles={threadCustomRoles}
+        />
+      ) : null}
+      {swarmWorkerCount != null && onOpenSwarm !== undefined ? (
+        <SwarmHeaderPill
+          workerCount={swarmWorkerCount}
+          workingCount={swarmWorkingCount ?? 0}
+          waitingCount={swarmWaitingCount ?? 0}
+          onOpen={onOpenSwarm}
         />
       ) : null}
     </div>

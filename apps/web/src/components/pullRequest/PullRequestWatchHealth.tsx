@@ -127,20 +127,18 @@ export function useRefreshPullRequestWatch(threadRef: ScopedThreadRef) {
     if (!allowed || runningRef.current) return;
     runningRef.current = true;
     setPending(true);
-    try {
-      await run({
-        environmentId: threadRef.environmentId,
-        input: {
-          threadId: threadRef.threadId,
-          host: link.host,
-          repository: link.repository,
-          number: link.number,
-        },
-      });
-    } finally {
+    await run({
+      environmentId: threadRef.environmentId,
+      input: {
+        threadId: threadRef.threadId,
+        host: link.host,
+        repository: link.repository,
+        number: link.number,
+      },
+    }).finally(() => {
       runningRef.current = false;
       setPending(false);
-    }
+    });
   };
   return { canRefresh: allowed, refreshing: pending, refresh };
 }

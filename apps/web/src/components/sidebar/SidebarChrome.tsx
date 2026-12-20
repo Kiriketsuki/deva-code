@@ -1,6 +1,7 @@
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
+  BrainIcon,
   ChartNoAxesColumnIcon,
   InboxIcon,
   SettingsIcon,
@@ -288,6 +289,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     setQueuesOpen(true);
   };
 
+  const handleMemoryClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/memory" });
+  };
+
   const handleBackClick = () => {
     closeMobileSidebar();
     void navigateToMainApp();
@@ -364,6 +370,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
                 : gt`Coordinator queues`
             }
             onClick={handleQueuesClick}
+          />
+          <SidebarUtilityItem
+            icon={<BrainIcon />}
+            label={gt`Memory mindmap`}
+            onClick={handleMemoryClick}
           />
         </>
       )}
