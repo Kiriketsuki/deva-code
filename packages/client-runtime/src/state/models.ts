@@ -243,6 +243,7 @@ export interface EnvironmentThreadShell {
   readonly snoozedAt: string | null;
   readonly limitRecovery?: import("@deva/contracts").OrchestrationV2LimitRecovery | null;
   readonly pinnedAt: string | null;
+  readonly groupPinnedAt?: string | null;
   readonly autoSettleDisabledAt?: string | null;
   readonly pinOrderKey: string | null;
   readonly activeOrderKey: string | null;
@@ -250,6 +251,8 @@ export interface EnvironmentThreadShell {
   readonly group?: OrchestrationV2ThreadShell["group"];
   readonly toolOverrides?: OrchestrationV2ThreadShell["toolOverrides"];
   readonly constitutionSummary?: OrchestrationV2ThreadShell["constitutionSummary"];
+  readonly hierarchyParentThreadId?: OrchestrationV2ThreadShell["hierarchyParentThreadId"];
+  readonly hierarchyRole?: OrchestrationV2ThreadShell["hierarchyRole"];
   readonly pullRequests: ReadonlyArray<import("@deva/contracts").ThreadPullRequestLink>;
   readonly linkedPullRequest?: ThreadLinkedPullRequest | null;
   readonly branchPullRequest?: ThreadLinkedPullRequest | null;
@@ -432,6 +435,7 @@ export function presentThreadShell(
     snoozedAt: nullableIso(thread.snoozedAt ?? null),
     limitRecovery: thread.limitRecovery ?? null,
     pinnedAt: nullableIso(thread.pinnedAt ?? null),
+    groupPinnedAt: nullableIso(thread.groupPinnedAt ?? null),
     autoSettleDisabledAt: nullableIso(thread.autoSettleDisabledAt ?? null),
     pinOrderKey: thread.pinOrderKey ?? null,
     activeOrderKey: thread.activeOrderKey ?? null,
@@ -441,6 +445,10 @@ export function presentThreadShell(
     ...(thread.group ? { group: thread.group } : {}),
     ...(thread.toolOverrides ? { toolOverrides: thread.toolOverrides } : {}),
     ...(thread.constitutionSummary ? { constitutionSummary: thread.constitutionSummary } : {}),
+    ...(thread.hierarchyParentThreadId === undefined
+      ? {}
+      : { hierarchyParentThreadId: thread.hierarchyParentThreadId }),
+    ...(thread.hierarchyRole === undefined ? {} : { hierarchyRole: thread.hierarchyRole }),
     ...(thread.lastVisitedAt === undefined
       ? {}
       : { lastVisitedAt: nullableIso(thread.lastVisitedAt) }),

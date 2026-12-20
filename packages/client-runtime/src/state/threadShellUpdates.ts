@@ -96,6 +96,13 @@ export const unpin: ThreadShellUpdate = (thread) => ({
   pinOrderKey: null,
 });
 
+export const setGroupPinned =
+  (input: { readonly pinned: boolean }): ThreadShellUpdate =>
+  (thread, now) => ({
+    ...thread,
+    groupPinnedAt: input.pinned ? (thread.groupPinnedAt ?? now) : null,
+  });
+
 export const reorderPin =
   (input: Pick<ReorderPinnedThreadInput, "orderKey">): ThreadShellUpdate =>
   (thread) => ({ ...thread, pinOrderKey: input.orderKey });

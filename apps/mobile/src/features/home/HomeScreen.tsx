@@ -94,6 +94,8 @@ import {
   ThreadListSnoozedShelfHeader,
   ThreadListWorkingShelfHeader,
 } from "../threads/thread-list-items";
+import { ThreadListDelegatedTaskRow } from "../threads/thread-list-delegated-tasks";
+import { useDelegatedTaskExpansion } from "../threads/useDelegatedTaskExpansion";
 import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider-instance";
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
@@ -278,6 +280,8 @@ export function HomeScreen(props: HomeScreenProps) {
   const activeNewTask = useActiveNewTask();
   const sidebarRowThreadKey = useSidebarRowThreadKey(primaryColumn?.selectedThreadKey ?? null);
   const selectedThreadKey = activeNewTask ? null : sidebarRowThreadKey;
+  // A task has no list row of its own, so the open thread itself, not its row, picks the row to open.
+  const openThreadKey = activeNewTask ? null : (primaryColumn?.selectedThreadKey ?? null);
   const fullSwipeWidth = primaryColumn && columnMetrics ? columnMetrics.width - 20 : undefined;
   const queuedThreadKeys = useQueuedThreadKeys();
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
@@ -526,12 +530,21 @@ export function HomeScreen(props: HomeScreenProps) {
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const {
+    tasksByParentKey: delegatedTasksByParentKey,
+    expandedKeys: expandedDelegatedTaskKeys,
+    toggle: toggleDelegatedTasks,
+  } = useDelegatedTaskExpansion(openThreadKey);
+  const {
     layout: threadListLayout,
     items: threadListItems,
     contentOnlyThreadKeys,
     olderSettledShelf,
     olderSettledFailed,
   } = useThreadList({
+    delegatedTasks: {
+      tasksByParentKey: delegatedTasksByParentKey,
+      expandedKeys: expandedDelegatedTaskKeys,
+    },
     threads: props.threads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
@@ -770,12 +783,28 @@ export function HomeScreen(props: HomeScreenProps) {
         />
       );
     }
+    if (item.type === "list-delegated-task") {
+      return (
+        <ThreadListDelegatedTaskRow
+          item={item.item}
+          depth={item.depth}
+          subTasks={item.subTasks}
+          selected={item.item.threadKey === openThreadKey}
+          pane={sidebarSurface ? "sidebar" : "screen"}
+          showTrailingDivider={item.showTrailingDivider}
+          onOpen={selectThread}
+          onToggleSubTasks={toggleDelegatedTasks}
+        />
+      );
+    }
     const thread = item.item.thread;
     const threadKey = scopedThreadKey(thread.environmentId, thread.id);
     const rowPermissions =
       rowPermissionsByEnvironmentId.get(thread.environmentId) ?? DEFAULT_THREAD_ROW_PERMISSIONS;
     return (
       <ThreadListRow
+        delegatedTasks={item.delegatedTasks}
+        onToggleDelegatedTasks={toggleDelegatedTasks}
         threadSwipes={threadSwipes}
         rowLayout={rowLayout}
         pane={sidebarSurface ? "sidebar" : "screen"}
@@ -791,6 +820,7 @@ export function HomeScreen(props: HomeScreenProps) {
         outline={item.item.outline}
         groupEnd={item.item.groupEnd}
         groupActive={item.item.groupActive}
+        coordination={item.item.coordination}
         canGroupThreads={rowPermissions.canGroupThreads}
         threadGroups={listedThreadGroups}
         hasQueuedMessages={item.hasQueuedMessages}
@@ -884,6 +914,7 @@ export function HomeScreen(props: HomeScreenProps) {
     environmentLabelsById,
     searchQuery: props.searchQuery,
     selectedThreadKey,
+    openThreadKey,
     selectionMode,
     selectedThreadKeys,
     preferredFolderProjectKey,

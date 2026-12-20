@@ -1464,10 +1464,11 @@ export const ServerSettings = Schema.Struct({
   ),
   hideTaggedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /**
-   * Beta: thread groups, for this machine's threads on every client and for its agents. Off hides
-   * groups and refuses agent edits; threads keep their group.
+   * Thread groups, for this machine's threads on every client and for its agents. Off hides
+   * groups and refuses agent edits; threads keep their group. On unless stored false; see
+   * `ServerSettingsFullWire`.
    */
-  threadGroupsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  threadGroupsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Beta: durable workflows from the workflows folder of the T3 home. Off runs none of them. */
   workflowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Per-role prompt overrides. A missing role uses its built-in default prompt. */
@@ -1671,11 +1672,13 @@ export type ServerSettings = typeof ServerSettings.Type;
 export const DEFAULT_SERVER_SETTINGS: ServerSettings = Schema.decodeSync(ServerSettings)({});
 
 /**
- * Full settings as a server sends them. Servers older than prompt suggestions omit that key and
- * lack its RPC, so a missing key stays off. Sparse settings keep the `ServerSettings` default.
+ * Full settings as a server sends them. Servers older than prompt suggestions or default-on thread
+ * groups omit those keys, so missing keys stay off. Sparse settings keep the `ServerSettings`
+ * defaults.
  */
 export const ServerSettingsFullWire = ServerSettings.mapFields((fields) => ({
   ...fields,
+  threadGroupsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   promptSuggestionsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 }));
 
@@ -1823,6 +1826,7 @@ function hydrateSparseEncodedServerSettings(sparse: SparseServerSettings): Recor
   const derivedLegacy = deriveLegacyProjectOverridesEncoded(sparse.projectSettingsOverrides);
   // Sparse replies decode through `ServerSettingsFullWire`, whose missing key means an old server.
   const hydrated: Record<string, unknown> = {
+    threadGroupsEnabled: DEFAULT_SERVER_SETTINGS.threadGroupsEnabled,
     promptSuggestionsEnabled: DEFAULT_SERVER_SETTINGS.promptSuggestionsEnabled,
     ...sparse,
   };

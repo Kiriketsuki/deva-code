@@ -3951,6 +3951,15 @@ const layerWsRpc = (
                         ...(input.constitution === undefined
                           ? {}
                           : { constitution: input.constitution }),
+                        ...(input.groupPinned === undefined
+                          ? {}
+                          : { groupPinned: input.groupPinned }),
+                        ...(input.hierarchyParentThreadId === undefined
+                          ? {}
+                          : { hierarchyParentThreadId: input.hierarchyParentThreadId }),
+                        ...(input.hierarchyRole === undefined
+                          ? {}
+                          : { hierarchyRole: input.hierarchyRole }),
                         ...(input.initialMessage === undefined
                           ? {}
                           : {

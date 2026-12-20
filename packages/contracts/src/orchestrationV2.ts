@@ -48,6 +48,7 @@ import { AssetImageDimensions } from "./assets.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
+import { ThreadGroup, ThreadHierarchyRole, sameThreadGroup } from "./threadTopology.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
 import {
   PersistedThreadConstitutionSummary,
@@ -90,7 +91,7 @@ import {
 } from "./providerPolicy.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
-import { PROJECT_TRACKED_FOLDERS_MAX, ProjectIconOverride } from "./project.ts";
+import { PROJECT_TRACKED_FOLDERS_MAX } from "./project.ts";
 import {
   TurnTokenUsage,
   ToolActivitySurface,
@@ -562,25 +563,7 @@ export function missingWorkspacePath(message: string | null | undefined): string
     : cwd;
 }
 
-// A group is joined across environments by id. A name alone can collide on unrelated machines.
-export const ThreadGroup = Schema.Struct({
-  id: TrimmedNonEmptyString.check(Schema.isMaxLength(64), Schema.isPattern(/^[a-zA-Z0-9_-]+$/)),
-  name: TrimmedNonEmptyString.check(Schema.isMaxLength(80), Schema.isPattern(/^[^\p{Cc}]+$/u)),
-  icon: Schema.optional(ProjectIconOverride),
-});
-export type ThreadGroup = typeof ThreadGroup.Type;
-
-const iconKey = (icon: ProjectIconOverride | undefined) =>
-  icon === undefined
-    ? ""
-    : icon.kind === "emoji"
-      ? `emoji:${icon.emoji}`
-      : `${icon.kind}:${icon.kind === "lucide" ? icon.name : icon.text}:${icon.color}`;
-
-export const sameThreadGroup = (
-  a: ThreadGroup | null | undefined,
-  b: ThreadGroup | null | undefined,
-) => a?.id === b?.id && a?.name === b?.name && iconKey(a?.icon) === iconKey(b?.icon);
+export { ThreadGroup, ThreadHierarchyRole, sameThreadGroup };
 
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
@@ -633,6 +616,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  groupPinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -640,6 +624,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
+  hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  hierarchyRole: Schema.optional(Schema.NullOr(ThreadHierarchyRole)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
   /** Small summary of the thread role. It never carries `threadDoc` or `promptSnapshot`. */
@@ -2760,6 +2746,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  groupPinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -2767,6 +2754,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
+  hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  hierarchyRole: Schema.optional(Schema.NullOr(ThreadHierarchyRole)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
   /** Small summary of the thread role. It never carries `threadDoc` or `promptSnapshot`. */
@@ -2853,12 +2842,15 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   snoozedAt: OrchestrationV2ThreadShell.fields.snoozedAt,
   limitRecovery: OrchestrationV2ThreadShell.fields.limitRecovery,
   pinnedAt: OrchestrationV2ThreadShell.fields.pinnedAt,
+  groupPinnedAt: OrchestrationV2ThreadShell.fields.groupPinnedAt,
   autoSettleDisabledAt: OrchestrationV2ThreadShell.fields.autoSettleDisabledAt,
   pinOrderKey: OrchestrationV2ThreadShell.fields.pinOrderKey,
   activeOrderKey: OrchestrationV2ThreadShell.fields.activeOrderKey,
   activeOrderAt: OrchestrationV2ThreadShell.fields.activeOrderAt,
   tags: OrchestrationV2ThreadShell.fields.tags,
   group: OrchestrationV2ThreadShell.fields.group,
+  hierarchyParentThreadId: OrchestrationV2ThreadShell.fields.hierarchyParentThreadId,
+  hierarchyRole: OrchestrationV2ThreadShell.fields.hierarchyRole,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
   constitutionSummary: OrchestrationV2ThreadShell.fields.constitutionSummary,
   lastVisitedAt: OrchestrationV2ThreadShell.fields.lastVisitedAt,
@@ -3082,6 +3074,7 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  groupPinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtcFromString).pipe(
@@ -3312,6 +3305,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  groupPinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
@@ -3543,6 +3537,12 @@ export const OrchestrationV2Command = Schema.Union([
     constitution: Schema.optional(ThreadConstitutionInput),
     /** The group the new thread starts in. Ignored while Thread groups is off. */
     group: Schema.optional(ThreadGroup),
+    /** Pin the new thread to the top of its group. Requires Thread groups enabled and `group`. */
+    groupPinned: Schema.optional(Schema.Boolean),
+    /** Optional organizational parent thread id; distinct from immutable fork/subagent lineage. */
+    hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+    /** Optional organizational role for this thread. */
+    hierarchyRole: Schema.optional(Schema.NullOr(ThreadHierarchyRole)),
     /** Only the server sets this; a client's thread.create never carries one. */
     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
     /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */
@@ -3662,6 +3662,22 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     group: Schema.NullOr(ThreadGroup),
     expectedGroup: Schema.optional(Schema.NullOr(ThreadGroup)),
+  }),
+  Schema.Struct({
+    /** Pins or unpins a grouped listed thread to the top of its current group or sub-group. */
+    type: Schema.Literal("thread.group-pin.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    pinned: Schema.Boolean,
+  }),
+  Schema.Struct({
+    /** Sets or clears a listed thread's organizational parent and/or role. Rejected when parent differs from `expectedParentThreadId`. */
+    type: Schema.Literal("thread.hierarchy.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    parentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+    role: Schema.optional(Schema.NullOr(ThreadHierarchyRole)),
+    expectedParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
   }),
   Schema.Struct({
     /** Replaces the thread's tool switches; the next turn starts a session with them. */
@@ -4482,6 +4498,10 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   group: Schema.optional(ThreadGroup),
   /** Initial role and persistent constitution document for the new thread. */
   constitution: Schema.optional(ThreadConstitutionInput),
+  /** Pin the new thread to the top of its group. */
+  groupPinned: Schema.optional(Schema.Boolean),
+  hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  hierarchyRole: Schema.optional(Schema.NullOr(ThreadHierarchyRole)),
   initialMessage: Schema.optional(
     Schema.Struct({
       messageId: Schema.optional(MessageId),

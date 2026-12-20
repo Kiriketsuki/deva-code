@@ -42,6 +42,8 @@ import {
   setThreadInteractionMode,
   setThreadRuntimeMode,
   setThreadGroup,
+  setThreadGroupPinned,
+  setThreadHierarchy,
   setThreadToolOverrides,
   pinThread,
   reorderPinnedThread,
@@ -267,6 +269,8 @@ export function createThreadEnvironmentAtoms<R, E>(
     linkIssue: threadCommand("link-issue", linkThreadIssue),
     unlinkIssue: threadCommand("unlink-issue", unlinkThreadIssue),
     setGroup: threadCommand("set-group", setThreadGroup),
+    setGroupPinned: threadCommand("set-group-pinned", setThreadGroupPinned),
+    setHierarchy: threadCommand("set-hierarchy", setThreadHierarchy),
     setRuntimeMode: threadCommand("set-runtime-mode", setThreadRuntimeMode),
     setInteractionMode: threadCommand("set-interaction-mode", setThreadInteractionMode),
     setToolOverrides: threadCommand("set-tool-overrides", setThreadToolOverrides),
@@ -348,6 +352,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     unsnooze: rowAction(sent.unsnooze),
     pin: rowAction(sent.pin),
     unpin: rowAction(sent.unpin),
+    setGroupPinned: rowAction(sent.setGroupPinned),
   };
   const optimistic = createOptimisticThreadLifecycle(runtime, snapshotAtom);
   const disconnectedAtom = Atom.family((environmentId: EnvironmentId) =>
@@ -418,6 +423,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     setAutoSettle: optimistic.wrap(commands.setAutoSettle, ThreadShellUpdates.setAutoSettle),
     pin: optimistic.wrap(commands.pin, ThreadShellUpdates.pin),
     unpin: optimistic.wrap(commands.unpin, () => ThreadShellUpdates.unpin),
+    setGroupPinned: optimistic.wrap(commands.setGroupPinned, ThreadShellUpdates.setGroupPinned),
     reorderPin: optimistic.wrap(commands.reorderPin, ThreadShellUpdates.reorderPin),
     reorderActive: optimistic.wrap(commands.reorderActive, ThreadShellUpdates.reorderActive),
     setModelSelection: optimistic.wrap(

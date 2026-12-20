@@ -29,6 +29,7 @@ import {
   type RuntimeRequestId,
   type ThreadConstitutionInput,
   type ThreadGroup,
+  type ThreadHierarchyRole,
   type ThreadId,
   type ThreadToolOverrides,
   type ThreadEnvMode,
@@ -186,6 +187,16 @@ export interface SetThreadGroupInput extends ThreadCommandInput {
   readonly group: ThreadGroup | null;
   /** The group the caller saw. A thread that changed group since then rejects the edit. */
   readonly expectedGroup?: ThreadGroup | null;
+}
+
+export interface SetThreadGroupPinnedInput extends ThreadCommandInput {
+  readonly pinned: boolean;
+}
+
+export interface SetThreadHierarchyInput extends ThreadCommandInput {
+  readonly parentThreadId?: ThreadId | null;
+  readonly role?: ThreadHierarchyRole | null;
+  readonly expectedParentThreadId?: ThreadId | null;
 }
 
 interface StartThreadBootstrap {
@@ -835,6 +846,32 @@ export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(fu
     threadId: input.threadId,
     group: input.group,
     ...(input.expectedGroup === undefined ? {} : { expectedGroup: input.expectedGroup }),
+  });
+});
+
+export const setThreadGroupPinned = Effect.fn("EnvironmentCommands.setThreadGroupPinned")(
+  function* (input: SetThreadGroupPinnedInput) {
+    return yield* dispatch({
+      type: "thread.group-pin.set",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      pinned: input.pinned,
+    });
+  },
+);
+
+export const setThreadHierarchy = Effect.fn("EnvironmentCommands.setThreadHierarchy")(function* (
+  input: SetThreadHierarchyInput,
+) {
+  return yield* dispatch({
+    type: "thread.hierarchy.set",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    ...(input.parentThreadId === undefined ? {} : { parentThreadId: input.parentThreadId }),
+    ...(input.role === undefined ? {} : { role: input.role }),
+    ...(input.expectedParentThreadId === undefined
+      ? {}
+      : { expectedParentThreadId: input.expectedParentThreadId }),
   });
 });
 

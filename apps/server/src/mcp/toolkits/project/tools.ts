@@ -7,6 +7,7 @@ import {
   ModelSelection,
   PROJECT_TRACKED_FOLDERS_MAX,
   TrimmedNonEmptyString,
+  ThreadHierarchyRole,
   ThreadId,
   RunId,
   OrchestrationV2DelegatedFrom,
@@ -237,6 +238,17 @@ const ThreadLaunchTool = Tool.make("deva_thread_launch", {
           "Wake you once when its first run ends, only to act on its result. Best effort.",
       }),
     ),
+    parentThreadId: Schema.optional(Schema.NullOr(ThreadId)).annotateKey({
+      advertiseNull: true,
+      description:
+        "Organizational parent thread id. Omit to default to your thread on local launches; pass null for a top-level root.",
+    }),
+    hierarchyRole: Schema.optional(ThreadHierarchyRole).annotate({
+      description: "Optional organizational role for the launched thread.",
+    }),
+    groupPinned: Schema.optional(Schema.Boolean).annotate({
+      description: "Pin the launched thread to the top of its group.",
+    }),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */

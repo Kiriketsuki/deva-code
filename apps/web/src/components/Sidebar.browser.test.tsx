@@ -40,13 +40,19 @@ import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { I18nProvider } from "../i18n/I18nProvider";
 import {
   readEnvironmentServerConfigLoaded,
+  readEnvironmentThreadGroupsEnabled,
   readThreadShell,
   useProjects,
   useQuietThreadShells,
   useServerConfigs,
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
-import { useEnvironmentIdentities } from "../state/environments";
+import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/environments";
+import {
+  readEnvironmentScope,
+  useEnvironmentScope,
+  useEnvironmentsWithScope,
+} from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -350,6 +356,107 @@ describe("sidebar render isolation", () => {
     await userEvent.keyboard(`{/${modifier}}`);
     expect(rowRenders()).toBeGreaterThan(beforeRelease);
     expect(jumpLabelsSince(beforeRelease)).toEqual([]);
+  });
+
+  // regression: #27 review F2, hierarchy cues were rebuilt each render and broke row memoization
+  it("keeps hierarchy rows still while holding Mod", async () => {
+    const activeProject = project("active");
+    const owner = { ...threadShell(activeProject.id, 0), hierarchyRole: "owner" as const };
+    const threads = [
+      owner,
+      ...[1, 2, 3, 4].map((index) => ({
+        ...threadShell(activeProject.id, index),
+        hierarchyParentThreadId: owner.id,
+      })),
+    ];
+    const routeThreadRef: ScopedThreadRef = {
+      environmentId: activeProject.environmentId,
+      threadId: owner.id,
+    };
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: routeThreadRef });
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: {
+        environmentId: activeProject.environmentId,
+        projectId: activeProject.id,
+      },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef,
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Thread 4").first()).toBeInTheDocument();
+    const calls = () => vi.mocked(SortableThreadRow).mock.calls;
+    expect(
+      calls().some(([props]) => props.hierarchyCue !== undefined),
+      "fixture rows carry no hierarchy cue",
+    ).toBe(true);
+
+    using _timers = fakeTimers();
+    const modifier = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+    const beforeHold = calls().length;
+    await userEvent.keyboard(`{${modifier}>}`);
+    await act(() => vi.advanceTimersByTime(THREAD_JUMP_HINT_SHOW_DELAY_MS));
+    const rendered = calls().slice(beforeHold);
+    await userEvent.keyboard(`{/${modifier}}`);
+    expect(
+      rendered.filter(([props]) => props.jumpLabel === null),
+      "rows without a jump hint re-rendered",
+    ).toEqual([]);
+  });
+
+  // regression: #27 review F3, a child's request showed as the parent's own Approval status.
+  it("shows a child's request as the coordination pill, not as the parent's Approval", async () => {
+    const activeProject = project("active");
+    const parent: EnvironmentThreadShell = {
+      ...threadShell(activeProject.id, 0),
+      pendingSubagentRequest: "approval",
+    };
+    const child = { ...threadShell(activeProject.id, 1), hierarchyParentThreadId: parent.id };
+    const routeThreadRef: ScopedThreadRef = {
+      environmentId: activeProject.environmentId,
+      threadId: child.id,
+    };
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([parent, child]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: routeThreadRef });
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: {
+        environmentId: activeProject.environmentId,
+        projectId: activeProject.id,
+      },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef,
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+    const parentKey = scopedThreadKey(scopeThreadRef(parent.environmentId, parent.id));
+    const parentRow = screen.container.querySelector<HTMLElement>(
+      `[data-sidebar-row="${parentKey}"]`,
+    )!;
+    expect(parentRow).not.toBeNull();
+    const pill = parentRow.querySelector<HTMLElement>('[data-testid="sidebar-coordination-pill"]');
+    expect(pill?.dataset.coordinationStatus).toBe("child_needs_attention");
+    expect(pill?.getAttribute("aria-label")).toBe("Child needs you");
+    expect(parentRow.textContent).not.toContain("Approval");
   });
 
   it("virtualizes a large projects menu, isolates thread rows, and defers offscreen and flyby favicons", async () => {
@@ -1577,5 +1684,414 @@ describe("sidebar thread project name", () => {
     await expect
       .element(screen.getByRole("button", { name: "Thread 0, storefront" }))
       .toBeInTheDocument();
+  });
+});
+
+describe("sidebar delegated tasks", () => {
+  const activeProject = project("active");
+  const parent = threadShell(activeProject.id, 0);
+
+  function task(
+    index: number,
+    creationSource: "server" | "provider",
+    overrides: Partial<EnvironmentThreadShell> = {},
+    parentId: ThreadId = parent.id,
+  ): EnvironmentThreadShell {
+    const base = threadShell(activeProject.id, index);
+    return {
+      ...base,
+      title: `${creationSource === "provider" ? "Lookup" : "Task"} ${index}`,
+      lineage: {
+        rootThreadId: parent.id,
+        parentThreadId: parentId,
+        relationshipToParent: "subagent",
+      },
+      source: { ...base.source, creationSource },
+      ...overrides,
+    };
+  }
+
+  function mountMocks(threads: EnvironmentThreadShell[], routeThreadRef: ScopedThreadRef | null) {
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(
+      routeThreadRef === null ? null : { kind: "server", threadRef: routeThreadRef },
+    );
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: {
+        environmentId: activeProject.environmentId,
+        projectId: activeProject.id,
+      },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef,
+    });
+  }
+
+  const refOf = (thread: EnvironmentThreadShell): ScopedThreadRef =>
+    scopeThreadRef(thread.environmentId, thread.id);
+  const keyOf = (thread: EnvironmentThreadShell) => scopedThreadKey(refOf(thread));
+  const rowFor = (container: HTMLElement, thread: EnvironmentThreadShell) =>
+    container.querySelector<HTMLElement>(`[data-sidebar-row="${keyOf(thread)}"]`);
+  const toggleOf = (container: HTMLElement, thread: EnvironmentThreadShell) =>
+    rowFor(container, thread)?.querySelector<HTMLElement>(
+      '[data-testid="sidebar-delegated-tasks-toggle"]',
+    ) ?? null;
+
+  it("keeps tasks collapsed, hides provider lookups, and expands on the toggle", async () => {
+    const delegated = task(1, "server");
+    const lookup = task(2, "provider");
+    mountMocks([parent, delegated, lookup], null);
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+    const toggle = toggleOf(screen.container, parent)!;
+    expect(toggle).not.toBeNull();
+    expect(toggle.getAttribute("aria-label")).toBe("1 task");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(rowFor(screen.container, delegated)).toBeNull();
+
+    await userEvent.click(toggle);
+    await vi.waitFor(() => expect(rowFor(screen.container, delegated)).not.toBeNull());
+    expect(toggleOf(screen.container, parent)!.getAttribute("aria-expanded")).toBe("true");
+    expect(rowFor(screen.container, delegated)!.textContent).toContain("Task 1");
+    // A provider lookup is never a nested row and never a root row.
+    expect(rowFor(screen.container, lookup)).toBeNull();
+    expect(screen.container.textContent).not.toContain("Lookup 2");
+
+    await userEvent.click(toggleOf(screen.container, parent)!);
+    await vi.waitFor(() => expect(rowFor(screen.container, delegated)).toBeNull());
+  });
+
+  it("opens a task thread when its nested row is clicked", async () => {
+    const delegated = task(1, "server");
+    mountMocks([parent, delegated], null);
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+    await userEvent.click(toggleOf(screen.container, parent)!);
+    await vi.waitFor(() => expect(rowFor(screen.container, delegated)).not.toBeNull());
+    await userEvent.click(rowFor(screen.container, delegated)!);
+    await vi.waitFor(() =>
+      expect(screen.router!.state.location.pathname).toContain(String(delegated.id)),
+    );
+  });
+
+  it("opens the parent on its own when the route is inside a task, and lets the user close it", async () => {
+    const delegated = task(1, "server");
+    const nested = task(2, "server", {}, delegated.id);
+    mountMocks([parent, delegated, nested], refOf(nested));
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+    await vi.waitFor(() => expect(rowFor(screen.container, nested)).not.toBeNull());
+    expect(rowFor(screen.container, delegated)).not.toBeNull();
+    expect(rowFor(screen.container, nested)!.getAttribute("aria-current")).toBe("page");
+
+    await userEvent.click(toggleOf(screen.container, parent)!);
+    await vi.waitFor(() => expect(rowFor(screen.container, delegated)).toBeNull());
+    expect(rowFor(screen.container, nested)).toBeNull();
+  });
+
+  it("nests grandchildren under an expanded task and stops at two levels", async () => {
+    const level1 = task(1, "server");
+    const level2 = task(2, "server", {}, level1.id);
+    const level3 = task(3, "server", {}, level2.id);
+    mountMocks([parent, level1, level2, level3], refOf(level2));
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+    await vi.waitFor(() => expect(rowFor(screen.container, level2)).not.toBeNull());
+    expect(rowFor(screen.container, level1)).not.toBeNull();
+    // The third level has no row under a depth-two task.
+    expect(rowFor(screen.container, level3)).toBeNull();
+    expect(toggleOf(screen.container, level2)).toBeNull();
+  });
+
+  it("shows the task toggle in place of a duplicate working pill, and keeps the attention pill", async () => {
+    const working = task(1, "server", {
+      runtime: {
+        status: "running",
+        activeRunId: RunId.make("run-1"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    });
+    mountMocks([parent, working], null);
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+    expect(toggleOf(screen.container, parent)!.dataset.taskTone).toBe("running");
+    expect(
+      rowFor(screen.container, parent)!.querySelector('[data-testid="sidebar-coordination-pill"]'),
+      "a running task counted twice",
+    ).toBeNull();
+  });
+
+  it("keeps the attention pill beside the task toggle when a task needs the user", async () => {
+    const approval = task(1, "server", { hasPendingApprovals: true });
+    mountMocks([parent, approval], null);
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+    expect(toggleOf(screen.container, parent)!.dataset.taskTone).toBe("attention");
+    const pill = rowFor(screen.container, parent)!.querySelector<HTMLElement>(
+      '[data-testid="sidebar-coordination-pill"]',
+    );
+    expect(pill?.dataset.coordinationStatus).toBe("child_needs_attention");
+  });
+
+  it("keeps task rows out of the sortable list and keeps rows still while holding Mod", async () => {
+    const delegated = task(1, "server");
+    const other = threadShell(activeProject.id, 5);
+    mountMocks([parent, delegated, other], refOf(parent));
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Thread 5").first()).toBeInTheDocument();
+    await userEvent.click(toggleOf(screen.container, parent)!);
+    await vi.waitFor(() => expect(rowFor(screen.container, delegated)).not.toBeNull());
+    const sortableIds = vi.mocked(SortableThreadRow).mock.calls.map(([props]) => props.sortableId);
+    expect(sortableIds).not.toContain(keyOf(delegated));
+
+    const calls = () => vi.mocked(SortableThreadRow).mock.calls;
+    using _timers = fakeTimers();
+    const modifier = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+    const beforeHold = calls().length;
+    await userEvent.keyboard(`{${modifier}>}`);
+    await act(() => vi.advanceTimersByTime(THREAD_JUMP_HINT_SHOW_DELAY_MS));
+    const rendered = calls().slice(beforeHold);
+    await userEvent.keyboard(`{/${modifier}}`);
+    expect(
+      rendered.filter(([props]) => props.jumpLabel === null),
+      "rows without a jump hint re-rendered",
+    ).toEqual([]);
+  });
+
+  it("carries expanded task rows and following members on group drag, and hides task rows on single-row drag", async () => {
+    using stack = new DisposableStack();
+    const group = { id: "grp-drag", name: "Drag Group" };
+    const first = { ...parent, group };
+    const second = { ...threadShell(activeProject.id, 4), group };
+    const third = threadShell(activeProject.id, 5);
+    const delegated = task(1, "server");
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([activeProject.environmentId]);
+    vi.mocked(useEnvironmentScope).mockReturnValue(true);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          activeProject.environmentId,
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    stack.defer(() => {
+      vi.mocked(useConnectedEnvironmentIds).mockReset();
+      vi.mocked(useEnvironmentScope).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+    });
+    mountMocks([first, second, third, delegated], null);
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Drag Group").first()).toBeInTheDocument();
+    await userEvent.click(toggleOf(screen.container, first)!);
+    await vi.waitFor(() => expect(rowFor(screen.container, delegated)).not.toBeNull());
+
+    const pointer = (type: string, x: number, y: number, buttons: number) =>
+      new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        isPrimary: true,
+        pointerId: 1,
+        button: 0,
+        buttons,
+        clientX: x,
+        clientY: y,
+      });
+
+    const headingLi = screen.container.querySelector<HTMLElement>(
+      `li[data-group-item="${group.id}"]`,
+    )!;
+    const taskLi = screen.container.querySelector<HTMLElement>(
+      `li[data-delegated-task="${keyOf(delegated)}"]`,
+    )!;
+    const secondLi = screen.container.querySelector<HTMLElement>(
+      `li[data-thread-item="${keyOf(second)}"]`,
+    )!;
+    const headingRect = headingLi.getBoundingClientRect();
+
+    await act(() => {
+      headingLi.dispatchEvent(pointer("pointerdown", headingRect.x + 12, headingRect.y + 12, 1));
+    });
+    await act(() => {
+      document.dispatchEvent(pointer("pointermove", headingRect.x + 12, headingRect.y + 42, 1));
+    });
+    await vi.waitFor(() => {
+      expect(taskLi.style.getPropertyValue("--sidebar-group-drag-y")).not.toBe("");
+      expect(secondLi.style.getPropertyValue("--sidebar-group-drag-y")).not.toBe("");
+    });
+    expect(taskLi.style.transform).toContain("var(--sidebar-group-drag-y, 0px)");
+
+    await act(() => {
+      document.dispatchEvent(pointer("pointercancel", headingRect.x + 12, headingRect.y + 42, 0));
+    });
+    await vi.waitFor(() => {
+      expect(taskLi.style.getPropertyValue("--sidebar-group-drag-y")).toBe("");
+      expect(secondLi.style.getPropertyValue("--sidebar-group-drag-y")).toBe("");
+    });
+
+    // Single-row drag hides the non-sortable task row during drag and restores it after release.
+    const firstLi = screen.container.querySelector<HTMLElement>(
+      `li[data-thread-item="${keyOf(first)}"]`,
+    )!;
+    const firstRect = firstLi.getBoundingClientRect();
+    await act(() => {
+      firstLi.dispatchEvent(pointer("pointerdown", firstRect.x + 12, firstRect.y + 12, 1));
+    });
+    await act(() => {
+      document.dispatchEvent(pointer("pointermove", firstRect.x + 12, firstRect.y + 42, 1));
+    });
+    await vi.waitFor(() => expect(rowFor(screen.container, delegated)).toBeNull());
+    await act(() => {
+      document.dispatchEvent(pointer("pointercancel", firstRect.x + 12, firstRect.y + 42, 0));
+    });
+    await vi.waitFor(() => expect(rowFor(screen.container, delegated)).not.toBeNull());
+  });
+
+  it("drags a sub-group with its members and task rows, and promotes it out of its parent", async () => {
+    using stack = new DisposableStack();
+    const rootGroup = { id: "grp-root", name: "Root Group" };
+    const subGroup = { id: "grp-sub", name: "Sub Group", parentGroupId: "grp-root" };
+    const rootMember = { ...threadShell(activeProject.id, 4), group: rootGroup };
+    const first = { ...parent, group: subGroup };
+    const second = { ...threadShell(activeProject.id, 6), group: subGroup };
+    const loose = threadShell(activeProject.id, 5);
+    const delegated = task(1, "server");
+    const command = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([activeProject.environmentId]);
+    vi.mocked(useEnvironmentScope).mockReturnValue(true);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          activeProject.environmentId,
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    vi.mocked(readEnvironmentThreadGroupsEnabled).mockReturnValue(true);
+    vi.mocked(useEnvironmentsWithScope).mockReturnValue(new Set([activeProject.environmentId]));
+    vi.mocked(readEnvironmentScope).mockReturnValue(true);
+    vi.mocked(useOrchestrationCommand).mockReturnValue(command);
+    stack.defer(() => {
+      vi.mocked(useConnectedEnvironmentIds).mockReset();
+      vi.mocked(useEnvironmentScope).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+      vi.mocked(readEnvironmentThreadGroupsEnabled).mockReset();
+      vi.mocked(useEnvironmentsWithScope).mockReset();
+      vi.mocked(readEnvironmentScope).mockReset();
+      vi.mocked(useOrchestrationCommand).mockReset();
+    });
+    mountMocks([rootMember, first, second, loose, delegated], null);
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Sub Group").first()).toBeInTheDocument();
+    await userEvent.click(toggleOf(screen.container, first)!);
+    await vi.waitFor(() => expect(rowFor(screen.container, delegated)).not.toBeNull());
+
+    const pointer = (type: string, x: number, y: number, buttons: number) =>
+      new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        isPrimary: true,
+        pointerId: 1,
+        button: 0,
+        buttons,
+        clientX: x,
+        clientY: y,
+      });
+    const li = (selector: string) => screen.container.querySelector<HTMLElement>(selector)!;
+    const subLi = li(`li[data-group-item="${subGroup.id}"]`);
+    const taskLi = li(`li[data-delegated-task="${keyOf(delegated)}"]`);
+    const secondLi = li(`li[data-thread-item="${keyOf(second)}"]`);
+    const rootMemberLi = li(`li[data-thread-item="${keyOf(rootMember)}"]`);
+    const subRect = subLi.getBoundingClientRect();
+    const looseRect = li(`li[data-thread-item="${keyOf(loose)}"]`).getBoundingClientRect();
+    const x = subRect.x + 12;
+    const offset = (row: HTMLElement) => row.style.getPropertyValue("--sidebar-group-drag-y");
+
+    await act(() => {
+      subLi.dispatchEvent(pointer("pointerdown", x, subRect.y + 12, 1));
+    });
+    await act(() => {
+      document.dispatchEvent(pointer("pointermove", x, subRect.y + 20, 1));
+    });
+    // The sub-group's member and its expanded task row ride with the heading. The parent's own
+    // thread does not.
+    await vi.waitFor(() => {
+      expect(offset(taskLi)).not.toBe("");
+      expect(offset(secondLi)).not.toBe("");
+    });
+    expect(offset(rootMemberLi)).toBe("");
+
+    // Past the ungrouped thread below, the sub-group leaves its parent. Active lists groups first,
+    // so it stays above that thread.
+    const down = looseRect.height / 2 + 8;
+    await act(() => {
+      document.dispatchEvent(pointer("pointermove", x, subRect.y + 12 + down, 1));
+    });
+    await act(() => {
+      document.dispatchEvent(pointer("pointermove", x, subRect.y + 13 + down, 1));
+    });
+    await act(() => {
+      document.dispatchEvent(pointer("pointerup", x, subRect.y + 13 + down, 0));
+    });
+    const promoted = { id: subGroup.id, name: subGroup.name };
+    await vi.waitFor(() => {
+      for (const member of [first, second]) {
+        expect(command).toHaveBeenCalledWith(
+          expect.objectContaining({
+            input: expect.objectContaining({ threadId: member.id, group: promoted }),
+          }),
+        );
+      }
+    });
   });
 });

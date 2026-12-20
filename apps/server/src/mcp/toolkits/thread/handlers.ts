@@ -198,7 +198,7 @@ const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
           new OrchestratorMcpFailure({
             code: "capability_denied",
             message:
-              "Thread groups is off on this machine. The user can turn it on in its Settings → Labs.",
+              "Thread groups is off on this machine. The user can turn it on in its Settings.",
           }),
         ),
   ),
@@ -602,6 +602,30 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           command = { ...common, type: "thread.pin", ...(orderKey ? { orderKey } : {}) };
           break;
         }
+        case "pin_in_group": {
+          yield* threadGroupsOn;
+          command = { ...common, type: "thread.group-pin.set", pinned: true };
+          break;
+        }
+        case "unpin_in_group": {
+          command = { ...common, type: "thread.group-pin.set", pinned: false };
+          break;
+        }
+        case "set_hierarchy": {
+          if (input.parentThreadId === undefined && input.hierarchyRole === undefined) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "set_hierarchy requires `parentThreadId` or `hierarchyRole`.",
+            });
+          }
+          command = {
+            ...common,
+            type: "thread.hierarchy.set",
+            ...(input.parentThreadId === undefined ? {} : { parentThreadId: input.parentThreadId }),
+            ...(input.hierarchyRole === undefined ? {} : { role: input.hierarchyRole }),
+          };
+          break;
+        }
         default:
           command = { ...common, type: `thread.${input.action}` };
       }
@@ -628,15 +652,41 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           message: `Thread is already in the group "${current.name}" (${current.id}). Use ungroup first to move it.`,
         });
       }
-      const icon =
-        input.group?.icon ?? (current?.id === input.group?.id ? current?.icon : undefined);
+      const sameExistingGroup = current?.id === input.group?.id;
+      const icon = input.group?.icon ?? (sameExistingGroup ? current?.icon : undefined);
+      const parentGroupId =
+        input.group?.parentGroupId !== undefined
+          ? input.group.parentGroupId
+          : sameExistingGroup
+            ? current?.parentGroupId
+            : undefined;
+      const pinned =
+        parentGroupId == null
+          ? undefined
+          : input.group?.pinned !== undefined
+            ? input.group.pinned
+            : sameExistingGroup
+              ? current?.pinned
+              : undefined;
+      const nextGroup =
+        input.action === "group" && input.group
+          ? (() => {
+              const { parentGroupId: _ignored, pinned: _ignoredPinned, ...baseGroup } = input.group;
+              return {
+                ...baseGroup,
+                ...(icon ? { icon } : {}),
+                ...(parentGroupId == null ? {} : { parentGroupId }),
+                ...(parentGroupId != null && pinned === true ? { pinned: true } : {}),
+              };
+            })()
+          : null;
       const result = yield* threads
         .dispatch(
-          input.action === "group" && input.group
+          nextGroup !== null
             ? {
                 ...common,
                 type: "thread.group.set",
-                group: { ...input.group, ...(icon ? { icon } : {}) },
+                group: nextGroup,
                 expectedGroup: current,
               }
             : { ...common, type: "thread.group.set", group: null },

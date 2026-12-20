@@ -24,6 +24,7 @@ import {
   type ProviderInteractionMode,
   type ThreadGroup,
   type ThreadConstitutionInput,
+  type ThreadHierarchyRole,
   type ThreadToolOverrides,
   ProjectId,
   type RunId,
@@ -130,6 +131,10 @@ export interface ThreadLaunchInput {
   readonly constitution?: ThreadConstitutionInput;
   /** The group a new thread starts in. */
   readonly group?: ThreadGroup;
+  /** Pin the new thread to the top of its group. */
+  readonly groupPinned?: boolean;
+  readonly hierarchyParentThreadId?: ThreadId | null;
+  readonly hierarchyRole?: ThreadHierarchyRole | null;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
   readonly initialMessage?: ThreadLaunchInitialMessage;
   readonly importedNativeThread?: {
@@ -1702,6 +1707,11 @@ const make = Effect.gen(function* () {
               ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
               ...(input.constitution === undefined ? {} : { constitution: input.constitution }),
               ...(input.group === undefined ? {} : { group: input.group }),
+              ...(input.groupPinned === undefined ? {} : { groupPinned: input.groupPinned }),
+              ...(input.hierarchyParentThreadId === undefined
+                ? {}
+                : { hierarchyParentThreadId: input.hierarchyParentThreadId }),
+              ...(input.hierarchyRole === undefined ? {} : { hierarchyRole: input.hierarchyRole }),
               ...(input.importedNativeThread === undefined
                 ? {}
                 : { importedNativeThread: input.importedNativeThread }),

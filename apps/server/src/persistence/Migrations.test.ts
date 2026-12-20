@@ -208,14 +208,12 @@ describe("runMigrations", () => {
   it.effect("creates the thread constitution and governance tables at 167", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 167);
-      assert.deepStrictEqual(migrationManifest.at(-1), [167, "ThreadConstitutions"]);
       yield* runMigrations({ toMigrationInclusive: 166 });
       const before = yield* sql<{ readonly name: string }>`
         SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'thread_constitutions'
       `;
       assert.strictEqual(before.length, 0);
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 167 });
 
       const columns = (table: string) =>
         sql<{ readonly name: string }>`SELECT name FROM pragma_table_info(${table})`.pipe(
@@ -277,6 +275,33 @@ describe("runMigrations", () => {
       assert.deepStrictEqual(
         usageKey.map((row) => row.name),
         ["owner_thread_id", "usage_date"],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("adds the thread topology indexes at 168", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 168);
+      assert.deepStrictEqual(migrationManifest.at(-1), [168, "ThreadTopologyIndexes"]);
+      const topologyIndexes = sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master
+        WHERE type = 'index'
+          AND name IN (
+            'orchestration_v2_projection_threads_group_topology_idx',
+            'orchestration_v2_projection_threads_hierarchy_parent_idx'
+          )
+        ORDER BY name
+      `;
+      yield* runMigrations({ toMigrationInclusive: 167 });
+      assert.deepStrictEqual(yield* topologyIndexes, []);
+      yield* runMigrations();
+      assert.deepStrictEqual(
+        (yield* topologyIndexes).map((row) => row.name),
+        [
+          "orchestration_v2_projection_threads_group_topology_idx",
+          "orchestration_v2_projection_threads_hierarchy_parent_idx",
+        ],
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

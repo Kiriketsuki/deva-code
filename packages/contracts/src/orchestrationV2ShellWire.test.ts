@@ -606,4 +606,66 @@ describe("compact shell wire codec", () => {
       expect(decodedUpdated.thread.pullRequests).toBeUndefined();
     }
   });
+
+  it("keeps hierarchyParentThreadId and hierarchyRole omitted when unset and preserves them when set", () => {
+    const parentId = ThreadId.make("thread:topology-parent");
+    const plain = makeFullThreadShell("thread:topology-plain");
+    const child = makeFullThreadShell("thread:topology-child", {
+      hierarchyParentThreadId: parentId,
+      hierarchyRole: "build",
+      group: { id: "sub-group", name: "Sub", parentGroupId: "root-group" },
+    });
+    const snapshot: OrchestrationV2ShellHttpSnapshot = {
+      schemaVersion: 1,
+      snapshotSequence: 15,
+      projects: [makeProjectShell(projectA)],
+      threads: [plain, child],
+      archivedThreads: [],
+    };
+    const wire = JSON.parse(
+      JSON.stringify(encodeHttp({ ...snapshot, compactShell: true, idTable: true })),
+    ) as { readonly threads: ReadonlyArray<Record<string, unknown>> };
+
+    expect("hierarchyParentThreadId" in wire.threads[0]!).toBe(false);
+    expect("hierarchyRole" in wire.threads[0]!).toBe(false);
+    expect(wire.threads[1]?.hierarchyParentThreadId).toBe(parentId);
+    expect(wire.threads[1]?.hierarchyRole).toBe("build");
+
+    const decoded = decodeHttp(wire);
+    expect(decoded).toEqual(snapshot);
+    expect(decodePatch({ hierarchyParentThreadId: parentId, hierarchyRole: "orch" })).toEqual({
+      hierarchyParentThreadId: parentId,
+      hierarchyRole: "orch",
+    });
+  });
+
+  it("keeps groupPinnedAt omitted when unset and preserves it across compact shell wire and patches", () => {
+    const plain = makeFullThreadShell("thread:group-pin-plain");
+    const groupPinned = makeFullThreadShell("thread:group-pin-anchored", {
+      groupPinnedAt: t1,
+      group: { id: "sub-group", name: "Sub", parentGroupId: "root-group", pinned: true },
+    });
+    const snapshot: OrchestrationV2ShellHttpSnapshot = {
+      schemaVersion: 1,
+      snapshotSequence: 16,
+      projects: [makeProjectShell(projectA)],
+      threads: [plain, groupPinned],
+      archivedThreads: [],
+    };
+    const wire = JSON.parse(
+      JSON.stringify(encodeHttp({ ...snapshot, compactShell: true, idTable: true })),
+    ) as { readonly threads: ReadonlyArray<Record<string, unknown>> };
+
+    expect("groupPinnedAt" in wire.threads[0]!).toBe(false);
+    expect(wire.threads[1]?.groupPinnedAt).toBe(DateTime.formatIso(t1));
+
+    const decoded = decodeHttp(wire);
+    expect(decoded).toEqual(snapshot);
+    expect(decodePatch({ groupPinnedAt: DateTime.formatIso(t1) })).toEqual({
+      groupPinnedAt: t1,
+    });
+    expect(decodePatch({ groupPinnedAt: null })).toEqual({
+      groupPinnedAt: null,
+    });
+  });
 });

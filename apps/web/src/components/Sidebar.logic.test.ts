@@ -12,6 +12,7 @@ import {
   resolveThreadListStatus,
   shouldRecedeThreadListRow,
 } from "@deva/client-runtime/state/thread-status";
+import { buildSidebarThreadMenuItems, type SidebarThreadMenuState } from "./threadActionMenu.logic";
 import {
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
@@ -23,8 +24,10 @@ import {
   resolveSidebarDropTarget,
   sidebarMarkerId,
   planSidebarGroupMove,
+  planSidebarGroupNest,
   planSidebarThreadDrop,
   applySidebarThreadDrop,
+  applySidebarThreadGroupDrop,
   resolveSidebarReorderableThreadKeys,
   sortPinnedThreadsForSidebar,
   shouldNavigateAfterThreadPark,
@@ -34,8 +37,10 @@ import {
   resolveSidebarDropVerb,
   groupSidebarThreadsByProject,
   threadGroupDestinations,
+  threadGroupWithParent,
   withoutRemovedCheckout,
 } from "./Sidebar.logic";
+import { sidebarRegroupPending, sidebarRegroupWrites } from "./Sidebar.groupNest";
 import { scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environment";
 import {
   activeThreadSortKey,
@@ -869,6 +874,52 @@ describe("Working shelf (beta)", () => {
         // An ungrouped thread stays below every group.
         expect(resolveSidebarDropTarget(listed, "c", top)).toBeNull();
       });
+
+      it("carries a parent group's entire nested sub-group subtree atomically on drag", () => {
+        const nested: SidebarListItem[] = [
+          marker("pinned-header"),
+          marker("pinned-divider"),
+          {
+            kind: "group",
+            key: "heading:P",
+            section: "active",
+            group: "P",
+            depth: 0,
+            parentGroupId: null,
+          },
+          { kind: "thread", key: "p1", section: "active", group: "P", ancestorGroups: ["P"] },
+          {
+            kind: "group",
+            key: "heading:C",
+            section: "active",
+            group: "C",
+            depth: 1,
+            parentGroupId: "P",
+            ancestorGroups: ["P"],
+          },
+          { kind: "thread", key: "c1", section: "active", group: "C", ancestorGroups: ["P", "C"] },
+          {
+            kind: "group",
+            key: "heading:Q",
+            section: "active",
+            group: "Q",
+            depth: 0,
+            parentGroupId: null,
+          },
+          { kind: "thread", key: "q1", section: "active", group: "Q", ancestorGroups: ["Q"] },
+          marker("settled-header"),
+        ];
+
+        // Dragging P below Q moves heading:P, p1, heading:C, and c1 together past Q.
+        const movedDown = resolveSidebarDropTarget(nested, "heading:P", "q1")!;
+        expect(movedDown.rows).toEqual(["heading:Q", "q1", "heading:P", "p1", "heading:C", "c1"]);
+        expect(movedDown.activeOrder).toEqual(["q1", "p1", "c1"]);
+
+        // Dragging Q above P moves heading:Q and q1 before heading:P without splitting P/C.
+        const movedUp = resolveSidebarDropTarget(nested, "heading:Q", "c1")!;
+        expect(movedUp.rows).toEqual(["heading:Q", "q1", "heading:P", "p1", "heading:C", "c1"]);
+        expect(movedUp.activeOrder).toEqual(["q1", "p1", "c1"]);
+      });
     });
 
     describe("reordering with cached offline configuration", () => {
@@ -1151,5 +1202,652 @@ describe("applySidebarThreadDrop", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["b1", "a2"]);
+  });
+});
+
+describe("group-level and sub-group-level pinning in sidebar logic", () => {
+  it("anchors group-pinned threads at the top of groups/sub-groups and pinned sub-groups above unpinned siblings", () => {
+    const root = { id: "root", name: "Root" };
+    const subA = { id: "sub-a", name: "Sub A", parentGroupId: "root" };
+    const subBPinned = { id: "sub-b", name: "Sub B", parentGroupId: "root", pinned: true };
+    const threads = [
+      makeThreadFixture({ id: ThreadId.make("root-worker"), group: root }),
+      makeThreadFixture({
+        id: ThreadId.make("root-owner"),
+        group: root,
+        groupPinnedAt: "2026-06-01T12:00:00.000Z",
+      }),
+      makeThreadFixture({ id: ThreadId.make("sub-a-worker"), group: subA }),
+      makeThreadFixture({ id: ThreadId.make("sub-b-worker"), group: subBPinned }),
+      makeThreadFixture({
+        id: ThreadId.make("sub-b-owner"),
+        group: subBPinned,
+        groupPinnedAt: "2026-06-01T13:00:00.000Z",
+      }),
+    ];
+
+    expect(adjacentGroupMembers(threads, true).map((t) => t.id)).toEqual([
+      "root-owner",
+      "root-worker",
+      "sub-b-owner",
+      "sub-b-worker",
+      "sub-a-worker",
+    ]);
+  });
+
+  it("offers pin-in-group and unpin-in-group sidebar menu actions with group vs sub-group labels", () => {
+    const base: SidebarThreadMenuState = {
+      canOperate: true,
+      grouped: true,
+      branch: null,
+      isPinned: false,
+      isSettled: false,
+      isSnoozed: false,
+      canSnoozeNow: true,
+      isRegeneratingTitle: false,
+      isRunning: false,
+      hasCompletedRun: false,
+      supports: { settlement: true, snooze: true, pinning: true, titleRegeneration: true },
+      snoozePresets: [],
+      confirmsDelete: false,
+    };
+
+    const rootItems = buildSidebarThreadMenuItems({
+      ...base,
+      isGroupPinned: false,
+      isInSubgroup: false,
+    });
+    expect(rootItems.find((item) => item.id === "pin-in-group")?.label).toBe("Pin to top of group");
+
+    const subPinnedItems = buildSidebarThreadMenuItems({
+      ...base,
+      isGroupPinned: true,
+      isInSubgroup: true,
+    });
+    expect(subPinnedItems.find((item) => item.id === "unpin-in-group")?.label).toBe(
+      "Unpin from sub-group",
+    );
+
+    const ungroupedItems = buildSidebarThreadMenuItems({ ...base, grouped: false });
+    expect(
+      ungroupedItems.some((item) => item.id === "pin-in-group" || item.id === "unpin-in-group"),
+    ).toBe(false);
+  });
+
+  it("handles drag-and-drop cleanly with group-pinned threads (valid drop, cross-tier clamp, neighbor lead, optimistic group change)", () => {
+    const marker = (m: SidebarListMarker): SidebarListItem => ({ kind: "marker", marker: m });
+    const list: SidebarListItem[] = [
+      marker("pinned-header"),
+      marker("pinned-divider"),
+      { kind: "group", key: "heading:G", section: "active", group: "G" },
+      { kind: "thread", key: "owner", section: "active", group: "G", groupPinned: true },
+      { kind: "thread", key: "w1", section: "active", group: "G" },
+      { kind: "thread", key: "w2", section: "active", group: "G" },
+      { kind: "group", key: "heading:K", section: "active", group: "K" },
+      { kind: "thread", key: "k1", section: "active", group: "K" },
+      { kind: "group", key: "heading:H", section: "active", group: "H" },
+      { kind: "thread", key: "h1", section: "active", group: "H" },
+      { kind: "thread", key: "u1", section: "active" },
+      marker("settled-header"),
+    ];
+    // Older group-pinned owner has activeOrderKey "z", while unpinned siblings have "b" and "m".
+    const activeKeysById = new Map<string, string | null>([
+      ["owner", "z"],
+      ["w1", "b"],
+      ["w2", "m"],
+      ["k1", "f"],
+      ["h1", "p"],
+      ["u1", "x"],
+    ]);
+    const activeOrder = ["owner", "w1", "w2", "k1", "h1", "u1"];
+    const writable = new Set(activeOrder);
+
+    // 1. Valid drop of w2 ("m") right below group-pinned owner ("z") and above w1 ("b")
+    //    must ignore owner's out-of-order key "z" and assign a key strictly before "b".
+    const belowPinnedTarget = resolveSidebarDropTarget(list, "w2", "w1")!;
+    expect(belowPinnedTarget.bounds).toEqual({ before: null, after: "w1" });
+    const belowPinnedPlan = planSidebarThreadDrop({
+      activeKey: "w2",
+      activeSection: "active",
+      target: belowPinnedTarget,
+      pinnedOrder: [],
+      pinnedKeysById: new Map(),
+      activeOrder,
+      activeKeysById,
+      reorderableKeys: writable,
+    });
+    expect(belowPinnedPlan.kind).toBe("move-active");
+    if (belowPinnedPlan.kind === "move-active") {
+      const assigned = belowPinnedPlan.assignments.find((entry) => entry.id === "w2")!.orderKey;
+      expect(assigned < "b").toBe(true);
+    }
+
+    // 2a. Cross-tier drag of first unpinned w1 above group-pinned owner in the same group
+    //     clamps back to w1's own place and emits { kind: "none" } (no snap-back reorder).
+    const upAcrossTarget = resolveSidebarDropTarget(list, "w1", "owner")!;
+    expect(upAcrossTarget.stays).toBe(true);
+    expect(
+      planSidebarThreadDrop({
+        activeKey: "w1",
+        activeSection: "active",
+        target: upAcrossTarget,
+        pinnedOrder: [],
+        pinnedKeysById: new Map(),
+        activeOrder,
+        activeKeysById,
+        reorderableKeys: writable,
+      }),
+    ).toEqual({ kind: "none" });
+
+    // 2b. Cross-tier drag of second unpinned w2 above group-pinned owner clamps to top of the
+    //     unpinned tier (after owner, before w1) and reorders cleanly within the unpinned tier.
+    const secondUpAcrossTarget = resolveSidebarDropTarget(list, "w2", "owner")!;
+    expect(secondUpAcrossTarget.stays).toBeUndefined();
+    expect(secondUpAcrossTarget.activeOrder).toEqual(["owner", "w2", "w1", "k1", "h1", "u1"]);
+    const secondUpAcrossPlan = planSidebarThreadDrop({
+      activeKey: "w2",
+      activeSection: "active",
+      target: secondUpAcrossTarget,
+      pinnedOrder: [],
+      pinnedKeysById: new Map(),
+      activeOrder,
+      activeKeysById,
+      reorderableKeys: writable,
+    });
+    expect(secondUpAcrossPlan.kind).toBe("move-active");
+
+    // 2c. Cross-tier drag of sole group-pinned owner below unpinned w1 in the same group
+    //     clamps back to pinned tier and emits { kind: "none" }.
+    const pinnedDownTarget = resolveSidebarDropTarget(list, "owner", "w1")!;
+    expect(pinnedDownTarget.stays).toBe(true);
+    expect(
+      planSidebarThreadDrop({
+        activeKey: "owner",
+        activeSection: "active",
+        target: pinnedDownTarget,
+        pinnedOrder: [],
+        pinnedKeysById: new Map(),
+        activeOrder,
+        activeKeysById,
+        reorderableKeys: writable,
+      }),
+    ).toEqual({ kind: "none" });
+
+    // 3a. Neighbor-group lead bound: dragging H above G uses G's actual leading key ("b"),
+    //     not the out-of-order group-pinned owner ("z").
+    const groupAboveG = resolveSidebarDropTarget(list, "heading:H", "heading:G")!;
+    const moveAboveG = planSidebarGroupMove({
+      members: ["h1"],
+      target: groupAboveG,
+      keysById: activeKeysById,
+      reorderableKeys: writable,
+    });
+    expect(moveAboveG).not.toBeNull();
+    expect(moveAboveG![0]!.orderKey < "b").toBe(true);
+
+    // 3b. Neighbor-group lead bound: dragging H between G (lead "b", owner "z") and K ("f")
+    //     places h1 strictly between "b" and "f" instead of failing on "z" > "f".
+    const groupBetweenGAndK = resolveSidebarDropTarget(list, "heading:H", "heading:K")!;
+    const moveBetweenGAndK = planSidebarGroupMove({
+      members: ["h1"],
+      target: groupBetweenGAndK,
+      keysById: activeKeysById,
+      reorderableKeys: writable,
+    });
+    expect(moveBetweenGAndK).not.toBeNull();
+    expect(moveBetweenGAndK![0]!.orderKey > "b").toBe(true);
+    expect(moveBetweenGAndK![0]!.orderKey < "f").toBe(true);
+
+    // 4. Optimistic group drop clears groupPinnedAt on cross-group or ungroup moves, and preserves
+    //    it when staying in the same group.
+    const pinnedThread = makeThreadFixture({
+      id: ThreadId.make("owner"),
+      group: { id: "G", name: "Group G" },
+      groupPinnedAt: "2026-06-01T12:00:00.000Z",
+    });
+    expect(
+      applySidebarThreadGroupDrop(pinnedThread, { id: "H", name: "Group H" }).groupPinnedAt,
+    ).toBeNull();
+    expect(applySidebarThreadGroupDrop(pinnedThread, null).groupPinnedAt).toBeNull();
+    expect(
+      applySidebarThreadGroupDrop(pinnedThread, { id: "G", name: "Group G Renamed" }).groupPinnedAt,
+    ).toBe("2026-06-01T12:00:00.000Z");
+  });
+});
+
+describe("sub-group drag and drop", () => {
+  const marker = (name: SidebarListMarker): SidebarListItem => ({ kind: "marker", marker: name });
+  const heading = (
+    group: string,
+    ancestors: readonly string[],
+    pinned = false,
+  ): SidebarListItem => ({
+    kind: "group",
+    key: `heading:${group}`,
+    section: "active",
+    group,
+    depth: ancestors.length,
+    parentGroupId: ancestors.at(-1) ?? null,
+    ...(ancestors.length > 0 ? { ancestorGroups: ancestors } : {}),
+    ...(pinned ? { pinned: true as const } : {}),
+  });
+  const member = (key: string, chain: readonly string[]): SidebarListItem => ({
+    kind: "thread",
+    key,
+    section: "active",
+    ...(chain.length > 0 ? { group: chain.at(-1)!, ancestorGroups: chain } : {}),
+  });
+  // P holds p1 and the sub-groups S1 and S2. Q is a second root. `a` is ungrouped.
+  const tree = (s1Pinned = false): readonly SidebarListItem[] => [
+    marker("pinned-header"),
+    marker("pinned-divider"),
+    heading("P", []),
+    member("p1", ["P"]),
+    heading("S1", ["P"], s1Pinned),
+    member("s1a", ["P", "S1"]),
+    heading("S2", ["P"]),
+    member("s2a", ["P", "S2"]),
+    heading("Q", []),
+    member("q1", ["Q"]),
+    member("a", []),
+    marker("settled-header"),
+  ];
+  const parents = new Map<string, string | null>([
+    ["P", null],
+    ["S1", "P"],
+    ["S2", "P"],
+    ["Q", null],
+  ]);
+  const options = { groups: parents };
+  const sectionKeys = ["p1", "s1a", "s2a", "q1", "a"];
+
+  /** Sorts the threads by key with the given parents, as the sidebar lists Active. */
+  const listed = (
+    keys: ReadonlyMap<string, string>,
+    groupOf: ReadonlyMap<string, string | null>,
+    parentOf: ReadonlyMap<string, string | null>,
+  ) =>
+    adjacentGroupMembers(
+      [...keys.keys()]
+        .sort((x, y) => (keys.get(x)! < keys.get(y)! ? -1 : 1))
+        .map((key) => {
+          const id = groupOf.get(key) ?? null;
+          const parentGroupId = id === null ? null : (parentOf.get(id) ?? null);
+          return {
+            key,
+            group:
+              id === null
+                ? null
+                : { id, name: id, ...(parentGroupId === null ? {} : { parentGroupId }) },
+          };
+        }),
+      true,
+    ).map(({ key }) => key);
+  const groupOf = new Map<string, string | null>([
+    ["p1", "P"],
+    ["s1a", "S1"],
+    ["s2a", "S2"],
+    ["q1", "Q"],
+    ["a", null],
+  ]);
+  const baseKeys = new Map([
+    ["p1", "d"],
+    ["s1a", "f"],
+    ["s2a", "h"],
+    ["q1", "m"],
+    ["a", "t"],
+  ]);
+  const applied = (
+    keys: ReadonlyMap<string, string>,
+    assignments: ReadonlyArray<{ readonly id: string; readonly orderKey: string }>,
+  ) => new Map([...keys, ...assignments.map((entry) => [entry.id, entry.orderKey] as const)]);
+
+  it("writes only members off the new parent and holds until each written one moves", () => {
+    const group = (parentGroupId?: string) => ({
+      id: "S",
+      name: "S",
+      ...(parentGroupId === undefined ? {} : { parentGroupId }),
+    });
+    const before = [
+      { key: "x", group: group("P") },
+      { key: "y", group: group("Q") },
+      { key: "z", group: group() },
+      { key: "o", group: { id: "O", name: "O" } },
+    ];
+    const writes = sidebarRegroupWrites(before, "S", null);
+    expect([...writes]).toEqual([
+      ["x", "P"],
+      ["y", "Q"],
+    ]);
+    expect(sidebarRegroupPending(writes, "S", before)).toBe(true);
+    const half = [{ key: "x", group: group() }, ...before.slice(1)];
+    expect(sidebarRegroupPending(writes, "S", half)).toBe(true);
+    const done = [{ key: "x", group: group() }, { key: "y", group: group() }, ...before.slice(2)];
+    expect(sidebarRegroupPending(writes, "S", done)).toBe(false);
+    expect(sidebarRegroupWrites(done, "S", null).size).toBe(0);
+  });
+
+  it("rejects a loose thread between two sub-groups of one parent", () => {
+    expect(resolveSidebarDropTarget(tree(), "a", "heading:S2", options)).toBeNull();
+    const rows = tree().filter((item) => item.kind !== "marker");
+    const pinnedTree: readonly SidebarListItem[] = [
+      marker("pinned-header"),
+      ...rows.map((item) => ({ ...item, section: "pinned" as const })),
+      marker("pinned-divider"),
+      marker("settled-header"),
+    ];
+    expect(resolveSidebarDropTarget(pinnedTree, "a", "heading:S2", options)).toBeNull();
+  });
+
+  it("moves a root group past collapsed roots and never nests in them", () => {
+    const closed = (group: string): SidebarListItem => ({
+      kind: "group",
+      key: `heading:${group}`,
+      section: "active",
+      group,
+      depth: 0,
+      parentGroupId: null,
+      collapsed: true,
+    });
+    const hidden = (key: string, group: string): SidebarListItem => ({
+      kind: "thread",
+      key,
+      section: "active",
+      group,
+      ancestorGroups: [group],
+      hidden: true,
+    });
+    const roots: readonly SidebarListItem[] = [
+      marker("pinned-header"),
+      marker("pinned-divider"),
+      closed("G"),
+      hidden("g1", "G"),
+      closed("H"),
+      hidden("h1", "H"),
+      hidden("h2", "H"),
+      closed("R"),
+      hidden("r1", "R"),
+      marker("settled-header"),
+    ];
+    const rootParents = {
+      groups: new Map([
+        ["G", null],
+        ["H", null],
+        ["R", null],
+      ]),
+    };
+    const down = resolveSidebarDropTarget(roots, "heading:G", "heading:H", rootParents)!;
+    expect(down.parentGroup).toBeNull();
+    expect(down.activeOrder).toEqual(["h1", "h2", "g1", "r1"]);
+    const up = resolveSidebarDropTarget(roots, "heading:R", "heading:H", rootParents)!;
+    expect(up.parentGroup).toBeNull();
+    expect(up.activeOrder).toEqual(["g1", "r1", "h1", "h2"]);
+    for (const over of ["heading:H", "heading:R"]) {
+      expect(resolveSidebarDropTarget(roots, "heading:G", over, rootParents)?.parentGroup).toBe(
+        null,
+      );
+    }
+  });
+
+  it("promotes a sub-group past a collapsed root, never into its hidden rows", () => {
+    const shut = (item: SidebarListItem): SidebarListItem =>
+      item.kind === "group" && item.group === "Q"
+        ? { ...item, collapsed: true }
+        : item.kind === "thread" && item.key === "q1"
+          ? { ...item, hidden: true }
+          : item;
+    const down = resolveSidebarDropTarget(tree().map(shut), "heading:S2", "heading:Q", options)!;
+    expect(down.parentGroup).toBeNull();
+    expect(down.rows).toEqual([
+      "heading:P",
+      "p1",
+      "heading:S1",
+      "s1a",
+      "heading:Q",
+      "q1",
+      "heading:S2",
+      "s2a",
+      "a",
+    ]);
+    const assignments = planSidebarGroupNest({
+      members: ["s2a"],
+      target: down,
+      keysById: baseKeys,
+      sectionKeys,
+      reorderableKeys: new Set(sectionKeys),
+    })!;
+    const promoted = new Map([...parents, ["S2", null]]);
+    expect(listed(applied(baseKeys, assignments), groupOf, promoted)).toEqual(down.activeOrder);
+
+    const closedAbove: readonly SidebarListItem[] = [
+      marker("pinned-header"),
+      marker("pinned-divider"),
+      { kind: "group", key: "heading:R", section: "active", group: "R", collapsed: true },
+      member("r1", ["R"]),
+      { kind: "thread", key: "r2", section: "active", group: "R", hidden: true },
+      heading("P", []),
+      member("p1", ["P"]),
+      heading("S", ["P"]),
+      member("s1", ["P", "S"]),
+      marker("settled-header"),
+    ];
+    const up = resolveSidebarDropTarget(closedAbove, "heading:S", "r1", {
+      groups: new Map([
+        ["R", null],
+        ["P", null],
+        ["S", "P"],
+      ]),
+    })!;
+    expect(up.parentGroup).toBeNull();
+    expect(up.rows).toEqual(["heading:S", "s1", "heading:R", "r1", "r2", "heading:P", "p1"]);
+  });
+
+  it("nests a root group dropped up onto the last thread of an open group", () => {
+    const items: readonly SidebarListItem[] = [
+      marker("pinned-header"),
+      marker("pinned-divider"),
+      heading("H", []),
+      member("h1", ["H"]),
+      member("h2", ["H"]),
+      heading("G", []),
+      member("g1", ["G"]),
+      marker("settled-header"),
+    ];
+    const target = resolveSidebarDropTarget(items, "heading:G", "h2", {
+      groups: new Map([
+        ["H", null],
+        ["G", null],
+      ]),
+    })!;
+    expect(target.parentGroup).toBe("H");
+    expect(target.rows).toEqual(["heading:H", "h1", "h2", "heading:G", "g1"]);
+  });
+
+  it("reorders a sub-group past a sibling inside its parent", () => {
+    const target = resolveSidebarDropTarget(tree(), "heading:S2", "heading:S1", options)!;
+    expect(target.parentGroup).toBe("P");
+    expect(target.rows).toEqual([
+      "heading:P",
+      "p1",
+      "heading:S2",
+      "s2a",
+      "heading:S1",
+      "s1a",
+      "heading:Q",
+      "q1",
+      "a",
+    ]);
+    const assignments = planSidebarGroupNest({
+      members: ["s2a"],
+      target,
+      keysById: baseKeys,
+      sectionKeys,
+      reorderableKeys: new Set(sectionKeys),
+    })!;
+    expect(assignments.map(({ id }) => id)).toEqual(["s2a"]);
+    expect(listed(applied(baseKeys, assignments), groupOf, parents)).toEqual(target.activeOrder);
+  });
+
+  it("hands the parent's leading key to the next member when the sub-group that held it moves", () => {
+    const keys = new Map([...baseKeys, ["s1a", "b"]]);
+    // S1 leads P with key b. It moves below S2 and stays in P.
+    const target = resolveSidebarDropTarget(tree(), "heading:S1", "s2a", options)!;
+    expect(target.parentGroup).toBe("P");
+    expect(target.activeOrder).toEqual(["p1", "s2a", "s1a", "q1", "a"]);
+    const assignments = planSidebarGroupNest({
+      members: ["s1a"],
+      target,
+      keysById: keys,
+      sectionKeys,
+      reorderableKeys: new Set(sectionKeys),
+    })!;
+    expect(assignments.find(({ id }) => id === "p1")?.orderKey).toBe("b");
+    expect(listed(applied(keys, assignments), groupOf, parents)).toEqual(target.activeOrder);
+    // An offline heir cannot hold the place, so the drop does nothing.
+    expect(
+      planSidebarGroupNest({
+        members: ["s1a"],
+        target,
+        keysById: keys,
+        sectionKeys,
+        reorderableKeys: new Set(["s1a", "s2a"]),
+      }),
+    ).toBeNull();
+  });
+
+  it("moves a sub-group into another group, and a root group into a group", () => {
+    const target = resolveSidebarDropTarget(tree(), "heading:S2", "heading:Q", options)!;
+    expect(target.parentGroup).toBe("Q");
+    expect(target.rows).toEqual([
+      "heading:P",
+      "p1",
+      "heading:S1",
+      "s1a",
+      "heading:Q",
+      "q1",
+      "heading:S2",
+      "s2a",
+      "a",
+    ]);
+    const assignments = planSidebarGroupNest({
+      members: ["s2a"],
+      target,
+      keysById: baseKeys,
+      sectionKeys,
+      reorderableKeys: new Set(sectionKeys),
+    })!;
+    const nextParents = new Map([...parents, ["S2", "Q"]]);
+    expect(listed(applied(baseKeys, assignments), groupOf, nextParents)).toEqual(
+      target.activeOrder,
+    );
+
+    // A root group dropped under another group's heading nests there as its first sub-group.
+    const root = resolveSidebarDropTarget(tree(), "heading:Q", "s1a", options)!;
+    expect(root.parentGroup).toBe("S1");
+    expect(root.activeOrder).toEqual(["p1", "s1a", "q1", "s2a", "a"]);
+    const rootAssignments = planSidebarGroupNest({
+      members: ["q1"],
+      target: root,
+      keysById: baseKeys,
+      sectionKeys,
+      reorderableKeys: new Set(sectionKeys),
+    })!;
+    expect(
+      listed(applied(baseKeys, rootAssignments), groupOf, new Map([...parents, ["Q", "S1"]])),
+    ).toEqual(root.activeOrder);
+  });
+
+  it("rejects a drop that would nest deeper than three levels or form a cycle", () => {
+    const deep: readonly SidebarListItem[] = [
+      marker("pinned-header"),
+      marker("pinned-divider"),
+      heading("P", []),
+      heading("S1", ["P"]),
+      heading("T", ["P", "S1"]),
+      member("t1", ["P", "S1", "T"]),
+      heading("Q", []),
+      member("q1", ["Q"]),
+      heading("R", []),
+      heading("R1", ["R"]),
+      member("r1", ["R", "R1"]),
+      marker("settled-header"),
+    ];
+    const groups = new Map<string, string | null>([
+      ["P", null],
+      ["S1", "P"],
+      ["T", "S1"],
+      ["Q", null],
+      ["R", null],
+      ["R1", "R"],
+    ]);
+    // Inside the depth-3 group T, Q would sit at depth 4.
+    expect(resolveSidebarDropTarget(deep, "heading:Q", "t1", { groups })).toBeNull();
+    // R holds a sub-group, so as a sibling of T its sub-group would sit at depth 4.
+    expect(resolveSidebarDropTarget(deep, "heading:R", "heading:T", { groups })).toBeNull();
+    // Q is a root group here, but the stored graph puts Q under R. R cannot nest under Q.
+    const stored = new Map([...groups, ["Q", "R1"]]);
+    expect(resolveSidebarDropTarget(deep, "heading:R", "q1", { groups: stored })).toBeNull();
+    // A depth-2 drop for a leaf group is allowed.
+    expect(resolveSidebarDropTarget(deep, "heading:Q", "heading:S1", { groups })?.parentGroup).toBe(
+      "P",
+    );
+  });
+
+  it("promotes a sub-group to the top level past an ungrouped thread and clears its pin", () => {
+    const target = resolveSidebarDropTarget(tree(true), "heading:S1", "a", options)!;
+    expect(target.parentGroup).toBeNull();
+    // Active lists groups above ungrouped threads, so the group lands at the end of the groups.
+    expect(target.rows).toEqual([
+      "heading:P",
+      "p1",
+      "heading:S2",
+      "s2a",
+      "heading:Q",
+      "q1",
+      "heading:S1",
+      "s1a",
+      "a",
+    ]);
+    const assignments = planSidebarGroupNest({
+      members: ["s1a"],
+      target,
+      keysById: baseKeys,
+      sectionKeys,
+      reorderableKeys: new Set(sectionKeys),
+    })!;
+    expect(
+      listed(applied(baseKeys, assignments), groupOf, new Map([...parents, ["S1", null]])),
+    ).toEqual(target.activeOrder);
+
+    const icon = { kind: "lucide", name: "rocket", color: "blue" } as const;
+    expect(
+      threadGroupWithParent({ id: "S1", name: "S1", icon, parentGroupId: "P", pinned: true }, null),
+    ).toEqual({ id: "S1", name: "S1", icon });
+    expect(
+      threadGroupWithParent({ id: "S1", name: "S1", parentGroupId: "P", pinned: true }, "Q"),
+    ).toEqual({ id: "S1", name: "S1", parentGroupId: "Q", pinned: true });
+  });
+
+  it("keeps a sub-group in its parent when dropped on its own place or at the end of its parent", () => {
+    const own = resolveSidebarDropTarget(tree(), "heading:S2", "heading:S2", options)!;
+    expect(own).toMatchObject({ parentGroup: "P", stays: true });
+    // Without the stored groups, a group drag keeps the old top-level rules.
+    expect(resolveSidebarDropTarget(tree(), "heading:S2", "heading:S1")?.parentGroup).toBe(
+      undefined,
+    );
+  });
+
+  it("drops a thread into a nested sub-group, after a parent's last member, and out to ungrouped", () => {
+    // Up onto a sub-group heading, the thread lands after the parent's own members.
+    const intoParent = resolveSidebarDropTarget(tree(), "a", "heading:S1", options)!;
+    expect(intoParent.group).toBe("P");
+    expect(intoParent.activeOrder).toEqual(["p1", "a", "s1a", "s2a", "q1"]);
+    // Onto a nested member, it joins that sub-group.
+    expect(resolveSidebarDropTarget(tree(), "q1", "s2a", options)?.group).toBe("S2");
+    // Below the last group, a nested member leaves every group.
+    expect(resolveSidebarDropTarget(tree(), "s2a", "a", options)).toMatchObject({
+      group: null,
+      activeOrder: ["p1", "s1a", "q1", "a", "s2a"],
+    });
   });
 });

@@ -8,6 +8,7 @@ import {
 } from "../threadPullRequests.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import type { ThreadListSection } from "./threadList.ts";
+import { buildThreadGroupTree, rootGroupIdOf } from "./threadTopology.ts";
 
 type Grouped = { readonly group?: ThreadGroup | null | undefined };
 
@@ -19,7 +20,7 @@ export function threadGroupIcons(threads: readonly Listed[]) {
   return icons;
 }
 
-export function threadGroups<T extends Grouped>(threads: readonly T[]) {
+function threadGroups<T extends Grouped>(threads: readonly T[]) {
   const groups = new Map<string, T[]>();
   for (const thread of threads) {
     if (!thread.group) continue;
@@ -30,38 +31,57 @@ export function threadGroups<T extends Grouped>(threads: readonly T[]) {
   return groups;
 }
 
-// Each block takes its highest member's position in the shelf order. With `groupsFirst`, the
-// blocks keep that order but list before every ungrouped thread. Pinned keeps the order of its
-// pins, and Settled the order it pages in, so neither asks for it.
+// Each root group tree takes its highest member's position in the shelf order, with nested
+// sub-groups kept immediately beneath their parent group. With `groupsFirst`, the blocks keep that
+// order but list before every ungrouped thread. Pinned keeps the order of its pins, and Settled
+// the order it pages in, so neither asks for it.
 export function adjacentGroupMembers<T extends Grouped>(
   threads: readonly T[],
   groupsFirst = false,
 ): readonly T[] {
-  const groups = threadGroups(threads);
-  if (groups.size === 0) return threads;
-  if (groupsFirst)
-    return [...groups.values()].flat().concat(threads.filter((thread) => !thread.group));
+  const tree = buildThreadGroupTree(threads);
+  if (tree.rootGroupIds.length === 0) return threads;
+  if (groupsFirst) {
+    const grouped: T[] = [];
+    for (const rootId of tree.rootGroupIds) {
+      grouped.push(...tree.nodesById.get(rootId)!.allMembers);
+    }
+    return grouped.concat(threads.filter((thread) => !thread.group));
+  }
+  const emittedRoots = new Set<string>();
   const result: T[] = [];
   for (const thread of threads) {
-    if (!thread.group) result.push(thread);
-    else {
-      const members = groups.get(thread.group.id);
-      if (members) result.push(...members);
-      groups.delete(thread.group.id);
+    if (!thread.group) {
+      result.push(thread);
+      continue;
     }
+    const rootId = rootGroupIdOf(tree, thread.group.id);
+    if (emittedRoots.has(rootId)) continue;
+    emittedRoots.add(rootId);
+    const rootNode = tree.nodesById.get(rootId);
+    if (rootNode) result.push(...rootNode.allMembers);
   }
   return result;
 }
 
-// A pinned member keeps the whole group in Pinned. Snoozed and settled members are not passed in:
-// those decisions stay per thread.
+// A pinned member keeps its whole root group tree in Pinned. Snoozed and settled members are not
+// passed in: those decisions stay per thread.
 export function placePinnedGroups<T extends Grouped>(pinned: T[], active: T[]) {
-  const pinnedGroups = new Set<string>();
-  for (const thread of pinned) if (thread.group) pinnedGroups.add(thread.group.id);
-  if (pinnedGroups.size === 0) return;
+  if (pinned.length === 0 || active.length === 0) return;
+  const tree = buildThreadGroupTree([...pinned, ...active]);
+  if (tree.rootGroupIds.length === 0) return;
+  const pinnedRoots = new Set<string>();
+  for (const thread of pinned) {
+    if (thread.group) pinnedRoots.add(rootGroupIdOf(tree, thread.group.id));
+  }
+  if (pinnedRoots.size === 0) return;
   const stay: T[] = [];
   for (const thread of active.splice(0)) {
-    (thread.group && pinnedGroups.has(thread.group.id) ? pinned : stay).push(thread);
+    const isPinnedRoot =
+      thread.group !== null &&
+      thread.group !== undefined &&
+      pinnedRoots.has(rootGroupIdOf(tree, thread.group.id));
+    (isPinnedRoot ? pinned : stay).push(thread);
   }
   active.push(...stay);
 }
@@ -258,10 +278,25 @@ type Listed = Grouped & {
  * whose members have all settled is left out; reopen it to add threads again.
  */
 function listedThreadGroups(threads: readonly Listed[]): ThreadGroup[] {
-  // A member that joined from an older client may lack the icon.
+  // A member that joined from an older client may lack the icon or parentGroupId.
   return [...threadGroups(threads.filter((thread) => thread.archivedAt === null)).values()]
     .filter((members) => members.some((thread) => thread.settledOverride !== "settled"))
-    .map((members) => (members.find((thread) => thread.group?.icon) ?? members[0]!).group!)
+    .map((members): ThreadGroup => {
+      const base = members[0]!.group!;
+      const icon = members.find((thread) => thread.group?.icon)?.group?.icon;
+      const parentGroupId =
+        members.find((thread) => thread.group?.parentGroupId != null)?.group?.parentGroupId ??
+        base.parentGroupId;
+      const pinned =
+        parentGroupId != null && members.some((thread) => thread.group?.pinned === true);
+      return {
+        id: base.id,
+        name: base.name,
+        ...(icon ? { icon } : {}),
+        ...(parentGroupId !== undefined ? { parentGroupId } : {}),
+        ...(pinned ? { pinned: true } : {}),
+      };
+    })
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -275,7 +310,10 @@ export function createListedThreadGroupsCache() {
   return (threads: readonly Listed[]) => {
     const groups = listedThreadGroups(threads);
     const key = groups
-      .map((group) => `${group.id}\u0000${group.name}\u0000${JSON.stringify(group.icon ?? null)}`)
+      .map(
+        (group) =>
+          `${group.id}\u0000${group.name}\u0000${group.parentGroupId ?? ""}\u0000${group.pinned === true ? "1" : "0"}\u0000${JSON.stringify(group.icon ?? null)}`,
+      )
       .join("\n");
     if (key !== previousKey) {
       previous = groups;

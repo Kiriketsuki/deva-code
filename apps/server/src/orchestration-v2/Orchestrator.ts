@@ -8,6 +8,9 @@ import type {
   ProjectId,
   ServerSettings as ServerSettingsValue,
   ThreadGroup,
+  ThreadGroupId,
+  ThreadGroupParentValidationError,
+  ThreadHierarchyParentValidationError,
 } from "@deva/contracts";
 import {
   latestExecutedRun,
@@ -16,7 +19,16 @@ import {
   runRanAfter,
   usageLimitBlockedRun,
 } from "@deva/shared/orchestrationV2ThreadError";
-import { isListedThreadLineage, sameThreadGroup, threadIssueKeysEqual } from "@deva/contracts";
+import {
+  isListedThreadLineage,
+  resolvePromotedParent,
+  sameThreadGroup,
+  THREAD_GROUP_MAX_DEPTH,
+  THREAD_HIERARCHY_MAX_DEPTH,
+  threadIssueKeysEqual,
+  validateThreadGroupParent,
+  validateThreadHierarchyParent,
+} from "@deva/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@deva/source-control-definitions/registry";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
@@ -746,6 +758,52 @@ export function threadHasUnfinishedWork(records: {
   );
 }
 
+function threadGroupParentErrorMessage(
+  reason: ThreadGroupParentValidationError,
+  groupId: string,
+  parentGroupId: string,
+): string {
+  switch (reason) {
+    case "self_cycle":
+      return `Thread group "${groupId}" cannot be its own parent.`;
+    case "parent_not_found":
+      return `Parent thread group "${parentGroupId}" was not found.`;
+    case "cycle":
+      return `Setting parent thread group "${parentGroupId}" on "${groupId}" would create a cycle.`;
+    case "max_depth_exceeded":
+      return `Thread group nesting cannot exceed depth ${THREAD_GROUP_MAX_DEPTH}.`;
+  }
+}
+
+function threadHierarchyParentErrorMessage(
+  reason: ThreadHierarchyParentValidationError,
+  threadId: ThreadId,
+  parentThreadId: ThreadId,
+): string {
+  switch (reason) {
+    case "self_cycle":
+      return `Thread ${threadId} cannot be its own hierarchy parent.`;
+    case "parent_not_found":
+      return `Hierarchy parent thread ${parentThreadId} was not found.`;
+    case "cycle":
+      return `Setting hierarchy parent ${parentThreadId} on ${threadId} would create a cycle.`;
+    case "max_depth_exceeded":
+      return `Thread hierarchy nesting cannot exceed depth ${THREAD_HIERARCHY_MAX_DEPTH}.`;
+  }
+}
+
+function withCanonicalParentGroupId(
+  group: ThreadGroup,
+  parentGroupId: ThreadGroupId | null | undefined,
+): ThreadGroup {
+  const { parentGroupId: _prev, pinned, ...rest } = group;
+  return {
+    ...rest,
+    ...(parentGroupId == null ? {} : { parentGroupId }),
+    ...(parentGroupId != null && pinned === true ? { pinned: true } : {}),
+  };
+}
+
 function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
   switch (command.type) {
     case "thread.create":
@@ -764,6 +822,8 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.active.reorder":
     case "thread.tag.set":
     case "thread.group.set":
+    case "thread.group-pin.set":
+    case "thread.hierarchy.set":
     case "thread.tool-overrides.set":
     case "thread.constitution-summary.set":
     case "thread.visit":
@@ -4683,11 +4743,130 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     // Clients hide groups while the setting is off. A thread one still asks to group starts ungrouped.
+    const threadGroupsEnabled = (yield* serverSettings.getSettings.pipe(Effect.orDie))
+      .threadGroupsEnabled;
+    const rawGroup = command.group !== undefined && threadGroupsEnabled ? command.group : undefined;
     const group =
-      command.group !== undefined &&
-      (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled
-        ? command.group
-        : undefined;
+      rawGroup === undefined
+        ? undefined
+        : withCanonicalParentGroupId(rawGroup, rawGroup.parentGroupId);
+    if (command.groupPinned === true) {
+      if (!threadGroupsEnabled) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Thread groups is off on this machine. Turn it on in its Settings.",
+        });
+      }
+      if (group === undefined) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Cannot pin a thread to its group without assigning a group.",
+        });
+      }
+    }
+    if (group !== undefined && group.parentGroupId != null) {
+      const groupTopology = yield* projectionStore
+        .listLiveThreadGroupTopology()
+        .pipe(mapDispatchError(command));
+      const groupValidation = validateThreadGroupParent({
+        groupId: group.id,
+        parentGroupId: group.parentGroupId,
+        groups: groupTopology,
+      });
+      if (!groupValidation.ok) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: threadGroupParentErrorMessage(
+            groupValidation.reason,
+            group.id,
+            group.parentGroupId,
+          ),
+        });
+      }
+    }
+    const lineage: OrchestrationV2AppThread["lineage"] = {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: command.threadId,
+      ...(command.workflowRun === undefined ? {} : { workflowStep: true }),
+    };
+    if (command.groupPinned === true && !isListedThreadLineage(lineage)) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Only listed threads can be pinned in a group.",
+      });
+    }
+    const hierarchyParentThreadId = command.hierarchyParentThreadId ?? null;
+    const hierarchyRole = command.hierarchyRole ?? null;
+    if (
+      (hierarchyParentThreadId !== null || hierarchyRole !== null) &&
+      !isListedThreadLineage(lineage)
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Only listed threads can participate in thread hierarchy.",
+      });
+    }
+    if (hierarchyParentThreadId !== null) {
+      if (hierarchyParentThreadId === command.threadId) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: threadHierarchyParentErrorMessage(
+            "self_cycle",
+            command.threadId,
+            hierarchyParentThreadId,
+          ),
+        });
+      }
+      const parentThread = yield* findThread(hierarchyParentThreadId);
+      if (parentThread === null || parentThread.deletedAt !== null) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: threadHierarchyParentErrorMessage(
+            "parent_not_found",
+            command.threadId,
+            hierarchyParentThreadId,
+          ),
+        });
+      }
+      if (!isListedThreadLineage(parentThread.lineage)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Hierarchy parent thread must be a listed thread.",
+        });
+      }
+      const liveParents = yield* projectionStore
+        .listLiveHierarchyParents()
+        .pipe(mapDispatchError(command));
+      const parentsMap = new Map<ThreadId, ThreadId | null>(liveParents);
+      if (!parentsMap.has(hierarchyParentThreadId)) {
+        parentsMap.set(hierarchyParentThreadId, parentThread.hierarchyParentThreadId ?? null);
+      }
+      const hierarchyValidation = validateThreadHierarchyParent({
+        threadId: command.threadId,
+        parentThreadId: hierarchyParentThreadId,
+        parents: parentsMap,
+      });
+      if (!hierarchyValidation.ok) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: threadHierarchyParentErrorMessage(
+            hierarchyValidation.reason,
+            command.threadId,
+            hierarchyParentThreadId,
+          ),
+        });
+      }
+    }
     const initializedConstitution =
       command.constitution === undefined
         ? undefined
@@ -4719,6 +4898,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
       ...(constitutionSummary === undefined ? {} : { constitutionSummary }),
       ...(group === undefined ? {} : { group }),
+      ...(command.groupPinned === true ? { groupPinnedAt: now } : {}),
+      ...(hierarchyParentThreadId === null ? {} : { hierarchyParentThreadId }),
+      ...(hierarchyRole === null ? {} : { hierarchyRole }),
       activeProviderThreadId: null,
       pullRequests:
         command.reviewPullRequest === undefined
@@ -4739,12 +4921,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? {}
         : { delegatedFrom: command.delegatedFrom }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
-      lineage: {
-        parentThreadId: null,
-        relationshipToParent: null,
-        rootThreadId: command.threadId,
-        ...(command.workflowRun === undefined ? {} : { workflowStep: true }),
-      },
+      lineage,
       forkedFrom: null,
       createdAt: now,
       updatedAt: now,
@@ -4999,6 +5176,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.pin.reorder"
           | "thread.tag.set"
           | "thread.group.set"
+          | "thread.group-pin.set"
+          | "thread.hierarchy.set"
           | "thread.tool-overrides.set"
           | "thread.constitution-summary.set"
           | "thread.active.reorder"
@@ -5097,6 +5276,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
     }
+    let resolvedNextGroup: ThreadGroup | null | undefined;
+    let emptiedGroupPromotion:
+      | {
+          readonly emptiedGroupId: ThreadGroupId;
+          readonly promotedParentGroupId: ThreadGroupId | null;
+        }
+      | undefined;
     if (command.type === "thread.group.set") {
       // Older clients drop the icon, so the membership check reads only id and name.
       const sameGroup = (group: ThreadGroup | null | undefined) =>
@@ -5106,7 +5292,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: "Thread groups is off on this machine. Turn it on in its Settings → Labs.",
+          cause: "Thread groups is off on this machine. Turn it on in its Settings.",
         });
       }
       if (command.expectedGroup !== undefined && !sameGroup(command.expectedGroup)) {
@@ -5126,7 +5312,167 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "Group monograms must contain at most two characters.",
         });
       }
-      if (sameThreadGroup(command.group, thread.group)) return;
+      const canonicalInputGroup =
+        command.group === null
+          ? null
+          : withCanonicalParentGroupId(command.group, command.group.parentGroupId);
+      if (sameThreadGroup(canonicalInputGroup, thread.group)) return;
+      const oldGroup = thread.group ?? null;
+      const groupTopology = yield* projectionStore
+        .listLiveThreadGroupTopology()
+        .pipe(mapDispatchError(command));
+      const oldGroupEmptied =
+        oldGroup !== null &&
+        command.group?.id !== oldGroup.id &&
+        (groupTopology.get(oldGroup.id)?.memberCount ?? 0) <= 1;
+      const promotedParentForOldGroup = oldGroupEmptied
+        ? resolvePromotedParent(oldGroup.id, groupTopology, new Set([oldGroup.id]))
+        : null;
+      if (command.group === null) {
+        resolvedNextGroup = null;
+      } else if (oldGroupEmptied && command.group.parentGroupId === oldGroup.id) {
+        // Sole member moving into one of its own child sub-groups: promote that sub-group too.
+        if (!groupTopology.has(command.group.id)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: threadGroupParentErrorMessage("parent_not_found", command.group.id, oldGroup.id),
+          });
+        }
+        resolvedNextGroup = withCanonicalParentGroupId(command.group, promotedParentForOldGroup);
+      } else {
+        resolvedNextGroup = withCanonicalParentGroupId(command.group, command.group.parentGroupId);
+      }
+      if (resolvedNextGroup !== null && resolvedNextGroup.parentGroupId != null) {
+        const effectiveGroups = new Map(groupTopology);
+        if (oldGroupEmptied) {
+          effectiveGroups.delete(oldGroup.id);
+        }
+        const validation = validateThreadGroupParent({
+          groupId: resolvedNextGroup.id,
+          parentGroupId: resolvedNextGroup.parentGroupId,
+          groups: effectiveGroups,
+        });
+        if (!validation.ok) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: threadGroupParentErrorMessage(
+              validation.reason,
+              resolvedNextGroup.id,
+              resolvedNextGroup.parentGroupId,
+            ),
+          });
+        }
+      }
+      if (oldGroupEmptied) {
+        emptiedGroupPromotion = {
+          emptiedGroupId: oldGroup.id,
+          promotedParentGroupId: promotedParentForOldGroup,
+        };
+      }
+    }
+    if (command.type === "thread.group-pin.set") {
+      if (command.pinned) {
+        if (!isListedThreadLineage(thread.lineage)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Only listed threads can be pinned in a group.",
+          });
+        }
+        if (!(yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Thread groups is off on this machine. Turn it on in its Settings.",
+          });
+        }
+        if (thread.group == null) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Cannot pin an ungrouped thread to a group.",
+          });
+        }
+      }
+      if ((thread.groupPinnedAt != null) === command.pinned) return;
+    }
+    if (command.type === "thread.hierarchy.set") {
+      if (!isListedThreadLineage(thread.lineage)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Only listed threads can participate in thread hierarchy.",
+        });
+      }
+      const currentParent = thread.hierarchyParentThreadId ?? null;
+      if (
+        command.expectedParentThreadId !== undefined &&
+        command.expectedParentThreadId !== currentParent
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The thread hierarchy parent changed. Review the hierarchy and try again.",
+        });
+      }
+      const nextParent =
+        command.parentThreadId === undefined ? currentParent : command.parentThreadId;
+      const currentRole = thread.hierarchyRole ?? null;
+      const nextRole = command.role === undefined ? currentRole : command.role;
+      if (nextParent === currentParent && nextRole === currentRole) return;
+      if (nextParent !== null && nextParent !== currentParent) {
+        if (nextParent === command.threadId) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: threadHierarchyParentErrorMessage("self_cycle", command.threadId, nextParent),
+          });
+        }
+        const parentThread = yield* findThread(nextParent);
+        if (parentThread === null || parentThread.deletedAt !== null) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: threadHierarchyParentErrorMessage(
+              "parent_not_found",
+              command.threadId,
+              nextParent,
+            ),
+          });
+        }
+        if (!isListedThreadLineage(parentThread.lineage)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Hierarchy parent thread must be a listed thread.",
+          });
+        }
+        const liveParents = yield* projectionStore
+          .listLiveHierarchyParents()
+          .pipe(mapDispatchError(command));
+        const parentsMap = new Map<ThreadId, ThreadId | null>(liveParents);
+        if (!parentsMap.has(nextParent)) {
+          parentsMap.set(nextParent, parentThread.hierarchyParentThreadId ?? null);
+        }
+        const validation = validateThreadHierarchyParent({
+          threadId: command.threadId,
+          parentThreadId: nextParent,
+          parents: parentsMap,
+        });
+        if (!validation.ok) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: threadHierarchyParentErrorMessage(
+              validation.reason,
+              command.threadId,
+              nextParent,
+            ),
+          });
+        }
+      }
     }
     if (
       command.type === "thread.metadata.update" &&
@@ -5669,10 +6015,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       snoozedUntil = parsedSnoozedUntil.value;
     }
     let groupSnoozedUntil: DateTime.Utc | null = null;
+    const snoozeTargetGroup =
+      command.type === "thread.group.set"
+        ? resolvedNextGroup === undefined
+          ? command.group
+          : resolvedNextGroup
+        : null;
     if (
       command.type === "thread.group.set" &&
-      command.group !== null &&
-      command.group.id !== thread.group?.id &&
+      snoozeTargetGroup !== null &&
+      snoozeTargetGroup.id !== thread.group?.id &&
       thread.archivedAt === null &&
       thread.pinnedAt == null &&
       thread.settledOverride !== "settled" &&
@@ -5682,7 +6034,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // Only listed members count: older subagents still carry their parent's group, and
       // nothing snoozes them, a side chat or a workflow step.
       const members = (yield* projectionStore
-        .getShellSnapshot({ location: "active", unsettledOnly: true, groupId: command.group.id })
+        .getShellSnapshot({
+          location: "active",
+          unsettledOnly: true,
+          groupId: snoozeTargetGroup.id,
+        })
         .pipe(mapDispatchError(command))).threads.filter((member) =>
         isListedThreadLineage(member.lineage),
       );
@@ -5873,12 +6229,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             return thread;
           }
           return { ...thread, constitutionSummary: command.constitutionSummary };
-        case "thread.group.set":
+        case "thread.group.set": {
+          const nextGroup = resolvedNextGroup === undefined ? command.group : resolvedNextGroup;
+          const groupChanged = nextGroup === null || thread.group?.id !== nextGroup.id;
+          const nextGroupPinnedAt = groupChanged ? { groupPinnedAt: null } : {};
           return groupSnoozedUntil === null
-            ? { ...thread, group: command.group }
+            ? { ...thread, group: nextGroup, ...nextGroupPinnedAt }
             : {
                 ...thread,
-                group: command.group,
+                group: nextGroup,
+                ...nextGroupPinnedAt,
                 snoozedUntil: groupSnoozedUntil,
                 limitRecovery: thread.limitRecovery
                   ? { ...thread.limitRecovery, snooze: false }
@@ -5886,6 +6246,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 snoozedAt: now,
                 updatedAt: now,
               };
+        }
+        case "thread.group-pin.set": {
+          return {
+            ...thread,
+            groupPinnedAt: command.pinned ? now : null,
+          };
+        }
+        case "thread.hierarchy.set": {
+          const nextParent =
+            command.parentThreadId === undefined
+              ? (thread.hierarchyParentThreadId ?? null)
+              : command.parentThreadId;
+          const nextRole =
+            command.role === undefined ? (thread.hierarchyRole ?? null) : command.role;
+          return {
+            ...thread,
+            ...(command.parentThreadId === undefined && thread.hierarchyParentThreadId === undefined
+              ? {}
+              : { hierarchyParentThreadId: nextParent }),
+            ...(command.role === undefined && thread.hierarchyRole === undefined
+              ? {}
+              : { hierarchyRole: nextRole }),
+          };
+        }
         case "thread.tag.set": {
           const current = thread.tags ?? [];
           return {
@@ -6437,9 +6821,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.active-reordered" as const;
         case "thread.tag.set":
           return "thread.tags-updated" as const;
-        // Like a tag, a group is organization and not activity. Older clients decode this event.
+        // Like a tag, group and hierarchy changes are organization and not activity. Older clients decode this event.
         case "thread.group.set":
         case "thread.constitution-summary.set":
+        case "thread.group-pin.set":
+        case "thread.hierarchy.set":
           return "thread.tags-updated" as const;
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
@@ -6479,6 +6865,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: updatedThread,
     });
+    if (emptiedGroupPromotion !== undefined) {
+      const childMemberIds = yield* projectionStore
+        .listLiveChildGroupMemberThreadIds(emptiedGroupPromotion.emptiedGroupId)
+        .pipe(mapDispatchError(command));
+      const emitPromotion = emit(events, command);
+      for (const memberId of childMemberIds) {
+        if (memberId === command.threadId) continue;
+        const member = yield* findThread(memberId);
+        if (
+          member === null ||
+          member.deletedAt !== null ||
+          member.group == null ||
+          member.group.parentGroupId !== emptiedGroupPromotion.emptiedGroupId
+        ) {
+          continue;
+        }
+        yield* emitPromotion({
+          type: "thread.tags-updated",
+          threadId: member.id,
+          providerInstanceId: member.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...member,
+            group: withCanonicalParentGroupId(
+              member.group,
+              emptiedGroupPromotion.promotedParentGroupId,
+            ),
+          },
+        });
+      }
+    }
 
     if (
       command.type === "thread.model-selection.set" &&
@@ -18281,7 +18698,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 (cause) => new OrchestratorProjectionError({ threadId: deletion.threadId, cause }),
               ),
             );
-          return yield* mapDispatchError(command)(
+          const plan = yield* mapDispatchError(command)(
             planThreadDeletion({
               command: deletion,
               projection,
@@ -18292,6 +18709,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               idAllocator,
             }),
           );
+          return { plan, thread: projection.thread };
         });
         // Checked under the thread lock: a message sent since the client looked keeps the thread.
         if (command.onlyIfUnused === true) {
@@ -18306,8 +18724,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             return { events: [], effects: [] };
           }
         }
-        // The dispatch wrapper holds each cascaded thread's lock, so none can commit after this plan.
-        const plans = [
+        // The dispatch wrapper holds each cascaded and promoted thread's lock, so none can commit after this plan.
+        const deletionEntries = [
           yield* planDeletion(command),
           ...(yield* Effect.forEach(cascadeIds, (threadId) =>
             planDeletion({
@@ -18317,9 +18735,115 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
           )),
         ];
+        const deletedThreadIds = new Set<ThreadId>([command.threadId, ...cascadeIds]);
+        const promotedThreads = new Map<ThreadId, OrchestrationV2AppThread>();
+
+        // Promote surviving hierarchy children to nearest surviving ancestor; never cascade-delete them.
+        const liveHierarchyParents = yield* projectionStore
+          .listLiveHierarchyParents()
+          .pipe(mapDispatchError(command));
+        const hierarchyChildIdSet = new Set<ThreadId>();
+        for (const deletedId of deletedThreadIds) {
+          const childIds = yield* projectionStore
+            .listLiveHierarchyChildThreadIds(deletedId)
+            .pipe(mapDispatchError(command));
+          for (const childId of childIds) {
+            if (!deletedThreadIds.has(childId)) hierarchyChildIdSet.add(childId);
+          }
+        }
+        const resolveLiveListedHierarchyAncestor = Effect.fnUntraced(function* (
+          startingParentId: ThreadId | null | undefined,
+        ): Effect.fn.Return<ThreadId | null, OrchestratorV2Error> {
+          const skipped = new Set<ThreadId>(deletedThreadIds);
+          let candidate = resolvePromotedParent(startingParentId, liveHierarchyParents, skipped);
+          while (candidate !== null) {
+            const ancestor = yield* findThread(candidate);
+            if (
+              ancestor !== null &&
+              ancestor.deletedAt === null &&
+              isListedThreadLineage(ancestor.lineage)
+            ) {
+              return candidate;
+            }
+            skipped.add(candidate);
+            candidate = resolvePromotedParent(
+              ancestor?.hierarchyParentThreadId ?? liveHierarchyParents.get(candidate) ?? null,
+              liveHierarchyParents,
+              skipped,
+            );
+          }
+          return null;
+        });
+        for (const childId of [...hierarchyChildIdSet].toSorted()) {
+          const child = promotedThreads.get(childId) ?? (yield* findThread(childId));
+          if (child === null || child.deletedAt !== null) continue;
+          const currentParent = child.hierarchyParentThreadId ?? null;
+          if (currentParent === null || !deletedThreadIds.has(currentParent)) continue;
+          const promotedParent = yield* resolveLiveListedHierarchyAncestor(currentParent);
+          promotedThreads.set(childId, { ...child, hierarchyParentThreadId: promotedParent });
+        }
+
+        // Promote surviving child sub-groups of any group emptied by this deletion.
+        const deletedGroupCounts = new Map<ThreadGroupId, number>();
+        for (const entry of deletionEntries) {
+          const groupId = entry.thread.group?.id;
+          if (groupId !== undefined) {
+            deletedGroupCounts.set(groupId, (deletedGroupCounts.get(groupId) ?? 0) + 1);
+          }
+        }
+        if (deletedGroupCounts.size > 0) {
+          const groupTopology = yield* projectionStore
+            .listLiveThreadGroupTopology()
+            .pipe(mapDispatchError(command));
+          const emptiedGroupIds = new Set<ThreadGroupId>();
+          for (const [groupId, deletedCount] of deletedGroupCounts) {
+            const entry = groupTopology.get(groupId);
+            if (entry !== undefined && deletedCount >= entry.memberCount) {
+              emptiedGroupIds.add(groupId);
+            }
+          }
+          for (const emptiedGroupId of [...emptiedGroupIds].toSorted()) {
+            const promotedParentGroupId = resolvePromotedParent(
+              emptiedGroupId,
+              groupTopology,
+              emptiedGroupIds,
+            );
+            const childMemberIds = yield* projectionStore
+              .listLiveChildGroupMemberThreadIds(emptiedGroupId)
+              .pipe(mapDispatchError(command));
+            for (const memberId of childMemberIds) {
+              if (deletedThreadIds.has(memberId)) continue;
+              const member = promotedThreads.get(memberId) ?? (yield* findThread(memberId));
+              if (
+                member === null ||
+                member.deletedAt !== null ||
+                member.group == null ||
+                member.group.parentGroupId !== emptiedGroupId
+              ) {
+                continue;
+              }
+              promotedThreads.set(memberId, {
+                ...member,
+                group: withCanonicalParentGroupId(member.group, promotedParentGroupId),
+              });
+            }
+          }
+        }
+
+        const emitPromotion = emit(events, command);
+        for (const promoted of promotedThreads.values()) {
+          yield* emitPromotion({
+            type: "thread.tags-updated",
+            threadId: promoted.id,
+            providerInstanceId: promoted.providerInstanceId,
+            occurredAt: now,
+            payload: promoted,
+          });
+        }
+        const promotionEvents = yield* Ref.get(events);
         return {
-          events: plans.flatMap((plan) => plan.events),
-          effects: plans.flatMap((plan) => plan.effects),
+          events: [...deletionEntries.flatMap((entry) => entry.plan.events), ...promotionEvents],
+          effects: deletionEntries.flatMap((entry) => entry.plan.effects),
           // A continuation would hold off the purge, and a late title would bring text back.
           // A start still opening its session would attach it after the detach above ran.
           cancelUnsettledEffects: {
@@ -18375,6 +18899,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.active.reorder":
       case "thread.tag.set":
       case "thread.group.set":
+      case "thread.group-pin.set":
+      case "thread.hierarchy.set":
       case "thread.tool-overrides.set":
       case "thread.constitution-summary.set":
       case "thread.mark-unread":
@@ -18883,10 +19409,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (command.type === "run.interrupt" && command.allowAlreadySettled === true) ||
           command.type === "subagent.stop" ||
           command.type === "queued-run.reorder" ||
-          // A group the thread already has changes nothing; a launch claims its command id this way.
+          // A group or hierarchy state the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
           // Stale constitution summary revisions produce no event.
           command.type === "thread.constitution-summary.set" ||
+          command.type === "thread.group-pin.set" ||
+          command.type === "thread.hierarchy.set" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({
@@ -19196,10 +19724,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* ensureLaunchWorktree(command);
     }
+    const withSortedThreadLocks = <A, E, R>(
+      threadIds: ReadonlyArray<ThreadId>,
+      effect: Effect.Effect<A, E, R>,
+    ): Effect.Effect<A, E, R> =>
+      [...new Set(threadIds)]
+        .toSorted()
+        .reduceRight((locked, id) => threadDispatch.withLock(id, locked), effect);
+
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
       dispatchWithReceiptEffect(command),
     );
+    if (
+      command.type === "thread.create" &&
+      (command.group !== undefined || command.hierarchyParentThreadId != null)
+    ) {
+      const lockIds =
+        command.hierarchyParentThreadId == null
+          ? [command.threadId]
+          : [command.threadId, command.hierarchyParentThreadId];
+      const locked = withSortedThreadLocks(lockIds, dispatchWithReceiptEffect(command));
+      const wrapped =
+        command.importedNativeThread === undefined
+          ? locked
+          : nativeImportLocks.withLock(
+              nativeImportProviderThreadId(
+                command.modelSelection.instanceId,
+                command.importedNativeThread.ref,
+              ),
+              locked,
+            );
+      return yield* threadDispatch.withTopologyLock(wrapped);
+    }
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
       // Separate app thread locks cannot serialize the check and write of a shared provider ID.
       return yield* nativeImportLocks.withLock(
@@ -19208,6 +19765,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.importedNativeThread.ref,
         ),
         dispatch,
+      );
+    }
+    if (command.type === "thread.group.set") {
+      return yield* threadDispatch.withTopologyLock(
+        Effect.gen(function* () {
+          const current = yield* findThread(command.threadId);
+          const oldGroup = current?.group ?? null;
+          let extraLockIds: ReadonlyArray<ThreadId> = [];
+          if (oldGroup !== null && command.group?.id !== oldGroup.id) {
+            const topology = yield* projectionStore
+              .listLiveThreadGroupTopology()
+              .pipe(mapDispatchError(command));
+            if ((topology.get(oldGroup.id)?.memberCount ?? 0) <= 1) {
+              extraLockIds = yield* projectionStore
+                .listLiveChildGroupMemberThreadIds(oldGroup.id)
+                .pipe(mapDispatchError(command));
+            }
+          }
+          return yield* withSortedThreadLocks(
+            [command.threadId, ...extraLockIds],
+            dispatchWithReceiptEffect(command),
+          );
+        }),
+      );
+    }
+    if (command.type === "thread.hierarchy.set") {
+      const lockIds =
+        command.parentThreadId == null
+          ? [command.threadId]
+          : [command.threadId, command.parentThreadId];
+      return yield* threadDispatch.withTopologyLock(
+        withSortedThreadLocks(lockIds, dispatchWithReceiptEffect(command)),
       );
     }
     // A fork holds its source's lock, so a source deletion and its fork never interleave. A
@@ -19224,17 +19813,61 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? dispatch
         : threadDispatch.withLock(command.sourceThreadId, dispatch);
     }
-    if (
-      command.type === "thread.delete" ||
-      command.type === "thread.archive" ||
-      command.type === "thread.unarchive"
-    ) {
-      const cascade = threadDispatch.withLock(
+    if (command.type === "thread.delete") {
+      // Strict lock order: withDeletionLock -> withTopologyLock -> cascade locks -> sorted promoted thread locks.
+      return yield* threadDispatch.withDeletionLock(
+        threadDispatch.withTopologyLock(
+          Effect.gen(function* () {
+            const cascadeIds = yield* liveDeletionCascadeIds(command.threadId);
+            const deletedIds = [command.threadId, ...cascadeIds];
+            const deletedSet = new Set<ThreadId>(deletedIds);
+            const promotedLockIds = new Set<ThreadId>();
+            const deletedGroupCounts = new Map<ThreadGroupId, number>();
+            for (const id of deletedIds) {
+              const childIds = yield* projectionStore
+                .listLiveHierarchyChildThreadIds(id)
+                .pipe(mapDispatchError(command));
+              for (const childId of childIds) {
+                if (!deletedSet.has(childId)) promotedLockIds.add(childId);
+              }
+              const threadRow = yield* findThread(id);
+              const groupId = threadRow?.group?.id;
+              if (groupId !== undefined) {
+                deletedGroupCounts.set(groupId, (deletedGroupCounts.get(groupId) ?? 0) + 1);
+              }
+            }
+            if (deletedGroupCounts.size > 0) {
+              const groupTopology = yield* projectionStore
+                .listLiveThreadGroupTopology()
+                .pipe(mapDispatchError(command));
+              for (const [groupId, deletedCount] of deletedGroupCounts) {
+                const entry = groupTopology.get(groupId);
+                if (entry === undefined || deletedCount < entry.memberCount) continue;
+                const memberIds = yield* projectionStore
+                  .listLiveChildGroupMemberThreadIds(groupId)
+                  .pipe(mapDispatchError(command));
+                for (const memberId of memberIds) {
+                  if (!deletedSet.has(memberId)) promotedLockIds.add(memberId);
+                }
+              }
+            }
+            const withPromotedLocks = withSortedThreadLocks(
+              [...promotedLockIds],
+              dispatchWithReceiptEffect(command, cascadeIds),
+            );
+            // Ancestor-first order for deletion cascade keeps compatibility with withSubagentParentLock.
+            return yield* deletedIds.reduceRight(
+              (locked, id) => threadDispatch.withLock(id, locked),
+              withPromotedLocks,
+            );
+          }),
+        ),
+      );
+    }
+    if (command.type === "thread.archive" || command.type === "thread.unarchive") {
+      return yield* threadDispatch.withLock(
         command.threadId,
-        (command.type === "thread.delete"
-          ? liveDeletionCascadeIds(command.threadId)
-          : liveSideChatIds(command.threadId)
-        ).pipe(
+        liveSideChatIds(command.threadId).pipe(
           Effect.flatMap((cascadeIds) =>
             // reduceRight takes the first id's lock first, so ancestors lock before descendants.
             cascadeIds.reduceRight(
@@ -19244,9 +19877,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         ),
       );
-      return yield* command.type === "thread.delete"
-        ? threadDispatch.withDeletionLock(cascade)
-        : cascade;
     }
     // Taken before the lineage read, so a message whose read yields keeps its
     // place ahead of later messages to the same thread.

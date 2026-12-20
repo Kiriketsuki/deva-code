@@ -5,6 +5,7 @@ import {
   ProviderDriverKind,
   type RunId,
   idleCompactionOf,
+  isListedThreadLineage,
   isProviderAvailable,
   MessageId,
   type ModelSelection,
@@ -1140,7 +1141,14 @@ function listItemFromShell(
     ...threadSettlement(shell),
     ...threadSnooze(shell, nowMs),
     pinned: shell.pinnedAt != null,
+    ...(scope.threadGroups === true && shell.groupPinnedAt != null
+      ? { groupPinnedAt: DateTime.formatIso(shell.groupPinnedAt) }
+      : {}),
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
+    ...(shell.hierarchyParentThreadId == null
+      ? {}
+      : { hierarchyParentThreadId: shell.hierarchyParentThreadId }),
+    ...(shell.hierarchyRole == null ? {} : { hierarchyRole: shell.hierarchyRole }),
     ...threadBackgroundWork(shell),
     waitingForInput: shell.pendingRuntimeRequest !== null,
     parentThreadId: shell.lineage.parentThreadId,
@@ -1244,7 +1252,16 @@ function threadDetail(
     ...threadSettlement(projection.thread),
     ...threadSnooze(shell, nowMs),
     ...(shell.pinnedAt != null ? { pinned: true } : {}),
+    ...(scope.threadGroups === true && projection.thread.groupPinnedAt != null
+      ? { groupPinnedAt: DateTime.formatIso(projection.thread.groupPinnedAt) }
+      : {}),
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
+    ...(projection.thread.hierarchyParentThreadId == null
+      ? {}
+      : { hierarchyParentThreadId: projection.thread.hierarchyParentThreadId }),
+    ...(projection.thread.hierarchyRole == null
+      ? {}
+      : { hierarchyRole: projection.thread.hierarchyRole }),
     ...(backgroundWork.blockedOnThreadWait ? { blockedOnThreadWait: true } : {}),
     ...(pendingBackgroundTasks.length === 0 ? {} : { pendingBackgroundTasks }),
     createdAt: DateTime.formatIso(projection.thread.createdAt),
@@ -3947,6 +3964,9 @@ const make = Effect.gen(function* () {
                   ...(parent.thread.linkOrigin === undefined
                     ? {}
                     : { linkOrigin: parent.thread.linkOrigin }),
+                  ...(isListedThreadLineage(parent.thread.lineage)
+                    ? { hierarchyParentThreadId: parent.thread.id }
+                    : {}),
                   ...(initialMessage === undefined ? {} : { initialMessage }),
                 })
                 .pipe(

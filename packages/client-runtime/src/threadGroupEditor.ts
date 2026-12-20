@@ -140,7 +140,9 @@ export function threadGroupEdits(draft: Draft, threads: readonly EnvironmentThre
   return threadGroupEditTargets(threads, draft.id).flatMap((thread) => {
     const live = thread.group!;
     const name = next.name === draft.originalName ? live.name : next.name;
-    const group = { ...(keepIcon ? live : next), name };
+    // An icon edit keeps the sub-group's parent and pin, so it does not move the group.
+    const { icon: _liveIcon, ...placement } = live;
+    const group = keepIcon ? { ...live, name } : { ...placement, ...next, name };
     return sameThreadGroup(live, group) ? [] : [{ thread, group }];
   });
 }

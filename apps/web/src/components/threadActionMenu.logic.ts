@@ -1,4 +1,4 @@
-import type { ContextMenuItem, KeybindingCommand, ThreadGroup } from "@deva/contracts";
+import type { ContextMenuItem, KeybindingCommand, ThreadGroup, ThreadId } from "@deva/contracts";
 import type { SnoozePreset } from "@deva/client-runtime/state/thread-settled";
 import { mSource, msg } from "gt-react";
 
@@ -7,11 +7,14 @@ import type { MessageResolver } from "../i18n/messages";
 export type ThreadActionMenuId =
   | "find"
   | "popout"
+  | "reveal-in-graph"
   | "new-thread-on-branch"
   | "turn-into-project"
   | "project-settings"
   | "pin"
   | "unpin"
+  | "pin-in-group"
+  | "unpin-in-group"
   | "settle"
   | "unsettle"
   | "auto-settle"
@@ -23,6 +26,9 @@ export type ThreadActionMenuId =
   | `snooze:${string}`
   | "unsnooze"
   | GroupMenuId
+  | "set-parent"
+  | `set-parent:${string}`
+  | "clear-parent"
   | "rename"
   | "regenerate-title"
   | "mark-unread"
@@ -113,8 +119,18 @@ export interface ThreadActionMenuState {
   /** False where no inline title editor is rendered, such as sidebar search results. */
   readonly canRename?: boolean;
   readonly grouped?: boolean;
+  /** True when the thread is pinned to the top of its current group or sub-group. */
+  readonly isGroupPinned?: boolean;
+  /** True when the thread's current group is a nested sub-group (`parentGroupId != null`). */
+  readonly isInSubgroup?: boolean;
   /** The groups this thread can join. */
   readonly groups?: ReadonlyArray<ThreadGroup>;
+  /** Server supports thread hierarchy & topology actions. */
+  readonly supportsTopology?: boolean;
+  /** True when the thread currently has an explicit `hierarchyParentThreadId`. */
+  readonly hasHierarchyParent?: boolean;
+  /** Valid organizational parent candidates on the same environment. */
+  readonly parentCandidates?: ReadonlyArray<{ readonly id: ThreadId; readonly title: string }>;
   readonly branch: string | null;
   readonly isPinned: boolean;
   readonly isSettled: boolean;
@@ -172,6 +188,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "organize",
     "hand-off",
     "popout",
+    "reveal-in-graph",
     "new-thread-on-branch",
     "project-settings",
     "mark-unread",
@@ -388,6 +405,25 @@ export function buildSidebarThreadMenuItems(
             : { id: "pin" as const, label: resolve(msg({ context: "verb, pin the thread" })`Pin`) },
         ]
       : []),
+    ...(state.grouped === true
+      ? [
+          state.isGroupPinned === true
+            ? {
+                id: "unpin-in-group" as const,
+                label:
+                  state.isInSubgroup === true
+                    ? resolve(msg("Unpin from sub-group"))
+                    : resolve(msg("Unpin from group")),
+              }
+            : {
+                id: "pin-in-group" as const,
+                label:
+                  state.isInSubgroup === true
+                    ? resolve(msg("Pin to top of sub-group"))
+                    : resolve(msg("Pin to top of group")),
+              },
+        ]
+      : []),
     ...(state.supports.snooze
       ? [
           state.isSnoozed
@@ -431,6 +467,25 @@ export function buildSidebarThreadMenuItems(
             ? [{ id: "ungroup" as const, label: resolve(msg("Remove from group")) }]
             : []),
         ]
+      : []),
+    ...(state.supportsTopology === true &&
+    state.parentCandidates &&
+    state.parentCandidates.length > 0
+      ? [
+          {
+            id: "set-parent" as const,
+            label: state.hasHierarchyParent
+              ? resolve(msg("Change parent thread"))
+              : resolve(msg("Set parent thread")),
+            children: state.parentCandidates.slice(0, 12).map((candidate) => ({
+              id: `set-parent:${candidate.id}` as const,
+              label: candidate.title,
+            })),
+          },
+        ]
+      : []),
+    ...(state.supportsTopology === true && state.hasHierarchyParent === true
+      ? [{ id: "clear-parent" as const, label: resolve(msg("Clear parent thread")) }]
       : []),
     ...(state.canMoveWorkspace
       ? [
@@ -499,6 +554,7 @@ export function buildSidebarThreadMenuItems(
             },
           ]
         : []),
+      { id: "reveal-in-graph" as const, label: resolve(msg("Reveal in graph")) },
       ...submenuOrSingle(
         {
           id: "hand-off",
@@ -559,6 +615,11 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
+    {
+      id: "reveal-in-graph" as const,
+      label: resolve(msg("Reveal in graph")),
+      icon: "network",
+    },
     ...(state.branch
       ? [
           {
@@ -573,6 +634,27 @@ export function buildThreadActionMenuItems(
           state.isPinned
             ? { id: "unpin" as const, label: resolve(msg("Unpin thread")), icon: "pin-off" }
             : { id: "pin" as const, label: resolve(msg("Pin thread")), icon: "pin" },
+        ]
+      : []),
+    ...(state.grouped === true
+      ? [
+          state.isGroupPinned === true
+            ? {
+                id: "unpin-in-group" as const,
+                label:
+                  state.isInSubgroup === true
+                    ? resolve(msg("Unpin from sub-group"))
+                    : resolve(msg("Unpin from group")),
+                icon: "pin-off",
+              }
+            : {
+                id: "pin-in-group" as const,
+                label:
+                  state.isInSubgroup === true
+                    ? resolve(msg("Pin to top of sub-group"))
+                    : resolve(msg("Pin to top of group")),
+                icon: "pin",
+              },
         ]
       : []),
     ...(state.supports.settlement
@@ -601,6 +683,32 @@ export function buildThreadActionMenuItems(
       : []),
     ...(state.grouped !== undefined
       ? buildGroupMenuItems({ grouped: state.grouped, groups: state.groups ?? [] }, resolve)
+      : []),
+    ...(state.supportsTopology === true &&
+    state.parentCandidates &&
+    state.parentCandidates.length > 0
+      ? [
+          {
+            id: "set-parent" as const,
+            label: state.hasHierarchyParent
+              ? resolve(msg("Change parent thread"))
+              : resolve(msg("Set parent thread")),
+            icon: "git-branch",
+            children: state.parentCandidates.slice(0, 12).map((candidate) => ({
+              id: `set-parent:${candidate.id}` as const,
+              label: candidate.title,
+            })),
+          },
+        ]
+      : []),
+    ...(state.supportsTopology === true && state.hasHierarchyParent === true
+      ? [
+          {
+            id: "clear-parent" as const,
+            label: resolve(msg("Clear parent thread")),
+            icon: "ungroup",
+          },
+        ]
       : []),
     {
       id: "rename",

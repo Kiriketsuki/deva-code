@@ -2,7 +2,7 @@ import { groupDraft, threadGroupEdits } from "@deva/client-runtime/thread-group-
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import { runAtomCommand } from "@deva/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
-import { threadGroupEditTargets, threadGroupName } from "@deva/client-runtime/state/thread-groups";
+import { threadGroupName } from "@deva/client-runtime/state/thread-groups";
 import { AuthOrchestrationOperateScope, type ThreadGroup } from "@deva/contracts";
 import * as Cause from "effect/Cause";
 import { getMessages, type M, msg, part, plural } from "gt-react-native";
@@ -12,11 +12,19 @@ import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { readEnvironmentScope } from "../../state/session";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
+import {
+  planRenameThreadGroup,
+  planToggleSubgroupPin,
+  planUngroupThreadGroup,
+  type ThreadGroupChange,
+} from "./threadGroupActions.logic";
+
+export { planRenameThreadGroup, planToggleSubgroupPin, planUngroupThreadGroup };
 
 // Native menus and prompts call these outside React, as the web dialog's actions do.
 
 type Thread = EnvironmentThreadShell;
-type GroupChange = { readonly thread: Thread; readonly group: ThreadGroup | null };
+type GroupChange = ThreadGroupChange;
 
 function liveThreads(): ReadonlyArray<Thread> {
   return appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
@@ -136,14 +144,69 @@ export function editThreadGroup(draft: ReturnType<typeof threadGroupDraft>, m: M
 }
 
 export function ungroupThreadGroup(group: ThreadGroup, m: M) {
-  if (!canChange(threadGroupEditTargets(liveThreads(), group.id), m)) return;
+  const preview = planUngroupThreadGroup(liveThreads(), group);
+  if (
+    !canChange(
+      preview.changes.map((entry) => entry.thread),
+      m,
+    )
+  )
+    return;
   Dialog.confirm({
     title: m(msg`Ungroup ${{ name: group.name }}?`),
-    message: m(msg("Threads stay in their current lists.")),
+    message:
+      preview.promotedChildCount > 0
+        ? m(
+            msg(
+              "Threads stay in their current lists. Direct sub-groups will be promoted one level.",
+            ),
+          )
+        : m(msg("Threads stay in their current lists.")),
     confirmText: m(msg("Ungroup threads")),
     onConfirm: () => {
-      const targets = threadGroupEditTargets(liveThreads(), group.id);
-      void setThreadGroups(targets.map((thread) => ({ thread, group: null })));
+      const { changes } = planUngroupThreadGroup(liveThreads(), group);
+      if (changes.length === 0) return;
+      void setThreadGroups(changes);
     },
+  });
+}
+
+/** Toggles pinning a nested sub-group to the top of its parent group. */
+export function toggleSubgroupPin(group: ThreadGroup, m: M) {
+  const changes = planToggleSubgroupPin(liveThreads(), group);
+  if (
+    changes.length === 0 ||
+    !canChange(
+      changes.map((entry) => entry.thread),
+      m,
+    )
+  )
+    return;
+  void setThreadGroups(changes);
+}
+
+/** Pins or unpins a grouped thread at the top of its current group or sub-group. */
+export function setThreadGroupPinned(input: Thread, pinned: boolean, m: M) {
+  const thread = liveThread(input);
+  if (!thread.group || !canChange([thread], m)) return;
+  void runAtomCommand(
+    appAtomRegistry,
+    threadEnvironment.setGroupPinned,
+    {
+      environmentId: thread.environmentId,
+      input: { threadId: thread.id, pinned },
+    },
+    { reportFailure: false },
+  ).then(async (result) => {
+    if (result._tag !== "Failure") return;
+    const resolvedM = await getMessages();
+    const error = Cause.squash(result.cause);
+    Dialog.alert(
+      pinned
+        ? resolvedM(msg("Could not pin thread to group"))
+        : resolvedM(msg("Could not unpin thread from group")),
+      (error instanceof Error ? errorDisplayMessage(error, resolvedM) : null) ??
+        resolvedM(msg("Check the connection and try again.")),
+    );
   });
 }
