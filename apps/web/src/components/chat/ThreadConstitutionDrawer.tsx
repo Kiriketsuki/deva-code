@@ -17,7 +17,6 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@deva/client-runtime/state/runtime";
-import { isThreadConstitutionRevisionConflictError } from "@deva/client-runtime/state/thread-constitution";
 import {
   findCustomRoleDefinition,
   hasRoleDefaultPromptChanged,
@@ -59,12 +58,13 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { OwnerMainMergePanel } from "./OwnerMainMergePanel";
 import { ThreadConstitutionAuthoritySection } from "./ThreadConstitutionAuthoritySection";
 import {
+  isThreadConstitutionRevisionConflictError,
   buildConstitutionPatch,
   constitutionDraftFrom,
   isConstitutionDraftDirty,
   isRoleSelectionChanged,
   type ConstitutionDraft,
-} from "./ThreadConstitutionDrawer.logic";
+} from "@deva/client-runtime/state/thread-constitution";
 import { ThreadConstitutionPromptSection } from "./ThreadConstitutionPromptSection";
 import { ThreadGovernanceFields } from "./ThreadGovernanceFields";
 import { resolveThreadRoleDescription, ThreadRolePicker } from "./ThreadRolePicker";

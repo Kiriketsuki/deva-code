@@ -1,4 +1,4 @@
-import { msg, T, useGT, useMessages, type Msg } from "gt-react-native";
+import { msg, T, useGT, useMessages } from "gt-react-native";
 import {
   GOVERNANCE_ROLE_DEFAULT_PROMPTS,
   GOVERNANCE_ROLE_IDS,
@@ -18,6 +18,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { View } from "react-native";
 
 import { AppText as Text, AppTextInput } from "../../../components/ui/AppText";
+import { ROLE_LABELS } from "../../../lib/threadRoleLabels";
 import { Button } from "../../../components/ui/Button";
 import { ListChoiceRow } from "../../../components/ui/ListChoiceRow";
 import { SettingsSection } from "./SettingsSection";
@@ -25,14 +26,6 @@ import { SettingsSwitchRow } from "./SettingsSwitchRow";
 
 const DENY_CAPABILITIES: ReadonlyArray<RoleDenyCapability> = ["write", "merge", "spawn"];
 const isRoleDefinition = Schema.is(RoleDefinition);
-
-const ROLE_LABELS: Record<GovernanceRoleId, string | Msg> = {
-  none: msg({ context: "thread role preset, no role selected" })`None`,
-  owner: msg({ context: "thread role preset" })`Owner`,
-  orch: msg({ context: "thread role preset" })`Orch`,
-  worker: msg({ context: "thread role preset" })`Worker`,
-  reviewer: msg({ context: "thread role preset" })`Reviewer`,
-};
 
 const DIFF_PREFIX = { same: "  ", added: "+ ", removed: "- " } as const;
 

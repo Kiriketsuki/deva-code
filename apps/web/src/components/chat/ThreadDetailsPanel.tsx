@@ -18,6 +18,7 @@ import GitActionsControl from "../GitActionsControl";
 import ProjectScriptsControl, { type ProjectScriptActionResult } from "../ProjectScriptsControl";
 import { T } from "gt-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
+import { ThreadDetailsPersistentPrompt } from "./ThreadDetailsPersistentPrompt";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { OpenInPicker } from "./OpenInPicker";
 import { ThreadDetailsMachineLoad } from "./ThreadDetailsMachineLoad";
@@ -70,6 +71,8 @@ interface ThreadDetailsPanelProps extends Pick<
   projectId: ProjectId;
   worktreePath: string | null;
   isServerThread: boolean;
+  workspaceCwd?: string | undefined;
+  onOpenConstitution?: (() => void) | undefined;
   draftId?: DraftId;
   composerDraftTarget: ComposerThreadTarget;
   activeProjectName: string | undefined;
@@ -320,6 +323,21 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               showActions={visible.gitActions}
             />
           ) : null,
+          persistentPrompt:
+            density !== "essential" &&
+            !props.draftId &&
+            props.isServerThread &&
+            visible.persistentPrompt ? (
+              <ThreadDetailsPersistentPrompt
+                key={JSON.stringify([props.environmentId, props.threadId])}
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+                projectId={props.projectId}
+                workspaceCwd={props.workspaceCwd}
+                compact={density === "compact"}
+                onOpenConstitution={props.onOpenConstitution}
+              />
+            ) : null,
           servers:
             density === "full" && !props.draftId && visible.servers ? (
               <ThreadServersPanel environmentId={props.environmentId} threadId={props.threadId} />

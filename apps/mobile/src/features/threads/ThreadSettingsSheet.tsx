@@ -5,6 +5,7 @@ import {
   squashAtomCommandFailure,
 } from "@deva/client-runtime/state/runtime";
 import { threadRuntimeIsActive } from "@deva/client-runtime/state/shell";
+import { ThreadPersistentPromptCard } from "./ThreadPersistentPromptCard";
 import { Menu } from "../../components/ui/Menu";
 import { T, useGT, useLocale, useMessages, plural, part } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
@@ -38,6 +39,7 @@ import type {
   RuntimeMode,
   ServerSettings,
   ThreadId,
+  ThreadConstitutionSummary,
   ThreadToolOverrides,
 } from "@deva/contracts";
 import type { LegendListRenderItemProps } from "@legendapp/list/react-native";
@@ -312,6 +314,8 @@ function SwitchRow(props: {
 }
 
 type ThreadSettingsSessionProps = {
+  readonly threadId?: ThreadId | undefined;
+  readonly constitutionSummary?: ThreadConstitutionSummary | undefined;
   readonly environmentId: EnvironmentId | null;
   readonly projectId: ProjectId | null;
   readonly cwd: string | null;
@@ -342,6 +346,8 @@ export type ExistingThreadSettingsRouteParams = {
 };
 
 type ThreadSettingsSessionValue = {
+  readonly threadId?: ThreadId | undefined;
+  readonly constitutionSummary?: ThreadConstitutionSummary | undefined;
   readonly environmentId: EnvironmentId | null;
   readonly providerInstanceId?: ProviderInstanceId;
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
@@ -638,6 +644,8 @@ function ThreadSettingsSessionProvider(
 
   const value = {
     environmentId,
+    threadId: props.threadId,
+    constitutionSummary: props.constitutionSummary,
     ...(providerInstanceId ? { providerInstanceId } : {}),
     providerGroups,
     runtimeMode: compatibleRuntimeMode,
@@ -900,6 +908,14 @@ function ThreadSettingsOptionsItem(props: {
   return (
     <View className="px-[10px] pt-[10px] pb-[12px]">
       <ChatGptSharingStatus provider={selectedProvider} />
+      {session.environmentId && session.threadId ? (
+        <ThreadPersistentPromptCard
+          environmentId={session.environmentId}
+          threadId={session.threadId}
+          summary={session.constitutionSummary}
+          template={session.activeTemplate}
+        />
+      ) : null}
       <View className="mb-1.5 flex-row items-center gap-1.5 pl-1.5">
         <Text className="text-xs font-t3-semibold text-foreground-muted">
           <T>Options</T>
@@ -1353,7 +1369,13 @@ function ThreadSettingsMainContent(props: {
           {props.topInset > 0 ? <PickerFade edge="top" colorClassName="accent-screen" /> : null}
           {pinsOptions ? <PickerFade edge="bottom" colorClassName="accent-screen" /> : null}
         </View>
-        {pinsOptions ? options : null}
+        {pinsOptions && session.threadId ? (
+          <ScrollView className="max-h-[70%] grow-0" keyboardShouldPersistTaps="handled">
+            {options}
+          </ScrollView>
+        ) : pinsOptions ? (
+          options
+        ) : null}
       </View>
     </View>
   );
@@ -1420,8 +1442,12 @@ export function ExistingThreadSettingsRouteScreen({
   const m = useMessages();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   // Reads the same environmentId/threadId params as the Thread route beneath it.
-  const { selectedThread, selectedThreadDetailRef, selectedEnvironmentRuntime } =
-    useThreadSelection();
+  const {
+    selectedThread,
+    selectedThreadCreation,
+    selectedThreadDetailRef,
+    selectedEnvironmentRuntime,
+  } = useThreadSelection();
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   // Streamed text would otherwise re-render the whole model picker on every delta.
   const structure = useQuietThreadStructure(selectedThreadDetailRef);
@@ -1509,6 +1535,8 @@ export function ExistingThreadSettingsRouteScreen({
   return (
     <ThreadSettingsPickerScreen
       key={draftKey}
+      threadId={selectedThreadCreation === null ? selectedThread.id : undefined}
+      constitutionSummary={selectedThread.constitutionSummary}
       environmentId={selectedThread.environmentId}
       projectId={selectedThread.projectId}
       cwd={selectedThreadCwd}

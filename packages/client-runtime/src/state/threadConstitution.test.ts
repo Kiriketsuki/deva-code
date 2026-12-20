@@ -10,6 +10,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
   ProviderInstanceId,
+  summarizeThreadConstitution,
   ThreadConstitutionRevisionConflictError,
   ThreadId,
   WS_METHODS,
@@ -49,6 +50,12 @@ import { presentThreadShell } from "./models.ts";
 import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { createEnvironmentSessionAtoms } from "./session.ts";
 import {
+  buildConstitutionPatch,
+  constitutionDraftFrom,
+  derivePersistentPromptPreview,
+  isConstitutionDraftDirty,
+  isRoleSelectionChanged,
+  shouldFetchThreadConstitution,
   createThreadConstitutionEnvironmentAtoms,
   isThreadConstitutionRevisionConflictError,
   resolveThreadConstitutionSummary,
@@ -418,5 +425,116 @@ describe("thread constitution client-runtime", () => {
     });
     expect(isThreadConstitutionRevisionConflictError(conflict)).toBe(true);
     expect(isThreadConstitutionRevisionConflictError(new Error("other"))).toBe(false);
+  });
+});
+
+describe("persistent prompt", () => {
+  const empty = summarizeThreadConstitution(
+    makeConstitution({
+      threadDoc: "",
+      threadRole: "none",
+      revision: NonNegativeInt.make(0),
+    }),
+  );
+
+  it("skips missing and unconfigured summaries", () => {
+    for (const summary of [null, undefined, empty]) {
+      expect(shouldFetchThreadConstitution(null, summary)).toBe(false);
+      expect(derivePersistentPromptPreview({ cached: null, summary })).toMatchObject({
+        isConfigured: false,
+        source: "none",
+        previewText: "",
+        isTruncated: false,
+        needsHydration: false,
+      });
+    }
+  });
+
+  it("hydrates each indicator independently, but only above the cached revision", () => {
+    for (const summary of [
+      { ...empty, hasThreadDoc: true },
+      { ...empty, threadRole: "owner" as const },
+      { ...empty, customRoleId: "build" },
+      { ...empty, revision: NonNegativeInt.make(1) },
+    ]) {
+      expect(shouldFetchThreadConstitution(undefined, summary)).toBe(true);
+      expect(shouldFetchThreadConstitution(makeConstitution(), summary)).toBe(false);
+    }
+    const newer = { ...empty, revision: NonNegativeInt.make(2) };
+    expect(
+      derivePersistentPromptPreview({ cached: makeConstitution(), summary: newer }),
+    ).toMatchObject({
+      needsHydration: true,
+      revision: 2,
+      fullText: "",
+      hasRole: false,
+      hasDoc: false,
+    });
+  });
+
+  it("preserves Markdown and the role name while compacting long previews", () => {
+    const threadDoc = "  # Test\r\n  \r\n\r\nDo A\nDo B\nDo C  ";
+    const cached = makeConstitution({
+      threadDoc,
+      customRoleId: "build",
+      promptSnapshot: "Fallback",
+    });
+    const summary = summarizeThreadConstitution(cached, { customRoleName: "Builder" });
+    expect(derivePersistentPromptPreview({ cached, summary })).toMatchObject({
+      isConfigured: true,
+      role: "worker",
+      customRoleId: "build",
+      customRoleName: "Builder",
+      hasRole: true,
+      hasDoc: true,
+      hasPromptSnapshot: true,
+      source: "threadDoc",
+      fullText: threadDoc,
+      previewText: "# Test\nDo A\nDo B…",
+      isTruncated: true,
+      needsHydration: false,
+    });
+    expect(derivePersistentPromptPreview({ cached, summary, maxLines: 1 }).previewText).toBe(
+      "# Test…",
+    );
+  });
+
+  it("falls back to a snapshot without splitting unicode or retaining a cleared role", () => {
+    const cached = makeConstitution({
+      threadRole: "none",
+      threadDoc: "  ",
+      promptSnapshot: "🚀 abc",
+    });
+    const summary = { ...empty, threadRole: "owner" as const };
+    expect(derivePersistentPromptPreview({ cached, summary, maxChars: 2 })).toMatchObject({
+      isConfigured: true,
+      hasRole: false,
+      hasDoc: false,
+      source: "promptSnapshot",
+      previewText: "🚀…",
+      isTruncated: true,
+    });
+    expect(derivePersistentPromptPreview({ cached, summary, maxChars: 5 }).isTruncated).toBe(false);
+    expect(
+      derivePersistentPromptPreview({ cached: { ...cached, promptSnapshot: " " }, summary })
+        .isConfigured,
+    ).toBe(false);
+  });
+
+  it("patches only edits and leaves prompt selection to the server when changing roles", () => {
+    const base = constitutionDraftFrom(makeConstitution({ customRoleId: "build" }));
+    expect(isConstitutionDraftDirty(base, base)).toBe(false);
+    expect(buildConstitutionPatch(base, { ...base, threadDoc: "" })).toEqual({ threadDoc: "" });
+    expect(buildConstitutionPatch(base, { ...base, promptSnapshot: "new" })).toEqual({
+      promptSnapshot: "new",
+    });
+    const draft = { ...base, customRoleId: undefined, promptSnapshot: "old" };
+    expect(isRoleSelectionChanged(base, draft)).toBe(true);
+    expect(isConstitutionDraftDirty(base, draft)).toBe(true);
+    expect(buildConstitutionPatch(base, draft)).toEqual({
+      threadRole: "worker",
+      customRoleId: null,
+    });
+    expect(constitutionDraftFrom(null)).toMatchObject({ threadRole: "none", threadDoc: "" });
   });
 });
