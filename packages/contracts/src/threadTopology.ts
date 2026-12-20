@@ -31,9 +31,21 @@ export const ThreadGroup = Schema.Struct({
 });
 export type ThreadGroup = typeof ThreadGroup.Type;
 
+declare module "effect/Schema" {
+  namespace Annotations {
+    interface Annotations {
+      /** On an optional tool parameter: `null` means something other than omitting it, so advertise it. */
+      readonly advertiseNull?: boolean | undefined;
+      /** Advertise an object without repeating its full schema. Decoding still validates every field. */
+      readonly advertiseAsObject?: boolean | undefined;
+    }
+  }
+}
+
 export const ThreadGroupInput = Schema.Struct({
   ...ThreadGroup.fields,
   id: Schema.optional(ThreadGroupId),
+  parentGroupId: ThreadGroup.fields.parentGroupId.annotateKey({ advertiseNull: true }),
   nestUnderCurrentGroup: Schema.optional(Schema.Boolean),
 });
 export type ThreadGroupInput = typeof ThreadGroupInput.Type;

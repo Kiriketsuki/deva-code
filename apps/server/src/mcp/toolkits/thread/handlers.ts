@@ -647,11 +647,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         const { scope, threads, caller } = targets[0]!;
         if (requested) yield* GroupPlan.checkInput(scope, requested, caller);
         const members = targets.map(({ projection }) => projection.thread);
-        const { groups, root } = yield* GroupPlan.plan(threads, caller, [requested], members);
+        const { groups, root, moves, finalGroup } = yield* GroupPlan.plan(
+          threads,
+          caller,
+          [requested],
+          members,
+        );
         const group = groups[0] ?? null;
         const move = Effect.forEach(
-          members,
-          (member) =>
+          moves,
+          (member, index) =>
             Effect.gen(function* () {
               return yield* threads
                 .dispatch({
@@ -661,14 +666,24 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                   expectedGroup: member.group ?? null,
                   group,
                 })
-                .pipe(Effect.mapError(dispatchFailure));
+                .pipe(
+                  Effect.mapError((error) => {
+                    const failure = dispatchFailure(error);
+                    if (index === 0) return failure;
+                    const moved = moves.slice(0, index).map(({ id }) => id);
+                    return new OrchestratorMcpFailure({
+                      code: failure.code,
+                      message: `${failure.message} Already moved thread IDs: ${moved.join(", ")}.`,
+                    });
+                  }),
+                );
             }),
           { concurrency: 1 },
         );
         const results = yield* GroupPlan.withCallerRoot(threads, root, move);
         const sequence = results.at(-1)!.sequence;
         return input.threadIds || (requested && !requested.id)
-          ? { sequence, updatedThreadIds: members.map((member) => member.id), group }
+          ? { sequence, updatedThreadIds: members.map((member) => member.id), group: finalGroup }
           : { sequence };
       }),
   ),

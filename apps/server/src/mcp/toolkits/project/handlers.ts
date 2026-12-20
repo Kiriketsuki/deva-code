@@ -925,8 +925,7 @@ const makeLaunchesThread = (
       }),
     // The launched thread carries the caller's link, if it has one.
     "stamped",
-    (input, { scope }) =>
-      input.group ? GroupPlan.checkInput(scope, input.group, undefined) : Effect.void,
+    (input) => (input.group ? GroupPlan.validateInput(input.group, undefined) : Effect.void),
   );
 
 export const layer = McpToolAccess.toLayer(

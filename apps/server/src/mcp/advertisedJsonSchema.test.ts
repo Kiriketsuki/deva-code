@@ -14,6 +14,12 @@ it("drops JSON noise, merges tagged unions, and keeps null where it is required"
   const tool = Tool.make("example", {
     parameters: Schema.Struct({
       threadId: Schema.optional(Schema.NullOr(Schema.String)),
+      nested: Schema.optional(
+        Schema.Struct({
+          parentGroupId: Schema.optional(Schema.NullOr(Schema.String)),
+          clear: Schema.optional(Schema.NullOr(Schema.String)).annotateKey({ advertiseNull: true }),
+        }),
+      ),
       beforeRunId: Schema.NullOr(Schema.String),
       limit: Schema.optional(Schema.Int),
       every: Schema.Union([Every, Schema.fromJsonString(Every)]),
@@ -32,6 +38,13 @@ it("drops JSON noise, merges tagged unions, and keeps null where it is required"
     type: "object",
     properties: {
       threadId: { type: "string" },
+      nested: {
+        type: "object",
+        properties: {
+          parentGroupId: { type: "string" },
+          clear: { anyOf: [{ type: "string" }, { type: "null" }] },
+        },
+      },
       beforeRunId: { anyOf: [{ type: "string" }, { type: "null" }] },
       limit: { type: "integer" },
       every: { type: "object", properties: { ms: { type: "integer" } }, required: ["ms"] },
@@ -179,4 +192,31 @@ it("advertises null for topology detach parameters on deva_thread_launch and dev
   expect(organizeSchema.properties.hierarchyRole).toMatchObject({
     anyOf: [{ type: "string" }, { type: "null" }],
   });
+});
+
+it("advertises compact launch icons and still decodes the full group icon schema", () => {
+  const tool = ProjectToolkit.tools.deva_thread_launch;
+  const groupShape = { properties: { icon: { type: "object" } } };
+  expect(advertisedOptions(tool, ["group", "icon"])).toEqual({ type: "object" });
+  expect(advertisedOptions(tool, ["threads"])).toMatchObject({
+    items: { properties: { group: groupShape } },
+  });
+  expect(
+    advertisedOptions(ThreadToolkit.tools.deva_thread_group, ["group", "icon", "color"]),
+  ).toMatchObject({
+    enum: expect.arrayContaining(["sky", "red"]),
+  });
+  const decode = Schema.decodeUnknownSync(Schema.toCodecJson(tool.parametersSchema));
+  for (const icon of [
+    { kind: "emoji", emoji: "🚀" },
+    { kind: "lucide", name: "rocket", color: "sky" },
+    { kind: "monogram", text: "QA", color: "red" },
+  ]) {
+    const group = { name: "Tests", icon };
+    const args = { group, threads: [{ group }] };
+    expect(decode(args)).toMatchObject(args);
+  }
+  const invalid = { name: "Tests", icon: { kind: "lucide", name: "rocket", color: "invalid" } };
+  expect(() => decode({ group: invalid })).toThrow();
+  expect(() => decode({ threads: [{ group: invalid }] })).toThrow();
 });

@@ -265,6 +265,8 @@ import {
   newGroupFor,
   threadGroupParentErrorMessage,
   groupIconProblem,
+  validateGroupTransition,
+  withCanonicalParentGroupId,
 } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
@@ -778,18 +780,6 @@ function threadHierarchyParentErrorMessage(
     case "max_depth_exceeded":
       return `Thread hierarchy nesting cannot exceed depth ${THREAD_HIERARCHY_MAX_DEPTH}.`;
   }
-}
-
-function withCanonicalParentGroupId(
-  group: ThreadGroup,
-  parentGroupId: ThreadGroupId | null | undefined,
-): ThreadGroup {
-  const { parentGroupId: _prev, pinned, ...rest } = group;
-  return {
-    ...rest,
-    ...(parentGroupId == null ? {} : { parentGroupId }),
-    ...(parentGroupId != null && pinned === true ? { pinned: true } : {}),
-  };
 }
 
 function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
@@ -5319,60 +5309,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? null
           : withCanonicalParentGroupId(command.group, command.group.parentGroupId);
       if (sameThreadGroup(canonicalInputGroup, thread.group)) return;
-      const oldGroup = thread.group ?? null;
-      const groupTopology = yield* projectionStore
+      const topology = yield* projectionStore
         .listLiveThreadGroupTopology()
         .pipe(mapDispatchError(command));
-      const oldGroupEmptied =
-        oldGroup !== null &&
-        command.group?.id !== oldGroup.id &&
-        (groupTopology.get(oldGroup.id)?.memberCount ?? 0) <= 1;
-      const promotedParentForOldGroup = oldGroupEmptied
-        ? resolvePromotedParent(oldGroup.id, groupTopology, new Set([oldGroup.id]))
-        : null;
-      if (command.group === null) {
-        resolvedNextGroup = null;
-      } else if (oldGroupEmptied && command.group.parentGroupId === oldGroup.id) {
-        // Sole member moving into one of its own child sub-groups: promote that sub-group too.
-        if (!groupTopology.has(command.group.id)) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: threadGroupParentErrorMessage("parent_not_found", command.group.id, oldGroup.id),
-          });
-        }
-        resolvedNextGroup = withCanonicalParentGroupId(command.group, promotedParentForOldGroup);
-      } else {
-        resolvedNextGroup = withCanonicalParentGroupId(command.group, command.group.parentGroupId);
-      }
-      if (resolvedNextGroup !== null && resolvedNextGroup.parentGroupId != null) {
-        const effectiveGroups = new Map(groupTopology);
-        if (oldGroupEmptied) {
-          effectiveGroups.delete(oldGroup.id);
-        }
-        const validation = validateThreadGroupParent({
-          groupId: resolvedNextGroup.id,
-          parentGroupId: resolvedNextGroup.parentGroupId,
-          groups: effectiveGroups,
+      const transition = validateGroupTransition(topology, thread.group?.id, canonicalInputGroup);
+      if (!transition.ok) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: transition.message,
         });
-        if (!validation.ok) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: threadGroupParentErrorMessage(
-              validation.reason,
-              resolvedNextGroup.id,
-              resolvedNextGroup.parentGroupId,
-            ),
-          });
-        }
       }
-      if (oldGroupEmptied) {
-        emptiedGroupPromotion = {
-          emptiedGroupId: oldGroup.id,
-          promotedParentGroupId: promotedParentForOldGroup,
-        };
-      }
+      resolvedNextGroup = transition.group;
+      emptiedGroupPromotion = transition.promotion;
     }
     if (command.type === "thread.group-pin.set") {
       if (command.pinned) {

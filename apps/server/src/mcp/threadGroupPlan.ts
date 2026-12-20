@@ -5,7 +5,6 @@ import {
   type ThreadGroup,
   type ThreadGroupInput,
   type ThreadId,
-  validateThreadGroupParent,
 } from "@deva/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -15,7 +14,7 @@ import {
   canShareGroup,
   groupIconProblem,
   newGroupFor,
-  threadGroupParentErrorMessage,
+  validateGroupTransition,
 } from "../orchestration-v2/threadGroups.ts";
 import type * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
@@ -47,6 +46,13 @@ export const checkInput = Effect.fn("ThreadGroupPlan.checkInput")(function* (
   caller: Caller | undefined,
 ) {
   yield* requireGroups(scope);
+  yield* validateInput(input, caller);
+});
+
+export const validateInput = Effect.fn("ThreadGroupPlan.validateInput")(function* (
+  input: ThreadGroupInput,
+  caller: Caller | undefined,
+) {
   const problem = groupIconProblem(input.icon);
   if (problem) return yield* invalid(problem);
   if (!input.nestUnderCurrentGroup) return;
@@ -83,9 +89,11 @@ export const plan = Effect.fn("ThreadGroupPlan.plan")(function* (
 ) {
   const groups: Array<ThreadGroup | undefined> = [];
   let root: Root | undefined;
-  if (!inputs.some(Boolean)) return { groups, root };
+  const moves = [...moving];
+  let finalGroup: ThreadGroup | null = null;
+  if (!inputs.some(Boolean)) return { groups, root, moves, finalGroup };
   const topology = yield* threads.listLiveThreadGroupTopology().pipe(Effect.mapError(unavailable));
-  const parents = new Map([...topology].map(([id, entry]) => [id, entry.parentGroupId]));
+  const planned = new Map(topology);
   const resolved = new Map<string, ThreadGroup>();
   if (inputs.some((input) => input?.nestUnderCurrentGroup) && caller && !caller.group) {
     const group = newGroupFor(caller);
@@ -93,7 +101,7 @@ export const plan = Effect.fn("ThreadGroupPlan.plan")(function* (
       return yield* invalid("The calling thread cannot leave its new parent group empty.");
     }
     root = { threadId: caller.id, group };
-    parents.set(group.id, null);
+    planned.set(group.id, { parentGroupId: null, memberCount: 1 });
   }
   for (const input of inputs) {
     if (!input) {
@@ -114,7 +122,9 @@ export const plan = Effect.fn("ThreadGroupPlan.plan")(function* (
         id,
         name: input.name,
         icon: members.find((member) => member.icon)?.icon,
-        parentGroupId: members.find((member) => member.parentGroupId != null)?.parentGroupId,
+        parentGroupId:
+          members.find((member) => member.parentGroupId != null)?.parentGroupId ??
+          topology.get(id)?.parentGroupId,
         pinned: members.some((member) => member.pinned),
       };
     }
@@ -133,36 +143,28 @@ export const plan = Effect.fn("ThreadGroupPlan.plan")(function* (
       ...(parentGroupId == null ? {} : { parentGroupId }),
       ...(parentGroupId != null && (input.pinned ?? existing?.pinned) ? { pinned: true } : {}),
     };
-    const validate = () => {
-      if (parentGroupId == null) return;
-      const result = validateThreadGroupParent({ groupId: id, parentGroupId, groups: parents });
-      if (!result.ok)
-        return invalid(threadGroupParentErrorMessage(result.reason, id, parentGroupId));
-    };
-    const error = validate();
-    if (error) return yield* error;
-    // Each move can empty a source group and promote its children before the next move.
-    const leaving = new Map<string, number>();
-    for (const target of moving) {
-      const old = target.group?.id;
-      if (!old || old === id) continue;
-      const count = (leaving.get(old) ?? 0) + 1;
-      leaving.set(old, count);
-      if (count < (topology.get(old)?.memberCount ?? 0)) continue;
-      const promoted = parents.get(old) ?? null;
-      parents.delete(old);
-      for (const [child, parent] of parents) {
-        if (parent === old) parents.set(child, promoted);
-      }
-      const moveError = validate();
-      if (moveError) return yield* moveError;
+    // Keep the requested parent live through the penultimate dispatch.
+    if (parentGroupId != null) {
+      const last = moves.findLastIndex((member) => member.group?.id === parentGroupId);
+      if (last >= 0) moves.push(...moves.splice(last, 1));
+    }
+    let remaining: typeof topology = planned;
+    for (const member of moves.length ? moves : [undefined]) {
+      const transition = validateGroupTransition(remaining, member?.group?.id, group);
+      if (!transition.ok) return yield* invalid(transition.message);
+      remaining = transition.remaining;
+      finalGroup = transition.group;
     }
     // Adding a member without a parent does not detach other members of the same group.
-    parents.set(id, parentGroupId ?? parents.get(id) ?? null);
+    const prior = planned.get(id);
+    planned.set(id, {
+      parentGroupId: parentGroupId ?? prior?.parentGroupId ?? null,
+      memberCount: (prior?.memberCount ?? 0) + 1,
+    });
     resolved.set(id, group);
     groups.push(group);
   }
-  return { groups, root };
+  return { groups, root, moves, finalGroup };
 });
 
 export const withCallerRoot = <A, E, R>(
@@ -192,6 +194,14 @@ export const withCallerRoot = <A, E, R>(
             for (const entry of topology.values())
               if (entry.parentGroupId === root.group.id) return;
             yield* set(true);
-          }).pipe(Effect.ignore),
+          }).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Failed to undo the caller's new thread group", {
+                threadId: root.threadId,
+                groupId: root.group.id,
+                error: error._tag,
+              }),
+            ),
+          ),
   );
 };

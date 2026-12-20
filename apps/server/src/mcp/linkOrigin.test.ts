@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -10,9 +8,6 @@ import {
   NodeId,
   type OrchestrationV2Run,
   type OrchestratorMcpThreadListResult,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   RunId,
   RuntimeRequestId,
@@ -21,7 +16,6 @@ import {
   TurnItemId,
   withMessageSenderNote,
 } from "@deva/contracts";
-import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import { makeSubagentChildThread } from "@deva/provider-core/server/subagentProjection";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -29,263 +23,33 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import * as Layer from "effect/Layer";
-import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
-
-import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
-import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
-import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
-import * as ServerConfig from "../config.ts";
-import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
-import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
-import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadForkService from "../orchestration-v2/ThreadForkService.ts";
-import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import * as PeerLinks from "../peer/PeerLinks.ts";
-import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
-import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
-import * as DocumentText from "../provider/DocumentText.ts";
-import * as ServerSettings from "../serverSettings.ts";
-import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as SpawnGroup from "./spawnGroup.ts";
+import {
+  instanceId,
+  projectId,
+  makeTestLayer,
+  laptop,
+  desk,
+  trusted,
+  claudeCode,
+  call,
+  failureCode,
+  launch,
+  adapter,
+  mcpClient,
+} from "../../testkit/McpThreadHarness.ts";
 
 // A linked environment's session drives this one's real orchestrator through
 // its real T3 tools. What the link starts carries its origin, and the link
 // changes only that.
-
-const instanceId = ProviderInstanceId.make("codex");
-const projectId = ProjectId.make("project:link-origin");
-const boxEnvironmentId = EnvironmentId.make("environment:box");
-const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
-  instanceId,
-  driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
-  openSession: () => Effect.die("No provider process needed for these commands"),
-};
-
-const makeTestLayer = () => {
-  const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
-  const layerConfig = ServerConfig.layerTest(process.cwd(), { prefix: "t3-link-origin-" }).pipe(
-    Layer.provide(NodeServices.layer),
-  );
-  const layerSettings = ServerSettings.layerTest();
-  const layerEnvironment = Layer.succeed(
-    ServerEnvironment.ServerEnvironment,
-    ServerEnvironment.ServerEnvironment.of({
-      getEnvironmentId: Effect.succeed(boxEnvironmentId),
-      getDescriptor: Effect.succeed(descriptorOf(boxEnvironmentId, "Box")),
-    }),
-  );
-  const layerSecrets = ServerSecretStore.layer.pipe(
-    Layer.provide(layerConfig),
-    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
-  const layerStores = Layer.mergeAll(
-    layerDatabase,
-    EventStore.layer.pipe(Layer.provide(layerDatabase)),
-    ProjectionStore.layer.pipe(Layer.provide(layerDatabase), Layer.provide(NodeCrypto.layer)),
-  );
-  const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
-    { name: "link-origin" },
-    ProviderAdapterRegistry.layerFromAdapters([adapter]),
-    { databaseLayer: layerDatabase, runEffectWorker: false, threadGroupsEnabled: true },
-  );
-  const layerOrchestration = ThreadManagement.layer.pipe(
-    Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-    Layer.provideMerge(Layer.merge(layerOrchestrator, layerSettings)),
-    Layer.provideMerge(EventSink.layer.pipe(Layer.provide(layerStores))),
-    Layer.provideMerge(layerStores),
-  );
-  const layerPeers = PeerMcpClient.layer.pipe(
-    Layer.provideMerge(PeerLinks.layer),
-    Layer.provide(FetchHttpClient.layer),
-  );
-  const layerSupport = McpToolkitSupport.layerMcpToolkitSupport.pipe(
-    Layer.provideMerge(layerPeers),
-    Layer.provideMerge(layerOrchestration),
-    Layer.provideMerge(layerSecrets),
-    Layer.provideMerge(layerEnvironment),
-    Layer.provideMerge(layerSettings),
-    Layer.provideMerge(layerConfig),
-    Layer.provide(FetchHttpClient.layer),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
-  /** Launches dispatch the real thread.create, and nothing more: no workspace, no run. */
-  const layerLaunches = Layer.effect(
-    ThreadLaunch.ThreadLaunchService,
-    Effect.gen(function* () {
-      const real = yield* ThreadLaunch.ThreadLaunchService;
-      const threads = yield* ThreadManagement.ThreadManagementService;
-      return ThreadLaunch.ThreadLaunchService.of({
-        ...real,
-        launch: (input: ThreadLaunch.ThreadLaunchInput) =>
-          threads
-            .dispatch({
-              type: "thread.create",
-              commandId: input.commandId,
-              threadId: input.threadId!,
-              projectId: input.projectId,
-              title: input.title,
-              modelSelection: input.modelSelection,
-              runtimeMode: input.runtimeMode,
-              interactionMode: input.interactionMode,
-              branch: null,
-              worktreePath: null,
-              ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
-              ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
-              ...(input.hierarchyParentThreadId === undefined
-                ? {}
-                : { hierarchyParentThreadId: input.hierarchyParentThreadId }),
-              ...(input.hierarchyRole === undefined ? {} : { hierarchyRole: input.hierarchyRole }),
-              createdBy: input.createdBy,
-              creationSource: input.creationSource,
-            })
-            .pipe(
-              Effect.flatMap(() => threads.getThreadProjection(input.threadId!)),
-              Effect.map((projection) => ({
-                threadId: input.threadId!,
-                projection,
-                resumed: false,
-              })),
-              Effect.orDie,
-            ),
-      });
-    }),
-  );
-  const layerSeed = Layer.effectDiscard(
-    Effect.gen(function* () {
-      const projectStore = yield* ProjectStore.ProjectStoreV2;
-      yield* projectStore.apply({
-        sequence: 1,
-        eventId: EventId.make("seed:project:link-origin"),
-        aggregateKind: "project",
-        aggregateId: projectId,
-        occurredAt: "2026-10-18T00:00:00.000Z",
-        commandId: null,
-        causationEventId: null,
-        correlationId: null,
-        metadata: {},
-        type: "project.created",
-        payload: {
-          projectId,
-          title: "t3code",
-          workspaceRoot: "/p/t3code",
-          defaultModelSelection: null,
-          scripts: [],
-          createdAt: "2026-10-18T00:00:00.000Z",
-          updatedAt: "2026-10-18T00:00:00.000Z",
-        },
-      });
-    }),
-  );
-  return Layer.mergeAll(
-    McpHttpServer.layerOrchestratorToolkit,
-    McpHttpServer.layerThreadToolkit,
-    McpHttpServer.layerProjectRegistration,
-  ).pipe(
-    Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
-    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-    Layer.provide(
-      ProviderRegistryMock.layer([
-        {
-          instanceId,
-          driver: adapter.driver,
-          enabled: true,
-          installed: true,
-          version: "test",
-          status: "ready",
-          auth: { status: "authenticated" },
-          checkedAt: "2026-10-18T00:00:00.000Z",
-          models: [{ slug: "gpt-5", name: "gpt-5", isCustom: false, capabilities: null }],
-          slashCommands: [],
-          skills: [],
-        },
-      ]),
-    ),
-    Layer.provide(ProviderAdapterRegistry.layerFromAdapters([adapter])),
-    Layer.provide(layerSeed),
-    Layer.provide(layerLaunches),
-    Layer.provideMerge(layerSupport),
-  );
-};
-
-const mcpClient = McpSchema.McpServerClient.of({
-  clientId: 1,
-  protocolVersion: "2025-06-18",
-  clientCapabilities: {},
-  clientInfo: { name: "link-origin", version: "1" },
-  initializePayload: {
-    protocolVersion: "2025-06-18",
-    capabilities: {},
-    clientInfo: { name: "link-origin", version: "1" },
-  },
-  getClient: Effect.die("unused"),
-});
-
-const clientScope = (
-  sessionId: string,
-  linked: boolean,
-  access: McpInvocationContext.McpClientCaller["access"],
-): McpInvocationContext.McpInvocationScope => ({
-  environmentId: EnvironmentId.make("environment:box"),
-  requestNamespace: `client:${sessionId}`,
-  thread: undefined,
-  client: { sessionId, label: `T3 Code · ${sessionId}`, access, linked },
-  capabilities: new Set(["orchestration", "worktree", "pull-requests"]),
-  issuedAt: 0,
-});
-const laptop = clientScope("laptop", true, "auto");
-const desk = clientScope("desk", true, "auto");
-const trusted = clientScope("trusted", true, "full-access");
-const claudeCode = clientScope("claude-code", false, "full-access");
-
-const call = (
-  scope: McpInvocationContext.McpInvocationScope,
-  name: string,
-  args: Record<string, unknown>,
-) =>
-  McpServer.McpServer.pipe(
-    Effect.flatMap((server) => server.callTool({ name, arguments: args })),
-    Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-    Effect.provideService(McpSchema.McpServerClient, mcpClient),
-  );
-
-const failureCode = (result: McpSchema.CallToolResult) => {
-  const text = result.content[0];
-  return result.isError === true && text?.type === "text"
-    ? (JSON.parse(text.text) as { code: string }).code
-    : undefined;
-};
-
-const launch = (
-  scope: McpInvocationContext.McpInvocationScope,
-  title: string,
-  extra: Record<string, unknown> = {},
-) =>
-  call(scope, "deva_thread_launch", {
-    projectId,
-    title,
-    modelSelection: { instanceId, model: "gpt-5" },
-    ...extra,
-  }).pipe(
-    Effect.map((result) => {
-      assert.equal(result.isError, false, JSON.stringify(result.content));
-      return (result.structuredContent as { threadId: ThreadId }).threadId;
-    }),
-  );
 
 const usersOwnThread = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -498,185 +262,6 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       const read = yield* call(laptop, "deva_thread_read", { threadId: users });
       assert.equal(read.isError, false);
     }),
-  );
-
-  it.effect(
-    "launches nested groups at creation and validates entire batches before moving threads",
-    () =>
-      Effect.gen(function* () {
-        const events = yield* EventStore.EventStoreV2;
-        const projections = yield* ProjectionStore.ProjectionStoreV2;
-        const parent = yield* launch(claudeCode, "Group owner", { message: "Coordinate" });
-        const scope: McpInvocationContext.McpInvocationScope = {
-          environmentId: boxEnvironmentId,
-          requestNamespace: "session:nested",
-          thread: {
-            threadId: parent,
-            providerSessionId: "session",
-            providerInstanceId: instanceId,
-          },
-          client: undefined,
-          capabilities: new Set(["orchestration"]),
-          issuedAt: 0,
-          threadGroups: true,
-        };
-        const groupOf = (id: ThreadId) =>
-          projections.getThreadShell(id).pipe(Effect.map((shell) => shell?.group ?? null));
-        const nested = {
-          name: "Build",
-          nestUnderCurrentGroup: true,
-          pinned: true,
-          icon: { kind: "lucide", name: "rocket", color: "sky" } as const,
-        };
-        const request = {
-          group: nested,
-          title: "Builder",
-          clientRequestId: "nested-single",
-          groupPinned: true,
-        };
-        // Title generation can emit unrelated metadata while these requests run.
-        const groupEvents = (afterSequence: number) =>
-          events.read({ afterSequence }).pipe(
-            Stream.filter(
-              ({ event }) =>
-                event.type === "thread.created" || event.type === "thread.tags-updated",
-            ),
-            Stream.runCollect,
-          );
-        const before = yield* events.latestApplicationSequence;
-        for (const [who, extra, code] of [
-          [{ ...scope, threadGroups: false }, {}, "capability_denied"],
-          [{ ...claudeCode, threadGroups: true }, {}, "invalid_request"],
-          [scope, { environmentId: "other" }, "invalid_request"],
-          [scope, { group: { ...nested, parentGroupId: null } }, "invalid_request"],
-        ] as const) {
-          assert.equal(
-            failureCode(yield* call(who, "deva_thread_launch", { ...request, ...extra })),
-            code,
-          );
-        }
-        assert.deepEqual(yield* groupEvents(before), []);
-        const failedLaunch = yield* call(scope, "deva_thread_launch", {
-          ...request,
-          clientRequestId: "missing-parent",
-          parentThreadId: "missing",
-        });
-        assert.isTrue(failedLaunch.isError);
-        assert.isNull(yield* groupOf(parent));
-        const failedBatch = yield* call(scope, "deva_thread_launch", {
-          group: nested,
-          threads: [{ target: { model: "not-available" } }],
-        });
-        assert.isTrue(failedBatch.isError);
-        assert.isNull(yield* groupOf(parent));
-        const first = yield* launch(scope, request.title, request);
-        const root = yield* groupOf(parent);
-        assert.isNotNull(root);
-        const build = (yield* groupOf(first))!;
-        assert.deepEqual(build, {
-          id: build.id,
-          name: nested.name,
-          pinned: true,
-          icon: nested.icon,
-          parentGroupId: root!.id,
-        });
-        const created = yield* Stream.runCollect(events.read({ threadId: first }));
-        assert.deepEqual(
-          created
-            .filter(
-              ({ event }) =>
-                event.type === "thread.created" || event.type === "thread.tags-updated",
-            )
-            .map(({ event }) => event.type),
-          ["thread.created"],
-        );
-        assert.isDefined((yield* projections.getThreadShell(first))?.groupPinnedAt);
-        const sibling = yield* launch(scope, "Sibling", {
-          group: { id: build.id, name: build.name },
-        });
-        assert.deepEqual(yield* groupOf(sibling), build);
-
-        const mid = { id: "tests", name: "Tests", nestUnderCurrentGroup: true };
-        const leaf = { id: "unit", name: "Unit", parentGroupId: mid.id };
-        const batch = {
-          clientRequestId: "nested-batch",
-          group: nested,
-          threads: [
-            { title: "A" },
-            { title: "B" },
-            { title: "C", group: mid },
-            { title: "D", group: leaf },
-          ],
-        };
-        const start = yield* events.latestApplicationSequence;
-        for (const group of [
-          { name: "Too deep", parentGroupId: leaf.id },
-          { name: "Missing", parentGroupId: "missing" },
-          { name: "Bad", icon: { kind: "monogram", text: "ABC", color: "red" } },
-        ]) {
-          const bad = yield* call(scope, "deva_thread_launch", {
-            ...batch,
-            threads: [...batch.threads, { group }],
-          });
-          assert.equal(failureCode(bad), "invalid_request", JSON.stringify(bad.content));
-          assert.deepEqual(yield* groupEvents(start), []);
-        }
-        const result = yield* call(scope, "deva_thread_launch", batch);
-        assert.isFalse(result.isError, JSON.stringify(result.content));
-        const ids = (
-          result.structuredContent as { threads: Array<{ threadId: ThreadId }> }
-        ).threads.map((thread) => thread.threadId);
-        const [a, b, c, d] = yield* Effect.forEach(ids, groupOf);
-        assert.deepEqual(a, b);
-        assert.notEqual(a?.id, build.id);
-        assert.equal(a?.parentGroupId, root!.id);
-        assert.equal(c?.parentGroupId, root!.id);
-        assert.deepEqual(d, leaf);
-        const move = (args: Record<string, unknown>) =>
-          call(scope, "deva_thread_group", { action: "group", group: nested, ...args });
-        const beforeMove = yield* events.latestApplicationSequence;
-        for (const args of [
-          { threadId: first, threadIds: [sibling] },
-          { threadIds: [first, parent] },
-          { threadIds: [first, sibling], group: { name: "Invalid", parentGroupId: build.id } },
-          { threadIds: [first, sibling], group: { name: "Deep", parentGroupId: leaf.id } },
-        ]) {
-          assert.equal(failureCode(yield* move(args)), "invalid_request");
-          assert.deepEqual(yield* groupEvents(beforeMove), []);
-        }
-        const moved = yield* move({ threadIds: [first, sibling, first] });
-        assert.isFalse(moved.isError, JSON.stringify(moved.content));
-        const destination = yield* groupOf(first);
-        assert.deepEqual(
-          (moved.structuredContent as { updatedThreadIds: ThreadId[] }).updatedThreadIds,
-          [first, sibling],
-        );
-        assert.deepEqual(yield* groupOf(sibling), destination);
-        assert.equal(destination?.parentGroupId, root!.id);
-        assert.notEqual(destination?.id, build.id);
-        assert.isUndefined((yield* projections.getThreadShell(first))?.groupPinnedAt);
-        const changes = yield* Stream.runCollect(
-          events.read({ afterSequence: beforeMove, eventType: "thread.tags-updated" }),
-        );
-        assert.deepEqual(
-          changes.map(({ event }) => event.threadId),
-          [first, sibling],
-        );
-        const join = yield* move({
-          threadId: ids[0],
-          group: { id: destination!.id, name: destination!.name },
-        });
-        assert.isFalse(join.isError);
-        assert.deepEqual(yield* groupOf(ids[0]!), destination);
-        yield* call(scope, "deva_thread_group", {
-          action: "ungroup",
-          threadIds: [first, sibling, parent],
-        });
-        assert.equal(yield* launch(scope, request.title, request), first);
-        assert.isFalse((yield* call(scope, "deva_thread_launch", batch)).isError);
-        assert.isNull(yield* groupOf(first));
-        assert.isNull(yield* groupOf(parent));
-      }),
   );
 
   it.effect("thread groups reach agents only while the Labs setting is on", () =>

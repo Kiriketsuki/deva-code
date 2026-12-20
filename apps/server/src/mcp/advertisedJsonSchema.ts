@@ -2,15 +2,6 @@ import * as Predicate from "effect/Predicate";
 import * as SchemaAST from "effect/SchemaAST";
 import { Tool } from "effect/ai";
 
-declare module "effect/Schema" {
-  namespace Annotations {
-    interface Annotations {
-      /** On an optional tool parameter: `null` means something other than omitting it, so advertise it. */
-      readonly advertiseNull?: boolean | undefined;
-    }
-  }
-}
-
 type Json = unknown;
 type JsonObject = { [key: string]: Json };
 
@@ -101,12 +92,11 @@ const preferObjectMapOverItemArray = (branches: ReadonlyArray<Json>): JsonObject
   return objectMap && itemArray ? objectMap : undefined;
 };
 
-const compact = (
-  schema: Json,
-  optional: boolean,
-  keepsNull: ReadonlySet<string> = new Set(),
-): Json => {
-  if (Array.isArray(schema)) return schema.map((item) => compact(item, false));
+const branchesOf = (ast: SchemaAST.AST): readonly SchemaAST.AST[] =>
+  SchemaAST.isUnion(ast) ? ast.types.flatMap(branchesOf) : [ast];
+
+const compact = (schema: Json, optional: boolean, nodes: readonly SchemaAST.AST[] = []): Json => {
+  if (Array.isArray(schema)) return schema.map((item) => compact(item, false, nodes));
   if (!Predicate.isObject(schema)) return schema;
   const required = new Set(Array.isArray(schema.required) ? schema.required : []);
   let result: JsonObject = {};
@@ -114,19 +104,27 @@ const compact = (
     if (key === "additionalProperties" && value === true) continue;
     if (SAFE_INTEGER_BOUNDS[key] === value) continue;
     if (isNonStringEnum(key, value)) continue;
-    result[key] =
-      key === "properties" && Predicate.isObject(value)
-        ? Object.fromEntries(
-            Object.entries(value).map(([name, property]) => [
-              name,
-              // Group inputs also occur inside batch items, below the tool's annotated keys.
-              compact(
-                property,
-                name !== "parentGroupId" && !required.has(name) && !keepsNull.has(name),
-              ),
-            ]),
-          )
-        : compact(value, false);
+    if (key === "properties" && Predicate.isObject(value)) {
+      const fields = nodes.filter(SchemaAST.isObjects).flatMap((node) => node.propertySignatures);
+      result[key] = Object.fromEntries(
+        Object.entries(value).map(([name, property]) => {
+          const types = fields.filter((field) => field.name === name).map((field) => field.type);
+          if (types.some((type) => type.context?.annotations?.advertiseAsObject)) {
+            return [name, { type: "object" }];
+          }
+          const keepNull = types.some((type) => type.context?.annotations?.advertiseNull);
+          return [
+            name,
+            compact(property, !required.has(name) && !keepNull, types.flatMap(branchesOf)),
+          ];
+        }),
+      );
+    } else if (key === "items") {
+      const elements = nodes.filter(SchemaAST.isArrays).flatMap((node) => node.rest);
+      result[key] = compact(value, false, elements.flatMap(branchesOf));
+    } else {
+      result[key] = compact(value, false, key === "anyOf" ? nodes : []);
+    }
   }
   if (Array.isArray(result.anyOf)) {
     const branches = result.anyOf
@@ -152,15 +150,7 @@ const compact = (
  * object, array-or-object maps the object map. Decoding still uses the full schema.
  */
 export const advertisedJsonSchema = (tool: Tool.Any) => {
-  const parameters = tool.parametersSchema.ast;
-  const keepsNull = new Set(
-    SchemaAST.isObjects(parameters)
-      ? parameters.propertySignatures
-          .filter((property) => property.type.context?.annotations?.advertiseNull === true)
-          .map((property) => String(property.name))
-      : [],
-  );
-  return compact(Tool.getJsonSchema(tool), false, keepsNull) as ReturnType<
+  return compact(Tool.getJsonSchema(tool), false, [tool.parametersSchema.ast]) as ReturnType<
     typeof Tool.getJsonSchema
   >;
 };

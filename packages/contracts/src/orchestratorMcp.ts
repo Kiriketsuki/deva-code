@@ -334,8 +334,15 @@ export const OrchestratorMcpTaskCancelResult = Schema.Struct({
 });
 export type OrchestratorMcpTaskCancelResult = typeof OrchestratorMcpTaskCancelResult.Type;
 
+const launchGroup = Schema.optional(
+  Schema.Struct({
+    ...ThreadGroupInput.fields,
+    icon: ThreadGroupInput.fields.icon.annotateKey({ advertiseAsObject: true }),
+  }),
+);
+
 export const OrchestratorMcpCreateThreadRequest = Schema.Struct({
-  group: Schema.optional(ThreadGroupInput),
+  group: launchGroup,
   prompt: Schema.optional(OrchestratorMcpPrompt),
   title: Schema.optional(OrchestratorMcpTitle),
   target: Schema.optional(OrchestratorMcpTarget),
@@ -346,7 +353,7 @@ export const OrchestratorMcpCreateThreadRequest = Schema.Struct({
 export type OrchestratorMcpCreateThreadRequest = typeof OrchestratorMcpCreateThreadRequest.Type;
 
 export const OrchestratorMcpCreateThreadsInput = Schema.Struct({
-  group: Schema.optional(ThreadGroupInput),
+  group: launchGroup,
   threads: Schema.Array(OrchestratorMcpCreateThreadRequest).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(20),

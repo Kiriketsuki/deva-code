@@ -45,7 +45,7 @@ import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 
 const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
   description:
-    "Organize threadId (default self). Omit snoozedUntil for indefinite snooze. rename needs title. Settling self waits for turn end. Failure or queued input keeps it active. pin_in_group anchors a member. set_hierarchy accepts parentThreadId and/or hierarchyRole (null clears).",
+    "Pin, group-pin, snooze, settle, archive, mark unread, retitle, or set organizational hierarchy for a thread. Omit `threadId` for this thread, `snoozedUntil` to never wake. rename needs `title`; regenerate_title takes none. Settling this thread applies at turn end. A failed turn or queued message leaves it active. `pin_in_group`/`unpin_in_group` anchor a grouped thread at the top of its group or sub-group. With `set_hierarchy`, pass `parentThreadId` (null detaches) and/or `hierarchyRole` (null clears).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -107,7 +107,7 @@ const commandTool = {
 const ThreadGroupTool = Tool.make("deva_thread_group", {
   ...commandTool,
   description:
-    'Move threadId or threadIds (default self) directly, or ungroup. Reuse id and name from deva_thread_list across projects and machines. For a new group, set icon {kind: "lucide", name, color} with a fitting Lucide name and a color other groups do not use. Nest via nestUnderCurrentGroup or parentGroupId (depth 3, null detaches). Edit all members together.',
+    'Move `threadId` (default self) or `threadIds` directly into `group`, or ungroup. Each move is atomic. Reuse id and name from `deva_thread_list` across projects and machines. Nest via `nestUnderCurrentGroup` or `parentGroupId` (depth 3, null detaches). For a new group, set `icon` {kind: "lucide", name, color}: the Lucide name that best fits the work (any name on lucide.dev, such as credit-card, flask-conical or rocket) and a color other groups do not use. Apply edits to every member. To organize loose threads, list with `allProjects` and group only threads that have no group.',
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),

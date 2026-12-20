@@ -185,7 +185,7 @@ export const ThreadLaunchResult = Schema.Struct({
 const ThreadLaunchTool = Tool.make("deva_thread_launch", {
   ...shared,
   description:
-    "Launch a thread with message, or threads in your checkout. Inherits project, model and modes. Outside use projectId or scratch. Retry with clientRequestId. Cite link. Items override group.",
+    "Top-level thread. Task in `message`. Inherits project, model, modes (cannot exceed yours). Outside a thread: `projectId` or `scratch`. Several threads in this checkout: `threads` alone, not delegation. Reuse `clientRequestId` to retry or check via `deva_thread_list`. Follow: `deva_thread_read`/`deva_thread_wait`. Cite `link`. Set `group` as in `deva_thread_group`. Items override it. Use `nestUnderCurrentGroup` for a new subgroup.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
