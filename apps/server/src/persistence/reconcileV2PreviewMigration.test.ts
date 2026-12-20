@@ -152,6 +152,7 @@ describe("V2 preview upgrade", () => {
         [171, "DecisionEngine"],
         [172, "HierarchyDirectives"],
         [173, "DevaQuestions"],
+        [174, "AwayAlertsDigest"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

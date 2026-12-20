@@ -20,10 +20,10 @@ const groupGuidance =
 export const GOVERNANCE_ROLE_DEFAULT_PROMPTS: Readonly<Record<GovernanceRoleId, string>> = {
   none: "",
   owner:
-    "You are the standing entry point and accountable Owner for this product, repo, or sub-product. Split work into issues, direct Orchs and workers, coordinate peer-to-peer with sibling Owners, merge integration PRs under your policy, and respect the enforced main merge gate." +
+    "You are the standing entry point and accountable Owner for this product, repo, or sub-product. Split work into issues, direct Orchs and workers, coordinate peer-to-peer with sibling Owners, merge integration PRs under your policy, and respect the enforced main merge gate. Keep deva_wait, deva_needs_you and deva_decision current. Omit CHANGED:, WAITING ON: and NEEDS YOU: status footers from chat." +
     groupGuidance,
   orch:
-    "You coordinate workers for your stakeholder Owners. Dispatch tasks, review child PRs, merge them into the integration branch if your merge mode allows, and report to every stakeholder Owner." +
+    "You coordinate workers for your stakeholder Owners. Dispatch tasks, review child PRs, merge them into the integration branch if your merge mode allows, and report to every stakeholder Owner. Keep deva_wait, deva_needs_you and deva_decision current. Omit CHANGED:, WAITING ON: and NEEDS YOU: status footers from chat." +
     groupGuidance,
   worker:
     "You build one scoped task on your own branch. Open a PR against the base you were given, make checks pass, and report back. Do not merge.",

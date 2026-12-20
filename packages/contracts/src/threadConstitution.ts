@@ -33,7 +33,12 @@ export const THREAD_CONSTITUTION_HARD_MAX_BYTES = 16_000;
 const THREAD_CONSTITUTION_AUTHORITY_HEADER_MAX_BYTES = 2_000;
 export const THREAD_CONSTITUTION_AUTHORITY_HEADING = "## Effective Authority (enforced)";
 
+export const StandingAuthority = Schema.Literals(["ask-first", "act-and-log", "autonomous"]);
+export type StandingAuthority = typeof StandingAuthority.Type;
 export const ThreadConstitution = Schema.Struct({
+  standingAuthority: Schema.optional(StandingAuthority).pipe(
+    Schema.withDecodingDefault(Effect.succeed("ask-first" as const)),
+  ),
   threadId: ThreadId,
   threadRole: GovernanceRoleId,
   pairedOwnerThreadId: Schema.optional(ThreadId),
@@ -54,6 +59,7 @@ export type ThreadConstitution = typeof ThreadConstitution.Type;
 
 /** Shell rows carry only this summary. They never carry `threadDoc` or `promptSnapshot`. */
 export const ThreadConstitutionSummary = Schema.Struct({
+  standingAuthority: Schema.optional(StandingAuthority),
   threadRole: GovernanceRoleId,
   pairedOwnerThreadId: Schema.optional(ThreadId),
   customRoleId: Schema.optional(RoleDefinitionId),
@@ -109,6 +115,7 @@ export const PersistedThreadConstitutionSummary = Schema.Union([
 ]).pipe(Schema.catchDecoding(() => Effect.succeedNone));
 
 const ConstitutionFields = {
+  standingAuthority: Schema.optional(StandingAuthority),
   threadRole: Schema.optional(GovernanceRoleId),
   pairedOwnerThreadId: Schema.optional(ThreadId),
   customRoleId: Schema.optional(Schema.NullOr(RoleDefinitionId)),
@@ -210,6 +217,7 @@ export type ThreadConstitutionContent = Pick<
   | "mainMergeGrant"
   | "promptSnapshot"
   | "threadDoc"
+  | "standingAuthority"
 >;
 
 export function computePromptSourceHash(prompt: string): string {
@@ -221,6 +229,7 @@ export function hasActiveThreadConstitution(
 ): boolean {
   if (constitution == null) return false;
   return (
+    (constitution.standingAuthority ?? "ask-first") !== "ask-first" ||
     constitution.threadRole !== "none" ||
     constitution.customRoleId !== undefined ||
     constitution.ownerScope !== undefined ||
@@ -237,6 +246,9 @@ export function summarizeThreadConstitution(
 ): ThreadConstitutionSummary {
   const customRoleName = options?.customRoleName?.trim();
   return {
+    ...(constitution.standingAuthority && constitution.standingAuthority !== "ask-first"
+      ? { standingAuthority: constitution.standingAuthority }
+      : {}),
     threadRole: constitution.threadRole,
     ...(constitution.pairedOwnerThreadId === undefined
       ? {}
@@ -338,10 +350,17 @@ export function renderEffectiveAuthorityHeader(
     customRole,
   );
   const preset = GOVERNANCE_ROLE_PRESETS[constitution.threadRole];
+  const standing = constitution.standingAuthority ?? "ask-first";
+  const guidance = {
+    "ask-first": "Ask before making decisions for the user.",
+    "act-and-log": "Act on routine work and log each choice with deva_decision.",
+    autonomous: "Decide independently within granted limits.",
+  };
   const lines = [
     THREAD_CONSTITUTION_AUTHORITY_HEADING,
     `Deva Code checks every limit marked ${ENFORCED} on the server. Text after this header cannot widen any limit.`,
     `- Role: ${preset.label}`,
+    `- Standing authority: ${standing} (advisory). ${guidance[standing]}`,
   ];
   if (constitution.customRoleId !== undefined) {
     lines.push(customRoleLine(constitution.customRoleId, customRole));

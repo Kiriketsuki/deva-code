@@ -255,7 +255,7 @@ const make = Effect.gen(function* () {
   const readRow = (threadId: ThreadId) =>
     sql<ThreadConstitutionRow>`
       SELECT thread_id, thread_role, custom_role_id, owner_scope_json, stakeholders_json,
-        main_merge_grant_json, prompt_snapshot, prompt_revision, prompt_source_hash, thread_doc,
+        main_merge_grant_json, standing_authority, prompt_snapshot, prompt_revision, prompt_source_hash, thread_doc,
         revision, updated_at
       FROM thread_constitutions
       WHERE thread_id = ${threadId}
@@ -323,6 +323,7 @@ const make = Effect.gen(function* () {
       ${next.pairedOwnerThreadId !== undefined ? encodePairingJson({ pairedOwnerThreadId: next.pairedOwnerThreadId }) : next.ownerScope === undefined ? null : encodeOwnerScopeJson(next.ownerScope)},
       ${encodeStakeholdersJson(next.stakeholders)},
       ${next.mainMergeGrant === null ? null : encodeGrantJson(next.mainMergeGrant)},
+      ${next.standingAuthority ?? "ask-first"},
       ${next.promptSnapshot},
       ${next.promptRevision},
       ${next.promptSourceHash},
@@ -332,7 +333,7 @@ const make = Effect.gen(function* () {
     )`;
     const columns = sql`(
       thread_id, thread_role, custom_role_id, owner_scope_json, stakeholders_json,
-      main_merge_grant_json, prompt_snapshot, prompt_revision, prompt_source_hash, thread_doc,
+      main_merge_grant_json, standing_authority, prompt_snapshot, prompt_revision, prompt_source_hash, thread_doc,
       revision, updated_at
     )`;
     return mode === "insertIfAbsent"
@@ -345,6 +346,7 @@ const make = Effect.gen(function* () {
             owner_scope_json = excluded.owner_scope_json,
             stakeholders_json = excluded.stakeholders_json,
             main_merge_grant_json = excluded.main_merge_grant_json,
+            standing_authority = excluded.standing_authority,
             prompt_snapshot = excluded.prompt_snapshot,
             prompt_revision = excluded.prompt_revision,
             prompt_source_hash = excluded.prompt_source_hash,
