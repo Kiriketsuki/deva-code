@@ -271,6 +271,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
         serverPage("SettingsThreads", "text.bubble", gt`Threads`),
         serverPage("SettingsTemplates", "square.grid.2x2", gt`Templates`),
         page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
+        page("SettingsMemoryExplorer", "brain", gt`Memory mindmap`),
       ],
     },
     {
