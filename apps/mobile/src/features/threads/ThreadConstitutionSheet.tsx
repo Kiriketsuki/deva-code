@@ -34,7 +34,8 @@ import { Button } from "../../components/ui/Button";
 import { Menu } from "../../components/ui/Menu";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
-import { ROLE_LABELS } from "../../lib/threadRoleLabels";
+import { resolveMobileThreadRoleLabel, ROLE_LABELS } from "../../lib/threadRoleLabels";
+import { useQuietThreadShell } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { threadConstitutionEnvironment } from "../../state/threadConstitution";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -56,9 +57,9 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const registry = use(RegistryContext);
-  const cached = useAtomValue(
-    threadConstitutionEnvironment.cachedAtom(scopeThreadRef(environmentId, threadId)),
-  );
+  const ref = scopeThreadRef(environmentId, threadId);
+  const cached = useAtomValue(threadConstitutionEnvironment.cachedAtom(ref));
+  const summary = useQuietThreadShell(ref)?.constitutionSummary;
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const canEdit = useAtomValue(threadConstitutionEnvironment.update.permissionAtom(environmentId));
   const update = useAtomCommand(threadConstitutionEnvironment.update, { reportFailure: false });
@@ -110,7 +111,14 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
   const roles = listSelectableRoles(settings);
   const roleKey = selectableRoleKey(draft.threadRole, draft.customRoleId);
   const customRole = findCustomRoleDefinition(settings, draft.customRoleId);
-  const roleName = customRole?.name ?? draft.customRoleId ?? m(ROLE_LABELS[draft.threadRole]);
+  const roleName = resolveMobileThreadRoleLabel({
+    role: draft.threadRole,
+    customRoleId: draft.customRoleId,
+    customRoleName:
+      draft.customRoleId === summary?.customRoleId ? summary?.customRoleName : undefined,
+    settings,
+    m,
+  });
   const promptSnapshot = isRoleSelectionChanged(base, draft)
     ? resolveCurrentDefaultPrompt(draft, settings)
     : draft.promptSnapshot;

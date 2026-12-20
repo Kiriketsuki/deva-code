@@ -170,10 +170,7 @@ export function ThreadDetailsPersistentPrompt({
         </>
       }
     >
-      <div
-        data-thread-details-prompt-preview
-        className="flex min-w-0 flex-col items-start gap-1.5 px-2.5 text-xs text-muted-foreground"
-      >
+      <div className="flex min-w-0 flex-col items-start gap-1.5 px-2.5 text-xs text-muted-foreground">
         <div className="flex max-w-full flex-wrap gap-1 empty:hidden">
           {roleName ? (
             <Badge size="sm" variant="secondary">
@@ -207,7 +204,10 @@ export function ThreadDetailsPersistentPrompt({
         ) : preview.fullText ? (
           expanded ? (
             <>
-              <div className="max-h-56 w-full overflow-y-auto whitespace-pre-wrap wrap-anywhere text-foreground">
+              <div
+                data-thread-details-prompt-preview
+                className="max-h-56 w-full overflow-y-auto wrap-anywhere text-foreground"
+              >
                 {preview.source === "threadDoc" ? (
                   <ChatMarkdown
                     text={preview.fullText}
@@ -216,7 +216,7 @@ export function ThreadDetailsPersistentPrompt({
                     threadRef={threadRef}
                   />
                 ) : (
-                  preview.fullText
+                  <div className="whitespace-pre-wrap">{preview.fullText}</div>
                 )}
               </div>
               <Button
@@ -225,7 +225,7 @@ export function ThreadDetailsPersistentPrompt({
                 disabled={!onOpenConstitution}
                 onClick={onOpenConstitution}
               >
-                {canEdit ? openLabel : gt`View constitution`}
+                {openLabel}
               </Button>
             </>
           ) : (
