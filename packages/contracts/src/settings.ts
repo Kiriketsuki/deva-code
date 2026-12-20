@@ -20,6 +20,7 @@ import * as Struct from "effect/Struct";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import {
   ForwardCompatibleArray,
+  IsoDateTime,
   ForwardCompatibleNullable,
   CliArgsString,
   ForwardCompatibleOptional,
@@ -1381,6 +1382,9 @@ export const ThreadCustomRoles = Schema.Array(Schema.Unknown).pipe(
   ),
 );
 
+const WelcomeDigestMinAwayMinutes = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: 240 }),
+);
 export const ServerSettings = Schema.Struct({
   quotaCrunchPolicy: QuotaCrunchPolicy.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_QUOTA_CRUNCH_POLICY)),
@@ -1690,6 +1694,16 @@ export const ServerSettings = Schema.Struct({
   /** Minutes of human inactivity before auto mode marks presence away (1..1440). */
   humanPresenceAutoAwayMinutes: HumanPresenceAutoAwayMinutes.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_HUMAN_PRESENCE_AUTO_AWAY_MINUTES)),
+  ),
+  awayAlertsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  awayAlertsMutedUntil: Schema.NullOr(IsoDateTime).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  awayAlertNeedsYou: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  awayAlertSirkeEscalation: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  awayAlertFailures: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  welcomeDigestMinAwayMinutes: WelcomeDigestMinAwayMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(5)),
   ),
   /** Custom user-defined environment templates; built-in presets are merged at runtime. */
   environmentTemplates: EnvironmentTemplates.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
@@ -2421,6 +2435,12 @@ export const ServerSettingsPatch = Schema.Struct({
   kiokuMemoryEnabled: Schema.optionalKey(Schema.Boolean),
   kiokuRepoDir: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   disableNativeProviderMemory: Schema.optionalKey(Schema.Boolean),
+  awayAlertsEnabled: Schema.optionalKey(Schema.Boolean),
+  awayAlertsMutedUntil: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  awayAlertNeedsYou: Schema.optionalKey(Schema.Boolean),
+  awayAlertSirkeEscalation: Schema.optionalKey(Schema.Boolean),
+  awayAlertFailures: Schema.optionalKey(Schema.Boolean),
+  welcomeDigestMinAwayMinutes: Schema.optionalKey(WelcomeDigestMinAwayMinutes),
   humanPresenceMode: Schema.optionalKey(HumanPresenceMode),
   humanPresenceAutoAwayMinutes: Schema.optionalKey(HumanPresenceAutoAwayMinutes),
   /** Each entry replaces one custom template; `null` removes it. Built-in IDs are immutable. */

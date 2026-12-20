@@ -555,6 +555,12 @@ import {
   SwarmBoardStreamEvent,
   SwarmBoardSubscribeInput,
 } from "./swarmBoard.ts";
+  AwayAlertBatch,
+  AwayDigestGetResult,
+  AwayDigestAckInput,
+  AwayDigestAckResult,
+  AwayDigestError,
+} from "./awayNotifications.ts";
 import {
   SecretRequestAnswerInput,
   SecretRequestError,
@@ -858,6 +864,10 @@ export const WS_METHODS = {
   priorityQuotaSetGroupPriority: "priorityQuota.setGroupPriority",
   priorityQuotaApplyReroute: "priorityQuota.applyReroute",
   priorityQuotaDismissReroute: "priorityQuota.dismissReroute",
+  awayAlertsSubscribe: "awayAlerts.subscribe",
+  awayDigestSubscribe: "awayDigest.subscribe",
+  awayDigestGet: "awayDigest.get",
+  awayDigestAck: "awayDigest.ack",
   coordinatorQueuesSubscribe: "coordinatorQueues.subscribe",
   coordinatorQueuesGet: "coordinatorQueues.get",
   coordinatorQueuesAnswerNeedsYouBatch: "coordinatorQueues.answerNeedsYouBatch",
@@ -3029,6 +3039,28 @@ const WsHomeWidgetsApplyEditsRpc = Rpc.make(WS_METHODS.homeWidgetsApplyEdits, {
   error: Schema.Union([HomeWidgetError, EnvironmentAuthorizationError]),
 });
 
+const WsAwayAlertsSubscribeRpc = Rpc.make(WS_METHODS.awayAlertsSubscribe, {
+  payload: Schema.Struct({}),
+  success: AwayAlertBatch,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+const WsAwayDigestSubscribeRpc = Rpc.make(WS_METHODS.awayDigestSubscribe, {
+  payload: Schema.Struct({}),
+  success: AwayDigestGetResult,
+  error: Schema.Union([AwayDigestError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+const WsAwayDigestGetRpc = Rpc.make(WS_METHODS.awayDigestGet, {
+  payload: Schema.Struct({}),
+  success: AwayDigestGetResult,
+  error: Schema.Union([AwayDigestError, EnvironmentAuthorizationError]),
+});
+const WsAwayDigestAckRpc = Rpc.make(WS_METHODS.awayDigestAck, {
+  payload: AwayDigestAckInput,
+  success: AwayDigestAckResult,
+  error: Schema.Union([AwayDigestError, EnvironmentAuthorizationError]),
+});
 const WsCoordinatorQueuesSubscribeRpc = Rpc.make(WS_METHODS.coordinatorQueuesSubscribe, {
   payload: CoordinatorQueuesQueryInput,
   success: CoordinatorQueueSnapshot,
@@ -3454,6 +3486,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,
+  WsAwayAlertsSubscribeRpc,
+  WsAwayDigestSubscribeRpc,
+  WsAwayDigestGetRpc,
+  WsAwayDigestAckRpc,
   WsCoordinatorQueuesSubscribeRpc,
   WsPriorityQuotaGetStateRpc,
   WsPriorityQuotaSubscribeRpc,

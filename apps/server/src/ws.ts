@@ -168,6 +168,8 @@ import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
+import * as AwayAlertService from "./notifications/AwayAlertService.ts";
+import * as AwayDigestService from "./notifications/AwayDigestService.ts";
 import * as HumanPresenceService from "./orchestration-v2/HumanPresenceService.ts";
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
@@ -3661,6 +3663,8 @@ const layerWsRpc = (
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
+        const alerts = yield* AwayAlertService.AwayAlertService;
+        const digest = yield* AwayDigestService.AwayDigestService;
         const coordinatorQueues = yield* CoordinatorQueueService.CoordinatorQueueService;
         const reroutes = yield* QuotaRerouteService.QuotaRerouteService;
         const priorityQuota = yield* PriorityQuotaService.PriorityQuotaService;
@@ -4330,6 +4334,10 @@ const layerWsRpc = (
                 (cause) => new PriorityQuotaError({ cause, operation: "applyReroute" }),
               ),
             ),
+          [WS_METHODS.awayAlertsSubscribe]: () => alerts.subscribe(),
+          [WS_METHODS.awayDigestSubscribe]: () => digest.subscribe(),
+          [WS_METHODS.awayDigestGet]: () => digest.get(),
+          [WS_METHODS.awayDigestAck]: (input) => digest.ack(input),
           [WS_METHODS.coordinatorQueuesSubscribe]: (input) => coordinatorQueues.subscribe(input),
           [WS_METHODS.coordinatorQueuesGet]: (input) => coordinatorQueues.getSnapshot(input),
           [WS_METHODS.coordinatorQueuesAnswerNeedsYouBatch]: (input) =>

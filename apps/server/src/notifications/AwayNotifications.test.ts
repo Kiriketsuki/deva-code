@@ -1,0 +1,380 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import {
+  ThreadId,
+  type AwayAlertBatch,
+  type AwayDigestGetResult,
+  type OrchestrationV2StoredEvent,
+  type SirkeRecord,
+} from "@deva/contracts";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import * as ServerConfig from "../config.ts";
+import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import * as Sirke from "../memory/SirkeEngineService.ts";
+import * as Coordinator from "../orchestration-v2/CoordinatorQueueService.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as Presence from "../orchestration-v2/HumanPresenceService.ts";
+import * as Projection from "../orchestration-v2/ProjectionStore.ts";
+import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as Project from "../project/ProjectService.ts";
+import * as Relay from "../relay/AgentAwarenessRelay.ts";
+import * as Settings from "../serverSettings.ts";
+import * as Alerts from "./AwayAlertService.ts";
+import * as Digest from "./AwayDigestService.ts";
+
+const threadId = ThreadId.make("owner");
+const child = ThreadId.make("child");
+const shell = {
+  ...liveThreadShell(threadId),
+  group: { id: "product", name: "Product" },
+  constitutionSummary: { threadRole: "owner", revision: 1, promptRevision: 1, hasThreadDoc: false },
+};
+const base = Layer.mergeAll(
+  NodeCrypto.layerSecureRandom,
+  Sqlite.layerMemory,
+  ServerConfig.layerTest(process.cwd(), { prefix: "deva-away-" }),
+  Settings.layerTest(),
+  Layer.succeed(Threads.ThreadManagementService, {
+    getThreadShell: () => Effect.succeed(shell),
+  } as unknown as Threads.ThreadManagementService["Service"]),
+  Layer.succeed(Projection.ProjectionStoreV2, {
+    getThreadShell: (id: ThreadId) => Effect.succeed(id === threadId ? shell : liveThreadShell(id)),
+    getShellSnapshot: () =>
+      DateTime.now.pipe(
+        Effect.map((updatedAt) => ({
+          threads: [
+            shell,
+            {
+              ...liveThreadShell(child),
+              hierarchyParentThreadId: threadId,
+              status: "failed",
+              updatedAt,
+            },
+          ],
+        })),
+      ),
+  } as unknown as Projection.ProjectionStoreV2["Service"]),
+  Layer.succeed(Project.ProjectService, {
+    listShells: () => Effect.succeed([{ id: shell.projectId, title: "Repository" }]),
+  } as unknown as Project.ProjectService["Service"]),
+).pipe(Layer.provideMerge(NodeServices.layer));
+const harness = Layer.merge(Coordinator.layer, Presence.layer).pipe(Layer.provideMerge(base));
+const card = (title: string) =>
+  Effect.flatMap(Coordinator.CoordinatorQueueService, (queues) =>
+    queues.addNeedsYou({
+      threadId,
+      title,
+      summary: "Select a strategy",
+      priority: "urgent",
+      category: "architecture",
+      options: [{ id: "one", label: "One" }],
+    }),
+  );
+const setup = Effect.gen(function* () {
+  const presence = yield* Presence.HumanPresence;
+  yield* presence.start();
+  const queues = yield* Coordinator.CoordinatorQueueService;
+  const settings = yield* Settings.ServerSettingsService;
+  const published: ThreadId[] = [];
+  const batches: AwayAlertBatch[] = [];
+  const events = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
+  const escalations = yield* PubSub.unbounded<SirkeRecord>();
+  const alerts = Alerts.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(EventSink.EventSinkV2, {
+          latestSequence: () => Effect.succeed(0),
+          stream: () => Stream.fromPubSub(events),
+        } as unknown as EventSink.EventSinkV2["Service"]),
+        Layer.succeed(Sirke.SirkeEngineService, {
+          escalationEvents: Stream.fromPubSub(escalations),
+        } as unknown as Sirke.SirkeEngineService["Service"]),
+        Layer.succeed(Relay.AgentAwarenessRelay, {
+          publishThread: (id: ThreadId) =>
+            Effect.sync(() => {
+              published.push(id);
+            }),
+        } as unknown as Relay.AgentAwarenessRelay["Service"]),
+      ),
+    ),
+  );
+  const start = Effect.gen(function* () {
+    const context = yield* Layer.build(alerts);
+    const service = Context.get(context, Alerts.AwayAlertService);
+    yield* service.subscribe().pipe(
+      Stream.runForEach((batch) =>
+        Effect.sync(() => {
+          batches.push(batch);
+        }),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+  });
+  const fail = Effect.fnUntraced(function* (id: ThreadId) {
+    const now = yield* DateTime.now;
+    yield* PubSub.publish(events, {
+      event: {
+        type: "run.updated",
+        threadId: id,
+        occurredAt: now,
+        payload: { status: "failed", completedAt: now },
+      },
+    } as OrchestrationV2StoredEvent);
+  });
+  const escalate = () =>
+    PubSub.publish(escalations, {
+      threadId,
+      summary: "Review stalled",
+      id: "record",
+      sirkeId: "loop",
+      kind: "escalation",
+      parentRecordId: null,
+      depth: 0,
+      axis: "",
+      status: "escalated",
+      author: "owner",
+      findings: [],
+      evidence: [],
+      assumption: null,
+      scores: null,
+      problemId: null,
+      attemptId: null,
+      legacyId: null,
+      account: "test",
+      repo: "acme/app",
+      at: "1970-01-01T00:00:00.000Z",
+      eid: "event",
+    });
+  return { start, presence, queues, settings, batches, published, fail, escalate };
+});
+
+it.effect("seeds open cards, batches five seconds of work and drops an interrupted window", () =>
+  Effect.gen(function* () {
+    const { start, batches, published, presence } = yield* setup;
+    yield* card("existing");
+    yield* start;
+    yield* card("first");
+    yield* TestClock.adjust(2000);
+    yield* card("second");
+    yield* card("third");
+    yield* TestClock.adjust(2999);
+    assert.lengthOf(batches, 0);
+    yield* TestClock.adjust(1001);
+    assert.lengthOf(batches, 1);
+    assert.sameMembers(
+      batches[0]!.items.map((item) => item.title),
+      ["first", "second", "third"],
+    );
+    assert.strictEqual(batches[0]!.items[0]?.urgency, "urgent");
+    assert.deepStrictEqual(published, [threadId]);
+    yield* card("next");
+    yield* TestClock.adjust(5000);
+    assert.lengthOf(batches, 2);
+    yield* card("cancel");
+    yield* TestClock.adjust(100);
+    yield* presence.setPresence({ mode: "present" });
+    yield* TestClock.adjust(100);
+    yield* presence.setPresence({ mode: "away" });
+    yield* TestClock.adjust(5000);
+    assert.lengthOf(batches, 2);
+  }).pipe(Effect.provide(harness)),
+);
+
+it.effect(
+  "filters presence, settings, mute expiry, escalation and coordinator or waited failures",
+  () =>
+    Effect.gen(function* () {
+      const { start, batches, presence, settings, fail, escalate, queues } = yield* setup;
+      yield* start;
+      yield* presence.setPresence({ mode: "present" });
+      yield* card("present");
+      yield* TestClock.adjust(5100);
+      yield* presence.setPresence({ mode: "away" });
+      yield* settings.updateSettings({ awayAlertsEnabled: false });
+      yield* card("disabled");
+      yield* TestClock.adjust(5100);
+      yield* settings.updateSettings({
+        awayAlertsEnabled: true,
+        awayAlertsMutedUntil: "2099-01-01T00:00:00.000Z",
+      });
+      yield* card("muted");
+      yield* TestClock.adjust(5100);
+      yield* settings.updateSettings({
+        awayAlertsMutedUntil: "1970-01-01T00:00:00.000Z",
+        awayAlertNeedsYou: false,
+        awayAlertFailures: false,
+        awayAlertSirkeEscalation: false,
+      });
+      yield* card("off");
+      yield* fail(threadId);
+      yield* escalate();
+      yield* TestClock.adjust(5100);
+      assert.lengthOf(batches, 0);
+      yield* settings.updateSettings({
+        awayAlertNeedsYou: true,
+        awayAlertFailures: true,
+        awayAlertSirkeEscalation: true,
+      });
+      yield* fail(child);
+      yield* TestClock.adjust(5100);
+      assert.lengthOf(batches, 0);
+      yield* queues.addWait({
+        threadId,
+        label: "Child build",
+        kind: "thread",
+        targetKey: child,
+        targetThreadId: child,
+      });
+      yield* fail(threadId);
+      yield* fail(child);
+      yield* escalate();
+      yield* card("active");
+      yield* TestClock.adjust(5100);
+      assert.lengthOf(batches, 1);
+      assert.sameMembers(
+        batches[0]!.items.map((item) => item.kind),
+        ["needs-you", "failure", "failure", "sirke-escalation"],
+      );
+    }).pipe(Effect.provide(harness)),
+);
+
+const watch = Effect.gen(function* () {
+  const service = yield* Digest.AwayDigestService;
+  const results = yield* Queue.unbounded<AwayDigestGetResult>();
+  yield* service.subscribe().pipe(
+    Stream.runForEach((value) => Queue.offer(results, value)),
+    Effect.forkScoped({ startImmediately: true }),
+  );
+  const next = Queue.take(results);
+  const initial = yield* next;
+  return { service, initial, next };
+});
+it.effect(
+  "uses the pre-away interaction, groups changes and persists an idempotent acknowledgement",
+  () =>
+    Effect.gen(function* () {
+      const { presence, queues } = yield* setup;
+      yield* presence.recordHumanInteraction();
+      yield* card("at watermark");
+      yield* Effect.gen(function* () {
+        const { initial, service, next } = yield* watch;
+        assert.isNull(initial.digest);
+        yield* TestClock.adjust(1000);
+        yield* card("before timeout");
+        yield* TestClock.adjust(20 * 60000);
+        const wait = yield* queues.addWait({
+          threadId,
+          label: "Review API",
+          kind: "pr",
+          targetKey: "acme/app/1",
+          wakeOnResolve: false,
+        });
+        yield* queues.resolveWait({ id: wait.id, wakeOwner: false });
+        yield* queues.recordDecision({
+          threadId,
+          title: "Database",
+          chosenOption: "SQLite",
+          rationale: "Embedded",
+        });
+        yield* TestClock.adjust(5 * 60000);
+        yield* presence.recordHumanInteraction();
+        const { digest } = yield* next;
+        assert.isNotNull(digest);
+        const product = digest!.groups.find((group) => group.name === "Product");
+        assert.deepStrictEqual(
+          product?.needsYou.map((item) => item.title),
+          ["before timeout"],
+        );
+        assert.strictEqual(product?.needsYou[0]?.options[0]?.id, "one");
+        assert.strictEqual(product?.readyForReview[0]?.reason, "resolved-pr");
+        assert.strictEqual(product?.decisions[0]?.chosenOption, "SQLite");
+        assert.strictEqual(
+          digest!.groups.find((group) => group.name === "Repository")?.blockedOrFailed[0]?.threadId,
+          child,
+        );
+        const input = { digestId: digest!.digestId };
+        yield* service.ack(input);
+        assert.isNull((yield* next).digest);
+        yield* service.ack(input);
+        assert.isNull((yield* service.get()).digest);
+      }).pipe(Effect.provide(Digest.layer), Effect.scoped);
+      assert.isNull((yield* watch.pipe(Effect.provide(Digest.layer))).initial.digest);
+    }).pipe(Effect.provide(harness)),
+);
+
+it.effect("ignores a short manual absence and preserves a longer one across restarts", () =>
+  Effect.gen(function* () {
+    const { presence } = yield* setup;
+    yield* presence.setPresence({ mode: "present" });
+    yield* Effect.gen(function* () {
+      const { next } = yield* watch;
+      yield* presence.setPresence({ mode: "away" });
+      yield* TestClock.adjust(60000);
+      yield* card("short");
+      yield* presence.setPresence({ mode: "present" });
+      assert.isNull((yield* next).digest);
+      yield* presence.setPresence({ mode: "away" });
+      yield* TestClock.adjust(240000);
+      yield* card("long");
+    }).pipe(Effect.provide(Digest.layer), Effect.scoped);
+    yield* Effect.gen(function* () {
+      const restored = yield* Presence.HumanPresence;
+      yield* restored.start();
+      yield* Effect.gen(function* () {
+        const { next } = yield* watch;
+        yield* TestClock.adjust(60000);
+        yield* restored.setPresence({ mode: "present" });
+        const { digest } = yield* next;
+        assert.deepStrictEqual(
+          digest?.groups[0]?.needsYou.map((item) => item.title),
+          ["long"],
+        );
+      }).pipe(Effect.provide(Digest.layer), Effect.scoped);
+    }).pipe(Effect.provide(Presence.layer), Effect.scoped);
+    assert.isNotNull((yield* watch.pipe(Effect.provide(Digest.layer))).initial.digest);
+  }).pipe(Effect.provide(harness)),
+);
+
+it.effect("omits empty windows and limits each section across all groups", () =>
+  Effect.gen(function* () {
+    const { presence } = yield* setup;
+    yield* presence.recordHumanInteraction();
+    yield* presence.setPresence({ mode: "away" });
+    yield* Effect.gen(function* () {
+      const { next, service } = yield* watch;
+      yield* TestClock.adjust(300000);
+      yield* presence.setPresence({ mode: "present" });
+      assert.isNull((yield* next).digest);
+      yield* presence.setPresence({ mode: "away" });
+      yield* TestClock.adjust(1000);
+      for (let i = 0; i < 22; i++) yield* card(`Choice ${i}`);
+      yield* TestClock.adjust(300000);
+      yield* presence.setPresence({ mode: "present" });
+      const { digest } = yield* next;
+      assert.strictEqual(digest?.groups[0]?.needsYou.length, 20);
+      assert.strictEqual(digest?.truncated.needsYou, 2);
+      yield* service.ack({ digestId: "stale" });
+      assert.isNotNull((yield* service.get()).digest);
+      yield* service.ack({ digestId: digest!.digestId });
+      assert.isNull((yield* next).digest);
+      yield* presence.setPresence({ mode: "away" });
+      yield* TestClock.adjust(300000);
+      yield* presence.setPresence({ mode: "present" });
+      assert.isNull((yield* next).digest);
+    }).pipe(
+      Effect.provide(Digest.layer),
+      Effect.provideService(Projection.ProjectionStoreV2, {
+        getShellSnapshot: () => Effect.succeed({ threads: [shell] }),
+      } as unknown as Projection.ProjectionStoreV2["Service"]),
+    );
+  }).pipe(Effect.provide(harness)),
+);

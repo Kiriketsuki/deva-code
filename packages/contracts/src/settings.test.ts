@@ -37,6 +37,29 @@ const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 
+describe("away notifications", () => {
+  it("defaults legacy settings and accepts alert patches within the digest range", () => {
+    const defaults = {
+      awayAlertsEnabled: true,
+      awayAlertsMutedUntil: null,
+      awayAlertNeedsYou: true,
+      awayAlertSirkeEscalation: true,
+      awayAlertFailures: true,
+      welcomeDigestMinAwayMinutes: 5,
+    };
+    expect(decodeServerSettings({})).toMatchObject(defaults);
+    const patch = {
+      ...defaults,
+      awayAlertsEnabled: false,
+      awayAlertsMutedUntil: "2026-12-01T00:00:00.000Z",
+      welcomeDigestMinAwayMinutes: 240,
+    };
+    expect(decodeServerSettingsPatch(patch)).toEqual(patch);
+    for (const minutes of [0, 1.5, 241])
+      expect(() => decodeServerSettingsPatch({ welcomeDigestMinAwayMinutes: minutes })).toThrow();
+  });
+});
+
 describe("storage cleanup settings", () => {
   it("keeps cleanup disabled for existing installations", () => {
     expect(decodeServerSettings({}).worktreeCleanup).toBeNull();
