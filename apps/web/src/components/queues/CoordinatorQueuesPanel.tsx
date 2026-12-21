@@ -38,12 +38,13 @@ function CoordinatorQueuesPanelView(props: {
   readonly showResolved: boolean;
   readonly onToggleShowResolved: () => void;
   readonly onNavigateAway?: (() => void) | undefined;
+  readonly initialTab?: CoordinatorQueuesTab | undefined;
 }) {
   const { snapshots, threadRef, showResolved, onToggleShowResolved, onNavigateAway } = props;
   const gt = useGT();
   const router = useRouter();
   const view = useOwnerWindow();
-  const [activeTab, setActiveTab] = useState<CoordinatorQueuesTab>("needs-you");
+  const [activeTab, setActiveTab] = useState<CoordinatorQueuesTab>(props.initialTab ?? "needs-you");
 
   const merged = mergeScopedSnapshots(snapshots);
   const isGlobal = threadRef === undefined;
@@ -91,7 +92,7 @@ function CoordinatorQueuesPanelView(props: {
           <ToggleGroupItem value="waiting-for">
             <T>Waiting For</T>
             {waitsBadge !== null ? (
-              <Badge size="sm" variant="warning">
+              <Badge size="sm" variant="secondary">
                 {waitsBadge}
               </Badge>
             ) : null}
@@ -161,6 +162,7 @@ function CoordinatorQueuesPanelView(props: {
 function ThreadCoordinatorQueuesPanel(props: {
   readonly threadRef: ScopedThreadRef;
   readonly onNavigateAway?: (() => void) | undefined;
+  readonly initialTab?: CoordinatorQueuesTab | undefined;
 }) {
   const { environment: queues } = use(CoordinatorQueuesRuntimeContext);
   const [showResolved, setShowResolved] = useState(false);
@@ -182,12 +184,14 @@ function ThreadCoordinatorQueuesPanel(props: {
       showResolved={showResolved}
       onToggleShowResolved={() => setShowResolved((current) => !current)}
       onNavigateAway={props.onNavigateAway}
+      initialTab={props.initialTab}
     />
   );
 }
 
 function GlobalCoordinatorQueuesPanel(props: {
   readonly onNavigateAway?: (() => void) | undefined;
+  readonly initialTab?: CoordinatorQueuesTab | undefined;
 }) {
   const { global: queuesGlobal } = use(CoordinatorQueuesRuntimeContext);
   const [showResolved, setShowResolved] = useState(false);
@@ -201,6 +205,7 @@ function GlobalCoordinatorQueuesPanel(props: {
       showResolved={showResolved}
       onToggleShowResolved={() => setShowResolved((current) => !current)}
       onNavigateAway={props.onNavigateAway}
+      initialTab={props.initialTab}
     />
   );
 }
@@ -208,14 +213,21 @@ function GlobalCoordinatorQueuesPanel(props: {
 export function CoordinatorQueuesPanel(props: {
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onNavigateAway?: (() => void) | undefined;
+  readonly initialTab?: CoordinatorQueuesTab | undefined;
 }) {
   if (props.threadRef !== undefined) {
     return (
       <ThreadCoordinatorQueuesPanel
         threadRef={props.threadRef}
         onNavigateAway={props.onNavigateAway}
+        initialTab={props.initialTab}
       />
     );
   }
-  return <GlobalCoordinatorQueuesPanel onNavigateAway={props.onNavigateAway} />;
+  return (
+    <GlobalCoordinatorQueuesPanel
+      onNavigateAway={props.onNavigateAway}
+      initialTab={props.initialTab}
+    />
+  );
 }

@@ -39,6 +39,7 @@ import {
   reconcileQuestionDraft,
   createCoordinatorQueuesEnvironmentAtoms,
   createCoordinatorQueuesGlobalAtoms,
+  aggregateCoordinatorQueueCounts,
 } from "./coordinatorQueues.ts";
 
 const ENV_PRIMARY = EnvironmentId.make("env-primary");
@@ -126,6 +127,60 @@ function makeServerConfig(alwaysOn?: boolean): ServerConfig {
 }
 
 describe("coordinatorQueues client-runtime state", () => {
+  describe("aggregateCoordinatorQueueCounts", () => {
+    const snapshotsWith = (
+      ...counts: ReadonlyArray<{
+        readonly openNeedsYou: number;
+        readonly openWaits: number;
+        readonly activeDecisions: number;
+      }>
+    ) =>
+      counts.map((entry, index) => ({
+        environmentId: index === 0 ? ENV_PRIMARY : ENV_LAPTOP,
+        snapshot: makeSnapshot(index + 1, entry),
+      }));
+
+    it("keeps waits out of the Needs You count", () => {
+      const counts = aggregateCoordinatorQueueCounts(
+        snapshotsWith(
+          { openNeedsYou: 0, openWaits: 2, activeDecisions: 0 },
+          { openNeedsYou: 0, openWaits: 3, activeDecisions: 0 },
+        ),
+      );
+      expect(counts).toEqual({ openNeedsYou: 0, openWaits: 5, activeDecisions: 0 });
+      expect(counts).not.toHaveProperty("attentionTotal");
+    });
+
+    it("keeps Needs You items out of the wait count", () => {
+      expect(
+        aggregateCoordinatorQueueCounts(
+          snapshotsWith({ openNeedsYou: 3, openWaits: 0, activeDecisions: 1 }),
+        ),
+      ).toEqual({ openNeedsYou: 3, openWaits: 0, activeDecisions: 1 });
+    });
+
+    it("sums each count on its own when both are open", () => {
+      expect(
+        aggregateCoordinatorQueueCounts(
+          snapshotsWith(
+            { openNeedsYou: 1, openWaits: 2, activeDecisions: 0 },
+            { openNeedsYou: 4, openWaits: 1, activeDecisions: 2 },
+          ),
+        ),
+      ).toEqual({ openNeedsYou: 5, openWaits: 3, activeDecisions: 2 });
+    });
+
+    it("returns one shared empty value when nothing is open", () => {
+      const none = aggregateCoordinatorQueueCounts([]);
+      expect(none).toEqual({ openNeedsYou: 0, openWaits: 0, activeDecisions: 0 });
+      expect(
+        aggregateCoordinatorQueueCounts(
+          snapshotsWith({ openNeedsYou: 0, openWaits: 0, activeDecisions: 0 }),
+        ),
+      ).toBe(none);
+    });
+  });
+
   it.effect("subscribes per-environment and per-thread with a monotonic sequence guard", () =>
     Effect.gen(function* () {
       const globalPubSub = yield* PubSub.unbounded<CoordinatorQueueSnapshot>();
@@ -319,7 +374,6 @@ describe("coordinatorQueues client-runtime state", () => {
           openNeedsYou: 2,
           openWaits: 3,
           activeDecisions: 4,
-          attentionTotal: 5,
         });
         expect(subscribedEnvIds).toEqual([ENV_PRIMARY]);
 
@@ -329,7 +383,6 @@ describe("coordinatorQueues client-runtime state", () => {
           openNeedsYou: 7,
           openWaits: 4,
           activeDecisions: 6,
-          attentionTotal: 11,
         });
         expect(subscribedEnvIds).toContain(ENV_LAPTOP);
       }),

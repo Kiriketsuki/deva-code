@@ -13,6 +13,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  coordinatorQueueBadges,
   formatQueueBadgeCount,
   isCoordinatorQueueConflictError,
   isSafeExternalUrl,
@@ -22,6 +23,7 @@ import {
   sortNeedsYouItems,
   sortWaitItems,
   steerStatusPresentation,
+  threadQueueTabDotTone,
   threadQueueTabStatus,
 } from "./coordinatorQueues.logic";
 
@@ -306,10 +308,44 @@ describe("coordinatorQueues.logic", () => {
       openNeedsYou: 2,
       openWaits: 1,
       activeDecisions: 2,
-      attentionTotal: 3,
     });
+    expect(merged.counts).not.toHaveProperty("attentionTotal");
     expect(merged.needsYou.map((entry) => entry.item.id)).toEqual(["ny-b", "ny-a"]);
     expect(merged.decisions.map((entry) => entry.item.id)).toEqual(["d-b", "d-a"]);
     expect(merged.waits.map((entry) => entry.item.id)).toEqual(["w-a"]);
+  });
+
+  describe("split attention badges", () => {
+    it("gives waits only a muted wait badge and no Needs You badge", () => {
+      expect(coordinatorQueueBadges({ openNeedsYou: 0, openWaits: 4 })).toEqual({
+        needsYou: null,
+        waits: "4",
+      });
+      expect(threadQueueTabDotTone("waiting")).toBe("muted");
+    });
+
+    it("gives Needs You items only the red badge", () => {
+      expect(coordinatorQueueBadges({ openNeedsYou: 2, openWaits: 0 })).toEqual({
+        needsYou: "2",
+        waits: null,
+      });
+      expect(threadQueueTabDotTone("needs_you")).toBe("urgent");
+    });
+
+    it("keeps both counts apart when both are open", () => {
+      expect(coordinatorQueueBadges({ openNeedsYou: 3, openWaits: 120 })).toEqual({
+        needsYou: "3",
+        waits: "99+",
+      });
+    });
+
+    it("shows no badge when nothing is open", () => {
+      expect(coordinatorQueueBadges({ openNeedsYou: 0, openWaits: 0 })).toEqual({
+        needsYou: null,
+        waits: null,
+      });
+      expect(coordinatorQueueBadges(null)).toEqual({ needsYou: null, waits: null });
+      expect(threadQueueTabDotTone(null)).toBeNull();
+    });
   });
 });

@@ -23,11 +23,11 @@ import type { RpcSession } from "../rpc/session.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import { createEnvironmentRpcCommand, createEnvironmentSubscriptionAtomFamily } from "./runtime.ts";
 
+// Each count stays separate. A wait is passive, so no surface may add it to the Needs You count.
 export interface CoordinatorQueuesAggregateCounts {
   readonly openNeedsYou: number;
   readonly openWaits: number;
   readonly activeDecisions: number;
-  readonly attentionTotal: number;
 }
 
 export interface CoordinatorQueuesEnvironmentSnapshot {
@@ -39,8 +39,24 @@ const EMPTY_COORDINATOR_QUEUE_COUNTS: CoordinatorQueuesAggregateCounts = Object.
   openNeedsYou: 0,
   openWaits: 0,
   activeDecisions: 0,
-  attentionTotal: 0,
 });
+
+export function aggregateCoordinatorQueueCounts(
+  snapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>,
+): CoordinatorQueuesAggregateCounts {
+  let openNeedsYou = 0;
+  let openWaits = 0;
+  let activeDecisions = 0;
+  for (const { snapshot } of snapshots) {
+    openNeedsYou += snapshot.counts.openNeedsYou;
+    openWaits += snapshot.counts.openWaits;
+    activeDecisions += snapshot.counts.activeDecisions;
+  }
+  if (openNeedsYou === 0 && openWaits === 0 && activeDecisions === 0) {
+    return EMPTY_COORDINATOR_QUEUE_COUNTS;
+  }
+  return { openNeedsYou, openWaits, activeDecisions };
+}
 
 interface MonotonicSnapshotAccumulator {
   readonly session: RpcSession | null;
@@ -208,27 +224,18 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
   const globalSnapshotsWithResolvedAtom = snapshotsForOptions(true);
 
   const globalCountsAtom = Atom.make((get): CoordinatorQueuesAggregateCounts => {
-    const snapshots = get(globalSnapshotsAtom);
-    let openNeedsYou = 0;
-    let openWaits = 0;
-    let activeDecisions = 0;
-    for (const { snapshot } of snapshots) {
-      openNeedsYou += snapshot.counts.openNeedsYou;
-      openWaits += snapshot.counts.openWaits;
-      activeDecisions += snapshot.counts.activeDecisions;
-    }
-    const attentionTotal = openNeedsYou + openWaits;
-    if (attentionTotal === 0 && activeDecisions === 0) return EMPTY_COORDINATOR_QUEUE_COUNTS;
+    const next = aggregateCoordinatorQueueCounts(get(globalSnapshotsAtom));
+    if (next === EMPTY_COORDINATOR_QUEUE_COUNTS) return next;
     const previous = Option.getOrNull(get.self<CoordinatorQueuesAggregateCounts>());
     if (
       previous !== null &&
-      previous.openNeedsYou === openNeedsYou &&
-      previous.openWaits === openWaits &&
-      previous.activeDecisions === activeDecisions
+      previous.openNeedsYou === next.openNeedsYou &&
+      previous.openWaits === next.openWaits &&
+      previous.activeDecisions === next.activeDecisions
     ) {
       return previous;
     }
-    return { openNeedsYou, openWaits, activeDecisions, attentionTotal };
+    return next;
   }).pipe(Atom.withLabel("coordinator-queues-global-counts"));
 
   const openNeedsYouThreadKeysAtom = Atom.make((get): ReadonlySet<string> => {

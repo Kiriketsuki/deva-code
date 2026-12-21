@@ -192,6 +192,28 @@ describe("CoordinatorQueuesPanel", () => {
     });
   });
 
+  it("opens on Waiting For when the clock control asks for it, with a muted wait badge", async () => {
+    const envId = EnvironmentId.make("env-panel-initial-waits");
+    const threadId = ThreadId.make("thread-panel-initial-waits");
+    const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
+    using harness = createPanelTestHarness({ environmentId: envId, threadId, canOperate: true });
+
+    await using screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+          <CoordinatorQueuesPanel threadRef={threadRef} initialTab="waiting-for" />
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+
+    await expect.element(screen.getByText("Wait for PR #29 checks")).toBeVisible();
+    const waitingTab = screen.getByRole("button", { name: /Waiting For\s*2/ });
+    await expect.element(waitingTab).toHaveAttribute("aria-pressed", "true");
+    const waitBadge = waitingTab.element().querySelector('[data-slot="badge"]');
+    expect(waitBadge?.textContent).toBe("2");
+    expect(waitBadge?.outerHTML).not.toMatch(/destructive|warning/);
+  });
+
   it("supports Made Decisions Override & Steer with expectedVersion and irreversible confirmation", async () => {
     const envId = EnvironmentId.make("env-panel-decisions");
     const threadId = ThreadId.make("thread-panel-decisions");
