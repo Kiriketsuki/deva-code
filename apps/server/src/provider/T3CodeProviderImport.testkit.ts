@@ -15,7 +15,7 @@ import * as ServerSettingsModule from "../serverSettings.ts";
 import { T3CodeProviderImport, keptDriverKinds, make } from "./T3CodeProviderImport.ts";
 
 export const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
-const REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
+export const REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
 
 // Fake values only. Each is long and unique, so a scan of any output finds a leak.
 export const FAKE = {

@@ -10,23 +10,29 @@ export const MAX_SECRET_BYTES = 64 * 1024;
 /** Per kind. It matches the most ids one apply request can select. */
 export const MAX_ENTRIES_PER_KIND = 256;
 
-// T3 Code names secret files with base64url text, the same scheme as Deva Code.
-const SECRET_NAME = /^[A-Za-z0-9_-]{1,512}$/;
+/** A file name holds at most 255 characters, and ".bin" takes four. A longer slot name has no file. */
+export const MAX_SLOT_NAME_CHARS = 251;
 
-/** The secret files of one operation, matched by exact name against one directory listing. */
+// T3 Code names secret files with base64url text, the same scheme as Deva Code.
+const SECRET_NAME = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * The secret files of one operation, matched by exact name against one directory listing. Each
+ * lookup names its owner: a slot outside the stems of the owner, or of a contested owner, is refused.
+ */
 export interface SecretFiles {
   /** True when the secret file is a listed, unlinked, regular, non-empty file within the cap. */
-  readonly hasSecret: (name: string) => Effect.Effect<boolean>;
-  /** The secret text, or undefined when the file is missing, refused, ambiguous or unreadable. */
-  readonly readSecret: (name: string) => Effect.Effect<string | undefined>;
+  readonly hasSecret: (owner: string, name: string) => Effect.Effect<boolean>;
+  /** The secret text, or undefined when the file is missing, refused, contested or unreadable. */
+  readonly readSecret: (owner: string, name: string) => Effect.Effect<string | undefined>;
 }
 
 /** The fixed source directory, checked and canonical. */
 export interface SourceFiles {
   readonly directory: string;
   readonly readSettings: Effect.Effect<string, ProviderImportError>;
-  /** Lists the secrets directory one time. `expected` holds every slot of the source and its owner. */
-  readonly openSecrets: (expected: Iterable<SlotOwner>) => Effect.Effect<SecretFiles>;
+  /** Lists the secrets directory one time. `claims` holds the stems of every raw source entry. */
+  readonly openSecrets: (claims: ReadonlyArray<SlotClaim>) => Effect.Effect<SecretFiles>;
 }
 
 const NO_SECRETS: SecretFiles = {
@@ -35,7 +41,7 @@ const NO_SECRETS: SecretFiles = {
 };
 
 /** Runs `lookup` at most one time for each name. */
-export const onePerName = <A>(
+const onePerName = <A>(
   lookup: (name: string) => Effect.Effect<A>,
 ): ((name: string) => Effect.Effect<A>) => {
   const results = new Map<string, A>();
@@ -45,30 +51,45 @@ export const onePerName = <A>(
       : lookup(name).pipe(Effect.tap((value) => Effect.sync(() => results.set(name, value))));
 };
 
-/** A secret slot name and the source entry that owns it. */
-export interface SlotOwner {
-  readonly name: string;
+/**
+ * A slot name stem and the source entry that claims it. The stem holds the raw id only, so each
+ * entry claims its stems before any decode, whatever its driver, fields, hosts or rows are.
+ */
+export interface SlotClaim {
   readonly owner: string;
+  readonly stem: string;
 }
 
+/** True when `name` is the stem, or continues it after a hyphen. */
+export const coversSlot = (stem: string, name: string): boolean =>
+  name === stem || name.startsWith(`${stem}-`);
+
 /**
- * Slot names with more than one owner, or with another spelling of the same name without case.
- * A case-insensitive disk keeps such names in one file, so no owner can claim it.
+ * The stems of each owner that alone claims them. A slot name of two owners exists only when one
+ * stem equals or continues the other, without case: a case-insensitive disk keeps both in one file.
+ * Such owners are contested, and they get no stem, so no slot of them is read.
  */
-const ambiguousNames = (expected: Iterable<SlotOwner>): ReadonlySet<string> => {
-  const byFolded = new Map<string, { names: Set<string>; owners: Set<string> }>();
-  for (const { name, owner } of expected) {
-    const key = name.toLowerCase();
-    const group = byFolded.get(key) ?? { names: new Set<string>(), owners: new Set<string>() };
-    group.names.add(name);
-    group.owners.add(owner);
-    byFolded.set(key, group);
+const soleStems = (
+  claims: ReadonlyArray<SlotClaim>,
+): ReadonlyMap<string, ReadonlyArray<string>> => {
+  const folded = claims.map(({ owner, stem }) => {
+    const lower = stem.toLowerCase();
+    return { owner, stem: lower, continued: `${lower}-` };
+  });
+  const contested = new Set<string>();
+  for (const one of folded) {
+    for (const other of folded) {
+      if (one.owner === other.owner) continue;
+      if (other.stem === one.stem || other.stem.startsWith(one.continued)) {
+        contested.add(one.owner).add(other.owner);
+      }
+    }
   }
-  return new Set(
-    [...byFolded.values()]
-      .filter((group) => group.names.size > 1 || group.owners.size > 1)
-      .flatMap((group) => [...group.names]),
-  );
+  const stems = new Map<string, ReadonlyArray<string>>();
+  for (const { owner, stem } of claims) {
+    if (!contested.has(owner)) stems.set(owner, [...(stems.get(owner) ?? []), stem]);
+  }
+  return stems;
 };
 
 const fileIdentity = (info: FileSystem.File.Info) =>
@@ -192,23 +213,25 @@ export const openSourceFiles = Effect.fn("T3CodeImportFiles.open")(function* (op
   });
 
   const openSecrets = Effect.fn("T3CodeImportFiles.openSecrets")(function* (
-    expected: Iterable<SlotOwner>,
+    claims: ReadonlyArray<SlotClaim>,
   ) {
     if (secretsDirectory === undefined) return NO_SECRETS;
     const listing = yield* fs
       .readDirectory(secretsDirectory)
       .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
     const listed = new Set(listing);
-    const ambiguous = ambiguousNames(expected);
+    const stems = soleStems(claims);
     const read = new Set<string>();
+    /** True when `owner` alone claims a stem of `name`. Each other name is another entry's slot. */
+    const owns = (owner: string, name: string) =>
+      (stems.get(owner) ?? []).some((stem) => coversSlot(stem, name));
 
     /** A slot file: listed by its exact name, unlinked, regular, single linked, within the cap. */
     const slot = onePerName((name: string) =>
       Effect.gen(function* () {
         const fileName = `${name}.bin`;
-        if (!SECRET_NAME.test(name) || ambiguous.has(name) || !listed.has(fileName)) {
-          return undefined;
-        }
+        if (name.length > MAX_SLOT_NAME_CHARS || !SECRET_NAME.test(name)) return undefined;
+        if (!listed.has(fileName)) return undefined;
         const file = path.join(secretsDirectory, fileName);
         if (!(yield* isUnlinked(file))) return undefined;
         const info = yield* fs.stat(file);
@@ -217,9 +240,8 @@ export const openSourceFiles = Effect.fn("T3CodeImportFiles.open")(function* (op
       }).pipe(Effect.orElseSucceed(() => undefined)),
     );
 
-    const hasSecret = (name: string) => slot(name).pipe(Effect.map((found) => found !== undefined));
     // Each file loads at most one time: a second name for one identity gets no value.
-    const readSecret = (name: string) =>
+    const load = onePerName((name: string) =>
       slot(name).pipe(
         Effect.flatMap((found) => {
           if (found === undefined) return Effect.undefined;
@@ -232,8 +254,15 @@ export const openSourceFiles = Effect.fn("T3CodeImportFiles.open")(function* (op
           bytes !== undefined && bytes.byteLength > 0 ? bytes.toString("utf8") : undefined,
         ),
         Effect.orElseSucceed(() => undefined),
-      );
-    return { hasSecret, readSecret } satisfies SecretFiles;
+      ),
+    );
+    return {
+      hasSecret: (owner, name) =>
+        owns(owner, name)
+          ? slot(name).pipe(Effect.map((found) => found !== undefined))
+          : Effect.succeed(false),
+      readSecret: (owner, name) => (owns(owner, name) ? load(name) : Effect.undefined),
+    } satisfies SecretFiles;
   });
 
   return { directory: resolved, readSettings, openSecrets } satisfies SourceFiles;

@@ -383,6 +383,14 @@ const importProviderInstance = Effect.fn("serverSettings.importProviderInstance"
 ) {
   const mutation = { operation: "create", instanceId, instance } as const;
   yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
+  // A text generator shares the id space, and one can appear after the import read the settings.
+  if (Object.hasOwn(current.textGenerators, instanceId)) {
+    return yield* new ServerSettingsError({
+      settingsPath,
+      operation: "create-provider-instance",
+      providerInstanceId: instanceId,
+    });
+  }
   return yield* importEntries(
     current,
     applyProviderInstanceMutation(current, mutation),
@@ -432,8 +440,9 @@ export class ServerSettingsService extends Context.Service<
 
     /**
      * Adds an imported provider instance under the write lock. Fails with
-     * `create-provider-instance` when the id exists, and with `secret-slot-collision` when a secret
-     * slot of it collides with a slot of another owner, also when only case differs.
+     * `create-provider-instance` when a provider instance or a text generator holds the id, and with
+     * `secret-slot-collision` when a secret slot of it collides with a slot of another owner, also
+     * when only case differs.
      */
     readonly importProviderInstance: (
       instanceId: ProviderInstanceId,
