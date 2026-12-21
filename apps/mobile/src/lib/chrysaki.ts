@@ -12,6 +12,7 @@ export const CHRYSAKI = {
   "strong-line": "#62687e",
   ink: "#e0e2ea",
   sub: "#a0a4b8",
+  // Match desktop. Dim labels need the same contrast as secondary text on raised dark surfaces.
   dim: "#a0a4b8",
   action: "#90b5ff",
   "action-ink": "#081937",
@@ -44,6 +45,7 @@ export const CHRYSAKI = {
 } as const;
 
 export const CHRYSAKI_CREATE = { background: "#14664e", foreground: "#ffffff" } as const;
+export const CHRYSAKI_BORDER = "linear-gradient(to right, #1a8a6a, #1c3d7a, #583090)";
 
 function palette(appearance: ThemeAppearance): ThemeColors {
   const dark = appearance === "dark";

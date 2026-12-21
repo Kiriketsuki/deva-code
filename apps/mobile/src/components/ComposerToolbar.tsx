@@ -14,8 +14,11 @@ import {
 } from "react-native";
 
 import Animated, { FadeIn, useReducedMotion } from "react-native-reanimated";
+import Svg, { Path } from "react-native-svg";
 
+import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { cn } from "../lib/cn";
+import { DEFAULT_MOBILE_THEME_ID } from "../lib/mobileTheme";
 import { AppText as Text } from "./ui/AppText";
 import { SymbolView } from "./ui/AppSymbol";
 import { useAndroidControlSizing } from "./ui/useAndroidControlSizing";
@@ -296,7 +299,10 @@ export function ComposerActionButton(props: {
   readonly onTouchStart?: PressableProps["onTouchStart"];
 }) {
   const { scale, smallIconSize } = useAndroidControlSizing();
-  const circleSize = Math.round((props.size === "large" ? 44 : 30) * scale);
+  const { themeId, themeVariables } = useAppearancePreferences();
+  const send =
+    themeId === DEFAULT_MOBILE_THEME_ID && props.variant === "primary" && !props.disabled;
+  const circleSize = Math.round((props.size === "large" ? 44 : send ? 36 : 30) * scale);
   const fadeIcon = props.disabled === true && props.variant !== "danger";
   return (
     <Pressable
@@ -318,9 +324,26 @@ export function ComposerActionButton(props: {
             ? "bg-danger"
             : props.disabled
               ? "bg-foreground/12"
-              : "bg-primary",
+              : send
+                ? "bg-transparent"
+                : "bg-primary",
         )}
       >
+        {send ? (
+          <Svg
+            width={circleSize}
+            height={circleSize}
+            viewBox="0 0 36 36"
+            pointerEvents="none"
+            style={{ position: "absolute" }}
+            accessible={false}
+          >
+            <Path
+              d="M18 0 34 9v18l-16 9L2 27V9Z"
+              fill={themeVariables["--color-prominent-action"]}
+            />
+          </Svg>
+        ) : null}
         {/* Fade the icon as one layer: a translucent tint, or opacity on a Tabler icon (which
             copies it onto every path), stacks where the SVG strokes overlap. */}
         <View
@@ -336,7 +359,9 @@ export function ComposerActionButton(props: {
                 ? "accent-danger-foreground"
                 : props.disabled
                   ? "accent-foreground"
-                  : "accent-primary-foreground"
+                  : send
+                    ? "accent-prominent-action-foreground"
+                    : "accent-primary-foreground"
             }
             type="monochrome"
           />

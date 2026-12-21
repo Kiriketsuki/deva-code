@@ -139,6 +139,7 @@ import { ThreadListFilters } from "./ThreadListFilters";
 import { deriveHomeEmptyState } from "./home-empty-state";
 import type { OpenThread } from "./HostPressurePill";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
+import { WorkspaceOverview } from "./WorkspaceOverview";
 import {
   useThreadListSelection,
   type BulkThreadListHandlers,
@@ -1059,6 +1060,14 @@ export function HomeScreen(props: HomeScreenProps) {
               ? () => (selectionMode ? cancelSelection() : startSelection())
               : undefined
           }
+        />
+      ) : null}
+      {!props.searchActive && !hasSearchQuery && !selectionMode ? (
+        <WorkspaceOverview
+          sections={threadListLayout.workspaceSections}
+          onOpen={onSelectThread}
+          onCreate={props.onStartNewTask}
+          compact={sidebarSurface}
         />
       ) : null}
     </>

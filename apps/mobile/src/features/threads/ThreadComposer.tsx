@@ -562,7 +562,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     draftMessage.length === 0 ? (props.promptSuggestion ?? null) : null;
   const editorPlaceholder = offeredPromptSuggestion ?? props.placeholder;
   const editorPlaceholderHint = offeredPromptSuggestion === null ? undefined : gt`Space to use`;
-  const { usesLargeControls, paddingVertical: surfacePaddingVertical } = useComposerChrome();
+  const chrome = useComposerChrome();
+  const { usesLargeControls } = chrome;
   const showsCommandMenu =
     !composerLocked &&
     composerMenu.trigger !== null &&
@@ -1063,15 +1064,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             onPress={() => appAtomRegistry.set(mergeArm, !mergeAllowed)}
           />
         ) : null}
-        <ComposerSurface
-          animateLayout={false}
-          style={{
-            borderRadius: usesLargeControls ? 31 : 27,
-            borderCurve: "circular",
-            overflow: "hidden",
-            paddingVertical: surfacePaddingVertical,
-          }}
-        >
+        <ComposerSurface chrome={chrome}>
           {showAttachmentStrip ? editingAttachments : null}
           {attachmentBlockReason !== null ? (
             <View className="flex-row items-center gap-1.5 px-4 py-1.5">
