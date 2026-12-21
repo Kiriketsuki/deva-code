@@ -109,19 +109,20 @@ export class ThreadConstitutionService extends Context.Service<
     /** The thread's effective authority. A dangling custom role resolves to no authority. */
     readonly authorityFor: (
       threadId: ThreadId,
-    ) => Effect.Effect<GovernanceAuthority, ThreadConstitutionError>;
+    ) => Effect.Effect<
+      GovernanceAuthority & Pick<ThreadConstitution, "threadRole">,
+      ThreadConstitutionError
+    >;
   }
 >()("deva/orchestration-v2/ThreadConstitutionService") {}
 
-/**
- * Runs a thread without write authority in read-only plan mode. The provider then cannot edit
- * files or run write commands, whatever the thread's own mode setting says.
- */
 function clampRuntimePolicyForAuthority<P extends { readonly interactionMode: string }>(
   policy: P,
-  authority: GovernanceAuthority,
+  authority: GovernanceAuthority & Partial<Pick<ThreadConstitution, "threadRole">>,
 ): P {
-  if (authority.canWrite) return policy;
+  if (authority.threadRole !== "answerer") {
+    return authority.canWrite ? policy : { ...policy, interactionMode: "plan" };
+  }
   return {
     ...policy,
     interactionMode: "plan",
@@ -531,11 +532,14 @@ const make = Effect.gen(function* () {
   )(function* (threadId) {
     const constitution = yield* get(threadId);
     const sources = yield* promptSources;
-    return resolveConstitutionAuthority(
-      constitution.threadRole,
-      constitution.customRoleId,
-      findCustomRole(sources, constitution.customRoleId),
-    );
+    return {
+      threadRole: constitution.threadRole,
+      ...resolveConstitutionAuthority(
+        constitution.threadRole,
+        constitution.customRoleId,
+        findCustomRole(sources, constitution.customRoleId),
+      ),
+    };
   });
 
   return ThreadConstitutionService.of({

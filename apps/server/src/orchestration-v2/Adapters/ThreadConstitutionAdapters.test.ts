@@ -76,25 +76,31 @@ const promptText = (payload: Omit<EffectAcpSchema.PromptRequest, "sessionId"> | 
     .flatMap((block) => (block.type === "text" ? [block.text] : []))
     .join("\n");
 
-const answererPolicy = runtimePolicyForTurn(
-  { authorityFor: () => Effect.succeed(resolveEffectiveAuthority("answerer")) },
-  ThreadId.make("answerer"),
-  ProviderAdapter.ProviderAdapterRuntimePolicy.make({
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    cwd: null,
-  }),
-);
+const policyFor = (threadRole: "answerer" | "reviewer") =>
+  runtimePolicyForTurn(
+    {
+      authorityFor: () => Effect.succeed({ threadRole, ...resolveEffectiveAuthority(threadRole) }),
+    },
+    ThreadId.make(threadRole),
+    ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: null,
+    }),
+  );
 
 describe("Thread Constitution across all 6 kept provider adapters", () => {
   it.effect(
     "enforces an Answerer turn with Claude read tools and a non-escalating Codex sandbox",
     () =>
       Effect.gen(function* () {
-        const policy = yield* answererPolicy;
+        const reviewer = claudeRuntimeQueryPolicyForRuntimePolicy(yield* policyFor("reviewer"));
+        assert.equal(reviewer.permissionMode, "plan");
+        assert.isUndefined(reviewer.tools);
+        const policy = yield* policyFor("answerer");
         const claude = claudeRuntimeQueryPolicyForRuntimePolicy(policy);
         assert.equal(claude.permissionMode, "plan");
-        assert.deepEqual(claude.tools, ["Read", "Glob", "Grep"]);
+        assert.deepEqual(claude.tools, ["Read", "Glob", "Grep", "WebSearch", "WebFetch", "Bash"]);
         const codex = yield* buildCodexTurnStartParams({
           nativeThreadId: "answerer",
           codexInput: [{ type: "text", text: "inspect" }],
@@ -333,7 +339,10 @@ describe("Thread Constitution across all 6 kept provider adapters", () => {
 
         // Turn 4: normal prompt with rev 2 -> mid-thread revision change re-injects; also triggers compaction
         emitCompactionOnPrompt = true;
-        yield* thread.turn("Now audit", { threadConstitution: rev2 });
+        yield* thread.turn("Now audit", {
+          threadConstitution: rev2,
+          runtimePolicy: yield* policyFor("reviewer"),
+        });
         assert.include(
           prompts[3]!,
           '<deva_thread_constitution revision="2" thread_role="reviewer">',
@@ -349,7 +358,7 @@ describe("Thread Constitution across all 6 kept provider adapters", () => {
         assert.include(prompts[4]!, "ACP rule v2.");
         const failure = yield* thread
           .startTurn("Answer only", {
-            runtimePolicy: yield* answererPolicy,
+            runtimePolicy: yield* policyFor("answerer"),
             threadConstitution: makeConstitutionInput(3, "answerer", ""),
           })
           .pipe(Effect.flip);

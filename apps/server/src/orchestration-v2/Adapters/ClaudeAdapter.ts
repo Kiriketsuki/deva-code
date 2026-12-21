@@ -5,6 +5,7 @@ import {
   mcpToolResultOutput,
   toolOutputImages,
 } from "@deva/shared/toolOutput";
+import { isAnswererLookup } from "./answererTools.ts";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { offerablePromptSuggestion } from "@deva/provider-core/server/promptSuggestion";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
@@ -863,8 +864,16 @@ export type ClaudeAgentSdkQueryTools = ClaudeAgentSdkQueryToolList | ClaudeAgent
 
 export const CLAUDE_READ_ONLY_ALLOWED_TOOLS = ["Read", "Glob", "Grep"] as const;
 
-function allowedDuringReadOnlyTurn(toolName: string) {
+const ANSWERER_TOOLS = [
+  ...CLAUDE_READ_ONLY_ALLOWED_TOOLS,
+  "WebSearch",
+  "WebFetch",
+  "Bash",
+] as const;
+
+function allowedDuringReadOnlyTurn(toolName: string, input: unknown) {
   return (
+    isAnswererLookup(toolName, input) ||
     toolName.startsWith("mcp__deva-code__") ||
     CLAUDE_READ_ONLY_ALLOWED_TOOLS.some((name) => name === toolName)
   );
@@ -4204,8 +4213,9 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
       ? "default"
       : "auto"
     : requestedMode;
-  const readOnlyTools =
-    sandboxPolicyKindForClaudeRuntimePolicy(runtimePolicy) === "readOnly"
+  const readOnlyTools = runtimePolicy.governanceReadOnly
+    ? ANSWERER_TOOLS
+    : sandboxPolicyKindForClaudeRuntimePolicy(runtimePolicy) === "readOnly"
       ? CLAUDE_READ_ONLY_ALLOWED_TOOLS
       : undefined;
   const allowedTools =
@@ -14667,7 +14677,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
           if (
             context.input.runtimePolicy.governanceReadOnly &&
-            !allowedDuringReadOnlyTurn(toolName)
+            !allowedDuringReadOnlyTurn(toolName, toolInput)
           ) {
             return {
               behavior: "deny",
@@ -14802,6 +14812,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               behavior: "deny",
               message:
                 "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation request in a later turn.",
+              toolUseID: callbackOptions.toolUseID,
+            } satisfies PermissionResult;
+          }
+
+          if (
+            context.input.runtimePolicy.governanceReadOnly &&
+            isAnswererLookup(toolName, toolInput)
+          ) {
+            return {
+              behavior: "allow",
+              updatedInput: toolInput,
               toolUseID: callbackOptions.toolUseID,
             } satisfies PermissionResult;
           }
@@ -15436,7 +15457,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   turnInput.runtimePolicy.governanceReadOnly &&
                   hookInput.hook_event_name === "PreToolUse"
                 ) {
-                  if (allowedDuringReadOnlyTurn(hookInput.tool_name)) return {};
+                  if (allowedDuringReadOnlyTurn(hookInput.tool_name, hookInput.tool_input))
+                    return {};
                   return {
                     hookSpecificOutput: {
                       hookEventName: "PreToolUse" as const,

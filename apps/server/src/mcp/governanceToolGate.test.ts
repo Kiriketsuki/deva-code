@@ -4,7 +4,6 @@ import {
   ThreadConstitutionOperationError,
   ThreadId,
   resolveConstitutionAuthority,
-  type ThreadConstitutionError,
   type GovernanceAuthority,
   type GovernanceRoleId,
 } from "@deva/contracts";
@@ -303,60 +302,63 @@ describe("M1 read-only role allowlist", () => {
 });
 
 describe("F4 read-only plan mode", () => {
-  const policy = { interactionMode: "default", runtimeMode: "full-access" } as const;
-  const service = (authority: Effect.Effect<GovernanceAuthority, ThreadConstitutionError>) => ({
-    authorityFor: () => authority,
+  const policy = {
+    interactionMode: "default",
+    runtimeMode: "full-access",
+    approvalPolicy: "on-request",
+    sandboxPolicy: { type: "dangerFullAccess", networkAccess: true },
+    environment: { GH_TOKEN: "test-only" },
+  } as const;
+  const service = (threadRole: GovernanceRoleId) => ({
+    authorityFor: () => Effect.succeed({ ...roleAuthority(threadRole), threadRole }),
   });
-  const turnPolicy = (authority: Effect.Effect<GovernanceAuthority, ThreadConstitutionError>) =>
-    runtimePolicyForTurn(service(authority), CALLER, policy);
 
   it.effect(
     "overrides full-access sandbox and approvals for an Answerer before provider dispatch",
     () =>
       Effect.gen(function* () {
-        const result = yield* runtimePolicyForTurn(
-          service(Effect.succeed(roleAuthority("answerer"))),
-          CALLER,
-          {
-            ...policy,
-            approvalPolicy: "on-request",
-            sandboxPolicy: { type: "dangerFullAccess", networkAccess: true },
-            governanceReadOnly: false,
-          },
-        );
+        const result = yield* runtimePolicyForTurn(service("answerer"), CALLER, {
+          ...policy,
+          governanceReadOnly: false,
+        });
         assert.equal(result.interactionMode, "plan");
         assert.equal(result.approvalPolicy, "never");
         assert.isTrue(result.governanceReadOnly);
+        assert.isEmpty(result.environment);
         assert.deepEqual(result.sandboxPolicy, { type: "readOnly", networkAccess: false });
       }),
   );
 
   it.effect("clamps a thread without write authority to plan mode", () =>
     Effect.gen(function* () {
-      const reviewer = yield* turnPolicy(Effect.succeed(roleAuthority("reviewer")));
-      assert.strictEqual(reviewer.interactionMode, "plan");
-      assert.strictEqual(reviewer.runtimeMode, "full-access");
+      const reviewer = yield* runtimePolicyForTurn(service("reviewer"), CALLER, policy);
+      assert.deepStrictEqual(reviewer, { ...policy, interactionMode: "plan" });
     }),
   );
 
   it.effect("fails closed to plan mode when the constitution read fails", () =>
     Effect.gen(function* () {
-      const failed = yield* turnPolicy(
-        Effect.fail(
-          new ThreadConstitutionOperationError({
-            threadId: CALLER,
-            operation: "get",
-            cause: new Error("db"),
-          }),
-        ),
+      const failed = yield* runtimePolicyForTurn(
+        {
+          authorityFor: () =>
+            Effect.fail(
+              new ThreadConstitutionOperationError({
+                threadId: CALLER,
+                operation: "get",
+                cause: new Error("db"),
+              }),
+            ),
+        },
+        CALLER,
+        policy,
       );
-      assert.strictEqual(failed.interactionMode, "plan");
+      assert.deepStrictEqual(failed, { ...policy, interactionMode: "plan" });
     }),
   );
 
   it.effect("keeps the mode of a thread that can write", () =>
     Effect.gen(function* () {
-      assert.deepStrictEqual(yield* turnPolicy(Effect.succeed(roleAuthority("owner"))), policy);
+      assert.deepStrictEqual(yield* runtimePolicyForTurn(service("owner"), CALLER, policy), policy);
     }),
   );
 });

@@ -1979,6 +1979,7 @@ export function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      // Codex Answerers have no sandbox network access, so gh cannot read GitHub.
       ...(input.runtimePolicy?.governanceReadOnly
         ? {
             "features.multi_agent": false,
