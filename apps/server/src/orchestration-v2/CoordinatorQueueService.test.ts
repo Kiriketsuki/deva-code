@@ -4,6 +4,7 @@ import { assert, it } from "@effect/vitest";
 import {
   resolveMessageEnvelope,
   CommandId,
+  CoordinatorNeedsYouId,
   MessageId,
   ProjectId,
   ProviderInstanceId,
@@ -645,6 +646,27 @@ it.effect("keeps same-title batches with different prompts or legacy choices sep
       open.find((item) => item.id === first.id)?.questions,
       normalized.questions,
     );
+  }).pipe(Effect.provide(makeHarnessLayer())),
+);
+
+it.effect("keys a card by its explicit id when the caller gives no dedupe key", () =>
+  Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const legacy = {
+      threadId: batchThread,
+      title: "Choose a provider",
+      category: "other" as const,
+    };
+    const runOne = CoordinatorNeedsYouId.make("quota:t:run-1");
+    const first = yield* service.addNeedsYou({ ...legacy, id: runOne, summary: "Run one" });
+    assert.strictEqual(first.id, runOne);
+    const repeated = yield* service.addNeedsYou({ ...legacy, id: runOne, summary: "Changed" });
+    assert.deepStrictEqual(repeated, first);
+    const runTwo = CoordinatorNeedsYouId.make("quota:t:run-2");
+    const second = yield* service.addNeedsYou({ ...legacy, id: runTwo, summary: "Run two" });
+    assert.strictEqual(second.id, runTwo);
+    const open = yield* service.listNeedsYou({ threadId: batchThread, status: "open" });
+    assert.deepStrictEqual(open.map((item) => item.id).sort(), [runOne, runTwo]);
   }).pipe(Effect.provide(makeHarnessLayer())),
 );
 

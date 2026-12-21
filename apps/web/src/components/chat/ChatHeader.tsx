@@ -62,7 +62,6 @@ import type { ThreadCoordinationState } from "@deva/client-runtime/state/thread-
 import { threadConstitutionEnvironment } from "~/state/threadConstitution";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useThreadCoordination } from "../../state/threadCoordination";
-import { Button } from "../ui/button";
 import { DescendantActivityPopover } from "../topology/DescendantActivityPopover";
 import { ThreadConstitutionBadge } from "./ThreadConstitutionBadge";
 import { SwarmHeaderPill } from "./SwarmHeaderPill";
