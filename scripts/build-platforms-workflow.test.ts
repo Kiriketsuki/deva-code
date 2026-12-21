@@ -85,4 +85,30 @@ describe("build-platforms.yml", () => {
       }),
     );
   });
+
+  it("makes the tag with the refs API and proves it before a draft release exists", () => {
+    const publish = job("publish-release");
+    assert.match(publish, /RUN_SHA: \$\{\{ github\.sha \}\}/);
+    const creates = publish
+      .split("\n")
+      .filter((line) => line.trim().startsWith("gh release create"));
+    assert.strictEqual(creates.length, 1);
+    assert.include(creates[0], "--verify-tag");
+    assert.include(creates[0], "--draft");
+    assert.notInclude(creates[0], "--target");
+
+    const order = [
+      'gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs"',
+      'require_tag "The job published nothing."',
+      'gh release create "$TAG"',
+      'gh release upload "$TAG"',
+      'require_tag "The release stays a draft."',
+      'gh release edit "$TAG" --draft=false',
+    ].map((text) => publish.indexOf(text));
+    for (const index of order) assert.isAbove(index, -1);
+    assert.deepStrictEqual(
+      order,
+      order.toSorted((left, right) => left - right),
+    );
+  });
 });

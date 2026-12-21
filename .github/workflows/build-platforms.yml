@@ -535,18 +535,89 @@ jobs:
 
           ls -lh release-assets
 
-      - name: Upload assets to GitHub Release
+      # Order: tag at RUN_SHA, proof, draft release, upload, proof, publish. Every failure
+      # before the last command leaves no public release, and a rerun continues from there.
+      # The job never deletes or replaces an asset of a public release. A dispatch run stops
+      # at a public release, and a release event run adds only the missing assets.
+      - name: Publish GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RUN_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Deva Code $TAG" --generate-notes
-          fi
+          shopt -s inherit_errexit
           mapfile -t assets < <(find release-assets -maxdepth 1 -type f | sort)
           if (( ${#assets[@]} == 0 )); then
-            echo "No release assets found to upload." >&2
+            echo "::error::Found no release assets. The job published nothing."
             exit 1
           fi
-          gh release upload "$TAG" "${assets[@]}" --clobber
+          # Prints the commit that the tag names, or nothing when the tag does not exist.
+          tag_commit() {
+            local ref
+            ref="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
+              --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | "\(.object.type) \(.object.sha)"')"
+            if [[ "$ref" == "tag "* ]]; then
+              gh api "repos/$GITHUB_REPOSITORY/git/tags/${ref#tag }" --jq '.object.sha'
+            else
+              echo "${ref#commit }"
+            fi
+          }
+          require_tag() {
+            local named
+            named="$(tag_commit)"
+            if [[ "$named" != "$RUN_SHA" ]]; then
+              echo "::error::Tag $TAG names ${named:-nothing}, but this run built $RUN_SHA. $1"
+              exit 1
+            fi
+          }
+
+          # The job makes the tag itself. gh release create would make a missing tag at
+          # the tip of main, and it ignores --target for a tag that exists.
+          existing="$(tag_commit)"
+          if [[ -z "$existing" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$TAG" -f sha="$RUN_SHA" > /dev/null
+          fi
+          require_tag "The job published nothing."
+
+          # A draft is not public, so the updater never reads a release without latest.yml.
+          # gh release view also finds a draft from an earlier attempt by its tag.
+          if ! draft="$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2> view.err)"; then
+            grep -qx "release not found" view.err || { cat view.err >&2; exit 1; }
+            gh release create "$TAG" --verify-tag --draft --title "Deva Code $TAG" --generate-notes
+            draft=true
+          fi
+          # gh release upload --clobber deletes an asset before it uploads the new one, so a
+          # failed upload removes a working asset. Only a draft gets --clobber.
+          if [[ "$draft" == true ]]; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          elif [[ "$EVENT_NAME" == release ]]; then
+            # A person published the release before this run. The job adds only the assets
+            # that the release does not have, and it leaves each asset that it has.
+            names="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            declare -A present=()
+            while IFS= read -r name; do
+              if [[ -n "$name" ]]; then present["$name"]=1; fi
+            done <<< "$names"
+            upload=()
+            for asset in "${assets[@]}"; do
+              if [[ -n "${present["${asset##*/}"]:-}" ]]; then
+                echo "::notice::Release $TAG already has ${asset##*/}. The job left that asset unchanged."
+              else
+                upload+=("$asset")
+              fi
+            done
+            if (( ${#upload[@]} > 0 )); then
+              gh release upload "$TAG" "${upload[@]}"
+            fi
+          else
+            echo "::error::Release $TAG is public, and a public release is final. The job changed no asset. To publish this build, use a new version."
+            exit 1
+          fi
+
+          require_tag "The release stays a draft."
+          if [[ "$draft" == true ]]; then
+            gh release edit "$TAG" --draft=false
+          fi
