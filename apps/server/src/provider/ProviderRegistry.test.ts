@@ -463,6 +463,7 @@ function makeMutableServerSettingsService(
           return next;
         }),
       createUsageLimitSource: () => Effect.die("Unexpected usage limit source create"),
+      importProviderInstance: () => Effect.die("Unexpected provider instance import"),
       updateProjectMcpServer: () => Effect.die("Unexpected MCP server update"),
       withSettingsSnapshot: (use) => Ref.get(settingsRef).pipe(Effect.flatMap(use)),
       get streamChanges() {

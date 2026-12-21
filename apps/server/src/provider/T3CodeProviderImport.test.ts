@@ -1,7 +1,13 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ProviderDriverKind, type ManagedPolicyDocument } from "@deva/contracts";
+import {
+  ProviderDriverKind,
+  ProviderImportApplyInput,
+  ProviderImportPreviewInput,
+  type ManagedPolicyDocument,
+} from "@deva/contracts";
 import { assert, it } from "@effect/vitest";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -109,9 +115,10 @@ const writeFixture = Effect.fn(function* () {
   return { home, directory };
 });
 
-/** Every file below `directory` with its bytes, to prove a directory did not change. */
+/** Every file below `directory` with a digest of its bytes, to prove a directory did not change. */
 const snapshotDirectory = Effect.fn(function* (directory: string) {
   const fs = yield* FileSystem.FileSystem;
+  const digest = yield* Digest.Digest;
   const path = yield* Path.Path;
   const names = yield* fs.readDirectory(directory, { recursive: true });
   const entries: Array<readonly [string, string]> = [];
@@ -119,10 +126,11 @@ const snapshotDirectory = Effect.fn(function* (directory: string) {
     const full = path.join(directory, name);
     const info = yield* fs.stat(full);
     if (info.type !== "File") continue;
-    entries.push([name, Buffer.from(yield* fs.readFile(full)).toString("base64")]);
+    // A digest only: a failed assertion prints the snapshot, and it must not hold secret bytes.
+    entries.push([name, yield* digest.digestHex(Digest.sha256, yield* fs.readFile(full))]);
   }
   return entries;
-});
+}, Effect.provide(NodeCrypto.layerDigest));
 
 const settingsLayer = (policy?: ManagedPolicyDocument) =>
   ServerSettingsModule.layer.pipe(
@@ -249,7 +257,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("T3CodeProviderIm
             ["skipped:exists", "skipped:exists", "skipped:exists"],
           );
           assert.deepStrictEqual(yield* snapshotDirectory(config.stateDir), devaBefore);
-          const second = yield* importer.preview({ directory });
+          const second = yield* importer.preview({});
           assert.isTrue(
             second.candidates
               .filter((c) => ["claudeAgent_proxy", "claude-api", SOURCE_ID].includes(c.id))
@@ -265,7 +273,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("T3CodeProviderIm
 
   it.effect("keeps every fake secret out of responses and logs", () =>
     Effect.gen(function* () {
-      const { home, directory } = yield* writeFixture();
+      const { home } = yield* writeFixture();
       const lines: Array<string> = [];
       const logger = Logger.make(({ message }) => {
         lines.push(JSON.stringify(message));
@@ -274,15 +282,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("T3CodeProviderIm
         home,
         Effect.gen(function* () {
           const importer = yield* T3CodeProviderImport;
-          const preview = yield* importer.preview({ directory });
+          const preview = yield* importer.preview({});
           const applied = yield* importer.apply({
-            directory,
             providerInstanceIds: preview.candidates.map((c) => c.id),
             usageLimitSourceIds: [SOURCE_ID],
           });
-          const failed = yield* importer
-            .preview({ directory: `${directory}-missing` })
-            .pipe(Effect.flip);
+          const missing = yield* make(keptDriverKinds(), `${home}-missing`);
+          const failed = yield* missing.preview({}).pipe(Effect.flip);
           return [preview, applied, failed, failed.message];
         }),
         // A policy that refuses a driver yields a logged write failure, which the scan also reads.
@@ -324,26 +330,30 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("T3CodeProviderIm
     }).pipe(Effect.scoped),
   );
 
-  it.effect("refuses a relative directory, a missing one, and the server's own", () =>
+  it.effect("reads only the fixed directory, and refuses a missing one and the server's own", () =>
     Effect.gen(function* () {
+      const path = yield* Path.Path;
       const { home, directory } = yield* writeFixture();
       yield* runWithImport(
         home,
         Effect.gen(function* () {
           const importer = yield* T3CodeProviderImport;
           const config = yield* ServerConfig.ServerConfig;
-          const reason = (input: { directory?: string }) =>
-            importer.preview(input).pipe(
+          const reason = (homeDirectory: string) =>
+            make(keptDriverKinds(), homeDirectory).pipe(
+              Effect.flatMap((other) => other.preview({})),
               Effect.flip,
               Effect.map((error) =>
                 error._tag === "ProviderImportError" ? error.reason : error._tag,
               ),
             );
-          assert.strictEqual(yield* reason({ directory: "relative/userdata" }), "invalidDirectory");
-          assert.strictEqual(yield* reason({ directory: `${directory}-none` }), "settingsNotFound");
-          assert.strictEqual(yield* reason({ directory: config.stateDir }), "sameDirectory");
-          const tilde = yield* importer.preview({ directory: "~/.t3/userdata" });
-          assert.strictEqual(tilde.directory, directory);
+          assert.strictEqual(yield* reason(`${home}-none`), "settingsNotFound");
+          assert.strictEqual(yield* reason(path.join(config.stateDir, "home")), "sameDirectory");
+          // No input names a directory: neither schema has the field, and a stray one changes nothing.
+          assert.notProperty(ProviderImportPreviewInput.fields, "directory");
+          assert.notProperty(ProviderImportApplyInput.fields, "directory");
+          const stray = yield* importer.preview({ directory: config.stateDir } as never);
+          assert.strictEqual(stray.directory, directory);
         }),
       );
     }).pipe(Effect.scoped),

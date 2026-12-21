@@ -12,23 +12,26 @@ export const MAX_ENTRIES = 512;
 // T3 Code names secret files with base64url text, the same scheme as Deva Code.
 const SECRET_NAME = /^[A-Za-z0-9_-]{1,512}$/;
 
-/**
- * A UNC, device or extended path such as `\\host\share`, `\\?\C:\x`, `\\.\pipe\x` or `//host/x`.
- * Any I/O on one can reach another machine or a device, so the import refuses it before any I/O.
- */
-const isRemoteOrDevicePath = (value: string): boolean =>
-  /^[\\/]{2}/.test(value) || value.includes("\0");
-
-/** The source directory, checked and canonical. Each read stays inside it. */
-export interface SourceFiles {
-  /** The resolved path as the person gave it. Reads use its canonical form. */
-  readonly directory: string;
-  readonly readSettings: Effect.Effect<string, ProviderImportError>;
-  /** True when the secret file is a regular, confined, non-empty file within the size cap. */
+/** The secret files of one operation, matched by exact name against one directory listing. */
+export interface SecretFiles {
+  /** True when the secret file is a listed, unlinked, regular, non-empty file within the cap. */
   readonly hasSecret: (name: string) => Effect.Effect<boolean>;
-  /** The secret text, or undefined when the file is missing, refused or unreadable. */
+  /** The secret text, or undefined when the file is missing, refused, ambiguous or unreadable. */
   readonly readSecret: (name: string) => Effect.Effect<string | undefined>;
 }
+
+/** The fixed source directory, checked and canonical. */
+export interface SourceFiles {
+  readonly directory: string;
+  readonly readSettings: Effect.Effect<string, ProviderImportError>;
+  /** Lists the secrets directory one time. `expected` holds every slot name of the source. */
+  readonly openSecrets: (expected: Iterable<string>) => Effect.Effect<SecretFiles>;
+}
+
+const NO_SECRETS: SecretFiles = {
+  hasSecret: () => Effect.succeed(false),
+  readSecret: () => Effect.undefined,
+};
 
 /** Runs `lookup` at most one time for each name. */
 export const onePerName = <A>(
@@ -41,25 +44,32 @@ export const onePerName = <A>(
       : lookup(name).pipe(Effect.tap((value) => Effect.sync(() => results.set(name, value))));
 };
 
+/** Slot names that match another expected slot name when case is ignored. */
+const ambiguousNames = (expected: Iterable<string>): ReadonlySet<string> => {
+  const byFolded = new Map<string, Set<string>>();
+  for (const name of expected) {
+    const key = name.toLowerCase();
+    byFolded.set(key, new Set([...(byFolded.get(key) ?? []), name]));
+  }
+  return new Set([...byFolded.values()].filter((names) => names.size > 1).flatMap((n) => [...n]));
+};
+
+const fileIdentity = (info: FileSystem.File.Info) =>
+  Option.isSome(info.ino) && info.ino.value !== 0n ? `${info.dev}:${info.ino.value}` : undefined;
+
+const isSingleFile = (info: FileSystem.File.Info, cap: number) =>
+  info.type === "File" && Option.getOrElse(info.nlink, () => 1n) <= 1n && Number(info.size) <= cap;
+
 export const openSourceFiles = Effect.fn("T3CodeImportFiles.open")(function* (options: {
-  readonly raw: string;
   readonly homeDirectory: string;
   /** Directories of this server. The source must not be one of them, inside one, or a link to one. */
   readonly guarded: ReadonlyArray<string>;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const { raw, homeDirectory } = options;
-  const fail = (reason: ProviderImportError["reason"], directory: string) =>
-    Effect.fail(new ProviderImportError({ reason, directory }));
-
-  // Only a leading `~` is expanded. Paths inside imported configs stay as they are.
-  const expanded = /^~(?=$|[\\/])/.test(raw) ? path.join(homeDirectory, raw.slice(1)) : raw;
-  if (isRemoteOrDevicePath(raw) || isRemoteOrDevicePath(expanded) || !path.isAbsolute(expanded)) {
-    return yield* fail("invalidDirectory", raw);
-  }
-  const resolved = path.resolve(expanded);
-  if (isRemoteOrDevicePath(resolved)) return yield* fail("invalidDirectory", raw);
+  const resolved = path.resolve(options.homeDirectory, ".t3", "userdata");
+  const fail = (reason: ProviderImportError["reason"]) =>
+    Effect.fail(new ProviderImportError({ reason, directory: resolved }));
 
   // path.relative compares without case on Windows and with case elsewhere.
   const isInside = (child: string, parent: string) => {
@@ -68,15 +78,17 @@ export const openSourceFiles = Effect.fn("T3CodeImportFiles.open")(function* (op
   };
   const identity = (target: string) =>
     fs.stat(target).pipe(
-      Effect.map((info) =>
-        Option.isSome(info.ino) && info.ino.value !== 0n
-          ? `${info.dev}:${info.ino.value}`
-          : undefined,
-      ),
+      Effect.map(fileIdentity),
       Effect.orElseSucceed(() => undefined),
     );
   const realOrSelf = (target: string) =>
     fs.realPath(target).pipe(Effect.orElseSucceed(() => path.resolve(target)));
+  /** True when `target` exists and its canonical path is its plain path: no link, no reparse point. */
+  const isUnlinked = (target: string) =>
+    fs.realPath(target).pipe(
+      Effect.map((real) => real === target),
+      Effect.orElseSucceed(() => false),
+    );
 
   const guards = yield* Effect.forEach(options.guarded, (directory) =>
     Effect.all({
@@ -87,7 +99,7 @@ export const openSourceFiles = Effect.fn("T3CodeImportFiles.open")(function* (op
   const isUnderGuard = (target: string) =>
     guards.some((guard) => guard.paths.some((guarded) => isInside(target, guarded)));
   // A path match covers a link. An identity match of the path or an ancestor covers case and
-  // hard links on a case-insensitive file system that keeps the spelling the person typed.
+  // hard links on a case-insensitive file system that keeps the spelling of the path.
   const isGuarded = Effect.fn("T3CodeImportFiles.isGuarded")(function* (target: string) {
     if (isUnderGuard(target)) return true;
     let current = target;
@@ -100,7 +112,7 @@ export const openSourceFiles = Effect.fn("T3CodeImportFiles.open")(function* (op
     }
   });
 
-  if (isUnderGuard(resolved)) return yield* fail("sameDirectory", resolved);
+  if (isUnderGuard(resolved)) return yield* fail("sameDirectory");
   const directory = yield* fs.realPath(resolved).pipe(
     Effect.mapError(
       (cause) =>
@@ -110,33 +122,21 @@ export const openSourceFiles = Effect.fn("T3CodeImportFiles.open")(function* (op
         }),
     ),
   );
-  if (yield* isGuarded(directory)) return yield* fail("sameDirectory", resolved);
-  const secretsDirectory = yield* fs
-    .realPath(path.join(directory, "secrets"))
-    .pipe(Effect.orElseSucceed(() => undefined));
-  if (secretsDirectory !== undefined && (yield* isGuarded(secretsDirectory))) {
-    return yield* fail("sameDirectory", resolved);
-  }
+  if (yield* isGuarded(directory)) return yield* fail("sameDirectory");
+  const plainSecrets = path.join(directory, "secrets");
+  const realSecrets = yield* fs.realPath(plainSecrets).pipe(Effect.orElseSucceed(() => undefined));
+  if (realSecrets !== undefined && (yield* isGuarded(realSecrets)))
+    return yield* fail("sameDirectory");
+  // A linked secrets directory is refused: all its slots count as missing.
+  const secretsDirectory = realSecrets === plainSecrets ? realSecrets : undefined;
 
-  /** The canonical path of a regular file confined to `parent`, single linked, within `cap`. */
-  const confinedFile = Effect.fn("T3CodeImportFiles.confinedFile")(
-    function* (file: string, parent: string, cap: number) {
-      const real = yield* fs.realPath(file);
-      if (!isInside(real, parent) || real === parent) return undefined;
-      const info = yield* fs.stat(real);
-      const links = Option.getOrElse(info.nlink, () => 1n);
-      return info.type === "File" && links <= 1n && Number(info.size) <= cap ? real : undefined;
-    },
-    Effect.orElseSucceed(() => undefined),
-  );
-
-  /** Reads at most `cap` bytes through one handle. More bytes than `cap` refuses the file. */
-  const readBounded = (file: string, cap: number) =>
+  /** Reads at most `cap` bytes through one handle, after it checks the handle is `expected`. */
+  const readBounded = (file: string, cap: number, expected: string | undefined) =>
     Effect.scoped(
       Effect.gen(function* () {
         const handle = yield* fs.open(file, { flag: "r" });
         const info = yield* handle.stat;
-        if (info.type !== "File" || Number(info.size) > cap) return undefined;
+        if (!isSingleFile(info, cap) || fileIdentity(info) !== expected) return undefined;
         const chunks: Array<Uint8Array> = [];
         let total = 0;
         for (;;) {
@@ -154,47 +154,63 @@ export const openSourceFiles = Effect.fn("T3CodeImportFiles.open")(function* (op
   const readSettings = Effect.gen(function* () {
     const file = path.join(directory, "settings.json");
     const exists = yield* fs.exists(file).pipe(Effect.orElseSucceed(() => false));
-    if (!exists) return yield* fail("settingsNotFound", resolved);
-    const real = yield* confinedFile(file, directory, MAX_SETTINGS_BYTES);
+    if (!exists) return yield* fail("settingsNotFound");
+    if (!(yield* isUnlinked(file))) return yield* fail("settingsUnreadable");
+    const info = yield* fs.stat(file).pipe(Effect.orElseSucceed(() => undefined));
     const bytes =
-      real === undefined
+      info === undefined || !isSingleFile(info, MAX_SETTINGS_BYTES)
         ? undefined
-        : yield* readBounded(real, MAX_SETTINGS_BYTES).pipe(Effect.orElseSucceed(() => undefined));
-    if (bytes === undefined) return yield* fail("settingsUnreadable", resolved);
+        : yield* readBounded(file, MAX_SETTINGS_BYTES, fileIdentity(info)).pipe(
+            Effect.orElseSucceed(() => undefined),
+          );
+    if (bytes === undefined) return yield* fail("settingsUnreadable");
     return bytes.toString("utf8");
   });
 
-  const secretFile = (name: string) =>
-    secretsDirectory === undefined || !SECRET_NAME.test(name)
-      ? Effect.undefined
-      : confinedFile(
-          path.join(secretsDirectory, `${name}.bin`),
-          secretsDirectory,
-          MAX_SECRET_BYTES,
-        );
+  const openSecrets = Effect.fn("T3CodeImportFiles.openSecrets")(function* (
+    expected: Iterable<string>,
+  ) {
+    if (secretsDirectory === undefined) return NO_SECRETS;
+    const listing = yield* fs
+      .readDirectory(secretsDirectory)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    const listed = new Set(listing);
+    const ambiguous = ambiguousNames(expected);
+    const read = new Set<string>();
 
-  // A missing, empty, refused or unreadable file all mean the same to the person: no value.
-  const hasSecret = (name: string) =>
-    secretFile(name).pipe(
-      Effect.flatMap((real) =>
-        real === undefined
-          ? Effect.succeed(false)
-          : fs.stat(real).pipe(
-              Effect.map((info) => Number(info.size) > 0),
-              Effect.orElseSucceed(() => false),
-            ),
-      ),
-    );
-  const readSecret = (name: string) =>
-    secretFile(name).pipe(
-      Effect.flatMap((real) =>
-        real === undefined ? Effect.undefined : readBounded(real, MAX_SECRET_BYTES),
-      ),
-      Effect.map((bytes) =>
-        bytes !== undefined && bytes.byteLength > 0 ? bytes.toString("utf8") : undefined,
-      ),
-      Effect.orElseSucceed(() => undefined),
+    /** A slot file: listed by its exact name, unlinked, regular, single linked, within the cap. */
+    const slot = onePerName((name: string) =>
+      Effect.gen(function* () {
+        const fileName = `${name}.bin`;
+        if (!SECRET_NAME.test(name) || ambiguous.has(name) || !listed.has(fileName)) {
+          return undefined;
+        }
+        const file = path.join(secretsDirectory, fileName);
+        if (!(yield* isUnlinked(file))) return undefined;
+        const info = yield* fs.stat(file);
+        if (!isSingleFile(info, MAX_SECRET_BYTES) || Number(info.size) === 0) return undefined;
+        return { file, identity: fileIdentity(info) };
+      }).pipe(Effect.orElseSucceed(() => undefined)),
     );
 
-  return { directory: resolved, readSettings, hasSecret, readSecret } satisfies SourceFiles;
+    const hasSecret = (name: string) => slot(name).pipe(Effect.map((found) => found !== undefined));
+    // Each file loads at most one time: a second name for one identity gets no value.
+    const readSecret = (name: string) =>
+      slot(name).pipe(
+        Effect.flatMap((found) => {
+          if (found === undefined) return Effect.undefined;
+          const key = found.identity ?? found.file;
+          if (read.has(key)) return Effect.undefined;
+          read.add(key);
+          return readBounded(found.file, MAX_SECRET_BYTES, found.identity);
+        }),
+        Effect.map((bytes) =>
+          bytes !== undefined && bytes.byteLength > 0 ? bytes.toString("utf8") : undefined,
+        ),
+        Effect.orElseSucceed(() => undefined),
+      );
+    return { hasSecret, readSecret } satisfies SecretFiles;
+  });
+
+  return { directory: resolved, readSettings, openSecrets } satisfies SourceFiles;
 });

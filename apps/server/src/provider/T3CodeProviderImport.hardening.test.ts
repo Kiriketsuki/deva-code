@@ -5,126 +5,25 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
-import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
 import { MAX_SECRET_BYTES, MAX_SETTINGS_BYTES } from "./T3CodeImportFiles.ts";
 import { T3CodeProviderImport, keptDriverKinds, make } from "./T3CodeProviderImport.ts";
-
-const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
-const REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
-
-// Fake values only. Each is long and unique, so a scan of any output finds a leak.
-const FAKE = {
-  plainFalse: "fake-secret-plain-false-61c0d2",
-  plainMissing: "fake-secret-plain-missing-83e5a7",
-  ownKey: "fake-secret-own-key-0f4b96",
-  importedKey: "fake-secret-imported-key-7a21ce",
-  outside: "fake-secret-outside-file-c39d58",
-  duplicate: "fake-secret-duplicate-9e06b1",
-} as const;
-
-/**
- * Makes a link, or returns false when the process may not: Windows needs a privilege for one.
- * Linux CI always has it, so these checks always run there.
- */
-const tryLink = (target: string, link: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    return yield* fs.symlink(target, link).pipe(
-      Effect.as(true),
-      Effect.orElseSucceed(() => false),
-    );
-  });
-
-const writeSource = Effect.fn(function* (
-  settings: unknown,
-  secrets: ReadonlyArray<readonly [name: string, value: string]>,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-import-home-" });
-  const directory = path.join(home, ".t3", "userdata");
-  yield* fs.makeDirectory(path.join(directory, "secrets"), { recursive: true });
-  yield* fs.writeFileString(path.join(directory, "settings.json"), JSON.stringify(settings));
-  for (const [name, value] of secrets) {
-    yield* fs.writeFileString(path.join(directory, "secrets", `${name}.bin`), value);
-  }
-  return { home, directory, secrets: path.join(directory, "secrets") };
-});
-
-const settingsLayer = () =>
-  ServerSettingsModule.layer.pipe(
-    Layer.provideMerge(ServerSecretStore.layer),
-    Layer.provide(ManagedPolicy.layerTest()),
-    Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
-    Layer.provideMerge(
-      Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "t3-import-deva-" })),
-    ),
-  );
-
-type Settings = ServerSettingsModule.ServerSettingsService["Service"];
-type Calls = Array<readonly [method: string, target: string]>;
-
-/** Runs `use` with an importer. `wrap` replaces the settings service the importer sees. */
-const runWithImport = <A, E, R>(
-  home: string,
-  use: (calls: Calls) => Effect.Effect<A, E, R>,
-  wrap: (settings: Settings) => Settings = (settings) => settings,
-) =>
-  Effect.gen(function* () {
-    const settings = yield* ServerSettingsModule.ServerSettingsService;
-    yield* settings.start;
-    const fs = yield* FileSystem.FileSystem;
-    const calls: Calls = [];
-    // Records each file system call of the importer, to prove what it reads.
-    const counting = new Proxy(fs, {
-      get(target, key, receiver) {
-        const value = Reflect.get(target, key, receiver);
-        if (typeof value !== "function") return value;
-        return (...args: Array<unknown>) => {
-          calls.push([String(key), String(args[0])]);
-          return Reflect.apply(value, target, args);
-        };
-      },
-    });
-    const service = yield* make(keptDriverKinds(), home).pipe(
-      Effect.provideService(FileSystem.FileSystem, counting),
-      Effect.provideService(ServerSettingsModule.ServerSettingsService, wrap(settings)),
-    );
-    return yield* use(calls).pipe(Effect.provideService(T3CodeProviderImport, service));
-  }).pipe(Effect.provide(settingsLayer()));
-
-const redactedRow = (name: string, sensitive?: boolean) => ({
-  name,
-  value: "",
-  valueRedacted: true,
-  ...(sensitive === undefined ? {} : { sensitive }),
-});
-
-const sourceConfig = (url: string) => ({
-  kind: "cliproxy",
-  label: "Proxy",
-  url,
-  managementKey: REDACTED,
-  enabled: true,
-});
-
-const storedText = (secretName: string) =>
-  Effect.gen(function* () {
-    const store = yield* ServerSecretStore.ServerSecretStore;
-    const stored = yield* store.get(secretName);
-    return Option.isSome(stored) ? Buffer.from(stored.value).toString("utf8") : undefined;
-  });
-
-/** A call that reads file content. Only secret files end in `.bin`. */
-const isSecretRead = ([method, target]: Calls[number]) =>
-  (method === "open" || method.startsWith("readFile")) && target.endsWith(".bin");
+import {
+  FAKE,
+  type Settings,
+  encode,
+  isSecretRead,
+  redactedRow,
+  runWithImport,
+  sourceConfig,
+  storedText,
+  tryDirLink,
+  tryLink,
+  writeSource,
+} from "./T3CodeProviderImport.testkit.ts";
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
   "T3CodeProviderImport hardening",
@@ -248,30 +147,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
       }).pipe(Effect.scoped),
     );
 
-    it.effect("S3 refuses UNC and device paths before any file system call", () =>
-      Effect.gen(function* () {
-        const { home } = yield* writeSource({}, []);
-        yield* runWithImport(home, (calls) =>
-          Effect.gen(function* () {
-            const importer = yield* T3CodeProviderImport;
-            for (const directory of [
-              "\\\\host.invalid\\share\\userdata",
-              "\\\\?\\C:\\userdata",
-              "\\\\.\\pipe\\userdata",
-              "//host.invalid/share/userdata",
-            ]) {
-              const error = yield* importer.preview({ directory }).pipe(Effect.flip);
-              assert.strictEqual(
-                error._tag === "ProviderImportError" && error.reason,
-                "invalidDirectory",
-              );
-            }
-            assert.deepStrictEqual(calls, []);
-          }),
-        );
-      }).pipe(Effect.scoped),
-    );
-
     it.effect("S3 refuses a source that is the server directory through a link or case", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -279,10 +154,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         const { home, directory } = yield* writeSource({}, []);
         yield* runWithImport(home, () =>
           Effect.gen(function* () {
-            const importer = yield* T3CodeProviderImport;
             const config = yield* ServerConfig.ServerConfig;
-            const reason = (input: string) =>
-              importer.preview({ directory: input }).pipe(
+            // Each home names its own fixed source: homeDirectory/.t3/userdata.
+            const reason = (homeDirectory: string) =>
+              make(keptDriverKinds(), homeDirectory).pipe(
+                Effect.flatMap((importer) => importer.preview({})),
                 Effect.flip,
                 Effect.map((error) =>
                   error._tag === "ProviderImportError" ? error.reason : error._tag,
@@ -291,17 +167,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
             // Another case spelling is the same directory only on a case-insensitive disk.
             const upper = config.stateDir.toUpperCase();
             if (yield* fs.exists(upper)) {
-              assert.strictEqual(yield* reason(upper), "sameDirectory");
+              assert.strictEqual(yield* reason(path.join(upper, "home")), "sameDirectory");
             }
-            const linked = path.join(home, "linked-state");
-            if (yield* tryLink(config.stateDir, linked)) {
-              assert.strictEqual(yield* reason(linked), "sameDirectory");
+            const linkedHome = path.join(home, "linked-home");
+            yield* fs.makeDirectory(path.join(linkedHome, ".t3"), { recursive: true });
+            if (yield* tryDirLink(config.stateDir, path.join(linkedHome, ".t3", "userdata"))) {
+              assert.strictEqual(yield* reason(linkedHome), "sameDirectory");
             }
             // A source whose secrets directory links to the server's own store.
             const secrets = path.join(directory, "secrets");
             yield* fs.remove(secrets, { recursive: true });
-            if (yield* tryLink(config.secretsDir, secrets)) {
-              assert.strictEqual(yield* reason(directory), "sameDirectory");
+            if (yield* tryDirLink(config.secretsDir, secrets)) {
+              assert.strictEqual(yield* reason(home), "sameDirectory");
             }
           }),
         );
@@ -452,7 +329,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         yield* runWithImport(home, () =>
           Effect.gen(function* () {
             const importer = yield* T3CodeProviderImport;
-            const error = yield* importer.preview({ directory: large.directory }).pipe(Effect.flip);
+            const error = yield* make(keptDriverKinds(), large.home).pipe(
+              Effect.flatMap((other) => other.preview({})),
+              Effect.flip,
+            );
             assert.strictEqual(
               error._tag === "ProviderImportError" && error.reason,
               "settingsUnreadable",

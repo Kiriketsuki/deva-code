@@ -29,12 +29,13 @@ import * as Schema from "effect/Schema";
 import * as ServerConfig from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import {
-  findSecretSlotCollision,
+  findImportSlotCollision,
   mapSettingsSecrets,
   type SettingsSecret,
 } from "../settingsSecrets.ts";
 import { BUILT_IN_DRIVERS } from "./builtInDrivers.ts";
 import { MAX_ENTRIES, onePerName, openSourceFiles } from "./T3CodeImportFiles.ts";
+import { hasMixedRows, isCanonicalSourceId } from "./T3CodeImportIds.ts";
 
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeInstance = Schema.decodeUnknownExit(ProviderInstanceConfig);
@@ -60,7 +61,10 @@ const EXISTS_OPERATIONS: ReadonlySet<string> = new Set([
 interface SourceEntry {
   readonly candidate: Omit<ProviderImportCandidate, "status" | "secretsFound" | "secretsMissing">;
   readonly invalid: boolean;
+  /** The entry alone. Present only when the id and the config decode, so a write cannot throw. */
   readonly one?: ServerSettings;
+  readonly instanceId?: ProviderInstanceId;
+  readonly sourceId?: UsageLimitSourceId;
   readonly names: { readonly fieldPrefix: string; readonly sourceKeyName: string };
 }
 
@@ -133,9 +137,8 @@ export const make = Effect.fn("T3CodeProviderImport.make")(function* (
   const config = yield* ServerConfig.ServerConfig;
   const settings = yield* ServerSettingsService;
 
-  const openSource = (input: string | undefined) =>
+  const openSource = () =>
     openSourceFiles({
-      raw: input ?? path.join(homeDirectory, ".t3", "userdata"),
       homeDirectory,
       guarded: [config.stateDir, config.secretsDir],
     }).pipe(
@@ -144,10 +147,8 @@ export const make = Effect.fn("T3CodeProviderImport.make")(function* (
     );
 
   /** Reads the settings file one time, and parses each entry. It reads no secret file. */
-  const readSource = Effect.fn("T3CodeProviderImport.readSource")(function* (
-    input: string | undefined,
-  ) {
-    const files = yield* openSource(input);
+  const readSource = Effect.fn("T3CodeProviderImport.readSource")(function* () {
+    const files = yield* openSource();
     const text = yield* files.readSettings;
     const file = yield* decodeJson(text).pipe(
       Effect.map(asRecord),
@@ -172,7 +173,13 @@ export const make = Effect.fn("T3CodeProviderImport.make")(function* (
       const driver = typeof record.driver === "string" ? record.driver : "";
       const label = typeof record.displayName === "string" ? record.displayName : id;
       const names = { fieldPrefix: "", sourceKeyName: "" };
-      if (Exit.isFailure(decodedId) || Exit.isFailure(decoded)) {
+      // The id must decode to the identical key: a trimmed or changed id would name another slot.
+      if (
+        Exit.isFailure(decodedId) ||
+        decodedId.value !== id ||
+        Exit.isFailure(decoded) ||
+        hasMixedRows(withSensitiveRestores(decoded.value))
+      ) {
         entries.push({
           candidate: candidateBase("providerInstance", id, label, driver),
           invalid: true,
@@ -190,6 +197,7 @@ export const make = Effect.fn("T3CodeProviderImport.make")(function* (
         ),
         invalid: false,
         one: withEntries({ [id]: instance }, {}),
+        instanceId: decodedId.value,
         names: {
           fieldPrefix: `provider-config-${encodeName(id)}-${encodeName(instance.driver)}-`,
           sourceKeyName: "",
@@ -201,7 +209,7 @@ export const make = Effect.fn("T3CodeProviderImport.make")(function* (
       const record = asRecord(raw);
       const kind = typeof record.kind === "string" ? record.kind : "";
       const label = typeof record.label === "string" ? record.label : id;
-      if (Exit.isFailure(decoded) || id.trim() === "") {
+      if (Exit.isFailure(decoded) || !isCanonicalSourceId(id)) {
         entries.push({
           candidate: candidateBase("usageLimitSource", id, label, kind),
           invalid: true,
@@ -218,6 +226,7 @@ export const make = Effect.fn("T3CodeProviderImport.make")(function* (
         ),
         invalid: false,
         one: withEntries({}, { [id]: decoded.value }),
+        sourceId: UsageLimitSourceId.make(id),
         names: {
           fieldPrefix: `usage-limit-source-${encodeName(id)}-`,
           sourceKeyName: `usage-limit-source-${encodeName(id)}`,
@@ -225,7 +234,14 @@ export const make = Effect.fn("T3CodeProviderImport.make")(function* (
       });
     }
     yield* Effect.annotateCurrentSpan({ "import.entries": entries.length });
-    return { files, entries };
+    // Every slot name of the source decides which names are ambiguous without case.
+    const expected = new Set(
+      entries.flatMap((entry) =>
+        entry.one === undefined ? [] : savedSecrets(entry.one).map((secret) => secret.secretName),
+      ),
+    );
+    const secrets = yield* files.openSecrets(expected);
+    return { files, entries, secrets };
   });
 
   /** Checks that each saved secret of `entry` exists. It reads no secret content. */
@@ -269,13 +285,6 @@ export const make = Effect.fn("T3CodeProviderImport.make")(function* (
     return { settings: filled, found, missing };
   });
 
-  /** `current` with the entry added, to find a secret slot that collides with an existing one. */
-  const withEntry = (current: ServerSettings, entry: SourceEntry): ServerSettings => ({
-    ...current,
-    providerInstances: { ...current.providerInstances, ...entry.one?.providerInstances },
-    usageLimitSources: { ...current.usageLimitSources, ...entry.one?.usageLimitSources },
-  });
-
   const statusOf = (
     current: ServerSettings,
     entry: SourceEntry,
@@ -296,16 +305,18 @@ export const make = Effect.fn("T3CodeProviderImport.make")(function* (
     } else if (Object.hasOwn(current.usageLimitSources, candidate.id)) {
       return "exists";
     }
-    if (findSecretSlotCollision(current, withEntry(current, entry)) !== undefined) return "exists";
+    if (entry.one !== undefined && findImportSlotCollision(current, entry.one) !== undefined) {
+      return "exists";
+    }
     return secrets.missing.length > 0 ? "secretMissing" : "new";
   };
 
   const preview: T3CodeProviderImport["Service"]["preview"] = Effect.fn(
     "T3CodeProviderImport.preview",
-  )(function* (input) {
-    const { files, entries } = yield* readSource(input.directory);
+  )(function* () {
+    const { files, entries, secrets: source } = yield* readSource();
     const current = yield* settings.getSettings;
-    const hasSecret = onePerName(files.hasSecret);
+    const hasSecret = onePerName(source.hasSecret);
     const candidates = yield* Effect.forEach(entries, (entry) =>
       checkSecrets(entry, hasSecret).pipe(
         Effect.map((secrets): ProviderImportCandidate => ({
@@ -319,18 +330,17 @@ export const make = Effect.fn("T3CodeProviderImport.make")(function* (
     return { directory: files.directory, candidates };
   });
 
+  /** Writes with the ids readSource decoded. readSource sets one of them for each valid entry. */
   const writeEntry = (entry: SourceEntry, filled: ServerSettings) => {
-    const id = entry.candidate.id;
-    return entry.candidate.kind === "providerInstance"
-      ? settings.updateProviderInstance({
-          operation: "create",
-          instanceId: ProviderInstanceId.make(id),
-          instance: filled.providerInstances[ProviderInstanceId.make(id)]!,
-        })
-      : settings.createUsageLimitSource(
-          UsageLimitSourceId.make(id),
-          filled.usageLimitSources[UsageLimitSourceId.make(id)]!,
-        );
+    const { instanceId, sourceId } = entry;
+    const instance = instanceId === undefined ? undefined : filled.providerInstances[instanceId];
+    if (instanceId !== undefined && instance !== undefined) {
+      return settings.importProviderInstance(instanceId, instance);
+    }
+    const source = sourceId === undefined ? undefined : filled.usageLimitSources[sourceId];
+    return sourceId !== undefined && source !== undefined
+      ? settings.createUsageLimitSource(sourceId, source)
+      : Effect.die("provider import entry without a decoded id");
   };
 
   const importOne = Effect.fn("T3CodeProviderImport.importOne")(function* (
@@ -382,8 +392,8 @@ export const make = Effect.fn("T3CodeProviderImport.make")(function* (
 
   const apply: T3CodeProviderImport["Service"]["apply"] = Effect.fn("T3CodeProviderImport.apply")(
     function* (input) {
-      const { files, entries } = yield* readSource(input.directory);
-      const readSecret = onePerName(files.readSecret);
+      const { files, entries, secrets } = yield* readSource();
+      const readSecret = onePerName(secrets.readSecret);
       const selected = (kind: ProviderImportCandidate["kind"], ids: ReadonlyArray<string>) =>
         [...new Set(ids)].map(
           (id): SourceEntry =>

@@ -126,21 +126,27 @@ function secretSlotNames(settings: ServerSettings): ReadonlySet<string> {
 }
 
 /**
- * The first slot that `next` adds whose name matches another slot when case is ignored, or
- * undefined. Slot names are base64url text, and a case-insensitive file system stores two names
- * that differ only in case as one file. So such a slot can replace or remove the secret of another.
+ * The first slot of `added` that matches a slot of `current` exactly or without case, or two slots
+ * of `added` that match without case. Slot names are base64url text, and a case-insensitive file
+ * system stores two names that differ only in case as one file. `added` holds new entries only, so
+ * any match means another owner holds the slot. An import refuses such an entry.
  */
-export function findSecretSlotCollision(
+export function findImportSlotCollision(
   current: ServerSettings,
-  next: ServerSettings,
+  added: Pick<ServerSettings, "providerInstances" | "usageLimitSources">,
 ): string | undefined {
-  const existing = secretSlotNames(current);
-  const taken = new Set([...existing].map((name) => name.toLowerCase()));
-  for (const name of secretSlotNames(next)) {
-    if (existing.has(name)) continue;
+  const taken = new Set([...secretSlotNames(current)].map((name) => name.toLowerCase()));
+  // Only the slots of the added entries: global fields of `current` hold their own slots.
+  const empty = { ...current, providerInstances: {}, usageLimitSources: {} };
+  const global = secretSlotNames(empty);
+  const own = new Map<string, string>();
+  for (const name of secretSlotNames({ ...empty, ...added })) {
+    if (global.has(name)) continue;
     const key = name.toLowerCase();
     if (taken.has(key)) return name;
-    taken.add(key);
+    const other = own.get(key);
+    if (other !== undefined && other !== name) return name;
+    own.set(key, name);
   }
   return undefined;
 }

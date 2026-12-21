@@ -81,7 +81,7 @@ import {
 } from "./mcpServerSecrets.ts";
 
 import {
-  findSecretSlotCollision,
+  findImportSlotCollision,
   mapSettingsSecrets,
   mapSettingsSecretValues,
   withoutRemovedSecretProviderReferences,
@@ -358,29 +358,37 @@ function ensureUsageLimitSourceCreateAllowed(
     : Effect.void;
 }
 
-function ensureNoSecretSlotCollision(
+/**
+ * Adds `added` to `current` for an import, refused when a secret slot of it collides with a slot of
+ * another owner. Ordinary creates skip this check: on a case-sensitive store their slots are distinct.
+ */
+function importEntries(
   current: ServerSettings,
   next: ServerSettings,
+  added: Pick<ServerSettings, "providerInstances" | "usageLimitSources">,
   settingsPath: string,
 ): Effect.Effect<ServerSettings, ServerSettingsError> {
   // The error names no slot: a slot name encodes an id and a variable name only, but stays out anyway.
-  return findSecretSlotCollision(current, next) === undefined
+  return findImportSlotCollision(current, added) === undefined
     ? Effect.succeed(next)
     : Effect.fail(new ServerSettingsError({ settingsPath, operation: "secret-slot-collision" }));
 }
 
-/** A provider instance mutation. A create also checks that its secret slots collide with none. */
-const mutateProviderInstance = Effect.fn("serverSettings.mutateProviderInstance")(function* (
+/** An imported provider instance: refused when the id exists or a secret slot collides. */
+const importProviderInstance = Effect.fn("serverSettings.importProviderInstance")(function* (
   current: ServerSettings,
-  mutation: ProviderInstanceMutation,
-  patch: ServerSettingsPatch,
+  instanceId: ProviderInstanceId,
+  instance: ProviderInstanceConfig,
   settingsPath: string,
 ) {
+  const mutation = { operation: "create", instanceId, instance } as const;
   yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
-  const next = applyProviderInstanceMutation(applyServerSettingsPatch(current, patch), mutation);
-  return mutation.operation === "create"
-    ? yield* ensureNoSecretSlotCollision(current, next, settingsPath)
-    : next;
+  return yield* importEntries(
+    current,
+    applyProviderInstanceMutation(current, mutation),
+    { providerInstances: { [instanceId]: instance }, usageLimitSources: {} },
+    settingsPath,
+  );
 });
 
 /** A new usage limit source: refused when the id exists or a secret slot collides. */
@@ -392,9 +400,10 @@ const createUsageLimitSource = (
 ) =>
   ensureUsageLimitSourceCreateAllowed(current, id, settingsPath).pipe(
     Effect.flatMap(() =>
-      ensureNoSecretSlotCollision(
+      importEntries(
         current,
         applyServerSettingsPatch(current, { usageLimitSources: { [id]: source } }),
+        { providerInstances: {}, usageLimitSources: { [id]: source } },
         settingsPath,
       ),
     ),
@@ -419,6 +428,16 @@ export class ServerSettingsService extends Context.Service<
     readonly updateProviderInstance: (
       mutation: ProviderInstanceMutation,
       patch?: ServerSettingsPatch,
+    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+
+    /**
+     * Adds an imported provider instance under the write lock. Fails with
+     * `create-provider-instance` when the id exists, and with `secret-slot-collision` when a secret
+     * slot of it collides with a slot of another owner, also when only case differs.
+     */
+    readonly importProviderInstance: (
+      instanceId: ProviderInstanceId,
+      instance: ProviderInstanceConfig,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     /**
@@ -498,7 +517,15 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateTestSettings((currentSettings) =>
-        mutateProviderInstance(currentSettings, mutation, patch, "test settings"),
+        Effect.gen(function* () {
+          yield* ensureProviderInstanceMutationAllowed(currentSettings, mutation, "test settings");
+          const patched = applyServerSettingsPatch(currentSettings, patch);
+          return applyProviderInstanceMutation(patched, mutation);
+        }),
+      ),
+    importProviderInstance: (instanceId, instance) =>
+      updateTestSettings((currentSettings) =>
+        importProviderInstance(currentSettings, instanceId, instance, "test settings"),
       ),
     createUsageLimitSource: (id, source) =>
       updateTestSettings((currentSettings) =>
@@ -1812,8 +1839,14 @@ const makeWith = Effect.fn("serverSettings.makeWith")(function* (
       updateAndPersistSettings(patch, (current) =>
         Effect.gen(function* () {
           yield* ensureSecretProviderWritesAllowed(patch, settingsPath, guards);
-          return yield* mutateProviderInstance(current, mutation, patch, settingsPath);
+          yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
+          const patched = applyServerSettingsPatch(current, patch);
+          return applyProviderInstanceMutation(patched, mutation);
         }),
+      ),
+    importProviderInstance: (instanceId, instance) =>
+      updateAndPersistSettings({ providerInstances: { [instanceId]: instance } }, (current) =>
+        importProviderInstance(current, instanceId, instance, settingsPath),
       ),
     createUsageLimitSource: (id, source) =>
       updateAndPersistSettings({ usageLimitSources: { [id]: source } }, (current) =>

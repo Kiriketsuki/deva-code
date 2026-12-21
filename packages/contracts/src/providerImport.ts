@@ -1,16 +1,10 @@
 import * as Schema from "effect/Schema";
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 /**
- * A T3 Code data directory on the server host. Absent means the default one of the user that runs
- * the server. A leading `~` names that user's home.
+ * The server reads one fixed source: the T3 Code data directory of the user that runs the server.
+ * No input names a directory, so a client cannot point the import at another path.
  */
-export const ProviderImportDirectory = TrimmedNonEmptyString.check(Schema.isMaxLength(4096));
-export type ProviderImportDirectory = typeof ProviderImportDirectory.Type;
-
-export const ProviderImportPreviewInput = Schema.Struct({
-  directory: Schema.optionalKey(ProviderImportDirectory),
-});
+export const ProviderImportPreviewInput = Schema.Struct({});
 export type ProviderImportPreviewInput = typeof ProviderImportPreviewInput.Type;
 
 export const ProviderImportCandidateKind = Schema.Literals([
@@ -55,7 +49,6 @@ export const ProviderImportPreview = Schema.Struct({
 export type ProviderImportPreview = typeof ProviderImportPreview.Type;
 
 export const ProviderImportApplyInput = Schema.Struct({
-  directory: Schema.optionalKey(ProviderImportDirectory),
   providerInstanceIds: Schema.Array(Schema.String).check(Schema.isMaxLength(256)),
   usageLimitSourceIds: Schema.Array(Schema.String).check(Schema.isMaxLength(256)),
 });
