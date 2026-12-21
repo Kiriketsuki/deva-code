@@ -44,7 +44,7 @@ const approvalRows = Effect.gen(function* () {
 });
 
 /**
- * Runs one merge call while the test clock moves, so the bounded re-read finishes. Returns the
+ * Runs one merge call while the test clock moves, so no timer in the call can stall it. Returns the
  * call's outcome and every governance event it published.
  */
 const executeWithClock = (actor: typeof USER | ReturnType<typeof agent>, extra = {}) =>
