@@ -811,7 +811,7 @@ export const Host = {
         const linked = state.getLinkedHost(host);
         const cloudUserId = (options?.cloudUser ?? linked.owner).userId;
         const tunnelId = options?.tunnelId ?? linked.tunnelId!;
-        const origin = options?.origin ?? { localHttpHost: "127.0.0.1", localHttpPort: 3773 };
+        const origin = options?.origin ?? { localHttpHost: "127.0.0.1", localHttpPort: 3783 };
         const proofOrigin = options?.proofOrigin ?? origin;
         const now = yield* state.nowSeconds;
         const proof = yield* Crypto.signRecoveryProof({
@@ -844,7 +844,7 @@ export const Host = {
         const hostIdentity = state.ensureHost(host);
         const linked = state.getLinkedHost(host);
         const cloudUserId = (options?.cloudUser ?? linked.owner).userId;
-        const origin = options?.origin ?? { localHttpHost: "127.0.0.1", localHttpPort: 3773 };
+        const origin = options?.origin ?? { localHttpHost: "127.0.0.1", localHttpPort: 3783 };
         const now = yield* state.nowSeconds;
         const proof = yield* Crypto.signRecoveryProof({
           host: hostIdentity,
@@ -1329,7 +1329,7 @@ export const Cloudflare = {
             tunnelName: name,
             dnsRecordId: `dns-${spec.id}`,
             readyAt: nowIso,
-            origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+            origin: { localHttpHost: "127.0.0.1", localHttpPort: 3783 },
             recoveryEnabledAt: spec.recoveryEnabled ? nowIso : null,
             recoveryEnvironmentPublicKey: spec.recoveryEnabled ? pubKey : null,
             tunnelReleasedAt: null,

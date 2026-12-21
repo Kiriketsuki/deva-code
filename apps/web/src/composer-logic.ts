@@ -24,7 +24,14 @@ export {
   type ComposerTrigger,
   type ComposerTriggerKind,
 } from "@deva/shared/composerTrigger";
-export type ComposerSlashCommand = "model" | "side" | "btw" | "clear" | "fork" | "reseed";
+export type ComposerSlashCommand =
+  | "model"
+  | "side"
+  | "btw"
+  | "clear"
+  | "fork"
+  | "reseed"
+  | "allow-merge";
 export type ComposerSubmissionIntent = "foreground" | "background" | "next" | "alternate";
 
 export function isPathSuggestionCurrent(

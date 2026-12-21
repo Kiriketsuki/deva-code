@@ -326,12 +326,14 @@ describe("V2 environment commands", () => {
           runtimeMode: "full-access",
           interactionMode: "default",
           titleSeed: mode,
+          allowMergeOverride: true,
           dispatchMode: mode,
         }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
 
         expect(commands.at(-1)).toMatchObject({
           type: "message.dispatch",
           titleSeed: mode,
+          allowMergeOverride: true,
           dispatchMode: { type: expectedType },
           ...(mode === "queue" || mode === "start" ? {} : { deliveryIntent: mode }),
         });

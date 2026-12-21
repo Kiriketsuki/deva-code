@@ -124,6 +124,7 @@ export function withCreationProvenance(
     case "message.dispatch": {
       // Strip server-owned provenance fields so WebSocket callers cannot spoof them.
       const {
+        allowMergeOverride: _allowMergeOverride,
         envelope: _envelope,
         senderThreadId: _senderThreadId,
         linkedSender: _linkedSender,

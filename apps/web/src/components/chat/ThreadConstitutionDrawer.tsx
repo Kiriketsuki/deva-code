@@ -1,11 +1,12 @@
 import {
   renderThreadConstitutionPrompt,
   resolveEffectiveAuthority,
+  resolveMainMergeGrant,
   THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES,
   THREAD_CONSTITUTION_HARD_MAX_BYTES,
   THREAD_CONSTITUTION_SOFT_WARN_BYTES,
   type EnvironmentId,
-  type MainMergeGrantPreset,
+  type MainMergeGrantInput,
   type ThreadConstitution,
   type ThreadConstitutionInput,
   type ThreadConstitutionRevisionConflictError,
@@ -214,7 +215,13 @@ export function ThreadConstitutionDrawer({
   const customRole = findCustomRoleDefinition(settings, draft.customRoleId) ?? null;
   const currentDefault = resolveCurrentDefaultPrompt(draft, settings);
   const renderedPrompt = roleChanging ? currentDefault : draft.promptSnapshot;
-  const mainMergeGrant = cachedConstitution?.mainMergeGrant ?? null;
+  const [grantPreview, setGrantPreview] = useState<MainMergeGrantInput | null>(null);
+  const mainMergeGrant = grantPreview
+    ? resolveMainMergeGrant(grantPreview, {
+        updatedAt: cachedConstitution?.updatedAt ?? "1970-01-01T00:00:00.000Z",
+        updatedBy: "preview",
+      })
+    : (cachedConstitution?.mainMergeGrant ?? null);
   const rendered = renderThreadConstitutionPrompt(
     {
       threadRole: draft.threadRole,
@@ -297,9 +304,11 @@ export function ThreadConstitutionDrawer({
     if (saved !== null) applyServerConstitution(saved);
   };
 
-  const handlePresetChange = async (preset: MainMergeGrantPreset) => {
+  const handleGrantChange = async (mainMergeGrant: MainMergeGrantInput) => {
     if (!canEdit || saving) return;
-    const saved = await sendUpdate({ mainMergeGrant: { preset } });
+    setGrantPreview(mainMergeGrant);
+    const saved = await sendUpdate({ mainMergeGrant });
+    setGrantPreview(null);
     if (saved === null) return;
     // Keep unsaved edits. The seed check above refreshes the draft only when it is clean.
     setSyncedConstitution(saved);
@@ -546,7 +555,7 @@ export function ThreadConstitutionDrawer({
                       canEditGrant={canEdit}
                       busy={saving}
                       governanceEnvironment={governanceEnvironment}
-                      onPresetChange={(preset) => void handlePresetChange(preset)}
+                      onGrantChange={(grant) => void handleGrantChange(grant)}
                     />
                   ) : null}
 

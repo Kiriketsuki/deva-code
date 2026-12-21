@@ -1,3 +1,4 @@
+import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
@@ -331,6 +332,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const [previewVideo, setPreviewVideo] = useState<VideoPreviewSource | null>(null);
   const composerOwnerKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
   const composerDraftKey = props.draftKey ?? composerOwnerKey;
+  const mergeArm = mergeOverrideArmed(composerOwnerKey);
+  const mergeAllowed = useAtomValue(mergeArm);
+  const role = props.selectedThread.constitutionSummary?.threadRole;
   const readResetGeneration = useComposerDraftResetGeneration(composerDraftKey);
   const {
     text: draftMessage,
@@ -471,6 +475,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     projects,
     draftMessage: draftMessage,
     ownerKey: composerDraftKey,
+    ...(props.canOperateThread && !props.isDraft
+      ? { onAllowMerge: () => appAtomRegistry.set(mergeArm, true) }
+      : {}),
     environmentId: props.environmentId,
     threadShells: useVisibleThreadShells(draftMessage.includes("@")),
     environments: offersLinkedEnvironments(props.serverConfig)
@@ -986,6 +993,16 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           />
         ) : null}
 
+        {props.canOperateThread &&
+        !props.isDraft &&
+        (role === "owner" || role === "orch" || mergeAllowed) ? (
+          <Button
+            size="compact"
+            tone="text"
+            label={mergeAllowed ? gt`Merge allowed (this turn)` : gt`Allow merge`}
+            onPress={() => appAtomRegistry.set(mergeArm, !mergeAllowed)}
+          />
+        ) : null}
         <ComposerSurface chrome={chrome}>
           {showAttachmentStrip ? editingAttachments : null}
           {attachmentBlockReason !== null ? (

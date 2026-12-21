@@ -28,6 +28,7 @@ import {
   buildGateReviewPrompt,
   computeDiffHash,
   evaluateFirstRunGreenChecks,
+  evaluateCurrentChecks,
   evaluateGateReview,
   evaluateHygiene,
   evaluateProtectedPaths,
@@ -83,7 +84,13 @@ const failAll = (reason: string): ReadonlyArray<MainMergeInvariantResult> =>
   MAIN_MERGE_INVARIANTS.map((invariant) => ({ invariant, passed: false, reason }));
 
 const describe = (error: GovernanceOperationError) =>
-  `The governance gate could not complete ${error.operation}, so it denies the merge.`;
+  error.operation.includes("Review")
+    ? "The independent review could not finish."
+    : "Could not verify the merge requirements. Try again.";
+const skipped = (
+  invariant: MainMergeInvariant,
+  reason = "This policy does not require this check.",
+): MainMergeInvariantResult => ({ invariant, passed: true, reason });
 
 const failed = (invariant: MainMergeInvariant, reason: string): MainMergeInvariantResult => ({
   invariant,
@@ -169,6 +176,8 @@ const make = Effect.gen(function* () {
     function* (pr: GovernancePullRequest, grant: MainMergeGrant) {
       const protection = yield* forge.readBranchProtection(pr.repository, pr.baseRef);
       const checks = yield* forge.listChecks(pr);
+      if (grant.preset === "autonomous")
+        return evaluateCurrentChecks(checks, protection.requiredCheckNames);
       return evaluateFirstRunGreenChecks({
         checks,
         requiredCheckNames: protection.requiredCheckNames,
@@ -203,15 +212,26 @@ const make = Effect.gen(function* () {
       grant: MainMergeGrant,
       files: ReadonlyArray<GovernanceChangedFile>,
     ) {
+      if (grant.preset === "autonomous" && !grant.requireCoverageArtifact) {
+        return evaluateTestRatchet({
+          files,
+          baseMetrics: null,
+          headMetrics: null,
+          skipCoverage: true,
+          requireTestsForNonDoc: grant.requireTestsForNonDoc,
+        });
+      }
       const baseMetrics = yield* forge.readTestMetrics(
         pr.repository,
         pr.baseSha,
         grant.allowedCheckAppIds,
+        grant.preset === "autonomous",
       );
       const headMetrics = yield* forge.readTestMetrics(
         pr.repository,
         pr.headSha,
         grant.allowedCheckAppIds,
+        grant.preset === "autonomous",
       );
       return evaluateTestRatchet({
         files,
@@ -224,10 +244,15 @@ const make = Effect.gen(function* () {
   );
 
   const hygieneInvariant = (input: MainMergeGateInput, grant: MainMergeGrant) =>
-    mergesToday(input.ownerThreadId).pipe(
+    (grant.maxAutoMergesPerDay === null
+      ? Effect.succeed(0)
+      : mergesToday(input.ownerThreadId)
+    ).pipe(
       Effect.map((count) =>
         evaluateHygiene({
           pr: input.pr,
+          autonomous: grant.preset === "autonomous",
+          requireCleanMergeable: grant.requireCleanMergeable,
           maxChangedLines: grant.maxChangedLines,
           mergesToday: count,
           maxAutoMergesPerDay: grant.maxAutoMergesPerDay,
@@ -262,7 +287,7 @@ const make = Effect.gen(function* () {
       if (reviews.some((review) => review.verdict !== "GO")) {
         return failed(
           "independent_gate_review",
-          `A NO GO review locks head ${pr.headSha} in ${pr.repository}. Push a new commit for a new review.`,
+          `A reviewer rejected this commit. Push a new commit for another review.`,
         );
       }
       const reusable = reviews.find(
@@ -340,7 +365,7 @@ const make = Effect.gen(function* () {
     }
     const grant = input.grant;
     if (grant === null || grant.preset === "human_only") {
-      const reason = "The Owner has no standard or strict main merge grant.";
+      const reason = "The Owner needs human approval to merge into the main branch.";
       return {
         passed: false,
         reasons: [reason],
@@ -348,7 +373,14 @@ const make = Effect.gen(function* () {
         diffHash: null,
       };
     }
-    const files = yield* forge.listChangedFiles(input.pr).pipe(Effect.option);
+    const auto = grant.preset === "autonomous";
+    const reviewNeeded =
+      !auto || (grant.requireReviewApproval && input.pr.reviewDecision !== "APPROVED");
+    const testNeeded = !auto || grant.requireCoverageArtifact || grant.requireTestsForNonDoc;
+    const needFiles = reviewNeeded || testNeeded || grant.protectedPaths.length > 0;
+    const files = yield* (needFiles ? forge.listChangedFiles(input.pr) : Effect.succeed([])).pipe(
+      Effect.option,
+    );
     if (files._tag === "None") {
       const reason = "The gate cannot read the changed files, so it denies the merge.";
       return {
@@ -361,21 +393,42 @@ const make = Effect.gen(function* () {
     const diffHash = computeDiffHash(files.value);
     const [checks, paths, ratchet, hygiene] = yield* Effect.all(
       [
-        checksInvariant(input.pr, grant),
-        pathsInvariant(input.pr, grant, files.value),
-        ratchetInvariant(input.pr, grant, files.value),
+        auto && !grant.requireChecksPassing
+          ? Effect.succeed(skipped("first_run_green_checks"))
+          : checksInvariant(input.pr, grant),
+        auto
+          ? Effect.succeed(
+              evaluateProtectedPaths({
+                files: files.value,
+                protectedPaths: grant.protectedPaths,
+                changedScriptFiles: [],
+              }),
+            )
+          : pathsInvariant(input.pr, grant, files.value),
+        testNeeded
+          ? ratchetInvariant(input.pr, grant, files.value)
+          : Effect.succeed(skipped("monotonic_test_ratchet")),
         hygieneInvariant(input, grant),
       ],
       { concurrency: "unbounded" },
     );
     // A model review costs time and money, so it runs only when every server check passes.
-    const review =
-      checks.passed && paths.passed && ratchet.passed && hygiene.passed
+    const review = !reviewNeeded
+      ? skipped(
+          "independent_gate_review",
+          grant.requireReviewApproval ? "GitHub shows an approved review." : undefined,
+        )
+      : checks.passed && paths.passed && ratchet.passed && hygiene.passed
         ? yield* reviewInvariant(input, files.value, diffHash)
         : failed("independent_gate_review", "The review did not run because another check failed.");
     const invariantResults = [checks, paths, ratchet, review, hygiene];
     const reasons = invariantResults.filter((result) => !result.passed).map((r) => r.reason);
-    return { passed: reasons.length === 0, reasons, invariantResults, diffHash };
+    return {
+      passed: reasons.length === 0,
+      reasons,
+      invariantResults,
+      diffHash: needFiles ? diffHash : null,
+    };
   });
 
   return MainMergeGateService.of({ evaluate, mergesToday, reserveMerge, releaseMerge });
