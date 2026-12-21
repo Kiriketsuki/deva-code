@@ -9,6 +9,8 @@ import {
   type TurnTokenUsage,
 } from "@deva/contracts";
 import * as HostProcess from "@deva/shared/HostProcess";
+import { harnessRoute } from "@deva/provider-deepseek-harness/server";
+import { DeepSeekHarnessSettings } from "@deva/provider-deepseek-harness/settings";
 import { SecretResolver } from "@deva/secret-provider-core/server/SecretResolver";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { resolveModelAliases } from "./usageAggregation.ts";
@@ -16,14 +18,15 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { EVENT_LOG_PRUNED_THROUGH } from "../persistence/OrchestrationEventStore.ts";
-import { UsageService } from "./UsageService.ts";
-import { createOverrideRateTable, type RateTable } from "./usagePricing.ts";
+import { rateModelResolver, UsageService } from "./UsageService.ts";
+import { createOverrideRateTable, lookupRate, type RateTable } from "./usagePricing.ts";
 import {
   adjustBudget,
   checkSpend,
@@ -35,6 +38,7 @@ import {
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeJson = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
+const decodeHarness = Schema.decodeUnknownOption(DeepSeekHarnessSettings);
 type Operation = "delegate_task" | "deva_thread_launch" | "message.dispatch";
 // The thread dispatch lock spans authorization and commit. A failed plan discards this callback.
 export interface SpendStart {
@@ -90,7 +94,6 @@ export function metered(
       return false;
     case "opencode":
     case "pi":
-    // The DeepSeek harness always calls the pay-per-token DeepSeek API.
     case "deepseekHarness":
       return true;
     case "acpRegistry":
@@ -100,14 +103,23 @@ export function metered(
   }
 }
 
+function driverFor(config: ServerSettings, provider: string) {
+  return config.providerInstances[ProviderInstanceId.make(provider)]?.driver ?? provider;
+}
+
 function freeRoute(config: ServerSettings, provider: string, model: string | undefined) {
-  const driver = config.providerInstances[ProviderInstanceId.make(provider)]?.driver ?? provider;
+  if (model === undefined) return false;
+  const driver = driverFor(config, provider);
+  if (driver === "deepseekHarness") {
+    return /(:free$|^openrouter\/free$)/i.test(harnessRoute(model)?.join("/") ?? model);
+  }
   return (
     (driver === "opencode" || driver === "pi") &&
-    model !== undefined &&
     /(:free$|^openrouter\/free$|^(github-copilot|openai-codex)\/)/i.test(model)
   );
 }
+
+type MeteredTurn = Charge & { driver: string; metered: boolean };
 
 export class MoneyRates extends Context.Service<MoneyRates, Effect.Effect<RateTable>>()(
   "deva/usage/MoneyManager/MoneyRates",
@@ -124,7 +136,7 @@ const make = Effect.gen(function* () {
   const providers = yield* ProviderRegistry;
   const secrets = yield* SecretResolver;
   const threads = new Map<string, AccountThread>();
-  const turns = new Map<string, Charge & { metered: boolean }>();
+  const turns = new Map<string, MeteredTurn>();
   let sequence: number | undefined;
   const noRates: RateTable = new Map();
   let cache: { key: string; rates: RateTable; ledger: ReturnType<typeof createLedger> } | undefined;
@@ -182,7 +194,7 @@ const make = Effect.gen(function* () {
       !initial && !ids.size
         ? []
         : yield* sql<
-            Omit<Charge, "usage" | "at"> & {
+            Pick<Charge, "thread" | "provider" | "run" | "model"> & {
               id: string;
               at: string;
               tokens: string;
@@ -202,17 +214,23 @@ const make = Effect.gen(function* () {
       WHERE ${initial ? sql`` : sql`t.provider_turn_id IN (SELECT value FROM json_each(${encodeJson([...ids])})) AND`}
         json_extract(t.payload_json,'$.turnTokenUsage') IS NOT NULL
     `;
-    const charges = rows.map(({ id, tokens, at, billing, ...row }) => ({
-      id,
-      ...row,
-      at: Date.parse(at),
-      usage: decodeJson(tokens) as TurnTokenUsage,
-      freeOrSubscription: freeRoute(config, row.provider, row.model),
-      metered:
-        billing === null
-          ? (turns.get(id)?.metered ?? metered(config, row.provider, env, auth.get(row.provider)))
-          : billing === 1,
-    }));
+    const charges = rows.map(({ id, tokens, at, billing, ...row }) => {
+      const driver = driverFor(config, row.provider);
+      const rateModel = rateModelResolver(driver, row.model);
+      return {
+        id,
+        ...row,
+        driver,
+        ...(rateModel === undefined ? {} : { rateModel }),
+        at: Date.parse(at),
+        usage: decodeJson(tokens) as TurnTokenUsage,
+        freeOrSubscription: freeRoute(config, row.provider, row.model),
+        metered:
+          billing === null
+            ? (turns.get(id)?.metered ?? metered(config, row.provider, env, auth.get(row.provider)))
+            : billing === 1,
+      };
+    });
     if (initial) {
       threads.clear();
       turns.clear();
@@ -262,11 +280,20 @@ const make = Effect.gen(function* () {
       const reset = !cache || cache.key !== key || cache.ledger.expired(now);
       const aliases = resolveModelAliases(config.usageModelAliases);
       const overrides = createOverrideRateTable(config.usagePriceOverrides);
+      const modelFor = ({ model, driver, rateModel }: MeteredTurn) => {
+        const alias = aliases.get(model);
+        if (alias !== undefined) return alias;
+        // Harness receipts use the inner model as the alias and override key.
+        if (driver === "deepseekHarness" && rateModel !== undefined && !overrides.has(model)) {
+          return aliases.get(rateModel) ?? (overrides.has(rateModel) ? rateModel : model);
+        }
+        return model;
+      };
       let needsRates = !reset && cache?.rates !== noRates;
       if (!needsRates) {
         for (const id of reset ? turns.keys() : changed) {
           const turn = turns.get(id);
-          if (turn?.metered && !overrides.has(aliases.get(turn.model) ?? turn.model)) {
+          if (turn?.metered && !overrides.has(modelFor(turn))) {
             needsRates = true;
             break;
           }
@@ -287,7 +314,19 @@ const make = Effect.gen(function* () {
             cache.ledger.replace(id, undefined, now);
             continue;
           }
-          cache.ledger.replace(id, { ...turn, model: aliases.get(turn.model) ?? turn.model }, now);
+          const model = modelFor(turn);
+          if (model === turn.model) {
+            cache.ledger.replace(id, turn, now);
+            continue;
+          }
+          const { rateModel: _original, ...rest } = turn;
+          const rateModel =
+            lookupRate(rates, model) === null ? rateModelResolver(turn.driver, model) : undefined;
+          cache.ledger.replace(
+            id,
+            rateModel === undefined ? { ...rest, model } : { ...rest, model, rateModel },
+            now,
+          );
         }
       }
       return cache.ledger.report(now, thread, includeHour);
@@ -305,7 +344,12 @@ const make = Effect.gen(function* () {
     name: string,
   ) {
     for (const instance of Object.values(config.providerInstances)) {
-      const value = instance.environment?.find((variable) => variable.name === name)?.value;
+      const apiKey =
+        name === "DEEPSEEK_API_KEY" && instance.driver === "deepseekHarness"
+          ? Option.getOrUndefined(decodeHarness(instance.config))?.apiKey
+          : undefined;
+      const value =
+        apiKey || instance.environment?.find((variable) => variable.name === name)?.value;
       if (value === undefined) continue;
       if (typeof value === "string") return value;
       return (yield* secrets.read([value]))[0];

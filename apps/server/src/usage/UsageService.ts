@@ -116,11 +116,16 @@ const scanReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
   driver.usage?.kind === "scan" ? [{ driver, reader: driver.usage }] : [],
 );
 
-const providerRateModels = new Map(
-  BUILT_IN_USAGE_DRIVERS.flatMap(({ usage }) =>
-    usage?.rateModel === undefined ? [] : [[usage.provider, usage.rateModel] as const],
-  ),
-);
+const providerRateModels = new Map<string, (model: string) => string>();
+for (const { driverKind, usage } of BUILT_IN_USAGE_DRIVERS) {
+  if (!usage?.rateModel) continue;
+  providerRateModels.set(usage.provider, usage.rateModel);
+  providerRateModels.set(driverKind, usage.rateModel);
+}
+
+export function rateModelResolver(provider: string, model: string) {
+  return providerRateModels.get(provider)?.(model);
+}
 
 const transcriptFormats = new Map(
   transcriptReaders.map(({ reader }) => [reader.provider, reader.format] as const),
@@ -2216,8 +2221,6 @@ export const make = Effect.gen(function* () {
     const scanRatesVersion = ratesVersion;
     const scanRollupRatesVersion = rollupRatesVersion;
     const summaryPricing = pricing();
-    const rateModelResolver = (provider: UsageProviderKind, model: string) =>
-      providerRateModels.get(provider)?.(model);
 
     const aggregator = new UsageAggregator({
       timeZone: input.timeZone,

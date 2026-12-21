@@ -14,6 +14,7 @@ export interface Charge {
   readonly provider: string;
   readonly run: string;
   readonly model: string;
+  readonly rateModel?: string;
   readonly at: number;
   readonly freeOrSubscription?: boolean;
   readonly usage: Pick<
@@ -192,6 +193,7 @@ export function createLedger(
       rates,
       {
         model: turn.model,
+        ...(turn.rateModel === undefined ? {} : { rateModel: turn.rateModel }),
         reportedCostUsd: null,
         speed: "standard",
         totals: {

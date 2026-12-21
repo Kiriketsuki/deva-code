@@ -73,9 +73,16 @@ function parseJson(line: string): unknown {
   }
 }
 
-export function rateModel(model: string) {
+export function harnessRoute(model: string) {
+  if (!model.trimStart().startsWith("[")) return undefined;
   const route = parseJson(model);
-  return Array.isArray(route) && typeof route[1] === "string" ? route[1] : model;
+  return Array.isArray(route) && typeof route[0] === "string" && typeof route[1] === "string"
+    ? ([route[0], route[1]] as const)
+    : undefined;
+}
+
+export function rateModel(model: string) {
+  return harnessRoute(model)?.[1] ?? model.replace(/^deepseek-official\//, "");
 }
 
 const Receipt = Schema.Struct({

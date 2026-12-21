@@ -87,6 +87,7 @@ const turns = [
   },
 ];
 const rates = createOverrideRateTable({
+  "deepseek-chat": { inputCostPerMillionTokens: 1, outputCostPerMillionTokens: 2 },
   test: {
     inputCostPerMillionTokens: 1,
     cacheReadCostPerMillionTokens: 0.5,
@@ -216,9 +217,13 @@ const managerLayer = MoneyManager.layerWithRates.pipe(
       label: (provider) => Effect.succeed(provider),
     }),
   ),
-  Layer.provide(
+  Layer.provideMerge(
     ServerSettingsLayer.layerTest({
       providerInstances: {
+        [ProviderInstanceId.make("harness")]: {
+          driver: ProviderDriverKind.make("deepseekHarness"),
+          config: {},
+        },
         [ProviderInstanceId.make("balance")]: {
           driver: ProviderDriverKind.make("pi"),
           config: {},
@@ -318,6 +323,51 @@ it.effect("reloads final turn usage when pruning passes the ledger cursor", () =
   }).pipe(Effect.provide(managerLayer)),
 );
 
+it.effect("prices harness routes from the thread and refuses the next start at the hard cap", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const manager = yield* MoneyManager.MoneyManager;
+    const route = '["deepseek-official","deepseek-chat"]';
+    yield* sql`UPDATE orchestration_v2_projection_run_attempts SET provider_instance_id='harness'`;
+    yield* sql`UPDATE orchestration_v2_projection_threads SET provider_instance_id='harness',
+      payload_json=json_set(payload_json,'$.modelSelection.model',${route}) WHERE thread_id='child'`;
+    yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json='{"turnTokenUsage":{"inputTokens":5000000}}'`;
+    yield* sql`INSERT INTO orchestration_events VALUES (1,'provider-turn.updated','child','{"id":"turn"}')`;
+    const check = manager.check("child", "harness", route, "message.dispatch");
+    expect(yield* check).toBeUndefined();
+    expect(yield* Stream.runHead(manager.watch())).toMatchObject({
+      value: { total: 5, unpriced: 0 },
+    });
+    yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+      SELECT 'second',thread_id,run_attempt_id,NULL,NULL,json_set(payload_json,'$.model','deepseek-official/deepseek-chat')
+      FROM orchestration_v2_projection_provider_turns WHERE provider_turn_id='turn'`;
+    yield* sql`INSERT INTO orchestration_events VALUES (2,'provider-turn.updated','child','{"id":"second"}')`;
+    expect(yield* check).toMatchObject({ code: "budget_exhausted", spent: 10, limit: 10 });
+    const settings = yield* ServerSettingsLayer.ServerSettingsService;
+    yield* settings.updateSettings({
+      usageModelAliases: { "deepseek-chat": "discounted" },
+      usagePriceOverrides: {
+        discounted: { inputCostPerMillionTokens: 0.5, outputCostPerMillionTokens: 1 },
+      },
+    });
+    expect(yield* check).toBeUndefined();
+    expect(yield* Stream.runHead(manager.watch())).toMatchObject({
+      value: { total: 5, unpriced: 0 },
+    });
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect("exempts free harness routes but blocks paid OpenRouter starts at the cap", () =>
+  Effect.gen(function* () {
+    const manager = yield* MoneyManager.MoneyManager;
+    const check = (model: string) => manager.check("child", "harness", model, "message.dispatch");
+    expect(yield* check('["openrouter","org/model:free"]')).toBeUndefined();
+    expect(yield* check("openrouter/org/model:free")).toBeUndefined();
+    expect(yield* check('["openrouter","free"]')).toBeUndefined();
+    expect(yield* check('["openrouter","org/model"]')).toMatchObject({ spent: 10 });
+  }).pipe(Effect.provide(managerLayer)),
+);
+
 it.effect("exempts free and subscription routes on metered providers", () =>
   Effect.gen(function* () {
     const manager = yield* MoneyManager.MoneyManager;
@@ -358,7 +408,7 @@ it.effect("rechecks queues after edits, removal and top-up without spending over
   }).pipe(Effect.provide(managerLayer)),
 );
 
-it.effect("resolves instance balance credentials only for polling and never returns keys", () =>
+const checkBalance = (harnessKey?: string) =>
   Effect.gen(function* () {
     const requests: string[] = [];
     yield* Effect.acquireRelease(
@@ -378,15 +428,37 @@ it.effect("resolves instance balance credentials only for polling and never retu
     );
     yield* Effect.gen(function* () {
       const manager = yield* MoneyManager.MoneyManager;
+      if (harnessKey) {
+        const settings = yield* ServerSettingsLayer.ServerSettingsService;
+        yield* settings.updateProviderInstance({
+          operation: "upsert",
+          instanceId: ProviderInstanceId.make("harness"),
+          instance: {
+            driver: ProviderDriverKind.make("deepseekHarness"),
+            config: { apiKey: harnessKey },
+            environment: [{ name: "DEEPSEEK_API_KEY", sensitive: true, value: "fallback-key" }],
+          },
+        });
+      }
       yield* Stream.runHead(manager.watch());
       expect(requests).toHaveLength(0);
       yield* manager.update({ type: "poll", enabled: true }, true);
       const summary = yield* Stream.runHead(manager.watch());
-      expect(requests.sort()).toEqual(["Bearer instance-key", "Bearer resolved-key"]);
+      expect(requests.sort()).toEqual([
+        `Bearer ${harnessKey ?? "instance-key"}`,
+        "Bearer resolved-key",
+      ]);
       expect(summary).toMatchObject({ value: { balances: [{ usd: 7 }, { usd: 15 }] } });
       expect(JSON.stringify(summary)).not.toContain("-key");
     }).pipe(Effect.provide(managerLayer));
-  }),
+  });
+
+it.effect("resolves instance balance credentials only for polling and never returns keys", () =>
+  checkBalance(),
+);
+
+it.effect("resolves the harness API key only for polling and omits keys from summaries", () =>
+  checkBalance("harness-key"),
 );
 
 it("uses detected Codex auth before inherited keys", () => {
