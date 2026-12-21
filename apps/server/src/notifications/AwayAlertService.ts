@@ -86,12 +86,12 @@ const make = Effect.gen(function* () {
         (!item.deepLink.needsYouId || seen.has(item.deepLink.needsYouId)) &&
         enabled(item, config, DateTime.toEpochMillis(now)),
     );
-    if (!items.length) return;
+    if (!items.length || (yield* presence.getSnapshot).status !== "away") return;
     for (const item of items) {
       if (item.kind === "failure") continue;
       overlays.set(item.threadId, {
         title: item.title,
-        detail: item.kind === "needs-you" ? item.title : "Sirke escalation",
+        detail: item.kind === "needs-you" ? "Needs your input" : "Sirke escalation",
         at: now,
         needsYouId: item.deepLink.needsYouId,
       });
@@ -148,6 +148,8 @@ const make = Effect.gen(function* () {
   });
   let away = initial.status === "away";
   yield* changes.pipe(
+    Stream.tapError(warn),
+    Stream.retry(backoff),
     Stream.runForEach((snapshot) =>
       Effect.gen(function* () {
         if (snapshot.status === "present") {
@@ -175,6 +177,8 @@ const make = Effect.gen(function* () {
   );
   if (Option.isSome(sirke)) {
     yield* sirke.value.escalationEvents.pipe(
+      Stream.tapError(warn),
+      Stream.retry(backoff),
       Stream.runForEach((record) =>
         Effect.gen(function* () {
           if (!record.threadId?.trim()) return;

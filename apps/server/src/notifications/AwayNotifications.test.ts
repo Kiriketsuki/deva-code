@@ -103,9 +103,24 @@ const makeSetup = Effect.fnUntraced(function* (failStreams = false) {
   const batches: AwayAlertBatch[] = [];
   const events = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
   const escalations = yield* PubSub.unbounded<SirkeRecord>();
+  let returnOnSnapshot = false;
   const alerts = Alerts.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        Layer.succeed(Presence.HumanPresence, {
+          ...presence,
+          subscribeChanges: presence.subscribeChanges.pipe(
+            Effect.map((changes) => Stream.suspend(recover(changes))),
+          ) as Presence.HumanPresence["Service"]["subscribeChanges"],
+          getSnapshot: Effect.gen(function* () {
+            const snapshot = yield* presence.getSnapshot;
+            if (returnOnSnapshot) {
+              returnOnSnapshot = false;
+              yield* presence.setPresence({ mode: "present" }).pipe(Effect.orDie);
+            }
+            return snapshot;
+          }),
+        }),
         Layer.succeed(Coordinator.CoordinatorQueueService, {
           ...queues,
           subscribeMutations: recover(queues.subscribeMutations()),
@@ -115,7 +130,7 @@ const makeSetup = Effect.fnUntraced(function* (failStreams = false) {
           stream: recover(Stream.fromPubSub(events)),
         } as unknown as EventSink.EventSinkV2["Service"]),
         Layer.succeed(Sirke.SirkeEngineService, {
-          escalationEvents: Stream.fromPubSub(escalations),
+          escalationEvents: Stream.suspend(recover(Stream.fromPubSub(escalations))),
         } as unknown as Sirke.SirkeEngineService["Service"]),
         Layer.succeed(Relay.AgentAwarenessRelay, {
           publishThread: (id: ThreadId) =>
@@ -180,10 +195,36 @@ const makeSetup = Effect.fnUntraced(function* (failStreams = false) {
       at: "1970-01-01T00:00:00.000Z",
       eid: "event",
     });
-  return { start, presence, queues, settings, batches, published, fail, escalate };
+  return {
+    returnDuringFlush: () => {
+      returnOnSnapshot = true;
+    },
+    start,
+    presence,
+    queues,
+    settings,
+    batches,
+    published,
+    fail,
+    escalate,
+  };
 });
 
 const setup = makeSetup();
+
+it.effect("drops the overlay when presence changes during flush", () =>
+  Effect.gen(function* () {
+    const { start, returnDuringFlush, batches, published } = yield* setup;
+    yield* start;
+    yield* card("Choose");
+    yield* TestClock.adjust(4999);
+    returnDuringFlush();
+    yield* TestClock.adjust(1);
+    assert.lengthOf(batches, 0);
+    assert.lengthOf(published, 0);
+    assert.strictEqual((yield* Overlay.AwayAlertOverlay).size, 0);
+  }).pipe(Effect.provide(harness)),
+);
 
 it.effect("alerts once and retains the full revised question card across an away window", () =>
   Effect.gen(function* () {
@@ -223,26 +264,32 @@ it.effect("alerts once and retains the full revised question card across an away
   }).pipe(Effect.provide(harness)),
 );
 
-it.effect("resumes card and run subscriptions after stream errors", () =>
+it.effect("resumes presence, Sirke, card and run subscriptions after stream errors", () =>
   Effect.gen(function* () {
-    const { start, fail, batches } = yield* makeSetup(true);
+    const { start, fail, batches, escalate, presence } = yield* makeSetup(true);
     yield* start;
     yield* card("during backoff");
     yield* TestClock.adjust(1000);
     yield* fail(threadId);
+    yield* escalate();
     yield* TestClock.adjust(5100);
     assert.sameMembers(
       batches.flatMap((batch) => batch.items.map((item) => item.kind)),
-      ["failure", "needs-you"],
+      ["failure", "needs-you", "sirke-escalation"],
     );
     yield* card("after recovery");
     yield* TestClock.adjust(5100);
     assert.strictEqual(batches[1]?.items[0]?.title, "after recovery");
+    const overlays = yield* Overlay.AwayAlertOverlay;
+    assert.isTrue(overlays.has(threadId));
+    yield* presence.setPresence({ mode: "present" });
+    yield* TestClock.adjust(1);
+    assert.strictEqual(overlays.size, 0);
   }).pipe(Effect.provide(harness)),
 );
 
 it.effect(
-  "publishes away waits and restores running state on dismissal, resolution and return",
+  "redacts card details for away waits and restores running state on dismissal, resolution and return",
   () =>
     Effect.gen(function* () {
       const { start, published, queues, escalate, presence } = yield* setup;
@@ -250,13 +297,13 @@ it.effect(
       const first = yield* card("Choose a plan");
       yield* TestClock.adjust(5000);
       assert.strictEqual(published[0]?.phase, "waiting_for_input");
-      assert.strictEqual(published[0]?.detail, "Choose a plan");
+      assert.strictEqual(published[0]?.detail, "Needs your input");
       yield* queues.dismissNeedsYou({ id: first.id });
       yield* TestClock.adjust(1);
       assert.strictEqual(published.at(-1)?.phase, "running");
       const second = yield* card("Check scope");
       yield* TestClock.adjust(5000);
-      assert.strictEqual(published.at(-1)?.detail, "Check scope");
+      assert.strictEqual(published.at(-1)?.detail, "Needs your input");
       yield* queues.resolveNeedsYou({ id: second.id, chosenOptionId: "one", steerThread: false });
       yield* TestClock.adjust(1);
       assert.strictEqual(published.at(-1)?.phase, "running");
@@ -599,4 +646,40 @@ it.effect("omits empty windows and limits each section across all groups", () =>
       } as unknown as Projection.ProjectionStoreV2["Service"]),
     );
   }).pipe(Effect.provide(harness)),
+);
+
+it.effect(
+  "merges touching and overlapping windows and retains the oldest card across the cap",
+  () =>
+    Effect.gen(function* () {
+      const { presence } = yield* setup;
+      yield* presence.recordHumanInteraction();
+      yield* presence.setPresence({ mode: "away" });
+      yield* Effect.gen(function* () {
+        const { next } = yield* watch;
+        yield* TestClock.adjust(1);
+        yield* card("oldest");
+        yield* TestClock.adjust(300000);
+        yield* presence.setPresence({ mode: "present" });
+        const first = (yield* next).digest!;
+        const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+        const windows = Array.from({ length: 20 }, (_, i) => ({
+          start: iso(i * 10),
+          end: iso(i * 10 + 5),
+        }));
+        windows.push({ start: iso(195), end: iso(200) }, { start: iso(198), end: first.windowEnd });
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE away_digest_state SET pending_json = ${JSON.stringify({ ...first, windows })}`;
+        yield* TestClock.adjust(1000);
+        yield* presence.recordHumanInteraction();
+        yield* presence.setPresence({ mode: "away" });
+        yield* TestClock.adjust(300000);
+        yield* presence.setPresence({ mode: "present" });
+        const digest = (yield* next).digest!;
+        assert.lengthOf(digest.windows!, 20);
+        assert.deepStrictEqual(digest.windows![0], { start: iso(0), end: iso(15) });
+        assert.deepStrictEqual(digest.windows![18], { start: iso(190), end: first.windowEnd });
+        assert.strictEqual(digest.groups[0]?.needsYou[0]?.title, "oldest");
+      }).pipe(Effect.provide(Digest.layer), Effect.scoped);
+    }).pipe(Effect.provide(harness)),
 );

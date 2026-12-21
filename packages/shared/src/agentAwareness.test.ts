@@ -71,16 +71,32 @@ describe("projectThreadAwarenessV2", () => {
     expect(approval?.detail).toBeUndefined();
   });
 
-  it("keeps a failed run visible over an away card", () => {
-    const at = DateTime.add(updatedAt, { seconds: 10 });
+  it("keeps a newer failed run visible over an older away card", () => {
+    const at = DateTime.subtract(updatedAt, { seconds: 10 });
     const failed = projectThreadAwarenessV2({
       environmentId: "env-1" as EnvironmentId,
       project,
-      thread: v2Thread({ status: "failed" as const }),
+      thread: { ...v2Thread({ status: "failed" }), latestRunCompletedAt: updatedAt },
       awayAlert: { title: "Question", detail: "Choose a plan", at },
     });
     expect(failed).toMatchObject({ phase: "failed", detail: "The agent run failed." });
     expect(failed?.updatedAt).toBe(DateTime.formatIso(updatedAt));
+  });
+
+  it("shows a newer away request over an earlier failure", () => {
+    const at = DateTime.add(updatedAt, { seconds: 10 });
+    expect(
+      projectThreadAwarenessV2({
+        environmentId: "env-1" as EnvironmentId,
+        project,
+        thread: {
+          ...v2Thread({ status: "failed" }),
+          latestRunCompletedAt: updatedAt,
+          updatedAt: DateTime.add(at, { seconds: 1 }),
+        },
+        awayAlert: { title: "Question", detail: "Needs your input", at },
+      })?.phase,
+    ).toBe("waiting_for_input");
   });
 
   it.each([

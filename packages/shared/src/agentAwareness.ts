@@ -117,6 +117,7 @@ export interface ProjectThreadAwarenessV2Input {
     | "id"
     | "lineage"
     | "latestRunBackgroundWake"
+    | "latestRunCompletedAt"
     | "latestRunQuiet"
     | "latestRunStopRequested"
     | "modelSelection"
@@ -146,9 +147,12 @@ export function projectThreadAwarenessV2(
   const subagentRequest = input.pendingSubagentRequest ?? null;
   const wait = resolveUserWait(thread, subagentRequest);
   const runPhase = wait ?? resolveThreadAwarenessPhaseV2(thread);
-  // A failed run outranks an away card, so the relay still sends its failed alert.
-  const awayAlert =
-    wait === null && runPhase !== "failed" && input.awayAlert ? input.awayAlert : undefined;
+  const newerFailure =
+    runPhase === "failed" &&
+    thread.latestRunCompletedAt != null &&
+    input.awayAlert &&
+    DateTime.isGreaterThan(thread.latestRunCompletedAt, input.awayAlert.at);
+  const awayAlert = wait === null && !newerFailure ? input.awayAlert : undefined;
   const phase = awayAlert ? "waiting_for_input" : runPhase;
   if (phase === null) {
     return null;

@@ -40,6 +40,26 @@ export class AwayDigestService extends Context.Service<
 const encode = Schema.encodeEffect(Schema.fromJsonString(AwayDigest));
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(AwayDigest));
 const limit = 20;
+const windowLimit = 20;
+type DigestWindow = { start: string; end: string };
+
+function mergeWindows(windows: DigestWindow[]) {
+  const merged: DigestWindow[] = [];
+  for (const window of windows.sort((a, b) => Date.parse(a.start) - Date.parse(b.start))) {
+    const last = merged.at(-1);
+    if (!last || Date.parse(window.start) > Date.parse(last.end)) {
+      merged.push({ ...window });
+    } else if (Date.parse(window.end) > Date.parse(last.end)) {
+      last.end = window.end;
+    }
+  }
+  if (merged.length <= windowLimit) return merged;
+  // Include the oldest gaps so compaction never excludes an unacknowledged item.
+  const kept = merged.slice(-windowLimit);
+  kept[0]!.start = merged[0]!.start;
+  return kept;
+}
+
 type Group = {
   -readonly [K in keyof AwayDigestGroup]: AwayDigestGroup[K] extends ReadonlyArray<infer T>
     ? T[]
@@ -82,7 +102,7 @@ const make = Effect.gen(function* () {
     const prior =
       previous?.windows ??
       (previous ? [{ start: previous.windowStart, end: previous.windowEnd }] : []);
-    const windows = [...prior, { start, end: windowEnd }];
+    const windows = mergeWindows([...prior, { start, end: windowEnd }]);
     const ranges = windows.map((w) => ({ start: Date.parse(w.start), end: Date.parse(w.end) }));
     const within = (at: string) => {
       const time = Date.parse(at);
