@@ -38,6 +38,7 @@ import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as Quiescence from "@deva/shared/Quiescence";
+import { SpendStart } from "../usage/MoneyManager.ts";
 import * as MoneyTest from "../../testkit/MoneyManagerTestkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -104,12 +105,12 @@ it.effect.each([
       ...store,
       getRecoveryThreadIds: (kind, projects) =>
         store.getRecoveryThreadIds(kind, projects).pipe(Effect.map((ids) => [broken, ...ids])),
-      getHeldQueuedRuns: (id) => {
+      canStartQueuedRun: (id) => {
         if (id === broken) {
           failed = true;
           return Effect.die("unreadable thread");
         }
-        return store.getHeldQueuedRuns(id);
+        return store.canStartQueuedRun(id);
       },
     })).pipe(
       Layer.provide(
@@ -224,24 +225,121 @@ it.effect.each([
       }
       const held = yield* engine.getThreadProjection(threadId);
       const queued = held.runs.find((run) => run.status === "queued");
-      assert.deepInclude(queued, {
-        status: "queued",
-        queueHeld: true,
-        queueBudget: MoneyTest.exhausted,
-      });
+      assert.equal(queued?.status, "queued");
+      assert.notEqual(queued?.queueHeld, true);
+      yield* engine.resumeQueuedRuns;
+      assert.equal(
+        (yield* engine.getThreadProjection(threadId)).runs.find((run) => run.id === queued!.id)
+          ?.status,
+        "queued",
+      );
       if (kind === "event bus batch wake")
         assert.deepEqual(held.messages[0]?.envelope, batch.envelope);
       blocked = false;
-      yield* engine.resumeBudgetQueues("cap", false);
+      yield* engine.resumeQueuedRuns;
       assert.isTrue(failed);
       const resumed = yield* engine.getThreadProjection(threadId);
       assert.lengthOf(resumed.runs, held.runs.length);
       const started = resumed.runs.find((run) => run.id === queued!.id);
-      assert.deepInclude(started, {
-        status: "starting",
-        queueHeld: false,
+      assert.equal(started?.status, "starting");
+      assert.notEqual(started?.queueHeld, true);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("drains a budget queue on run end after a top-up during an active run", () =>
+  Effect.gen(function* () {
+    let blocked = true;
+    const layer = makeTestLayer().pipe(
+      Layer.provide(
+        MoneyTest.layer((_thread, _provider, _model, _operation, human) =>
+          Effect.succeed(blocked && !human ? MoneyTest.exhausted : undefined),
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const engine = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("thread:active-topup");
+      yield* engine.dispatch({
+        type: "thread.create",
+        threadId,
+        commandId: CommandId.make("create"),
+        projectId: ProjectId.make("project:active-topup"),
+        title: "Budget",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
       });
-      assert.isUndefined(started?.queueBudget);
+      const wake = {
+        type: "message.dispatch",
+        threadId,
+        commandId: CommandId.make("wake"),
+        messageId: MessageId.make("wake"),
+        text: "Follow-up",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "server",
+        dispatchMode: { type: "start_immediately" },
+      } as const;
+      yield* engine.dispatch(wake);
+      const queued = (yield* engine.getThreadProjection(threadId)).runs[0]!;
+      assert.equal(queued.status, "queued");
+      yield* engine
+        .dispatch({
+          ...wake,
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("human"),
+          messageId: MessageId.make("human"),
+        })
+        .pipe(Effect.provideService(Orchestrator.HumanSpendRequest, true));
+      const active = (yield* engine.getThreadProjection(threadId)).runs.find(
+        (r) => r.status === "starting",
+      )!;
+      const steer = yield* Effect.flip(
+        engine.dispatch({
+          ...wake,
+          commandId: CommandId.make("steer"),
+          messageId: MessageId.make("steer"),
+          creationSource: "mcp",
+          dispatchMode: { type: "steer_active", targetRunId: active.id },
+        }),
+      );
+      assert.deepInclude(steer, { budget: MoneyTest.exhausted });
+      blocked = false;
+      yield* engine.resumeQueuedRuns;
+      assert.equal(
+        (yield* engine.getThreadProjection(threadId)).runs.find((r) => r.id === queued.id)?.status,
+        "queued",
+      );
+      const afterSequence = yield* sink.latestSequence();
+      const started = engine.streamDomainEventsFrom(afterSequence).pipe(
+        Stream.filter(
+          (e) =>
+            e.type === "run.updated" &&
+            e.payload.id === queued.id &&
+            e.payload.status === "starting",
+        ),
+        Stream.runHead,
+      );
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            type: "run.updated",
+            id: EventId.make("active-end"),
+            threadId,
+            occurredAt: now,
+            payload: { ...active, status: "completed", completedAt: now },
+          },
+        ],
+      });
+      assert.isTrue(Option.isSome(yield* started));
     }).pipe(Effect.provide(layer));
   }),
 );
@@ -254,10 +352,13 @@ it.effect.each(["scheduled", "agent", "human", "buffered wake"] as const)(
       let grant = false;
       let humanCheck: boolean | undefined;
       const money = MoneyTest.layer((_thread, _provider, _model, _operation, human) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           humanCheck = human;
-          if (grant && human) {
-            grant = false;
+          const start = yield* SpendStart;
+          if (grant && human && start) {
+            start.consume = () => {
+              grant = false;
+            };
             return undefined;
           }
           return blocked ? MoneyTest.exhausted : undefined;
@@ -349,11 +450,8 @@ it.effect.each(["scheduled", "agent", "human", "buffered wake"] as const)(
         blocked = true;
         yield* orchestrator.resumeQueuedRuns;
         const held = () => runs().pipe(Effect.map((rows) => rows.find((r) => r.id === queued!.id)));
-        assert.deepInclude(yield* held(), {
-          status: "queued",
-          queueHeld: true,
-          queueBudget: MoneyTest.exhausted,
-        });
+        assert.equal((yield* held())?.status, "queued");
+        assert.notEqual((yield* held())?.queueHeld, true);
         if (scenario === "buffered wake") {
           const wake = (yield* runs()).find((run) => run.userMessageId === "wake")!;
           assert.equal(wake.status, "starting");
@@ -374,34 +472,59 @@ it.effect.each(["scheduled", "agent", "human", "buffered wake"] as const)(
             threadId,
             commandId: CommandId.make(command.type),
           });
-          assert.deepInclude(yield* held(), {
-            status: "queued",
-            queueHeld: true,
-            queueBudget: MoneyTest.exhausted,
-          });
+          assert.equal((yield* held())?.status, "queued");
+          assert.notEqual((yield* held())?.queueHeld, true);
         }
-        if (scenario === "buffered wake") {
-          blocked = false;
-          yield* orchestrator.resumeBudgetQueues("cap", false);
-        } else {
-          grant = true;
-          yield* orchestrator.resumeBudgetQueues("cap", true);
+        grant = true;
+        yield* orchestrator.resumeQueuedRuns;
+        assert.isTrue(grant);
+        assert.equal((yield* held())?.status, "queued");
+        yield* orchestrator
+          .dispatch({
+            type: "queued-run.start",
+            threadId,
+            commandId: CommandId.make("human-pick"),
+            runId: queued!.id,
+          })
+          .pipe(Effect.provideService(Orchestrator.HumanSpendRequest, true));
+        if (scenario === "human" || scenario === "buffered wake") {
           assert.isFalse(grant);
+        } else {
+          assert.isTrue(grant);
+          assert.equal((yield* held())?.status, "queued");
+          blocked = false;
+          yield* orchestrator.resumeQueuedRuns;
         }
         assert.equal((yield* held())?.status, "starting");
-        assert.isUndefined((yield* held())?.queueBudget);
         if (scenario === "human") {
           const restarted = yield* Effect.flip(
-            orchestrator.dispatch({
-              ...first,
-              commandId: CommandId.make("restart"),
-              messageId: MessageId.make("restart"),
-              dispatchMode: { type: "restart_active", targetRunId: queued!.id },
-            }),
+            orchestrator
+              .dispatch({
+                ...first,
+                commandId: CommandId.make("restart"),
+                messageId: MessageId.make("restart"),
+                dispatchMode: { type: "restart_active", targetRunId: queued!.id },
+              })
+              .pipe(Effect.provideService(Orchestrator.HumanSpendRequest, true)),
           );
           assert.deepInclude(restarted, { budget: MoneyTest.exhausted });
           assert.isTrue(humanCheck);
-        } else if (!blocked) {
+          // The target has not reached running yet. Authorization succeeds, planning fails.
+          grant = true;
+          const failed = yield* Effect.flip(
+            orchestrator
+              .dispatch({
+                ...first,
+                commandId: CommandId.make("restart-too-early"),
+                messageId: MessageId.make("restart-too-early"),
+                dispatchMode: { type: "restart_active", targetRunId: queued!.id },
+              })
+              .pipe(Effect.provideService(Orchestrator.HumanSpendRequest, true)),
+          );
+          assert.notDeepInclude(failed, { budget: MoneyTest.exhausted });
+          assert.isTrue(grant);
+        } else if (scenario === "buffered wake") {
+          blocked = false;
           const prepared = ThreadId.make("prepared");
           yield* orchestrator.dispatch({
             ...create,

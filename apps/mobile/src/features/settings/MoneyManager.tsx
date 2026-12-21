@@ -107,7 +107,7 @@ function MoneyPanel({
   const [thresholds, setThresholds] = useState("75,90");
   const [hard, setHard] = useState(false);
 
-  if (threadId && cue === "hidden") return null;
+  if (threadId && cue === "hidden" && !data.waitingForBudget) return null;
   const notice =
     cue === "blocked"
       ? gt`Budget exhausted`
@@ -159,6 +159,22 @@ function MoneyPanel({
           {data.metered ? <Action label={spendUsd(data.total)} onPress={toggle} /> : null}
           {notice ? <Text>{notice}</Text> : null}
         </View>
+        {data.waitingForBudget ? <Text>{gt`Waiting for budget`}</Text> : null}
+        {writable
+          ? data.statuses
+              .filter((b) => b.blocked)
+              .map((b) => (
+                <Action
+                  key={b.id}
+                  disabled={pending}
+                  label={b.override ? gt`Cancel override` : gt`Allow one human turn`}
+                  onPress={() =>
+                    void save({ type: "override", threadId, id: b.id, enabled: !b.override })
+                  }
+                />
+              ))
+          : null}
+        {failed ? <Text>{gt`Could not update money settings.`}</Text> : null}
         {warning}
         {routes}
         {expanded ? <ScrollView className="max-h-40">{breakdown}</ScrollView> : null}
@@ -216,13 +232,6 @@ function MoneyPanel({
                 label={gt`Add $5 this period`}
                 onPress={() => void save({ type: "topUp", id: b.id, amount: 5 })}
               />
-              {b.blocked ? (
-                <Action
-                  disabled={pending}
-                  label={b.override ? gt`Cancel override` : gt`Allow one human turn`}
-                  onPress={() => void save({ type: "override", id: b.id, enabled: !b.override })}
-                />
-              ) : null}
               <Action
                 disabled={pending}
                 label={gt`Remove budget`}

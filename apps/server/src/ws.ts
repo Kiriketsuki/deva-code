@@ -1335,16 +1335,17 @@ export function updateMoneyForSession(
   money: MoneyManager["Service"],
   input: Parameters<MoneyManager["Service"]["update"]>[0],
   subject: string,
-  resume: Orchestrator.OrchestratorV2Shape["resumeBudgetQueues"],
+  resume: Orchestrator.OrchestratorV2Shape["resumeQueuedRuns"],
 ) {
-  return money.update(input, isHumanWsSessionSubject(subject)).pipe(
-    Effect.tap(() => {
-      if (input.type === "poll" || (input.type === "override" && !input.enabled))
-        return Effect.void;
-      const id = input.type === "save" ? input.budget.id : input.id;
-      return resume(id, input.type === "override").pipe(Effect.ignore({ log: true }));
-    }),
-  );
+  return money
+    .update(input, isHumanWsSessionSubject(subject))
+    .pipe(
+      Effect.tap(() =>
+        input.type === "poll" || input.type === "override"
+          ? Effect.void
+          : resume.pipe(Effect.ignore({ log: true })),
+      ),
+    );
 }
 
 export function wsMessageEnvelope(subject: string, channel: "web" | "mobile", requested?: boolean) {
@@ -4984,7 +4985,7 @@ const layerWsRpc = (
               money,
               input,
               currentSession.subject,
-              orchestrationEngine.resumeBudgetQueues,
+              orchestrationEngine.resumeQueuedRuns,
             ),
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,

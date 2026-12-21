@@ -1,4 +1,4 @@
-import { MoneyManager } from "../usage/MoneyManager.ts";
+import { MoneyManager, SpendStart } from "../usage/MoneyManager.ts";
 import { BudgetExhausted } from "@deva/contracts";
 import type {
   OrchestrationV2ThreadLinkMetadata,
@@ -514,10 +514,6 @@ export const HumanSpendRequest = Context.Reference<boolean>("deva/HumanSpendRequ
 });
 
 export interface OrchestratorV2Shape {
-  readonly resumeBudgetQueues: (
-    budgetId: string | undefined,
-    override: boolean,
-  ) => Effect.Effect<void, OrchestratorV2Error>;
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
@@ -1998,7 +1994,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     threadId: ThreadId,
     selection: ModelSelection,
     human: boolean,
-    holdOnDenial = false,
+    queueOnDenial = false,
   ) {
     const fields = { commandId, commandType: "message.dispatch" };
     if (Option.isNone(money)) {
@@ -2009,7 +2005,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const budget = yield* money.value
       .check(threadId, selection.instanceId, selection.model, "message.dispatch", human)
       .pipe(Effect.mapError((cause) => new OrchestratorDispatchError({ ...fields, cause })));
-    if (holdOnDenial) return budget;
+    if (queueOnDenial) return budget;
     if (budget) return yield* new OrchestratorDispatchError({ ...fields, budget });
   });
   const runtimePolicy = yield* RuntimePolicyV2;
@@ -2932,7 +2928,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         /** Treat the latest executed run as the one that just ended, as its run-end handler would. */
         readonly latestRunEnded?: boolean;
         readonly userStarted?: boolean;
-        readonly budgetOverride?: boolean;
       },
     ) {
       if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
@@ -3049,7 +3044,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         failureClass !== undefined &&
         failureClass !== "validation_error" &&
         failedRun?.providerInstanceId === queuedRun.providerInstanceId;
-      const holdQueue = Effect.fnUntraced(function* (budget?: BudgetExhausted) {
+      if (worktreeMissing || instanceDisabled || providerFailed) {
         // Buffered wakes replay output the CLI already produced.
         const wakes = new Set(
           worktreeMissing || instanceDisabled
@@ -3069,12 +3064,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               runId: run.id,
               providerInstanceId: run.providerInstanceId,
               occurredAt: now,
-              payload: { ...run, queueHeld: true, queueBudget: budget },
+              payload: { ...run, queueHeld: true },
             })),
         );
-        return queued.some((run) => wakes.has(run.userMessageId));
-      });
-      if (worktreeMissing || instanceDisabled || providerFailed) return yield* holdQueue();
+        return queued.find((run) => wakes.has(run.userMessageId))?.id;
+      }
       // Move queued ordinals after runs that started while they waited to preserve transcript and checkpoint order.
       // Started runs have prompts; cancelled queued messages do not.
       const newerRunIds = projection.runs
@@ -3128,19 +3122,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Queued run ${queuedRun.id} is missing projection state.`,
         });
       }
+      const start: SpendStart = {};
       if (!isBufferedProviderNotification(queuedMessage)) {
         const denial = yield* checkSpend(
           commandId,
           threadId,
           modelSelection,
-          options?.budgetOverride === true ||
-            (options?.userStarted === true &&
-              queuedMessage.createdBy === "user" &&
-              queuedMessage.scheduledTaskId === undefined &&
-              (yield* HumanSpendRequest)),
+          options?.userStarted === true &&
+            queuedMessage.createdBy === "user" &&
+            (queuedMessage.creationSource === "web" || queuedMessage.creationSource === "mobile") &&
+            queuedMessage.scheduledTaskId === undefined &&
+            (yield* HumanSpendRequest),
           true,
-        );
-        if (denial) return yield* holdQueue(denial);
+        ).pipe(Effect.provideService(SpendStart, start));
+        if (denial) {
+          // Buffered output already exists and costs nothing to deliver.
+          const wakes = new Set(
+            projection.messages.filter(isBufferedProviderNotification).map((message) => message.id),
+          );
+          return queuedRunsInDeliveryOrder(projection).find(
+            (run) => !run.queueHeld && wakes.has(run.userMessageId),
+          )?.id;
+        }
       }
       // A scheduled delivery starts on the thread's current pick, so /goal must suit that provider.
       yield* ensureGoalCommandSupported(
@@ -3571,7 +3574,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : "automatic-queue";
       const startingRun: OrchestrationV2Run = {
         ...queuedRun,
-        queueBudget: undefined,
         providerThreadId: queuedProviderThread.id,
         ordinal,
         status: "starting",
@@ -3896,6 +3898,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
         ],
       );
+      start.consume?.();
     },
     (effect, threadId, options?) =>
       effect.pipe(
@@ -3903,11 +3906,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
   );
 
-  // A provider failure hold leaves buffered wakes unheld, so a second pass starts the first one.
+  // A provider failure or a budget denial can leave buffered output behind the queue head.
   const startNextQueuedRun = (...args: Parameters<typeof startNextQueuedRunOnce>) =>
     startNextQueuedRunOnce(...args).pipe(
-      Effect.flatMap((wakeLeftUnheld) =>
-        wakeLeftUnheld === true ? startNextQueuedRunOnce(args[0]) : Effect.void,
+      Effect.flatMap((wakeId) =>
+        wakeId === undefined
+          ? Effect.void
+          : startNextQueuedRunOnce(args[0], { queuedRunId: wakeId }).pipe(Effect.asVoid),
       ),
     );
 
@@ -4045,7 +4050,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runId: run.id,
         providerInstanceId: run.providerInstanceId,
         occurredAt: now,
-        payload: { ...run, queueHeld: false, queueBudget: undefined },
+        payload: { ...run, queueHeld: false },
       })),
     );
   });
@@ -4372,54 +4377,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
-  const resumeBudgetQueues = Effect.fn("Orchestrator.resumeBudgetQueues")(function* (
-    budgetId: string | undefined,
-    override: boolean,
-  ) {
-    const mapError = mapDispatchError({
-      commandId: CommandId.make("command:system:resume-budget"),
-      type: "queue.resume",
-    });
-    const ids = yield* projectionStore.getRecoveryThreadIds("queued-runs").pipe(mapError);
-    for (const threadId of ids) {
-      yield* threadDispatch
-        .withLock(
-          threadId,
-          Effect.gen(function* () {
-            const held = yield* projectionStore.getHeldQueuedRuns(threadId);
-            const release = held.filter(
-              (run) =>
-                run.queueBudget &&
-                (budgetId === undefined || run.queueBudget.budgetId === budgetId),
-            );
-            if (!release.length || release.length !== held.length) return;
-            const occurredAt = yield* DateTime.now;
-            yield* writeSystemEvents(
-              release.map((run) => ({
-                type: "run.updated" as const,
-                threadId,
-                runId: run.id,
-                providerInstanceId: run.providerInstanceId,
-                occurredAt,
-                payload: { ...run, queueHeld: false, queueBudget: undefined },
-              })),
-            );
-            yield* startNextQueuedRun(threadId, {
-              userStarted: override,
-              budgetOverride: override,
-            });
-          }),
-        )
-        .pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.interrupt
-              : Effect.logWarning("Failed to resume a budget queue", { threadId, budgetId, cause }),
-          ),
-        );
-    }
-  });
-
   const resumeQueuedRuns = Effect.gen(function* () {
     const threadIds = yield* projectionStore.getRecoveryThreadIds("queued-runs");
     let resumed = 0;
@@ -4429,11 +4386,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
         return true;
       }).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("Failed to resume queued V2 run after recovery", {
-            threadId,
-            cause,
-          }).pipe(Effect.as(false)),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Failed to resume queued V2 run after recovery", {
+                threadId,
+                cause,
+              }).pipe(Effect.as(false)),
         ),
       );
       if (resumedThread) {
@@ -9638,11 +9597,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: { ...sourcePlan, status: "completed" },
           });
 
+    // A reseed must fail back to compaction review. An idle compaction expires with its cache.
+    const continuation =
+      !command.bypassCompactionPause &&
+      command.idleCompaction === undefined &&
+      (command.steerFollowUpOfRunId !== undefined ||
+        command.scheduledTaskId !== undefined ||
+        (command.createdBy !== "user" &&
+          (command.creationSource === "server" || command.creationSource === "provider")));
     let steerWhenReadyRunId: RunId | undefined;
     if (dispatchMode.type === "steer_active") {
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
-      if (
+      const activeSelection = target?.modelSelection ?? modelSelection;
+      const denied = yield* checkSpend(
+        command.commandId,
+        command.threadId,
+        activeSelection,
+        false,
+        continuation,
+      );
+      if (denied) {
+        dispatchMode = { type: "queue_after_active" };
+      } else if (
         (target?.status === "preparing" ||
           target?.status === "starting" ||
           (target?.status === "running" &&
@@ -9693,12 +9670,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.creationSource === "web" || command.creationSource === "mobile") &&
       command.scheduledTaskId === undefined;
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
-      if (dispatchMode.type === "restart_active")
+      if (dispatchMode.type === "restart_active" || command.modelSelection !== undefined)
         yield* checkSpend(
           command.commandId,
           command.threadId,
           modelSelection,
-          sentByUserFromClient,
+          dispatchMode.type === "restart_active" &&
+            sentByUserFromClient &&
+            (yield* HumanSpendRequest),
         );
       yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
       yield* dispatchSteerIntoRun({
@@ -9821,24 +9800,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Provider failure or usage limits re-hold the queue.
     const worktreeSetupUnresolved = worktreeSetupPending(projection);
 
-    // A wake or retry has already been accepted. Keep it until the budget allows delivery.
-    const continuation =
-      command.steerFollowUpOfRunId !== undefined ||
-      command.scheduledTaskId !== undefined ||
-      command.creationSource === "server" ||
-      command.creationSource === "provider";
-    const queueBudget =
+    const waitForBudget =
       startsOrQueuesRun &&
       !isBufferedProviderNotification(incomingMessage) &&
-      !(shouldQueue && continuation)
-        ? yield* checkSpend(
-            command.commandId,
-            command.threadId,
-            modelSelection,
-            !shouldQueue && sentByUserFromClient,
-            continuation,
-          )
-        : undefined;
+      !shouldQueue &&
+      (yield* checkSpend(
+        command.commandId,
+        command.threadId,
+        modelSelection,
+        !shouldQueue && sentByUserFromClient && (yield* HumanSpendRequest),
+        continuation,
+      )) !== undefined;
     const heldRunsToRelease =
       sentByUserFromClient &&
       startsOrQueuesRun &&
@@ -9857,10 +9829,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runId: held.id,
         providerInstanceId: held.providerInstanceId,
         occurredAt: releasedAt,
-        payload: { ...held, queueHeld: false, queueBudget: undefined },
+        payload: { ...held, queueHeld: false },
       });
     }
-    if (shouldQueue || queueBudget) {
+    if (shouldQueue || waitForBudget) {
       if (pendingMergeBackTransfers.length > 0) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -9875,7 +9847,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : projection.providerThreads.find(
               (candidate) => candidate.id === queueBehindRun.providerThreadId,
             ));
-      if (queueProviderThread === undefined && !pausedForHandheldCompaction && !queueBudget) {
+      if (queueProviderThread === undefined && !pausedForHandheldCompaction && !waitForBudget) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -9966,10 +9938,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   }),
               ),
             );
-      const heldRun = projection.runs.find(
+      const queueIsHeld = projection.runs.some(
         (candidate) => candidate.status === "queued" && candidate.queueHeld === true,
       );
-      const queueIsHeld = heldRun !== undefined;
       // Buffered wakes need a T3 run for output the CLI already started producing.
       // Stop still holds wakes that arrive before the active run settles.
       const wakeSkipsHold =
@@ -10021,16 +9992,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
         ...(pausedForHandheldCompaction ||
         worktreeMissingRun !== undefined ||
-        steerFollowUpSource?.status === "cancelled"
+        steerFollowUpSource?.status === "cancelled" ||
+        (heldRunsToRelease.length === 0 &&
+          queueIsHeld &&
+          !wakeSkipsHold &&
+          queuedRunStop?.skipsHeldQueue !== true)
           ? { queueHeld: true }
-          : heldRunsToRelease.length === 0 &&
-              queueIsHeld &&
-              !wakeSkipsHold &&
-              queuedRunStop?.skipsHeldQueue !== true
-            ? { queueHeld: true, queueBudget: heldRun.queueBudget }
-            : queueBudget
-              ? { queueHeld: true, queueBudget }
-              : {}),
+          : {}),
         queuePosition:
           queuedRunStop !== undefined
             ? 1
@@ -10149,9 +10117,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             occurredAt: now,
             payload: {
               ...queued,
-              ...(heldRunsToRelease.includes(queued)
-                ? { queueHeld: false, queueBudget: undefined }
-                : {}),
+              ...(heldRunsToRelease.includes(queued) ? { queueHeld: false } : {}),
               queuePosition: (queued.queuePosition ?? queued.ordinal) + 1,
             },
           });
@@ -14328,6 +14294,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? null
         : parsedGoalCommand;
     const target = projection.runs.find((run) => run.id === command.targetRunId);
+    yield* checkSpend(
+      command.commandId,
+      command.threadId,
+      target?.modelSelection ?? modelSelection,
+      false,
+    );
+    if (target && !modelSelectionsEqual(target.modelSelection, modelSelection))
+      yield* checkSpend(command.commandId, command.threadId, modelSelection, false);
     const targetMessage = projection.messages.find(
       (message) => message.id === target?.userMessageId,
     );
@@ -15105,6 +15079,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Run ${command.runId} is not awaiting workspace preparation.`,
         });
       }
+      const { messages } = yield* loadProjectionForCommand(command, ["messages"], {
+        messageIds: [state.run.userMessageId],
+      });
+      const message = messages[0];
+      yield* checkSpend(
+        command.commandId,
+        command.threadId,
+        state.run.modelSelection,
+        message?.createdBy === "user" &&
+          message.scheduledTaskId === undefined &&
+          (message.creationSource === "web" || message.creationSource === "mobile"),
+      );
       const now = yield* DateTime.now;
       const checkpointCwd = yield* resolveCheckpointCwd(
         projection.thread,
@@ -15404,7 +15390,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runId: run.id,
         providerInstanceId: run.providerInstanceId,
         occurredAt: now,
-        payload: { ...run, queueHeld: false, queueBudget: undefined },
+        payload: { ...run, queueHeld: false },
       });
     }
   });
@@ -19459,7 +19445,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: {
               ...run,
               queueHeld: false,
-              queueBudget: undefined,
               ...(position === -1 ? {} : { queuePosition: position + 1 }),
             },
           });
@@ -19684,7 +19669,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
+    const start: SpendStart = {};
     const plan = yield* dispatchOnce(command, cascadeIds, pendingRestartStop).pipe(
+      Effect.provideService(SpendStart, start),
       Effect.tap((planned) => refuseAboveRuntimeModeCeiling(command, planned.events)),
       Effect.filterOrFail(
         (planned) =>
@@ -19874,6 +19861,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
 
+    if (
+      committed.committed &&
+      plan.effects.some(
+        ({ request }) =>
+          request.type === "provider-turn.start" || request.type === "provider-turn.restart",
+      )
+    )
+      start.consume?.();
     if (committed.receipt.status === "rejected") {
       return yield* new OrchestratorCommandPreviouslyRejectedError({
         commandId: command.commandId,
@@ -20918,7 +20913,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   return OrchestratorV2.of({
     resumeQueuedRuns,
-    resumeBudgetQueues,
     recoverDelegatedTasks,
     recoverDelegatedTask,
     cancelDelegatedTask,

@@ -241,7 +241,7 @@ export function checkSpend(
   provider: string,
   operation: "message.dispatch" | "delegate_task" | "deva_thread_launch",
   human: boolean,
-  grants: Set<string>,
+  grants: ReadonlySet<string>,
   destination?: { project: string; parent?: string | undefined },
 ): BudgetExhausted | undefined {
   const blocked = result.statuses.filter(
@@ -263,7 +263,6 @@ export function checkSpend(
     const { scope, period, limit, spent, target } = denied;
     return { code: "budget_exhausted", budgetId: denied.id, scope, period, limit, spent, target };
   }
-  for (const b of blocked) grants.delete(b.id);
   return undefined;
 }
 

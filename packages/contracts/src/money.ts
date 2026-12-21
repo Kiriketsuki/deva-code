@@ -36,6 +36,7 @@ export const MoneyMutation = Schema.Union([
   Schema.Struct({ type: Schema.Literal("topUp"), id: TrimmedNonEmptyString, amount }),
   Schema.Struct({
     type: Schema.Literal("override"),
+    threadId: TrimmedNonEmptyString,
     id: TrimmedNonEmptyString,
     enabled: Schema.Boolean,
   }),
@@ -63,6 +64,7 @@ export const MoneySummary = Schema.Struct({
   unpriced: Schema.Number,
   freeOrSubscriptionTurns: Schema.optionalKey(Schema.Number),
   metered: Schema.Boolean,
+  waitingForBudget: Schema.optionalKey(Schema.Boolean),
   rows: Schema.Array(row),
   statuses: Schema.Array(
     Schema.Struct({

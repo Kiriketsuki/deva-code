@@ -183,11 +183,12 @@ const database = NodeSqliteClient.layer({ filename: ":memory:" }).pipe(
       yield* sql`CREATE TABLE orchestration_v2_projection_metadata(projection_name TEXT PRIMARY KEY,last_sequence INTEGER)`;
       yield* sql`CREATE TABLE orchestration_events(sequence INTEGER,event_type TEXT,stream_id TEXT,payload_json TEXT)`;
       yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT,project_id TEXT,provider_instance_id TEXT,created_at TEXT,payload_json TEXT)`;
-      yield* sql`CREATE TABLE orchestration_v2_projection_runs(run_id TEXT,requested_at TEXT,payload_json TEXT)`;
+      yield* sql`CREATE TABLE orchestration_v2_projection_messages(message_id TEXT PRIMARY KEY,payload_json TEXT)`;
+      yield* sql`CREATE TABLE orchestration_v2_projection_runs(run_id TEXT,requested_at TEXT,payload_json TEXT,thread_id TEXT,status TEXT)`;
       yield* sql`CREATE TABLE orchestration_v2_projection_provider_turns(provider_turn_id TEXT PRIMARY KEY,thread_id TEXT,run_attempt_id TEXT,completed_at TEXT,started_at TEXT,payload_json TEXT)`;
       yield* sql`CREATE TABLE orchestration_v2_projection_run_attempts(attempt_id TEXT,run_id TEXT,provider_instance_id TEXT,payload_json TEXT)`;
       yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES ('root','work','pi','1970-01-01T00:00:00Z','{}'),('child','work','pi','1970-01-01T00:00:00Z','{"launchedByThreadId":"root","modelSelection":{"model":"alias"}}')`;
-      yield* sql`INSERT INTO orchestration_v2_projection_runs VALUES ('run','1970-01-01T00:00:00Z','{"modelSelection":{"model":"test"}}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs VALUES ('run','1970-01-01T00:00:00Z','{"modelSelection":{"model":"test","instanceId":"pi"}}','child','queued')`;
       yield* sql`INSERT INTO orchestration_v2_projection_run_attempts VALUES ('attempt','run','pi','{}')`;
       yield* sql`INSERT INTO orchestration_v2_projection_provider_turns VALUES ('turn','child','attempt',NULL,NULL,${JSON.stringify({ turnTokenUsage: turns[0]?.usage })})`;
     }),
@@ -267,6 +268,39 @@ it.effect("keeps deleted top-level launch spend in every scope and applies only 
   }).pipe(Effect.provide(managerLayer)),
 );
 
+it.effect("reports a waiting queue from the ledger and scopes a grant to the selected thread", () =>
+  Effect.gen(function* () {
+    const manager = yield* MoneyManager.MoneyManager;
+    yield* manager.update({ type: "override", id: "cap", threadId: "child", enabled: true }, true);
+    const summary = (id: string) => Stream.runHead(manager.watch(id));
+    expect(yield* summary("root")).toMatchObject({
+      value: { waitingForBudget: false, statuses: [{ override: false }] },
+    });
+    expect(yield* summary("child")).toMatchObject({
+      value: { waitingForBudget: true, statuses: [{ override: true }] },
+    });
+    yield* manager.update({ type: "topUp", id: "cap", amount: 1 }, true);
+    expect(yield* summary("child")).toMatchObject({
+      value: { waitingForBudget: false, statuses: [{ override: false }] },
+    });
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect("retains metered attempt spend after the provider instance disappears", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const manager = yield* MoneyManager.MoneyManager;
+    yield* sql`UPDATE orchestration_v2_projection_run_attempts SET provider_instance_id='removed', payload_json='{"metered":true}'`;
+    yield* sql`INSERT INTO orchestration_events VALUES (1,'provider-turn.updated','child','{"id":"turn"}')`;
+    expect(yield* manager.check("child", "pi", "test", "message.dispatch")).toMatchObject({
+      spent: 10,
+    });
+    yield* sql`UPDATE orchestration_v2_projection_run_attempts SET provider_instance_id='pi', payload_json='{"metered":false}'`;
+    yield* sql`INSERT INTO orchestration_events VALUES (2,'provider-turn.updated','child','{"id":"turn"}')`;
+    expect(yield* manager.check("child", "pi", "test", "message.dispatch")).toBeUndefined();
+  }).pipe(Effect.provide(managerLayer)),
+);
+
 it.effect("reloads final turn usage when pruning passes the ledger cursor", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -300,31 +334,27 @@ it.effect("exempts free and subscription routes on metered providers", () =>
   }).pipe(Effect.provide(managerLayer)),
 );
 
-it.effect("rechecks held queues after budget edits, removal, top-up and human override", () =>
+it.effect("rechecks queues after edits, removal and top-up without spending overrides", () =>
   Effect.gen(function* () {
     const manager = yield* MoneyManager.MoneyManager;
-    const resumed: unknown[] = [];
+    let resumed = 0;
     for (const change of [
       { type: "save", budget: { ...budget, limit: 12 } },
       { type: "save", budget: { ...budget, hard: false } },
       { type: "topUp", id: "cap", amount: 1 },
-      { type: "override", id: "cap", enabled: true },
-      { type: "override", id: "cap", enabled: false },
+      { type: "override", threadId: "child", id: "cap", enabled: true },
+      { type: "override", threadId: "child", id: "cap", enabled: false },
       { type: "remove", id: "cap" },
     ] as const) {
-      yield* updateMoneyForSession(manager, change, "browser", (id, override) =>
-        Effect.sync(() => {
-          resumed.push([id, override]);
-        }),
+      yield* updateMoneyForSession(
+        manager,
+        change,
+        "browser",
+        Effect.sync(() => ++resumed),
       );
+      if (change.type === "override") expect(resumed).toBe(3);
     }
-    expect(resumed).toEqual([
-      ["cap", false],
-      ["cap", false],
-      ["cap", false],
-      ["cap", true],
-      ["cap", false],
-    ]);
+    expect(resumed).toBe(4);
   }).pipe(Effect.provide(managerLayer)),
 );
 
@@ -373,11 +403,11 @@ it.effect(
       const sql = yield* SqlClient.SqlClient;
       const manager = yield* MoneyManager.MoneyManager;
       const topUp = { type: "topUp", id: "cap", amount: 1 } as const;
-      const override = { type: "override", id: "cap", enabled: true } as const;
+      const override = { type: "override", threadId: "child", id: "cap", enabled: true } as const;
       for (const subject of ["mcp-client", "cli-issued-session", "mcp-approval:peer-link:test"]) {
         expect(
           yield* Effect.flip(
-            updateMoneyForSession(manager, topUp, subject, () => Effect.die("unauthorized resume")),
+            updateMoneyForSession(manager, topUp, subject, Effect.die("unauthorized resume")),
           ),
         ).toMatchObject({
           detail: "Only a human session can change budgets.",
@@ -392,8 +422,17 @@ it.effect(
       yield* manager.update(override, true);
       expect(yield* manager.check("root", "pi", "test", "delegate_task")).toBeDefined();
       expect(yield* manager.check("child", "pi", "test", "deva_thread_launch")).toBeDefined();
-      expect(yield* manager.check("child", "pi", "test", "message.dispatch", true)).toBeUndefined();
-      expect(yield* manager.check("child", "pi", "test", "message.dispatch", true)).toBeDefined();
+      expect(yield* manager.check("root", "pi", "test", "message.dispatch", true)).toBeDefined();
+      expect(yield* manager.check("child", "pi", "test", "message.dispatch", false)).toBeDefined();
+      const authorize = (start: MoneyManager.SpendStart) =>
+        manager
+          .check("child", "pi", "test", "message.dispatch", true)
+          .pipe(Effect.provideService(MoneyManager.SpendStart, start));
+      expect(yield* authorize({})).toBeUndefined();
+      const start: MoneyManager.SpendStart = {};
+      expect(yield* authorize(start)).toBeUndefined();
+      start.consume?.();
+      expect(yield* authorize({})).toBeDefined();
       yield* sql`INSERT INTO orchestration_events VALUES (2,'provider-turn.updated','child','{"id":"turn"}')`;
       yield* manager.update(topUp, true);
       expect(yield* manager.check("child", "pi", "test", "delegate_task")).toBeUndefined();

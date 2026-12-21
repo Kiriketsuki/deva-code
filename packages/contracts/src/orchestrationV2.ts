@@ -957,7 +957,6 @@ export const OrchestrationV2Run = Schema.Struct({
   status: OrchestrationV2RunStatus,
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
-  queueBudget: Schema.optional(BudgetExhausted),
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   steerWhenReadyRunId: Schema.optional(RunId),
@@ -1007,6 +1006,7 @@ export function orchestrationV2RunWorkStartedAt(
 }
 
 export const OrchestrationV2RunAttempt = Schema.Struct({
+  metered: Schema.optionalKey(Schema.Boolean),
   id: RunAttemptId,
   // Provider-thread rows can be reused after recovery; retain the native input destination.
   nativeThreadId: Schema.optional(Schema.String),

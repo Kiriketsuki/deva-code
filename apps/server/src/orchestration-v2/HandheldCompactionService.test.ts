@@ -1,3 +1,4 @@
+import * as MoneyTest from "../../testkit/MoneyManagerTestkit.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -504,7 +505,6 @@ const makeHarness = Effect.fn("HandheldCompactionServiceTest.makeHarness")(funct
           return { sequence: nextRunCounter++, storedEvents: [] };
         }),
       resumeQueuedRuns: Effect.succeed(0),
-      resumeBudgetQueues: () => Effect.void,
       recoverDelegatedTasks: Effect.void,
       recoverDelegatedTask: unsupported,
       cancelDelegatedTask: unsupported,
@@ -2034,6 +2034,47 @@ describe("HandheldCompaction Orchestrator gates (F1, F3, F7)", () => {
       ),
     );
   };
+
+  it.effect("refuses a handheld reseed at the cap without queuing it behind the pause", () =>
+    Effect.gen(function* () {
+      const engine = yield* Orchestrator.OrchestratorV2;
+      const store = yield* HandheldCompactionStore.HandheldCompactionStore;
+      const threadId = ThreadId.make("thread:reseed-cap");
+      yield* engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId: ProjectId.make("project:reseed"),
+        title: "Reseed",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* store.markPendingPause(threadId);
+      const error = yield* Effect.flip(
+        engine.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("reseed"),
+          threadId,
+          messageId: MessageId.make("reseed"),
+          text: "# Context Reseed",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "server",
+          freshContext: true,
+          bypassCompactionPause: true,
+          dispatchMode: { type: "start_immediately" },
+        }),
+      );
+      expect(error).toMatchObject({ budget: MoneyTest.exhausted });
+      expect((yield* engine.getThreadProjection(threadId)).runs).toHaveLength(0);
+      expect(yield* store.isPaused(threadId)).toBe(true);
+    }).pipe(Effect.provide(makeOrchestratorTestLayer().pipe(Layer.provide(MoneyTest.layer())))),
+  );
 
   it.effect(
     "holds client-forged bypassCompactionPause (F3), rejects queue.resume/queued-run.start while paused (F7), and blocks server bypass behind active run (F1)",

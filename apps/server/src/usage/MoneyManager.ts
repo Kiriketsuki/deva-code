@@ -36,6 +36,13 @@ import {
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeJson = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
 type Operation = "delegate_task" | "deva_thread_launch" | "message.dispatch";
+// The thread dispatch lock spans authorization and commit. A failed plan discards this callback.
+export interface SpendStart {
+  consume?: () => void;
+}
+export const SpendStart = Context.Reference<SpendStart | undefined>("deva/usage/SpendStart", {
+  defaultValue: () => undefined,
+});
 export class MoneyManager extends Context.Service<
   MoneyManager,
   {
@@ -110,16 +117,19 @@ const make = Effect.gen(function* () {
   const session = yield* Clock.currentTimeMillis;
   const env = yield* HostProcess.Environment;
   const lock = yield* Semaphore.make(1);
-  const grants = new Set<string>();
+  const grants = new Map<string, { thread: string }>();
   const balance = pollBalance(fetch);
   const providers = yield* ProviderRegistry;
   const secrets = yield* SecretResolver;
   const threads = new Map<string, AccountThread>();
-  const turns = new Map<string, Charge>();
+  const turns = new Map<string, Charge & { metered: boolean }>();
   let sequence: number | undefined;
   const noRates: RateTable = new Map();
   let cache: { key: string; rates: RateTable; ledger: ReturnType<typeof createLedger> } | undefined;
-  const refresh = Effect.fn("MoneyManager.refresh")(function* () {
+  const refresh = Effect.fn("MoneyManager.refresh")(function* (
+    config: ServerSettings,
+    auth: ReadonlyMap<string, string | undefined>,
+  ) {
     const [latest] = yield* sql<{
       sequence: number;
     }>`SELECT COALESCE(MAX(sequence),0) AS sequence FROM orchestration_events`;
@@ -169,12 +179,20 @@ const make = Effect.gen(function* () {
     const rows =
       !initial && !ids.size
         ? []
-        : yield* sql<Omit<Charge, "usage" | "at"> & { id: string; at: string; tokens: string }>`
+        : yield* sql<
+            Omit<Charge, "usage" | "at"> & {
+              id: string;
+              at: string;
+              tokens: string;
+              billing: number | null;
+            }
+          >`
       SELECT t.provider_turn_id AS id, t.thread_id AS thread, a.provider_instance_id AS provider, a.run_id AS run,
         COALESCE(json_extract(t.payload_json,'$.model'),
           json_extract(t.payload_json,'$.turnTokenUsage.models[0]'),
           json_extract(h.payload_json,'$.modelSelection.model'),'unknown') AS model,
         COALESCE(t.completed_at,t.started_at,json_extract(a.payload_json,'$.startedAt'),h.created_at) AS at,
+        json_extract(a.payload_json,'$.metered') AS billing,
         json_extract(t.payload_json,'$.turnTokenUsage') AS tokens
       FROM orchestration_v2_projection_provider_turns t
       JOIN orchestration_v2_projection_run_attempts a ON a.attempt_id=t.run_attempt_id
@@ -182,6 +200,17 @@ const make = Effect.gen(function* () {
       WHERE ${initial ? sql`` : sql`t.provider_turn_id IN (SELECT value FROM json_each(${encodeJson([...ids])})) AND`}
         json_extract(t.payload_json,'$.turnTokenUsage') IS NOT NULL
     `;
+    const charges = rows.map(({ id, tokens, at, billing, ...row }) => ({
+      id,
+      ...row,
+      at: Date.parse(at),
+      usage: decodeJson(tokens) as TurnTokenUsage,
+      freeOrSubscription: freeRoute(config, row.provider, row.model),
+      metered:
+        billing === null
+          ? (turns.get(id)?.metered ?? metered(config, row.provider, env, auth.get(row.provider)))
+          : billing === 1,
+    }));
     if (initial) {
       threads.clear();
       turns.clear();
@@ -199,19 +228,19 @@ const make = Effect.gen(function* () {
       threads.set(account.id, account);
     }
     for (const id of ids) turns.delete(id);
-    for (const { id, tokens, at, ...row } of rows) {
-      turns.set(id, { ...row, at: Date.parse(at), usage: decodeJson(tokens) as TurnTokenUsage });
-    }
+    for (const { id, ...charge } of charges) turns.set(id, charge);
     sequence = end;
     return [...ids];
   });
-  // Load history once at startup, outside the thread dispatch lock.
-  yield* refresh().pipe(Effect.orDie);
 
   const authTypes = providers.getProviders.pipe(
     Effect.map(
       (list) => new Map<string, string | undefined>(list.map((p) => [p.instanceId, p.auth.type])),
     ),
+  );
+  // Legacy attempts have no billing snapshot. Classify those once on load.
+  yield* refresh(yield* settings.getSettings.pipe(Effect.orDie), yield* authTypes).pipe(
+    Effect.orDie,
   );
   const read = Effect.fn("MoneyManager.read")(
     function* (
@@ -220,31 +249,22 @@ const make = Effect.gen(function* () {
       thread?: string,
       includeHour = true,
     ) {
-      const changed = yield* refresh();
+      const changed = yield* refresh(config, auth);
       const now = yield* Clock.currentTimeMillis;
 
-      const billing = Object.entries(config.providerInstances).map(([id, instance]) => [
-        id,
-        instance.driver,
-        metered(config, id, env, auth.get(id)),
-      ]);
       const key = encodeJson([
         config.usageModelAliases,
         config.usagePriceOverrides,
         config.spendBudgets,
-        billing,
-        auth.get("codex"),
       ]);
       const reset = !cache || cache.key !== key || cache.ledger.expired(now);
       const aliases = resolveModelAliases(config.usageModelAliases);
       const overrides = createOverrideRateTable(config.usagePriceOverrides);
-      const billable = (turn: Charge) =>
-        metered(config, turn.provider, env, auth.get(turn.provider));
       let needsRates = !reset && cache?.rates !== noRates;
       if (!needsRates) {
         for (const id of reset ? turns.keys() : changed) {
           const turn = turns.get(id);
-          if (turn && billable(turn) && !overrides.has(aliases.get(turn.model) ?? turn.model)) {
+          if (turn?.metered && !overrides.has(aliases.get(turn.model) ?? turn.model)) {
             needsRates = true;
             break;
           }
@@ -261,16 +281,11 @@ const make = Effect.gen(function* () {
       if (rebuild || changed.length) {
         for (const id of rebuild ? turns.keys() : changed) {
           const turn = turns.get(id);
-          if (!turn || !billable(turn)) {
+          if (!turn?.metered) {
             cache.ledger.replace(id, undefined, now);
             continue;
           }
-          const freeOrSubscription = freeRoute(config, turn.provider, turn.model);
-          cache.ledger.replace(
-            id,
-            { ...turn, model: aliases.get(turn.model) ?? turn.model, freeOrSubscription },
-            now,
-          );
+          cache.ledger.replace(id, { ...turn, model: aliases.get(turn.model) ?? turn.model }, now);
         }
       }
       return cache.ledger.report(now, thread, includeHour);
@@ -309,7 +324,28 @@ const make = Effect.gen(function* () {
     const auth = yield* authTypes;
     if (!metered(config, provider, env, auth.get(provider))) return undefined;
     const result = yield* read(config, auth, undefined, false);
-    return checkSpend(result, thread, provider, operation, human, grants, destination);
+    const start = human ? yield* SpendStart : undefined;
+    const eligible = new Map(
+      start ? [...grants].filter(([, grant]) => grant.thread === thread) : [],
+    );
+    const denial = checkSpend(
+      result,
+      thread,
+      provider,
+      operation,
+      human,
+      new Set(eligible.keys()),
+      destination,
+    );
+    if (!denial && start && eligible.size) {
+      const used = result.statuses.filter(
+        (b) => b.blocked && result.applies(b, thread, provider) && eligible.has(b.id),
+      );
+      start.consume = () => {
+        for (const b of used) if (grants.get(b.id) === eligible.get(b.id)) grants.delete(b.id);
+      };
+    }
+    return denial;
   });
   const update = Effect.fn("MoneyManager.update")(function* (
     change: MoneyMutation,
@@ -322,8 +358,8 @@ const make = Effect.gen(function* () {
       });
     const config = yield* settings.getSettings;
     if (change.type === "override") {
-      if (change.enabled) grants.add(change.id);
-      else grants.delete(change.id);
+      if (change.enabled) grants.set(change.id, { thread: change.threadId });
+      else if (grants.get(change.id)?.thread === change.threadId) grants.delete(change.id);
       return;
     }
     if (change.type === "poll") {
@@ -368,7 +404,34 @@ const make = Effect.gen(function* () {
               }),
             { concurrency: 2 },
           );
+    const waitingForBudget =
+      thread !== undefined &&
+      result.statuses.some((b) => b.blocked) &&
+      (yield* sql<{ provider: string; model: string }>`
+        SELECT json_extract(selection, '$.instanceId') AS provider, json_extract(selection, '$.model') AS model
+        FROM (
+          SELECT json_extract(CASE WHEN json_extract(m.payload_json, '$.followsThreadSelection') = 1
+            OR json_extract(m.payload_json, '$.delegatedCompletion') IS NOT NULL
+            OR json_extract(m.payload_json, '$.notification.source.kind') = 'monitor'
+            THEN h.payload_json ELSE r.payload_json END, '$.modelSelection') AS selection
+          FROM orchestration_v2_projection_runs r
+          JOIN orchestration_v2_projection_threads h ON h.thread_id = r.thread_id
+          LEFT JOIN orchestration_v2_projection_messages m ON m.message_id = json_extract(r.payload_json, '$.userMessageId')
+          WHERE r.thread_id = ${thread} AND r.status = 'queued'
+            AND json_extract(r.payload_json,'$.queueHeld') IS NOT 1
+            AND NOT (json_extract(m.payload_json, '$.creationSource') IS 'provider'
+              AND json_extract(m.payload_json, '$.createdBy') IS 'agent'
+              AND json_extract(m.payload_json, '$.notification') IS NOT NULL
+              AND json_extract(m.payload_json, '$.delegatedCompletion') IS NULL)
+        )
+      `.pipe(Effect.mapError(unavailable))).some(
+        (run) =>
+          metered(config, run.provider, env, auth.get(run.provider)) &&
+          !freeRoute(config, run.provider, run.model) &&
+          result.statuses.some((b) => b.blocked && result.applies(b, thread, run.provider)),
+      );
     return {
+      ...(thread === undefined ? {} : { waitingForBudget }),
       total: result.total,
       hour: result.hour,
       unpriced: result.unpriced,
@@ -379,7 +442,10 @@ const make = Effect.gen(function* () {
       balances,
       statuses: result.statuses
         .filter((b) => thread === undefined || result.applies(b, thread, provider))
-        .map((b) => ({ ...b, override: grants.has(b.id) })),
+        .map((b) => ({
+          ...b,
+          override: thread !== undefined && grants.get(b.id)?.thread === thread,
+        })),
     };
   });
   return {
