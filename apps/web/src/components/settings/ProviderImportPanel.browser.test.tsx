@@ -97,8 +97,6 @@ const applied: ProviderImportApplyResult = {
 };
 
 const props = (overrides: Partial<ProviderImportPanelProps> = {}): ProviderImportPanelProps => ({
-  directory: "",
-  onDirectoryChange: vi.fn(),
   preview,
   result: null,
   error: null,
@@ -117,6 +115,9 @@ it("selects only importable candidates and shows each apply result", async () =>
   await expect.element(screen.getByText("Usage limit sources")).toBeVisible();
   await expect.element(screen.getByText("Secrets missing: OPENAI_API_KEY")).toBeVisible();
   await expect.element(screen.getByText("Driver not kept")).toBeVisible();
+  // The server picks the directory, so the panel shows it and offers no input to change it.
+  await expect.element(screen.getByText("Read from /home/example/.t3/userdata")).toBeVisible();
+  await expect.element(screen.getByRole("textbox")).not.toBeInTheDocument();
 
   const box = (label: string) => screen.getByRole("checkbox", { name: `Import ${label}` });
   for (const label of ["Claude (Proxy)", "Codex work", "Hub"]) {

@@ -17127,8 +17127,8 @@
   "abca4382f76e5f10": "Resume",
   "dc3e5b321a6f00b2": "Pause all main auto-merges",
   "516d7b82d1b587a9": "Import from T3 Code",
-  "9abec6f1bdb7ef70": [
-    "Copy provider instances and usage limit sources from a T3 Code data directory on",
+  "7e81b8a0a835985e": [
+    "Copy provider instances and usage limit sources from the T3 Code data directory on",
     " ",
     {
       "i": 1,
@@ -18051,7 +18051,7 @@
   "65eee6acd2e8a866": ["Secrets missing: ", ["names"]],
   "18345a3f79bc19bf": ["Import ", ["label"]],
   "5ba66215fa72758a": ["Import ", ["count"]],
-  "85d178b47318c82e": "T3 Code data directory",
+  "92e5963d714cfca8": "Scan reads the T3 Code data directory of the user that runs the server.",
   "c199a5dea9279a1e": "Scanning…",
   "0ad343123a7c449b": "Clipboard API is unavailable while copying Provider sign-in link.",
   "536600a490636d3b": "Failed to copy Provider sign-in link to the clipboard.",
@@ -19955,7 +19955,13 @@
   "59045f37c3c67266": "Coming Soon",
   "2f547b15ac52a85e": "Offer when adding or publishing a project",
   "03de6915d6392cf4": "Scan",
-  "baf63bbda5092b04": "Leave it empty to read the default directory.",
+  "fdc66c26dd879066": [
+    "Read from ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "9cbb16bc252505e5": [
     "No provider instances or usage limit sources in ",
     {

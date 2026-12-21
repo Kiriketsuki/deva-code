@@ -10,17 +10,12 @@ import {
   isImportableProviderImportStatus,
 } from "@deva/contracts";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { useId, useState } from "react";
+import { useState } from "react";
 
 import type { MessageResolver } from "../../i18n/messages";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
-import { Input } from "../ui/input";
-import { Label } from "../ui/label";
-
-/** The server reads this directory when the input is empty. */
-const DEFAULT_T3_CODE_DIRECTORY = "~/.t3/userdata";
 
 export interface ProviderImportSelection {
   readonly providerInstanceIds: ReadonlyArray<string>;
@@ -28,8 +23,6 @@ export interface ProviderImportSelection {
 }
 
 export interface ProviderImportPanelProps {
-  readonly directory: string;
-  readonly onDirectoryChange: (directory: string) => void;
   readonly preview: ProviderImportPreview | null;
   readonly result: ProviderImportApplyResult | null;
   readonly error: string | null;
@@ -219,7 +212,6 @@ function GroupList<Item extends { readonly kind: ProviderImportCandidateKind }>(
  */
 export function ProviderImportPanel(props: ProviderImportPanelProps) {
   const gt = useGT();
-  const inputId = useId();
   // Only exclusions are kept, so every importable row of a scan starts checked.
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
   const busy = props.pending !== null;
@@ -228,6 +220,7 @@ export function ProviderImportPanel(props: ProviderImportPanelProps) {
   );
   const selected = importable.filter((candidate) => !excluded.has(candidateKey(candidate)));
   const count = selected.length;
+  const sourceDirectory = props.result?.directory ?? props.preview?.directory ?? null;
 
   const toggle = (candidate: ProviderImportCandidate, checked: boolean) => {
     const key = candidateKey(candidate);
@@ -254,24 +247,21 @@ export function ProviderImportPanel(props: ProviderImportPanelProps) {
           props.onScan();
         }}
       >
-        <Label htmlFor={inputId}>
-          <T>T3 Code data directory</T>
-        </Label>
-        <div className="flex gap-2">
-          <Input
-            id={inputId}
-            placeholder={DEFAULT_T3_CODE_DIRECTORY}
-            value={props.directory}
-            disabled={busy}
-            onChange={(event) => props.onDirectoryChange(event.target.value)}
-          />
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-sm text-muted-foreground">
+            <T>Scan reads the T3 Code data directory of the user that runs the server.</T>
+          </span>
           <Button type="submit" variant="outline" disabled={busy || !props.canManage}>
             {props.pending === "scan" ? <T>Scanning…</T> : <T>Scan</T>}
           </Button>
         </div>
-        <span className="text-xs text-muted-foreground">
-          <T>Leave it empty to read the default directory.</T>
-        </span>
+        {sourceDirectory ? (
+          <span className="truncate text-xs text-muted-foreground">
+            <T>
+              Read from <Var>{sourceDirectory}</Var>
+            </T>
+          </span>
+        ) : null}
       </form>
 
       {props.error ? (
