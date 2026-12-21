@@ -12,9 +12,12 @@ import {
   PR_URL,
   USER,
   agent,
+  CHECK_APP_ID,
+  makeFakeDirectory,
   makeFakeForge,
   makeFakeReviewer,
   makeGovernanceLayer,
+  type FakeDirectory,
   type FakeForge,
 } from "./governance.testkit.ts";
 import { GovernanceEventSink } from "./GovernanceEventSink.ts";
@@ -67,12 +70,13 @@ const executeWithClock = (actor: typeof USER | ReturnType<typeof agent>, extra =
 /** Runs a test body over a fresh governance stack. `edit` sets the fake forge first. */
 const withForge = <A, E, R>(
   edit: (forge: FakeForge) => void,
-  body: (forge: FakeForge) => Effect.Effect<A, E, R>,
+  body: (forge: FakeForge, directory: FakeDirectory) => Effect.Effect<A, E, R>,
 ) => {
   const forge = makeFakeForge();
+  const directory = makeFakeDirectory();
   edit(forge);
-  return body(forge).pipe(
-    Effect.provide(makeGovernanceLayer({ forge, reviewer: makeFakeReviewer() })),
+  return body(forge, directory).pipe(
+    Effect.provide(makeGovernanceLayer({ forge, directory, reviewer: makeFakeReviewer() })),
   );
 };
 
@@ -235,9 +239,34 @@ describe("GitHub merge state classes", () => {
   );
 });
 
+/** The governance event types a client built from main decodes. */
+const MAIN_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "governance.merge.authorized",
+  "governance.merge.denied",
+  "governance.merge.approval_requested",
+  "governance.merge.approval_decided",
+  "governance.merge.executed",
+  "governance.merge.reverted",
+  "governance.grant.updated",
+  "governance.kill_switch.set",
+]);
+
+const insertPending = (id: string, createdAt: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      INSERT INTO governance_merge_approvals (
+        id, thread_id, pr_url, head_sha, base_ref, capping_owner_thread_ids_json,
+        owner_decisions_json, status, created_at, decision_note
+      ) VALUES (
+        ${id}, ${OWNER}, ${PR_URL}, ${HEAD_SHA}, 'main', '[]', '{}', 'pending', ${createdAt}, NULL
+      )
+    `;
+  });
+
 describe("approval withdrawal", () => {
   it.effect.each(["merged", "closed"] as const)(
-    "a pending request expires and tells clients when its PR is %s",
+    "a pending request leaves the pending list when its PR is %s",
     (state) =>
       withForge(
         () => undefined,
@@ -251,17 +280,123 @@ describe("approval withdrawal", () => {
             forge.pr = { ...forge.pr, state };
             const { outcome, events } = yield* executeWithClock(agent(OWNER));
             assert.strictEqual(tagOf(outcome), "GovernanceMergeDeniedError");
-            const [row] = yield* service.listApprovals({ threadId: OWNER });
-            assert.strictEqual(row?.status, "expired");
-            const expired = events.find(
-              (event) => event.type === "governance.merge.approval_expired",
+            assert.deepStrictEqual(
+              yield* service.listApprovals({ threadId: OWNER, status: "pending" }),
+              [],
             );
-            assert.isDefined(expired);
-            if (expired && "approvalId" in expired) {
-              assert.strictEqual(expired.approvalId, pending!.id);
-              assert.strictEqual(expired.threadId, OWNER);
-            }
+            // F5: a client built from main decodes every event the server publishes.
+            assert.isTrue(events.every((event) => MAIN_EVENT_TYPES.has(event.type)));
           }),
       ),
+  );
+});
+
+describe("review findings at 60a42d5", () => {
+  it.effect("F1: an override that appears after the call starts does not merge", () =>
+    withForge(
+      (forge) => {
+        forge.pr = { ...forge.pr, mergeableState: "unknown" };
+      },
+      (forge, directory) =>
+        Effect.gen(function* () {
+          yield* setGrant({ preset: "autonomous" });
+          forge.afterRead = Effect.sync(() => {
+            directory.activeTurnHumanMergeOverride = true;
+          });
+          const { outcome } = yield* executeWithClock(agent(OWNER));
+          assert.strictEqual(tagOf(outcome), "GovernanceMergeNotReadyError");
+          assert.deepStrictEqual(forge.merges, []);
+        }),
+    ),
+  );
+
+  it.effect("F2: a red required check with a blocked PR asks a person", () =>
+    withForge(
+      (forge) => {
+        forge.pr = { ...forge.pr, mergeableState: "blocked" };
+        forge.checks = [{ ...forge.checks[0]!, conclusion: "failure" }];
+      },
+      () =>
+        Effect.gen(function* () {
+          yield* setGrant({ preset: "autonomous" });
+          const { outcome } = yield* executeWithClock(agent(OWNER));
+          assert.strictEqual(tagOf(outcome), "GovernanceApprovalRequiredError");
+          assert.strictEqual(yield* approvalRows, 1);
+        }),
+    ),
+  );
+
+  it.effect("F2: a protected path with a running check asks a person", () =>
+    withForge(
+      (forge) => {
+        forge.checks = [{ ...forge.checks[0]!, status: "in_progress", conclusion: null }];
+      },
+      () =>
+        Effect.gen(function* () {
+          yield* setGrant({ preset: "autonomous", protectedPaths: ["src/**"] });
+          const { outcome } = yield* executeWithClock(agent(OWNER));
+          assert.strictEqual(tagOf(outcome), "GovernanceApprovalRequiredError");
+          assert.strictEqual(yield* approvalRows, 1);
+        }),
+    ),
+  );
+
+  it.effect("F2: a Standard Owner at unknown gets no approval for the skipped review", () =>
+    withForge(
+      (forge) => {
+        forge.pr = { ...forge.pr, mergeableState: "unknown" };
+      },
+      () =>
+        Effect.gen(function* () {
+          yield* setGrant({ preset: "standard", allowedCheckAppIds: [CHECK_APP_ID] });
+          const { outcome } = yield* executeWithClock(agent(OWNER));
+          assert.strictEqual(tagOf(outcome), "GovernanceMergeNotReadyError");
+          assert.strictEqual(yield* approvalRows, 0);
+        }),
+    ),
+  );
+
+  it.effect("F3: a request created after the closed read stays pending", () =>
+    withForge(
+      () => undefined,
+      (forge) =>
+        Effect.gen(function* () {
+          const service = yield* ThreadGovernanceService;
+          yield* setGrant(undefined);
+          yield* executeWithClock(agent(OWNER));
+          forge.pr = { ...forge.pr, state: "closed" };
+          // The PR reopens and another call opens a request while this read is in flight.
+          const sql = yield* SqlClient.SqlClient;
+          forge.afterRead = insertPending("late-request", "2999-01-01T00:00:00.000Z").pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+            Effect.orDie,
+            Effect.andThen(
+              Effect.sync(() => {
+                forge.afterRead = undefined;
+              }),
+            ),
+          );
+          yield* executeWithClock(agent(OWNER));
+          const pending = yield* service.listApprovals({ threadId: OWNER, status: "pending" });
+          assert.deepStrictEqual(
+            pending.map((row) => row.id),
+            ["late-request"],
+          );
+        }),
+    ),
+  );
+
+  it.effect("F4: an event a user policy retry causes names the user", () =>
+    withForge(
+      () => undefined,
+      (forge) =>
+        Effect.gen(function* () {
+          yield* setGrant(undefined);
+          yield* executeWithClock(agent(OWNER));
+          forge.pr = { ...forge.pr, state: "merged" };
+          const { events } = yield* executeWithClock(USER, { enforceOwnerPolicy: true });
+          assert.isTrue(events.every((event) => event.actor === "user"));
+        }),
+    ),
   );
 });

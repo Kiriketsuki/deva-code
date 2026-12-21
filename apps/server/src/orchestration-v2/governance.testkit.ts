@@ -44,6 +44,8 @@ export interface FakeForge {
   /** Changes each pull request read applies first, in order. Models GitHub state that settles. */
   prUpdates: Array<Partial<GovernancePullRequest>>;
   prReads: number;
+  /** Runs after each pull request read, to model a change that lands while the gate works. */
+  afterRead?: Effect.Effect<void> | undefined;
 }
 
 export interface FakeReviewer {
@@ -132,7 +134,8 @@ const fakeForgeLayer = (forge: FakeForge) => {
           forge.prReads += 1;
           const next = forge.prUpdates.shift();
           if (next !== undefined) forge.pr = { ...forge.pr, ...next };
-          return Effect.succeed({ ...forge.pr, prUrl });
+          const read = { ...forge.pr, prUrl };
+          return (forge.afterRead ?? Effect.void).pipe(Effect.as(read));
         }),
       listChangedFiles: () =>
         forge.fail.has("listChangedFiles")
