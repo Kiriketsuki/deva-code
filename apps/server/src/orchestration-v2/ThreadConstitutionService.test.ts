@@ -19,7 +19,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { runMigrations } from "../persistence/Migrations.ts";
+import { BUILD_MIGRATION_HEAD, runMigrations } from "../persistence/Migrations.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadConstitutionService from "./ThreadConstitutionService.ts";
 
