@@ -538,6 +538,7 @@ function threadShellKey(thread: Pick<SidebarThreadSummary, "environmentId" | "id
 }
 
 const NO_DRAGGED_ORDER: readonly string[] = [];
+const EMPTY_ROOT_COUNTS: ReadonlyMap<string, number> = new Map();
 function resolveDraggedSettledOrder(
   drag: { readonly activeKey: string; readonly occurredAt: string },
   threadByKey: ReadonlyMap<string, EnvironmentThreadShell>,
@@ -674,6 +675,7 @@ function useSidebarThreads(input: {
     settledCount,
     hiddenSettledCount,
     renderedSettledThreads,
+    visibleSettledThreads,
     visibleSnoozedThreads,
     visibleWorkingThreads,
   } = shelves;
@@ -765,6 +767,7 @@ function useSidebarThreads(input: {
         return next;
       }),
     renderedSettledThreads,
+    visibleSettledThreads,
     visibleSnoozedThreads,
     visibleWorkingThreads,
     orderedThreadKeys: orderedThreads.map(threadShellKey),
@@ -1565,6 +1568,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     toggleProjectFolder,
     toggleProjectFolderShowAll,
     renderedSettledThreads,
+    visibleSettledThreads,
     visibleSnoozedThreads,
     visibleWorkingThreads,
     orderedThreadKeys: allOrderedThreadKeys,
@@ -1729,6 +1733,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
 
   const orderedThreadKeysRef = useRef<readonly string[]>(outlineOrderedThreadKeys);
+  // In Focus, the rows the list shows. Bulk actions and context drags act on no other row.
+  const focusVisibleKeysRef = useRef<ReadonlySet<string> | null>(null);
+  const inFocusView = (threadKey: string) =>
+    focusVisibleKeysRef.current === null || focusVisibleKeysRef.current.has(threadKey);
   // Read changing maps/sets through refs so streamed events preserve row callbacks.
   const threadByKeyRef = useRef(threadByKey);
   const settledThreadKeysRef = useRef(settledThreadKeys);
@@ -2174,7 +2182,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (members.length > 0)
       return members.map((member) => scopeThreadRef(member.environmentId, member.id));
     const selected = useThreadSelectionStore.getState().selectedThreadKeys;
-    const keys = selected.has(key) ? [...selected] : [key];
+    const keys = selected.has(key) ? [...selected].filter(inFocusView) : [key];
     return keys.flatMap((candidate) => {
       const ref = parseScopedThreadKey(candidate);
       return ref ? [ref] : [];
@@ -2604,12 +2612,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Focus opens its group only where the index shows the group's one heading. A group that
   // several sections list keeps each real heading, so each keeps its own collapse state.
   const storedFocusRootGroupId = groupFocusEnabled ? storedFocusGroupId(groupFocusStore[0]) : null;
-  const focusExpandedRootGroupId =
-    storedFocusRootGroupId !== null &&
-    [...sectionTrees.values()].filter((tree) => tree.rootGroupIds.includes(storedFocusRootGroupId))
-      .length === 1
+  const focusExpandedRootGroupId = (() => {
+    if (storedFocusRootGroupId === null) return null;
+    const sections = [...sectionTrees].filter(([, tree]) =>
+      tree.rootGroupIds.includes(storedFocusRootGroupId),
+    );
+    // The same case in which the index takes over the group's one heading.
+    return sections.length === 1 && (sections[0]![0] === "pinned" || sections[0]![0] === "active")
       ? storedFocusRootGroupId
       : null;
+  })();
   const sidebarListItemsAll = ((): readonly SidebarListItem[] => {
     const rowsOf = (
       list: readonly EnvironmentThreadShell[],
@@ -2701,23 +2713,43 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     enabled: groupFocusEnabled,
     routeThreadKey: routeRowThreadKey,
     contentRef: sidebarContentRef,
+    // A selection made in one view can hold rows the next view hides, and a bulk action would
+    // then reach them. Each view change starts with no selection.
+    onViewChange: clearSelection,
   });
   const sidebarListItemsFresh = groupFocus.items;
   // Focus lists one group, so keyboard jumps, traversal, range and sweep selection and the
   // next thread after a settle follow its visible rows, not the hidden groups.
-  const orderedThreadKeys =
-    groupFocus.mode === "focus"
-      ? listVisibleThreadKeys(groupFocus.items, routeRowThreadKey)
-      : outlineOrderedThreadKeys;
+  const focusViewActive = groupFocus.mode === "focus";
+  const orderedThreadKeys = focusViewActive
+    ? listVisibleThreadKeys(groupFocus.items, routeRowThreadKey)
+    : outlineOrderedThreadKeys;
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- publishes the committed row order to the ref that stable selection, sweep and settle callbacks read
   useLayoutEffect(() => {
     orderedThreadKeysRef.current = orderedThreadKeys;
-  }, [orderedThreadKeys]);
+    focusVisibleKeysRef.current = focusViewActive ? new Set(orderedThreadKeys) : null;
+  }, [focusViewActive, orderedThreadKeys]);
   // Draft rows sit above the threads, so jumps and traversal reach them first.
   // Search hides them, so they drop out while it is open.
   const listedDraftIds = showThreadList ? draftIds : EMPTY_DRAFT_IDS;
   const draftIdByRowKey = new Map<string, DraftId>(listedDraftIds.map((id) => [`draft:${id}`, id]));
-  const orderedRowKeys = [...draftIdByRowKey.keys(), ...orderedThreadKeys];
+  // Focus lists unsent drafts below the focused group's Pinned and Active rows and above the
+  // shelves, so the rail meets the group's rows. Jumps follow that order.
+  const shelfStart = focusViewActive
+    ? orderedThreadKeys.findIndex((key) => {
+        const section = sectionByThreadKey.get(key);
+        return section !== "pinned" && section !== "active";
+      })
+    : -1;
+  const orderedRowKeys = focusViewActive
+    ? shelfStart === -1
+      ? [...orderedThreadKeys, ...draftIdByRowKey.keys()]
+      : [
+          ...orderedThreadKeys.slice(0, shelfStart),
+          ...draftIdByRowKey.keys(),
+          ...orderedThreadKeys.slice(shelfStart),
+        ]
+    : [...draftIdByRowKey.keys(), ...orderedThreadKeys];
   const routeDraftRowKey = `draft:${routeDraftIdForRows}`;
   const routeRowKey = draftIdByRowKey.has(routeDraftRowKey) ? routeDraftRowKey : routeRowThreadKey;
 
@@ -2744,11 +2776,32 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const group = groupOutlines.get(item.key)?.group;
     if (group) rootGroupById.set(item.group, group);
   }
-  const rootThreadCounts = countRootGroupThreads(
-    [pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads].flat(),
-    threadGroupParents,
-    threadShellKey,
+  // A closed shelf lists only the open thread. Its count reads the rows that opening it shows.
+  const closedShelfTree = (section: "working" | "snoozed" | "settled") => {
+    if (!groupFocus.available) return undefined;
+    if (section === "working")
+      return workingShelfExpanded ? undefined : buildThreadGroupTree(workingThreads);
+    if (section === "snoozed")
+      return snoozedShelfExpanded ? undefined : buildThreadGroupTree(snoozedThreads);
+    return settledShelfExpanded ? undefined : buildThreadGroupTree(visibleSettledThreads);
+  };
+  const closedShelfTrees = new Map(
+    (["working", "snoozed", "settled"] as const).map((section) => [
+      section,
+      closedShelfTree(section),
+    ]),
   );
+  // The section trees the list draws, plus what each closed shelf would show, so the index
+  // counts the rows and shelves that Focus lists, and a shelf that closes keeps the count.
+  const rootThreadCounts = groupFocus.available
+    ? countRootGroupThreads([...sectionTrees.values(), ...closedShelfTrees.values()])
+    : EMPTY_ROOT_COUNTS;
+  // In Focus a shelf header counts the focused group's threads that opening the shelf shows.
+  const focusShelfCount = (section: "working" | "snoozed" | "settled", fallback: number) => {
+    if (groupFocus.focusedRootGroupId === null) return fallback;
+    const tree = closedShelfTrees.get(section) ?? sectionTrees.get(section);
+    return countRootGroupThreads([tree]).get(groupFocus.focusedRootGroupId) ?? 0;
+  };
   const rootFocusGroups = groupFocus.rootGroupIds.flatMap((id) => {
     const group = rootGroupById.get(id);
     return group ? [{ id, group, threadCount: rootThreadCounts.get(id) ?? 0 }] : [];
@@ -2797,9 +2850,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // Update the local list too; threadByKey already omits rows moved into collapsed shelves.
     sidebarListItems = sidebarListItemsFresh;
   }
-  // The index draws the focused group's heading, but a drop still needs it to place a row first in
-  // the group, so drop targets read the list with the heading in place.
-  const dropTargetItems = groupFocus.anchorKey === null ? sidebarListItems : groupFocus.dropItems;
+  // Focus draws one group, but a drop writes order keys between the neighbours that All shows.
+  // The drop targets therefore read the full list, with the hidden groups around the focused one.
+  const dropTargetItems = groupFocus.mode === "focus" ? sidebarListItemsAll : sidebarListItems;
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- cancels the dnd-kit drag sensor when the dragged row leaves the list
   useEffect(() => {
     if (
@@ -3296,8 +3349,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const api = readLocalApi();
       if (!api) return;
       const selectedThreadKeys = [...useThreadSelectionStore.getState().selectedThreadKeys];
-      const threadKeys = selectedThreadKeys.filter((threadKey) =>
-        threadByKeyRef.current.has(threadKey),
+      const threadKeys = selectedThreadKeys.filter(
+        (threadKey) => threadByKeyRef.current.has(threadKey) && inFocusView(threadKey),
       );
       if (threadKeys.length === 0) return;
       const count = threadKeys.length;
@@ -4353,6 +4406,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 onFocusGroup={groupFocus.focusGroup}
                 onKeyDown={groupFocus.handleKeyDown}
                 anchor={focusAnchor}
+                railToTree={groupFocus.railToTree}
               />
             ) : null}
           </>
@@ -4856,7 +4910,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     };
                     const from =
                       isContextDrag || draggedOutline ? null : (dragState?.activeSection ?? null);
-                    const items: ReactNode[] = [
+                    const draftBlock = (
                       <SidebarDraftBlock
                         key="draft-sessions"
                         draftIds={draftIds}
@@ -4871,8 +4925,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         onNavigateToDraft={navigateToDraft}
                         onDraftContextMenu={handleDraftContextMenu}
                         onFileDropDraft={handleFileDrop}
-                      />,
-                    ];
+                      />
+                    );
+                    // Focus lists the drafts after the focused group's Pinned and Active rows, so
+                    // they do not sit between the index rail and the group.
+                    let draftBlockPlaced = groupFocus.mode !== "focus";
+                    const items: ReactNode[] = draftBlockPlaced ? [draftBlock] : [];
                     for (const item of sidebarListItems) {
                       if (item.kind === "group") {
                         const outline = focusOpenOutline(groupOutlines.get(item.key));
@@ -4970,6 +5028,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         }
                         continue;
                       }
+                      if (
+                        !draftBlockPlaced &&
+                        (item.marker === "working-header" ||
+                          item.marker === "snoozed-header" ||
+                          item.marker === "settled-header")
+                      ) {
+                        items.push(draftBlock);
+                        draftBlockPlaced = true;
+                      }
                       switch (item.marker) {
                         case "pinned-header":
                           items.push(
@@ -5018,7 +5085,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               marker="working-header"
                               className="mt-auto"
                               label={gt({ context: "sidebar section" })`Working`}
-                              count={workingThreads.length}
+                              count={focusShelfCount("working", workingThreads.length)}
                               toggle={{
                                 expanded: workingShelfExpanded,
                                 onToggle: toggleWorkingShelf,
@@ -5033,7 +5100,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               marker="snoozed-header"
                               className={cn(workingThreads.length === 0 && "mt-auto")}
                               label={gt({ context: "sidebar section" })`Snoozed`}
-                              count={snoozedThreads.length}
+                              count={focusShelfCount("snoozed", snoozedThreads.length)}
                               toggle={{
                                 expanded: snoozedShelfExpanded,
                                 onToggle: toggleSnoozedShelf,
@@ -5050,7 +5117,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
                               )}
                               label={gt({ context: "sidebar section" })`Settled`}
-                              count={settledCount}
+                              count={focusShelfCount("settled", settledCount)}
                               dragging={from !== null}
                               isDropTarget={dragTargetSection === "settled"}
                               toggle={{
@@ -5080,6 +5147,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           break;
                       }
                     }
+                    if (!draftBlockPlaced) items.push(draftBlock);
                     return items;
                   })()}
                   {settledShelfExpanded && hiddenSettledCount > 0 ? (
@@ -5133,6 +5201,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           }
           threadTitle={threadByKey.get(routeRowThreadKey)?.title ?? ""}
           onReturn={groupFocus.returnToOpenThread}
+          onKeyDown={groupFocus.handleKeyDown}
         />
       ) : null}
       <SidebarChromeFooter isElectron={isElectron} />

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { buildThreadGroupTree } from "@deva/client-runtime/state/thread-topology";
+
 import { resolveSidebarDropTarget, type SidebarListItem } from "../Sidebar.logic";
 import {
   countRootGroupThreads,
@@ -9,16 +11,8 @@ import {
   resolveEffectiveFocus,
   resolveFocusAnchorKey,
   resolveGroupIndexWindow,
-  rootGroupIdOf,
   sidebarItemRootGroupId,
 } from "./sidebarGroupFocus";
-
-const PARENTS = new Map<string, string | null>([
-  ["auto", null],
-  ["audit", "auto"],
-  ["deep", "audit"],
-  ["doors", null],
-]);
 
 const ITEMS: readonly SidebarListItem[] = [
   { kind: "marker", marker: "pinned-header" },
@@ -99,45 +93,38 @@ describe("filterSidebarItemsForFocus", () => {
   });
 });
 
-describe("rootGroupIdOf", () => {
-  it("walks to the top-level group", () => {
-    expect(rootGroupIdOf("deep", PARENTS)).toBe("auto");
-    expect(rootGroupIdOf("doors", PARENTS)).toBe("doors");
-  });
-
-  it("stops on a parent cycle", () => {
-    const cycle = new Map<string, string | null>([
-      ["a", "b"],
-      ["b", "a"],
-    ]);
-    expect(["a", "b"]).toContain(rootGroupIdOf("a", cycle));
-  });
-});
-
 describe("countRootGroupThreads", () => {
-  const keyOf = (thread: { readonly key: string }) => thread.key;
+  const AUTO = { id: "auto", name: "Auto" };
+  const AUDIT = { id: "audit", name: "Audit", parentGroupId: "auto" };
+  const DEEP = { id: "deep", name: "Deep", parentGroupId: "audit" };
+  const DOORS = { id: "doors", name: "Doors" };
 
   it("counts every thread under each top-level group", () => {
-    const counts = countRootGroupThreads(
-      [
-        { key: "a", group: { id: "deep" } },
-        { key: "b", group: { id: "audit" } },
-        { key: "c", group: { id: "auto" } },
-        { key: "d", group: { id: "doors" } },
-        { key: "e", group: null },
-        { key: "f" },
-      ],
-      PARENTS,
-      keyOf,
-    );
+    const counts = countRootGroupThreads([
+      buildThreadGroupTree([
+        { group: DEEP },
+        { group: AUDIT },
+        { group: AUTO },
+        { group: DOORS },
+        { group: null },
+        {},
+      ]),
+    ]);
     expect(counts.get("auto")).toBe(3);
     expect(counts.get("doors")).toBe(1);
     expect(counts.size).toBe(2);
   });
 
-  it("counts a thread that two lists hold once", () => {
-    const thread = { key: "a", group: { id: "doors" } };
-    expect(countRootGroupThreads([thread, thread], PARENTS, keyOf).get("doors")).toBe(1);
+  // regression: #179 review RF2a, a child group promoted in a section without its parent
+  // counted zero because the count followed the stored parent link.
+  it("counts a child group as its section's tree lists it", () => {
+    const counts = countRootGroupThreads([
+      buildThreadGroupTree([{ group: AUDIT }]),
+      buildThreadGroupTree([{ group: AUTO }]),
+      undefined,
+    ]);
+    expect(counts.get("audit")).toBe(1);
+    expect(counts.get("auto")).toBe(1);
   });
 });
 
@@ -199,22 +186,27 @@ describe("listVisibleThreadKeys", () => {
 });
 
 describe("drops inside a focused group", () => {
-  const focused: readonly SidebarListItem[] = [
+  const all: readonly SidebarListItem[] = [
     { kind: "marker", marker: "pinned-header" },
+    { kind: "group", key: "group:pinned:a", section: "pinned", group: "a", depth: 0 },
+    { kind: "thread", key: "m", section: "pinned", group: "a" },
+    { kind: "group", key: "group:pinned:b", section: "pinned", group: "b", depth: 0 },
+    { kind: "thread", key: "t", section: "pinned", group: "b" },
+    { kind: "thread", key: "v", section: "pinned", group: "b" },
     { kind: "marker", marker: "pinned-divider" },
     { kind: "marker", marker: "active-placeholder" },
-    { kind: "group", key: "group:active:auto", section: "active", group: "auto", depth: 0 },
-    { kind: "thread", key: "first", section: "active", group: "auto" },
-    { kind: "thread", key: "second", section: "active", group: "auto" },
     { kind: "marker", marker: "settled-header" },
     { kind: "marker", marker: "settled-placeholder" },
   ];
 
-  it("needs the index's heading to move a row first in its group", () => {
-    const anchor = resolveFocusAnchorKey(focused, "auto");
-    const drawn = filterSidebarItemsForFocus(focused, "auto", anchor);
-    // Without the heading the row would leave its group, so the drop targets keep it.
-    expect(resolveSidebarDropTarget(drawn, "second", "first")?.group ?? null).not.toBe("auto");
-    expect(resolveSidebarDropTarget(focused, "second", "first")?.group).toBe("auto");
+  // regression: #179 review RF6, a reorder in Focus lost the hidden group above as its lower
+  // bound, so the new order key sorted the focused group ahead of that group in All.
+  it("keeps the hidden neighbours as bounds for the persisted order", () => {
+    const drawn = filterSidebarItemsForFocus(all, "b", resolveFocusAnchorKey(all, "b"));
+    expect(resolveSidebarDropTarget(drawn, "v", "t")?.bounds?.before ?? null).not.toBe("m");
+    const target = resolveSidebarDropTarget(all, "v", "t");
+    expect(target?.group).toBe("b");
+    expect(target?.bounds?.before).toBe("m");
+    expect(target?.pinnedOrder).toEqual(["m", "v", "t"]);
   });
 });

@@ -44,6 +44,8 @@ interface SidebarGroupFocusBarProps {
   readonly onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => void;
   /** The focused group's own heading, drawn as the checked entry. Its menu and status stay. */
   readonly anchor?: ReactNode;
+  /** The focused group's rows start right below the index, so the rail runs on into them. */
+  readonly railToTree: boolean;
 }
 
 /** A long name truncates and shows in full in a tooltip, as a group heading does. */
@@ -187,7 +189,9 @@ export function SidebarGroupFocusBar(props: SidebarGroupFocusBarProps) {
             const rail = sidebarRootRailOf(root.group);
             // One rail leaves the checked group at the tree's top-level column and passes the
             // entries below it, down to the tree, where the group's rows continue it.
+            // When other rows come first, the group's own heading starts its rail in the list.
             const railSegment =
+              !props.railToTree ||
               focusedRail === null ||
               checkedPosition === -1 ||
               position < checkedPosition ? null : (
@@ -260,11 +264,17 @@ export function SidebarReturnToThread(props: {
   readonly group: ThreadGroup | null;
   readonly threadTitle: string;
   readonly onReturn: () => void;
+  /** Escape here leaves Focus too. */
+  readonly onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => void;
 }) {
   const gt = useGT();
   const destination = props.group?.name ?? gt`All groups`;
   return (
-    <div className="shrink-0 border-t border-sidebar-border py-1.5" style={INSET_STYLE}>
+    <div
+      className="shrink-0 border-t border-sidebar-border py-1.5"
+      style={INSET_STYLE}
+      onKeyDown={props.onKeyDown}
+    >
       <button
         type="button"
         data-testid="sidebar-return-to-thread"

@@ -1,3 +1,5 @@
+import type { ThreadGroupTree } from "@deva/client-runtime/state/thread-topology";
+
 import type { SidebarListItem } from "../Sidebar.logic";
 
 /** The Focus index shows this many top-level groups. The Groups menu lists the rest. */
@@ -58,9 +60,10 @@ export function listVisibleThreadKeys(
 }
 
 /**
- * The focused group's heading when exactly one section lists the group. The Focus index then
- * shows that heading as its checked entry, so the group appears once. A group in several
- * sections keeps each heading, because each one marks its section.
+ * The focused group's heading when exactly one section lists the group, and that section is
+ * Pinned or Active. The Focus index then shows that heading as its checked entry, so the group
+ * appears once. A group in several sections keeps each heading, because each one marks its
+ * section.
  */
 export function resolveFocusAnchorKey(
   items: readonly SidebarListItem[],
@@ -71,46 +74,28 @@ export function resolveFocusAnchorKey(
     if (item.kind !== "group" || item.group !== focusedRootGroupId) continue;
     if ((item.depth ?? 0) !== 0) continue;
     if (key !== null) return null;
+    // A shelf sits below the unrelated rows above it, so its heading stays in the list.
+    if (item.section !== "pinned" && item.section !== "active") return null;
     key = item.key;
   }
   return key;
 }
 
-/** Follows parent links to the top-level group. A parent cycle stops at the first repeat. */
-export function rootGroupIdOf(
-  groupId: string,
-  parents: ReadonlyMap<string, string | null>,
-): string {
-  let current = groupId;
-  const seen = new Set([current]);
-  for (let parent = parents.get(current); parent != null; parent = parents.get(current)) {
-    if (seen.has(parent)) break;
-    seen.add(parent);
-    current = parent;
-  }
-  return current;
-}
-
 /**
- * The number of threads under each top-level group, nested groups included. A thread that two
- * lists both hold counts once.
+ * The number of threads under each top-level group in the section trees the list draws. A
+ * section without a group's parent promotes the child group to a top-level group, so the count
+ * follows that section's tree, not the stored parent link.
  */
-export function countRootGroupThreads<
-  T extends { readonly group?: { readonly id: string } | null | undefined },
->(
-  threads: Iterable<T>,
-  parents: ReadonlyMap<string, string | null>,
-  keyOf: (thread: T) => string,
+export function countRootGroupThreads(
+  trees: Iterable<ThreadGroupTree | undefined>,
 ): ReadonlyMap<string, number> {
   const counts = new Map<string, number>();
-  const seen = new Set<string>();
-  for (const thread of threads) {
-    if (thread.group == null) continue;
-    const key = keyOf(thread);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const root = rootGroupIdOf(thread.group.id, parents);
-    counts.set(root, (counts.get(root) ?? 0) + 1);
+  for (const tree of trees) {
+    if (!tree) continue;
+    for (const root of tree.rootGroupIds) {
+      const members = tree.nodesById.get(root)?.allMembers.length ?? 0;
+      counts.set(root, (counts.get(root) ?? 0) + members);
+    }
   }
   return counts;
 }

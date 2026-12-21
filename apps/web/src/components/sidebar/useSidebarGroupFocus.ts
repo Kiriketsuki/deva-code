@@ -38,8 +38,6 @@ type FocusTarget = "index" | "heading" | null;
 export interface SidebarGroupFocus {
   /** The list to render: the full list, or the focused group's tree. */
   readonly items: readonly SidebarListItem[];
-  /** The focused list with the index's heading kept, for drop targets that need the heading. */
-  readonly dropItems: readonly SidebarListItem[];
   readonly available: boolean;
   readonly mode: SidebarGroupFocusMode;
   readonly rootGroupIds: readonly string[];
@@ -49,6 +47,11 @@ export interface SidebarGroupFocus {
    * tree. Null when the group has headings in more than one section, which keep their places.
    */
   readonly anchorKey: string | null;
+  /**
+   * The focused group's first rows sit right below the index, in Pinned or Active, so the rail
+   * can run from the index into them. A group that starts in a shelf keeps its own heading.
+   */
+  readonly railToTree: boolean;
   /** The open thread's group when Focus hides its row. Null for an ungrouped thread. */
   readonly returnTarget: { readonly rootGroupId: string | null } | null;
   readonly showAll: () => void;
@@ -83,6 +86,8 @@ export function useSidebarGroupFocus(input: {
   readonly enabled: boolean;
   readonly routeThreadKey: string | null;
   readonly contentRef: { readonly current: HTMLElement | null };
+  /** Runs before every view change, so a selection cannot keep rows the next view hides. */
+  readonly onViewChange: () => void;
 }): SidebarGroupFocus {
   const [stored, setStored] = input.store;
   const rootGroupIds = input.enabled ? listSidebarRootGroupIds(input.allItems) : [];
@@ -95,8 +100,11 @@ export function useSidebarGroupFocus(input: {
   const anchorKey =
     focusedRootGroupId === null ? null : resolveFocusAnchorKey(input.allItems, focusedRootGroupId);
   const items = filterSidebarItemsForFocus(input.allItems, focusedRootGroupId, anchorKey);
-  const dropItems =
-    anchorKey === null ? items : filterSidebarItemsForFocus(input.allItems, focusedRootGroupId);
+  const firstRow = items.find((item) => item.kind !== "marker") as
+    | Exclude<SidebarListItem, { readonly kind: "marker" }>
+    | undefined;
+  const railToTree =
+    anchorKey !== null && (firstRow?.section === "pinned" || firstRow?.section === "active");
 
   // Each view keeps its own scroll position, so a switch back lands where the user left.
   const scrollTopByView = useRef(new Map<string, number>());
@@ -120,17 +128,17 @@ export function useSidebarGroupFocus(input: {
     const active = document.activeElement;
     // The control that changed the view can leave with it. Keyboard focus then moves to the
     // checked index entry, or in All to the group's heading, so Escape and Tab keep working.
-    if (target === "index" || (target !== null && (active === null || active === document.body))) {
-      const next =
-        target === "index"
-          ? document.querySelector<HTMLElement>('[data-sidebar-focus-index] [aria-current="true"]')
-          : lastFocusedRoot.current === null
-            ? null
-            : viewport.querySelector<HTMLElement>(
-                `[data-group-item="${CSS.escape(lastFocusedRoot.current)}"] [data-sidebar-row]`,
-              );
-      next?.focus({ preventScroll: true });
-    }
+    const moveFocus =
+      target === "index" || (target !== null && (active === null || active === document.body));
+    const next = !moveFocus
+      ? null
+      : target === "index"
+        ? document.querySelector<HTMLElement>('[data-sidebar-focus-index] [aria-current="true"]')
+        : lastFocusedRoot.current === null
+          ? null
+          : viewport.querySelector<HTMLElement>(
+              `[data-group-item="${CSS.escape(lastFocusedRoot.current)}"] [data-sidebar-row]`,
+            );
     if (revealRouteRow.current && input.routeThreadKey !== null) {
       revealRouteRow.current = false;
       const row = viewport.querySelector<HTMLElement>(
@@ -143,9 +151,15 @@ export function useSidebarGroupFocus(input: {
       }
     }
     viewport.scrollTop = scrollTopByView.current.get(viewKey) ?? 0;
+    if (next === null) return;
+    // The view keeps its own scroll position, so a heading that focus lands on may sit out of
+    // view. Reveal it, so keyboard focus is never offscreen.
+    if (target === "heading") next.scrollIntoView({ block: "nearest" });
+    next.focus({ preventScroll: true });
   }, [input.contentRef, input.routeThreadKey, viewKey]);
 
   const write = (next: GroupFocusState, target: FocusTarget) => {
+    input.onViewChange();
     rememberScroll();
     pendingFocus.current = target;
     lastFocusedRoot.current = focusedRootGroupId;
@@ -202,12 +216,12 @@ export function useSidebarGroupFocus(input: {
 
   return {
     items,
-    dropItems,
     available,
     mode,
     rootGroupIds,
     focusedRootGroupId,
     anchorKey,
+    railToTree,
     returnTarget,
     showAll,
     focusGroup,

@@ -588,7 +588,8 @@ export function SidebarThreadGroup(props: {
         }
         className={cn(
           // The count ends where the rows' status icons end. A touch screen shows the menu button beside it.
-          "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md ps-1.5 pe-2.5 any-pointer-coarse:pe-9 text-left text-sm font-medium outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md ps-1.5 text-left text-sm font-medium outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          indexEntry ? "pe-1.5" : "pe-2.5 any-pointer-coarse:pe-9",
           active
             ? "text-sidebar-foreground"
             : "text-sidebar-foreground/75 hover:text-sidebar-foreground",
@@ -690,8 +691,11 @@ export function SidebarThreadGroup(props: {
         ) : null}
         <span
           className={cn(
-            "flex min-w-3 justify-center text-xs font-normal text-secondary-label tabular-nums not-any-pointer-coarse:group-has-[[data-sidebar-action-for]:focus-visible]/thread-group:opacity-0 not-any-pointer-coarse:group-any-hover/thread-group:opacity-0",
-            menuOpen && "not-any-pointer-coarse:opacity-0",
+            "flex min-w-3 justify-center text-xs font-normal text-secondary-label tabular-nums",
+            // The index entry keeps its count and check beside its own action slot.
+            !indexEntry &&
+              "not-any-pointer-coarse:group-has-[[data-sidebar-action-for]:focus-visible]/thread-group:opacity-0 not-any-pointer-coarse:group-any-hover/thread-group:opacity-0",
+            !indexEntry && menuOpen && "not-any-pointer-coarse:opacity-0",
           )}
         >
           {status ? (
@@ -748,10 +752,14 @@ export function SidebarThreadGroup(props: {
         {/* Sits over the count, which hides while this shows. The open menu takes the hover. */}
         <span
           className={cn(
-            "absolute top-1 bottom-0 flex items-center opacity-0 group-any-hover/thread-group:opacity-100 has-[:focus-visible]:opacity-100 any-pointer-coarse:opacity-100",
-            // The focus button keeps its place, so the menu button covers the count beside it.
-            props.onFocusGroup ? "right-7 sm:right-8" : "right-0.5 sm:right-1",
-            menuOpen && "opacity-100",
+            indexEntry
+              ? "me-0.5 flex shrink-0 items-center"
+              : cn(
+                  "absolute top-1 bottom-0 flex items-center opacity-0 group-any-hover/thread-group:opacity-100 has-[:focus-visible]:opacity-100 any-pointer-coarse:opacity-100",
+                  // The focus button keeps its place, so the menu button covers the count beside it.
+                  props.onFocusGroup ? "right-7 sm:right-8" : "right-0.5 sm:right-1",
+                  menuOpen && "opacity-100",
+                ),
           )}
         >
           <MenuTrigger

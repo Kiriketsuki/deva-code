@@ -1626,13 +1626,27 @@ describe("sidebar Rails + Focus", () => {
       readonly desktop?: boolean;
       /** Adds a snoozed thread to this top-level group and shows the Snoozed shelf. */
       readonly snoozedIn?: number;
+      /** With `snoozedIn`, that group has no Active thread. */
+      readonly snoozedOnly?: boolean;
+      /** Extra threads in each of the first two top-level groups. */
+      readonly fill?: number;
+      /** Lists an unsent new-thread draft above the threads. */
+      readonly draft?: boolean;
+      readonly width?: number;
     } = {},
   ) {
-    const stack = new DisposableStack();
+    await using stack = new AsyncDisposableStack();
+    // Layout cases need the app's CSS, or rows and the scroll viewport have no real size.
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
     // Rails + Focus is a desktop layout. The default test viewport is a phone.
     if (options.desktop !== false) {
       await page.viewport(1280, 800);
-      stack.defer(() => void page.viewport(414, 896));
+      stack.defer(async () => {
+        await page.viewport(414, 896);
+      });
     }
     for (const key of [
       FOCUS_KEY,
@@ -1647,6 +1661,13 @@ describe("sidebar Rails + Focus", () => {
       );
       if (key !== FOCUS_KEY || options.desktop !== false) window.localStorage.removeItem(key);
     }
+    const drafts = useComposerDraftStore.getState();
+    stack.defer(() => {
+      useComposerDraftStore.setState(drafts, true);
+    });
+    stack.defer(() => {
+      useThreadSelectionStore.getState().clearSelection();
+    });
     if (options.snoozedIn !== undefined)
       window.localStorage.setItem("deva:sidebar:snoozed-expanded", "true");
     if (options.collapsed)
@@ -1673,7 +1694,20 @@ describe("sidebar Rails + Focus", () => {
       thread("open-thread", roots[0]),
       ...(groupCount > 0 ? [thread("audit-thread", nested)] : []),
       thread("loose-thread"),
-      ...roots.slice(1).map((group, index) => thread(`other-${index + 1}`, group)),
+      ...roots
+        .slice(1)
+        .flatMap((group, index) =>
+          options.snoozedOnly && options.snoozedIn === index + 1
+            ? []
+            : [thread(`other-${index + 1}`, group)],
+        ),
+      ...roots
+        .slice(0, 2)
+        .flatMap((group, groupIndex) =>
+          Array.from({ length: options.fill ?? 0 }, (_, index) =>
+            thread(`fill-${groupIndex}-${index}`, group),
+          ),
+        ),
       ...(options.snoozedIn === undefined
         ? []
         : [
@@ -1688,6 +1722,14 @@ describe("sidebar Rails + Focus", () => {
             }),
           ]),
     ];
+    if (options.draft) {
+      const draftId = DraftId.make("unsent-draft");
+      drafts.setProjectDraftThreadId(scopeProjectRef(proj.environmentId, proj.id), draftId, {
+        threadId: ThreadId.make("unsent-draft-thread"),
+        createdAt: "2026-01-02T00:00:00.000Z",
+      });
+      drafts.setPrompt(draftId, "Unsent prompt");
+    }
     vi.mocked(useProjects).mockReturnValue([proj]);
     vi.mocked(useQuietThreadShells).mockReturnValue(threads);
     vi.mocked(useServerConfigs).mockReturnValue(
@@ -1709,19 +1751,22 @@ describe("sidebar Rails + Focus", () => {
       routeDraftId: null,
       routeThreadRef: threadRef,
     });
-    const screen = await render(
+    const view = () => (
       <SidebarProvider>
-        <div className="flex w-64 min-w-0 flex-col overflow-hidden" style={{ height: 480 }}>
+        <div
+          className="flex min-w-0 flex-col overflow-hidden"
+          style={{ height: 480, width: options.width ?? 256 }}
+        >
           <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
         </div>
-      </SidebarProvider>,
+      </SidebarProvider>
     );
-    stack.defer(() => void screen[Symbol.asyncDispose]());
+    const screen = stack.use(await render(view()));
     const row = (id: string) =>
-      screen.container.querySelector(
+      screen.container.querySelector<HTMLElement>(
         `[data-thread-item="${scopedThreadKey(scopeThreadRef(proj.environmentId, ThreadId.make(id)))}"]`,
       );
-    return { screen, row, stack, threads };
+    return { screen, row, view, threads, stack: stack.move() };
   }
 
   const checkedEntry = () =>
@@ -1729,7 +1774,7 @@ describe("sidebar Rails + Focus", () => {
 
   it("focuses a group from its heading by keyboard, shows the group once, and Escape restores All", async () => {
     const { screen, row, stack } = await renderGroupedSidebar(2);
-    using _stack = stack;
+    await using _stack = stack;
 
     await expect.element(page.getByTestId("sidebar-group-focus")).toBeVisible();
     await expect
@@ -1791,7 +1836,7 @@ describe("sidebar Rails + Focus", () => {
       routeId: "audit-thread",
       collapsed: ["audit", "root-1"],
     });
-    using _stack = stack;
+    await using _stack = stack;
 
     await userEvent.click(
       page.getByRole("button", { name: "Focus Group 1 with a long descriptive name" }),
@@ -1819,7 +1864,7 @@ describe("sidebar Rails + Focus", () => {
 
   it("keeps range selection and arrow keys inside the focused group", async () => {
     const { row, stack } = await renderGroupedSidebar(2);
-    using _stack = stack;
+    await using _stack = stack;
     using _selection = {
       [Symbol.dispose]: () => useThreadSelectionStore.getState().clearSelection(),
     };
@@ -1850,7 +1895,7 @@ describe("sidebar Rails + Focus", () => {
 
   it("keeps each section's own collapse for a focused group that spans sections", async () => {
     const { screen, row, stack } = await renderGroupedSidebar(2, { snoozedIn: 1 });
-    using _stack = stack;
+    await using _stack = stack;
     const heading = (section: string) =>
       screen.container.querySelector<HTMLButtonElement>(
         `button[data-sidebar-row="group:${section}:root-1"]`,
@@ -1886,7 +1931,7 @@ describe("sidebar Rails + Focus", () => {
     };
     window.localStorage.setItem(FOCUS_KEY, JSON.stringify({ mode: "focus", groupId: "root-1" }));
     const { screen, row, stack } = await renderGroupedSidebar(2, { desktop: false });
-    using _stack = stack;
+    await using _stack = stack;
     await expect.poll(() => row("loose-thread")).not.toBeNull();
     expect(screen.container.querySelector('[data-testid="sidebar-group-focus"]')).toBeNull();
     expect(screen.container.querySelector('[data-testid="sidebar-group-focus-button"]')).toBeNull();
@@ -1895,8 +1940,8 @@ describe("sidebar Rails + Focus", () => {
   });
 
   it("reaches the ninth group from the Groups menu by keyboard and falls back to All when the group goes", async () => {
-    const { screen, row, stack, threads } = await renderGroupedSidebar(9);
-    using _stack = stack;
+    const { screen, row, stack, threads, view } = await renderGroupedSidebar(9);
+    await using _stack = stack;
 
     page.getByRole("button", { name: "Focus", exact: true }).element().focus();
     await userEvent.keyboard("{Enter}");
@@ -1924,22 +1969,182 @@ describe("sidebar Rails + Focus", () => {
     vi.mocked(useQuietThreadShells).mockReturnValue(
       threads.filter((thread) => thread.group?.id !== focusedId),
     );
-    await screen.rerender(
-      <SidebarProvider>
-        <div className="flex w-64 min-w-0 flex-col overflow-hidden" style={{ height: 480 }}>
-          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
-        </div>
-      </SidebarProvider>,
-    );
+    await screen.rerender(view());
     await expect.poll(() => row("loose-thread")).not.toBeNull();
     await expect
       .element(page.getByRole("button", { name: "All", exact: true }))
       .toHaveAttribute("aria-pressed", "true");
   });
 
+  // regression: #179 review RF5, a selection made in All reached hidden rows from Focus.
+  it("clears a selection when the view changes, so bulk actions reach no hidden row", async () => {
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const { screen, row, stack } = await renderGroupedSidebar(2);
+    await using _stack = stack;
+    const selected = () => useThreadSelectionStore.getState().selectedThreadKeys.size;
+
+    await userEvent.keyboard("{Control>}");
+    await userEvent.click(row("audit-thread")!.querySelector<HTMLElement>("[data-sidebar-row]")!);
+    await userEvent.click(row("other-1")!.querySelector<HTMLElement>("[data-sidebar-row]")!);
+    await userEvent.keyboard("{/Control}");
+    // A first Ctrl-click also keeps the open thread, as the list's selection model does.
+    await expect.poll(selected).toBeGreaterThanOrEqual(2);
+
+    screen.container
+      .querySelector<HTMLElement>(
+        '[data-group-item="root-1"] [data-testid="sidebar-group-focus-button"]',
+      )!
+      .click();
+    await expect.poll(() => row("loose-thread")).toBeNull();
+    expect(selected()).toBe(0);
+
+    // Switching to another top-level group clears a Focus selection too.
+    await userEvent.keyboard("{Control>}");
+    await userEvent.click(row("other-1")!.querySelector<HTMLElement>("[data-sidebar-row]")!);
+    await userEvent.keyboard("{/Control}");
+    await expect.poll(selected).toBeGreaterThanOrEqual(1);
+    document.querySelector<HTMLElement>('[data-testid="sidebar-group-index-item"]')!.click();
+    await expect.poll(() => row("open-thread")).not.toBeNull();
+    expect(selected()).toBe(0);
+  });
+
+  it("keeps each view's scroll position and reveals the heading that Escape focuses", async () => {
+    const { row, stack } = await renderGroupedSidebar(2, { fill: 30 });
+    await using _stack = stack;
+    await expect.poll(() => row("fill-0-29")).not.toBeNull();
+    const viewport = row("fill-0-29")!.closest<HTMLElement>("[data-slot=scroll-area-viewport]")!;
+    expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight);
+    const scrollTo = async (top: number) => {
+      viewport.scrollTop = top;
+      await expect.poll(() => viewport.scrollTop).toBeGreaterThan(0);
+      return viewport.scrollTop;
+    };
+    const indexEntry = (name: string) =>
+      [...document.querySelectorAll<HTMLElement>('[data-testid="sidebar-group-index-item"]')].find(
+        (entry) => entry.textContent?.includes(name),
+      )!;
+
+    const allTop = await scrollTo(viewport.scrollHeight);
+    document
+      .querySelector<HTMLElement>(
+        '[data-group-item="root-1"] [data-testid="sidebar-group-focus-button"]',
+      )!
+      .click();
+    await expect.poll(() => row("fill-0-0")).toBeNull();
+    expect(viewport.scrollTop).toBe(0);
+    const groupOneTop = await scrollTo(200);
+
+    indexEntry("AutoConnect").click();
+    await expect.poll(() => row("fill-0-0")).not.toBeNull();
+    expect(viewport.scrollTop).toBe(0);
+    await scrollTo(120);
+
+    indexEntry("Group 1").click();
+    await expect.poll(() => row("fill-1-0")).not.toBeNull();
+    await expect.poll(() => viewport.scrollTop).toBe(groupOneTop);
+
+    // Escape lands on Group 1's heading in All, which keeps its own scroll position. The heading
+    // is revealed, so keyboard focus never sits offscreen.
+    document
+      .querySelector<HTMLElement>('[data-sidebar-focus-index] [aria-current="true"]')!
+      .focus();
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => row("loose-thread")).not.toBeNull();
+    const heading = document.activeElement as HTMLElement;
+    expect(heading.closest("[data-group-item]")?.getAttribute("data-group-item")).toBe("root-1");
+    const box = heading.getBoundingClientRect();
+    const port = viewport.getBoundingClientRect();
+    expect(box.top).toBeGreaterThanOrEqual(port.top - 1);
+    expect(box.bottom).toBeLessThanOrEqual(port.bottom + 1);
+    expect(allTop).toBeGreaterThan(0);
+  });
+
+  it("lists an unsent draft below the focused group, so the rail runs straight into its rows", async () => {
+    const { screen, row, stack } = await renderGroupedSidebar(2, { draft: true });
+    await using _stack = stack;
+    const draft = () => screen.container.querySelector('[data-testid="sidebar-draft-row"]');
+    await expect.poll(draft).not.toBeNull();
+    const before = (a: Node, b: Node) =>
+      (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    expect(before(draft()!, row("open-thread")!)).toBe(true);
+
+    screen.container
+      .querySelector<HTMLElement>(
+        '[data-group-item="root-0"] [data-testid="sidebar-group-focus-button"]',
+      )!
+      .click();
+    await expect.poll(() => row("loose-thread")).toBeNull();
+    await expect.poll(() => (draft() ? before(row("audit-thread")!, draft()!) : false)).toBe(true);
+    expect(
+      screen.container.querySelector('[data-testid="sidebar-focus-rail-start"]'),
+    ).not.toBeNull();
+  });
+
+  it("keeps the heading of a group found only in a shelf in the list, with no index rail", async () => {
+    const { screen, row, stack } = await renderGroupedSidebar(2, {
+      snoozedIn: 1,
+      snoozedOnly: true,
+    });
+    await using _stack = stack;
+    // Snoozed lists its groups closed, so the heading shows before its row.
+    await expect
+      .poll(() => screen.container.querySelector('[data-group-item="root-1"]'))
+      .not.toBeNull();
+    screen.container
+      .querySelector<HTMLElement>(
+        '[data-group-item="root-1"] [data-testid="sidebar-group-focus-button"]',
+      )!
+      .click();
+    await expect.poll(() => row("loose-thread")).toBeNull();
+    expect(screen.container.querySelector("[data-group-index-anchor]")).toBeNull();
+    expect(screen.container.querySelector('[data-testid="sidebar-focus-rail-start"]')).toBeNull();
+    expect(
+      screen.container.querySelector('button[data-sidebar-row="group:snoozed:root-1"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[data-sidebar-focus-index] [aria-current="true"]')?.textContent,
+    ).toContain("1");
+  });
+
+  it("keeps the checked entry's count, check and actions visible at 208 px", async () => {
+    const { stack } = await renderGroupedSidebar(2, { width: 208 });
+    await using _stack = stack;
+    await userEvent.click(page.getByRole("button", { name: "Focus", exact: true }));
+    const anchor = () => document.querySelector<HTMLElement>("[data-group-index-anchor]");
+    await expect.poll(anchor).not.toBeNull();
+    await userEvent.hover(anchor()!);
+    const actions = page.getByRole("button", { name: "Group actions for AutoConnect" });
+    await expect.element(actions).toBeVisible();
+    const button = anchor()!.querySelector<HTMLElement>('[aria-current="true"]')!;
+    const check = button.querySelector<SVGElement>("svg.lucide-check, svg[class*='check']");
+    expect(button.textContent).toContain("2");
+    expect(check).not.toBeNull();
+    const actionBox = actions.element().getBoundingClientRect();
+    const buttonBox = button.getBoundingClientRect();
+    // The action slot sits after the entry's own button, so it covers neither count nor check.
+    expect(actionBox.left).toBeGreaterThanOrEqual(buttonBox.right - 1);
+    for (const element of button.querySelectorAll<HTMLElement>("span"))
+      expect(getComputedStyle(element).opacity).not.toBe("0");
+  });
+
+  it("restores All on Escape from the return shortcut", async () => {
+    const { row, stack } = await renderGroupedSidebar(2);
+    await using _stack = stack;
+    await userEvent.click(
+      page.getByRole("button", { name: "Focus Group 1 with a long descriptive name" }),
+    );
+    await expect.poll(() => row("open-thread")).toBeNull();
+    page.getByTestId("sidebar-return-to-thread").element().focus();
+    await userEvent.keyboard("{Escape}");
+    await expect
+      .element(page.getByRole("button", { name: "All", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+    await expect.poll(() => row("loose-thread")).not.toBeNull();
+  });
+
   it("shows no group bar when no thread has a group", async () => {
     const { screen, stack } = await renderGroupedSidebar(0);
-    using _stack = stack;
+    await using _stack = stack;
     await expect.poll(() => screen.container.querySelector("[data-thread-item]")).not.toBeNull();
     expect(screen.container.querySelector('[data-testid="sidebar-group-focus"]')).toBeNull();
   });
