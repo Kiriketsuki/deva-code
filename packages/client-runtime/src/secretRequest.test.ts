@@ -5,7 +5,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@deva/contracts";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   detectPastedSecret,
@@ -20,25 +20,6 @@ import {
   secretRequestReasonParts,
   configuredSecretSources,
 } from "./secretRequest.ts";
-
-// This build ships the provider interface with an empty driver registry.
-vi.mock("@deva/secret-provider-definitions/registry", async () => {
-  const Schema = await import("effect/Schema");
-  const vault = {
-    kind: "one_password",
-    label: "Test vault",
-    configSchema: Schema.Struct({ account: Schema.String }),
-    isReference: (text: string) => text.startsWith("op://"),
-    referencePlaceholder: "op://vault/item/field",
-    invalidReferenceMessage: "Expected a vault reference.",
-  };
-  return {
-    builtInSecretProviderDefinitions: {
-      definitions: [vault],
-      find: (kind: string) => kind === vault.kind ? vault : undefined,
-    },
-  };
-});
 
 describe("secretRequestDisplay", () => {
   it("never offers the form for a request inherited from another thread", () => {
@@ -213,11 +194,6 @@ describe("secretRequestFailureMessage", () => {
 describe("configuredSecretSources", () => {
   const onePassword = SecretProviderId.make("1password");
   const providers = {
-    [onePassword]: {
-      kind: SecretProviderKind.make("one_password"),
-      label: "1Password",
-      config: { account: "my" },
-    },
     [SecretProviderId.make("later")]: {
       kind: SecretProviderKind.make("from_a_newer_build"),
       label: "Later",
@@ -225,9 +201,18 @@ describe("configuredSecretSources", () => {
     },
   };
 
+  it("hides providers with no registered driver", () => {
+    expect(configuredSecretSources(providers)).toEqual([]);
+  });
+
   it("answers with a reference only in the provider's syntax", () => {
-    const [source] = configuredSecretSources(providers);
-    if (source === undefined) throw new Error("expected a source");
+    const source = {
+      id: onePassword,
+      label: "Test vault",
+      isReference: (text: string) => /^op:\/\/[^/]+\/[^/]+\/[^/]+$/.test(text),
+      referencePlaceholder: "op://vault/item/field",
+      invalidReferenceMessage: "Expected a vault reference.",
+    };
     const item = {
       id: TurnItemId.make("item-1"),
       threadId: ThreadId.make("thread-1"),
