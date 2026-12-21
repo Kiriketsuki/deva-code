@@ -12,6 +12,7 @@ export const CHRYSAKI = {
   "strong-line": "#62687e",
   ink: "#e0e2ea",
   sub: "#a0a4b8",
+  // Match desktop. Dim labels need the same contrast as secondary text on raised dark surfaces.
   dim: "#a0a4b8",
   action: "#90b5ff",
   "action-ink": "#081937",
