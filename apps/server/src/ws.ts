@@ -4332,6 +4332,10 @@ const layerWsRpc = (
             ),
           [WS_METHODS.coordinatorQueuesSubscribe]: (input) => coordinatorQueues.subscribe(input),
           [WS_METHODS.coordinatorQueuesGet]: (input) => coordinatorQueues.getSnapshot(input),
+          [WS_METHODS.coordinatorQueuesAnswerNeedsYouBatch]: (input) =>
+            Effect.annotateCurrentSpan({ "thread.id": input.threadId }).pipe(
+              Effect.andThen(coordinatorQueues.answerNeedsYouBatch(input)),
+            ),
           [WS_METHODS.coordinatorQueuesResolveNeedsYou]: (input) =>
             Effect.annotateCurrentSpan({ "coordinator_needs_you.id": input.id }).pipe(
               Effect.andThen(coordinatorQueues.resolveNeedsYou(input)),

@@ -1,5 +1,9 @@
 import {
   WS_METHODS,
+  needsYouQuestions,
+  type CoordinatorNeedsYouItem,
+  type CoordinatorNeedsYouQuestion,
+  type CoordinatorNeedsYouAnswer,
   type CoordinatorQueueSnapshot,
   type CoordinatorQueuesQueryInput,
   type EnvironmentId,
@@ -13,6 +17,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "../connection/model.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
+import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import { subscribeDynamicWithSession } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
@@ -100,6 +105,10 @@ export function createCoordinatorQueuesEnvironmentAtoms<R, E>(
   return {
     globalSnapshotAtom,
     threadSnapshotAtom,
+    answerNeedsYouBatch: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:coordinator-queues:answer-needs-you-batch",
+      tag: WS_METHODS.coordinatorQueuesAnswerNeedsYouBatch,
+    }),
     resolveNeedsYou: createEnvironmentRpcCommand(runtime, {
       label: "environment-command:coordinator-queues:resolve-needs-you",
       tag: WS_METHODS.coordinatorQueuesResolveNeedsYou,
@@ -222,9 +231,69 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
     return { openNeedsYou, openWaits, activeDecisions, attentionTotal };
   }).pipe(Atom.withLabel("coordinator-queues-global-counts"));
 
+  const openNeedsYouThreadKeysAtom = Atom.make((get): ReadonlySet<string> => {
+    const keys = new Set<string>();
+    for (const { environmentId, snapshot } of get(globalSnapshotsAtom)) {
+      for (const item of snapshot.needsYou) {
+        if (item.status === "open")
+          keys.add(scopedThreadKey(scopeThreadRef(environmentId, item.threadId)));
+      }
+    }
+    const previous = Option.getOrNull(get.self<ReadonlySet<string>>());
+    return previous && previous.size === keys.size && [...keys].every((key) => previous.has(key))
+      ? previous
+      : keys;
+  }).pipe(Atom.withLabel("coordinator-queues-open-thread-keys"));
+
   return {
+    openNeedsYouThreadKeysAtom,
     globalSnapshotsAtom,
     globalSnapshotsWithResolvedAtom,
     globalCountsAtom,
+  };
+}
+
+export function openThreadQuestions(items: readonly CoordinatorNeedsYouItem[], threadId: ThreadId) {
+  return items
+    .filter((item) => item.threadId === threadId && item.status === "open")
+    .map((item) => ({
+      ...item,
+      revision: item.revision ?? 1,
+      questions: needsYouQuestions(item),
+    }));
+}
+
+export interface QuestionDraft {
+  readonly id: CoordinatorNeedsYouItem["id"];
+  readonly expectedRevision: number;
+  readonly answers: readonly CoordinatorNeedsYouAnswer[];
+}
+
+export function reconcileQuestionDraft(
+  item: {
+    readonly id: CoordinatorNeedsYouItem["id"];
+    readonly revision: number;
+    readonly questions: readonly CoordinatorNeedsYouQuestion[];
+  },
+  previous?: QuestionDraft,
+): QuestionDraft {
+  return {
+    id: item.id,
+    expectedRevision: item.revision,
+    answers: item.questions.map((question) => {
+      const prior =
+        previous?.id === item.id
+          ? previous.answers.find((answer) => answer.questionId === question.id)
+          : undefined;
+      const selected =
+        prior?.optionIds.filter((id) => question.options.some((option) => option.id === id)) ?? [];
+      return {
+        questionId: question.id,
+        optionIds: question.multiSelect || selected.length <= 1 ? selected : [],
+        ...(question.allowCustomAnswer !== false && prior?.customText !== undefined
+          ? { customText: prior.customText }
+          : {}),
+      };
+    }),
   };
 }

@@ -6,7 +6,7 @@ import {
   CoordinatorNeedsYouCategory,
   CoordinatorNeedsYouId,
   CoordinatorNeedsYouItem,
-  CoordinatorNeedsYouOption,
+  CoordinatorNeedsYouQuestion,
   CoordinatorNeedsYouPriority,
   CoordinatorNeedsYouStatus,
   CoordinatorVisualDiffArtifact,
@@ -87,7 +87,7 @@ export type CoordinatorVisualArtifactInput = typeof CoordinatorVisualArtifactInp
 const WaitTool = Tool.make("deva_wait", {
   ...sharedQueue,
   description:
-    "Track what a thread waits for. Omit `threadId` for this thread. add: `label`, `kind`, `targetKey`; one open wait per target. resolve: `id`, `status` resolved or cancelled; `wakeOwner` wakes its thread. list: filter by `threadId` and `status`.",
+    "Omit `threadId` for this thread. Add label, kind, targetKey. Resolve by id. wakeOwner wakes its thread.",
   parameters: Schema.Struct({
     action: Schema.Literals(["add", "resolve", "list"]),
     threadId: Schema.optionalKey(ThreadId),
@@ -111,10 +111,13 @@ const WaitTool = Tool.make("deva_wait", {
   .annotate(Tool.Title, "Coordinator waits")
   .annotate(Tool.Destructive, false);
 
+export const OPEN_QUESTION_GUIDANCE =
+  "Question open. Keep working on unblocked tasks. Answers arrive as a human message. Never repeat open questions in chat.";
+
 const NeedsYouTool = Tool.make("deva_needs_you", {
   ...sharedVisualWrite,
   description:
-    'Ask the user for a decision. Omit `threadId` for this thread. add: `title`, `summary`, `category`, optional `options`. `visualArtifact` (html or image) is required for category "ui". dismiss: `id`, optional `humanNote`. list: filter by `threadId`, `status`, `category`.',
+    "Prefer nonblocking questions over AskUserQuestion/ask_question. Secrets use request_secret. Add title, summary, category, options or 1-10 questions. Reuse dedupeKey to update. UI requires html/image visualArtifact.",
   parameters: Schema.Struct({
     action: Schema.Literals(["add", "dismiss", "list"]),
     threadId: Schema.optionalKey(ThreadId),
@@ -123,7 +126,9 @@ const NeedsYouTool = Tool.make("deva_needs_you", {
     summary: Schema.optionalKey(Schema.String),
     category: Schema.optionalKey(CoordinatorNeedsYouCategory),
     priority: Schema.optionalKey(CoordinatorNeedsYouPriority),
-    options: Schema.optionalKey(Schema.Array(CoordinatorNeedsYouOption)),
+    options: Schema.optionalKey(CoordinatorNeedsYouQuestion.fields.options),
+    questions: Schema.optionalKey(Schema.Array(CoordinatorNeedsYouQuestion)),
+    dedupeKey: Schema.optionalKey(TrimmedNonEmptyString),
     allowCustomAnswer: Schema.optionalKey(Schema.Boolean),
     defaultTaken: Schema.optionalKey(Schema.String),
     visualArtifact: Schema.optionalKey(CoordinatorVisualArtifactInput),
@@ -131,8 +136,13 @@ const NeedsYouTool = Tool.make("deva_needs_you", {
     status: Schema.optionalKey(CoordinatorNeedsYouStatus),
   }),
   success: Schema.Union([
-    Schema.Struct({ item: CoordinatorNeedsYouItem }),
+    Schema.Struct({ item: CoordinatorNeedsYouItem, guidance: Schema.optionalKey(Schema.String) }),
     Schema.Struct({ items: Schema.Array(CoordinatorNeedsYouItem) }),
+    Schema.Struct({
+      items: Schema.Array(
+        Schema.Struct({ id: CoordinatorNeedsYouId, title: Schema.String, revision: PositiveInt }),
+      ),
+    }),
   ]),
 })
   .annotate(Tool.Title, "Needs-you items")
@@ -141,7 +151,7 @@ const NeedsYouTool = Tool.make("deva_needs_you", {
 const DecisionTool = Tool.make("deva_decision", {
   ...sharedVisualWrite,
   description:
-    "Keep a ledger of decisions the user can see and override. Omit `threadId` for this thread. log: `title`, `chosenOption`, `rationale`, optional `visualArtifact`. override: `id`, `overrideChoice`, optional `expectedVersion`. list: filter by `threadId`, `status`, `category`.",
+    "Omit `threadId` for this thread. Log title, chosenOption, rationale. Override with id, overrideChoice, `expectedVersion`.",
   parameters: Schema.Struct({
     action: Schema.Literals(["log", "override", "list"]),
     threadId: Schema.optionalKey(ThreadId),

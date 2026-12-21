@@ -489,6 +489,7 @@ const migrationEntries = [
   [170, "PriorityQuotaScheduler", () => import("./Migrations/170_PriorityQuotaScheduler.ts")],
   [171, "DecisionEngine", () => import("./Migrations/171_DecisionEngine.ts")],
   [172, "HierarchyDirectives", () => import("./Migrations/172_HierarchyDirectives.ts")],
+  [173, "DevaQuestions", () => import("./Migrations/173_DevaQuestions.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

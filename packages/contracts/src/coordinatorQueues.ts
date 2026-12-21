@@ -142,6 +142,24 @@ export const CoordinatorNeedsYouOption = Schema.Struct({
 });
 export type CoordinatorNeedsYouOption = typeof CoordinatorNeedsYouOption.Type;
 
+const NeedsYouOptions = Schema.Array(CoordinatorNeedsYouOption).annotate({ identifier: "Options" });
+
+export const CoordinatorNeedsYouQuestion = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  prompt: TrimmedNonEmptyString,
+  options: NeedsYouOptions,
+  multiSelect: Schema.optionalKey(Schema.Boolean),
+  allowCustomAnswer: Schema.optionalKey(Schema.Boolean),
+});
+export type CoordinatorNeedsYouQuestion = typeof CoordinatorNeedsYouQuestion.Type;
+
+export const CoordinatorNeedsYouAnswer = Schema.Struct({
+  questionId: TrimmedNonEmptyString,
+  optionIds: Schema.Array(TrimmedNonEmptyString),
+  customText: Schema.optionalKey(Schema.String),
+});
+export type CoordinatorNeedsYouAnswer = typeof CoordinatorNeedsYouAnswer.Type;
+
 export const CoordinatorNeedsYouItem = Schema.Struct({
   id: CoordinatorNeedsYouId,
   threadId: ThreadId,
@@ -150,7 +168,11 @@ export const CoordinatorNeedsYouItem = Schema.Struct({
   summary: Schema.String,
   category: CoordinatorNeedsYouCategory,
   priority: CoordinatorNeedsYouPriority,
-  options: Schema.Array(CoordinatorNeedsYouOption),
+  options: NeedsYouOptions,
+  questions: Schema.optionalKey(Schema.Array(CoordinatorNeedsYouQuestion)),
+  dedupeKey: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  revision: Schema.optionalKey(PositiveInt),
+  answers: Schema.optionalKey(Schema.Array(CoordinatorNeedsYouAnswer)),
   allowCustomAnswer: Schema.Boolean,
   defaultTaken: Schema.NullOr(Schema.String),
   visualArtifact: Schema.NullOr(CoordinatorVisualArtifact),
@@ -166,6 +188,21 @@ export const CoordinatorNeedsYouItem = Schema.Struct({
   resolvedAt: Schema.NullOr(IsoDateTime),
 });
 export type CoordinatorNeedsYouItem = typeof CoordinatorNeedsYouItem.Type;
+
+export function needsYouQuestions(
+  item: CoordinatorNeedsYouItem,
+): readonly CoordinatorNeedsYouQuestion[] {
+  return (
+    item.questions ?? [
+      {
+        id: item.id,
+        prompt: item.title,
+        options: item.options,
+        allowCustomAnswer: item.allowCustomAnswer,
+      },
+    ]
+  );
+}
 
 export const CoordinatorDecisionItem = Schema.Struct({
   id: CoordinatorDecisionId,
@@ -231,6 +268,29 @@ export const CoordinatorQueuesResolveNeedsYouResult = Schema.Struct({
 });
 export type CoordinatorQueuesResolveNeedsYouResult =
   typeof CoordinatorQueuesResolveNeedsYouResult.Type;
+
+export const CoordinatorQueuesAnswerNeedsYouBatchInput = Schema.Struct({
+  threadId: ThreadId,
+  items: Schema.Array(
+    Schema.Struct({
+      id: CoordinatorNeedsYouId,
+      expectedRevision: Schema.optionalKey(PositiveInt),
+      answers: Schema.optionalKey(Schema.Array(CoordinatorNeedsYouAnswer)),
+      chosenOptionId: Schema.optionalKey(TrimmedNonEmptyString),
+      humanNote: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  steerThread: Schema.optionalKey(Schema.Boolean),
+});
+export type CoordinatorQueuesAnswerNeedsYouBatchInput =
+  typeof CoordinatorQueuesAnswerNeedsYouBatchInput.Type;
+
+export const CoordinatorQueuesAnswerNeedsYouBatchResult = Schema.Struct({
+  items: Schema.Array(CoordinatorNeedsYouItem),
+  decisions: Schema.Array(CoordinatorDecisionItem),
+});
+export type CoordinatorQueuesAnswerNeedsYouBatchResult =
+  typeof CoordinatorQueuesAnswerNeedsYouBatchResult.Type;
 
 export const CoordinatorQueuesDismissNeedsYouInput = Schema.Struct({
   id: CoordinatorNeedsYouId,

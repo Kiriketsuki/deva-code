@@ -33,6 +33,8 @@ import {
 import { RowPressable } from "../../components/ui/RowPressable";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { openQuestionCountsAtom } from "../../state/coordinatorQueues";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
 import { staleThreadRowEnvironmentIdsAtom, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -1668,6 +1670,12 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         ? gt`${{ direct: coordination.directActiveCount }} direct · ${{ nested: coordination.nestedActiveCount }} nested`
         : gt`${{ direct: coordination.directActiveCount }} direct`
       : null;
+  const questionCount = useAtomValue(
+    openQuestionCountsAtom,
+    (counts) => counts.get(scopedThreadKey(thread.environmentId, thread.id)) ?? 0,
+  );
+  const questionLabel =
+    questionCount && !props.preview ? gt`Needs you · ${{ count: questionCount }}` : null;
   const baseAccessibilityLabel = threadListRowAccessibilityLabel(
     {
       title: thread.title,
@@ -1684,6 +1692,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   );
   const rowAccessibilityLabel = [
     baseAccessibilityLabel,
+    questionLabel,
     coordinationBadgeLabel,
     breakdown,
     hostPressure?.title ?? null,
@@ -2455,6 +2464,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   };
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
+  const questionBadge = questionLabel ? (
+    <ThreadCoordinationBadge
+      status="child_needs_attention"
+      label={questionLabel}
+      selected={selected}
+    />
+  ) : null;
   const coordinationBadge =
     !pendingSync && coordinationStatus !== null && coordinationBadgeLabel !== null ? (
       <ThreadCoordinationBadge
@@ -2473,6 +2489,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       />
     ) : null;
   const hasTopTrailing = Boolean(
+    questionBadge ||
     coordinationBadge ||
     delegatedTasksPill ||
     props.hasQueuedMessages ||
@@ -2567,6 +2584,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       topTrailing={
         hasTopTrailing ? (
           <>
+            {questionBadge}
             {coordinationBadge}
             {delegatedTasksPill}
             {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
@@ -2853,6 +2871,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
               />
             ) : null}
           </View>
+          {questionBadge}
           {coordinationBadge}
           {delegatedTasksPill}
           {showPinIndicator ? (

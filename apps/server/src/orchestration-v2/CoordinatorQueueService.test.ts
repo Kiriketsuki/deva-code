@@ -2,7 +2,9 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  resolveMessageEnvelope,
   CommandId,
+  CoordinatorNeedsYouId,
   MessageId,
   ProjectId,
   ProviderInstanceId,
@@ -21,6 +23,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import { createAttachmentId } from "../attachmentStore.ts";
@@ -38,6 +41,7 @@ interface SentCall {
   readonly text: string;
   readonly mode: ThreadManagementService.ThreadManagementSendMode;
   readonly createdBy: string;
+  readonly origin: string;
 }
 
 const makeStubSendResult = (
@@ -126,6 +130,7 @@ const makeHarnessLayer = (options?: {
                   text: input.text,
                   mode: input.mode,
                   createdBy: input.createdBy,
+                  origin: resolveMessageEnvelope(input).origin,
                 },
               ],
             ]);
@@ -567,5 +572,374 @@ it.effect("streams snapshot updates on mutations via subscribe", () =>
     assert.strictEqual(last?.counts.openWaits, 1);
     assert.strictEqual(last?.counts.openNeedsYou, 1);
     assert.isAbove(last!.sequence, first!.sequence);
+  }).pipe(Effect.provide(makeHarnessLayer())),
+);
+
+const batchThread = ThreadId.make("thread-owner-1");
+const question = {
+  id: "exports",
+  prompt: "Which formats?",
+  multiSelect: true,
+  allowCustomAnswer: true,
+  options: [
+    { id: "csv", label: "CSV" },
+    { id: "json", label: "JSON" },
+  ],
+};
+const request = {
+  threadId: batchThread,
+  title: "Export",
+  summary: "Choose formats",
+  category: "product" as const,
+  questions: [question],
+};
+const answer = { questionId: "exports", optionIds: ["json", "csv"], customText: "Include headers" };
+
+it.effect("keeps a draft valid when an identical question is added again", () =>
+  Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const first = yield* service.addNeedsYou(request);
+    const { sequence } = yield* service.getSnapshot();
+    yield* TestClock.adjust("1 second");
+    const repeated = yield* service.addNeedsYou(request);
+    assert.strictEqual(repeated.id, first.id);
+    assert.strictEqual(repeated.revision, 1);
+    assert.strictEqual(repeated.updatedAt, first.updatedAt);
+    assert.strictEqual((yield* service.getSnapshot()).sequence, sequence);
+    const result = yield* service.answerNeedsYouBatch({
+      threadId: batchThread,
+      items: [{ id: first.id, expectedRevision: 1, answers: [answer] }],
+    });
+    assert.strictEqual(result.items[0]?.status, "resolved");
+  }).pipe(Effect.provide(makeHarnessLayer())),
+);
+
+it.effect("keeps same-title batches with different prompts or legacy choices separate", () =>
+  Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const first = yield* service.addNeedsYou(request);
+    const normalized = yield* service.addNeedsYou({
+      ...request,
+      questions: [{ ...question, prompt: "WHICH   formats?" }],
+    });
+    assert.strictEqual(normalized.id, first.id);
+    const other = yield* service.addNeedsYou({
+      ...request,
+      questions: [{ ...question, prompt: "Which backups?" }],
+    });
+    assert.notStrictEqual(other.id, first.id);
+    const legacy = {
+      threadId: batchThread,
+      title: request.title,
+      category: request.category,
+      summary: "",
+    };
+    const csv = yield* service.addNeedsYou({ ...legacy, options: [{ id: "file", label: "CSV" }] });
+    const json = yield* service.addNeedsYou({
+      ...legacy,
+      options: [{ id: "file", label: "JSON" }],
+    });
+    assert.notStrictEqual(csv.id, json.id);
+    const open = yield* service.listNeedsYou({ threadId: batchThread, status: "open" });
+    assert.strictEqual(open.length, 4);
+    assert.deepStrictEqual(
+      open.find((item) => item.id === first.id)?.questions,
+      normalized.questions,
+    );
+  }).pipe(Effect.provide(makeHarnessLayer())),
+);
+
+it.effect("keys a card by its explicit id when the caller gives no dedupe key", () =>
+  Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const legacy = {
+      threadId: batchThread,
+      title: "Choose a provider",
+      category: "other" as const,
+    };
+    const runOne = CoordinatorNeedsYouId.make("quota:t:run-1");
+    const first = yield* service.addNeedsYou({ ...legacy, id: runOne, summary: "Run one" });
+    assert.strictEqual(first.id, runOne);
+    const repeated = yield* service.addNeedsYou({ ...legacy, id: runOne, summary: "Changed" });
+    assert.deepStrictEqual(repeated, first);
+    const runTwo = CoordinatorNeedsYouId.make("quota:t:run-2");
+    const second = yield* service.addNeedsYou({ ...legacy, id: runTwo, summary: "Run two" });
+    assert.strictEqual(second.id, runTwo);
+    const open = yield* service.listNeedsYou({ threadId: batchThread, status: "open" });
+    assert.deepStrictEqual(open.map((item) => item.id).sort(), [runOne, runTwo]);
+  }).pipe(Effect.provide(makeHarnessLayer())),
+);
+
+it.effect(
+  "upserts open questions by thread, rolls back stale batches and sends one human answer",
+  () =>
+    Effect.gen(function* () {
+      const threadId = batchThread;
+      const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+      const recorder = yield* SentCallsRecorder;
+      const first = yield* service.addNeedsYou(request);
+      assert.deepStrictEqual(yield* service.addNeedsYou(request), first);
+      const revised = yield* service.addNeedsYou({
+        ...request,
+        title: " EXPORT ",
+        priority: "high",
+      });
+      assert.strictEqual(first.id, revised.id);
+      assert.strictEqual(revised.revision, 2);
+      assert.strictEqual(revised.priority, "high");
+      const other = yield* service.addNeedsYou({
+        ...request,
+        threadId: ThreadId.make("thread-other"),
+      });
+      assert.notStrictEqual(other.id, first.id);
+      const second = yield* service.addNeedsYou({ ...request, dedupeKey: "stable" });
+      const replacement = yield* service.addNeedsYou({
+        ...request,
+        dedupeKey: "stable",
+        title: "Schedule",
+        questions: [{ id: "time", prompt: "When?", options: [] }],
+      });
+      assert.strictEqual(second.id, replacement.id);
+      const schedule = {
+        id: second.id,
+        answers: [{ questionId: "time", optionIds: [], customText: "Monday" }],
+      };
+      const items = [{ id: first.id, expectedRevision: 2, answers: [answer] }, schedule];
+      const stale = yield* Effect.flip(
+        service.answerNeedsYouBatch({
+          threadId,
+          items: [items[0]!, { ...schedule, expectedRevision: 1 }],
+        }),
+      );
+      assert.strictEqual(stale._tag, "CoordinatorQueueConflictError");
+      assert.deepStrictEqual(yield* service.listDecisions({ threadId }), []);
+      assert.strictEqual((yield* service.listNeedsYou({ threadId, status: "open" })).length, 2);
+      assert.strictEqual((yield* recorder.getCalls).length, 0);
+      const result = yield* service.answerNeedsYouBatch({ threadId, items });
+      assert.deepStrictEqual(
+        result.items.map((i) => i.steerStatus),
+        ["sent", "sent"],
+      );
+      assert.deepStrictEqual(result.items[0]?.answers, [answer]);
+      assert.deepStrictEqual(
+        result.decisions.map((d) => d.sourceNeedsYouId),
+        [first.id, second.id],
+      );
+      assert.strictEqual(result.decisions[0]?.actor, "user");
+      const sent = yield* recorder.getCalls;
+      assert.strictEqual(sent.length, 1);
+      assert.strictEqual(sent[0]?.createdBy, "user");
+      assert.strictEqual(sent[0]?.origin, "human");
+      assert.strictEqual(sent[0]?.mode, "auto");
+      assert.include(sent[0]!.text, `[${first.id} r2] EXPORT`);
+      assert.include(sent[0]!.text, "Which formats?: JSON, CSV; note: Include headers");
+      assert.include(sent[0]!.text, "When?: Monday");
+      assert.notStrictEqual((yield* service.addNeedsYou(request)).id, first.id);
+    }).pipe(Effect.provide(makeHarnessLayer())),
+);
+
+it.effect(
+  "resolves multiple questions and a normalized legacy item without steering when skipped",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+      const recorder = yield* SentCallsRecorder;
+      const structured = yield* service.addNeedsYou({
+        ...request,
+        questions: [question, { id: "schedule", prompt: "How often?", options: [] }],
+      });
+      const legacy = yield* service.addNeedsYou({
+        threadId: batchThread,
+        title: "File type",
+        summary: "",
+        category: "other",
+        options: question.options,
+      });
+      const answers = [answer, { questionId: "schedule", optionIds: [], customText: "Daily" }];
+      const result = yield* service.answerNeedsYouBatch({
+        threadId: batchThread,
+        steerThread: false,
+        items: [
+          { id: structured.id, answers },
+          {
+            id: legacy.id,
+            answers: [{ questionId: legacy.id, optionIds: ["csv"], customText: "UTF-8" }],
+          },
+        ],
+      });
+      assert.deepStrictEqual(result.items[0]?.answers, answers);
+      assert.include(result.decisions[0]!.chosenOption, "How often?: Daily");
+      assert.strictEqual(result.items[1]?.chosenOptionId, "csv");
+      assert.strictEqual(result.items[1]?.humanNote, "UTF-8");
+      assert.strictEqual(result.items[1]?.steerStatus, "skipped");
+      assert.deepStrictEqual(yield* recorder.getCalls, []);
+    }).pipe(Effect.provide(makeHarnessLayer())),
+);
+
+it.effect("delivers a legacy note as one reply to the entire question batch", () =>
+  Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const recorder = yield* SentCallsRecorder;
+    const { id } = yield* service.addNeedsYou({
+      ...request,
+      questions: [question, { id: "schedule", prompt: "How often?", options: [] }],
+    });
+    const humanNote = "Export CSV every Friday";
+    const incomplete = yield* Effect.flip(
+      service.answerNeedsYouBatch({ threadId: batchThread, items: [{ id, humanNote }] }),
+    );
+    assert.strictEqual(incomplete._tag, "CoordinatorQueueValidationError");
+    const { item, decision } = yield* service.resolveNeedsYou({ id, humanNote });
+    assert.strictEqual(item.humanNote, humanNote);
+    assert.strictEqual(decision.chosenOption, `Answer: ${humanNote}`);
+    assert.include((yield* recorder.getCalls)[0]!.text, `Answer: ${humanNote}`);
+  }).pipe(Effect.provide(makeHarnessLayer())),
+);
+
+it.effect("inherits the batch custom answer policy unless a question overrides it", () =>
+  Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const { id } = yield* service.addNeedsYou({
+      ...request,
+      allowCustomAnswer: false,
+      questions: [question, { id: "copy", prompt: "Backup format?", options: question.options }],
+    });
+    const submit = (customText: string) =>
+      service.answerNeedsYouBatch({
+        threadId: batchThread,
+        items: [{ id, answers: [answer, { questionId: "copy", optionIds: ["csv"], customText }] }],
+      });
+    assert.strictEqual(
+      (yield* Effect.flip(submit("Other")))._tag,
+      "CoordinatorQueueValidationError",
+    );
+    assert.strictEqual((yield* submit("")).items[0]?.status, "resolved");
+  }).pipe(Effect.provide(makeHarnessLayer())),
+);
+
+it.effect("reclaims stale pending deliveries and resets the timeout on each claim", () =>
+  Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const recorder = yield* SentCallsRecorder;
+    const { id } = yield* service.addNeedsYou(request);
+    const retry = service.retrySteer({ targetKind: "needs_you", id });
+    const send = service.answerNeedsYouBatch({
+      threadId: batchThread,
+      items: [{ id, answers: [answer] }],
+    });
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(send)));
+    yield* TestClock.adjust("2 minutes");
+    assert.strictEqual((yield* Effect.flip(retry))._tag, "CoordinatorQueueConflictError");
+    yield* TestClock.adjust("1 second");
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(retry)));
+    assert.strictEqual((yield* recorder.getCalls).length, 2);
+    assert.strictEqual((yield* Effect.flip(retry))._tag, "CoordinatorQueueConflictError");
+    yield* TestClock.adjust("121 seconds");
+    const attempts = yield* Effect.all([Effect.exit(retry), Effect.exit(retry)], {
+      concurrency: 2,
+    });
+    assert.strictEqual(attempts.filter(Exit.isSuccess).length, 1);
+    const calls = yield* recorder.getCalls;
+    assert.strictEqual(calls.length, 3);
+    assert.deepStrictEqual(calls[2], calls[0]);
+  }).pipe(
+    Effect.provide(
+      makeHarnessLayer({
+        onSend: (input, index) =>
+          index < 2
+            ? Effect.die(new Error("Crash after claim"))
+            : Effect.succeed(makeStubSendResult(input, RunId.make("run:retry"))),
+      }),
+    ),
+  ),
+);
+
+it.effect("retries the entire failed answer batch from either card only once", () =>
+  Effect.gen(function* () {
+    const threadId = batchThread;
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const recorder = yield* SentCallsRecorder;
+    const first = yield* service.addNeedsYou(request);
+    const second = yield* service.addNeedsYou({ ...request, title: "More" });
+    const result = yield* service.answerNeedsYouBatch({
+      threadId,
+      items: [first, second].map(({ id }) => ({ id, answers: [answer] })),
+    });
+    assert.deepStrictEqual(
+      result.items.map((i) => i.steerStatus),
+      ["failed", "failed"],
+    );
+    const retry = (id: typeof first.id) => service.retrySteer({ targetKind: "needs_you", id });
+    yield* retry(second.id);
+    assert.strictEqual((yield* Effect.flip(retry(first.id)))._tag, "CoordinatorQueueConflictError");
+    const sent = yield* recorder.getCalls;
+    assert.strictEqual(sent.length, 2);
+    assert.deepStrictEqual(sent[0], sent[1]);
+    assert.deepStrictEqual(
+      (yield* service.listNeedsYou({ threadId })).map((i) => i.steerStatus),
+      ["sent", "sent"],
+    );
+  }).pipe(
+    Effect.provide(
+      makeHarnessLayer({
+        onSend: (input, index) =>
+          index === 0
+            ? Effect.fail(
+                new ThreadManagementService.ThreadManagementThreadNotFoundError({
+                  projectId: input.projectId,
+                  threadId: input.threadId,
+                }),
+              )
+            : Effect.succeed(makeStubSendResult(input, RunId.make("run:retry"))),
+      }),
+    ),
+  ),
+);
+
+it.effect("rejects invalid questions and answers before committing any decision", () =>
+  Effect.gen(function* () {
+    const threadId = batchThread;
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    for (const questions of [
+      [question, question],
+      [{ ...question, prompt: " " }],
+      [{ ...question, options: [...question.options, ...question.options] }],
+      Array.from({ length: 11 }, (_, i) => ({ ...question, id: String(i) })),
+    ]) {
+      assert.strictEqual(
+        (yield* Effect.flip(service.addNeedsYou({ ...request, questions })))._tag,
+        "CoordinatorQueueValidationError",
+      );
+    }
+    const { id } = yield* service.addNeedsYou({
+      ...request,
+      questions: [{ ...question, multiSelect: false, allowCustomAnswer: false }],
+    });
+    const valid = { questionId: question.id, optionIds: ["csv"] };
+    for (const answers of [
+      [],
+      [valid, valid],
+      [{ ...valid, questionId: "wrong" }],
+      [{ ...valid, optionIds: ["bad"] }],
+      [{ ...valid, optionIds: answer.optionIds }],
+      [{ ...valid, customText: "Other" }],
+      [{ ...valid, optionIds: [] }],
+    ]) {
+      assert.strictEqual(
+        (yield* Effect.flip(service.answerNeedsYouBatch({ threadId, items: [{ id, answers }] })))
+          ._tag,
+        "CoordinatorQueueValidationError",
+      );
+    }
+    assert.strictEqual(
+      (yield* Effect.flip(
+        service.answerNeedsYouBatch({
+          threadId: ThreadId.make("thread-other"),
+          items: [{ id, answers: [valid] }],
+        }),
+      ))._tag,
+      "CoordinatorQueueValidationError",
+    );
+    assert.deepStrictEqual(yield* service.listDecisions({ threadId }), []);
   }).pipe(Effect.provide(makeHarnessLayer())),
 );

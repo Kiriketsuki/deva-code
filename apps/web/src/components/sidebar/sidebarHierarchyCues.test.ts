@@ -100,6 +100,27 @@ function subagent(
 describe("createSidebarHierarchyCueCache delegated tasks", () => {
   const parentKey = `${ENV}:parent`;
 
+  it("updates parent attention and task badges when a nested task opens or closes questions", () => {
+    const read = createSidebarHierarchyCueCache();
+    const input = {
+      threads: [thread("owner"), thread("parent", "owner"), subagent("task", "parent", "server")],
+      delegatedUnderParent: NO_DELEGATED,
+      now: NOW,
+    };
+    const before = read(input);
+    const open = read({ ...input, openNeedsYouThreadKeys: new Set([`${ENV}:task`]) });
+    expect(open.hierarchyCueByKey.get(parentKey)?.delegatedTaskSummary?.attentionCount).toBe(1);
+    for (const key of [parentKey, `${ENV}:owner`]) {
+      expect(open.coordinationByThreadKey.get(key)).toMatchObject({
+        status: "child_needs_attention",
+        attentionChildCount: 1,
+        totalActiveChildCount: 1,
+        activeChildren: [{ threadKey: `${ENV}:task`, reason: "input" }],
+      });
+    }
+    expect(read(input)).toEqual(before);
+  });
+
   it("groups app-owned tasks under their parent and leaves provider lookups out", () => {
     const read = createSidebarHierarchyCueCache();
     const result = read({

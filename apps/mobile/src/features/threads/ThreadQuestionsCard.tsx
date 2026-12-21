@@ -1,0 +1,292 @@
+import type {
+  CoordinatorSteerDelivery,
+  CoordinatorSteerStatus,
+  ScopedThreadRef,
+} from "@deva/contracts";
+import { useGT } from "gt-react-native";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { Pressable, ScrollView, type ScrollViewInstance, View } from "react-native";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { cn } from "../../lib/cn";
+import { customAnswer, toggleOption } from "./threadQuestions";
+import { useThreadQuestions } from "./useThreadQuestions";
+
+function deliveryLabel(
+  gt: ReturnType<typeof useGT>,
+  status: CoordinatorSteerStatus,
+  delivery: CoordinatorSteerDelivery | null,
+) {
+  if (status === "failed") return gt`Answers saved. Delivery failed.`;
+  if (status === "pending") return gt`Answers saved. Delivery pending.`;
+  if (status !== "sent") return gt`Answers saved without delivery.`;
+  if (delivery === "steered") return gt`Answers sent. Agent kept working.`;
+  if (delivery === "queued") return gt`Answers queued.`;
+  if (delivery === "started" || delivery === "restarted") return gt`Answers sent. Agent resumed.`;
+  return gt`Answers sent.`;
+}
+
+function Action(props: {
+  label: string;
+  disabled?: boolean;
+  primary?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={props.disabled}
+      accessibilityState={{ disabled: !!props.disabled }}
+      className={cn(
+        "min-h-[44px] min-w-[44px] shrink items-center justify-center rounded-full px-3 active:opacity-70",
+        props.primary ? "bg-primary" : "bg-secondary",
+        props.disabled && "opacity-50",
+      )}
+      onPress={props.onPress}
+    >
+      <Text
+        textRole="footnote"
+        className={cn(
+          "text-center font-t3-semibold",
+          props.primary ? "text-primary-foreground" : "text-secondary-foreground",
+        )}
+      >
+        {props.label}
+      </Text>
+    </Pressable>
+  );
+}
+
+function QuestionBody({
+  children,
+  onInputFocusChange,
+  editable,
+  value,
+  onChange,
+}: {
+  children: ReactNode;
+  onInputFocusChange: (focused: boolean) => void;
+  editable: boolean;
+  value: string | undefined;
+  onChange: (text: string) => void;
+}) {
+  const gt = useGT();
+  const scroll = useRef<ScrollViewInstance>(null);
+  const focused = useRef(false);
+  const revealInput = () => {
+    if (focused.current) scroll.current?.scrollToEnd({ animated: false });
+  };
+  const release = useEffectEvent(() => {
+    if (focused.current) onInputFocusChange(false);
+  });
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- An unmounted native input does not report blur to the keyboard owner.
+  useEffect(() => () => release(), []);
+  return (
+    <ScrollView
+      ref={scroll}
+      className="min-h-0 shrink"
+      contentContainerClassName="gap-2 py-2"
+      keyboardShouldPersistTaps="handled"
+      nestedScrollEnabled
+      onLayout={revealInput}
+    >
+      {children}
+      {value !== undefined ? (
+        <AppTextInput
+          accessibilityLabel={gt`Other`}
+          placeholder={gt`Other`}
+          value={value}
+          editable={editable}
+          className="min-h-[44px] rounded-xl px-3 py-2"
+          onChangeText={onChange}
+          onFocus={() => {
+            focused.current = true;
+            onInputFocusChange(true);
+            revealInput();
+          }}
+          onBlur={() => {
+            focused.current = false;
+            onInputFocusChange(false);
+          }}
+        />
+      ) : null}
+    </ScrollView>
+  );
+}
+
+export function ThreadQuestionsCard(
+  props: ScopedThreadRef & {
+    working: boolean;
+    maxHeight: number;
+    onInputFocusChange: (focused: boolean) => void;
+  },
+) {
+  const gt = useGT();
+  const [collapsed, setCollapsed] = useState(false);
+  const {
+    page,
+    index,
+    count,
+    go,
+    change,
+    submit,
+    error,
+    receipt,
+    editable,
+    canSend,
+    canDismiss,
+    canRetry,
+  } = useThreadQuestions(props);
+  if (!page && !receipt) return null;
+  const progress = gt`${{ current: index + 1 }} of ${{ count }}`;
+  const feedback = (
+    <>
+      {receipt ? (
+        <View className="min-h-[44px] flex-row items-center gap-2">
+          <Text accessibilityLiveRegion="polite" textRole="footnote" className="flex-1">
+            {deliveryLabel(gt, receipt.steerStatus, receipt.steerDelivery)}
+          </Text>
+          {receipt.steerStatus === "failed" ? (
+            <Action label={gt`Retry`} disabled={!canRetry} onPress={() => void submit("retry")} />
+          ) : null}
+        </View>
+      ) : null}
+      {error ? (
+        <Text accessibilityRole="alert" textRole="footnote" className="py-1 text-danger-foreground">
+          {error}
+        </Text>
+      ) : null}
+    </>
+  );
+  return (
+    <View
+      className="mx-3 mb-1 overflow-hidden rounded-[20px] border border-border bg-card-alt px-3"
+      style={{ maxHeight: props.maxHeight }}
+    >
+      {!page || collapsed ? feedback : null}
+      {page ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: !collapsed }}
+          onPress={() => setCollapsed(!collapsed)}
+          className="min-h-[44px] flex-row items-center gap-1.5 active:opacity-70"
+        >
+          <Text textRole="footnote" className="font-t3-semibold">{gt`Questions`}</Text>
+          <Text className="rounded-md bg-subtle-strong px-1.5 py-0.5 text-xs tabular-nums">
+            {progress}
+          </Text>
+          <Text className="flex-1 text-right text-xs text-foreground-secondary">
+            {props.working ? gt`Agent still working` : gt`Agent idle`}
+          </Text>
+          <SymbolView
+            name={collapsed ? "chevron.up" : "chevron.down"}
+            size={14}
+            tintColorClassName="accent-foreground-muted"
+          />
+        </Pressable>
+      ) : null}
+      {page && !collapsed ? (
+        <>
+          <QuestionBody
+            key={page.key}
+            onInputFocusChange={props.onInputFocusChange}
+            editable={editable}
+            value={
+              page.question.allowCustomAnswer === false ? undefined : (page.answer.customText ?? "")
+            }
+            onChange={(text) => change(customAnswer(page.question, page.answer, text))}
+          >
+            {feedback}
+            <View className="flex-row flex-wrap items-center gap-1.5">
+              <Text className="font-t3-semibold">{page.question.prompt}</Text>
+              {page.question.multiSelect ? (
+                <Text
+                  textRole="footnote"
+                  className="text-foreground-secondary"
+                >{gt`Choose any`}</Text>
+              ) : null}
+              {page.updated ? (
+                <Text textRole="footnote" className="text-primary-text">{gt`Updated`}</Text>
+              ) : null}
+            </View>
+            {page.item.summary && page.item.summary !== page.question.prompt ? (
+              <Text textRole="footnote" className="text-foreground-secondary">
+                {page.item.summary}
+              </Text>
+            ) : null}
+            <View className="flex-row flex-wrap gap-1.5">
+              {page.question.options.map((option) => {
+                const selected = page.answer.optionIds.includes(option.id);
+                return (
+                  <Pressable
+                    key={option.id}
+                    accessibilityRole={page.question.multiSelect ? "checkbox" : "radio"}
+                    accessibilityState={{ checked: selected, disabled: !editable }}
+                    disabled={!editable}
+                    onPress={() => change(toggleOption(page.question, page.answer, option.id))}
+                    className={cn(
+                      "min-h-[44px] min-w-[44px] max-w-full flex-row items-center gap-1.5 rounded-xl border px-2 py-1 active:opacity-70",
+                      selected ? "border-primary-text bg-primary/15" : "border-border bg-input",
+                    )}
+                  >
+                    <View
+                      className={cn(
+                        "size-4 items-center justify-center border",
+                        page.question.multiSelect ? "rounded" : "rounded-full",
+                        selected ? "border-primary bg-primary" : "border-foreground-muted",
+                      )}
+                    >
+                      {selected ? (
+                        <SymbolView
+                          name="checkmark"
+                          size={12}
+                          tintColorClassName="accent-primary-foreground"
+                        />
+                      ) : null}
+                    </View>
+                    <View className="shrink">
+                      <Text
+                        textRole="footnote"
+                        className={
+                          option.tone === "danger" ? "text-danger-foreground" : "font-t3-medium"
+                        }
+                      >
+                        {option.label}
+                      </Text>
+                      {option.recommended ? (
+                        <Text className="text-xs text-primary-text">{gt`Recommended`}</Text>
+                      ) : null}
+                      {option.description ? (
+                        <Text className="text-xs text-foreground-secondary">
+                          {option.description}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </QuestionBody>
+          <View className="flex-row items-center justify-between gap-1.5 pb-2">
+            <Action
+              label={gt`Dismiss`}
+              disabled={!canDismiss}
+              onPress={() => void submit("dismiss")}
+            />
+            {index > 0 ? <Action label={gt`Back`} onPress={() => go(index - 1)} /> : null}
+            {index + 1 < count ? (
+              <Action primary label={gt`Next`} onPress={() => go(index + 1)} />
+            ) : (
+              <Action
+                primary
+                label={gt`Send answers`}
+                disabled={!canSend}
+                onPress={() => void submit("send")}
+              />
+            )}
+          </View>
+        </>
+      ) : null}
+    </View>
+  );
+}

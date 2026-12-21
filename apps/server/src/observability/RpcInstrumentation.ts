@@ -135,6 +135,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.homeWidgetsApplyEdits]: "homeWidgets",
   [WS_METHODS.coordinatorQueuesSubscribe]: "coordinatorQueues",
   [WS_METHODS.coordinatorQueuesGet]: "coordinatorQueues",
+  [WS_METHODS.coordinatorQueuesAnswerNeedsYouBatch]: "coordinatorQueues",
   [WS_METHODS.coordinatorQueuesResolveNeedsYou]: "coordinatorQueues",
   [WS_METHODS.coordinatorQueuesDismissNeedsYou]: "coordinatorQueues",
   [WS_METHODS.coordinatorQueuesOverrideDecision]: "coordinatorQueues",

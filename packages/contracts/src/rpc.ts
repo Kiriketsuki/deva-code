@@ -539,6 +539,8 @@ import {
   CoordinatorQueuesOverrideDecisionInput,
   CoordinatorQueuesOverrideDecisionResult,
   CoordinatorQueuesQueryInput,
+  CoordinatorQueuesAnswerNeedsYouBatchInput,
+  CoordinatorQueuesAnswerNeedsYouBatchResult,
   CoordinatorQueuesResolveNeedsYouInput,
   CoordinatorQueuesResolveNeedsYouResult,
   CoordinatorQueuesResolveWaitInput,
@@ -858,6 +860,7 @@ export const WS_METHODS = {
   priorityQuotaDismissReroute: "priorityQuota.dismissReroute",
   coordinatorQueuesSubscribe: "coordinatorQueues.subscribe",
   coordinatorQueuesGet: "coordinatorQueues.get",
+  coordinatorQueuesAnswerNeedsYouBatch: "coordinatorQueues.answerNeedsYouBatch",
   coordinatorQueuesResolveNeedsYou: "coordinatorQueues.resolveNeedsYou",
   coordinatorQueuesDismissNeedsYou: "coordinatorQueues.dismissNeedsYou",
   coordinatorQueuesOverrideDecision: "coordinatorQueues.overrideDecision",
@@ -3070,6 +3073,15 @@ const WsCoordinatorQueuesGetRpc = Rpc.make(WS_METHODS.coordinatorQueuesGet, {
   error: Schema.Union([CoordinatorQueueError, EnvironmentAuthorizationError]),
 });
 
+const WsCoordinatorQueuesAnswerNeedsYouBatchRpc = Rpc.make(
+  WS_METHODS.coordinatorQueuesAnswerNeedsYouBatch,
+  {
+    payload: CoordinatorQueuesAnswerNeedsYouBatchInput,
+    success: CoordinatorQueuesAnswerNeedsYouBatchResult,
+    error: Schema.Union([CoordinatorQueueError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsCoordinatorQueuesResolveNeedsYouRpc = Rpc.make(
   WS_METHODS.coordinatorQueuesResolveNeedsYou,
   {
@@ -3449,6 +3461,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsPriorityQuotaApplyRerouteRpc,
   WsPriorityQuotaDismissRerouteRpc,
   WsCoordinatorQueuesGetRpc,
+  WsCoordinatorQueuesAnswerNeedsYouBatchRpc,
   WsCoordinatorQueuesResolveNeedsYouRpc,
   WsCoordinatorQueuesDismissNeedsYouRpc,
   WsCoordinatorQueuesOverrideDecisionRpc,

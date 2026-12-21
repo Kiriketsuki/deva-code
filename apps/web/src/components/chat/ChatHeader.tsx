@@ -29,6 +29,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
+import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { toastManager } from "../ui/toast";
@@ -61,7 +62,6 @@ import type { ThreadCoordinationState } from "@deva/client-runtime/state/thread-
 import { threadConstitutionEnvironment } from "~/state/threadConstitution";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useThreadCoordination } from "../../state/threadCoordination";
-import { Button } from "../ui/button";
 import { DescendantActivityPopover } from "../topology/DescendantActivityPopover";
 import { ThreadConstitutionBadge } from "./ThreadConstitutionBadge";
 import { SwarmHeaderPill } from "./SwarmHeaderPill";
@@ -89,6 +89,8 @@ interface ChatHeaderProps {
   constitutionSummary?: ThreadConstitutionSummary | null | undefined;
   onOpenConstitution?: (() => void) | undefined;
   /** Non-role swarm members, or null when the thread has no swarm board to show. */
+  questionsCount?: number;
+  onOpenQuestions?: () => void;
   swarmWorkerCount?: number | null;
   swarmWorkingCount?: number;
   swarmWaitingCount?: number;
@@ -125,6 +127,8 @@ export const ChatHeader = memo(function ChatHeader({
   templatePicker,
   constitutionSummary,
   onOpenConstitution,
+  questionsCount = 0,
+  onOpenQuestions,
   swarmWorkerCount,
   swarmWorkingCount,
   swarmWaitingCount,
@@ -558,6 +562,13 @@ export const ChatHeader = memo(function ChatHeader({
           onOpenThread={onOpenThread}
         />
       ) : null}
+      {questionsCount > 0 && onOpenQuestions && (
+        <Button variant="outline" size="xs-pill" onClick={onOpenQuestions}>
+          <T>
+            Questions <Var>{questionsCount}</Var>
+          </T>
+        </Button>
+      )}
       {isServerThread && onOpenConstitution !== undefined ? (
         <ThreadConstitutionBadge
           summary={constitutionSummary}

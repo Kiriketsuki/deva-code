@@ -299,6 +299,7 @@ import {
   type SidebarProviderEntry,
   type SidebarSweepAction,
 } from "./sidebar/SidebarThreadRow";
+import { coordinatorQueuesGlobal } from "~/state/coordinatorQueues";
 import { createSidebarHierarchyCueCache } from "./sidebar/sidebarHierarchyCues";
 import { SidebarDelegatedTaskRow } from "./sidebar/SidebarDelegatedTaskRow";
 import {
@@ -1089,6 +1090,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const composerRef = useComposerHandleContext();
+  const openNeedsYouThreadKeys = useAtomValue(coordinatorQueuesGlobal.openNeedsYouThreadKeysAtom);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
@@ -4397,7 +4399,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       coordinationByThreadKey,
                       hierarchyCueByKey,
                       delegatedTasksByParentKey,
-                    } = readSidebarHierarchyCues({ threads, delegatedUnderParent, now: snoozeNow });
+                    } = readSidebarHierarchyCues({
+                      threads,
+                      delegatedUnderParent,
+                      now: snoozeNow,
+                      openNeedsYouThreadKeys,
+                    });
                     const tasksExpanded = (threadKey: string) =>
                       delegatedTaskToggles.get(threadKey) ??
                       autoExpandedTaskParents.includes(threadKey);

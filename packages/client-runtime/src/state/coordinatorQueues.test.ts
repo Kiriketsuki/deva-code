@@ -35,6 +35,8 @@ import type { RpcSession } from "../rpc/session.ts";
 import { createPriorityQuotaAtoms } from "./priorityQuota.ts";
 import type { EnvironmentCatalogState } from "./connections.ts";
 import {
+  openThreadQuestions,
+  reconcileQuestionDraft,
   createCoordinatorQueuesEnvironmentAtoms,
   createCoordinatorQueuesGlobalAtoms,
 } from "./coordinatorQueues.ts";
@@ -431,6 +433,7 @@ describe("coordinatorQueues client-runtime state", () => {
         ]);
       expect((yield* mutate()).map((exit) => exit._tag)).toEqual(["Failure", "Failure", "Failure"]);
       expect(calls).toEqual([]);
+      expect(queues.answerNeedsYouBatch.requiredScopes()).toEqual([AuthOrchestrationOperateScope]);
       expect(queues.resolveNeedsYou.requiredScopes()).toEqual([AuthOrchestrationOperateScope]);
       expect(queues.dismissNeedsYou.requiredScopes()).toEqual([AuthOrchestrationOperateScope]);
       expect(queues.overrideDecision.requiredScopes()).toEqual([AuthOrchestrationOperateScope]);
@@ -471,4 +474,56 @@ describe("coordinatorQueues client-runtime state", () => {
       expect(calls).toEqual(["group", "apply", "dismiss"]);
     }),
   );
+});
+
+it("normalizes legacy questions and keeps only compatible selections across revisions", () => {
+  const item = {
+    id: CoordinatorNeedsYouId.make("ny:1"),
+    threadId: THREAD_A,
+    projectId: null,
+    title: "Format",
+    summary: "Choose one",
+    category: "other",
+    priority: "normal",
+    options: [{ id: "csv", label: "CSV" }],
+    allowCustomAnswer: true,
+    defaultTaken: null,
+    visualArtifact: null,
+    status: "open",
+    chosenOptionId: null,
+    humanNote: null,
+    steerStatus: "none",
+    steerDelivery: null,
+    steerRunId: null,
+    steerError: null,
+    createdAt: "2026-12-01T00:00:00Z",
+    updatedAt: "2026-12-01T00:00:00Z",
+    resolvedAt: null,
+  } as const;
+  const open = openThreadQuestions(
+    [item, { ...item, status: "resolved" }, { ...item, threadId: ThreadId.make("other") }],
+    THREAD_A,
+  );
+  expect(open).toHaveLength(1);
+  const legacy = open[0]!;
+  expect(legacy.questions).toEqual([
+    { id: item.id, prompt: item.title, options: item.options, allowCustomAnswer: true },
+  ]);
+  const draft = reconcileQuestionDraft(legacy);
+  expect(draft.expectedRevision).toBe(1);
+  const revised = {
+    ...legacy,
+    revision: 2,
+    questions: [{ ...legacy.questions[0]!, allowCustomAnswer: false }],
+  };
+  expect(
+    reconcileQuestionDraft(revised, {
+      ...draft,
+      answers: [{ questionId: item.id, optionIds: ["old", "csv"], customText: "other" }],
+    }),
+  ).toEqual({
+    id: item.id,
+    expectedRevision: 2,
+    answers: [{ questionId: item.id, optionIds: ["csv"] }],
+  });
 });

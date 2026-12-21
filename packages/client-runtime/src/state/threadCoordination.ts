@@ -88,6 +88,7 @@ export interface CoordinationThreadLike extends HierarchyThreadLike {
 export interface ResolveThreadCoordinationOptions {
   /** Limit traversal to one root when only a header needs the result. */
   readonly rootKey?: string;
+  readonly openNeedsYouThreadKeys?: ReadonlySet<string> | undefined;
   /** Without it, snoozes are not checked: an unparseable clock would read every snooze as live. */
   readonly now?: string | undefined;
   readonly lastVisitedAtByKey?: Readonly<Record<string, string>> | undefined;
@@ -139,12 +140,13 @@ export function resolveOwnCoordinationRowStatus(
   thread: CoordinationThreadLike,
   threadKey: string,
   lastVisitedAtByKey: Readonly<Record<string, string>> | undefined,
+  openNeedsYouThreadKeys?: ReadonlySet<string>,
 ): ThreadListStatus {
   const lastVisitedAt =
     thread.lastVisitedAt === undefined
       ? lastVisitedAtByKey?.[threadKey]
       : (thread.lastVisitedAt ?? undefined);
-  return resolveThreadListRowStatus({
+  const status = resolveThreadListRowStatus({
     hasPendingApprovals: thread.hasPendingApprovals ?? false,
     hasPendingUserInput: thread.hasPendingUserInput ?? false,
     pendingSubagentRequest: null,
@@ -161,6 +163,7 @@ export function resolveOwnCoordinationRowStatus(
     ...(lastVisitedAt !== undefined ? { lastVisitedAt } : {}),
     ...(thread.source !== undefined ? { source: thread.source } : {}),
   });
+  return !isAttentionRowStatus(status) && openNeedsYouThreadKeys?.has(threadKey) ? "input" : status;
 }
 
 function isSnoozed(thread: CoordinationThreadLike, now: string | undefined): boolean {
@@ -362,8 +365,13 @@ export function resolveThreadCoordinationStates<T extends CoordinationThreadLike
     if (facts.has(key)) continue;
     facts.set(key, {
       thread,
-      ownStatus: resolveOwnCoordinationRowStatus(thread, key, options?.lastVisitedAtByKey),
-      settled: thread.settledOverride === "settled",
+      ownStatus: resolveOwnCoordinationRowStatus(
+        thread,
+        key,
+        options?.lastVisitedAtByKey,
+        options?.openNeedsYouThreadKeys,
+      ),
+      settled: thread.settledOverride === "settled" && !options?.openNeedsYouThreadKeys?.has(key),
       snoozed: isSnoozed(thread, options?.now),
       attentionFallback: thread.pendingSubagentRequest != null ? 1 : 0,
       runningFallback: Math.max(thread.runningSubagentCount ?? 0, thread.remoteWorking ? 1 : 0),
