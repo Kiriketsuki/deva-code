@@ -70,24 +70,52 @@ describe("deriveCompactionProximity", () => {
   });
 });
 
-it("anchors the first warning in each cycle, even with out-of-order reports and failed compaction", () => {
-  const at = (n: number) => DateTime.formatIso(DateTime.makeUnsafe(1000 * n));
-  const providerTurns = [1, 2, 3, 5, 6].map((n) => ({
-    id: ProviderTurnId.make(String(n)),
-    ordinal: n,
-    providerThreadId: ProviderThreadId.make("thread"),
-    nodeId: NodeId.make(String(n)),
-    runAttemptId: null,
-    nativeTurnRef: null,
-    status: "completed" as const,
-    startedAt: null,
-    completedAt: null,
-    tokenUsage: { usedTokens: n === 1 ? 74 : 90, maxTokens: 100, updatedAt: at(n) },
-  }));
+const at = (n: number) => DateTime.formatIso(DateTime.makeUnsafe(1000 * n));
+
+function usageHistory(threads: readonly string[]) {
+  const providerTurns = threads.map((thread, index) => {
+    const n = index + 1;
+    return {
+      id: ProviderTurnId.make(String(n)),
+      ordinal: n,
+      providerThreadId: ProviderThreadId.make(thread),
+      nodeId: NodeId.make(String(n)),
+      runAttemptId: null,
+      nativeTurnRef: null,
+      status: "completed" as const,
+      startedAt: null,
+      completedAt: null,
+      tokenUsage: { usedTokens: n === 1 ? 74 : 90, maxTokens: 100, updatedAt: at(n) },
+    };
+  });
   const rows = providerTurns.map((turn) => {
     const row = v2MessageRow(turn.id, turn.ordinal);
     return { ...row, item: { ...row.item, providerTurnId: turn.id } };
   });
+  return { ...v2Projection, providerTurns: providerTurns.reverse(), visibleTurnItems: rows };
+}
+
+it.each([
+  ["fresh context", ["codex", "codex", "codex-reseed", "codex-reseed"], ["2", "3"]],
+  ["provider switch", ["codex", "codex", "claude", "codex"], ["2", "3", "4"]],
+  ["same provider thread", ["codex", "codex", "codex", "codex"], ["2"]],
+] as const)("marks each context once without a compaction item: %s", (_, threads, expected) => {
+  const markers = deriveCompactionApproachMarkers(usageHistory(threads));
+  expect(markers.map((marker) => marker.turnId)).toEqual(expected);
+});
+
+it("starts another cycle after a provider switch with no usage report", () => {
+  const history = usageHistory(["codex", "codex", "claude", "codex"]);
+  const providerTurns = history.providerTurns.map(({ tokenUsage, ...turn }) =>
+    turn.providerThreadId === "claude" ? turn : { ...turn, tokenUsage },
+  );
+  const markers = deriveCompactionApproachMarkers({ ...history, providerTurns });
+  expect(markers.map((marker) => marker.turnId)).toEqual(["2", "4"]);
+});
+
+it("anchors the first warning in each cycle, even with out-of-order reports and failed compaction", () => {
+  const history = usageHistory(["thread", "thread", "thread", "thread", "thread", "thread"]);
+  const rows = history.visibleTurnItems;
   const row = v2MessageRow("compact", 4);
   if (row.item.type !== "user_message") throw new Error("Expected message fixture");
   const compaction = {
@@ -101,9 +129,8 @@ it("anchors the first warning in each cycle, even with out-of-order reports and 
     },
   };
   const projection = {
-    ...v2Projection,
-    providerTurns: providerTurns.reverse(),
-    visibleTurnItems: [...rows.slice(0, 3), compaction, ...rows.slice(3)],
+    ...history,
+    visibleTurnItems: [...rows.slice(0, 3), compaction, ...rows.slice(4)],
   };
   const markers = deriveCompactionApproachMarkers(projection);
   expect(markers.map((marker) => marker.turnId)).toEqual(["2", "5"]);

@@ -118,28 +118,39 @@ export function deriveCompactionApproachMarkers(
     if (item.runId) byRun.set(item.runId, item.ordinal);
   }
   completions.sort((a, b) => a - b);
-  const reports = turns
+  // A reseed or switch can start a new context without a compaction item. Use history
+  // order for these boundaries, including intervening turns that report no usage.
+  const anchored = turns
     .flatMap((turn) => {
-      if (!turn.tokenUsage) return [];
       const runId = turn.runAttemptId && runs.get(turn.runAttemptId);
       const ordinal = byTurn.get(turn.id) ?? (runId ? byRun.get(runId) : undefined);
-      if (ordinal === undefined) return [];
-      return [{ turn, ordinal, usage: turn.tokenUsage, at: Date.parse(turn.tokenUsage.updatedAt) }];
+      return ordinal === undefined ? [] : [{ turn, ordinal }];
+    })
+    .sort((a, b) => a.ordinal - b.ordinal);
+  let context = 0;
+  const reports = anchored
+    .flatMap(({ turn, ordinal }, index) => {
+      if (turn.providerThreadId !== anchored[index - 1]?.turn.providerThreadId) context++;
+      const usage = turn.tokenUsage;
+      return usage ? [{ turn, ordinal, usage, context, at: Date.parse(usage.updatedAt) }] : [];
     })
     .sort((a, b) => a.at - b.at || a.ordinal - b.ordinal);
   const markers: CompactionApproachMarker[] = [];
   let cycle = 0;
-  let marked = -1;
-  for (const { turn, ordinal, usage, at } of reports) {
-    while (cycle < completions.length && completions[cycle]! <= at) cycle++;
-    if (cycle === marked) continue;
+  const marked = new Set<number>();
+  for (const { turn, ordinal, usage, at, context } of reports) {
+    while (cycle < completions.length && completions[cycle]! <= at) {
+      cycle++;
+      marked.clear();
+    }
+    if (marked.has(context)) continue;
     const pressure = deriveCompactionProximity(usage, {
       ...policy,
       driverKind: drivers.get(turn.providerThreadId) ?? policy.driverKind,
     });
     if (pressure.status !== "ok" || pressure.level === "neutral") continue;
     markers.push({ turnId: turn.id, ordinal, createdAt: usage.updatedAt });
-    marked = cycle;
+    marked.add(context);
   }
   return markers.sort((a, b) => a.ordinal - b.ordinal);
 }
