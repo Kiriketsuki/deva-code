@@ -1,5 +1,5 @@
-import { errorDisplayMessage } from "@deva/client-runtime/errors";
-import { useMessages, T, useGT } from "gt-react-native";
+import { resolveRemotePairingTarget } from "@deva/shared/remote";
+import { T, useGT } from "gt-react-native";
 import { Button } from "../../components/ui/Button";
 import { ListRow } from "../../components/ui/ListRow";
 import * as Dialog from "../../components/ui/Dialog";
@@ -86,13 +86,49 @@ function CloudPairingForm(props: PairingFormProps) {
   );
 }
 
+function validatedPairingInput(pairingUrl: string) {
+  try {
+    const { httpBaseUrl, credential } = resolveRemotePairingTarget({ pairingUrl });
+    const address = new URL(httpBaseUrl);
+    if (address.username || address.password) return null;
+    return { pairingUrl, host: address.origin, code: credential };
+  } catch {
+    return null;
+  }
+}
+
+function readPairingQr(value: string) {
+  try {
+    const raw = value.trim();
+    const pairingUrl = extractPairingUrlFromQrPayload(raw);
+    if (pairingUrl !== raw) {
+      const wrapper = new URL(raw);
+      if (
+        wrapper.host !== "pair" ||
+        !["", "/"].includes(wrapper.pathname) ||
+        wrapper.username ||
+        wrapper.password
+      ) {
+        return null;
+      }
+    }
+    // The resolver also accepts manually entered addresses and discards their paths.
+    const url = new URL(pairingUrl);
+    if (!["/pair", "/pair/"].includes(url.pathname) || url.username || url.password) return null;
+    const hosts = url.searchParams.getAll("host");
+    if (hosts.length > 1 || (hosts.length === 1 && !hosts[0]?.trim())) return null;
+    return validatedPairingInput(pairingUrl);
+  } catch {
+    return null;
+  }
+}
+
 function PairingForm({
   routePairingUrl,
   routeFor,
   linked,
   account,
 }: PairingFormProps & { readonly account?: "loading" | "signed-in" | "signed-out" }) {
-  const m = useMessages();
   const gt = useGT();
   const { connectionPairingUrl, onChangeConnectionPairingUrl, onConnectPress } =
     useRemoteConnections();
@@ -122,16 +158,22 @@ function PairingForm({
       mountedRef.current = false;
     };
   }, []);
-  const [scannerLocked, setScannerLocked] = useState(false);
+  // A second frame can arrive before React unmounts the camera.
+  const scannerLocked = useRef(false);
   const showSignIn = account === "signed-out" || account === "loading";
   const signInFirst = showSignIn && !routeFor && !routePairingUrl;
-  // Wait for a tap when sign-in comes first, and park the camera after a good scan.
+  // Wait for a tap when sign-in comes first or after a scan.
   const [scannerPaused, setScannerPaused] = useState(signInFirst);
-  const cameraActive = cameraPermission?.granted === true && screenFocused && !scannerPaused;
+  const cameraActive =
+    cameraPermission?.granted === true && screenFocused && !scannerPaused && !connecting;
 
   const headerIconColor = useUniwindTheme()["--color-icon"];
 
-  const connectDisabled = connecting || hostInput.trim().length === 0;
+  const pairingUrl =
+    !connecting && hostInput.trim() && codeInput.trim()
+      ? validatedPairingInput(buildPairingUrl(hostInput, codeInput))?.pairingUrl
+      : undefined;
+  const connectDisabled = !pairingUrl;
 
   const clearError = () => {
     setSubmitError(null);
@@ -154,10 +196,17 @@ function PairingForm({
     clearError();
   };
 
+  const resumeScanner = () => {
+    if (!mountedRef.current || !navigation.isFocused()) return;
+    scannerLocked.current = false;
+    setScannerPaused(false);
+  };
+
   const handleScanPress = async () => {
     const permission = await requestCameraPermission();
+    if (!mountedRef.current || !navigation.isFocused()) return;
     if (permission.granted) {
-      setScannerPaused(false);
+      resumeScanner();
       return;
     }
     if (permission.canAskAgain) return;
@@ -172,36 +221,31 @@ function PairingForm({
   };
 
   const handleQrScan = ({ data }: { readonly data: string }) => {
-    if (scannerLocked) {
+    if (scannerLocked.current || !mountedRef.current || !cameraActive || !navigation.isFocused())
       return;
-    }
-
-    setScannerLocked(true);
-
-    try {
-      const pairingUrl = extractPairingUrlFromQrPayload(data);
-      const { host, code } = parsePairingUrl(pairingUrl);
-      setHostInput(host);
-      setCodeInput(code);
-      onChangeConnectionPairingUrl(pairingUrl);
-      setScannerPaused(true);
-      setScannerLocked(false);
-    } catch (error) {
+    scannerLocked.current = true;
+    setScannerPaused(true);
+    const scan = readPairingQr(data);
+    if (!scan) {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       Dialog.alert(
         gt`Invalid QR code`,
-        error instanceof Error
-          ? (errorDisplayMessage(error, m) ?? error.message)
-          : gt`Scanned QR code was not recognized.`,
+        gt`Scan the pairing QR code in Settings → Sharing & access on your computer, or enter the address and code.`,
+        [
+          { text: gt`Enter manually`, style: "cancel" },
+          { text: gt`Scan again`, onPress: resumeScanner },
+        ],
       );
-      setTimeout(() => {
-        setScannerLocked(false);
-      }, 600);
+      return;
     }
+    clearError();
+    setHostInput(scan.host);
+    setCodeInput(scan.code);
+    onChangeConnectionPairingUrl(scan.pairingUrl);
   };
 
   const handleSubmit = async () => {
-    const pairingUrl = buildPairingUrl(hostInput, codeInput);
+    if (!pairingUrl) return;
     setOwnAttempt(true);
     setSubmitError(null);
     setIsSubmitting(true);
