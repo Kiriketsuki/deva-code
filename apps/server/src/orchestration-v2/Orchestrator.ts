@@ -294,6 +294,17 @@ function formatQuestionReplyText(
   return (typeof answer === "string" ? resolve(answer) : answer.map(resolve).join(", ")).trim();
 }
 
+/** Writes the hierarchy trust marker. A field that was never set stays absent. */
+const hierarchyTrustFields = (
+  thread: { readonly hierarchyParentTrusted?: boolean | undefined },
+  trusted: boolean,
+): { readonly hierarchyParentTrusted?: boolean } =>
+  trusted
+    ? { hierarchyParentTrusted: true }
+    : thread.hierarchyParentTrusted === undefined
+      ? {}
+      : { hierarchyParentTrusted: false };
+
 export class OrchestratorDispatchError extends Schema.TaggedError<OrchestratorDispatchError>()(
   "OrchestratorDispatchError",
   {
@@ -4896,6 +4907,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const hierarchyParentThreadId = pairedOwnerId ?? command.hierarchyParentThreadId ?? null;
     const hierarchyRole = answerer ? "answerer" : (command.hierarchyRole ?? null);
+    // A launch makes a trusted edge. A linked launch does so only under a thread of its own link.
+    const linkedParent =
+      hierarchyParentThreadId === null || command.linkOrigin === undefined
+        ? null
+        : yield* findThread(hierarchyParentThreadId);
+    const creationEdgeTrusted =
+      hierarchyParentThreadId !== null &&
+      (command.linkOrigin === undefined ||
+        linkedParent?.linkOrigin?.sessionId === command.linkOrigin.sessionId);
     const constitution = answerer
       ? {
           ...command.constitution,
@@ -5021,6 +5041,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? {}
         : { launchedByThreadId: command.launchedByThreadId }),
       ...(hierarchyParentThreadId === null ? {} : { hierarchyParentThreadId }),
+      ...(creationEdgeTrusted ? { hierarchyParentTrusted: true } : {}),
       ...(hierarchyRole === null ? {} : { hierarchyRole }),
       activeProviderThreadId: null,
       pullRequests:
@@ -6380,8 +6401,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : command.parentThreadId;
           const nextRole =
             command.role === undefined ? (thread.hierarchyRole ?? null) : command.role;
+          // Only a parent change by the user or a launch makes an edge that grants authority.
+          const parentChanged = nextParent !== (thread.hierarchyParentThreadId ?? null);
+          const trusted = parentChanged
+            ? nextParent !== null && command.createdBy === "user"
+            : thread.hierarchyParentTrusted === true;
           return {
             ...thread,
+            ...hierarchyTrustFields(thread, trusted),
             ...(command.parentThreadId === undefined && thread.hierarchyParentThreadId === undefined
               ? {}
               : { hierarchyParentThreadId: nextParent }),
@@ -19041,13 +19068,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
           return null;
         });
+        // True when every edge from `from` up to `to` was trusted, so the promoted edge stays trusted.
+        const trustedHierarchyPath = Effect.fnUntraced(function* (
+          from: ThreadId,
+          to: ThreadId | null,
+        ): Effect.fn.Return<boolean, OrchestratorV2Error> {
+          let current = from;
+          for (let depth = 0; to !== null && current !== to && depth < 64; depth += 1) {
+            const step = yield* findThread(current);
+            if (step?.hierarchyParentTrusted !== true || step.hierarchyParentThreadId == null) {
+              return false;
+            }
+            current = step.hierarchyParentThreadId;
+          }
+          return to !== null && current === to;
+        });
         for (const childId of [...hierarchyChildIdSet].toSorted()) {
           const child = promotedThreads.get(childId) ?? (yield* findThread(childId));
           if (child === null || child.deletedAt !== null) continue;
           const currentParent = child.hierarchyParentThreadId ?? null;
           if (currentParent === null || !deletedThreadIds.has(currentParent)) continue;
           const promotedParent = yield* resolveLiveListedHierarchyAncestor(currentParent);
-          promotedThreads.set(childId, { ...child, hierarchyParentThreadId: promotedParent });
+          const trusted =
+            child.hierarchyParentTrusted === true &&
+            (yield* trustedHierarchyPath(currentParent, promotedParent));
+          promotedThreads.set(childId, {
+            ...child,
+            ...hierarchyTrustFields(child, trusted),
+            hierarchyParentThreadId: promotedParent,
+          });
         }
 
         // Promote surviving child sub-groups of any group emptied by this deletion.

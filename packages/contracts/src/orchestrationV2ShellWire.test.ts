@@ -17,6 +17,10 @@ import {
 import { PROJECT_SHELL_WIRE_POLICY, THREAD_SHELL_WIRE_POLICY } from "./orchestrationV2ShellWire.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
+const { hierarchyParentTrusted: _trusted, ...olderShellFields } = OrchestrationV2ThreadShell.fields;
+const decodeOlderShell = Schema.decodeUnknownSync(Schema.Struct(olderShellFields));
+const encodeShell = Schema.encodeSync(OrchestrationV2ThreadShell);
+
 const encodeHttp = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ShellHttpSnapshot));
 const decodeHttp = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationV2ShellHttpSnapshot));
 const encodeStreamItem = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ShellStreamItem));
@@ -621,6 +625,7 @@ describe("compact shell wire codec", () => {
     const plain = makeFullThreadShell("thread:topology-plain");
     const child = makeFullThreadShell("thread:topology-child", {
       hierarchyParentThreadId: parentId,
+      hierarchyParentTrusted: true,
       hierarchyRole: "build",
       group: { id: "sub-group", name: "Sub", parentGroupId: "root-group" },
     });
@@ -639,9 +644,15 @@ describe("compact shell wire codec", () => {
     expect("hierarchyRole" in wire.threads[0]!).toBe(false);
     expect(wire.threads[1]?.hierarchyParentThreadId).toBe(parentId);
     expect(wire.threads[1]?.hierarchyRole).toBe("build");
+    expect("hierarchyParentTrusted" in wire.threads[0]!).toBe(false);
+    expect(wire.threads[1]?.hierarchyParentTrusted).toBe(true);
 
     const decoded = decodeHttp(wire);
     expect(decoded).toEqual(snapshot);
+    // A client built before the trust marker existed still decodes the shell and drops the field.
+    const olderShell = decodeOlderShell(encodeShell(child));
+    expect(olderShell.hierarchyParentThreadId).toBe(parentId);
+    expect("hierarchyParentTrusted" in olderShell).toBe(false);
     expect(decodePatch({ hierarchyParentThreadId: parentId, hierarchyRole: "orch" })).toEqual({
       hierarchyParentThreadId: parentId,
       hierarchyRole: "orch",

@@ -124,6 +124,9 @@ it.effect("an import writes the conversation as imported history, once", () =>
       const projection = yield* projections.getThreadProjection(first.threadId);
       assert.equal(projection.thread.historyOrigin, "v1_import");
       assert.deepEqual(projection.thread.linkOrigin, request.linkOrigin);
+      // An import makes no hierarchy edge, so it grants no Owner authority (issue 147).
+      assert.isUndefined(projection.thread.hierarchyParentThreadId);
+      assert.isUndefined(projection.thread.hierarchyParentTrusted);
       assert.deepEqual(
         projection.messages
           .filter((message) => message.runId === null)

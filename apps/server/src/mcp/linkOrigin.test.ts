@@ -543,7 +543,8 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       assert.equal(optOutRead.thread.hierarchyRole, "ops");
 
       // deva_thread_organize set_hierarchy sets parent & role, updates role independently, and detaches with null.
-      const setHierarchyResult = yield* call(agent(true), "deva_thread_organize", {
+      // An agent does not change a parent (issue 147), so an outside client does here.
+      const setHierarchyResult = yield* call(claudeCode, "deva_thread_organize", {
         threadId: launchedRootOptOut,
         action: "set_hierarchy",
         parentThreadId: launchedDefaultChild,
@@ -563,7 +564,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       );
       assert.equal(organizedEntry?.hierarchyParentThreadId, launchedDefaultChild);
       assert.equal(organizedEntry?.hierarchyRole, "review");
-      yield* call(agent(true), "deva_thread_organize", {
+      yield* call(claudeCode, "deva_thread_organize", {
         threadId: launchedRootOptOut,
         action: "set_hierarchy",
         parentThreadId: null,

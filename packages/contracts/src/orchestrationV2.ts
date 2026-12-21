@@ -646,6 +646,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   launchedByThreadId: Schema.optional(ThreadId),
   hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  /** Only the server sets this, when a launch or the user made the hierarchy edge. */
+  hierarchyParentTrusted: Schema.optional(Schema.Boolean),
   hierarchyRole: Schema.optional(LenientThreadHierarchyRole),
   /** Per-thread settle override. Absent: the role default applies. */
   settlePolicy: Schema.optional(LenientThreadSettlePolicy),
@@ -2783,6 +2785,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   priority: Schema.optional(Schema.NullOr(ThreadPriority)),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  /** Only the server sets this, when a launch or the user made the hierarchy edge. */
+  hierarchyParentTrusted: Schema.optional(Schema.Boolean),
   hierarchyRole: Schema.optional(LenientThreadHierarchyRole),
   /** Per-thread settle override. Absent: the role default applies. */
   settlePolicy: Schema.optional(LenientThreadSettlePolicy),
@@ -2882,6 +2886,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   priority: OrchestrationV2ThreadShell.fields.priority,
   group: OrchestrationV2ThreadShell.fields.group,
   hierarchyParentThreadId: OrchestrationV2ThreadShell.fields.hierarchyParentThreadId,
+  hierarchyParentTrusted: OrchestrationV2ThreadShell.fields.hierarchyParentTrusted,
   hierarchyRole: OrchestrationV2ThreadShell.fields.hierarchyRole,
   settlePolicy: OrchestrationV2ThreadShell.fields.settlePolicy,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
@@ -3719,6 +3724,8 @@ export const OrchestrationV2Command = Schema.Union([
     parentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
     role: Schema.optional(Schema.NullOr(ThreadHierarchyRole)),
     expectedParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+    /** The server sets this from the authenticated session. Only a user parent change is trusted. */
+    createdBy: Schema.optional(OrchestrationV2Actor),
   }),
   Schema.Struct({
     /** Replaces the thread's tool switches; the next turn starts a session with them. */

@@ -174,15 +174,67 @@ it.effect("thread callers edit only descendant constitutions and read-only roles
     const child = ThreadId.make("thread:child");
     const sibling = ThreadId.make("thread:sibling");
     const reviewer = ThreadId.make("thread:reviewer");
-    const shellOf = (id: ThreadId, parentThreadId: ThreadId | null = null) => {
+    const fork = ThreadId.make("thread:fork");
+    const forkOfChild = ThreadId.make("thread:fork-of-child");
+    const subagent = ThreadId.make("thread:subagent");
+    const cycleA = ThreadId.make("thread:cycle-a");
+    const cycleB = ThreadId.make("thread:cycle-b");
+    const shellOf = (
+      id: ThreadId,
+      parentThreadId: ThreadId | null = null,
+      extra: {
+        readonly relationshipToParent?: "fork" | "subagent";
+        readonly hierarchyParentThreadId?: ThreadId;
+      } = {},
+    ) => {
       const shell = McpToolAccessTestkit.liveThreadShell(id);
-      return { ...shell, lineage: { ...shell.lineage, parentThreadId } };
+      return {
+        ...shell,
+        lineage: {
+          ...shell.lineage,
+          parentThreadId,
+          relationshipToParent: extra.relationshipToParent ?? null,
+        },
+        hierarchyParentThreadId: extra.hierarchyParentThreadId ?? null,
+        // The stub edges stand for launch edges, which the server marks trusted.
+        hierarchyParentTrusted: extra.hierarchyParentThreadId !== undefined,
+      };
     };
+    // A chain longer than the walk's depth cap ends at the Orch, out of reach.
+    const deep = Array.from({ length: 70 }, (_, index) => ThreadId.make(`thread:deep-${index}`));
+    // A corrupt cycle where the target points at the caller, but the way back is longer than the
+    // walk's depth cap. Exhaustion must not count as "no mutual descent".
+    const loopCaller = ThreadId.make("thread:loop-caller");
+    const loopTarget = ThreadId.make("thread:loop-target");
+    const loop = Array.from({ length: 65 }, (_, index) => ThreadId.make(`thread:loop-${index}`));
     const shells = new Map([
       [orch, shellOf(orch)],
       [child, shellOf(child, orch)],
       [sibling, shellOf(sibling)],
       [reviewer, shellOf(reviewer, orch)],
+      // A fork is not a child of its source. It inherits the source's hierarchy parent.
+      [fork, shellOf(fork, orch, { relationshipToParent: "fork" })],
+      [
+        forkOfChild,
+        shellOf(forkOfChild, child, {
+          relationshipToParent: "fork",
+          hierarchyParentThreadId: orch,
+        }),
+      ],
+      // A subagent always belongs to its lineage parent.
+      [
+        subagent,
+        shellOf(subagent, orch, {
+          relationshipToParent: "subagent",
+          hierarchyParentThreadId: sibling,
+        }),
+      ],
+      [cycleA, shellOf(cycleA, null, { hierarchyParentThreadId: cycleB })],
+      [cycleB, shellOf(cycleB, null, { hierarchyParentThreadId: cycleA })],
+      ...deep.map((id, index) => [id, shellOf(id, deep[index + 1] ?? orch)] as const),
+      [loopCaller, shellOf(loopCaller, loop[0]!)],
+      ...loop.map((id, index) => [id, shellOf(id, loop[index + 1] ?? loopTarget)] as const),
+      [loopTarget, shellOf(loopTarget, loopCaller)],
     ]);
     const database = NodeSqliteClient.layer({ filename: ":memory:" });
     const settings = ServerSettings.layerTest({
@@ -195,6 +247,7 @@ it.effect("thread callers edit only descendant constitutions and read-only roles
     );
     const threadManagementLayer = Layer.succeed(ThreadManagement.ThreadManagementService, {
       getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
+      // No thread has a stored hierarchy change, so every parent edge counts as launched.
       getThreadRecords: (id: ThreadId) =>
         Effect.succeed(McpToolAccessTestkit.idleThreadProjection(shells.get(id)!)),
       getProjectThreadRecords: (input: { readonly threadId: ThreadId }) =>
@@ -242,6 +295,7 @@ it.effect("thread callers edit only descendant constitutions and read-only roles
       const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
       const user = { kind: "user" } as const;
       yield* constitutions.update({ threadId: orch, threadRole: "orch" }, user);
+      yield* constitutions.update({ threadId: loopCaller, threadRole: "orch" }, user);
       yield* constitutions.update({ threadId: reviewer, threadRole: "reviewer" }, user);
       yield* constitutions.update(
         { threadId: child, threadRole: "worker", customRoleId: "release-lead" },
@@ -270,6 +324,24 @@ it.effect("thread callers edit only descendant constitutions and read-only roles
       const unrelated = yield* call(orch, "update", { threadId: sibling, threadDoc: "Injected." });
       expect(unrelated.isFailure).toBe(true);
       expect(JSON.stringify(unrelated.result)).toContain("does not descend");
+
+      // Issue 147: the walk follows the effective parent, as hierarchy broadcasts do.
+      for (const [target, allowed] of [
+        [fork, false],
+        [forkOfChild, true],
+        [subagent, true],
+        [cycleA, false],
+        [deep[0]!, false],
+      ] as const) {
+        const result = yield* call(orch, "update", { threadId: target, threadDoc: "Notes." });
+        expect(result.isFailure, target).toBe(!allowed);
+      }
+      expect((yield* call(orch, "update", { threadId: deep[10]!, threadDoc: "x" })).isFailure).toBe(
+        false,
+      );
+      const longCycle = yield* call(loopCaller, "update", { threadId: loopTarget, threadDoc: "x" });
+      expect(longCycle.isFailure).toBe(true);
+      expect(JSON.stringify(longCycle.result)).toContain("does not descend");
 
       // F4: the gate refuses a write tool to a read-only reviewer, even on its own thread.
       const readOnly = yield* call(reviewer, "update", { threadId: reviewer, threadDoc: "x" });

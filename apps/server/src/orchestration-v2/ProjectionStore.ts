@@ -2533,6 +2533,9 @@ export function threadShellFromProjection(
     ...(projection.thread.hierarchyParentThreadId == null
       ? {}
       : { hierarchyParentThreadId: projection.thread.hierarchyParentThreadId }),
+    ...(projection.thread.hierarchyParentTrusted === undefined
+      ? {}
+      : { hierarchyParentTrusted: projection.thread.hierarchyParentTrusted }),
     ...(projection.thread.hierarchyRole == null
       ? {}
       : { hierarchyRole: projection.thread.hierarchyRole }),
@@ -2833,6 +2836,9 @@ function shellFromState(input: {
     ...(input.state.thread.hierarchyParentThreadId == null
       ? {}
       : { hierarchyParentThreadId: input.state.thread.hierarchyParentThreadId }),
+    ...(input.state.thread.hierarchyParentTrusted === undefined
+      ? {}
+      : { hierarchyParentTrusted: input.state.thread.hierarchyParentTrusted }),
     ...(input.state.thread.hierarchyRole == null
       ? {}
       : { hierarchyRole: input.state.thread.hierarchyRole }),

@@ -123,6 +123,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
   priority: "keep",
   group: "keep",
   hierarchyParentThreadId: "keep",
+  hierarchyParentTrusted: "keep",
   hierarchyRole: "keep",
   settlePolicy: "keep",
   toolOverrides: "keep",

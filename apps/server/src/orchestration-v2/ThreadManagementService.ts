@@ -148,6 +148,9 @@ export function withCreationProvenance(
     case "thread.merge_back":
     case "delegated_task.request":
       return { ...command, ...actorProvenance };
+    case "thread.hierarchy.set":
+      // The session decides who moved the thread, so a forged actor never marks an edge trusted.
+      return { ...command, createdBy: provenance.createdBy };
     default:
       return command;
   }
