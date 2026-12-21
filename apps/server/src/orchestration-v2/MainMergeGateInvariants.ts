@@ -26,7 +26,7 @@ export interface GateInvariantResult extends MainMergeInvariantResult {
  * branch protection. GitHub refuses the merge in each case, so an approval cannot help.
  * `unstable`, `has_hooks` and `draft` stay policy failures.
  */
-export const NOT_READY_MERGEABLE_STATES: ReadonlySet<string> = new Set([
+const NOT_READY_MERGEABLE_STATES: ReadonlySet<string> = new Set([
   "unknown",
   "behind",
   "blocked",
