@@ -1,3 +1,4 @@
+import { MoneyManager } from "./MoneyManager";
 import {
   backgroundCompactionDescription,
   handheldCompactionEnabledDescription,
@@ -240,6 +241,14 @@ export function AutoSettleSettingsRows(props: {
 
   return (
     <View className="gap-6">
+      {!projectSelected &&
+      selectedTargets.some((e) => e.serverConfig.environment.capabilities.moneyManager) ? (
+        <SettingsSection title={gt`Money Manager`}>
+          {selectedTargets.map((e) => (
+            <MoneyManager key={e.environmentId} environmentId={e.environmentId} label={e.label} />
+          ))}
+        </SettingsSection>
+      ) : null}
       {!projectSelected ? (
         <SettingsSection title={gt`Usage limits`}>
           <SettingsSwitchRow

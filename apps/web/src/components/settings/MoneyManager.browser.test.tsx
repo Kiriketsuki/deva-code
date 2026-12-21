@@ -1,0 +1,41 @@
+import type { MoneySummary } from "@deva/contracts";
+import { expect, it, vi } from "vite-plus/test";
+import { MoneyPanel } from "./MoneyPanel";
+const data: MoneySummary = {
+  total: 5,
+  hour: 1,
+  metered: true,
+  unpriced: 0,
+  polling: false,
+  balances: [],
+  rows: [{ group: "model", name: "example-model", usd: 5 }],
+  statuses: [
+    {
+      scope: "global",
+      id: "g",
+      target: "global",
+      period: "daily",
+      limit: 5,
+      spent: 5,
+      thresholds: [75, 90],
+      warning: 90,
+      hard: true,
+      blocked: true,
+      override: false,
+    },
+  ],
+};
+
+import { render } from "../../../test/render";
+it("allows a human to grant one turn only when settings are writable", async () => {
+  const save = vi.fn();
+  const panel = (writable: boolean) => (
+    <MoneyPanel pending={false} failed={false} writable={writable} data={data} save={save} />
+  );
+  await using screen = await render(panel(false));
+  expect(screen.container.textContent).toContain("Budget exhausted");
+  expect(screen.container.textContent).not.toContain("Allow one human turn");
+  await screen.rerender(panel(true));
+  await screen.locator.getByRole("button", { name: "Allow one human turn" }).click();
+  expect(save).toHaveBeenCalledWith({ type: "override", id: "g", enabled: true });
+});

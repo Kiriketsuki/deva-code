@@ -1,3 +1,4 @@
+import { MoneyManager } from "./MoneyManager";
 import { thrownErrorMessage } from "@deva/client-runtime/errors";
 
 import { useAtomValue } from "@effect/atom-react";
@@ -2225,6 +2226,16 @@ export function ThreadsSettingsPanel() {
 
   return (
     <SettingsPageContainer>
+      {!isProjectScope &&
+      connectedEnvironments.some((e) => e.serverConfig?.environment.capabilities.moneyManager) ? (
+        <SettingsSection id="money-manager" title={gt`Money Manager`}>
+          {connectedEnvironments.map((e) => (
+            <div key={e.environmentId} className="p-4">
+              <MoneyManager environmentId={e.environmentId} label={e.label} />
+            </div>
+          ))}
+        </SettingsSection>
+      ) : null}
       <SettingsSection id="new-projects" title={gt`New projects`}>
         <SettingsRow
           serverScoped
