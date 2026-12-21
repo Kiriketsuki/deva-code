@@ -2,8 +2,6 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   BUILT_IN_THEMES,
   T3_CHAT_THEME,
-  T3_CODE_LIGHT_THEME_COLORS,
-  T3_CODE_DARK_THEME_COLORS,
   MOBILE_THEME_IDS,
   getThemeColorsForAppearance,
 } from "@deva/shared/themePalettes";
@@ -11,13 +9,17 @@ import {
   readDefaultMobileThemeVariables,
   readGeneratedMobileThemeVariables,
 } from "./mobileTheme.test-support";
+import { CHRYSAKI_PALETTES } from "./chrysaki";
+import { resolveMobileLook } from "./mobileLook";
 import { getMobileThemeRuntimeVariables } from "./mobileThemeVariables";
 
 import {
   createMobileThemeVariables,
   DEFAULT_MOBILE_THEME_ID,
   flattenThemeColor,
+  getMobileThemePreviewColors,
   getMobileThemeVariables,
+  MOBILE_THEME_OPTIONS,
   resolveMobileThemeIds,
   themeColorWithAlpha,
   themeColorToNativeColor,
@@ -52,14 +54,27 @@ describe("mobile themes", () => {
     );
   });
 
-  it.each(MOBILE_THEME_IDS)("uses the web color roles for %s in both appearances", (themeId) => {
+  it("uses Chrysaki for the saved default and both of its previews", () => {
+    expect(MOBILE_THEME_OPTIONS.find(({ id }) => id === DEFAULT_MOBILE_THEME_ID)?.label).toBe(
+      "Chrysaki",
+    );
+    for (const appearance of ["light", "dark"] as const) {
+      const variables = readDefaultMobileThemeVariables(appearance);
+      const preview = getMobileThemePreviewColors(DEFAULT_MOBILE_THEME_ID, appearance);
+      expect(variables["--color-screen"]).toBe(appearance === "dark" ? "#161821" : "#f0f1f5");
+      expect(variables["--color-prominent-action"]).toBe("#14664e");
+      expect(variables["--color-prominent-action-foreground"]).toBe("#ffffff");
+      expect(preview.canvas).toBe(variables["--color-screen"]);
+      expect(preview.messageAction).toBe(variables["--color-primary"]);
+    }
+  });
+
+  it.each(MOBILE_THEME_IDS)("uses palette roles for %s in both appearances", (themeId) => {
     for (const appearance of ["light", "dark"] as const) {
       const theme = BUILT_IN_THEMES.find((candidate) => candidate.id === themeId);
       const colors = theme
         ? getThemeColorsForAppearance(theme, appearance)!
-        : appearance === "dark"
-          ? T3_CODE_DARK_THEME_COLORS
-          : T3_CODE_LIGHT_THEME_COLORS;
+        : CHRYSAKI_PALETTES[appearance];
       const variables =
         themeId === DEFAULT_MOBILE_THEME_ID
           ? readDefaultMobileThemeVariables(appearance)
@@ -81,11 +96,7 @@ describe("mobile themes", () => {
         themeColorToNativeColor(colors.sidebarForeground),
       );
       expect(variables["--color-primary"]).toBe(themeColorToNativeColor(colors.messageAction));
-      if (themeId !== DEFAULT_MOBILE_THEME_ID) {
-        expect(variables["--color-user-bubble"]).toBe(
-          themeColorToNativeColor(colors.messageSurface),
-        );
-      }
+      expect(variables["--color-user-bubble"]).toBe(themeColorToNativeColor(colors.messageSurface));
       expect(
         contrastRatio(variables["--color-foreground"], variables["--color-screen"]),
       ).toBeGreaterThanOrEqual(4.5);
@@ -194,7 +205,11 @@ describe("mobile themes", () => {
     }
   });
 
-  it("migrates one theme choice to both appearances and preserves independent choices", () => {
+  it("restores a look independently of migrated light and dark palettes", () => {
+    expect(resolveMobileLook(undefined)).toBe("dispatch");
+    expect(resolveMobileLook("grove")).toBe("dispatch");
+    expect(resolveMobileLook("atlas")).toBe("atlas");
+    expect(resolveMobileLook("proof")).toBe("proof");
     expect(resolveMobileThemeIds({ themeId: "grove" })).toEqual({
       light: "grove",
       dark: "grove",
