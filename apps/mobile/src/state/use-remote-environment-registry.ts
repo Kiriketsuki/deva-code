@@ -1,5 +1,5 @@
 import * as Dialog from "../components/ui/Dialog";
-import { errorDisplayMessage } from "@deva/client-runtime/errors";
+import { pairingFailure, type PairingOutcome } from "../features/connection/pairingOutcome";
 import { useAtomValue } from "@effect/atom-react";
 import { Discovery } from "@deva/client-runtime/relay";
 import type { EnvironmentId } from "@deva/contracts";
@@ -34,11 +34,6 @@ const RELAY_REMOVAL_ACCOUNT_NOTE: Record<Discovery.RelayEnvironmentRegistration,
   unknown: msg`This doesn't change your ${{ connect: "Deva Connect" }} account. To deregister it there, use ${{ account: "Deva Account" }} → ${{ connect: "Deva Connect" }}.`,
 };
 
-const connectionPairingUrlAtom = Atom.make("").pipe(
-  Atom.keepAlive,
-  Atom.withLabel("mobile:connection-pairing-url"),
-);
-
 type PendingConnectionError = string | { readonly resolve: (m: M) => string } | null;
 const pendingConnectionErrorAtom = Atom.make<PendingConnectionError>(null).pipe(
   Atom.keepAlive,
@@ -47,12 +42,6 @@ const pendingConnectionErrorAtom = Atom.make<PendingConnectionError>(null).pipe(
 
 export function setPendingConnectionError(message: PendingConnectionError): void {
   appAtomRegistry.set(pendingConnectionErrorAtom, message);
-}
-
-export interface PairingOutcome {
-  readonly ok: boolean;
-  /** Shown beside the pairing form; null when the failure got its own dialog. */
-  readonly error: string | null;
 }
 
 /** Pairs with the environment behind a pairing link and saves it. */
@@ -68,21 +57,9 @@ export async function pairEnvironment(
     { reportFailure: false },
   );
   if (AsyncResult.isSuccess(result)) {
-    appAtomRegistry.set(connectionPairingUrlAtom, "");
-    return { ok: true, error: null };
+    return { ok: true, environmentId: result.value };
   }
-  const error = Cause.squash(result.cause);
-  const message = errorDisplayMessage(error, m) ?? m(msg("Failed to pair with the environment."));
-  if (
-    error !== null &&
-    typeof error === "object" &&
-    "reason" in error &&
-    error.reason === "unsupported"
-  ) {
-    Dialog.alert(m(msg("Client not supported")), message);
-    return { ok: false, error: null };
-  }
-  return { ok: false, error: message };
+  return pairingFailure(Cause.squash(result.cause), m);
 }
 
 const remoteEnvironmentProjections = createRemoteEnvironmentProjectionAtoms({
@@ -173,15 +150,7 @@ export function useRemoteConnectionStatus() {
 export function useRemoteConnections() {
   const m = useMessages();
   const controller = useConnectionController();
-  const connectionPairingUrl = useAtomValue(connectionPairingUrlAtom);
   const { connectedEnvironments, connectionError, connectionState } = useRemoteConnectionStatus();
-
-  const onChangeConnectionPairingUrl = (pairingUrl: string) => {
-    appAtomRegistry.set(connectionPairingUrlAtom, pairingUrl);
-  };
-
-  const onConnectPress = (pairingUrl?: string, expectedEnvironmentId?: EnvironmentId) =>
-    pairEnvironment(pairingUrl ?? connectionPairingUrl, expectedEnvironmentId);
 
   const onReconnectEnvironment = useRetryEnvironment();
   const onSetEnvironmentEnabled = (environmentId: EnvironmentId, enabled: boolean) =>
@@ -238,13 +207,11 @@ export function useRemoteConnections() {
   };
 
   return {
-    connectionPairingUrl,
     connectionState,
     connectionError,
     connectedEnvironments,
     connectedEnvironmentCount: connectedEnvironments.length,
-    onChangeConnectionPairingUrl,
-    onConnectPress,
+    onConnectPress: pairEnvironment,
     onReconnectEnvironment,
     onSetEnvironmentEnabled,
     onSetEnvironmentPinned,

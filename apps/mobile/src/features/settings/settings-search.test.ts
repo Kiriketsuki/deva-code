@@ -9,6 +9,7 @@ const SECTIONS = [
     rows: [
       { id: "account", label: "Deva Account" },
       { id: "SettingsEnvironments", label: "Environments" },
+      { id: "pair", label: "Add environment" },
     ],
   },
   {
@@ -47,6 +48,11 @@ describe("filterSettingsSections", () => {
       ]),
     },
     { query: "appear", expected: [["Interface", ["Appearance"]]] },
+    { query: "connect my phone", expected: [["Connections", ["Add environment"]]] },
+    { query: "QR code", expected: [["Connections", ["Add environment"]]] },
+    { query: "pairing link", expected: [["Connections", ["Add environment"]]] },
+    { query: "same Wi-Fi", expected: [["Connections", ["Add environment"]]] },
+    { query: "tailscale", expected: [["Connections", ["Environments"]]] },
     { query: "dark mode", expected: [["Interface", ["Appearance"]]] },
     { query: "vibration", expected: [["Interface", ["Chat"]]] },
     { query: "haptics", expected: [["Interface", ["Chat"]]] },

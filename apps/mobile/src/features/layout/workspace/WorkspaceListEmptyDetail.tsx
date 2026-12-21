@@ -9,11 +9,10 @@ import { WorkspaceEmptyDetail } from "../WorkspaceEmptyDetail";
 
 /**
  * The thread list's route in split view, where the list is the sidebar beside it: an empty
- * detail. iOS clears the list's bar and keeps only New task.
+ * detail. A phone without a saved computer can start pairing in either column.
  */
 export function WorkspaceListEmptyDetail(props: {
-  readonly hasConnections: boolean;
-  readonly onAddConnection: () => void;
+  readonly onAddConnection: (() => void) | undefined;
   readonly onStartNewTask: () => void;
 }) {
   const gt = useGT();
@@ -39,9 +38,7 @@ export function WorkspaceListEmptyDetail(props: {
       </Toolbar>
       <AppBar embedded title={gt({ context: "screen title, list of chat threads" })`Threads`} />
       <WorkspaceEmptyDetail
-        onAddConnection={
-          Platform.OS === "android" && !props.hasConnections ? props.onAddConnection : undefined
-        }
+        onAddConnection={props.onAddConnection}
         onStartNewTask={
           Platform.OS === "android" && panes.primarySidebarVisible
             ? undefined

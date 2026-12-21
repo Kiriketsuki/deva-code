@@ -78,8 +78,21 @@ export function withoutPairingTarget(
   state: PartialState<NavigationState> | undefined,
 ): PartialState<NavigationState> | undefined {
   return updateLinkedRoute(state, PAIRING_FORM_ROUTES, (route) => {
-    if (route.params === undefined || !("routeFor" in route.params)) return route;
-    const { routeFor: _routeFor, ...params } = route.params as { readonly routeFor?: unknown };
+    if (
+      !route.params ||
+      !("routeFor" in route.params || "entry" in route.params || "linked" in route.params)
+    )
+      return route;
+    const {
+      routeFor: _routeFor,
+      entry: _entry,
+      linked: _linked,
+      ...params
+    } = route.params as {
+      readonly routeFor?: unknown;
+      readonly entry?: unknown;
+      readonly linked?: unknown;
+    };
     return { ...route, params };
   });
 }

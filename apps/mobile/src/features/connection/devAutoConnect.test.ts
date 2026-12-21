@@ -49,9 +49,19 @@ vi.mock("../../lib/rootNavigation", () => ({
     else navigate();
   },
 }));
-import { pairingFormLinkAction, startDevAutoConnect } from "./devAutoConnect";
+import { pairingFormLinkAction, startDevAutoConnect, withoutPairingTarget } from "./devAutoConnect";
 
 const PAIRING_URL = "http://192.168.1.10:3783/pair#token=abc";
+
+it("keeps the expected computer and first connection flow exclusive to the app", () => {
+  const input = settingsLink({
+    routeFor: "machine",
+    linked: "other",
+    entry: "home",
+    mode: "direct",
+  });
+  expect(withoutPairingTarget(input)).toEqual(settingsLink({ mode: "direct" }));
+});
 
 function settingsLink(params: object): PartialState<NavigationState> {
   return {

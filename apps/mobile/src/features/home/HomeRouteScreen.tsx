@@ -86,6 +86,11 @@ export function HomeRouteScreen() {
   );
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const navigation = useNavigation();
+  const firstConnection = !catalogState.isLoadingConnections && !catalogState.hasConnections;
+  const addConnection = () => {
+    if (firstConnection) navigation.navigate("ConnectionsNew", { mode: "direct", entry: "home" });
+    else openSettings(navigation, "SettingsEnvironmentNew");
+  };
   const selectTab = useSelectWorkspaceTab();
   const workspace = useWorkspaceTabControls();
   const [selection, setSelection] = useState<ThreadSelectionState>(IDLE_THREAD_SELECTION);
@@ -196,8 +201,7 @@ export function HomeRouteScreen() {
   if (layout.usesSplitView && !nativePrimaryColumn) {
     return (
       <WorkspaceListEmptyDetail
-        hasConnections={catalogState.hasConnections}
-        onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
+        onAddConnection={firstConnection ? addConnection : undefined}
         onStartNewTask={startNewTask}
       />
     );
@@ -238,7 +242,7 @@ export function HomeRouteScreen() {
         bulkActions={threadListActions}
         catalogState={catalogState}
         environments={environments}
-        onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
+        onAddConnection={addConnection}
         onArchiveThread={archiveThread}
         onDeleteThread={confirmDeleteThread}
         onSettleThread={settleThread}

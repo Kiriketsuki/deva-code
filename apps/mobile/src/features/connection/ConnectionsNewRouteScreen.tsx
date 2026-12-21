@@ -1,45 +1,45 @@
-import { resolveRemotePairingTarget } from "@deva/shared/remote";
-import { T, useGT } from "gt-react-native";
-import { Button } from "../../components/ui/Button";
-import { ListRow } from "../../components/ui/ListRow";
-import * as Dialog from "../../components/ui/Dialog";
-import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useAuth } from "@clerk/expo";
-import { CameraView, useCameraPermissions } from "expo-camera";
-import * as Haptics from "expo-haptics";
+import type { EnvironmentId } from "@deva/contracts";
+import { useAtomValue } from "@effect/atom-react";
 import {
   StackActions,
   useIsFocused,
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import type { EnvironmentId } from "@deva/contracts";
-import { useAtomValue } from "@effect/atom-react";
+import * as Haptics from "expo-haptics";
+import { T, useGT, useMessages } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
-import { Linking, Pressable, StyleSheet, View } from "react-native";
-import Svg, { Defs, RadialGradient, Rect, Stop } from "react-native-svg";
+import { Keyboard, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { cn } from "../../lib/cn";
-import { useUniwindTheme } from "../../lib/useUniwindTheme";
-import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { SettingsScreen } from "../settings/components/SettingsScreen";
-import { AppText as Text, AppTextInput, type AppTextInputProps } from "../../components/ui/AppText";
-import { FrostedCutout } from "../../components/ui/FrostedCutout";
-import { buildPairingUrl, extractPairingUrlFromQrPayload, parsePairingUrl } from "./pairing";
+
+import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import * as Dialog from "../../components/ui/Dialog";
+import { KeyboardSheetBody } from "../../components/ui/KeyboardSheetBody";
+import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { isAppActive } from "../../lib/appState";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
-import { SymbolView } from "../../components/ui/AppSymbol";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
+import { openAccount } from "../layout/account-presentation";
+import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
+import { workspaceHasColumns } from "../layout/workspace/workspace-selection-store";
+import { SettingsScreen } from "../settings/components/SettingsScreen";
+import { leaveSettingsPage } from "../settings/settings-navigation";
 import { CloudEnvironmentRows } from "./CloudEnvironmentRows";
+import { PairingActions, PairingGuide, type PairingNetwork } from "./PairingGuide";
+import { PairingScanner } from "./PairingScanner";
+import { SavedPairing } from "./SavedPairing";
 import {
   autoConnectReport,
   devAutoConnectAttemptAtom,
   pairingLinksAllowed,
 } from "./devAutoConnect";
-import { linkedEnvironmentPrefillAtom } from "./linkedEnvironmentPrefill";
 import { splitEnvironmentSections } from "./environmentSections";
-import { leaveSettingsPage } from "../settings/settings-navigation";
-import { workspaceHasColumns } from "../layout/workspace/workspace-selection-store";
-import { openAccount } from "../layout/account-presentation";
+import { linkedEnvironmentPrefillAtom } from "./linkedEnvironmentPrefill";
+import { parsePairingUrl } from "./pairing";
+import { pairingFailure, pairingRecovery, type PairingFailure } from "./pairingOutcome";
+import { changeAddress, reviewPairing, type PairingDraft } from "./pairingReview";
 
 type ConnectionsNewRouteParams = {
   readonly mode?: string;
@@ -47,36 +47,55 @@ type ConnectionsNewRouteParams = {
   readonly pairingUrl?: string;
   readonly autoConnect?: string;
   readonly routeFor?: EnvironmentId;
-  /** A linked machine this app chose to pair with; its details come from app state, never the link. */
   readonly linked?: string;
+  readonly entry?: "home" | "welcome";
 };
 
 export function ConnectionsNewRouteScreen({
   route,
 }: StaticScreenProps<ConnectionsNewRouteParams | undefined>) {
   const params = route.params ?? {};
-  // Store builds ignore the prefill so a link can never supply an attacker-chosen host and token.
-  const routePairingUrl = pairingLinksAllowed() ? (params.pairingUrl?.trim() ?? "") : "";
+  const freshPairing = params.freshPairing === "1";
+  const routePairingUrl =
+    !freshPairing && pairingLinksAllowed() ? (params.pairingUrl?.trim() ?? "") : "";
   const known = useAtomValue(linkedEnvironmentPrefillAtom);
   const linked = known !== null && known.environmentId === params.linked ? known : null;
   const Form = hasCloudPublicConfig() && params.mode !== "direct" ? CloudPairingForm : PairingForm;
-  // A new prefill link replaces whatever the form held.
+  const gt = useGT();
+  const navigation = useNavigation();
+  if (params.linked && !linked) {
+    return (
+      <SettingsScreen title={gt`Add environment`}>
+        <ScrollView
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerClassName="gap-5 p-5"
+        >
+          <Text>{gt`The linked computer is no longer available. Go back to the thread and choose the computer again.`}</Text>
+          <Button fullWidth label={gt`Back`} onPress={() => navigation.goBack()} />
+        </ScrollView>
+      </SettingsScreen>
+    );
+  }
   return (
     <Form
-      key={`${routePairingUrl}:${linked?.environmentId ?? ""}`}
+      key={
+        freshPairing
+          ? "fresh"
+          : `${routePairingUrl}:${linked?.environmentId ?? ""}:${params.routeFor ?? ""}:${params.entry ?? ""}`
+      }
       routePairingUrl={routePairingUrl}
-      freshPairing={params.freshPairing === "1"}
       routeFor={params.routeFor ?? linked?.environmentId}
       linked={linked}
+      entry={params.entry}
     />
   );
 }
 
 type PairingFormProps = {
   readonly routePairingUrl: string;
-  readonly freshPairing: boolean;
   readonly routeFor: EnvironmentId | undefined;
   readonly linked: { readonly label: string; readonly host: string | null } | null;
+  readonly entry: ConnectionsNewRouteParams["entry"];
 };
 
 function CloudPairingForm(props: PairingFormProps) {
@@ -89,416 +108,348 @@ function CloudPairingForm(props: PairingFormProps) {
   );
 }
 
-function validatedPairingInput(pairingUrl: string) {
-  try {
-    const { httpBaseUrl, credential } = resolveRemotePairingTarget({ pairingUrl });
-    const address = new URL(httpBaseUrl);
-    if (address.username || address.password) return null;
-    return { pairingUrl, host: address.origin, code: credential };
-  } catch {
-    return null;
-  }
-}
-
-function readPairingQr(value: string) {
-  try {
-    const raw = value.trim();
-    const pairingUrl = extractPairingUrlFromQrPayload(raw);
-    if (pairingUrl !== raw) {
-      const wrapper = new URL(raw);
-      if (
-        wrapper.host !== "pair" ||
-        !["", "/"].includes(wrapper.pathname) ||
-        wrapper.username ||
-        wrapper.password
-      ) {
-        return null;
-      }
-    }
-    // The resolver also accepts manually entered addresses and discards their paths.
-    const url = new URL(pairingUrl);
-    if (!["/pair", "/pair/"].includes(url.pathname) || url.username || url.password) return null;
-    const hosts = url.searchParams.getAll("host");
-    if (hosts.length > 1 || (hosts.length === 1 && !hosts[0]?.trim())) return null;
-    return validatedPairingInput(pairingUrl);
-  } catch {
-    return null;
-  }
-}
+type Page = "guide" | "scan" | "manual" | "review";
 
 function PairingForm({
   routePairingUrl,
-  freshPairing,
   routeFor,
   linked,
+  entry,
   account,
 }: PairingFormProps & { readonly account?: "loading" | "signed-in" | "signed-out" }) {
   const gt = useGT();
-  const { connectionPairingUrl, onChangeConnectionPairingUrl, onConnectPress } =
-    useRemoteConnections();
+  const m = useMessages();
+  const { onConnectPress } = useRemoteConnections();
   const navigation = useNavigation();
+  const focused = useIsFocused();
+  const selectTab = useSelectWorkspaceTab();
   const insets = useSafeAreaInsets();
-  const [initialPairing] = useState(() =>
-    parsePairingUrl(freshPairing ? "" : routePairingUrl || connectionPairingUrl),
+  const { height } = useWindowDimensions();
+  const [network, setNetwork] = useState<PairingNetwork>("local");
+  const [page, setPage] = useState<Page>(routePairingUrl || linked?.host ? "manual" : "guide");
+  const [draft, setDraft] = useState<PairingDraft>(() =>
+    routePairingUrl ? parsePairingUrl(routePairingUrl) : { host: linked?.host ?? "", code: "" },
   );
-  const [hostInput, setHostInput] = useState(linked?.host ?? initialPairing.host);
-  const [codeInput, setCodeInput] = useState(initialPairing.code);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  // The user's own edit or submit dismisses the dev auto-connect report.
+  const [invalidLink, setInvalidLink] = useState(false);
+  const [failure, setFailure] = useState<PairingFailure | null>(null);
+  const [saved, setSaved] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly host: string;
+  } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [ownAttempt, setOwnAttempt] = useState(false);
+  const mounted = useRef(true);
+  const pending = useRef(false);
   const autoConnect = autoConnectReport(
     useAtomValue(devAutoConnectAttemptAtom),
     routePairingUrl,
     ownAttempt,
   );
-  const connecting = isSubmitting || autoConnect.connecting;
-  const pairingConnectionError = submitError ?? autoConnect.error;
-  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
-  const screenFocused = useIsFocused();
-  const mountedRef = useRef(true);
-  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- records unmount so a pairing that settles after this form is gone does not update or navigate
+  const connecting = submitting || autoConnect.connecting;
+  const review = reviewPairing(draft);
+  const recovery = failure && pairingRecovery(failure);
+
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- a dismissed or replaced form no longer owns the pending connection
   useEffect(() => {
-    mountedRef.current = true;
+    mounted.current = true;
     return () => {
-      mountedRef.current = false;
+      mounted.current = false;
     };
   }, []);
-  // A second frame can arrive before React unmounts the camera.
-  const scannerLocked = useRef(false);
-  const showSignIn = account === "signed-out" || account === "loading";
-  const signInFirst = showSignIn && !routeFor && !routePairingUrl;
-  // Wait for a tap when sign-in comes first or after a scan.
-  const [scannerPaused, setScannerPaused] = useState(signInFirst);
-  const cameraActive =
-    cameraPermission?.granted === true && screenFocused && !scannerPaused && !connecting;
 
-  const headerIconColor = useUniwindTheme()["--color-icon"];
-
-  const pairingUrl =
-    !connecting && hostInput.trim() && codeInput.trim()
-      ? validatedPairingInput(buildPairingUrl(hostInput, codeInput))?.pairingUrl
-      : undefined;
-  const connectDisabled = !pairingUrl;
-
-  const clearError = () => {
-    setSubmitError(null);
+  const show = (next: Page) => {
+    if (pending.current || autoConnect.connecting) return;
+    Keyboard.dismiss();
     setOwnAttempt(true);
+    setFailure(null);
+    setInvalidLink(false);
+    setPage(next);
   };
 
-  const handleHostChange = (value: string) => {
-    const pairing = parsePairingUrl(value);
-    if (pairing.code) {
-      setHostInput(pairing.host);
-      setCodeInput(pairing.code);
-    } else {
-      setHostInput(value);
-    }
-    clearError();
+  const finish = () => {
+    if (!navigation.canGoBack()) navigation.dispatch(StackActions.replace("Home"));
+    else leaveSettingsPage(navigation, workspaceHasColumns(), "SettingsEnvironments");
   };
 
-  const handleCodeChange = (value: string) => {
-    setCodeInput(value);
-    clearError();
-  };
-
-  const resumeScanner = () => {
-    if (!mountedRef.current || !navigation.isFocused()) return;
-    scannerLocked.current = false;
-    setScannerPaused(false);
-  };
-
-  const handleScanPress = async () => {
-    const permission = await requestCameraPermission();
-    if (!mountedRef.current || !navigation.isFocused()) return;
-    if (permission.granted) {
-      resumeScanner();
+  const connect = async () => {
+    if (
+      pending.current ||
+      connecting ||
+      !review ||
+      page !== "review" ||
+      !navigation.isFocused() ||
+      !isAppActive()
+    )
       return;
-    }
-    if (permission.canAskAgain) return;
-    Dialog.alert(
-      gt`Camera access needed`,
-      gt`Camera access was denied for this app. Open Settings to enable it.`,
-      [
-        { text: gt`Cancel`, style: "cancel" },
-        { text: gt`Open Settings`, onPress: () => void Linking.openSettings() },
-      ],
+    pending.current = true;
+    setSubmitting(true);
+    setOwnAttempt(true);
+    setFailure(null);
+    const outcome = await onConnectPress(review.pairingUrl, routeFor).catch(() =>
+      pairingFailure(null, m),
     );
-  };
-
-  const handleQrScan = ({ data }: { readonly data: string }) => {
-    if (scannerLocked.current || !mountedRef.current || !cameraActive || !navigation.isFocused())
-      return;
-    scannerLocked.current = true;
-    setScannerPaused(true);
-    const scan = readPairingQr(data);
-    if (!scan) {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      Dialog.alert(
-        gt`Invalid QR code`,
-        gt`Scan the pairing QR code in Settings → Sharing & access on your computer, or enter the address and code.`,
-        [
-          { text: gt`Enter manually`, style: "cancel" },
-          { text: gt`Scan again`, onPress: resumeScanner },
-        ],
-      );
-      return;
+    if (!mounted.current) return;
+    pending.current = false;
+    setSubmitting(false);
+    if (outcome.ok) {
+      setDraft({ host: "", code: "" });
+      setSaved({ environmentId: outcome.environmentId, host: review.host });
+    } else {
+      setFailure(outcome);
+      if (pairingRecovery(outcome) === "new-code") {
+        setDraft({ host: review.host, code: "" });
+        setPage("manual");
+      }
     }
-    clearError();
-    setHostInput(scan.host);
-    setCodeInput(scan.code);
-    onChangeConnectionPairingUrl(scan.pairingUrl);
-  };
-
-  const handleSubmit = async () => {
-    if (!pairingUrl) return;
-    setOwnAttempt(true);
-    setSubmitError(null);
-    setIsSubmitting(true);
-    onChangeConnectionPairingUrl(pairingUrl);
-    const outcome = await onConnectPress(pairingUrl, routeFor);
-    if (!mountedRef.current) return;
-    setIsSubmitting(false);
-    setSubmitError(outcome.error);
-    if (!navigation.isFocused()) return;
+    if (!navigation.isFocused() || !isAppActive()) return;
+    if (!outcome.ok && outcome.reason === "unsupported") {
+      Dialog.alert(gt`Client not supported`, outcome.error);
+    }
     void Haptics.notificationAsync(
       outcome.ok
         ? Haptics.NotificationFeedbackType.Success
         : Haptics.NotificationFeedbackType.Error,
     );
-    if (outcome.ok) {
-      // Replacing with Home would nest it inside any sheet below; return to the opener.
-      if (!navigation.canGoBack()) {
-        navigation.dispatch(StackActions.replace("Home"));
-      } else {
-        // Added from the Settings list, the new environment shows on Environments.
-        leaveSettingsPage(navigation, workspaceHasColumns(), "SettingsEnvironments");
-      }
-    }
   };
 
-  const signIn = showSignIn ? (
-    <View className="gap-2">
-      <Button
-        fullWidth
-        tone="primary"
-        label={gt`Sign in to ${{ product: "Deva Connect" }}`}
-        disabled={account === "loading"}
-        onPress={openAccount}
-      />
-      <Text className="px-2 text-center text-sm leading-normal text-foreground-muted">
-        {gt`Connect to all your computers automatically.`}
-      </Text>
+  const title =
+    routeFor && !linked
+      ? gt`Add route`
+      : linked
+        ? gt`Connect to ${{ environment: linked.label }}`
+        : gt`Add environment`;
+  const scanLabel = gt`Scan QR code`;
+  const manualLabel = gt`Enter address and code`;
+  const reviewLabel = gt`Review address`;
+  const reviewDraft = () => {
+    if (review && !invalidLink) show("review");
+  };
+  const message = invalidLink
+    ? gt`Paste the full pairing link, or enter just the computer address and code.`
+    : (failure?.error ?? autoConnect.error);
+  const feedback = message ? (
+    <View accessibilityLiveRegion="polite" className="gap-2">
+      <Text className="text-sm leading-5 text-danger-foreground">{message}</Text>
+      {recovery === "new-code" ? (
+        <Text className="text-sm leading-5">{gt`Create a new link in Sharing & access and scan or paste it here.`}</Text>
+      ) : recovery === "network" ? (
+        <Text className="text-sm leading-5">{gt`Keep Deva Code open. Check that both devices share trusted Wi-Fi or that your remote address is reachable.`}</Text>
+      ) : recovery === "approval" ? (
+        <Text className="text-sm leading-5">{gt`Check the request on the computer before you try again.`}</Text>
+      ) : null}
     </View>
   ) : null;
 
-  return (
-    <SettingsScreen
-      title={linked ? gt`Connect to ${{ environment: linked.label }}` : gt`Add environment`}
-      actions={[
-        {
-          accessibilityLabel: connecting
-            ? gt({ context: "connection status" })`Connecting`
-            : gt`Add environment`,
-          loading: connecting,
-          icon: "checkmark",
-          tintColor: headerIconColor,
-          disabled: connectDisabled,
-          onPress: () => {
-            void handleSubmit();
+  if (!saved && page === "manual") {
+    return (
+      <SettingsScreen
+        title={title}
+        actions={[
+          {
+            accessibilityLabel: scanLabel,
+            icon: "qrcode.viewfinder",
+            disabled: connecting,
+            onPress: () => show("scan"),
           },
-        },
-      ]}
-    >
-      <ScrollView
-        nestedScrollEnabled
-        contentInsetAdjustmentBehavior="automatic"
-        automaticallyAdjustKeyboardInsets
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-        className="flex-1"
-        contentContainerStyle={{
-          paddingHorizontal: 16,
-          paddingTop: signInFirst ? 16 : 4,
-          paddingBottom: Math.max(insets.bottom, 18) + 18,
-        }}
+        ]}
       >
-        <View collapsable={false} className="gap-6.5">
-          {signInFirst ? signIn : null}
-          <PairingScanCard
-            compact={signInFirst}
-            cameraActive={cameraActive}
-            onScan={handleQrScan}
-            onScanPress={() => void handleScanPress()}
-          />
-
-          <View collapsable={false} className="gap-2">
-            <Text className="px-4 text-sm font-t3-medium text-foreground-muted">
-              {gt`Or enter the address and code`}
+        <KeyboardSheetBody
+          toolbar={
+            <Button
+              fullWidth
+              tone="primary"
+              label={connecting ? gt`Connecting` : reviewLabel}
+              disabled={!review || invalidLink}
+              loading={connecting}
+              onPress={reviewDraft}
+            />
+          }
+        >
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            contentInsetAdjustmentBehavior="never"
+            contentContainerClassName="gap-4 py-3"
+          >
+            <Text accessibilityRole="header" className="text-xl font-t3-bold">
+              {manualLabel}
             </Text>
-            <View
-              collapsable={false}
-              className={cn(
-                "overflow-hidden rounded-[26px] border-continuous border bg-grouped-card",
-                pairingConnectionError ? "border-danger-foreground" : "border-transparent",
-              )}
-            >
-              <PairingInputRow
-                label={gt`Address`}
+            <Text className="text-base leading-6 text-foreground-muted">
+              {gt`On your computer, choose Copy link or Show link. Paste the full link in Address, or fill in both fields. Keep the link private.`}
+            </Text>
+            <View className="gap-1.5">
+              <Text className="font-t3-medium">{gt`Address`}</Text>
+              <AppTextInput
+                accessibilityLabel={gt`Address`}
+                placeholder="192.0.2.8:3783"
+                value={draft.host}
+                editable={!connecting}
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect={false}
                 keyboardType="url"
-                placeholder="192.168.1.100:3783"
-                value={hostInput}
-                onChangeText={handleHostChange}
-              />
-              <View className="ml-4 border-t border-border-subtle" />
-              <PairingInputRow
-                label={gt({ context: "pairing code field" })`Code`}
-                placeholder={gt`Pairing code`}
-                returnKeyType="go"
-                value={codeInput}
-                onChangeText={handleCodeChange}
-                onSubmitEditing={() => {
-                  if (!connectDisabled) void handleSubmit();
+                onChangeText={(value) => {
+                  const input = changeAddress(value, draft.code);
+                  setOwnAttempt(true);
+                  setFailure(null);
+                  setInvalidLink(!input);
+                  setDraft(input ?? { host: "", code: "" });
                 }}
               />
             </View>
-            <Text
-              accessibilityLiveRegion="polite"
-              className={cn(
-                "px-4 text-sm leading-normal",
-                pairingConnectionError ? "text-danger-foreground" : "text-foreground-muted",
-              )}
-            >
-              {pairingConnectionError ??
-                (linked
-                  ? gt`Create a pairing code on ${{ environment: linked.label }}, in its Settings → Sharing & access or with \`deva auth pairing create\`, and enter it here.`
-                  : gt`For machines on your local network or tailnet. The machine keeps its own provider credentials.`)}
-            </Text>
-          </View>
+            <View className="gap-1.5">
+              <Text className="font-t3-medium">{gt({ context: "pairing code field" })`Code`}</Text>
+              <AppTextInput
+                accessibilityLabel={gt({ context: "pairing code field" })`Code`}
+                placeholder={gt`Pairing code`}
+                value={draft.code}
+                editable={!connecting}
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="off"
+                secureTextEntry
+                returnKeyType="next"
+                onChangeText={(code) => {
+                  setOwnAttempt(true);
+                  setFailure(null);
+                  setDraft({ ...draft, code });
+                }}
+                onSubmitEditing={reviewDraft}
+              />
+            </View>
+            {feedback}
+            {!message && draft.host.trim() && draft.code.trim() && !review ? (
+              <Text accessibilityLiveRegion="polite" className="text-sm text-danger-foreground">
+                {gt`Check the address. Enter the computer name or IP address and its port.`}
+              </Text>
+            ) : null}
+            <Button
+              fullWidth
+              tone="text"
+              label={gt`Where do I find the link?`}
+              disabled={connecting}
+              onPress={() => show("guide")}
+            />
+          </ScrollView>
+        </KeyboardSheetBody>
+      </SettingsScreen>
+    );
+  }
 
-          {account === "signed-in" ? <T3ConnectSection /> : null}
-          {!signInFirst ? signIn : null}
+  const fixed = height >= 500;
+  const actions =
+    !saved && page === "guide" ? (
+      <PairingActions fixed={fixed} onScan={() => show("scan")} onManual={() => show("manual")} />
+    ) : null;
+  return (
+    <SettingsScreen title={page === "scan" ? scanLabel : title}>
+      <ScrollView
+        key={saved ? "saved" : page}
+        nestedScrollEnabled
+        contentInsetAdjustmentBehavior="automatic"
+        keyboardShouldPersistTaps="handled"
+        className="flex-1"
+        contentContainerStyle={{
+          flexGrow: 1,
+          paddingHorizontal: 20,
+          paddingTop: 18,
+          paddingBottom: fixed && actions ? 12 : Math.max(insets.bottom, 18) + 12,
+        }}
+      >
+        <View className="w-full max-w-[560px] grow self-center gap-6">
+          {saved ? (
+            <SavedPairing
+              {...saved}
+              firstConnection={!!entry}
+              addingRoute={!!routeFor && !linked}
+              onDone={finish}
+              onOpenThreads={() => {
+                selectTab("threads");
+                finish();
+              }}
+            />
+          ) : page === "scan" ? (
+            <PairingScanner
+              onRead={(input) => {
+                setDraft(input);
+                show("review");
+              }}
+              onManual={() => show("manual")}
+              onGuide={() => show("guide")}
+            />
+          ) : page === "review" && review ? (
+            <>
+              <View className="gap-4">
+                <Text accessibilityRole="header" className="text-2xl font-t3-bold">
+                  {gt`Connect to this computer?`}
+                </Text>
+                <Text className="text-base leading-6">{gt`Check that this address matches the one on your computer.`}</Text>
+                <View className="gap-2 rounded-2xl bg-grouped-card p-4">
+                  {linked ? <Text className="font-t3-medium">{linked.label}</Text> : null}
+                  <Text selectable className="text-base leading-6">
+                    {review.host}
+                  </Text>
+                </View>
+                <Text className="text-sm leading-5 text-foreground-muted">
+                  {gt`Check the permissions on your computer. When you tap Connect, your phone sends the one-time code to this address.`}
+                </Text>
+                {feedback}
+              </View>
+              <View className="mt-auto gap-1">
+                <Button
+                  fullWidth
+                  tone="primary"
+                  icon="checkmark"
+                  label={connecting ? gt`Connecting` : gt`Connect`}
+                  loading={connecting}
+                  disabled={!focused}
+                  onPress={() => void connect()}
+                />
+                <View className="flex-row flex-wrap justify-center">
+                  <Button
+                    tone="text"
+                    label={gt`Edit`}
+                    disabled={connecting}
+                    onPress={() => show("manual")}
+                  />
+                  <Button
+                    tone="text"
+                    label={gt`Scan again`}
+                    disabled={connecting}
+                    onPress={() => show("scan")}
+                  />
+                </View>
+              </View>
+            </>
+          ) : (
+            <>
+              <PairingGuide network={network} onSelect={setNetwork} />
+              {account === "signed-in" ? (
+                <CloudConnections />
+              ) : account ? (
+                <Button
+                  fullWidth
+                  label={gt`Sign in to ${{ product: "Deva Connect" }}`}
+                  disabled={account === "loading"}
+                  onPress={openAccount}
+                />
+              ) : null}
+              {!fixed ? actions : null}
+            </>
+          )}
         </View>
       </ScrollView>
+      {fixed ? actions : null}
     </SettingsScreen>
   );
 }
 
-const SCAN_CARD_HEIGHT = 250;
-const SCAN_RETICLE_SIZE = 150;
-const SCAN_RETICLE_TOP = 36;
-const SCAN_RETICLE_RADIUS = 28;
-
-function PairingScanCard(props: {
-  readonly compact: boolean;
-  readonly cameraActive: boolean;
-  readonly onScan: (result: { readonly data: string }) => void;
-  readonly onScanPress: () => void;
-}) {
-  const gt = useGT();
-  const light = useAppearancePreferences().themeAppearance === "light";
-  const hint = gt`On desktop, open Sharing & access or run ${{ command: "deva pair" }}.`;
-  if (props.compact && !props.cameraActive) {
-    return (
-      <View className="overflow-hidden rounded-[26px] border-continuous">
-        <ListRow
-          icon="qrcode.viewfinder"
-          label={gt`Scan QR code`}
-          description={hint}
-          onPress={props.onScanPress}
-        />
-      </View>
-    );
-  }
-  return (
-    <Pressable
-      accessibilityRole={props.cameraActive ? undefined : "button"}
-      accessibilityLabel={props.cameraActive ? undefined : gt`Scan QR code`}
-      disabled={props.cameraActive}
-      onPress={props.onScanPress}
-      className={cn(
-        "overflow-hidden rounded-[26px] border-continuous",
-        light ? "bg-white" : "bg-black",
-      )}
-      style={{ height: SCAN_CARD_HEIGHT }}
-    >
-      <Svg accessibilityElementsHidden height="100%" style={StyleSheet.absoluteFill} width="100%">
-        <Defs>
-          <RadialGradient id="pairing-scan-backdrop" cx="50%" cy="50%" r="50%">
-            <Stop offset="0%" stopColor={light ? "#f4f4f5" : "#2e2e2e"} />
-            <Stop offset="100%" stopColor={light ? "#d9d9dc" : "#0e0e0e"} />
-          </RadialGradient>
-        </Defs>
-        <Rect fill="url(#pairing-scan-backdrop)" height="100%" width="100%" />
-      </Svg>
-
-      {props.cameraActive ? (
-        <>
-          <CameraView
-            active
-            barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-            onBarcodeScanned={props.onScan}
-            style={StyleSheet.absoluteFill}
-          />
-          <FrostedCutout
-            cutoutTop={SCAN_RETICLE_TOP}
-            cutoutWidth={SCAN_RETICLE_SIZE}
-            cutoutHeight={SCAN_RETICLE_SIZE}
-            cutoutRadius={SCAN_RETICLE_RADIUS}
-            appearance={light ? "light" : "dark"}
-          />
-        </>
-      ) : null}
-
-      <View
-        pointerEvents="none"
-        className="absolute inset-x-0 items-center gap-3.5"
-        style={{ top: SCAN_RETICLE_TOP }}
-      >
-        <View
-          className={cn(
-            "items-center justify-center gap-2 border-continuous border-[3px]",
-            light ? "border-black/70" : "border-white/80",
-          )}
-          style={{
-            borderRadius: SCAN_RETICLE_RADIUS,
-            height: SCAN_RETICLE_SIZE,
-            width: SCAN_RETICLE_SIZE,
-          }}
-        >
-          {props.cameraActive ? null : (
-            <>
-              <SymbolView
-                name="qrcode.viewfinder"
-                size={44}
-                tintColorClassName={light ? "accent-black/60" : "accent-white/70"}
-                type="monochrome"
-                weight="light"
-              />
-              <Text
-                className={cn("font-t3-medium text-sm", light ? "text-black/70" : "text-white/80")}
-              >
-                <T>Tap to scan</T>
-              </Text>
-            </>
-          )}
-        </View>
-        <Text className={cn("text-center text-sm", light ? "text-black/70" : "text-white/80")}>
-          {hint}
-        </Text>
-      </View>
-    </Pressable>
-  );
-}
-
-function T3ConnectSection() {
+function CloudConnections() {
   const { connectedEnvironments, onSetEnvironmentEnabled, onRemoveEnvironmentPress } =
     useRemoteConnections();
   const { connectedCloudEnvironments } = splitEnvironmentSections({
     connectedEnvironments,
     cloudEnvironments: null,
   });
-
   return (
     <View collapsable={false} className="gap-2">
       <Text className="px-4 text-sm font-t3-medium text-foreground-muted">
@@ -509,34 +460,6 @@ function T3ConnectSection() {
         onSetEnvironmentEnabled={onSetEnvironmentEnabled}
         onRemoveEnvironment={onRemoveEnvironmentPress}
         showHeader={false}
-      />
-    </View>
-  );
-}
-
-function PairingInputRow({
-  label,
-  ...inputProps
-}: Omit<AppTextInputProps, "accessibilityLabel" | "className"> & {
-  readonly label: string;
-}) {
-  return (
-    <View collapsable={false} className="min-h-[48px] flex-row items-center gap-3 px-4">
-      <Text
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        className="w-20 text-base leading-[23px] text-foreground-muted"
-      >
-        {label}
-      </Text>
-      <AppTextInput
-        {...inputProps}
-        accessibilityLabel={label}
-        autoCapitalize="none"
-        autoCorrect={false}
-        lineBreakModeIOS="middle"
-        textAlignVertical="center"
-        className="min-h-[48px] flex-1 self-stretch rounded-none border-0 bg-transparent p-0 text-base leading-[23px]"
       />
     </View>
   );
