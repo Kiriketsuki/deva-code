@@ -44,7 +44,7 @@ case "$1 $2" in
     [[ -f "$state/view-error" ]] && { echo "HTTP 502" >&2; exit 1; }
     [[ -f "$state/release" ]] || { echo "release not found" >&2; exit 1; }
     if [[ " $* " == *" assets "* ]]; then
-      [[ -f "$state/assets" ]] && awk '{print $1}' "$state/assets"
+      [[ -f "$state/assets" ]] && awk -v OFS='\t' '{print $1, ($3 == "" ? "uploaded" : $3), ($4 == "" ? 1 : $4)}' "$state/assets"
       exit 0
     fi
     cat "$state/release"; exit 0 ;;
@@ -277,6 +277,47 @@ describe("publish-release step", () => {
     assert.strictEqual(result.status, 1);
     assert.strictEqual(result.assets, "latest.yml old");
     assert.notInclude(result.verbs, "release edit");
+  });
+
+  it("stops a release event run when a person returned the release to draft", () => {
+    const env = setUp({
+      tag: `commit ${RUN_SHA}`,
+      release: "true",
+      event: "release",
+      assets: "latest.yml old",
+    });
+    const result = runStep(env);
+    assert.strictEqual(result.status, 1);
+    assert.match(result.stderr, /Release v1\.0\.0 is a draft again\./);
+    assert.strictEqual(result.release, "true");
+    assert.strictEqual(result.assets, "latest.yml old");
+    assert.notInclude(result.verbs, "release upload");
+    assert.notInclude(result.verbs, "release edit");
+  });
+
+  it("stops a release event run when a person deleted the release", () => {
+    const result = runStep(setUp({ tag: `commit ${RUN_SHA}`, event: "release" }));
+    assert.strictEqual(result.status, 1);
+    assert.match(result.stderr, /Release v1\.0\.0 no longer exists\./);
+    assert.strictEqual(result.release, "");
+    assert.notInclude(result.verbs, "create-tag");
+    assert.notInclude(result.verbs, "release create");
+    assert.notInclude(result.verbs, "release upload");
+  });
+
+  it("stops a release event run on an incomplete asset and names it", () => {
+    const env = setUp({
+      tag: `commit ${RUN_SHA}`,
+      release: "false",
+      event: "release",
+      assets: "latest.yml old starter 0",
+    });
+    NodeFS.writeFileSync(NodePath.join(env.root, "release-assets", "app.zip"), "zip\n");
+    const result = runStep(env);
+    assert.strictEqual(result.status, 1);
+    assert.match(result.stderr, /incomplete asset: latest\.yml\./);
+    assert.strictEqual(result.assets, "latest.yml old starter 0");
+    assert.notInclude(result.verbs, "release upload");
   });
 
   it("stops without a create when gh cannot read the release", () => {

@@ -592,6 +592,19 @@ jobs:
             echo "::error::Found no release assets. The job published nothing."
             exit 1
           fi
+          # A release event run works only on the public release that started it. If a person
+          # deleted it or returned it to draft, the job makes, uploads and publishes nothing.
+          if [[ "$EVENT_NAME" == release ]]; then
+            if ! state="$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2> view.err)"; then
+              grep -qx "release not found" view.err || { cat view.err >&2; exit 1; }
+              echo "::error::Release $TAG no longer exists. A person deleted it during this run. The job created nothing."
+              exit 1
+            fi
+            if [[ "$state" == true ]]; then
+              echo "::error::Release $TAG is a draft again. A person withdrew it during this run. The job changed nothing."
+              exit 1
+            fi
+          fi
           # Prints the commit that the tag names, or nothing when the tag does not exist.
           tag_commit() {
             local ref
@@ -634,12 +647,25 @@ jobs:
             gh release upload "$TAG" "${assets[@]}" --clobber
           elif [[ "$EVENT_NAME" == release ]]; then
             # A person published the release before this run. The job adds only the assets
-            # that the release does not have, and it leaves each asset that it has.
-            names="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            # that the release does not have, and it leaves each asset that it has. A failed
+            # upload can leave an empty asset in the starter state, so that one counts as
+            # incomplete. The job names it and stops, and a person removes it.
+            listing="$(gh release view "$TAG" --json assets \
+              --jq '.assets[] | [.name, .state, (.size | tostring)] | @tsv')"
             declare -A present=()
-            while IFS= read -r name; do
-              if [[ -n "$name" ]]; then present["$name"]=1; fi
-            done <<< "$names"
+            incomplete=()
+            while IFS=$'\t' read -r name state size; do
+              [[ -n "$name" ]] || continue
+              if [[ "$state" == uploaded && "$size" =~ ^[0-9]+$ ]] && (( size > 0 )); then
+                present["$name"]=1
+              else
+                incomplete+=("$name")
+              fi
+            done <<< "$listing"
+            if (( ${#incomplete[@]} > 0 )); then
+              echo "::error::Release $TAG has an incomplete asset: ${incomplete[*]}. Remove it from the release, then run the job again. The job changed nothing."
+              exit 1
+            fi
             upload=()
             for asset in "${assets[@]}"; do
               if [[ -n "${present["${asset##*/}"]:-}" ]]; then
