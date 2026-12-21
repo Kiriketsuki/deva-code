@@ -8,6 +8,7 @@ import {
 } from "@deva/provider-core/server/snapshotProbe";
 import * as Effect from "effect/Effect";
 import * as ChildProcess from "effect/process/ChildProcess";
+import { rateModel } from "./usage.ts";
 
 export const probeVersion = Effect.fn("DeepSeekHarness.probeVersion")(function* (
   command: string,
@@ -34,25 +35,34 @@ const builtins = [
   ["deepseek-reasoner", "DeepSeek Reasoner"],
   ["deepseek-chat", "DeepSeek Chat"],
 ] as const;
+
 export function harnessSnapshot(snapshot: ServerProvider): ServerProvider {
   const models = snapshot.models.filter((model) => model.slug !== "default");
-  const fallback = snapshot.models.find((model) => model.slug === "default");
-  const extras = builtins.flatMap(([slug, name]) =>
-    models.some((model) => model.slug === slug)
-      ? []
-      : [
-          {
-            slug,
-            name,
-            isCustom: false,
-            capabilities:
-              fallback?.capabilities ?? createModelCapabilities({ optionDescriptors: [] }),
-          },
-        ],
-  );
+  const covered = new Set<string>();
+  let fallback = snapshot.models.find((model) => model.slug === "default")?.capabilities;
+  for (const model of models) {
+    const id = rateModel(model.slug);
+    covered.add(id);
+    if (
+      !model.isCustom &&
+      id.startsWith("deepseek-") &&
+      model.capabilities?.optionDescriptors?.length
+    ) {
+      fallback ??= model.capabilities;
+    }
+  }
+  for (const [slug, name] of builtins) {
+    if (covered.has(slug)) continue;
+    models.push({
+      slug,
+      name,
+      isCustom: false,
+      capabilities: fallback ?? createModelCapabilities({ optionDescriptors: [] }),
+    });
+  }
   return {
     ...snapshot,
-    models: [...models, ...extras],
+    models,
     ...(!snapshot.enabled
       ? { message: "DeepSeek Harness is disabled." }
       : !snapshot.installed

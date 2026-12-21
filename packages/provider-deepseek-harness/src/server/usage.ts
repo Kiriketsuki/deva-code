@@ -73,7 +73,7 @@ function parseJson(line: string): unknown {
   }
 }
 
-function rateModel(model: string) {
+export function rateModel(model: string) {
   const route = parseJson(model);
   return Array.isArray(route) && typeof route[1] === "string" ? route[1] : model;
 }
