@@ -5,15 +5,55 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@deva/shared/HostProcess";
+import * as Console from "effect/Console";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { acquireKnipLock, knipLockPath } from "./knip-lock.ts";
+
+export function knipMemory(env: NodeJS.ProcessEnv, platform: NodeJS.Platform) {
+  const value = Number(env.DEVA_KNIP_MAX_OLD_SPACE_MB);
+  const mb = Number.isSafeInteger(value) && value > 0 ? value : 3072;
+  // Node gives a percentage limit precedence even over a CLI limit in MB.
+  const options = env.NODE_OPTIONS?.replace(
+    /(?:^|\s)"?--max[-_]old[-_]space[-_]size(?:[-_]percentage)?"?(?:=|\s+)"?[\d.]+"?(?=\s|$)/g,
+    "",
+  ).trim();
+  return {
+    mb,
+    flag: `--max-old-space-size=${mb}`,
+    env: {
+      NODE_OPTIONS: options,
+      // Windows charges Oxc's 6 GiB raw transfer buffer against commit outside the V8 heap.
+      ...(platform === "win32" ? { KNIP_DISABLE_RAW_TRANSFER: "1" } : {}),
+    },
+  };
+}
+
+export function knipHeapError(stderr: string, code: number | undefined, mb: number) {
+  if (
+    !/heap out of memory|reached heap limit|ERR_WORKER_OUT_OF_MEMORY/i.test(stderr) &&
+    code !== 134 &&
+    code !== 0xc0000017
+  )
+    return;
+  return `Knip hit the ${mb} MB heap limit. Try --workspace <dir> or raise DEVA_KNIP_MAX_OLD_SPACE_MB if memory permits.`;
+}
+
+export const knipWorkspaces = (dirs: ReadonlyArray<string>) =>
+  [
+    ...new Set(
+      dirs.map((dir) => dir.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/$/, "")),
+    ),
+  ].sort();
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -107,6 +147,7 @@ const fingerprint = Effect.fn("knipCheck.fingerprint")(function* (
 
 export const knipCheck = Effect.fn("knipCheck")(function* (input: {
   readonly cwd: Option.Option<string>;
+  readonly workspace: ReadonlyArray<string>;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -120,7 +161,18 @@ export const knipCheck = Effect.fn("knipCheck")(function* (input: {
     "cli.js",
   );
 
-  const cacheDir = path.join(cwd, "node_modules/.cache/knip-check");
+  const env = yield* HostProcess.Environment;
+  const platform = yield* HostProcess.Platform;
+  const heap = knipMemory(env, platform);
+  const workspaces = knipWorkspaces(input.workspace);
+  const digest = yield* Digest.Digest;
+  const key =
+    workspaces.length === 0
+      ? "all"
+      : yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(workspaces.join("\0")));
+  const cacheDir = path.join(cwd, "node_modules/.cache/knip-check", key);
+  // NodeRuntime interrupts the scope on SIGINT and SIGTERM. Reap the child before unlocking.
+  yield* acquireKnipLock(knipLockPath(platform, env), cwd);
   const current = yield* fingerprint(cwd, [
     preprocessor,
     yield* path.fromFileUrl(new URL(import.meta.url)),
@@ -143,9 +195,11 @@ export const knipCheck = Effect.fn("knipCheck")(function* (input: {
     Effect.gen(function* () {
       const handle = yield* spawner.spawn(
         ChildProcess.make(
-          "node",
+          process.execPath,
           [
+            heap.flag,
             cli,
+            ...workspaces.flatMap((dir) => ["--workspace", dir]),
             "--include",
             "files,dependencies",
             "--exports",
@@ -156,18 +210,43 @@ export const knipCheck = Effect.fn("knipCheck")(function* (input: {
             preprocessorOptions,
             ...(Option.isSome(current) ? ["--cache", "--cache-location", cacheDir] : []),
           ],
-          { cwd, stdin: "inherit", stdout: "inherit", stderr: "inherit" },
+          {
+            cwd,
+            stdin: "inherit",
+            stdout: "inherit",
+            stderr: "pipe",
+            extendEnv: true,
+            env: heap.env,
+          },
         ),
       );
-      return yield* handle.exitCode;
+      const [stderr, result] = yield* Effect.all(
+        [Stream.mkString(Stream.decodeText(handle.stderr)), Effect.result(handle.exitCode)],
+        { concurrency: 2 },
+      );
+      if (stderr) yield* Console.error(stderr.trimEnd());
+      const code = Result.isSuccess(result) ? result.success : undefined;
+      if (code !== 0) {
+        const message = knipHeapError(stderr, code, heap.mb);
+        if (message) {
+          yield* Console.error(message);
+          return 1;
+        }
+      }
+      if (Result.isFailure(result)) return yield* result.failure;
+      return result.success;
     }),
   );
   yield* Effect.sync(() => (process.exitCode = exitCode));
-});
+}, Effect.scoped);
 
 const command = Command.make(
   "knip-check",
   {
+    workspace: Flag.String("workspace").pipe(
+      Flag.withDescription("Check this workspace directory. Repeat for multiple workspaces."),
+      Flag.atLeast(0),
+    ),
     cwd: Flag.String("cwd").pipe(
       Flag.withDescription("Project to check instead of this repository."),
       Flag.optional,

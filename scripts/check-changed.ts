@@ -303,6 +303,45 @@ export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function*
 
 // CI's lint and knip also read Astro components' frontmatter.
 const CODE = /\.(?:[cm]?[jt]sx?|astro)$/;
+
+export function changedKnipArgs(
+  files: ReadonlyArray<string>,
+  packages: ReturnType<typeof readWorkspace>,
+  affected: ReadonlyArray<string>,
+) {
+  const full = ["run", "knip:check"];
+  if (
+    files.some((file) =>
+      /(^|\/)(package\.json|tsconfig[^/]*\.json|knip\.jsonc?|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.gitignore)$|^patches\//.test(
+        file,
+      ),
+    )
+  )
+    return full;
+  const changed = files.filter((file) => CODE.test(file));
+  if (!changed.length) return undefined;
+
+  // Knip analyzes dependencies but filters their findings out. Include them explicitly
+  // so removing the last import can still flag an unused export in another package.
+  const upstream = new Set<string>();
+  for (const file of changed) {
+    // These trees also read other workspaces outside the manifest graph.
+    if (/^(scripts|evals|apps\/mobile\/modules|packages\/provider-pi)\//.test(file)) return full;
+    const owner = packages.find(({ dir }) => file.startsWith(dir + "/"));
+    if (!owner) return full;
+    upstream.add(owner.name);
+  }
+  const byName = new Map(packages.map((pkg) => [pkg.name, pkg]));
+  for (const name of upstream) {
+    const pkg = byName.get(name);
+    if (!pkg) return full;
+    for (const dep of pkg.deps) upstream.add(dep);
+  }
+  const selected = packages.filter(({ name }) => upstream.has(name) || affected.includes(name));
+  return selected.length === packages.length
+    ? full
+    : [...full, ...selected.flatMap(({ dir }) => ["--workspace", dir])];
+}
 const TEST = /\.(?:test|spec|story)\.[cm]?[jt]sx?$/;
 // CI runs the .github/scripts tests with `node --test`; vitest passes a failing node:test file.
 const NODE_TEST = /^\.github\/scripts\//;
@@ -568,13 +607,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     return pattern.length > 0 ? [{ test, names, pattern }] : [];
   });
 
-  // knip:check cannot be scoped to a package. Any code change can leave a file,
-  // export, or dependency unused (removing the last import of a helper does), so
-  // it runs whenever code or a manifest changes. It reparses only what changed
-  // since its last run in this checkout.
-  const runKnip = files.some(
-    (file) => CODE.test(file) || path.basename(file) === "package.json" || file === "knip.jsonc",
-  );
+  const knipArgs = changedKnipArgs(files, packages, affected);
 
   // A version bump can leave a patch unused, causing pnpm to reject the install
   // with ERR_PNPM_UNUSED_PATCH. Check it here as Release Smoke does in CI.
@@ -671,7 +704,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
           },
         ]
       : []),
-    ...(runKnip ? [command("knip", ["run", "knip:check"])] : []),
+    ...(knipArgs ? [command("knip", knipArgs)] : []),
     ...graphql.map((dir) =>
       command(`graphql (${dir})`, ["run", "--filter", `./${dir}`, "generate", "--check"]),
     ),
@@ -743,7 +776,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   }).flatMap(([job, runs]) => (runs ? [job] : []));
   if (ciOnly.length > 0) summary.push(`  CI also runs: ${ciOnly.join(", ")}`);
   if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");
-  if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
+  if (!knipArgs) summary.push("  knip skipped: no code or manifest changed");
   yield* Console.log(`\n${summary.join("\n")}`);
 
   if (results.some((result) => result.outcome !== "pass")) return false;
