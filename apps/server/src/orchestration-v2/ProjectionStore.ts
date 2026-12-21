@@ -2892,7 +2892,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     type ShellConstitutionRow = ThreadConstitutionSummaryRow;
     // Shell reads load a flag for the doc, never the doc text.
     const SHELL_CONSTITUTION_COLUMNS = sql.literal(
-      "thread_id, thread_role, custom_role_id, owner_scope_json, main_merge_grant_json, prompt_revision, revision, length(trim(thread_doc)) > 0 AS has_thread_doc",
+      "thread_id, thread_role, standing_authority, custom_role_id, owner_scope_json, main_merge_grant_json, prompt_revision, revision, length(trim(thread_doc)) > 0 AS has_thread_doc",
     );
 
     const hydrateThreadConstitutionSummary = (thread: OrchestrationV2AppThread) =>
@@ -2932,6 +2932,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         constitutionSummary: summaryFromConstitutionRow({
           thread_id: row.constitution_thread_id,
           thread_role: row.thread_role,
+          standing_authority: row.standing_authority ?? null,
           custom_role_id: row.custom_role_id,
           owner_scope_json: row.owner_scope_json,
           main_merge_grant_json: row.main_merge_grant_json,
@@ -5336,6 +5337,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             t.payload_json,
             c.thread_id AS constitution_thread_id,
             c.thread_role,
+            c.standing_authority,
             c.custom_role_id,
             c.owner_scope_json,
             c.main_merge_grant_json,

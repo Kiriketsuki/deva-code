@@ -74,6 +74,8 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.scheduledTasksSubscribe
   | typeof WS_METHODS.homeWidgetsSubscribe
   | typeof WS_METHODS.priorityQuotaSubscribe
+  | typeof WS_METHODS.awayAlertsSubscribe
+  | typeof WS_METHODS.awayDigestSubscribe
   | typeof WS_METHODS.coordinatorQueuesSubscribe
   | typeof WS_METHODS.governanceEventsSubscribe
   | typeof WS_METHODS.handheldCompactionSubscribe

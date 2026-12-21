@@ -14,6 +14,9 @@ import * as StorageCleanup from "./storageCleanup.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
+import * as AwayAlertOverlay from "./notifications/AwayAlertOverlay.ts";
+import * as AwayAlertService from "./notifications/AwayAlertService.ts";
+import * as AwayDigestService from "./notifications/AwayDigestService.ts";
 import * as HumanPresenceService from "./orchestration-v2/HumanPresenceService.ts";
 import * as OrchestrationEventBus from "./orchestration-v2/OrchestrationEventBus.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
@@ -817,7 +820,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       ),
     ),
   ),
-  AgentAwarenessRelay.layer,
+  AgentAwarenessRelay.layer.pipe(Layer.provideMerge(AwayAlertOverlay.layer)),
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,
@@ -995,7 +998,12 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   ),
 );
 
-const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
+// Start after HumanPresence has restored its watermark and the relay is available.
+const layerRuntimeDependencies = Layer.merge(
+  AwayAlertService.layer.pipe(Layer.provide(RuntimeLayer.layerEventSink)),
+  AwayDigestService.layer,
+).pipe(
+  Layer.provideMerge(layerRuntimeCoreDependencies),
   Layer.provideMerge(layerUsage),
   Layer.provideMerge(layerBackground),
   Layer.provideMerge(layerKiokuMemory),

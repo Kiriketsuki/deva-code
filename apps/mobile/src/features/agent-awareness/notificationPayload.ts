@@ -34,7 +34,7 @@ function identifierFromNotificationResponse(response: unknown): string | null {
   return typeof identifier === "string" ? identifier : null;
 }
 
-function encodeThreadDeepLink(input: {
+export function encodeThreadDeepLink(input: {
   readonly environmentId: string;
   readonly threadId: string;
 }): string | null {
@@ -103,6 +103,7 @@ export function routeAgentNotificationResponseOnce(input: {
   readonly handledResponseIds: Set<string>;
   readonly response: unknown;
   readonly navigate: (deepLink: string) => void;
+  readonly openCard?: ((data: Record<string, unknown>) => void) | undefined;
 }): void {
   const responseId = identifierFromNotificationResponse(input.response);
   if (responseId && input.handledResponseIds.has(responseId)) {
@@ -111,6 +112,8 @@ export function routeAgentNotificationResponseOnce(input: {
   const deepLink = extractAgentNotificationDeepLink(input.response);
   if (deepLink) {
     input.navigate(deepLink);
+    const data = dataFromNotificationResponse(input.response);
+    if (data?.awayAlert === true && data.needsYouId) input.openCard?.(data);
   }
   if (responseId) {
     input.handledResponseIds.add(responseId);

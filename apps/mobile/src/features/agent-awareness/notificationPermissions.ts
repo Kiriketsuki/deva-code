@@ -5,6 +5,14 @@ import { Platform } from "react-native";
 import { getMessages, msg } from "gt-react-native";
 
 import { markedTextEnglish, type MarkedText } from "@deva/client-runtime/errors";
+import type { MessageResolver } from "../../i18n/messages";
+
+export function ensureAgentAlertChannel(m: MessageResolver) {
+  return Notifications.setNotificationChannelAsync("agent-alerts", {
+    name: m(msg("Agent alerts")),
+    importance: Notifications.AndroidImportance.HIGH,
+  });
+}
 
 export type NotificationPermissionResult =
   | { readonly type: "unsupported" }
@@ -52,11 +60,7 @@ export const requestAgentNotificationPermission: Effect.Effect<
 
   if (Platform.OS === "android") {
     yield* Effect.tryPromise({
-      try: () =>
-        Notifications.setNotificationChannelAsync("agent-alerts", {
-          name: m(msg("Agent alerts")),
-          importance: Notifications.AndroidImportance.HIGH,
-        }),
+      try: () => ensureAgentAlertChannel(m),
       catch: (cause) => new NotificationPermissionRequestError({ cause }),
     });
   }

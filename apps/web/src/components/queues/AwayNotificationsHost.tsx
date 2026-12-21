@@ -1,0 +1,372 @@
+import {
+  isAwayDigestEmpty,
+  type createAwayNotificationsEnvironmentAtoms,
+} from "@deva/client-runtime/state/away-notifications";
+import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queues";
+import { QuestionForm } from "./QuestionForm";
+import type {
+  AwayAlertItem,
+  AwayDigest,
+  AwayDigestGroup,
+  EnvironmentId,
+  ThreadId,
+} from "@deva/contracts";
+import { useAtom, useAtomValue } from "@effect/atom-react";
+import { useRouter } from "@tanstack/react-router";
+import { Atom, AsyncResult } from "effect/reactivity";
+import { T, useGT, useMessages, Var } from "gt-react";
+import { use, useState } from "react";
+import { requestConfirmDialog } from "~/confirmDialog";
+import { resolveThreadOpenRoute } from "~/lib/sideChatPane";
+import { ensureLocalApi } from "~/localApi";
+import { awayNotifications, awayCardAtom } from "~/state/awayNotifications";
+import { CoordinatorQueuesRuntimeContext } from "~/state/coordinatorQueues";
+import { readThreadShell } from "~/state/entities";
+import { environmentSummaries } from "~/state/presentation";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { buildThreadRouteParams } from "~/threadRoutes";
+import { formatElapsedDurationLabel } from "~/timestampFormat";
+import { Button } from "../ui/button";
+import {
+  Dialog,
+  DialogPopup,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogPanel,
+  DialogFooter,
+} from "../ui/dialog";
+import { Input } from "../ui/input";
+import { DecisionCard } from "./DecisionCard";
+
+type AwayRuntime = ReturnType<typeof createAwayNotificationsEnvironmentAtoms>;
+type CardTarget = AwayAlertItem["deepLink"] & { environmentId: EnvironmentId };
+
+const deferredDigestsAtom = Atom.make<ReadonlyMap<EnvironmentId, string>>(new Map()).pipe(
+  Atom.keepAlive,
+);
+
+const nextDigestAtom = Atom.make((get) => {
+  const deferred = get(deferredDigestsAtom);
+  let next: { environmentId: EnvironmentId; digest: AwayDigest } | null = null;
+  // Keep every stream mounted even while another environment owns the dialog.
+  for (const environmentId of get(environmentSummaries.environmentIdsAtom)) {
+    const result = get(awayNotifications.digestAtom(environmentId));
+    const digest = result._tag === "Success" ? result.value.digest : null;
+    if (
+      !next &&
+      digest &&
+      !isAwayDigestEmpty(digest) &&
+      deferred.get(environmentId) !== digest.digestId
+    )
+      next = { environmentId, digest };
+  }
+  return next;
+});
+
+export function AwayNotificationsHost() {
+  const [card, setCard] = useAtom(awayCardAtom);
+  const next = useAtomValue(nextDigestAtom);
+  if (card) return <AwayCardDialog target={card} onClose={() => setCard(null)} />;
+  if (!next) return null;
+  return (
+    <AwayDigestDialog
+      key={next.environmentId + ":" + next.digest.digestId}
+      {...next}
+      runtime={awayNotifications}
+    />
+  );
+}
+
+function AwayCardDialog({ target, onClose }: { target: CardTarget; onClose: () => void }) {
+  const { environment: queues } = use(CoordinatorQueuesRuntimeContext);
+  const result = useAtomValue(
+    queues.threadSnapshotAtom(target.environmentId, target.threadId, { includeResolved: true }),
+  );
+  const card = AsyncResult.getOrElse(result, () => null)?.needsYou.find(
+    (item) => item.id === target.needsYouId,
+  );
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogPopup>
+        <DialogHeader>
+          <DialogTitle>
+            <T>Needs you</T>
+          </DialogTitle>
+        </DialogHeader>
+        <DialogPanel>
+          {card ? (
+            <DecisionCard key={card.id} environmentId={target.environmentId} item={card} />
+          ) : result._tag === "Initial" ? (
+            <T>Loading…</T>
+          ) : (
+            <T>This request is unavailable.</T>
+          )}
+        </DialogPanel>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+export function AwayDigestDialog({
+  environmentId,
+  digest,
+  runtime,
+}: {
+  environmentId: EnvironmentId;
+  digest: AwayDigest;
+  runtime: AwayRuntime;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const router = useRouter();
+  const [deferred, setDeferred] = useAtom(deferredDigestsAtom);
+  const canAck = useAtomValue(runtime.ack.permissionAtom(environmentId));
+  const ack = useAtomCommand(runtime.ack);
+  const [pending, setPending] = useState(false);
+  const later = () =>
+    setDeferred((current) => new Map(current).set(environmentId, digest.digestId));
+  const openThread = (threadId: ThreadId) => {
+    const ref = { environmentId, threadId };
+    const route = resolveThreadOpenRoute(ref, readThreadShell(ref), false);
+    void router.navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(route),
+    });
+    later();
+  };
+  const duration = formatElapsedDurationLabel(
+    digest.windowStart,
+    Date.parse(digest.windowEnd),
+    messages,
+  );
+  const labels = {
+    needsYou: gt`Needs you`,
+    decisions: gt`Decisions made`,
+    readyForReview: gt`Ready for review`,
+    blockedOrFailed: gt`Blocked or failed`,
+  };
+  const sections = ["needsYou", "decisions", "readyForReview", "blockedOrFailed"] as const;
+  return (
+    <Dialog
+      open={deferred.get(environmentId) !== digest.digestId}
+      onOpenChange={(open) => {
+        if (!open) later();
+      }}
+    >
+      <DialogPopup>
+        <DialogHeader>
+          <DialogTitle>
+            <T>While you were away</T>
+          </DialogTitle>
+          <DialogDescription>
+            <T>
+              Away for <Var>{duration}</Var>
+            </T>
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel>
+          {digest.groups.map((group) => (
+            <section key={group.key} className="space-y-3 wrap-anywhere text-sm">
+              <h2 className="border-b pb-2 font-semibold">{group.name}</h2>
+              {sections.map(
+                (section) =>
+                  group[section].length > 0 && (
+                    <div key={section} className="space-y-2">
+                      <h3 className="text-xs font-medium text-muted-foreground">
+                        {labels[section]}
+                      </h3>
+                      {section === "needsYou"
+                        ? group.needsYou.map((item) => (
+                            <DigestRequest
+                              key={item.id}
+                              item={item}
+                              environmentId={environmentId}
+                              openThread={openThread}
+                            />
+                          ))
+                        : section === "decisions"
+                          ? group.decisions.map((item) => (
+                              <DigestDecision
+                                key={item.id}
+                                item={item}
+                                environmentId={environmentId}
+                              />
+                            ))
+                          : group[section].map((item) => (
+                              <div key={item.threadId}>
+                                <Button
+                                  variant="link"
+                                  size="sm-multiline"
+                                  onClick={() => {
+                                    if (
+                                      section === "readyForReview" &&
+                                      item.url &&
+                                      /^https?:\/\//i.test(item.url)
+                                    )
+                                      void ensureLocalApi().shell.openExternal(item.url);
+                                    else openThread(item.threadId);
+                                  }}
+                                >
+                                  <span className="text-left wrap-anywhere">{item.title}</span>
+                                </Button>
+                              </div>
+                            ))}
+                      {digest.truncated[section] > 0 &&
+                        digest.groups.findLast((candidate) => candidate[section].length > 0) ===
+                          group && (
+                          <p className="text-xs text-muted-foreground">
+                            <T>
+                              and <Var>{digest.truncated[section]}</Var> more
+                            </T>
+                          </p>
+                        )}
+                    </div>
+                  ),
+              )}
+            </section>
+          ))}
+        </DialogPanel>
+        <DialogFooter>
+          <Button variant="outline" onClick={later}>
+            <T>Later</T>
+          </Button>
+          <Button
+            disabled={!canAck || pending}
+            onClick={async () => {
+              setPending(true);
+              const result = await ack({ environmentId, input: { digestId: digest.digestId } });
+              if (result._tag !== "Success") setPending(false);
+            }}
+          >
+            <T>Mark all reviewed</T>
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+function DigestRequest({
+  environmentId,
+  item,
+  openThread,
+}: {
+  environmentId: EnvironmentId;
+  item: AwayDigestGroup["needsYou"][number];
+  openThread: (id: ThreadId) => void;
+}) {
+  const { environment: queues } = use(CoordinatorQueuesRuntimeContext);
+  const allowed = useAtomValue(queues.resolveNeedsYou.permissionAtom(environmentId));
+  const resolve = useAtomCommand(queues.resolveNeedsYou);
+  const [state, setState] = useState<"open" | "pending" | "answered" | "dismissed">("open");
+  return (
+    <article className="space-y-2 rounded-lg border p-3">
+      <h4 className="font-medium">{item.title}</h4>
+      <p className="text-muted-foreground">{item.summary}</p>
+      {state === "dismissed" ? null : state === "answered" ? (
+        <p role="status">
+          <T>Answered</T>
+        </p>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {item.questions?.length ? (
+            <QuestionForm
+              threadRef={{ environmentId, threadId: item.threadId }}
+              items={openThreadQuestions([item], item.threadId)}
+              onComplete={setState}
+            />
+          ) : (
+            item.options.map((option) => (
+              <Button
+                key={option.id}
+                size="sm-multiline"
+                variant={option.tone === "danger" ? "destructive-outline" : "outline"}
+                disabled={!allowed || state === "pending"}
+                onClick={async () => {
+                  setState("pending");
+                  const result = await resolve({
+                    environmentId,
+                    input: { id: item.id, chosenOptionId: option.id, steerThread: true },
+                  });
+                  setState(result._tag === "Success" ? "answered" : "open");
+                }}
+              >
+                <span className="wrap-anywhere">{option.label}</span>
+              </Button>
+            ))
+          )}
+          <Button size="sm" variant="ghost" onClick={() => openThread(item.threadId)}>
+            <T>Open thread</T>
+          </Button>
+        </div>
+      )}
+    </article>
+  );
+}
+
+function DigestDecision({
+  environmentId,
+  item,
+}: {
+  environmentId: EnvironmentId;
+  item: AwayDigestGroup["decisions"][number];
+}) {
+  const gt = useGT();
+  const { environment: queues } = use(CoordinatorQueuesRuntimeContext);
+  const allowed = useAtomValue(queues.overrideDecision.permissionAtom(environmentId));
+  const override = useAtomCommand(queues.overrideDecision);
+  const [choice, setChoice] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const apply = async () => {
+    const overrideChoice = choice?.trim();
+    if (!overrideChoice || !allowed || pending) return;
+    if (!item.reversible && !(await requestConfirmDialog(gt`Override irreversible decision?`)))
+      return;
+    setPending(true);
+    const result = await override({
+      environmentId,
+      input: { id: item.id, expectedVersion: item.version, overrideChoice, steerThread: true },
+    });
+    setPending(false);
+    if (result._tag === "Success") setSaved(true);
+  };
+  return (
+    <article className="space-y-1">
+      <h4 className="font-medium">{item.title}</h4>
+      <p>{item.chosenOption}</p>
+      <p className="text-muted-foreground">{item.rationale}</p>
+      {saved ? (
+        <p role="status">
+          <T>Decision overridden and steered</T>
+        </p>
+      ) : choice === null ? (
+        <Button variant="outline" size="sm" disabled={!allowed} onClick={() => setChoice("")}>
+          <T>Override</T>
+        </Button>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          <Input
+            aria-label={gt`New choice`}
+            placeholder={gt`New choice`}
+            disabled={pending || !allowed}
+            value={choice}
+            onChange={(event) => setChoice(event.target.value)}
+          />
+          <Button size="sm" disabled={!allowed || pending || !choice.trim()} onClick={apply}>
+            <T>Apply override & steer</T>
+          </Button>
+          <Button variant="ghost" size="sm" disabled={pending} onClick={() => setChoice(null)}>
+            <T>Cancel</T>
+          </Button>
+        </div>
+      )}
+    </article>
+  );
+}

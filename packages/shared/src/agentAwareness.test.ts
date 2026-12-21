@@ -44,6 +44,61 @@ describe("projectThreadAwarenessV2", () => {
     ...overrides,
   });
 
+  it("projects a new away card over a running thread and preserves runtime approvals", () => {
+    const at = DateTime.add(updatedAt, { seconds: 10 });
+    const input = {
+      environmentId: "env-1" as EnvironmentId,
+      project,
+      thread: v2Thread(),
+      awayAlert: { title: "Question", detail: "Choose a plan", at },
+    };
+    expect(projectThreadAwarenessV2(input)).toMatchObject({
+      phase: "waiting_for_input",
+      detail: "Choose a plan",
+      updatedAt: DateTime.formatIso(at),
+    });
+    const approval = projectThreadAwarenessV2({
+      ...input,
+      thread: v2Thread({
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("approval"),
+          kind: "command",
+          createdAt: updatedAt,
+        },
+      }),
+    });
+    expect(approval?.phase).toBe("waiting_for_approval");
+    expect(approval?.detail).toBeUndefined();
+  });
+
+  it("keeps a newer failed run visible over an older away card", () => {
+    const at = DateTime.subtract(updatedAt, { seconds: 10 });
+    const failed = projectThreadAwarenessV2({
+      environmentId: "env-1" as EnvironmentId,
+      project,
+      thread: { ...v2Thread({ status: "failed" }), latestRunCompletedAt: updatedAt },
+      awayAlert: { title: "Question", detail: "Choose a plan", at },
+    });
+    expect(failed).toMatchObject({ phase: "failed", detail: "The agent run failed." });
+    expect(failed?.updatedAt).toBe(DateTime.formatIso(updatedAt));
+  });
+
+  it("shows a newer away request over an earlier failure", () => {
+    const at = DateTime.add(updatedAt, { seconds: 10 });
+    expect(
+      projectThreadAwarenessV2({
+        environmentId: "env-1" as EnvironmentId,
+        project,
+        thread: {
+          ...v2Thread({ status: "failed" }),
+          latestRunCompletedAt: updatedAt,
+          updatedAt: DateTime.add(at, { seconds: 1 }),
+        },
+        awayAlert: { title: "Question", detail: "Needs your input", at },
+      })?.phase,
+    ).toBe("waiting_for_input");
+  });
+
   it.each([
     ["holds a wake run", true, [{ taskId: "watch", kind: "monitor" as const }], "running"],
     [

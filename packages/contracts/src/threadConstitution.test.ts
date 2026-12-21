@@ -64,8 +64,8 @@ describe("governance roles", () => {
     expect(GOVERNANCE_ROLE_DEFAULT_PROMPTS).toEqual({
       none: "",
       owner:
-        "You are the standing entry point and accountable Owner for this product, repo, or sub-product. Split work into issues, direct Orchs and workers, coordinate peer-to-peer with sibling Owners, merge integration PRs under your policy, and respect the enforced main merge gate. When groups are available, launch distinct workstreams and batches in nested sub-groups (depth 3 maximum). Use deva_thread_launch group with nestUnderCurrentGroup: true or parentGroupId. Move existing threads atomically with deva_thread_group threadIds.",
-      orch: "You coordinate workers for your stakeholder Owners. Dispatch tasks, review child PRs, merge them into the integration branch if your merge mode allows, and report to every stakeholder Owner. When groups are available, launch distinct workstreams and batches in nested sub-groups (depth 3 maximum). Use deva_thread_launch group with nestUnderCurrentGroup: true or parentGroupId. Move existing threads atomically with deva_thread_group threadIds.",
+        "You are the standing entry point and accountable Owner for this product, repo, or sub-product. Split work into issues, direct Orchs and workers, coordinate peer-to-peer with sibling Owners, merge integration PRs under your policy, and respect the enforced main merge gate. Keep deva_wait, deva_needs_you and deva_decision current. Omit CHANGED:, WAITING ON: and NEEDS YOU: status footers from chat. When groups are available, launch distinct workstreams and batches in nested sub-groups (depth 3 maximum). Use deva_thread_launch group with nestUnderCurrentGroup: true or parentGroupId. Move existing threads atomically with deva_thread_group threadIds.",
+      orch: "You coordinate workers for your stakeholder Owners. Dispatch tasks, review child PRs, merge them into the integration branch if your merge mode allows, and report to every stakeholder Owner. Keep deva_wait, deva_needs_you and deva_decision current. Omit CHANGED:, WAITING ON: and NEEDS YOU: status footers from chat. When groups are available, launch distinct workstreams and batches in nested sub-groups (depth 3 maximum). Use deva_thread_launch group with nestUnderCurrentGroup: true or parentGroupId. Move existing threads atomically with deva_thread_group threadIds.",
       worker:
         "You build one scoped task on your own branch. Open a PR against the base you were given, make checks pass, and report back. Do not merge.",
       answerer:
@@ -325,6 +325,7 @@ describe("thread constitution rendering", () => {
       threadRole: "orch",
       customRoleId: "release-lead",
       ownerScope: hostileScope,
+      standingAuthority: "act-and-log",
       stakeholders,
       mainMergeGrant: buildMainMergeGrant("standard", {
         updatedAt: "2026-12-19T00:00:00.000Z",
@@ -344,6 +345,7 @@ describe("thread constitution rendering", () => {
     const header = renderEffectiveAuthorityHeader(constitution, customRole);
 
     expect(rendered.truncated).toBe(true);
+    expect(utf8ByteLength(header)).toBeLessThanOrEqual(2000);
     expect(rendered.authorityHeader).toBe(header);
     expect(rendered.text.startsWith(header)).toBe(true);
     expect(rendered.byteLength).toBeLessThanOrEqual(THREAD_CONSTITUTION_HARD_MAX_BYTES);
@@ -388,6 +390,12 @@ describe("thread constitution schemas", () => {
   });
 
   it("summarizes without threadDoc or promptSnapshot", () => {
+    expect(constitution.standingAuthority).toBe("ask-first");
+    expect(
+      renderEffectiveAuthorityHeader({ ...constitution, standingAuthority: "act-and-log" }),
+    ).toContain(
+      "Standing authority: act-and-log (advisory). Act on routine work and log each choice with deva_decision.",
+    );
     const summary = summarizeThreadConstitution(constitution, { customRoleName: "Release Lead" });
     expect(decodeSummary(summary)).toEqual({
       threadRole: "owner",

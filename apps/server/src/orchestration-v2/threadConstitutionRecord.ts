@@ -9,6 +9,7 @@ import {
   renderThreadConstitutionPrompt,
   resolveGovernanceRoleDefaultPrompt,
   resolveMainMergeGrant,
+  StandingAuthority,
   RoleDefinitionId,
   ThreadStakeholders,
   type GovernanceRoleId,
@@ -37,6 +38,7 @@ function decodeStoredCustomRoleId(raw: string | null) {
 
 export interface ThreadConstitutionRow {
   readonly thread_id: string;
+  readonly standing_authority?: string | null;
   readonly thread_role: string;
   readonly custom_role_id: string | null;
   readonly owner_scope_json: string | null;
@@ -54,6 +56,7 @@ export interface ThreadConstitutionRow {
 export type ThreadConstitutionSummaryRow = Pick<
   ThreadConstitutionRow,
   | "thread_id"
+  | "standing_authority"
   | "thread_role"
   | "custom_role_id"
   | "owner_scope_json"
@@ -68,6 +71,7 @@ export interface ThreadRolePromptSources {
   readonly customRoles?: ReadonlyArray<RoleDefinition>;
 }
 
+const decodeStanding = Schema.decodeUnknownOption(StandingAuthority);
 const decodeCustomRoleId = Schema.decodeUnknownOption(RoleDefinitionId);
 // An Answerer has no Owner scope. Its pairing uses the same nullable JSON slot.
 const Pairing = Schema.fromJsonString(Schema.Struct({ pairedOwnerThreadId: ThreadId }));
@@ -105,6 +109,10 @@ export function decodeConstitutionRow(
   return {
     threadId,
     ...pairingFromRow(row),
+    standingAuthority: Option.getOrElse(
+      decodeStanding(row.standing_authority),
+      () => "ask-first" as const,
+    ),
     threadRole: normalizeGovernanceRoleId(row.thread_role) ?? "none",
     ...(customRoleId === undefined ? {} : { customRoleId }),
     ...(ownerScope === undefined ? {} : { ownerScope }),
@@ -125,8 +133,10 @@ export function summaryFromConstitutionRow(
   const customRoleId = decodeStoredCustomRoleId(row.custom_role_id);
   const ownerScope = decodeOptionalJson(row.owner_scope_json, decodeOwnerScope);
   const grant = decodeOptionalJson(row.main_merge_grant_json, decodeGrant);
+  const standingAuthority = Option.getOrUndefined(decodeStanding(row.standing_authority));
   return {
     ...pairingFromRow(row),
+    ...(standingAuthority && standingAuthority !== "ask-first" ? { standingAuthority } : {}),
     threadRole: normalizeGovernanceRoleId(row.thread_role) ?? "none",
     ...(customRoleId === undefined ? {} : { customRoleId }),
     revision: nonNegative(row.revision),
@@ -140,6 +150,7 @@ export function summaryFromConstitutionRow(
 export function defaultConstitution(threadId: ThreadId): ThreadConstitution {
   return {
     threadId,
+    standingAuthority: "ask-first",
     threadRole: "none",
     stakeholders: [],
     mainMergeGrant: null,
@@ -222,6 +233,7 @@ export function applyConstitutionInput(
 
   return {
     threadId: current.threadId,
+    standingAuthority: input.standingAuthority ?? current.standingAuthority,
     threadRole,
     ...(pairedOwnerThreadId === undefined ? {} : { pairedOwnerThreadId }),
     ...(customRoleId === undefined ? {} : { customRoleId }),

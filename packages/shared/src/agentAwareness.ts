@@ -117,6 +117,7 @@ export interface ProjectThreadAwarenessV2Input {
     | "id"
     | "lineage"
     | "latestRunBackgroundWake"
+    | "latestRunCompletedAt"
     | "latestRunQuiet"
     | "latestRunStopRequested"
     | "modelSelection"
@@ -127,6 +128,13 @@ export interface ProjectThreadAwarenessV2Input {
     | "title"
     | "updatedAt"
   >;
+  readonly awayAlert?:
+    | {
+        readonly title: string;
+        readonly detail: string;
+        readonly at: DateTime.Utc;
+      }
+    | undefined;
   /** What a live subagent below this thread is waiting on the user for. */
   readonly pendingSubagentRequest?: SubagentRequestAwareness | null;
 }
@@ -137,7 +145,15 @@ export function projectThreadAwarenessV2(
   const { environmentId, project, thread } = input;
   if (!isListedThreadLineage(thread.lineage)) return null;
   const subagentRequest = input.pendingSubagentRequest ?? null;
-  const phase = resolveThreadAwarenessPhaseV2(thread, subagentRequest);
+  const wait = resolveUserWait(thread, subagentRequest);
+  const runPhase = wait ?? resolveThreadAwarenessPhaseV2(thread);
+  const newerFailure =
+    runPhase === "failed" &&
+    thread.latestRunCompletedAt != null &&
+    input.awayAlert &&
+    DateTime.isGreaterThan(thread.latestRunCompletedAt, input.awayAlert.at);
+  const awayAlert = wait === null && !newerFailure ? input.awayAlert : undefined;
+  const phase = awayAlert ? "waiting_for_input" : runPhase;
   if (phase === null) {
     return null;
   }
@@ -168,7 +184,8 @@ export function projectThreadAwarenessV2(
       ? "Review the completed task."
       : phase === "failed"
         ? "The agent run failed."
-        : undefined;
+        : awayAlert?.detail;
+  const requestTime = subagentRequest?.updatedAt ?? awayAlert?.at;
   return {
     environmentId,
     threadId: thread.id,
@@ -181,15 +198,13 @@ export function projectThreadAwarenessV2(
     // A child's request leaves the parent's own timestamp alone. Alerts are
     // keyed by phase and time, so a second wait needs the child's time.
     updatedAt: DateTime.formatIso(
-      subagentRequest === null
-        ? thread.updatedAt
-        : DateTime.max(thread.updatedAt, subagentRequest.updatedAt),
+      requestTime ? DateTime.max(thread.updatedAt, requestTime) : thread.updatedAt,
     ),
     deepLink: buildAgentAwarenessDeepLink({ environmentId, threadId: thread.id }),
   };
 }
 
-function resolveThreadAwarenessPhaseV2(
+function resolveUserWait(
   thread: ProjectThreadAwarenessV2Input["thread"],
   subagentRequest: SubagentRequestAwareness | null,
 ): AgentAwarenessPhase | null {
@@ -208,6 +223,12 @@ function resolveThreadAwarenessPhaseV2(
   if (subagentRequest !== null) {
     return subagentRequest.waitsForInput === true ? "waiting_for_input" : "waiting_for_approval";
   }
+  return null;
+}
+
+function resolveThreadAwarenessPhaseV2(
+  thread: ProjectThreadAwarenessV2Input["thread"],
+): AgentAwarenessPhase | null {
   switch (thread.activityRunStatus ?? thread.status) {
     case "preparing":
     case "starting":

@@ -83,7 +83,7 @@ const snapshot = Atom.make(
   }),
 );
 
-function setup() {
+function setup(requestId?: CoordinatorNeedsYouId) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const registry = AtomRegistry.make();
   const container = document.createElement("div");
@@ -106,6 +106,7 @@ function setup() {
               <ThreadQuestionsCard
                 environmentId={environmentId}
                 threadId={threadId}
+                {...(requestId ? { requestId } : {})}
                 working
                 maxHeight={290}
                 onInputFocusChange={vi.fn()}
@@ -122,6 +123,28 @@ function setup() {
     },
   };
 }
+
+it("limits digest answers to the selected request", async () => {
+  using screen = setup(multi.id);
+  commands.send.mockReturnValue(Effect.succeed({ items: [], decisions: [] }));
+  await screen.render();
+  expect(screen.button("Red")).toBeUndefined();
+  await screen.press("Web");
+  await screen.press("Send answers");
+  expect(commands.send.mock.calls[0]?.[1]).toEqual({
+    environmentId,
+    input: {
+      threadId,
+      items: [
+        {
+          id: multi.id,
+          expectedRevision: 1,
+          answers: [{ questionId: "clients", optionIds: ["web"] }],
+        },
+      ],
+    },
+  });
+});
 
 it("keeps unsent drafts through collapse, navigation and a batch conflict, then retries delivery once for the batch", async () => {
   using screen = setup();

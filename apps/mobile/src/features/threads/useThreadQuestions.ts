@@ -33,12 +33,19 @@ const deliveriesByThread = Atom.family((_key: string) =>
   Atom.make<readonly Receipt[]>([]).pipe(Atom.keepAlive),
 );
 
-export function useThreadQuestions({ environmentId, threadId }: ScopedThreadRef) {
+export function useThreadQuestions({
+  environmentId,
+  threadId,
+  requestId,
+}: ScopedThreadRef & { requestId?: CoordinatorNeedsYouItem["id"] }) {
   const m = useMessages();
-  const key = scopedThreadKey(environmentId, threadId);
+  const threadKey = scopedThreadKey(environmentId, threadId);
+  const key = requestId ? JSON.stringify([threadKey, requestId]) : threadKey;
   const snapshot = useAtomValue(queues.globalSnapshotAtom(environmentId));
   const items = AsyncResult.isSuccess(snapshot)
-    ? openThreadQuestions(snapshot.value.needsYou, threadId)
+    ? openThreadQuestions(snapshot.value.needsYou, threadId).filter(
+        (item) => !requestId || item.id === requestId,
+      )
     : null;
   const [previous, setDrafts] = useAtom(draftsByThread(key));
   const drafts = items ? reconcileDrafts(items, previous) : previous;

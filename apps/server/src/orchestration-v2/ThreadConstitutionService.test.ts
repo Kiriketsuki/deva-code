@@ -111,8 +111,14 @@ it.effect(
         ],
       );
 
+      yield* sql`INSERT INTO thread_constitutions(thread_id,updated_at) VALUES ('old-row',${DateTime.formatIso(now)})`;
+      yield* runMigrations();
       const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
 
+      assert.strictEqual(
+        (yield* constitutions.get(ThreadId.make("old-row"))).standingAuthority,
+        "ask-first",
+      );
       // Absent row defaults cleanly with zero breakage
       const absent = yield* constitutions.get(legacyThreadId);
       assert.strictEqual(absent.threadRole, "none");
@@ -134,6 +140,7 @@ it.effect(
         {
           threadId: legacyThreadId,
           threadRole: "owner",
+          standingAuthority: "autonomous",
           customRoleId: "wave-a-builder",
           ownerScope: { kind: "repo", target: "deva-code" },
           mainMergeGrant: { preset: "strict" },
@@ -145,6 +152,7 @@ it.effect(
 
       const hydratedThread = yield* projections.getThread(legacyThreadId);
       assert.deepStrictEqual(hydratedThread.constitutionSummary, {
+        standingAuthority: "autonomous",
         threadRole: "owner",
         customRoleId: "wave-a-builder",
         revision: 1,
@@ -156,6 +164,7 @@ it.effect(
 
       const hydratedShell = yield* projections.getThreadShell(legacyThreadId);
       assert.deepStrictEqual(hydratedShell?.constitutionSummary, {
+        standingAuthority: "autonomous",
         threadRole: "owner",
         customRoleId: "wave-a-builder",
         revision: 1,
@@ -309,6 +318,7 @@ it.effect("ThreadConstitutionService syncDefault restores the role default promp
       {
         threadId,
         threadRole: "worker",
+        standingAuthority: "act-and-log",
         promptSnapshot: "Hand-edited worker prompt.",
       },
       USER_ACTOR,
@@ -323,6 +333,8 @@ it.effect("ThreadConstitutionService syncDefault restores the role default promp
       },
       USER_ACTOR,
     );
+    assert.strictEqual((yield* service.get(threadId)).standingAuthority, "act-and-log");
+    assert.strictEqual(synced.standingAuthority, "act-and-log");
     assert.strictEqual(synced.promptSnapshot, GOVERNANCE_ROLE_DEFAULT_PROMPTS.worker);
     assert.strictEqual(synced.promptRevision, 2);
     assert.strictEqual(

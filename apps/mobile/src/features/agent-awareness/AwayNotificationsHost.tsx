@@ -1,0 +1,405 @@
+import { awayDigestCount } from "@deva/client-runtime/state/away-notifications";
+import {
+  CoordinatorNeedsYouId,
+  EnvironmentId,
+  ThreadId,
+  type AwayDigest,
+  type AwayDigestGroup,
+} from "@deva/contracts";
+import { formatDuration } from "@deva/shared/orchestrationTimingCopy";
+import { useAtom, useAtomSubscribe, useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
+import * as Schema from "effect/Schema";
+import * as Notifications from "expo-notifications";
+import { useGT, useMessages, part, plural } from "gt-react-native";
+import { useState } from "react";
+import { AppState, Linking, Platform, View } from "react-native";
+import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import * as Dialog from "../../components/ui/Dialog";
+import { Sheet } from "../../components/ui/Sheet";
+import { SheetScrollView } from "../../components/ui/SheetScrollView";
+import { away, selectedDigestAtom, pendingDigestsAtom } from "../../state/awayNotifications";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
+import { connectedEnvironmentIdsAtom } from "../../state/presentation";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
+import { claimAndroidAwayAlert } from "./androidNotifications";
+import { alertKey, awayNotificationContent, recentIosRelayKeys } from "./awayAlerts";
+import { agentAwarenessNotificationsReady } from "./remoteRegistration";
+import { acceptAlert } from "./foregroundNotificationBehavior";
+import { encodeThreadDeepLink } from "./notificationPayload";
+import { isAgentThreadOnScreen } from "./notificationNavigation";
+import { ensureAgentAlertChannel } from "./notificationPermissions";
+
+const CardTarget = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  needsYouId: CoordinatorNeedsYouId,
+});
+const cardAtom = Atom.make<typeof CardTarget.Type | null>(null).pipe(Atom.keepAlive);
+const isCardTarget = Schema.is(CardTarget);
+export function openAwayCard(data: Record<string, unknown>) {
+  if (isCardTarget(data)) appAtomRegistry.set(cardAtom, data);
+}
+
+function AlertSubscription({ environmentId }: { environmentId: EnvironmentId }) {
+  const m = useMessages();
+  useAtomSubscribe(away.alertsAtom(environmentId), (result) => {
+    if (result._tag !== "Success" || result.waiting) return;
+    const present = async () => {
+      if (!(await Notifications.getPermissionsAsync()).granted) return;
+      if (Platform.OS === "android") await ensureAgentAlertChannel(m);
+      const presented =
+        Platform.OS === "ios" && AppState.currentState !== "active"
+          ? recentIosRelayKeys(await Notifications.getPresentedNotificationsAsync(), Date.now())
+          : null;
+      const now = Date.now();
+      const content = awayNotificationContent(environmentId, result.value, m, (path, kind) => {
+        if (AppState.currentState === "active" && isAgentThreadOnScreen(path)) return false;
+        // Background APNs bypasses the foreground gate, even if the local batch arrives first.
+        if (presented && kind !== "failure" && agentAwarenessNotificationsReady()) return false;
+        const key = alertKey(path, kind);
+        return (
+          !presented?.has(key) && claimAndroidAwayAlert(key) && acceptAlert(path, kind, "away", now)
+        );
+      });
+      if (content)
+        await Notifications.scheduleNotificationAsync({
+          content,
+          trigger: Platform.OS === "android" ? { channelId: "agent-alerts" } : null,
+        });
+    };
+    void present().catch((error: unknown) =>
+      console.warn("[notifications] Could not show away alert", error),
+    );
+  });
+  return null;
+}
+
+export function AwayNotificationsHost({ navigate }: { navigate: (href: string) => void }) {
+  const ids = useAtomValue(connectedEnvironmentIdsAtom);
+  const [card, setCard] = useAtom(cardAtom);
+  const selected = useAtomValue(selectedDigestAtom);
+  const next = useAtomValue(pendingDigestsAtom).find((entry) => entry.key === selected);
+  return (
+    <>
+      {ids.map((environmentId) => (
+        <AlertSubscription key={environmentId} environmentId={environmentId} />
+      ))}
+      {card ? (
+        <CardSheet key={card.needsYouId} target={card} close={() => setCard(null)} />
+      ) : next ? (
+        <DigestSheet
+          key={next.key}
+          environmentId={next.environmentId}
+          digest={next.digest}
+          navigate={navigate}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function CardSheet({ target, close }: { target: typeof CardTarget.Type; close: () => void }) {
+  const gt = useGT();
+  const result = useAtomValue(
+    queues.threadSnapshotAtom(target.environmentId, target.threadId, { includeResolved: true }),
+  );
+  const item =
+    result._tag === "Success"
+      ? result.value.needsYou.find((request) => request.id === target.needsYouId)
+      : null;
+  return (
+    <Sheet title={gt`Needs you`} onClose={close}>
+      <SheetScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 20 }}>
+        {item ? (
+          <RequestCard
+            item={item}
+            environmentId={target.environmentId}
+            openThread={close}
+            closed={item.status !== "open"}
+          />
+        ) : (
+          <Text className="text-foreground-muted">
+            {result._tag === "Initial" ? gt`Loading…` : gt`This request is unavailable.`}
+          </Text>
+        )}
+      </SheetScrollView>
+    </Sheet>
+  );
+}
+
+const sections = ["needsYou", "decisions", "readyForReview", "blockedOrFailed"] as const;
+function DigestSheet({
+  environmentId,
+  digest,
+  navigate,
+}: {
+  environmentId: EnvironmentId;
+  digest: AwayDigest;
+  navigate: (href: string) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const allowed = useAtomValue(away.ack.permissionAtom(environmentId));
+  const ack = useAtomCommand(away.ack);
+  const [pending, setPending] = useState(false);
+  const later = () => appAtomRegistry.set(selectedDigestAtom, null);
+  const openThread = (threadId: ThreadId) => {
+    const href = encodeThreadDeepLink({ environmentId, threadId });
+    if (href) {
+      later();
+      navigate(href);
+    }
+  };
+  const markReviewed = async () => {
+    setPending(true);
+    const result = await ack({ environmentId, input: { digestId: digest.digestId } });
+    if (result._tag === "Success") later();
+    else {
+      setPending(false);
+      Dialog.alert(gt`Could not mark the digest as reviewed.`);
+    }
+  };
+  const labels = {
+    needsYou: gt`Needs you`,
+    decisions: gt`Decisions made`,
+    readyForReview: gt`Ready for review`,
+    blockedOrFailed: gt`Blocked or failed`,
+  };
+  const duration = formatDuration(Date.parse(digest.windowEnd) - Date.parse(digest.windowStart), m);
+  const count = awayDigestCount(digest);
+  return (
+    <Sheet title={gt`While you were away`} onClose={later}>
+      <SheetScrollView
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, gap: 18 }}
+      >
+        <Text className="text-foreground-muted">{gt`Away for ${{ duration }} · ${plural({ count }, { one: part`${{ count }} update`, other: part`${{ count }} updates` })}`}</Text>
+        {digest.groups.map((group) => (
+          <View key={group.key} className="gap-3">
+            <Text className="font-t3-medium text-lg text-foreground">{group.name}</Text>
+            {sections.map((section) =>
+              group[section].length > 0 ? (
+                <View key={section} className="gap-2">
+                  <Text className="font-t3-medium text-foreground-muted">{labels[section]}</Text>
+                  {section === "needsYou"
+                    ? group.needsYou.map((item) => (
+                        <RequestCard
+                          key={item.id}
+                          environmentId={environmentId}
+                          item={item}
+                          openThread={() => openThread(item.threadId)}
+                        />
+                      ))
+                    : section === "decisions"
+                      ? group.decisions.map((item) => (
+                          <DecisionCard key={item.id} item={item} environmentId={environmentId} />
+                        ))
+                      : group[section].map((item) => (
+                          <Button
+                            key={item.threadId}
+                            label={item.title}
+                            tone="text"
+                            size="compact"
+                            onPress={() => {
+                              if (
+                                section === "readyForReview" &&
+                                item.url &&
+                                /^https?:\/\//i.test(item.url)
+                              )
+                                void Linking.openURL(item.url).catch(() =>
+                                  openThread(item.threadId),
+                                );
+                              else openThread(item.threadId);
+                            }}
+                          />
+                        ))}
+                  {digest.truncated[section] > 0 &&
+                  digest.groups.findLast((candidate) => candidate[section].length > 0) === group ? (
+                    <Text className="text-foreground-muted">{gt`and ${{ count: digest.truncated[section] }} more`}</Text>
+                  ) : null}
+                </View>
+              ) : null,
+            )}
+          </View>
+        ))}
+        <View className="flex-row flex-wrap gap-2">
+          <Button label={gt`Later`} onPress={later} />
+          <Button
+            label={gt`Mark all reviewed`}
+            tone="primary"
+            disabled={!allowed}
+            loading={pending}
+            onPress={() => void markReviewed()}
+          />
+        </View>
+      </SheetScrollView>
+    </Sheet>
+  );
+}
+
+function RequestCard({
+  item,
+  environmentId,
+  openThread,
+  closed,
+}: {
+  item: AwayDigestGroup["needsYou"][number];
+  environmentId: EnvironmentId;
+  openThread: () => void;
+  closed?: boolean;
+}) {
+  const gt = useGT();
+  const allowed = useAtomValue(queues.resolveNeedsYou.permissionAtom(environmentId));
+  const resolve = useAtomCommand(queues.resolveNeedsYou);
+  const [state, setState] = useState<"open" | "pending" | "answered">("open");
+  const [note, setNote] = useState("");
+  const answer = async (chosenOptionId?: string) => {
+    setState("pending");
+    const result = await resolve({
+      environmentId,
+      input: {
+        id: item.id,
+        ...(chosenOptionId ? { chosenOptionId } : { humanNote: note.trim() }),
+        steerThread: true,
+      },
+    });
+    setState(result._tag === "Success" ? "answered" : "open");
+    if (result._tag === "Failure") Dialog.alert(gt`Could not send your answer.`);
+  };
+  const disabled = !allowed || state === "pending";
+  return (
+    <View className="gap-2 rounded-2xl bg-grouped-card p-4">
+      <Text className="font-t3-medium text-foreground">{item.title}</Text>
+      <Text className="text-foreground-muted">{item.summary}</Text>
+      {closed || state === "answered" ? (
+        <Text className="text-foreground">
+          {state === "answered" ? gt`Answered` : gt`This request is closed.`}
+        </Text>
+      ) : item.questions?.length ? (
+        <ThreadQuestionsCard
+          environmentId={environmentId}
+          threadId={item.threadId}
+          requestId={item.id}
+          maxHeight={380}
+          onInputFocusChange={() => {}}
+        />
+      ) : (
+        <>
+          <View className="flex-row flex-wrap gap-2">
+            {item.options.map((option) => (
+              <Button
+                key={option.id}
+                label={option.label}
+                size="compact"
+                tone={option.tone === "danger" ? "danger" : "secondary"}
+                disabled={disabled}
+                onPress={() => void answer(option.id)}
+              />
+            ))}
+          </View>
+          {item.allowCustomAnswer ? (
+            <>
+              <AppTextInput
+                accessibilityLabel={gt`Your answer`}
+                placeholder={gt`Your answer`}
+                editable={!disabled}
+                value={note}
+                onChangeText={setNote}
+              />
+              <Button
+                size="compact"
+                disabled={disabled || !note.trim()}
+                label={gt`Send answer`}
+                onPress={() => void answer()}
+              />
+            </>
+          ) : null}
+        </>
+      )}
+      <Button size="compact" tone="text" label={gt`Open thread`} onPress={openThread} />
+    </View>
+  );
+}
+
+function DecisionCard({
+  item,
+  environmentId,
+}: {
+  item: AwayDigestGroup["decisions"][number];
+  environmentId: EnvironmentId;
+}) {
+  const gt = useGT();
+  const allowed = useAtomValue(queues.overrideDecision.permissionAtom(environmentId));
+  const override = useAtomCommand(queues.overrideDecision);
+  const [choice, setChoice] = useState<string | null>(null);
+  const [state, setState] = useState<"open" | "pending" | "saved">("open");
+  const disabled = !allowed || state === "pending";
+  const apply = async () => {
+    const overrideChoice = choice?.trim();
+    if (!overrideChoice || disabled) return;
+    setState("pending");
+    const result = await override({
+      environmentId,
+      input: { id: item.id, expectedVersion: item.version, overrideChoice, steerThread: true },
+    });
+    setState(result._tag === "Success" ? "saved" : "open");
+    if (result._tag === "Failure") Dialog.alert(gt`Could not override this decision.`);
+  };
+  const confirm = () => {
+    if (item.reversible) void apply();
+    else
+      void Dialog.confirm({
+        title: gt`Override irreversible decision?`,
+        confirmText: gt`Override`,
+        destructive: true,
+        onConfirm: () => void apply(),
+      });
+  };
+  return (
+    <View className="gap-2 rounded-2xl bg-grouped-card p-4">
+      <Text className="font-t3-medium text-foreground">{item.title}</Text>
+      <Text className="text-foreground">{item.chosenOption}</Text>
+      <Text className="text-foreground-muted">{item.rationale}</Text>
+      {state === "saved" ? (
+        <Text className="text-foreground">{gt`Decision overridden and steered`}</Text>
+      ) : choice === null ? (
+        <Button
+          label={gt`Override`}
+          size="compact"
+          disabled={disabled}
+          onPress={() => setChoice("")}
+        />
+      ) : (
+        <>
+          <AppTextInput
+            accessibilityLabel={gt`New choice`}
+            placeholder={gt`New choice`}
+            editable={!disabled}
+            value={choice}
+            onChangeText={setChoice}
+          />
+          <View className="flex-row flex-wrap gap-2">
+            <Button
+              label={gt`Apply override & steer`}
+              tone="primary"
+              size="compact"
+              disabled={disabled || !choice.trim()}
+              onPress={confirm}
+            />
+            <Button
+              label={gt`Cancel`}
+              tone="text"
+              size="compact"
+              disabled={state === "pending"}
+              onPress={() => setChoice(null)}
+            />
+          </View>
+        </>
+      )}
+    </View>
+  );
+}

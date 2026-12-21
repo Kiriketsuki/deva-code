@@ -5,6 +5,7 @@ import {
   type EnvironmentId,
   type GovernanceRoleId,
   type OwnerScope,
+  type StandingAuthority,
   type StakeholderEdge,
   type ThreadConstitutionInput,
   type ScopedThreadRef,
@@ -108,6 +109,7 @@ export function derivePersistentPromptPreview({
 }
 
 export interface ConstitutionDraft {
+  readonly standingAuthority: StandingAuthority;
   readonly threadRole: GovernanceRoleId;
   readonly customRoleId: string | undefined;
   readonly ownerScope: OwnerScope | null;
@@ -118,6 +120,7 @@ export interface ConstitutionDraft {
 
 export function constitutionDraftFrom(constitution: ThreadConstitution | null): ConstitutionDraft {
   return {
+    standingAuthority: constitution?.standingAuthority ?? "ask-first",
     threadRole: constitution?.threadRole ?? "none",
     customRoleId: constitution?.customRoleId,
     ownerScope: constitution?.ownerScope ?? null,
@@ -143,6 +146,9 @@ export function buildConstitutionPatch(
 ): ThreadConstitutionInput {
   const roleChanged = isRoleSelectionChanged(base, draft);
   return {
+    ...(draft.standingAuthority === base.standingAuthority
+      ? {}
+      : { standingAuthority: draft.standingAuthority }),
     ...(roleChanged
       ? { threadRole: draft.threadRole, customRoleId: draft.customRoleId ?? null }
       : {}),

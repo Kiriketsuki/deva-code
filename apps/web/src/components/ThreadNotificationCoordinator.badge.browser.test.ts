@@ -1,4 +1,6 @@
 import type { AnyRouter } from "@tanstack/react-router";
+import { AsyncResult } from "effect/reactivity";
+import { awayCardAtom } from "../state/awayNotifications";
 import { EnvironmentId } from "@deva/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -28,6 +30,16 @@ vi.mock(import("./ui/toast"), async (original) => {
       ...actual.toastManager,
       add: state.toast as never,
       close: state.closeToast as never,
+    },
+  };
+});
+vi.mock(import("../state/awayNotifications"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    awayNotifications: {
+      ...actual.awayNotifications,
+      alertsAtom: ((id: string) => alertsAtom(id)) as never,
     },
   };
 });
@@ -103,6 +115,7 @@ import { useUiStateStore } from "../uiStateStore";
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
 let registry: AtomRegistry.AtomRegistry;
+const alertsAtom = Atom.family((_id: string) => Atom.make<unknown>(AsyncResult.initial()));
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make<ReadonlyMap<string, "approval" | "user_input">>(new Map());
@@ -123,7 +136,9 @@ const projectsAtom = Atom.make(
 state.shells = { set: (id, value) => registry.set(shellAtom(id), value) };
 
 class TestNotification extends EventTarget {
-  static permission = "granted";
+  static get permission() {
+    return "granted";
+  }
   static sent: TestNotification[] = [];
   close = vi.fn();
   get tag() {
@@ -236,7 +251,6 @@ function setup() {
   state.shells.set("two", shell());
   focused = false;
   visibility = "visible";
-  TestNotification.permission = "granted";
   TestNotification.sent = [];
   stack.use(stubGlobal("Notification", TestNotification));
   stack.use(vi.spyOn(window, "focus").mockImplementation(() => undefined));
@@ -531,4 +545,82 @@ it("notifies like the sidebar when the filtered project has not loaded", async (
   );
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
+});
+
+it("opens the urgent Needs You card from one notification for the whole away batch", async () => {
+  await using app = setup();
+  app.start();
+  const failure = {
+    threadId: "thread",
+    kind: "failure",
+    body: "Build",
+    urgency: "high",
+    deepLink: { threadId: "thread" },
+  };
+  const request = {
+    threadId: "other",
+    kind: "needs-you",
+    body: "Select a target",
+    urgency: "urgent",
+    deepLink: { threadId: "other", needsYouId: "request" },
+  };
+  registry.set(alertsAtom("two"), AsyncResult.success({ items: [failure, request] }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  const notification = TestNotification.sent[0]!;
+  expect(notification.title).toBe("2 updates while you were away");
+  expect(notification.options.body).toContain("Select a target");
+  notification.dispatchEvent(new Event("click"));
+  expect(registry.get(awayCardAtom)).toEqual({ environmentId: "two", ...request.deepLink });
+  expect(state.navigate).toHaveBeenCalledWith({
+    to: "/$environmentId/$threadId",
+    params: { environmentId: "two", threadId: "other" },
+  });
+});
+
+it("keeps an away alert through the first shell and closes it on a later status change", async () => {
+  await using app = setup();
+  app.start();
+  const item = {
+    threadId: "other",
+    kind: "needs-you",
+    body: "Choose",
+    urgency: "urgent",
+    deepLink: { threadId: "other" },
+  };
+  registry.set(alertsAtom("two"), AsyncResult.success({ items: [item] }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  const notification = TestNotification.sent[0]!;
+  const update = (status: string) =>
+    state.shells.set("two", {
+      status: "live",
+      snapshot: Option.some({
+        threads: [
+          { ...toV2ThreadShell({ ...thread, id: "other" }), lastVisitedAt: SHELL_NOW, status },
+        ],
+      }),
+    });
+  update("running");
+  update("running");
+  expect(notification.close).not.toHaveBeenCalled();
+  update("idle");
+  expect(notification.close).toHaveBeenCalled();
+});
+
+it("lets a thread alert through after desktop presentation rejects an away alert", async () => {
+  await using app = setup();
+  app.start();
+  const item = {
+    threadId: "thread",
+    kind: "needs-you",
+    body: "Choose",
+    urgency: "urgent",
+    deepLink: { threadId: "thread" },
+  };
+  using permission = vi.spyOn(TestNotification, "permission", "get").mockReturnValue("denied");
+  registry.set(alertsAtom("one"), AsyncResult.success({ items: [item] }));
+  await vi.waitFor(() => expect(permission).toHaveBeenCalled());
+  permission.mockRestore();
+  state.shells.set("one", shell({ hasPendingUserInput: true }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  expect(TestNotification.sent[0]?.title).toBe("Input needed");
 });

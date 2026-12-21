@@ -8,7 +8,15 @@ import {
 import { isShownUnderParent } from "@deva/client-runtime/state/threads";
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@deva/client-runtime/state/entities";
-import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@deva/contracts";
+import { awayAlertText, mostUrgentAwayAlert } from "@deva/client-runtime/state/away-notifications";
+import { awayCardAtom, awayNotifications } from "../state/awayNotifications";
+import type {
+  AwayAlertBatch,
+  AwayAlertItem,
+  EnvironmentId,
+  OrchestrationV2ThreadShell,
+  ThreadId,
+} from "@deva/contracts";
 import { monitorHoldsWakeCompletion } from "@deva/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@deva/contracts/settings";
 import * as Option from "effect/Option";
@@ -39,6 +47,7 @@ import {
   type ThreadListStatus,
 } from "@deva/client-runtime/state/thread-status";
 import {
+  createNotificationOverlapGate,
   createThreadNotificationGate,
   isSnoozedForNotification,
   type ThreadNotificationKind,
@@ -68,6 +77,7 @@ interface WatchedEnvironment {
   unsubscribe: () => void;
   previous: Map<ThreadId, NotificationState>;
   reconnecting: boolean;
+  readonly overlap: ReturnType<typeof createNotificationOverlapGate>;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
 }
 
@@ -85,7 +95,7 @@ export function startThreadNotifications(
       environmentId: EnvironmentId;
       threadId: ThreadId;
       notification: Notification;
-      visitedAtMs: number;
+      away: boolean;
     }
   >();
   const watched = new Map<EnvironmentId, WatchedEnvironment>();
@@ -98,24 +108,24 @@ export function startThreadNotifications(
     thread.lastVisitedAt ? Date.parse(thread.lastVisitedAt) : Number.NEGATIVE_INFINITY;
   const trackNotification = (
     environmentId: EnvironmentId,
-    thread: EnvironmentThreadShell,
+    threadId: ThreadId,
     notification: Notification,
+    away: boolean,
   ) => {
-    const tag = threadNotificationTag(environmentId, thread.id);
+    const tag = threadNotificationTag(environmentId, threadId);
     pending.get(tag)?.notification.close();
     pending.set(tag, {
       environmentId,
-      threadId: thread.id,
+      threadId,
       notification,
-      visitedAtMs: visitedAtMs(thread),
+      away,
     });
     setNotificationBadge(pending.size);
   };
-  // Visits are only recorded while a window is focused, so a later visit means another client read it.
-  const closeVisitedPending = (environmentId: EnvironmentId, thread: EnvironmentThreadShell) => {
-    const tag = threadNotificationTag(environmentId, thread.id);
+  const closePending = (environmentId: EnvironmentId, threadId: ThreadId, awayOnly = false) => {
+    const tag = threadNotificationTag(environmentId, threadId);
     const entry = pending.get(tag);
-    if (entry === undefined || !(visitedAtMs(thread) > entry.visitedAtMs)) return;
+    if (!entry || (awayOnly && !entry.away)) return;
     entry.notification.close();
     pending.delete(tag);
     setNotificationBadge(pending.size);
@@ -142,6 +152,7 @@ export function startThreadNotifications(
   const closeOpenedThreadToasts = () => {
     const { environmentId, threadId } = activeThread();
     if (environmentId === undefined || threadId === undefined) return;
+    closePending(environmentId, threadId, true);
     const opened = threadKey({ environmentId, threadId });
     closeToasts((key) => key === opened);
   };
@@ -176,6 +187,100 @@ export function startThreadNotifications(
     setNotificationBadge(0);
   };
 
+  const showDesktop = (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    title: string,
+    body: string,
+    kind: ThreadNotificationKind,
+    away?: AwayAlertItem,
+  ) => {
+    const mode = getClientSettings().notificationMode;
+    const threadRef = { environmentId, threadId };
+    if (
+      !hasDesktopNotifications(mode) ||
+      (document.visibilityState === "visible" && document.hasFocus()) ||
+      typeof Notification === "undefined" ||
+      Notification.permission !== "granted"
+    )
+      return false;
+    const windows = isWindowsPlatform(navigator.platform);
+    const tag = threadNotificationTag(environmentId, threadId);
+    try {
+      const notification = new Notification(title, {
+        body,
+        // Windows closes a toast that reuses a tag as soon as it shows, so its click never fires;
+        // trackNotification closes the thread's previous one instead.
+        tag: windows ? `${tag}-${(notificationSequence += 1)}` : tag,
+        silent: true,
+        // Windows drops clicks after a toast moves into Notification Center.
+        requireInteraction: kind === "completion" && windows,
+      });
+      trackNotification(environmentId, threadId, notification, away !== undefined);
+      const needsYouId = away?.deepLink.needsYouId;
+      notification.addEventListener("click", () => {
+        notification.close();
+        if (!needsYouId && revealThreadPopout(threadRef)) return;
+        if (needsYouId) registry.set(awayCardAtom, { environmentId, threadId, needsYouId });
+        window.focus();
+        void window.desktopBridge?.revealWindow().catch(() => undefined);
+        void router.navigate({
+          to: "/$environmentId/$threadId",
+          params: threadRef,
+        });
+      });
+      return true;
+    } catch {
+      // Some browsers expose Notification but reject desktop presentation.
+      return false;
+    }
+  };
+
+  const presentAway = (
+    environmentId: EnvironmentId,
+    entry: WatchedEnvironment,
+    batch: AwayAlertBatch,
+    m: MessageResolver,
+  ) => {
+    const mode = getClientSettings().notificationMode;
+    if (mode === "off" || (document.visibilityState === "visible" && document.hasFocus())) return;
+    const now = Date.now();
+    const hidden = registry.get(environmentThreadShells.hiddenThreadKeysAtom);
+    const items = batch.items.filter((item) => {
+      const ref = { environmentId, threadId: item.threadId };
+      const state = entry.previous.get(item.threadId);
+      if (
+        hidden.has(threadKey(ref)) ||
+        isThreadPopoutFocused(ref) ||
+        (scopedProjectKeys !== null && (!state || !inProjectScope(environmentId, state.thread)))
+      )
+        return false;
+      return !entry.overlap.duplicate("away", item.threadId, item.kind, now);
+    });
+    const first = mostUrgentAwayAlert(items);
+    if (!first) return;
+    if (hasNotificationSound(mode))
+      void playNotificationSound("input", () =>
+        hasNotificationSound(getClientSettings().notificationMode),
+      );
+    const { title, body } = awayAlertText(first, {
+      "needs-you": m(msg("Needs you")),
+      "sirke-escalation": m(msg("Sirke escalation")),
+      failure: m(msg("Run failed")),
+    });
+    const single = items.length === 1;
+    const shown = showDesktop(
+      environmentId,
+      first.deepLink.threadId,
+      single ? title : m(msg`${{ count: items.length }} updates while you were away`),
+      single ? body : m(msg`${{ title }}: ${{ body }}`),
+      "input",
+      first,
+    );
+    if (shown)
+      for (const item of items) entry.overlap.record("away", item.threadId, item.kind, now);
+  };
+
   const present = (
     environmentId: EnvironmentId,
     state: NotificationState,
@@ -191,6 +296,16 @@ export function startThreadNotifications(
     )
       return;
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
+    const overlapKind =
+      status === "failed"
+        ? "failure"
+        : status === "input" || status === "action"
+          ? "needs-you"
+          : null;
+    const overlap = watched.get(environmentId)?.overlap;
+    const now = Date.now();
+    if (mode !== "off" && overlapKind && overlap?.duplicate("thread", thread.id, overlapKind, now))
+      return;
     const active = activeThread();
     const title =
       kind === "completion"
@@ -252,42 +367,12 @@ export function startThreadNotifications(
           },
         },
       });
+      if (overlapKind) overlap?.record("thread", thread.id, overlapKind, now);
       openToasts.set(toastKey, [...(openToasts.get(toastKey) ?? []), toastId]);
       return;
     }
-    if (
-      !hasDesktopNotifications(mode) ||
-      (document.visibilityState === "visible" && document.hasFocus()) ||
-      typeof Notification === "undefined" ||
-      Notification.permission !== "granted"
-    )
-      return;
-    const windows = isWindowsPlatform(navigator.platform);
-    const tag = threadNotificationTag(environmentId, thread.id);
-    try {
-      const notification = new Notification(title, {
-        body: thread.title,
-        // Windows closes a toast that reuses a tag as soon as it shows, so its click never fires;
-        // trackNotification closes the thread's previous one instead.
-        tag: windows ? `${tag}-${(notificationSequence += 1)}` : tag,
-        silent: true,
-        // Windows drops clicks after a toast moves into Notification Center.
-        requireInteraction: kind === "completion" && windows,
-      });
-      trackNotification(environmentId, thread, notification);
-      notification.addEventListener("click", () => {
-        notification.close();
-        if (revealThreadPopout(threadRef)) return;
-        window.focus();
-        void window.desktopBridge?.revealWindow().catch(() => undefined);
-        void router.navigate({
-          to: "/$environmentId/$threadId",
-          params: { environmentId, threadId: thread.id },
-        });
-      });
-    } catch {
-      // Some browsers expose Notification but reject desktop presentation.
-    }
+    if (showDesktop(environmentId, thread.id, title, thread.title, kind) && overlapKind)
+      overlap?.record("thread", thread.id, overlapKind, now);
   };
 
   const observeThreads = (
@@ -357,7 +442,9 @@ export function startThreadNotifications(
       };
       next.set(thread.id, state);
       changed.push([prior, state]);
-      closeVisitedPending(environmentId, thread);
+      if (prior && visitedAtMs(thread) > visitedAtMs(prior.thread))
+        closePending(environmentId, thread.id);
+      else if (prior && prior.status !== status) closePending(environmentId, thread.id, true);
     }
     entry.reconnecting = false;
     entry.previous = next;
@@ -377,6 +464,7 @@ export function startThreadNotifications(
 
   const watchEnvironment = (environmentId: EnvironmentId): WatchedEnvironment => {
     const entry: WatchedEnvironment = {
+      overlap: createNotificationOverlapGate(),
       previous: new Map(),
       reconnecting: false,
       unsubscribe: () => {},
@@ -426,7 +514,18 @@ export function startThreadNotifications(
       environmentThreadShells.delegatedUnderParentAtom,
       reobserve,
     );
+    const unsubscribeAlerts = registry.subscribe(
+      awayNotifications.alertsAtom(environmentId),
+      (result) => {
+        if (result._tag !== "Success" || result.waiting) return;
+        void getMessages().then((m) => {
+          if (watched.get(environmentId) === entry)
+            presentAway(environmentId, entry, result.value, m);
+        });
+      },
+    );
     entry.unsubscribe = () => {
+      unsubscribeAlerts();
       unsubscribeShell();
       unsubscribeRequests();
       unsubscribeDelegated();

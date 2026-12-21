@@ -39,6 +39,7 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as Overlay from "../notifications/AwayAlertOverlay.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
 
 const THREAD_ID = ThreadId.make("relay-thread");
@@ -646,6 +647,28 @@ describe("AgentAwarenessRelay", () => {
         { threadId: THREAD_ID, revision: 2 },
       ]);
     }),
+  );
+
+  it.effect("publishes distinct away waits with identical titles and clears the wait", () =>
+    Effect.gen(function* () {
+      const overlays = yield* Overlay.AwayAlertOverlay;
+      const { relay, publications } = yield* makeTestRelay();
+      yield* relay.publishThread(THREAD_ID);
+      for (const seconds of [5, 10]) {
+        const at = DateTime.add(DateTime.makeUnsafe(NOW), { seconds });
+        overlays.set(THREAD_ID, { title: "Plan", detail: "Plan", at });
+        yield* relay.publishThread(THREAD_ID);
+        yield* relay.publishThread(THREAD_ID);
+        assert.strictEqual(publications.at(-1)?.state?.updatedAt, DateTime.formatIso(at));
+        assert.strictEqual(publications.at(-1)?.state?.detail, "Plan");
+      }
+      overlays.clear();
+      yield* relay.publishThread(THREAD_ID);
+      assert.deepStrictEqual(
+        publications.map((p) => p.state?.phase),
+        ["running", "waiting_for_input", "waiting_for_input", "running"],
+      );
+    }).pipe(Effect.provide(Overlay.layer)),
   );
 
   it.effect("deduplicates state and republishes title changes", () =>

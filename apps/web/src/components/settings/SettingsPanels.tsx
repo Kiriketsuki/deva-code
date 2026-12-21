@@ -2,7 +2,7 @@ import { MoneyManager } from "./MoneyManager";
 import { thrownErrorMessage } from "@deva/client-runtime/errors";
 
 import { useAtomValue } from "@effect/atom-react";
-import { NotificationSettings } from "./NotificationSettings";
+import { AwayAlertSettings, NotificationSettings } from "./NotificationSettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import {
@@ -548,6 +548,14 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.notificationMode !== DEFAULT_UNIFIED_SETTINGS.notificationMode
       ? [gt`Thread notifications`]
       : []),
+    ...(settings.awayAlertsEnabled !== DEFAULT_UNIFIED_SETTINGS.awayAlertsEnabled ||
+    settings.awayAlertsMutedUntil !== DEFAULT_UNIFIED_SETTINGS.awayAlertsMutedUntil ||
+    settings.awayAlertNeedsYou !== DEFAULT_UNIFIED_SETTINGS.awayAlertNeedsYou ||
+    settings.awayAlertSirkeEscalation !== DEFAULT_UNIFIED_SETTINGS.awayAlertSirkeEscalation ||
+    settings.awayAlertFailures !== DEFAULT_UNIFIED_SETTINGS.awayAlertFailures ||
+    settings.welcomeDigestMinAwayMinutes !== DEFAULT_UNIFIED_SETTINGS.welcomeDigestMinAwayMinutes
+      ? [gt`Away alerts`]
+      : []),
     ...(settings.inAppNotificationsEnabled !== DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled
       ? [gt`In-app notifications`]
       : []),
@@ -747,6 +755,12 @@ export function useSettingsRestore(onRestored?: () => void) {
       usageLimitsShowUsed: DEFAULT_UNIFIED_SETTINGS.usageLimitsShowUsed,
       timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,
       notificationMode: DEFAULT_UNIFIED_SETTINGS.notificationMode,
+      awayAlertsEnabled: DEFAULT_UNIFIED_SETTINGS.awayAlertsEnabled,
+      awayAlertsMutedUntil: DEFAULT_UNIFIED_SETTINGS.awayAlertsMutedUntil,
+      awayAlertNeedsYou: DEFAULT_UNIFIED_SETTINGS.awayAlertNeedsYou,
+      awayAlertSirkeEscalation: DEFAULT_UNIFIED_SETTINGS.awayAlertSirkeEscalation,
+      awayAlertFailures: DEFAULT_UNIFIED_SETTINGS.awayAlertFailures,
+      welcomeDigestMinAwayMinutes: DEFAULT_UNIFIED_SETTINGS.welcomeDigestMinAwayMinutes,
       inAppNotificationsEnabled: DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled,
       wordWrap: DEFAULT_UNIFIED_SETTINGS.wordWrap,
       persistComposerContextStrip: DEFAULT_UNIFIED_SETTINGS.persistComposerContextStrip,
@@ -918,6 +932,8 @@ export function GeneralSettingsPanel() {
           }
         />
       </SettingsSection>
+
+      <AwayAlertSettings />
 
       <SettingsSection id="sidebar" title={gt`Sidebar`}>
         <SidebarNavigationSettings />

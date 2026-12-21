@@ -1,6 +1,9 @@
 import type { Notification, NotificationBehavior } from "expo-notifications";
 
 import { extractAgentNotificationDeepLink } from "./notificationPayload";
+import { createAlertGate, relayAlertKind } from "./awayAlerts";
+
+export const acceptAlert = createAlertGate();
 
 const SHOW: NotificationBehavior = {
   shouldShowBanner: true,
@@ -24,5 +27,13 @@ export function foregroundNotificationBehavior(
   if (target !== null && target === deepLinkOnScreen) {
     return SUPPRESS;
   }
+  const kind = relayAlertKind(notification.request.content.body);
+  if (
+    target &&
+    kind &&
+    notification.request.content.data?.awayAlert !== true &&
+    !acceptAlert(target, kind, "relay", Date.now())
+  )
+    return SUPPRESS;
   return SHOW;
 }

@@ -131,3 +131,23 @@ export function createThreadNotificationGate<Key>(
     },
   };
 }
+
+// The server collects five seconds of alerts. Allow one more second for delivery jitter.
+const AWAY_OVERLAP_MS = 6000;
+
+type NotificationSource = "thread" | "away";
+type OverlapKind = "needs-you" | "failure" | "sirke-escalation";
+
+export function createNotificationOverlapGate() {
+  const recent = new Map<string, { source: NotificationSource; at: number }>();
+  return {
+    duplicate(source: NotificationSource, threadId: string, kind: OverlapKind, now: number) {
+      for (const [key, entry] of recent) if (now - entry.at > AWAY_OVERLAP_MS) recent.delete(key);
+      const previous = recent.get(kind + ":" + threadId);
+      return previous !== undefined && previous.source !== source;
+    },
+    record(source: NotificationSource, threadId: string, kind: OverlapKind, at: number) {
+      recent.set(kind + ":" + threadId, { source, at });
+    },
+  };
+}

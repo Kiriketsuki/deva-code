@@ -97,6 +97,17 @@ describe("RPC authorization scopes", () => {
     }
   });
 
+  it("lets readers receive away updates and reserves acknowledgement for operators", () => {
+    for (const method of [
+      WS_METHODS.awayAlertsSubscribe,
+      WS_METHODS.awayDigestGet,
+      WS_METHODS.awayDigestSubscribe,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
+    }
+    expect(requiredScopeForRpcMethod(WS_METHODS.awayDigestAck)).toBe(AuthOrchestrationOperateScope);
+  });
+
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {
     for (const method of [
       WS_METHODS.scheduledTasksListWebhookDeliveries,

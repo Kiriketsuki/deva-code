@@ -279,6 +279,21 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("adds standing authority and durable digest state at 174", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 174);
+      assert.deepStrictEqual(migrationManifest.at(-1), [174, "AwayAlertsDigest"]);
+      yield* runMigrations({ toMigrationInclusive: 173 });
+      yield* runMigrations();
+      yield* sql`SELECT standing_authority FROM thread_constitutions`;
+      assert.deepStrictEqual(
+        yield* sql`SELECT away_started_at,away_watermark_at,last_digest_ack_at,pending_json FROM away_digest_state`,
+        [],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("adds the thread topology indexes at 168", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -311,18 +326,22 @@ describe("runMigrations", () => {
   it.effect("adds question batches and dedupe keys at 173", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 173);
-      assert.deepStrictEqual(migrationManifest.at(-1), [173, "DevaQuestions"]);
+      assert.deepStrictEqual(
+        migrationManifest.find(([id]) => id === 173),
+        [173, "DevaQuestions"],
+      );
       yield* runMigrations({ toMigrationInclusive: 172 });
       yield* sql`INSERT INTO coordinator_needs_you_items
         (item_id,thread_id,title,summary,category,priority,options_json,status,steer_status,created_at,updated_at)
         VALUES ('old','t','Legacy','','other','normal','[]','open','none','now','now')`;
-      assert.deepStrictEqual(yield* runMigrations(), [[173, "DevaQuestions"]]);
+      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 173 }), [
+        [173, "DevaQuestions"],
+      ]);
       assert.deepStrictEqual(
         yield* sql`SELECT revision,questions_json,answers_json,dedupe_key FROM coordinator_needs_you_items`,
         [{ revision: 1, questions_json: null, answers_json: null, dedupe_key: null }],
       );
-      assert.deepStrictEqual(yield* runMigrations(), []);
+      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 173 }), []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

@@ -63,6 +63,33 @@ afterEach(() => {
 });
 
 describe("clearAwayUpdates", () => {
+  it("reports a failed digest acknowledgement without offering digest undo", async () => {
+    const { commands, alerts } = makeCommands();
+    const ack = async () => AsyncResult.failure(Cause.fail(new Error("ack rejected")));
+    await clearAwayUpdates(
+      { ...commands, ack },
+      [],
+      [{ environmentId, digestId: "review", canAck: true }],
+    );
+    expect(alerts).toEqual([{ title: "Could not clear 1 update", message: "ack rejected" }]);
+    expect(readThreadUndoNotice()).toBeNull();
+  });
+
+  it("acknowledges only permitted server digests even without unread threads", async () => {
+    const { commands, requests } = makeCommands();
+    const ack = vi.fn(async () => AsyncResult.success({}));
+    await clearAwayUpdates(
+      { ...commands, ack },
+      [],
+      [
+        { environmentId, digestId: "review", canAck: true },
+        { environmentId: EnvironmentId.make("restricted"), digestId: "private", canAck: false },
+      ],
+    );
+    expect(ack.mock.calls).toEqual([[{ environmentId, input: { digestId: "review" } }]]);
+    expect(requests).toEqual([]);
+  });
+
   it("visits every listed thread in parallel and offers an undo", async () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));

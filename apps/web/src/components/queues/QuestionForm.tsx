@@ -36,11 +36,13 @@ export function QuestionForm({
   items,
   openInbox,
   collapsed,
+  onComplete,
 }: {
   threadRef: ScopedThreadRef;
   items: readonly OpenQuestionItem[];
   openInbox?: () => void;
   collapsed?: boolean;
+  onComplete?: (action: "answered" | "dismissed") => void;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -107,7 +109,10 @@ export function QuestionForm({
       result,
       complete.map((draft) => draft.id),
     );
-    if (result._tag === "Success" && result.value.items[0]) receipt(result.value.items[0]);
+    if (result._tag === "Success") {
+      if (result.value.items[0]) receipt(result.value.items[0]);
+      onComplete?.("answered");
+    }
   }
 
   async function skip(item: OpenQuestionItem) {
@@ -116,6 +121,7 @@ export function QuestionForm({
     setError(null);
     const result = await dismiss({ environmentId, input: { id: item.id } });
     finish(result, [item.id]);
+    if (result._tag === "Success") onComplete?.("dismissed");
   }
 
   const dismissButton = (item: OpenQuestionItem) => (
