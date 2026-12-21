@@ -77,7 +77,6 @@ import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@deva/client-runtime/composer-model-mentions";
 import { isPasteAsTextShortcut } from "@deva/client-runtime/text-paste";
 import {
-  classifiedPaste,
   detectPastedSecrets,
   isSuspiciousPaste,
   pastedSecretReference,
@@ -333,6 +332,13 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { Kbd } from "../ui/kbd";
 import { fillPendingSecretRequest } from "./SecretRequestCard";
+import {
+  classifyDraftPaste,
+  hasDuplicateSecretNames,
+  keysForPaste,
+  plainPasteEdit,
+  secretInsertionOffset,
+} from "./composerSecrets";
 import { AddSecretDialog } from "./AddSecretDialog";
 import { getPendingKeys, appendPendingKeys, isPendingKey, usePendingKeys } from "./pendingKeys";
 import { PastedSecretChips } from "./PastedSecretChips";
@@ -1024,7 +1030,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [keys, setPendingKeys] = usePendingKeys(composerDraftTargetKey, attachmentTargetKey);
   const [addingSecret, setAddingSecret] = useState<{
     readonly targetKey: string;
-    readonly takenNames: readonly string[];
     readonly insertAt: { readonly prompt: string; readonly at: number };
   } | null>(null);
   // The dialog belongs to the draft it opened for; switching threads or to a question's draft closes it.
@@ -1035,23 +1040,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const startAddingSecret = (at: number) =>
     setAddingSecret({
       targetKey: attachmentTargetKey,
-      takenNames: [
-        ...pastedSecretReferenceFiles(promptRef.current).map((ref) => ref.name),
-        ...keys.map((key) => key.name),
-      ],
       insertAt: { prompt: promptRef.current, at },
     });
-  const savedNames = keys.length
-    ? pastedSecretReferenceFiles(activePendingProgress?.customAnswer ?? prompt).map(
-        (ref) => ref.name,
-      )
-    : [];
-  const names = new Set(savedNames);
-  const duplicateNames = keys.some((key) => {
-    if (names.has(key.name)) return true;
-    names.add(key.name);
-    return false;
-  });
+  const savedNames =
+    keys.length || addingSecret
+      ? pastedSecretReferenceFiles(activePendingProgress?.customAnswer ?? prompt).map(
+          (ref) => ref.name,
+        )
+      : [];
+  const duplicateNames = hasDuplicateSecretNames(savedNames, keys);
   const supportsPastedSecretFiles = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.pastedSecretFiles === true,
@@ -3655,37 +3652,36 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       )
         return false;
       if (!applyPromptReplacement(at, selection?.end ?? at, text)) return false;
-      const expected = promptRef.current;
-      const version = pasteRevision.current;
-      void classify({ environmentId, input: { text } }).then((result) => {
-        if (
-          !composerMountedRef.current ||
-          attachmentTargetKeyRef.current !== attachmentTargetKey ||
-          version !== pasteRevision.current ||
-          promptRef.current !== expected ||
-          result._tag !== "Success" ||
-          result.value.status !== "classified" ||
-          !result.value.secret
-        )
-          return;
-        if (!applyPromptReplacementStable(at, at + text.length, "", { expectedText: text })) return;
-        const detected = classifiedPaste(text, result.value.name);
-        if (
-          canOperateThread &&
-          fillPendingSecretRequest(
-            environmentId,
-            activeThreadId ?? routeThreadRef.threadId,
-            detected.secrets[0]!.value,
+      void classifyDraftPaste({
+        draftKey: attachmentTargetKey,
+        text,
+        classify: (candidate, signal) =>
+          classify({ environmentId, input: { text: candidate } }, { signal }),
+        readPrompt: () => promptRef.current,
+        readRevision: () => pasteRevision.current,
+        isActive: () =>
+          composerMountedRef.current && attachmentTargetKeyRef.current === attachmentTargetKey,
+        accept: (detected) => {
+          if (
+            !applyPromptReplacementStable(at, at + text.length, detected.text, {
+              expectedText: text,
+            })
           )
-        )
-          return;
-        const insertion = { prompt: promptRef.current, at, original: text, retained: 0, count: 1 };
-        setPendingKeys((current) =>
-          appendPendingKeys(
-            current,
-            detected.secrets.map((key) => ({ ...key, insertion })),
-          ),
-        );
+            return;
+          if (
+            canOperateThread &&
+            detected.secrets.length === 1 &&
+            !detected.text &&
+            fillPendingSecretRequest(
+              environmentId,
+              activeThreadId ?? routeThreadRef.threadId,
+              detected.secrets[0]!.value,
+            )
+          )
+            return;
+          const incoming = keysForPaste(promptRef.current, at, text, detected);
+          setPendingKeys((current) => appendPendingKeys(current, incoming));
+        },
       });
       return true;
     }
@@ -3728,19 +3724,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       focusComposer();
     }
     if (!requiresSelections) {
-      const insertion = {
-        prompt: promptRef.current,
-        at: at + remaining.length,
-        original: text,
-        retained: remaining.length,
-        count: paste.secrets.length,
-      };
-      setPendingKeys((current) =>
-        appendPendingKeys(
-          current,
-          paste.secrets.map((key) => ({ ...key, insertion })),
-        ),
-      );
+      const incoming = keysForPaste(promptRef.current, at, text, { ...paste, text: remaining });
+      setPendingKeys((current) => appendPendingKeys(current, incoming));
     }
     return true;
   };
@@ -3752,18 +3737,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (item && insertComposerTextAtEnd(item.text, { ensureLeadingBoundary: true })) removeKey(id);
   });
   const keepPastedText = () => {
-    const pending = keys.filter((key) => key.insertion);
-    const insertion = pending[0]?.insertion;
-    if (!insertion) return;
-    const restore =
-      insertion.prompt === promptRef.current &&
-      pending.length === insertion.count &&
-      pending.every((key) => key.insertion === insertion);
-    const end = restore ? insertion.at : promptRef.current.length;
-    const start = restore ? end - insertion.retained : end;
-    const text = restore ? insertion.original : pending.map((key) => key.text).join("\n");
-    if (applyPromptReplacement(start, end, text)) {
-      setPendingKeys((current) => current.filter((key) => !pending.includes(key)));
+    const edit = plainPasteEdit(promptRef.current, keys);
+    if (edit && applyPromptReplacement(edit.start, edit.end, edit.text)) {
+      setPendingKeys((current) => current.filter((key) => !edit.pending.includes(key)));
     }
   };
   const renameKey = useStableCallback((id: number, name: string) => {
@@ -3826,10 +3802,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       const references = ready.map(({ key, file }) => pastedSecretReference(key.name, file));
       const insertOptions = { ensureLeadingBoundary: true, reservedDraftKey: attachmentTargetKey };
       const text = references.join(" ") + " ";
+      const offset = secretInsertionOffset(promptRef.current, insertAt);
       if (
         references.length &&
-        (insertAt?.prompt === promptRef.current
-          ? insertComposerTextStable(text, insertAt.at, insertOptions)
+        (offset !== null
+          ? insertComposerTextStable(text, offset, insertOptions)
           : insertComposerTextAtEndStable(text, insertOptions))
       ) {
         const inserted = new Set(ready.map(({ key }) => key));
@@ -5209,7 +5186,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       {addingSecret ? (
         <AddSecretDialog
           environmentId={environmentId}
-          takenNames={addingSecret.takenNames}
+          takenNames={[...savedNames, ...keys.map((key) => key.name)]}
+          blockedReason={duplicateNames ? attachmentBlockReason : null}
           onAdd={addSecret}
           close={() => setAddingSecret(null)}
         />

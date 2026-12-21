@@ -502,14 +502,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     serverEnvironment.classifyPastedSecret.permissionAtom(props.environmentId),
   );
   const canClassify = canAddSecret && classifyEnabled && mayClassify;
-  const offerToSecurePastedKeys = useSecurePastedKeys({
-    environmentId: props.environmentId,
-    threadId: props.selectedThread.id,
-    draftKey: composerDraftKey,
-    canStore: canAddSecret,
-    canFill: props.canOperateThread,
-    canClassify,
-  });
   const [addingSecret, setAddingSecret] = useState<{
     readonly target: ComposerDraftInsertion;
     readonly takenNames: readonly string[];
@@ -598,6 +590,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     },
   });
 
+  const offerToSecurePastedKeys = useSecurePastedKeys({
+    environmentId: props.environmentId,
+    threadId: props.selectedThread.id,
+    draftKey: composerDraftKey,
+    canStore: canAddSecret,
+    canFill: props.canOperateThread,
+    canClassify,
+    holdSend: nativePasteSubmit.beginContextPaste,
+  });
   const { pendingImages: pendingNativeImageCount, pendingText: pendingPastedTextAttachmentCount } =
     nativePasteSubmit;
   const hasEditingAttachments =

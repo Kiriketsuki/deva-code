@@ -9,6 +9,7 @@ import {
   secretRequestReference,
   type SecretRequestSource,
 } from "@deva/client-runtime/secret-request";
+import { supportsPastedSecretReferences } from "@deva/client-runtime/state/server";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -54,10 +55,7 @@ export function ComposerAddSecretSheet(props: {
     reportDefect: false,
   });
   const configAtom = serverEnvironment.configValueAtom(props.environmentId);
-  const supportsReferences = useAtomValue(
-    configAtom,
-    (config) => config?.pastedSecretReferences === true,
-  );
+  const supportsReferences = useAtomValue(configAtom, supportsPastedSecretReferences);
   const secretProviders = useAtomValue(
     configAtom,
     (config) => config?.settings.secretProviders ?? EMPTY_SECRET_PROVIDERS,

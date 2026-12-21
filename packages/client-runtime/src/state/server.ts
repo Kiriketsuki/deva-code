@@ -118,6 +118,12 @@ export function hasFeatureFlag(
   return config?.featureFlags?.[flag] === true;
 }
 
+export function supportsPastedSecretReferences(
+  config: Pick<ServerConfig, "featureFlags" | "pastedSecretReferences"> | null | undefined,
+) {
+  return hasFeatureFlag(config, "secretProviders") && config?.pastedSecretReferences === true;
+}
+
 export function diagnosticsHistorySinceTimestamp(
   previous: Option.Option<{
     readonly windowMs: number;

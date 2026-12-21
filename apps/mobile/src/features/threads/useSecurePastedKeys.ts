@@ -1,15 +1,10 @@
 import {
-  classifiedPaste,
-  isSuspiciousPaste,
-  pastedEdit,
   pastedSecretReference,
   pastedSecretReferenceFiles,
-  pastedSecretsInEdit,
   uniquePastedSecretName,
 } from "@deva/client-runtime/secret-request";
 import type { EnvironmentId, ThreadId } from "@deva/contracts";
 import { useGT } from "gt-react-native";
-import { useRef } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { serverEnvironment } from "../../state/server";
@@ -21,8 +16,7 @@ import {
 } from "../../state/use-composer-drafts";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { fillPendingSecretRequest } from "./SecretRequestCard";
-
-type Paste = NonNullable<ReturnType<typeof pastedSecretsInEdit>>;
+import { useSecretPasteReview, type Paste } from "./useSecretPasteReview";
 
 /**
  * Web's pasted-key chips for a native editor that reports short pastes only as text changes:
@@ -37,6 +31,7 @@ export function useSecurePastedKeys(input: {
   /** The user can answer this thread's secret requests. */
   readonly canFill: boolean;
   readonly canClassify: boolean;
+  readonly holdSend: () => (success: boolean) => void;
 }) {
   const gt = useGT();
   const storeKey = useAtomCommand(serverEnvironment.storePastedSecret, {
@@ -50,8 +45,6 @@ export function useSecurePastedKeys(input: {
     reportFailure: false,
     reportDefect: false,
   });
-  const revision = useRef(0);
-  const offering = useRef(false);
 
   const secure = async (paste: Paste, pasted: string) => {
     const { draftKey } = input;
@@ -108,73 +101,14 @@ export function useSecurePastedKeys(input: {
     }
   };
 
-  const offer = (paste: Paste, next: string) => {
-    const [only] = paste.secrets;
-    // A lone key answers the agent's pending request, as on web, and leaves the draft as it was.
-    if (
-      input.canFill &&
-      only !== undefined &&
-      paste.secrets.length === 1 &&
-      paste.text === "" &&
-      fillPendingSecretRequest(input.environmentId, input.threadId, only.value)
-    ) {
-      const { draftKey } = input;
-      const pasted = next.slice(paste.start, paste.end);
-      // The native editor drops an edit made inside its own change event, so remove it a frame
-      // later, finding it again if another edit moved it first.
-      requestAnimationFrame(() => {
-        const { text } = getComposerDraftSnapshot(draftKey);
-        const start = text === next ? paste.start : text.indexOf(pasted);
-        if (start < 0) return;
-        insertComposerDraftText(draftKey, "", { text, start, end: start + pasted.length });
-      });
-      return;
-    }
-    if (!input.canStore) return;
-    offering.current = true;
-    const done = () => {
-      offering.current = false;
-    };
-    const names = paste.secrets.map((secret) => secret.name).join(", ");
-    const single = paste.secrets.length === 1;
-    void Dialog.confirm({
-      title: single ? gt`Save this key privately?` : gt`Save these keys privately?`,
-      message: single
-        ? gt`${{ names }} looks like an API key. Save it to a private file and the chat shows only its name. The agent's commands can read it for 24 hours.`
-        : gt`${{ names }} look like API keys. Save them to private files and the chat shows only their names. The agent's commands can read them for 24 hours.`,
-      cancelText: gt`Send anyway`,
-      confirmText: gt`Convert to /secret chip`,
-      onCancel: done,
-      onConfirm: () => void secure(paste, next).finally(done),
-    });
-  };
-
-  return (previous: string, next: string, native?: NonNullable<ReturnType<typeof pastedEdit>>) => {
-    const version = ++revision.current;
-    if ((!input.canStore && !input.canFill) || offering.current) return;
-    const edit = native ?? pastedEdit(previous, next);
-    if (!edit) return;
-    const paste = pastedSecretsInEdit(previous, next, edit);
-    const { start, end } = edit;
-    if (paste) {
-      offer(paste, next);
-      return;
-    }
-    if (!input.canClassify || !isSuspiciousPaste(edit.text)) return;
-    const operation = startComposerDraftOperation(input.draftKey);
-    void classify({ environmentId: input.environmentId, input: { text: edit.text } })
-      .then((result) => {
-        if (
-          operation.signal.aborted ||
-          version !== revision.current ||
-          getComposerDraftSnapshot(input.draftKey).text !== next ||
-          result._tag !== "Success" ||
-          result.value.status !== "classified" ||
-          !result.value.secret
-        )
-          return;
-        offer({ start, end, ...classifiedPaste(edit.text, result.value.name) }, next);
-      })
-      .finally(operation.finish);
-  };
+  return useSecretPasteReview({
+    ...input,
+    classify: (text, signal) =>
+      classify({ environmentId: input.environmentId, input: { text } }, { signal }),
+    currentText: () => getComposerDraftSnapshot(input.draftKey).text,
+    remove: (range) => insertComposerDraftText(input.draftKey, "", range),
+    fill: (value) => fillPendingSecretRequest(input.environmentId, input.threadId, value),
+    confirm: Dialog.confirm,
+    secure,
+  });
 }

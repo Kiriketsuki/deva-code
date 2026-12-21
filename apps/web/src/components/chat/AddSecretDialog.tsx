@@ -7,7 +7,7 @@ import {
   type PastedSecretSource,
   type SecretRequestSource,
 } from "@deva/client-runtime/secret-request";
-import { hasFeatureFlag } from "@deva/client-runtime/state/server";
+import { supportsPastedSecretReferences } from "@deva/client-runtime/state/server";
 import {
   AuthProvidersManageScope,
   type EnvironmentId,
@@ -40,11 +40,7 @@ const EMPTY_SECRET_PROVIDERS: ServerSettings["secretProviders"] = {};
 
 function usePastedSecretSources(environmentId: EnvironmentId) {
   const configAtom = serverEnvironment.configValueAtom(environmentId);
-  const supportsReferences = useAtomValue(
-    configAtom,
-    (config) =>
-      hasFeatureFlag(config, "secretProviders") && config?.pastedSecretReferences === true,
-  );
+  const supportsReferences = useAtomValue(configAtom, supportsPastedSecretReferences);
   const secretProviders = useAtomValue(
     configAtom,
     (config) => config?.settings.secretProviders ?? EMPTY_SECRET_PROVIDERS,
@@ -60,6 +56,7 @@ function usePastedSecretSources(environmentId: EnvironmentId) {
 /** Adds a key to the message on purpose, typed or read from a secret provider. */
 export function AddSecretDialog(props: {
   readonly environmentId: EnvironmentId;
+  readonly blockedReason: string | null;
   readonly takenNames: readonly string[];
   readonly onAdd: (name: string, secret: PastedSecretSource) => void;
   readonly close: () => void;
@@ -78,6 +75,7 @@ export function AddSecretDialog(props: {
   const trimmedValue = value.trim();
   const problem = name === "" ? null : pastedSecretNameProblem(name, props.takenNames);
   const canAdd =
+    props.blockedReason === null &&
     (source === null ? trimmedValue !== "" : reference.trim() !== "") &&
     name !== "" &&
     problem === null;
@@ -189,7 +187,11 @@ export function AddSecretDialog(props: {
                   setNameEdited(true);
                 }}
               />
-              {problem === "taken" ? (
+              {props.blockedReason ? (
+                <p role="alert" className="text-sm text-warning-foreground">
+                  {props.blockedReason}
+                </p>
+              ) : problem === "taken" ? (
                 <p className="text-sm text-warning-foreground">
                   <T>This message already has a key with that name.</T>
                 </p>

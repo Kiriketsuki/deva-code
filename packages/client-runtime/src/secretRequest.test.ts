@@ -8,6 +8,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  classifiedPaste,
   detectPastedSecret,
   detectPastedSecrets,
   isSuspiciousPaste,
@@ -295,42 +296,131 @@ describe("detectPastedSecret", () => {
   });
 
   it("matches common token families, headers and high entropy pastes", () => {
-    for (const [prefix, name] of [
-      ["sk-", "OPENAI_API_KEY"],
-      ["sk-ant-", "ANTHROPIC_API_KEY"],
-      ["ghp_", "GITHUB_TOKEN"],
-      ["gho_", "GITHUB_TOKEN"],
-      ["ghs_", "GITHUB_TOKEN"],
-      ["github_pat_", "GITHUB_TOKEN"],
-      ["AIza", "GOOGLE_API_KEY"],
-      ["xoxb-", "SLACK_TOKEN"],
-      ["xoxp-", "SLACK_TOKEN"],
-      ["", "SECRET"],
-    ]) {
-      const value = prefix + base62(48);
+    for (const [value, name] of [
+      ["sk-" + base62(20) + "T3BlbkFJ" + base62(20), "OPENAI_API_KEY"],
+      ["sk-ant-api03-" + base62(93) + "AA", "ANTHROPIC_API_KEY"],
+      ["ghp_" + base62(36), "GITHUB_TOKEN"],
+      ["gho_" + base62(36), "GITHUB_TOKEN"],
+      ["ghs_" + base62(36), "GITHUB_TOKEN"],
+      ["github_pat_" + base62(22) + "_" + base62(59), "GITHUB_TOKEN"],
+      [aiza, "GOOGLE_API_KEY"],
+      ["xoxb-123456789012-123456789012-" + base62(24), "SLACK_TOKEN"],
+      ["xoxp-123456789012-123456789012-123456789012-" + base62(32), "SLACK_TOKEN"],
+      ["AKIA1234ABCDE5678XYZ", "AWS_ACCESS_KEY_ID"],
+      ["eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjF9." + base62(43), "JWT"],
+      [base62(48), "SECRET"],
+    ] as const) {
       expect(detectPastedSecret(value)).toEqual({ name, value });
     }
-    expect(detectPastedSecret("AKIA1234ABCDE5678XYZ")?.name).toBe("AWS_ACCESS_KEY_ID");
-    expect(detectPastedSecret("eyJhYmMiOiJiIn0.eyJleHAiOjF9.abcde")?.name).toBe("JWT");
     expect(detectPastedSecret("Authorization: Bearer custom.abc123")).toEqual({
       name: "BEARER_TOKEN",
       value: "custom.abc123",
     });
   });
 
-  it("extracts whole private key blocks and secret assignments without dropping other lines", () => {
-    const pem = "-----BEGIN RSA PRIVATE KEY-----\nabcDEF123\n-----END RSA PRIVATE KEY-----";
-    const pasted = pastedSecretsInEdit(
-      "",
-      "before\n" + pem + "\nexport DB_PASS='strong!123'\nafter",
-    );
-    expect(pasted?.text).toBe("before\nafter");
-    expect(pasted?.secrets).toMatchObject([
-      { name: "PRIVATE_KEY", value: pem },
-      { name: "DB_PASS", value: "strong!123" },
-    ]);
-    for (const name of ["TOKEN", "SECRET", "KEY", "PASSWORD", "PASS", "CREDENTIAL", "API"]) {
+  it("only extracts documented shapes inside code and prose", () => {
+    const pem = "-----BEGIN RSA PRIVATE KEY-----\nabcDEF123456\n-----END RSA PRIVATE KEY-----";
+    const other = "export DB_PASS='strong!123'\n" + base62(48) + "\nafter";
+    const pasted = pastedSecretsInEdit("", "before\n" + pem + "\n" + other);
+    expect(pasted?.text).toBe("before\n" + other);
+    expect(pasted?.secrets).toMatchObject([{ name: "PRIVATE_KEY", value: pem }]);
+  });
+
+  it("extracts only private assignments in an env block", () => {
+    const aws = base62(16) + "/" + base62(23);
+    expect(detectPastedSecret("AWS_SECRET_ACCESS_KEY=" + aws)?.value).toBe(aws);
+    const github = "ghp_" + base62(36);
+    const block =
+      "# config\nAPI_HOST=example.com\n\nexport DB_PASSWORD='hunter2hunter2'\nGITHUB_TOKEN=" +
+      github +
+      "\nPORT=3000";
+    expect(detectPastedSecrets(block)).toMatchObject({
+      text: "# config\nAPI_HOST=example.com\n\nPORT=3000",
+      secrets: [
+        { name: "DB_PASSWORD", value: "hunter2hunter2" },
+        { name: "GITHUB_TOKEN", value: github },
+      ],
+    });
+    for (const name of [
+      "TOKEN",
+      "SECRET",
+      "KEY",
+      "PASSWORD",
+      "PASS",
+      "PASSWD",
+      "CREDENTIAL",
+      "CREDENTIALS",
+      "APIKEY",
+      "API_KEY",
+      "PRIVATE_KEY",
+      "STRIPE_SECRET_KEY",
+      "AWS_SECRET_ACCESS_KEY",
+    ]) {
       expect(detectPastedSecret(name + "=custom-value")?.value).toBe("custom-value");
+    }
+  });
+
+  it("keeps unclassified lines in place when the local model identifies individual assignments", async () => {
+    const text =
+      "# local\r\nSERVICE=custom!123\r\nPORT=3000\r\nREGION=us-east-1\r\nVITE_KEY=public!123\r\nOTHER='private!456'";
+    const checked: string[] = [];
+    const result = await classifiedPaste(text, async (line) => {
+      checked.push(line);
+      return {
+        _tag: "Success",
+        value: { status: "classified", secret: !line.startsWith("REGION=") },
+      };
+    });
+    expect(checked).toEqual(["SERVICE=custom!123", "REGION=us-east-1", "OTHER='private!456'"]);
+    expect(result).toEqual({
+      text: "# local\r\nPORT=3000\r\nREGION=us-east-1\r\nVITE_KEY=public!123\r\n",
+      secrets: [
+        { name: "SERVICE", value: "custom!123", text: "SERVICE=custom!123" },
+        { name: "OTHER", value: "private!456", text: "OTHER='private!456'" },
+      ],
+    });
+  });
+
+  it("leaves ordinary assignments, code and malformed key shapes in the draft", () => {
+    for (const text of [
+      "password = get_password()",
+      "token = response.json()",
+      "api_key = config.api_key",
+      "secret_key = settings.SECRET_KEY",
+      "API_VERSION=2024-06-01",
+      "API_HOST=example.com",
+      "SORT_KEY=created_at_desc",
+      "TOKEN_EXPIRY=3600seconds",
+      "KEY_PREFIX=myapp_cache",
+      "sk-learn-is-a-package-name",
+      "sk-something_like_this_function",
+      "def f():\n    token = request.headers\n    return token",
+      "def f():\n    TOKEN = custom_value\n    return TOKEN",
+      "token=hunter2hunter2",
+      "other = x\nTOKEN=custom_value",
+      "MYTOKEN=hunter2hunter2",
+      "API=custom-value",
+      "PASSWORD=get_password()",
+      "TOKEN=response.json()",
+      "KEY=config.api_key",
+      "PASSWORD=settings.SECRET_KEY",
+      "PASSWORD=config[0]",
+      "TOKEN=3600seconds",
+      "SECRET=2024-06-01",
+      "TOKEN=example.com",
+      "TOKEN_URL=custom-value",
+      "TOKEN_ID=custom-value",
+      "GITHUB_TOKEN_NAME=custom-value",
+      "Authorization: Bearer get_token()",
+      "eyJabc.def.ghi",
+      "sk-" + base62(47),
+      "sk-ant-" + base62(48),
+      "ghp_" + base62(37),
+      "github_pat_" + base62(48),
+      "AIza" + base62(34),
+      "xoxb-" + base62(48),
+    ]) {
+      expect(detectPastedSecrets(text), text).toBeNull();
     }
   });
 
