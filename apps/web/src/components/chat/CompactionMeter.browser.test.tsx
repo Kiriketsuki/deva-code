@@ -1,5 +1,9 @@
 import "~/index.css";
-import { deriveCompactionProximity } from "@deva/client-runtime/state/compaction-proximity";
+import {
+  COMPACTION_WARNING_RATIO,
+  COMPACTION_URGENT_RATIO,
+  deriveCompactionProximity,
+} from "@deva/client-runtime/state/compaction-proximity";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -8,8 +12,8 @@ import { CompactionMeter } from "./CompactionMeter";
 
 it.each([
   [74, "neutral"],
-  [75, "warning"],
-  [90, "urgent"],
+  [COMPACTION_WARNING_RATIO * 100, "warning"],
+  [COMPACTION_URGENT_RATIO * 100, "urgent"],
 ] as const)("shows %i percent and the %s level with exact token counts", async (percent, level) => {
   const onCompact = vi.fn();
   const proximity = deriveCompactionProximity({
