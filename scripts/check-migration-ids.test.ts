@@ -347,6 +347,20 @@ describe("check-migration-ids", () => {
     );
   });
 
+  it("refuses a double comma, because it leaves a hole that the server cannot read", () => {
+    const between = base.manifest.replace('_Two.ts")],', '_Two.ts")],,');
+    assert.throws(() => parseManifest(between), /empty slot/);
+    const after = base.manifest.replace("\n] as const;", ",\n] as const;");
+    assert.match(after, /,,\n\] as const;$/m);
+    assert.throws(() => parseManifest(after), /empty slot/);
+    const before = base.manifest.replace(
+      "const migrationEntries = [",
+      "const migrationEntries = [,",
+    );
+    assert.throws(() => parseManifest(before), /empty slot/);
+    assert.strictEqual(parseManifest(base.manifest).length, 3);
+  });
+
   it("refuses a tuple inside a conditional spread, so that a build-time flag cannot hide an id", () => {
     const manifest = base.manifest.replace(
       "] as const;",

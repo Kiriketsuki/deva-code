@@ -89,7 +89,7 @@ The database recorded migration N, and this build does not have N. You started a
 
 ### "would skip N"
 
-The database recorded an id above N, and its row for N does not match migration N of this build. The error ends with `(recorded: ...)`. It names the recorded name for N, or `nothing` when the database has no row for N. The migrator never runs N on this database.
+The database recorded an id at or above N, and its row for N does not match migration N of this build. The error ends with `(recorded: ...)`. It names the recorded name for N, or `nothing` when the database has no row for N. The migrator never runs N on this database.
 
 1. Stop the server.
 2. Copy `statev2.sqlite`, with its `-wal` and `-shm` files, to a backup folder.

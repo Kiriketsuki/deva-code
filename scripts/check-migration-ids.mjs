@@ -102,6 +102,17 @@ export function parseManifest(rawSource) {
       `Read migrationEntries in ${MANIFEST_FILE}, but parsed ${entries.length} entries and cannot read "${rest.slice(0, 80)}". Update the parser in scripts/check-migration-ids.mjs.`,
     );
   }
+  // Two commas in a row leave an empty slot, and the server cannot read it as an entry.
+  // So the entries need exactly one comma between them and at most one after the last.
+  const shape = block[1]
+    .replace(LAZY_ENTRY, "@")
+    .replace(STATIC_ENTRY, (entry, _id, _name, binding) => (imports.has(binding) ? "@" : entry))
+    .replace(/\s+/g, "");
+  if (!/^@(,@)*,?$/.test(shape)) {
+    throw new Error(
+      `migrationEntries in ${MANIFEST_FILE} has an empty slot, such as two commas in a row. Remove the extra comma.`,
+    );
+  }
   return entries;
 }
 
