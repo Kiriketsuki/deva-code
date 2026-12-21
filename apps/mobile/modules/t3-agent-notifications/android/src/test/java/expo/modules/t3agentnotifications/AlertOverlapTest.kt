@@ -8,6 +8,17 @@ import org.junit.Test
 
 class AlertOverlapTest {
   @Test
+  fun allowsSirkeAfterRelayInputAndSuppressesRelayInputAfterSirke() {
+    val gate = AlertOverlap()
+    assertTrue(gate.acceptRelay("a", "Input: Project", 0))
+    assertTrue(gate.accept("sirke-escalation:a", true, 100))
+    assertTrue(gate.accept("sirke-escalation:b", true, 0))
+    assertFalse(gate.acceptRelay("b", "Input: Project", 100))
+    assertTrue(gate.accept("needs-you:b", true, 200))
+    assertTrue(gate.acceptRelay("b", "Input: Project", 6201))
+  }
+
+  @Test
   fun leavesAnOverlappingIdUnseenUntilARetryCanPost() {
     val gate = AlertOverlap()
     val data = mapOf("alert_path" to "/threads/env/thread", "alert_body" to "Input: Project")

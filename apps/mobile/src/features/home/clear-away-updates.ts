@@ -123,16 +123,18 @@ export async function clearAwayUpdates(
     canAck: boolean;
   }[] = [],
 ) {
+  const { m } = commands;
+  const failures: string[] = [];
   await Promise.all(
     digests.map(async ({ environmentId, digestId, canAck }) => {
-      if (canAck) await commands.ack?.({ environmentId, input: { digestId } });
+      if (!canAck) return;
+      const result = await commands.ack?.({ environmentId, input: { digestId } });
+      if (result?._tag === "Failure")
+        failures.push(failureText(result.cause, m(msg("Try again.")), m));
     }),
   );
   const threads = uniqueThreads(inputThreads);
-  if (threads.length === 0) return 0;
-  const { m } = commands;
   const sequence = ThreadUndo.nextSequence();
-  const failures: string[] = [];
   const cleared: Array<{
     readonly thread: EnvironmentThreadShell;
     readonly claim: ReturnType<typeof ThreadUndo.begin>;

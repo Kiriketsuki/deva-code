@@ -30,6 +30,10 @@ internal class AlertOverlap {
   fun accept(key: String, away: Boolean, now: Long): Boolean {
     // Match the five-second batch and one second of delivery jitter on the JS side.
     recent.entries.removeAll { now - it.value.at > 6000L }
+    if (!away && key.startsWith("needs-you:")) {
+      val escalation = "sirke-escalation:" + key.removePrefix("needs-you:")
+      if (recent[escalation]?.away == true) return false
+    }
     val previous = recent[key]
     if (previous != null && previous.away != away) return false
     recent[key] = Delivery(away, now)

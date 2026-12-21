@@ -17,9 +17,7 @@ export function relayAlertKind(body: string | null | undefined) {
 }
 
 export function alertKey(path: string, kind: AlertKind) {
-  // The relay shows a Sirke escalation overlay as an input request, so both share one key.
-  const channel = kind === "sirke-escalation" ? "needs-you" : kind;
-  return channel + ":" + path;
+  return kind + ":" + path;
 }
 
 export function recentIosRelayKeys(
@@ -49,6 +47,13 @@ export function createAlertGate() {
   return (path: string, kind: AlertKind, source: "away" | "relay", now: number) => {
     for (const [key, entry] of recent) if (now - entry.at > overlapMs) recent.delete(key);
     const key = alertKey(path, kind);
+    // Relay input can represent either kind of request. Only a known escalation can suppress it.
+    if (
+      source === "relay" &&
+      kind === "needs-you" &&
+      recent.get(alertKey(path, "sirke-escalation"))?.source === "away"
+    )
+      return false;
     const previous = recent.get(key);
     if (previous && previous.source !== source) return false;
     recent.set(key, { source, at: now });

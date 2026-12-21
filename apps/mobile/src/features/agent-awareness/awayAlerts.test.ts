@@ -101,8 +101,18 @@ describe("away notifications", () => {
 });
 
 describe("alertKey", () => {
-  it("shares one key for a Sirke escalation and the relay input alert", () => {
-    expect(alertKey("/thread/a", "sirke-escalation")).toBe(
+  it("allows Sirke after relay input and suppresses relay input after Sirke", () => {
+    const accept = createAlertGate();
+    expect(accept("a", "needs-you", "relay", 0)).toBe(true);
+    expect(accept("a", "sirke-escalation", "away", 100)).toBe(true);
+    expect(accept("b", "sirke-escalation", "away", 0)).toBe(true);
+    expect(accept("b", "needs-you", "relay", 100)).toBe(false);
+    expect(accept("b", "needs-you", "away", 200)).toBe(true);
+    expect(accept("b", "needs-you", "relay", 6201)).toBe(true);
+  });
+
+  it("keeps Sirke distinct from relay input", () => {
+    expect(alertKey("/thread/a", "sirke-escalation")).not.toBe(
       alertKey("/thread/a", relayAlertKind("Input: deva-code") ?? "failure"),
     );
     expect(alertKey("/thread/a", "failure")).not.toBe(alertKey("/thread/a", "needs-you"));
