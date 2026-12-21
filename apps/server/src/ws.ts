@@ -2579,6 +2579,7 @@ export const layerServerConfigWsRpc = (options: {
           secretReferences: true,
           secretRequestReferences: true,
           pastedSecretFiles: true,
+          pastedSecretReferences: true,
           featureFlags: {
             secretProviders: featureFlags.secretProviders,
           },
@@ -4394,7 +4395,9 @@ const layerWsRpc = (
                   threadId: input.threadId,
                   requestNamespace: "composer",
                   requestKey,
-                  value: input.value,
+                  ...("reference" in input
+                    ? { reference: input.reference }
+                    : { value: input.value }),
                 }),
               ),
               Effect.map((file) => ({ file })),
