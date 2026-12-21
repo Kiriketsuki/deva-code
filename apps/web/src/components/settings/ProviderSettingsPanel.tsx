@@ -41,7 +41,7 @@ import {
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Result from "effect/Result";
-import { PlusIcon } from "lucide-react";
+import { DownloadIcon, PlusIcon } from "lucide-react";
 import { useContext, useRef, useState, type ReactNode } from "react";
 import { getMessages, msg, plural, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../../i18n/messages";
@@ -101,6 +101,7 @@ import { Switch } from "../ui/switch";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { AddProviderInstanceDialog } from "./AddProviderInstanceDialog";
+import { ImportFromT3CodeDialog } from "./ImportFromT3CodeDialog";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
@@ -602,6 +603,14 @@ export function EnvironmentProviderSettings({
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.environment.capabilities.projectProviderInstanceOverrides === true,
   );
+  const supportsProviderImport = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities.providerImport === true,
+  );
+  const canImportProviders = useAtomValue(
+    serverEnvironment.providerImportPreview.permissionAtom(environmentId),
+  );
+  const showProviderImport = !readOnly && supportsProviderImport && canImportProviders;
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
@@ -617,6 +626,7 @@ export function EnvironmentProviderSettings({
   });
   const [isRefreshingProviders, setIsRefreshingProviders] = useState(false);
   const [isAddInstanceDialogOpen, setIsAddInstanceDialogOpen] = useState(false);
+  const [isImportDialogOpen, setIsImportDialogOpen] = useState(false);
   const [selectedInstanceId, setSelectedInstanceId] = useState<ProviderInstanceId | null>(
     targetInstanceId ?? null,
   );
@@ -1141,6 +1151,16 @@ export function EnvironmentProviderSettings({
                     <T>Add provider</T>
                   </button>
                 ) : null}
+                {showProviderImport ? (
+                  <button
+                    type="button"
+                    className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
+                    onClick={() => setIsImportDialogOpen(true)}
+                  >
+                    <DownloadIcon className="size-4 shrink-0" />
+                    <T>Import from T3 Code</T>
+                  </button>
+                ) : null}
               </div>
             </ScrollArea>
           </div>
@@ -1283,6 +1303,14 @@ export function EnvironmentProviderSettings({
           environmentLabel={environmentLabel}
           onOpenChange={setIsAddInstanceDialogOpen}
           onCreated={setSelectedInstanceId}
+        />
+      ) : null}
+      {isImportDialogOpen && showProviderImport ? (
+        <ImportFromT3CodeDialog
+          open
+          environmentId={environmentId}
+          environmentLabel={environmentLabel}
+          onOpenChange={setIsImportDialogOpen}
         />
       ) : null}
     </>
