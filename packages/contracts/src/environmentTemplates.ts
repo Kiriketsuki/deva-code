@@ -1,3 +1,4 @@
+import { GOVERNANCE_ROLE_DEFAULT_PROMPTS } from "./governanceRoles.ts";
 import { ThreadHierarchyRole } from "./threadTopology.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -35,6 +36,7 @@ export const BUILTIN_ENVIRONMENT_TEMPLATE_IDS = [
   "orchestrator",
   "browser-qa",
   "research",
+  "answerer",
   ...LEGACY_OVERRIDABLE_BUILTIN_ENVIRONMENT_TEMPLATE_IDS,
 ] as const;
 
@@ -241,6 +243,7 @@ const researchProfile = {
 export const CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS: Partial<
   Record<ThreadHierarchyRole, { readonly titlePrefix: string; readonly titlePattern: string }>
 > = {
+  answerer: { titlePrefix: "Answerer:", titlePattern: "Answerer: {{area}}" },
   owner: { titlePrefix: "Owner:", titlePattern: "Owner: {{area}}" },
   orch: { titlePrefix: "Orch:", titlePattern: "Orch: {{area}} · {{slug}}" },
   build: { titlePrefix: "Build:", titlePattern: "Build: {{area}} · {{slug}}" },
@@ -339,6 +342,23 @@ export const BUILTIN_ENVIRONMENT_TEMPLATES: Readonly<
     hierarchyRole: "research",
     ...CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS.research,
     defaultRole: "research",
+  },
+  answerer: {
+    ...researchProfile,
+    id: "answerer",
+    name: "Answerer",
+    description: "Answers questions about the paired Owner’s work without making changes.",
+    hierarchyRole: "answerer",
+    ...CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS.answerer,
+    starterPrompt: GOVERNANCE_ROLE_DEFAULT_PROMPTS.answerer,
+    devaToolkits: {
+      orchestrator: "eager",
+      thread: "deferred",
+      memory: "deferred",
+      issues: "deferred",
+      pullRequests: "deferred",
+    },
+    allowChildTemplates: [],
   },
   owner: {
     ...orchestratorProfile,

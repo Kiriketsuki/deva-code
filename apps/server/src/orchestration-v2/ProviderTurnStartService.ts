@@ -112,6 +112,7 @@ import {
   makeProviderFailure,
 } from "@deva/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
+import * as ThreadConstitutionService from "./ThreadConstitutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
@@ -528,6 +529,9 @@ export const layer: Layer.Layer<
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
+    const constitutions = yield* Effect.serviceOption(
+      ThreadConstitutionService.ThreadConstitutionService,
+    );
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree(
       worktreeRestore.markSetupPending,
@@ -1515,7 +1519,13 @@ export const layer: Layer.Layer<
         });
         return;
       }
-      const resolvedRuntimePolicy = resolvedPolicy.success;
+      const resolvedRuntimePolicy = Option.isSome(constitutions)
+        ? yield* ThreadConstitutionService.runtimePolicyForTurn(
+            constitutions.value,
+            projection.thread.id,
+            resolvedPolicy.success,
+          )
+        : resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,

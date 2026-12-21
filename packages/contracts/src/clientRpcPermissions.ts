@@ -83,6 +83,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadsMoveWorkspace]: AuthOrchestrationOperateScope,
   [WS_METHODS.threadConstitutionGet]: AuthOrchestrationReadScope,
   [WS_METHODS.threadConstitutionUpdate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.threadAnswerer]: AuthOrchestrationOperateScope,
   [WS_METHODS.threadConstitutionSyncDefault]: AuthOrchestrationOperateScope,
   ...GOVERNANCE_RPC_SCOPES,
   [WS_METHODS.sourceControlCloneRepository]: AuthSourceControlWriteScope,

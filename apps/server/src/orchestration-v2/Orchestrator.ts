@@ -4809,8 +4809,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "Only listed threads can be pinned in a group.",
       });
     }
-    const hierarchyParentThreadId = command.hierarchyParentThreadId ?? null;
-    const hierarchyRole = command.hierarchyRole ?? null;
+    const answerer =
+      command.constitution?.threadRole === "answerer" ||
+      command.hierarchyRole === "answerer" ||
+      command.toolOverrides?.templateId === "answerer";
+    const hierarchyParentThreadId =
+      command.constitution?.pairedOwnerThreadId ?? command.hierarchyParentThreadId ?? null;
+    const hierarchyRole = answerer ? "answerer" : (command.hierarchyRole ?? null);
+    const constitution = answerer
+      ? {
+          ...command.constitution,
+          threadRole: "answerer" as const,
+          ...(hierarchyParentThreadId === null
+            ? {}
+            : { pairedOwnerThreadId: hierarchyParentThreadId }),
+        }
+      : command.constitution;
     if (
       (hierarchyParentThreadId !== null || hierarchyRole !== null) &&
       !isListedThreadLineage(lineage)
@@ -4845,6 +4859,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         });
       }
+      if (
+        answerer &&
+        (parentThread.projectId !== command.projectId ||
+          parentThread.worktreePath !== command.worktreePath)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "An Answerer must use its Owner's project and worktree.",
+        });
+      }
       if (!isListedThreadLineage(parentThread.lineage)) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -4877,12 +4902,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
     const initializedConstitution =
-      command.constitution === undefined
+      constitution === undefined
         ? undefined
         : yield* threadConstitution
             .initializeForThread(
               command.threadId,
-              command.constitution,
+              constitution,
               // Only a user-created thread can start with authority above the default.
               command.createdBy === "user" ? { kind: "user" } : { kind: "agent" },
             )
@@ -4904,7 +4929,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       interactionMode: command.interactionMode,
       branch: command.branch,
       worktreePath: command.worktreePath,
-      ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
+      ...(answerer
+        ? { toolOverrides: { templateId: "answerer" } }
+        : command.toolOverrides === undefined
+          ? {}
+          : { toolOverrides: command.toolOverrides }),
       ...(constitutionSummary === undefined ? {} : { constitutionSummary }),
       ...(group === undefined ? {} : { group }),
       ...(command.groupPinned === true ? { groupPinnedAt: now } : {}),
@@ -5431,6 +5460,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const currentRole = thread.hierarchyRole ?? null;
       const nextRole = command.role === undefined ? currentRole : command.role;
       if (nextParent === currentParent && nextRole === currentRole) return;
+      if (nextRole === "answerer" || thread.constitutionSummary?.threadRole === "answerer") {
+        const current = yield* threadConstitution.get(thread.id).pipe(mapDispatchError(command));
+        if (
+          (nextRole === "answerer" && current.threadRole !== "answerer") ||
+          (current.pairedOwnerThreadId &&
+            (nextParent !== current.pairedOwnerThreadId || nextRole !== "answerer"))
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Change the Answerer pairing through its constitution.",
+          });
+        }
+      }
       if (nextParent !== null && nextParent !== currentParent) {
         if (nextParent === command.threadId) {
           return yield* new OrchestratorDispatchError({
@@ -6237,7 +6280,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ) {
             return thread;
           }
-          return { ...thread, constitutionSummary: command.constitutionSummary };
+          return {
+            ...thread,
+            constitutionSummary: command.constitutionSummary,
+            ...(command.constitutionSummary.threadRole === "answerer"
+              ? { hierarchyRole: "answerer" as const, toolOverrides: { templateId: "answerer" } }
+              : thread.hierarchyRole === "answerer"
+                ? { hierarchyRole: null }
+                : {}),
+          };
         case "thread.group.set": {
           const nextGroup = resolvedNextGroup === undefined ? command.group : resolvedNextGroup;
           const groupChanged = nextGroup === null || thread.group?.id !== nextGroup.id;

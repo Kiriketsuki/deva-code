@@ -15,11 +15,12 @@ import {
   type ThreadConstitutionError,
   type ThreadConstitutionInput,
   ThreadConstitutionOperationError,
+  ThreadConstitutionValidationError,
   ThreadConstitutionRevisionConflictError,
   type ThreadConstitutionSummary,
   type ThreadConstitutionSyncDefaultInput,
   type ThreadConstitutionUpdateInput,
-  type ThreadId,
+  ThreadId,
   ThreadConstitutionEscalationForbiddenError,
 } from "@deva/contracts";
 import type { ProviderThreadConstitutionInput } from "@deva/provider-core/server/ProviderAdapter";
@@ -41,6 +42,7 @@ import {
   defaultConstitution,
   encodeGrantJson,
   encodeOwnerScopeJson,
+  encodePairingJson,
   encodeStakeholdersJson,
   findCustomRole,
   syncConstitutionDefaultPrompt,
@@ -53,6 +55,8 @@ export {
   type ThreadConstitutionRow,
   type ThreadConstitutionSummaryRow,
 } from "./threadConstitutionRecord.ts";
+
+const isValidationError = Schema.is(ThreadConstitutionValidationError);
 
 const isRevisionConflict = Schema.is(ThreadConstitutionRevisionConflictError);
 const isEscalationForbidden = Schema.is(ThreadConstitutionEscalationForbiddenError);
@@ -74,6 +78,9 @@ export class ThreadConstitutionService extends Context.Service<
     readonly get: (
       threadId: ThreadId,
     ) => Effect.Effect<ThreadConstitution, ThreadConstitutionError>;
+    readonly findAnswerer: (
+      ownerId: ThreadId,
+    ) => Effect.Effect<ThreadId | undefined, ThreadConstitutionError>;
     readonly getSummary: (
       threadId: ThreadId,
     ) => Effect.Effect<ThreadConstitutionSummary | undefined, ThreadConstitutionError>;
@@ -94,6 +101,7 @@ export class ThreadConstitutionService extends Context.Service<
     ) => Effect.Effect<ThreadConstitution | undefined, ThreadConstitutionError>;
     readonly forProvider: (
       threadId: ThreadId,
+      cwd?: string | null,
     ) => Effect.Effect<ProviderThreadConstitutionInput | undefined>;
     readonly getForReseed: (
       threadId: ThreadId,
@@ -113,9 +121,15 @@ function clampRuntimePolicyForAuthority<P extends { readonly interactionMode: st
   policy: P,
   authority: GovernanceAuthority,
 ): P {
-  return authority.canWrite || policy.interactionMode === "plan"
-    ? policy
-    : { ...policy, interactionMode: "plan" };
+  if (authority.canWrite) return policy;
+  return {
+    ...policy,
+    interactionMode: "plan",
+    governanceReadOnly: true,
+    approvalPolicy: "never",
+    sandboxPolicy: { type: "readOnly", networkAccess: false },
+    environment: {},
+  };
 }
 
 /**
@@ -180,6 +194,7 @@ function hasConstitutionFields(input: ThreadConstitutionInput | undefined): bool
 function governanceFieldsChanged(previous: ThreadConstitution, next: ThreadConstitution) {
   return (
     previous.threadRole !== next.threadRole ||
+    previous.pairedOwnerThreadId !== next.pairedOwnerThreadId ||
     JSON.stringify(previous.mainMergeGrant) !== JSON.stringify(next.mainMergeGrant) ||
     JSON.stringify(previous.stakeholders) !== JSON.stringify(next.stakeholders)
   );
@@ -241,12 +256,55 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const findAnswerer = Effect.fn("ThreadConstitutionService.findAnswerer")(function* (
+    ownerId: ThreadId,
+  ) {
+    const rows = yield* sql<{ thread_id: string }>`SELECT c.thread_id FROM thread_constitutions c
+      JOIN orchestration_v2_projection_threads t ON c.thread_id = t.thread_id
+      WHERE c.thread_role = 'answerer' AND t.deleted_at IS NULL
+        AND json_extract(c.owner_scope_json, '$.pairedOwnerThreadId') = ${ownerId} LIMIT 1`.pipe(
+      Effect.mapError(fail(ownerId, "get")),
+    );
+    return rows[0] ? ThreadId.make(rows[0].thread_id) : undefined;
+  });
+
+  const validatePair = Effect.fn("ThreadConstitutionService.validatePair")(function* (
+    next: ThreadConstitution,
+    creating: boolean,
+  ) {
+    const ownerId = next.pairedOwnerThreadId;
+    if (ownerId === undefined) return;
+    const owner = yield* readConstitution(ownerId);
+    const invalid = (reason: string) =>
+      new ThreadConstitutionValidationError({ threadId: next.threadId, reason });
+    if (
+      next.threadRole !== "answerer" ||
+      next.threadId === ownerId ||
+      (owner?.threadRole !== "owner" && owner?.threadRole !== "orch")
+    ) {
+      return yield* invalid("An Answerer can pair only with a different Owner or Orch.");
+    }
+    if (!creating) {
+      const matches = yield* sql`SELECT 1 FROM orchestration_v2_projection_threads a
+        JOIN orchestration_v2_projection_threads b ON b.thread_id = ${ownerId}
+        WHERE a.thread_id = ${next.threadId} AND a.deleted_at IS NULL AND b.deleted_at IS NULL
+        AND json_extract(a.payload_json, '$.hierarchyParentThreadId') = b.thread_id
+        AND a.project_id = b.project_id
+        AND json_extract(a.payload_json, '$.worktreePath') IS json_extract(b.payload_json, '$.worktreePath')`;
+      if (!matches.length)
+        return yield* invalid("Pair with the parent Owner in the same workspace.");
+    }
+    const duplicate = yield* findAnswerer(ownerId);
+    if (duplicate && duplicate !== next.threadId)
+      return yield* invalid("This Owner already has an Answerer.");
+  });
+
   const writeConstitution = (next: ThreadConstitution, mode: "upsert" | "insertIfAbsent") => {
     const values = sql`(
       ${next.threadId},
       ${next.threadRole},
       ${next.customRoleId ?? null},
-      ${next.ownerScope === undefined ? null : encodeOwnerScopeJson(next.ownerScope)},
+      ${next.pairedOwnerThreadId !== undefined ? encodePairingJson({ pairedOwnerThreadId: next.pairedOwnerThreadId }) : next.ownerScope === undefined ? null : encodeOwnerScopeJson(next.ownerScope)},
       ${encodeStakeholdersJson(next.stakeholders)},
       ${next.mainMergeGrant === null ? null : encodeGrantJson(next.mainMergeGrant)},
       ${next.promptSnapshot},
@@ -307,13 +365,14 @@ const make = Effect.gen(function* () {
           }
           const updated = next(current, sources, now);
           yield* assertConstitutionChangeAllowed(actor, current, updated, sources);
+          yield* validatePair(updated, false);
           yield* writeConstitution(updated, "upsert");
           return { previous: current, updated };
         }),
       )
       .pipe(
         Effect.mapError((error) =>
-          isRevisionConflict(error) || isEscalationForbidden(error)
+          isValidationError(error) || isRevisionConflict(error) || isEscalationForbidden(error)
             ? error
             : fail(threadId, operation)(error),
         ),
@@ -397,11 +456,16 @@ const make = Effect.gen(function* () {
       };
       return yield* sql
         .withTransaction(
-          writeConstitution(initial, "insertIfAbsent").pipe(
+          validatePair(initial, true).pipe(
+            Effect.andThen(writeConstitution(initial, "insertIfAbsent")),
             Effect.andThen(readConstitution(threadId)),
           ),
         )
-        .pipe(Effect.mapError(fail(threadId, "initialize")));
+        .pipe(
+          Effect.mapError((error) =>
+            isValidationError(error) ? error : fail(threadId, "initialize")(error),
+          ),
+        );
     });
 
   const readForProvider = (threadId: ThreadId) =>
@@ -409,7 +473,7 @@ const make = Effect.gen(function* () {
 
   const forProvider: ThreadConstitutionService["Service"]["forProvider"] = Effect.fn(
     "ThreadConstitutionService.forProvider",
-  )(function* (threadId) {
+  )(function* (threadId, cwd) {
     const constitution = yield* readForProvider(threadId).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Failed to read thread constitution for provider turn.", {
@@ -419,6 +483,30 @@ const make = Effect.gen(function* () {
       ),
     );
     if (constitution === undefined) return undefined;
+    if (constitution.pairedOwnerThreadId) {
+      const links = yield* sql<{ key: string }>`
+        SELECT json_extract(i.value, '$.key') AS key
+        FROM orchestration_v2_projection_threads t, json_each(t.payload_json, '$.issues') i
+        WHERE t.thread_id = ${constitution.pairedOwnerThreadId}
+        UNION ALL
+        SELECT json_extract(p.value, '$.repository') || '#' || json_extract(p.value, '$.number') AS key
+        FROM orchestration_v2_projection_threads t, json_each(t.payload_json, '$.pullRequests') p
+        WHERE t.thread_id = ${constitution.pairedOwnerThreadId} LIMIT 8`.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.orElseSucceed(() => []),
+      );
+      const pointer =
+        `Worktree ${cwd ?? "(project root)"}. Links ${links.map((link) => link.key).join(", ") || "(none)"}`
+          .replace(/[\r\n]/g, " ")
+          .slice(0, 700);
+      return toProviderConstitutionInput(
+        {
+          ...constitution,
+          promptSnapshot: `Owner context: ${pointer}\nUse the same Kioku project. Inspect links via list_thread_issues and list_thread_pull_requests.\n${constitution.promptSnapshot}`,
+        },
+        yield* promptSources,
+      );
+    }
     return toProviderConstitutionInput(constitution, yield* promptSources);
   });
 
@@ -452,6 +540,7 @@ const make = Effect.gen(function* () {
 
   return ThreadConstitutionService.of({
     authorityFor,
+    findAnswerer,
     get,
     getSummary,
     update,

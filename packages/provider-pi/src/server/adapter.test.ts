@@ -318,7 +318,9 @@ describe("PiAdapter", () => {
 
       const { thread } = yield* openPi({ fake });
       const turnError = yield* thread
-        .startTurn("Plan request", { runtimePolicy: { interactionMode: "plan" } })
+        .startTurn("Answerer request", {
+          runtimePolicy: { interactionMode: "plan", governanceReadOnly: true },
+        })
         .pipe(Effect.flip);
       assert.include(turnError.cause, { detail: "Pi does not support dedicated Plan mode" });
       assert.isEmpty(fake.requestsOf("prompt"));

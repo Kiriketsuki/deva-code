@@ -113,6 +113,55 @@ describe("F4 governance tool gate", () => {
     for (const tool of spawnTools) assert.isDefined(refused(tool, roleAuthority(role)), tool);
   });
 
+  it("allows only inspection and a local queued handoff to the paired Owner", () => {
+    const owner = ThreadId.make("owner");
+    const check = (toolName: string, params: unknown = {}, remote = false) =>
+      governanceToolRefusal({
+        toolName,
+        params,
+        remote,
+        callerThreadId: CALLER,
+        roleLabel: "Answerer",
+        threadRole: "answerer",
+        pairedOwnerThreadId: owner,
+        authority: roleAuthority("answerer"),
+        readOnlyTool: isReadOnlyTool(toolName),
+      });
+    for (const tool of [
+      "deva_thread_list",
+      "deva_thread_read",
+      "deva_thread_constitution_read",
+      "deva_fact_search",
+      "deva_fact_list",
+      "deva_sim_search",
+      "list_thread_issues",
+      "list_thread_pull_requests",
+    ]) {
+      assert.isUndefined(check(tool), tool);
+    }
+    for (const tool of [
+      ...writeTools,
+      ...spawnTools,
+      "deva_sim_observe",
+      "deva_submit_output",
+      "deva_thread_organize",
+      "link_issue",
+      "unlink_pull_request",
+      "pull_request_merge",
+      "issue_edit",
+      "deva_thread_interrupt",
+    ]) {
+      assert.isDefined(check(tool), tool);
+    }
+    for (const tool of ["deva_thread_send", "t3_thread_send"]) {
+      assert.isUndefined(check(tool, { threadId: owner, mode: "queue" }));
+      assert.isDefined(check(tool, { threadId: CALLER }));
+      assert.isDefined(check(tool, { threadId: owner }, true));
+      for (const mode of ["steer", "auto", "restart"])
+        assert.isDefined(check(tool, { threadId: owner, mode }));
+    }
+  });
+
   it("a reviewer is read-only but can report, review, and settle itself", () => {
     const reviewer = roleAuthority("reviewer");
     assert.isFalse(reviewer.canWrite, GOVERNANCE_ROLE_PRESETS.reviewer.label);
@@ -260,6 +309,27 @@ describe("F4 read-only plan mode", () => {
   });
   const turnPolicy = (authority: Effect.Effect<GovernanceAuthority, ThreadConstitutionError>) =>
     runtimePolicyForTurn(service(authority), CALLER, policy);
+
+  it.effect(
+    "overrides full-access sandbox and approvals for an Answerer before provider dispatch",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* runtimePolicyForTurn(
+          service(Effect.succeed(roleAuthority("answerer"))),
+          CALLER,
+          {
+            ...policy,
+            approvalPolicy: "on-request",
+            sandboxPolicy: { type: "dangerFullAccess", networkAccess: true },
+            governanceReadOnly: false,
+          },
+        );
+        assert.equal(result.interactionMode, "plan");
+        assert.equal(result.approvalPolicy, "never");
+        assert.isTrue(result.governanceReadOnly);
+        assert.deepEqual(result.sandboxPolicy, { type: "readOnly", networkAccess: false });
+      }),
+  );
 
   it.effect("clamps a thread without write authority to plan mode", () =>
     Effect.gen(function* () {

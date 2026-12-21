@@ -26,6 +26,10 @@ const THREAD_ROLE_COPY: Readonly<Record<GovernanceRoleId, ThreadRoleCopy>> = {
       "No governance role. The thread follows workspace and user instructions only.",
     ),
   },
+  answerer: {
+    label: msg("Answerer"),
+    description: msg("Answers questions about the paired Owner’s work without making changes."),
+  },
   owner: {
     label: msg({ context: "thread role preset" })`Owner`,
     description: msg("Accountable entry point for a product, repo, or sub-product."),
@@ -52,6 +56,7 @@ const THREAD_ROLE_AUTHORITY_LEVEL: Readonly<Record<GovernanceRoleId, ThreadRoleA
   orch: "coordinate",
   worker: "write",
   reviewer: "read-only",
+  answerer: "read-only",
 };
 
 const THREAD_ROLE_AUTHORITY_COPY: Readonly<Record<ThreadRoleAuthorityLevel, string | Msg>> = {

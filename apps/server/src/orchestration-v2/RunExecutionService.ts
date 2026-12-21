@@ -2552,6 +2552,7 @@ export const layer: Layer.Layer<
               );
               const threadConstitution = yield* threadConstitutionService.forProvider(
                 input.run.threadId,
+                input.runtimePolicy.cwd,
               );
               const runtimePolicy = yield* ThreadConstitutionService.runtimePolicyForTurn(
                 threadConstitutionService,

@@ -50,6 +50,7 @@ import { presentThreadShell } from "./models.ts";
 import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { createEnvironmentSessionAtoms } from "./session.ts";
 import {
+  answererAction,
   buildConstitutionPatch,
   constitutionDraftFrom,
   derivePersistentPromptPreview,
@@ -196,6 +197,17 @@ const makeHarness = Effect.fn("TestThreadConstitution.makeHarness")(function* (o
 });
 
 describe("thread constitution client-runtime", () => {
+  it("offers Ask only to coordinators and handoff only to paired Answerers", () => {
+    const action = (threadRole: ThreadConstitution["threadRole"], pairedOwnerThreadId?: ThreadId) =>
+      answererAction(
+        summarizeThreadConstitution(makeConstitution({ threadRole, pairedOwnerThreadId })),
+      );
+    expect(action("owner")).toBe("ask");
+    expect(action("orch")).toBe("ask");
+    expect(action("worker")).toBeUndefined();
+    expect(action("answerer")).toBeUndefined();
+    expect(action("answerer", THREAD_ID)).toBe("handoff");
+  });
   it("passes optional constitutionSummary through presentThreadShell", () => {
     const withoutSummary = presentThreadShell(ENVIRONMENT_ID, v2ThreadShell);
     expect(withoutSummary.constitutionSummary).toBeUndefined();

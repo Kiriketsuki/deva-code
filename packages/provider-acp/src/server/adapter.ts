@@ -12789,6 +12789,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
 
         const startTurnUnlocked = Effect.fn("AcpAdapter.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterTurnInput) {
+            if (turnInput.runtimePolicy.governanceReadOnly) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver,
+                detail:
+                  "ACP cannot guarantee read-only tools. Choose a provider with enforced read-only access",
+              });
+            }
             yield* awaitRuntimeTeardown();
             const existing = yield* Ref.get(activeTurn);
             if (existing !== null) {

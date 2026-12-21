@@ -197,6 +197,32 @@ it.effect(
       assert.strictEqual(init1?.threadRole, "orch");
       assert.strictEqual(init1?.promptSnapshot, GOVERNANCE_ROLE_DEFAULT_PROMPTS.orch);
 
+      const answerer = ThreadId.make("answerer");
+      const paired = yield* service.initializeForThread(
+        answerer,
+        { threadRole: "answerer", pairedOwnerThreadId: threadId },
+        USER_ACTOR,
+      );
+      assert.strictEqual(paired?.pairedOwnerThreadId, threadId);
+      assert.strictEqual((yield* service.getSummary(answerer))?.pairedOwnerThreadId, threadId);
+      const prompt = yield* service.forProvider(answerer, "/project");
+      assert.include(prompt?.renderedText ?? "", "/project");
+      assert.include(prompt?.renderedText ?? "", "Spawn write workers: denied [server-enforced]");
+      assert.include(prompt?.renderedText ?? "", threadId);
+      assert.isTrue(
+        Exit.isFailure(
+          yield* Effect.exit(
+            service.initializeForThread(
+              ThreadId.make("invalid"),
+              {
+                threadRole: "answerer",
+                pairedOwnerThreadId: answerer,
+              },
+              USER_ACTOR,
+            ),
+          ),
+        ),
+      );
       // Repeated initializeForThread is idempotent and does not overwrite
       const initAgain = yield* service.initializeForThread(
         threadId,

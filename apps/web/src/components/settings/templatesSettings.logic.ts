@@ -153,6 +153,7 @@ export const DEVA_TOOLKIT_META: ReadonlyArray<DevaToolkitMeta> = [
 ];
 
 const HIERARCHY_ROLE_LABELS: Readonly<Record<ThreadHierarchyRole, string | Msg>> = {
+  answerer: msg("Answerer"),
   owner: msg("Owner"),
   orch: msg("Orchestrator"),
   build: msg("Build"),

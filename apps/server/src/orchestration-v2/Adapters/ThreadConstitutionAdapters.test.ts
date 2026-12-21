@@ -20,6 +20,9 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
+import { buildCodexTurnStartParams } from "./CodexAdapter.ts";
+import { runtimePolicyForTurn } from "../ThreadConstitutionService.ts";
+import { resolveEffectiveAuthority } from "@deva/contracts";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "../../provider/ClaudeModelCatalog.ts";
 import {
   buildCodexAdditionalContext,
@@ -27,6 +30,7 @@ import {
   CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
 } from "../../provider/CodexDeveloperInstructions.ts";
 import {
+  claudeRuntimeQueryPolicyForRuntimePolicy,
   makeClaudeQueryOptions,
   resolveClaudeConstitutionTurnAction,
   withClaudeThreadConstitution,
@@ -72,7 +76,36 @@ const promptText = (payload: Omit<EffectAcpSchema.PromptRequest, "sessionId"> | 
     .flatMap((block) => (block.type === "text" ? [block.text] : []))
     .join("\n");
 
+const answererPolicy = runtimePolicyForTurn(
+  { authorityFor: () => Effect.succeed(resolveEffectiveAuthority("answerer")) },
+  ThreadId.make("answerer"),
+  ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    cwd: null,
+  }),
+);
+
 describe("Thread Constitution across all 6 kept provider adapters", () => {
+  it.effect(
+    "enforces an Answerer turn with Claude read tools and a non-escalating Codex sandbox",
+    () =>
+      Effect.gen(function* () {
+        const policy = yield* answererPolicy;
+        const claude = claudeRuntimeQueryPolicyForRuntimePolicy(policy);
+        assert.equal(claude.permissionMode, "plan");
+        assert.deepEqual(claude.tools, ["Read", "Glob", "Grep"]);
+        const codex = yield* buildCodexTurnStartParams({
+          nativeThreadId: "answerer",
+          codexInput: [{ type: "text", text: "inspect" }],
+          runtimePolicy: policy,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        });
+        assert.equal(codex.collaborationMode?.mode, "plan");
+        assert.equal(codex.sandboxPolicy?.type, "readOnly");
+        assert.equal(codex.approvalPolicy, "never");
+      }),
+  );
   it("claudeAgent: includes constitution in systemPrompt.append and injects revision/post-compaction deltas while skipping leading / slash commands", () => {
     const rev1 = makeConstitutionInput(1, "worker", "Stay strictly on feature/26.");
     const cleared = makeConstitutionInput(2, "none", "", true);
@@ -314,6 +347,14 @@ describe("Thread Constitution across all 6 kept provider adapters", () => {
           '<deva_thread_constitution revision="2" thread_role="reviewer">',
         );
         assert.include(prompts[4]!, "ACP rule v2.");
+        const failure = yield* thread
+          .startTurn("Answer only", {
+            runtimePolicy: yield* answererPolicy,
+            threadConstitution: makeConstitutionInput(3, "answerer", ""),
+          })
+          .pipe(Effect.flip);
+        assert.include(String(failure.cause), "cannot guarantee read-only");
+        assert.lengthOf(prompts, 5);
       }).pipe(Effect.provide(AdapterHarness.testLayer())),
   );
 });

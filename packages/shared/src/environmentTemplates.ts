@@ -656,7 +656,7 @@ export function extractTitlePrefixFromPattern(pattern: string | undefined) {
 }
 
 const canonicalRolePrefix =
-  /^(?:owner|orch|build|fix|review|test|research|plan|diagnose|ops|scratch|worker|audit|aud):/i;
+  /^(?:answerer|owner|orch|build|fix|review|test|research|plan|diagnose|ops|scratch|worker|audit|aud):/i;
 
 export function hasCanonicalRolePrefix(title: string) {
   return canonicalRolePrefix.test(title.trimStart());

@@ -32,6 +32,7 @@ export const ThreadGroup = Schema.Struct({
 export type ThreadGroup = typeof ThreadGroup.Type;
 
 export const THREAD_HIERARCHY_ROLES = [
+  "answerer",
   "owner",
   "orch",
   "build",

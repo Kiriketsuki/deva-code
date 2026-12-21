@@ -31,6 +31,7 @@ import {
   WorktreeRecreateError,
 } from "../workspace/restoreMissingWorktree.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import * as AnswererService from "./AnswererService.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
@@ -93,6 +94,63 @@ const makeLayer = (options?: {
   );
   return options?.agentScope === undefined ? base : base.pipe(Layer.provide(options.agentScope));
 };
+
+it.effect("reuses a paired Answerer and queues only an explicit handoff behind the Owner run", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const answers = yield* AnswererService.make;
+    const actor = { kind: "user" } as const;
+    const ownerId = ThreadId.make("answerer-owner");
+    const projectId = ProjectId.make("answerer-project");
+    yield* threads.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("pair-create"),
+      threadId: ownerId,
+      projectId,
+      title: "Owner: auth",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+      constitution: { threadRole: "owner" },
+    });
+    const send = (threadId: ThreadId, text: string) =>
+      threads.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`send-${threadId}`),
+        threadId,
+        messageId: MessageId.make(`message-${threadId}`),
+        text,
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+    yield* send(ownerId, "Keep working");
+    const ask = answers.execute({ threadId: ownerId, action: "ask" }, actor);
+    const child = yield* ask;
+    expect(yield* ask).toEqual(child);
+    const projection = yield* threads.getThreadRecords(child.threadId, []);
+    expect(projection.thread).toMatchObject({
+      hierarchyParentThreadId: ownerId,
+      hierarchyRole: "answerer",
+      constitutionSummary: { threadRole: "answerer", pairedOwnerThreadId: ownerId },
+      projectId,
+    });
+    yield* send(child.threadId, "Please fix the login button");
+    const before = yield* threads.getThreadRecords(ownerId, ["runs", "messages"]);
+    expect(before.messages).toHaveLength(1);
+    yield* answers.execute({ ...child, action: "handoff" }, actor);
+    const after = yield* threads.getThreadRecords(ownerId, ["runs", "messages"]);
+    expect(after.runs[0]?.id).toBe(before.runs[0]?.id);
+    expect(after.runs[0]?.status).toBe(before.runs[0]?.status);
+    expect(after.runs[1]?.status).toBe("queued");
+    expect(after.messages[1]?.text).toContain("Please fix the login button");
+  }).pipe(Effect.provide(makeLayer())),
+);
 
 it("stamps authoritative provenance on commands that create threads or messages", () => {
   const command: OrchestrationV2Command = {

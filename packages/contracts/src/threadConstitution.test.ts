@@ -52,8 +52,15 @@ function content(overrides: Partial<ThreadConstitutionContent> = {}): ThreadCons
 }
 
 describe("governance roles", () => {
-  it("defines 5 governance roles with the exact default prompts", () => {
-    expect(GOVERNANCE_ROLE_IDS).toEqual(["none", "owner", "orch", "worker", "reviewer"]);
+  it("defines 6 governance roles with the exact default prompts", () => {
+    expect(GOVERNANCE_ROLE_IDS).toEqual([
+      "none",
+      "owner",
+      "orch",
+      "worker",
+      "reviewer",
+      "answerer",
+    ]);
     expect(GOVERNANCE_ROLE_DEFAULT_PROMPTS).toEqual({
       none: "",
       owner:
@@ -61,6 +68,8 @@ describe("governance roles", () => {
       orch: "You coordinate workers for your stakeholder Owners. Dispatch tasks, review child PRs, merge them into the integration branch if your merge mode allows, and report to every stakeholder Owner.",
       worker:
         "You build one scoped task on your own branch. Open a PR against the base you were given, make checks pass, and report back. Do not merge.",
+      answerer:
+        "Answer questions about the paired Owner's work directly and briefly. Read only. Never edit code. Offer to hand off change requests to the Owner.",
       reviewer:
         "You review one PR at one head SHA. Do not write code. Return GO or NO GO with cited findings.",
     });
