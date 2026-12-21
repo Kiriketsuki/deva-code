@@ -20,7 +20,7 @@ import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 
 /** The server reads this directory when the input is empty. */
-export const DEFAULT_T3_CODE_DIRECTORY = "~/.t3/userdata";
+const DEFAULT_T3_CODE_DIRECTORY = "~/.t3/userdata";
 
 export interface ProviderImportSelection {
   readonly providerInstanceIds: ReadonlyArray<string>;

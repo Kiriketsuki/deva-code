@@ -16,7 +16,7 @@ const SECRET_NAME = /^[A-Za-z0-9_-]{1,512}$/;
  * A UNC, device or extended path such as `\\host\share`, `\\?\C:\x`, `\\.\pipe\x` or `//host/x`.
  * Any I/O on one can reach another machine or a device, so the import refuses it before any I/O.
  */
-export const isRemoteOrDevicePath = (value: string): boolean =>
+const isRemoteOrDevicePath = (value: string): boolean =>
   /^[\\/]{2}/.test(value) || value.includes("\0");
 
 /** The source directory, checked and canonical. Each read stays inside it. */
