@@ -112,6 +112,12 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ["Auto-compact after", msg("Auto-compact after")],
   ["Compact idle threads", msg("Compact idle threads")],
   ["Sign-in method", msg("Sign-in method")],
+  ["Path to the DeepSeek Harness binary.", msg("Path to the DeepSeek Harness binary.")],
+  ["Additional arguments for dsh acp.", msg("Additional arguments for dsh acp.")],
+  [
+    "DeepSeek API key. The host stores this key separately.",
+    msg("DeepSeek API key. The host stores this key separately."),
+  ],
   ["API key", msg("API key")],
   ["GCP project", msg("GCP project")],
   ["GCP location", msg("GCP location")],

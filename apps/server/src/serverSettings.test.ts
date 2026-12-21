@@ -689,6 +689,35 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("keeps DeepSeek config and environment keys out of settings and client data", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const instanceId = ProviderInstanceId.make("deepseekHarness");
+      const saved = yield* service.updateSettings({
+        providerInstances: {
+          [instanceId]: {
+            driver: ProviderDriverKind.make("deepseekHarness"),
+            config: { apiKey: "harness-config-secret" },
+            environment: [
+              { name: "DEEPSEEK_API_KEY", value: "harness-env-secret", sensitive: false },
+            ],
+          },
+        },
+      });
+      const disk = yield* fs.readFileString(config.settingsPath);
+      const client = ServerSettingsModule.redactServerSettingsForClient(saved, {
+        secretReferences: true,
+      });
+      for (const value of ["harness-config-secret", "harness-env-secret"]) {
+        assert.include(JSON.stringify(saved), value);
+        assert.notInclude(JSON.stringify(client), value);
+        assert.notInclude(disk, value);
+      }
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect(
     "uses the same secret lifecycle for provider config, environment, host tokens, and quota keys",
     () =>

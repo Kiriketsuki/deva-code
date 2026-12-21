@@ -1,17 +1,12 @@
-import { errorDisplayMessage } from "@deva/client-runtime/errors";
+import { useProviderInstanceMutation } from "./use-provider-instance-mutation";
 import { useMessages, useGT } from "gt-react-native";
 import type { MenuAction } from "@react-native-menu/menu";
 import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@deva/client-runtime/state/runtime";
-import {
   isManagedSettingPath,
   type ProviderInstanceId,
-  type ProviderInstanceMutation,
   type ServerProvider,
 } from "@deva/contracts";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { TextInput, View } from "react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
@@ -20,8 +15,6 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { Menu } from "../../components/ui/Menu";
-import { serverEnvironment } from "../../state/server";
-import { useAtomCommand } from "../../state/use-atom-command";
 import {
   claudeConfigDir,
   DEFAULT_CLAUDE_INSTANCE_ID,
@@ -29,41 +22,6 @@ import {
   type ClaudeAccountDraft,
 } from "./claude-accounts";
 import type { SettingsTarget } from "./settings-environment-filter";
-
-function useProviderInstanceMutation(environment: SettingsTarget) {
-  const m = useMessages();
-  const gt = useGT();
-  const mutate = useAtomCommand(serverEnvironment.mutateProviderInstance, {
-    reportFailure: false,
-    reportDefect: false,
-  });
-  const pendingRef = useRef(false);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  async function run(providerInstanceMutation: ProviderInstanceMutation) {
-    if (pendingRef.current) return false;
-    pendingRef.current = true;
-    setPending(true);
-    setError(null);
-    const result = await mutate({
-      environmentId: environment.environmentId,
-      input: { patch: {}, providerInstanceMutation },
-    });
-    pendingRef.current = false;
-    setPending(false);
-    if (result._tag === "Success") return true;
-    if (!isAtomCommandInterrupted(result)) {
-      const failure = squashAtomCommandFailure(result);
-      setError(
-        failure instanceof Error
-          ? (errorDisplayMessage(failure, m) ?? failure.message)
-          : gt`Could not save the ${{ provider: "Claude" }} account.`,
-      );
-    }
-    return false;
-  }
-  return { run, pending, error, setError };
-}
 
 export function ClaudeAccount({
   environment,

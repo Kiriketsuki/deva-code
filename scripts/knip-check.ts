@@ -72,6 +72,7 @@ const EXPORT_WORKSPACES = [
   "packages/provider-acp",
   "packages/provider-acp-registry",
   "packages/provider-testing",
+  "packages/provider-deepseek-harness",
   "packages/provider-pi",
   "packages/provider-opencode",
   "packages/secret-provider-core",

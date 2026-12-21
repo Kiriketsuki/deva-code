@@ -523,7 +523,7 @@ export const modelCatalogSwitchedByOptions = (
   options: ReadonlyArray<ProviderOptionSelection> | undefined,
 ) => {
   if (
-    provider.driver !== ACP_DRIVER_KIND ||
+    (provider.driver !== ACP_DRIVER_KIND && provider.driver !== "deepseekHarness") ||
     options === undefined ||
     advertisedModel(provider, model) !== undefined
   ) {

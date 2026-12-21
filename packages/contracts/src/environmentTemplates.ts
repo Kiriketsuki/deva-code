@@ -392,12 +392,12 @@ export interface ProviderTemplateSuppressionCapability {
 }
 
 /**
- * Authoritative 6-provider native MCP/skill suppression parity matrix.
+ * Authoritative built-in native MCP/skill suppression parity matrix.
  * Deva-managed MCP servers and Deva toolkits are always strictly enforced server-side.
  */
 export const PROVIDER_TEMPLATE_SUPPRESSION_MATRIX: Readonly<
   Record<
-    "claudeAgent" | "codex" | "pi" | "opencode" | "antigravity" | "acpRegistry",
+    "claudeAgent" | "codex" | "pi" | "deepseekHarness" | "opencode" | "antigravity" | "acpRegistry",
     ProviderTemplateSuppressionCapability
   >
 > = {
@@ -439,6 +439,14 @@ export const PROVIDER_TEMPLATE_SUPPRESSION_MATRIX: Readonly<
     nativeSkills: "advisory",
     summary:
       "Advisory for local GEMINI_HOME config; Deva toolkits and Deva-managed MCP servers remain strictly enforced server-side.",
+  },
+  deepseekHarness: {
+    driver: "deepseekHarness",
+    label: "DeepSeek Harness",
+    nativeMcps: "advisory",
+    nativeSkills: "advisory",
+    summary:
+      "Deva enforces managed MCP servers and toolkits. Native Harness settings remain advisory.",
   },
   acpRegistry: {
     driver: "acpRegistry",
