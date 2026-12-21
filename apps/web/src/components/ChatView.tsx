@@ -113,6 +113,10 @@ import {
   selectSwarmWorkerCount,
   selectSwarmWorkingCount,
 } from "./swarm/swarmBoard.logic";
+import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queues";
+import { GlobalCoordinatorQueuesSheet } from "./queues/GlobalCoordinatorQueuesSheet";
+import { ThreadQuestionsDock } from "./queues/ThreadQuestionsDock";
+import { questionCount } from "./queues/ThreadQuestionsDock.logic";
 import { threadQueueTabStatus } from "./queues/coordinatorQueues.logic";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
@@ -2553,14 +2557,23 @@ export default function ChatView(props: ChatViewProps) {
         ? ("running" as const)
         : null;
   const threadQueuesResult = useAtomValue(
-    isServerThread && !embedded && activeThreadRef !== null
+    isServerThread && activeThreadRef !== null
       ? coordinatorQueuesEnvironment.threadSnapshotAtom(
           activeThreadRef.environmentId,
           activeThreadRef.threadId,
         )
       : EMPTY_COORDINATOR_QUEUE_SNAPSHOT_ATOM,
   );
-  const threadQueuesCounts = AsyncResult.getOrElse(threadQueuesResult, () => null)?.counts ?? null;
+  const threadQueues = AsyncResult.getOrElse(threadQueuesResult, () => null);
+  const threadQueuesCounts = threadQueues?.counts ?? null;
+  const openQuestions =
+    threadQueues && activeThreadRef
+      ? openThreadQuestions(threadQueues.needsYou, activeThreadRef.threadId)
+      : [];
+  const questionsDock = useRef<{ expand: () => void }>(null);
+  const expandQuestions = useStableCallback(() => questionsDock.current?.expand());
+  const [questionsInboxOpen, setQuestionsInboxOpen] = useState(false);
+  const openQuestionsInbox = useStableCallback(() => setQuestionsInboxOpen(true));
   const coordinatorQueuesTabStatus = threadQueueTabStatus(threadQueuesCounts);
   const coordinatorQueuesAttentionCount =
     threadQueuesCounts === null
@@ -4418,6 +4431,8 @@ export default function ChatView(props: ChatViewProps) {
               workflowOpeningMessageId={
                 workflowOpening ? MessageId.make(workflowOpening.messageId) : null
               }
+              questionsCount={questionCount(openQuestions)}
+              onOpenQuestions={expandQuestions}
               activeThreadEnvironmentId={activeThread.environmentId}
               activeThreadId={activeThread.id}
               isServerThread={isServerThread}
@@ -4687,6 +4702,19 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    {activeThreadRef && openQuestions.length > 0 && (
+                      <ThreadQuestionsDock
+                        key={activeThreadKey}
+                        ref={questionsDock}
+                        threadRef={activeThreadRef}
+                        items={openQuestions}
+                        working={isWorking}
+                        openInbox={openQuestionsInbox}
+                      />
+                    )}
+                    {questionsInboxOpen && (
+                      <GlobalCoordinatorQueuesSheet open onOpenChange={setQuestionsInboxOpen} />
+                    )}
                     <div className="relative">
                       {activeThread && !isDraftHeroState ? (
                         <MoneyManager

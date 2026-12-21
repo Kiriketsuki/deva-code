@@ -1,0 +1,340 @@
+import {
+  AVAILABLE_CONNECTION_STATE,
+  EnvironmentRegistry,
+  EnvironmentSupervisor,
+  PrimaryConnectionTarget,
+  type PreparedConnection,
+  type SupervisorConnectionState,
+} from "@deva/client-runtime/connection";
+import { layerRemoteHttpClient, type RpcSession } from "@deva/client-runtime/rpc";
+import {
+  createCoordinatorQueuesEnvironmentAtoms,
+  createCoordinatorQueuesGlobalAtoms,
+} from "@deva/client-runtime/state/coordinator-queues";
+import {
+  AuthOrchestrationOperateScope,
+  CoordinatorDecisionId,
+  CoordinatorQueueConflictError,
+  CoordinatorNeedsYouId,
+  CoordinatorWaitId,
+  EnvironmentId,
+  IsoDateTime,
+  ThreadId,
+  WS_METHODS,
+  type AuthEnvironmentScope,
+  type AuthSessionState,
+  type CoordinatorQueueSnapshot,
+} from "@deva/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import type { CoordinatorQueuesRuntimeValue } from "~/state/coordinatorQueues";
+
+export const TARGET_THREAD_ID = ThreadId.make("thread-child-2");
+
+export function createFixtureSnapshot(threadId: ThreadId): CoordinatorQueueSnapshot {
+  return {
+    sequence: 1,
+    counts: { openNeedsYou: 1, openWaits: 2, activeDecisions: 2 },
+    needsYou: [
+      {
+        id: CoordinatorNeedsYouId.make("ny-1"),
+        threadId,
+        projectId: null,
+        title: "Choose deployment topology",
+        summary: "Pick whether to ship the relay on Fly or Cloudflare.",
+        category: "architecture",
+        priority: "urgent",
+        options: [
+          {
+            id: "opt-cf",
+            label: "Use Cloudflare Worker",
+            description: "Lowest latency edge routing",
+            recommended: true,
+            tone: "primary",
+          },
+          {
+            id: "opt-fly",
+            label: "Use Fly.io Node relay",
+          },
+        ],
+        allowCustomAnswer: true,
+        defaultTaken: null,
+        visualArtifact: null,
+        status: "open",
+        chosenOptionId: null,
+        humanNote: null,
+        steerStatus: "none",
+        steerDelivery: null,
+        steerRunId: null,
+        steerError: null,
+        createdAt: IsoDateTime.make("2026-12-18T10:00:00.000Z"),
+        updatedAt: IsoDateTime.make("2026-12-18T10:00:00.000Z"),
+        resolvedAt: null,
+      },
+    ],
+    waits: [
+      {
+        id: CoordinatorWaitId.make("wait-pr"),
+        threadId,
+        projectId: null,
+        label: "Wait for PR #29 checks",
+        kind: "pr",
+        targetKey: "pr:29",
+        targetThreadId: null,
+        targetUrl: "https://github.com/org/repo/pull/29",
+        summary: "CI must pass before merging.",
+        status: "open",
+        wakeOnResolve: true,
+        resolutionSummary: null,
+        resolvedByEventId: null,
+        wakeStatus: "none",
+        wakeError: null,
+        createdAt: IsoDateTime.make("2026-12-18T10:00:00.000Z"),
+        updatedAt: IsoDateTime.make("2026-12-18T10:05:00.000Z"),
+        resolvedAt: null,
+      },
+      {
+        id: CoordinatorWaitId.make("wait-thread"),
+        threadId,
+        projectId: null,
+        label: "Wait for child build thread",
+        kind: "thread",
+        targetKey: `thread:${TARGET_THREAD_ID}`,
+        targetThreadId: TARGET_THREAD_ID,
+        targetUrl: null,
+        summary: "Phase 2 frontend build.",
+        status: "open",
+        wakeOnResolve: true,
+        resolutionSummary: null,
+        resolvedByEventId: null,
+        wakeStatus: "none",
+        wakeError: null,
+        createdAt: IsoDateTime.make("2026-12-18T10:00:00.000Z"),
+        updatedAt: IsoDateTime.make("2026-12-18T10:04:00.000Z"),
+        resolvedAt: null,
+      },
+    ],
+    decisions: [
+      {
+        id: CoordinatorDecisionId.make("dec-rev"),
+        threadId,
+        projectId: null,
+        sourceNeedsYouId: null,
+        actor: "agent",
+        category: "ui",
+        title: "Use segmented tabs",
+        chosenOption: "ToggleGroup segmented",
+        rationale: "Matches existing right panel patterns.",
+        alternatives: ["Underline tabs"],
+        reversible: true,
+        visualArtifact: null,
+        status: "active",
+        version: 2,
+        overrideChoice: null,
+        overrideNote: null,
+        overriddenAt: null,
+        steerStatus: "sent",
+        steerDelivery: "steered",
+        steerRunId: null,
+        steerError: null,
+        createdAt: IsoDateTime.make("2026-12-18T10:00:00.000Z"),
+        updatedAt: IsoDateTime.make("2026-12-18T10:10:00.000Z"),
+      },
+      {
+        id: CoordinatorDecisionId.make("dec-irrev"),
+        threadId,
+        projectId: null,
+        sourceNeedsYouId: null,
+        actor: "user",
+        category: "risk",
+        title: "Drop legacy v1 table",
+        chosenOption: "Drop immediately",
+        rationale: "Migration 165 replaces it.",
+        alternatives: ["Archive table"],
+        reversible: false,
+        visualArtifact: null,
+        status: "active",
+        version: 4,
+        overrideChoice: null,
+        overrideNote: null,
+        overriddenAt: null,
+        steerStatus: "none",
+        steerDelivery: null,
+        steerRunId: null,
+        steerError: null,
+        createdAt: IsoDateTime.make("2026-12-18T10:00:00.000Z"),
+        updatedAt: IsoDateTime.make("2026-12-18T10:09:00.000Z"),
+      },
+    ],
+  };
+}
+
+export function createPanelTestHarness(options: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly canOperate?: boolean;
+  readonly deferResolveNeedsYou?: boolean;
+  readonly conflictOnce?: boolean;
+  readonly failDelivery?: boolean;
+}) {
+  const { environmentId, threadId, canOperate = true, deferResolveNeedsYou = false } = options;
+  const snapshot = createFixtureSnapshot(threadId);
+  const resolveCalls: Array<unknown> = [];
+  const retryCalls: unknown[] = [];
+  const dismissCalls: unknown[] = [];
+  const overrideCalls: Array<unknown> = [];
+  const resolveWaitCalls: Array<unknown> = [];
+  let releaseResolve!: () => void;
+  const resolveGate = new Promise<void>((resolve) => {
+    releaseResolve = resolve;
+  });
+
+  const scopes: ReadonlyArray<AuthEnvironmentScope> = canOperate
+    ? ["orchestration:read", AuthOrchestrationOperateScope]
+    : ["orchestration:read"];
+  const authSession: AuthSessionState = {
+    authenticated: true,
+    auth: {
+      policy: "remote-reachable",
+      bootstrapMethods: [],
+      sessionMethods: [],
+      sessionCookieName: "t3_session",
+    },
+    scopes,
+  };
+
+  const target = new PrimaryConnectionTarget({
+    environmentId,
+    label: "Test host",
+    httpBaseUrl: "https://host.example.test",
+    wsBaseUrl: "wss://host.example.test",
+  });
+  const prepared: PreparedConnection = {
+    environmentId,
+    label: target.label,
+    httpBaseUrl: target.httpBaseUrl,
+    socketUrl: "wss://host.example.test/ws",
+    httpAuthorization: { _tag: "Bearer", token: "test-token" },
+    target,
+  };
+  const connectedState: SupervisorConnectionState = {
+    ...AVAILABLE_CONNECTION_STATE,
+    desired: true,
+    network: "online",
+    phase: "connected",
+  };
+  const rpcSession = {
+    closed: Effect.never,
+    client: {
+      [WS_METHODS.coordinatorQueuesSubscribe]: () => Stream.make(snapshot),
+      [WS_METHODS.coordinatorQueuesAnswerNeedsYouBatch]: (payload: unknown) => {
+        resolveCalls.push(payload);
+        if (options.conflictOnce && resolveCalls.length === 1) {
+          return Effect.fail(
+            new CoordinatorQueueConflictError({
+              entity: "needs_you",
+              id: "ny-2",
+              reason: "Revision changed",
+            }),
+          );
+        }
+        const reply = {
+          items: [
+            {
+              ...snapshot.needsYou[0]!,
+              steerDelivery: options.failDelivery ? null : "steered",
+              steerStatus: options.failDelivery ? "failed" : "sent",
+            },
+          ],
+          decisions: snapshot.decisions,
+        };
+        return deferResolveNeedsYou
+          ? Effect.promise(() => resolveGate).pipe(Effect.as(reply))
+          : Effect.succeed(reply);
+      },
+      [WS_METHODS.coordinatorQueuesDismissNeedsYou]: (payload: unknown) => {
+        dismissCalls.push(payload);
+        return Effect.succeed({ item: snapshot.needsYou[0]! });
+      },
+      [WS_METHODS.coordinatorQueuesOverrideDecision]: (payload: unknown) => {
+        overrideCalls.push(payload);
+        return Effect.succeed({ decision: snapshot.decisions[0]! });
+      },
+      [WS_METHODS.coordinatorQueuesResolveWait]: (payload: unknown) => {
+        resolveWaitCalls.push(payload);
+        return Effect.succeed({ wait: snapshot.waits[0]! });
+      },
+      [WS_METHODS.coordinatorQueuesRetrySteer]: (payload: unknown) => {
+        retryCalls.push(payload);
+        return Effect.succeed({
+          targetKind: "needs_you",
+          item: { ...snapshot.needsYou[0]!, steerStatus: "sent", steerDelivery: "started" },
+        });
+      },
+    },
+  } as unknown as RpcSession;
+
+  const envRegistryLayer = Layer.effect(
+    EnvironmentRegistry.EnvironmentRegistry,
+    Effect.gen(function* () {
+      const stateRef = yield* SubscriptionRef.make(connectedState);
+      const sessionRef = yield* SubscriptionRef.make(Option.some(rpcSession));
+      const preparedRef = yield* SubscriptionRef.make(Option.some(prepared));
+
+      const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+        target,
+        state: stateRef,
+        session: sessionRef,
+        prepared: preparedRef,
+        connect: Effect.void,
+        disconnect: Effect.void,
+        retryNow: Effect.void,
+      } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+
+      const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+        _id,
+        stream,
+      ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+      const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (_id, effect) =>
+        Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+      return EnvironmentRegistry.EnvironmentRegistry.of({
+        followStream,
+        run,
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+    }),
+  );
+
+  const testRuntime = Atom.runtime(
+    Layer.mergeAll(
+      envRegistryLayer,
+      layerRemoteHttpClient(async () => Response.json(authSession)),
+    ),
+  );
+  const environment = createCoordinatorQueuesEnvironmentAtoms(testRuntime);
+  const global = createCoordinatorQueuesGlobalAtoms({
+    catalogValueAtom: Atom.make({ isReady: true, entries: new Map() }),
+    connectionStateAtom: () => Atom.make(AsyncResult.success(connectedState)),
+    serverConfigValueAtom: () => Atom.make(null),
+    globalSnapshotAtom: environment.globalSnapshotAtom,
+  });
+  const runtimeValue: CoordinatorQueuesRuntimeValue = { environment, global };
+  const registry = AtomRegistry.make();
+
+  return {
+    registry,
+    runtimeValue,
+    resolveCalls,
+    dismissCalls,
+    retryCalls,
+    overrideCalls,
+    resolveWaitCalls,
+    releaseResolve,
+    [Symbol.dispose]() {
+      registry.dispose();
+    },
+  };
+}

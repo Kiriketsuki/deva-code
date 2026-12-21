@@ -45,6 +45,7 @@ export interface DelegatedTaskSummary {
 }
 
 export interface ResolveDelegatedTasksOptions {
+  readonly openNeedsYouThreadKeys?: ReadonlySet<string> | undefined;
   readonly lastVisitedAtByKey?: Readonly<Record<string, string>> | undefined;
 }
 
@@ -163,7 +164,12 @@ export function resolveDelegatedTasksByParent<T extends DelegatedTaskThreadLike>
     if (threadKey === parentKey || seen.has(threadKey)) continue;
     if (thread.settledOverride === "settled") continue;
     seen.add(threadKey);
-    const status = resolveOwnCoordinationRowStatus(thread, threadKey, options?.lastVisitedAtByKey);
+    const status = resolveOwnCoordinationRowStatus(
+      thread,
+      threadKey,
+      options?.lastVisitedAtByKey,
+      options?.openNeedsYouThreadKeys,
+    );
     const item: DelegatedTaskItem<T> = {
       threadKey,
       parentKey,

@@ -17,6 +17,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "../connection/model.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
+import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import { subscribeDynamicWithSession } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
@@ -230,7 +231,22 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
     return { openNeedsYou, openWaits, activeDecisions, attentionTotal };
   }).pipe(Atom.withLabel("coordinator-queues-global-counts"));
 
+  const openNeedsYouThreadKeysAtom = Atom.make((get): ReadonlySet<string> => {
+    const keys = new Set<string>();
+    for (const { environmentId, snapshot } of get(globalSnapshotsAtom)) {
+      for (const item of snapshot.needsYou) {
+        if (item.status === "open")
+          keys.add(scopedThreadKey(scopeThreadRef(environmentId, item.threadId)));
+      }
+    }
+    const previous = Option.getOrNull(get.self<ReadonlySet<string>>());
+    return previous && previous.size === keys.size && [...keys].every((key) => previous.has(key))
+      ? previous
+      : keys;
+  }).pipe(Atom.withLabel("coordinator-queues-open-thread-keys"));
+
   return {
+    openNeedsYouThreadKeysAtom,
     globalSnapshotsAtom,
     globalSnapshotsWithResolvedAtom,
     globalCountsAtom,

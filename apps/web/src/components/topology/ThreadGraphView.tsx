@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import { coordinatorQueuesGlobal } from "~/state/coordinatorQueues";
 import { scopeThreadRef } from "@deva/client-runtime/environment";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@deva/client-runtime/state/models";
 import { effectiveSnoozed } from "@deva/client-runtime/state/thread-settled";
@@ -280,7 +282,11 @@ export function ThreadGraphView({
     includeDelegatedTasks: true,
     groupPadding: GRAPH_GROUP_PADDING,
   });
-  const coordinationByThreadKey = resolveThreadCoordinationStates(threads, { now });
+  const openNeedsYouThreadKeys = useAtomValue(coordinatorQueuesGlobal.openNeedsYouThreadKeysAtom);
+  const coordinationByThreadKey = resolveThreadCoordinationStates(threads, {
+    now,
+    openNeedsYouThreadKeys,
+  });
 
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const [viewport, setViewport] = useState<ViewportState>({

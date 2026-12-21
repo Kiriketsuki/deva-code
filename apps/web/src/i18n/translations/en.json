@@ -6201,8 +6201,10 @@
   "d15d4ce9981708e9": "Cancel",
   "1f05d83c5885d069": "Choose file",
   "5a8b7ed8982653e0": "Dismiss",
-  "b8591f901daf77a1": "Send reply",
+  "94493230e3966179": "Updated",
   "3f6d0253b85de3bf": "Read-only connection: operating permissions are required to respond.",
+  "1b7c524fccf06537": "Needs you",
+  "7db56c470b20c642": "Send answers",
   "a2be2626cc320ee3": [
     "Chosen: ",
     {
@@ -9505,6 +9507,13 @@
       "v": "v"
     },
     " through a linked environment."
+  ],
+  "c406b16bae6e8ee5": [
+    "Questions ",
+    {
+      "i": 1,
+      "v": "v"
+    }
   ],
   "01b498bc46bc79d1": ["Preview ", ["name"]],
   "8efcc803cb1c777c": "Preview image",
@@ -15445,19 +15454,9 @@
   "40ae7fe6500374a5": "Hide resolved",
   "6d25747abe022978": "Show resolved",
   "a8e614f9b52819b1": "Already updated",
-  "cf0008f0d90baca0": "This decision was already resolved elsewhere.",
-  "154c898ae1c7b246": "Decision recorded and steered",
-  "e1ef41b7fa3c6ae7": "Unable to record decision",
-  "14af7aeab641af35": "Reply sent and steered",
-  "946e6ab190cba7f1": "Unable to send reply",
-  "aa339ca565a9e888": "Item dismissed",
-  "c3f24dc410bb75c6": "Unable to dismiss item",
   "239b807a8316e880": "Steer retried",
   "b1daf3b24effcf8a": "Unable to retry steer",
-  "4524d4c1a4c92e00": "Type a custom reply or optional note...",
-  "f33df220f48dae09": "Optional note for the agent...",
   "30211b98c527c965": "Custom reply or note",
-  "c7a193121477131b": "Optional note for the agent",
   "453894637a81520e": "Resolved",
   "6e96ce482c3d701e": "Dismissed",
   "cab3c526440e51b4": [
@@ -15468,6 +15467,9 @@
     }
   ],
   "25f457f910ba96b7": "Recommended",
+  "17db02ab9e5641cf": "Choose any",
+  "c18895a15ac8a37f": "Other",
+  "642dc7c2ebaac7ac": "Questions changed. Review your answers and try again.",
   "9ac86d9a92dfda2c": "current",
   "bbfee7d6375fc94b": [["position"], " of ", ["count"]],
   "f52752fa2ecef485": "Current",
@@ -22779,6 +22781,17 @@
   "42db5ac20ca78625": "No question matches the filter.",
   "9df234c85ea4dd13": "Runs",
   "cf89c8609f7d9be1": "Questions",
+  "19ec80f34efa1807": "Expand questions",
+  "c00be17197d13d0c": "Collapse questions",
+  "26fd2dba1aa7dec3": "Questions",
+  "923623ecf8483b7f": "Agent still working",
+  "39cfdaf6287e149b": "Agent idle",
+  "393e8eb1fc53c2bb": "Answers saved. Delivery failed.",
+  "476b71f62a8c858a": "Answers sent to the active run.",
+  "f0184b510dd60981": "Answers sent. The agent started a run.",
+  "c1a34872f01703c6": "Answers sent. The agent restarted.",
+  "fa0a085a82ef60d2": "Answers queued.",
+  "890c837156a94cc9": "Answers saved.",
   "ddb4eff81475fcdd": "Closed elsewhere",
   "53df0600313b6fc3": [
     [

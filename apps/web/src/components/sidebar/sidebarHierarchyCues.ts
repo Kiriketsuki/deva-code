@@ -25,6 +25,7 @@ export interface SidebarHierarchyCues {
 }
 
 interface SidebarHierarchyCueInput {
+  readonly openNeedsYouThreadKeys?: ReadonlySet<string>;
   readonly threads: readonly EnvironmentThreadShell[];
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly now: string;
@@ -142,6 +143,7 @@ export function createSidebarHierarchyCueCache() {
     if (
       previousInput !== null &&
       previousInput.threads === input.threads &&
+      previousInput.openNeedsYouThreadKeys === input.openNeedsYouThreadKeys &&
       previousInput.delegatedUnderParent === input.delegatedUnderParent &&
       previousInput.now === input.now
     ) {
@@ -150,13 +152,22 @@ export function createSidebarHierarchyCueCache() {
     previousInput = input;
     const coordinationByThreadKey = stabilizeMap(
       previous.coordinationByThreadKey,
-      new Map(resolveThreadCoordinationStates(input.threads, { now: input.now })),
+      new Map(
+        resolveThreadCoordinationStates(input.threads, {
+          now: input.now,
+          openNeedsYouThreadKeys: input.openNeedsYouThreadKeys,
+        }),
+      ),
       threadCoordinationStatesEqual,
     );
     // The raw list feeds the tasks: the visible list has already dropped every subagent.
     const delegatedTasksByParentKey = stabilizeMap(
       previous.delegatedTasksByParentKey,
-      new Map(resolveDelegatedTasksByParent(input.threads)),
+      new Map(
+        resolveDelegatedTasksByParent(input.threads, {
+          openNeedsYouThreadKeys: input.openNeedsYouThreadKeys,
+        }),
+      ),
       delegatedTasksEqual,
     );
     const hierarchyCueByKey = stabilizeMap(
