@@ -26,12 +26,14 @@ Open the pairing URL printed by the dev runner (the bare origin does not authent
 
 ## Running Dev Servers
 
+The packaged desktop app and CLI server default to port `3783`. Set `DEVA_PORT` to choose another port. The CLI flag `--port` takes precedence over `DEVA_PORT`. The dev runner selects separate ports.
+
 - `vp run dev` (server + web), `vp run dev:desktop` (Electron), `vp run dev:server`, `vp run dev:web`. See [apps/mobile/README.md](../apps/mobile/README.md) for mobile.
-- To load a trusted worktree frontend inside an already open desktop app, run `vp run dev:web` in that worktree and paste its local URL into **View -> Use Custom Frontend...**.
+- To load a trusted frontend, run `vp run dev:web` in its worktree. In the open desktop app, paste the local URL into **View -> Use Custom Frontend...**.
 - Pass flags directly after the task name (for example `vp run dev --home-dir /tmp/deva-dev`).
-- **State and ports:** Linked worktrees default to `<worktree>/.t3/userdata` (outranking `DEVA_HOME`) and seed from a read-only snapshot when present (`--no-seed` or `DEVA_DEV_SEED=0` skips; `vp run migrate-dev-db` refreshes manually). Main checkouts default to `~/.deva-code/dev` (or `~/.t3/dev`). Never start a dev server against live user data. Read ports from `[dev-runner]` output (`DEVA_PORT_OFFSET` / `DEVA_DEV_INSTANCE` override).
-- **Resource monitor:** First start builds `native/resource-monitor` via Cargo when missing; without Rust, dev runs without process telemetry.
-- **Sharing:** `vp run dev --share` exposes the web port over Tailscale and prints a pairing URL. Add `--built` to serve `apps/web/dist` via `vp build --watch`. Never set `VITE_HTTP_URL` or `VITE_WS_URL` in dev; Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known` single-origin.
+- **State and ports:** Linked worktrees use `<worktree>/.t3/userdata` even if you set `DEVA_HOME`. They seed from a read-only snapshot when available. Use `--no-seed` or `DEVA_DEV_SEED=0` to skip seeding. Run `vp run migrate-dev-db` to refresh the snapshot. Main checkouts default to `~/.deva-code/dev` (or `~/.t3/dev`). Never start a dev server against live user data. Read ports from `[dev-runner]` output (`DEVA_PORT_OFFSET` / `DEVA_DEV_INSTANCE` override).
+- **Resource monitor:** On first start, Cargo builds `native/resource-monitor` if missing. Without Rust, the dev server runs without process telemetry.
+- **Sharing:** `vp run dev --share` exposes the web port over Tailscale and prints a pairing URL. Add `--built` to serve `apps/web/dist` via `vp build --watch`. Never set `VITE_HTTP_URL` or `VITE_WS_URL` in dev. Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known` through one origin.
 
 ### Replay Provider
 
@@ -46,11 +48,11 @@ openssl rand -hex 32
 # Add to .env: DEVA_DEV_AUTH_TOKEN=<value>
 ```
 
-Restart `vp run dev --share` and open its printed pairing URL once per browser profile. Never commit or publish the token or startup URLs. Desktop and non-dev servers ignore it; see [environment auth](./internals/04_environment-auth.md#reusable-dev-credential).
+Restart `vp run dev --share` and open its printed pairing URL once per browser profile. Never commit or publish the token or startup URLs. Desktop and non-dev servers ignore the token. See [environment auth](./internals/04_environment-auth.md#reusable-dev-credential).
 
 ## Checks
 
-- `vp run check:changed` — fast branch checks (format, lint, knip, i18n catalogs, affected type checks and nearby tests, React Compiler coverage).
+- `vp run check:changed` checks formatting, lint, knip, i18n catalogs, affected types, nearby tests, and React Compiler coverage.
 - Focused iteration: `vp test run <files>`, `vp run check <paths>`, `vp run knip:check`, `vp run lint:mobile`.
 - `apps/web` uses real Chromium (`*.browser.test.{ts,tsx}`) for DOM/React tests and Node for `*.test.ts`.
 - `vp run check` runs `effect-tsgo vp check` across the workspace (format, lint, type checks, Effect rules). Stock `vp lint` and `vp check` fail on the `effecttsgo` plugin.

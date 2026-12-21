@@ -130,8 +130,8 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           yield* encodeUnknownJson({
             version: 1,
             pid,
-            port: 3773,
-            origin: "http://127.0.0.1:3773",
+            port: 3783,
+            origin: "http://127.0.0.1:3783",
             startedAt: "2026-10-01T00:00:00.000Z",
           }),
         );
@@ -190,8 +190,8 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       yield* owner.publish({
         version: 1,
         pid: child.pid,
-        port: 3773,
-        origin: "http://127.0.0.1:3773",
+        port: 3783,
+        origin: "http://127.0.0.1:3783",
         startedAt: "2026-10-01T00:00:00.000Z",
       });
       const cwd = path.join(baseDir, "project");
@@ -220,8 +220,8 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
             version: 1,
             pid: child.pid,
             ownerId: "4ec9f94a-0000-4000-8000-000000000000",
-            port: 3773,
-            origin: "http://127.0.0.1:3773",
+            port: 3783,
+            origin: "http://127.0.0.1:3783",
             startedAt: "2026-10-01T00:00:00.000Z",
           }),
         );
@@ -364,7 +364,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       const resolved = yield* resolveServerConfig(
         {
           mode: Option.some("web"),
-          port: Option.some(3773),
+          port: Option.some(3783),
           host: Option.none(),
           baseDir: Option.some(NodePath.join(NodeOS.tmpdir(), "t3-cli-config-trailing-base")),
           cwd: Option.none(),
@@ -400,7 +400,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       const resolved = yield* resolveServerConfig(
         {
           mode: Option.some("web"),
-          port: Option.some(3773),
+          port: Option.some(3783),
           host: Option.none(),
           baseDir: Option.some(baseDir),
           cwd: Option.none(),
@@ -437,7 +437,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         logLevel: "Info",
         ...defaultObservabilityConfig,
         mode: "web",
-        port: 3773,
+        port: 3783,
         cwd: process.cwd(),
         baseDir,
         ...derivedPaths,
@@ -457,7 +457,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
 
   const minimalWebFlags = (baseDir: string) => ({
     mode: Option.some("web" as const),
-    port: Option.some(3773),
+    port: Option.some(3783),
     host: Option.none<string>(),
     baseDir: Option.some(baseDir),
     cwd: Option.none<string>(),
@@ -510,20 +510,20 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           selected.push([preferred, host]);
           return 50_123;
         });
-      const resolvePort = (flags: {
-        readonly mode?: Option.Option<"web" | "desktop">;
-        readonly port: Option.Option<number>;
-        readonly host?: Option.Option<string>;
-      }) =>
+      const resolvePort = (
+        flags: {
+          readonly mode?: Option.Option<"web" | "desktop">;
+          readonly port: Option.Option<number>;
+          readonly host?: Option.Option<string>;
+        },
+        env: Record<string, string> = {},
+      ) =>
         resolveServerConfig({ ...minimalWebFlags(baseDir), ...flags }, Option.none(), {
           selectAutomaticPort,
         }).pipe(
           Effect.map((config) => config.port),
           Effect.provide(
-            Layer.merge(
-              NetService.layer,
-              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
-            ),
+            Layer.merge(NetService.layer, ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
           ),
         );
 
@@ -532,13 +532,15 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         50_123,
       );
       expect(selected).toEqual([
-        [3773, undefined],
-        [3773, "100.64.0.7"],
+        [3783, undefined],
+        [3783, "100.64.0.7"],
       ]);
-      expect(yield* resolvePort({ port: Option.some(8788) })).toBe(8788);
+      const env = { DEVA_PORT: "4888" };
+      expect(yield* resolvePort({ port: Option.none() }, env)).toBe(4888);
+      expect(yield* resolvePort({ port: Option.some(8788) }, env)).toBe(8788);
       expect(
         yield* resolvePort({ mode: Option.some("desktop" as const), port: Option.none() }),
-      ).toBe(3773);
+      ).toBe(3783);
       expect(selected).toHaveLength(2);
     }),
   );

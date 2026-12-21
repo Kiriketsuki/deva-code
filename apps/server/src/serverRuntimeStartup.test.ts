@@ -203,7 +203,7 @@ const layerStartupDependencies = (options: {
       mode: "web" as const,
       cwd: options.cwd,
       host: "localhost",
-      port: 3773,
+      port: 3783,
       noBrowser: true,
       startupPresentation: "browser" as const,
       autoBootstrapProjectFromCwd: false,
@@ -424,7 +424,7 @@ const layerStartupDependencies = (options: {
     Layer.succeed(
       HttpServer.HttpServer,
       HttpServer.make({
-        address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3773),
+        address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3783),
         serve: () => Effect.void,
       }),
     ),
