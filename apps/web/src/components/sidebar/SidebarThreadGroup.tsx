@@ -38,12 +38,14 @@ import {
 import { T, part, plural, useGT, useMessages } from "gt-react";
 import {
   AlarmClockOffIcon,
+  CheckIcon,
   ClockIcon,
   ChevronDownIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   EllipsisIcon,
   FolderPlusIcon,
+  LocateFixedIcon,
   NetworkIcon,
   PencilIcon,
   PinIcon,
@@ -56,6 +58,7 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { ThreadGroupIcon } from "../ProjectFavicon";
 import { projectIconTintClassName } from "../../projectIconColors";
+import { sidebarRootRailLineClassName, type SidebarRootRail } from "./sidebarRootRail";
 import {
   animateSidebarLayoutChanges,
   resolveThreadLastVisitedAt,
@@ -323,6 +326,17 @@ export function SidebarThreadGroup(props: {
   newThreadDestinations: () => readonly ThreadGroupDestination[];
   onNewThread: (projectRef: ScopedProjectRef) => void;
   tint: ProjectIconColor | undefined;
+  /** The top-level group's rail, drawn at the top-level column of a nested heading. */
+  rootRail?: SidebarRootRail | undefined;
+  /** All view: isolates this top-level group in Focus. */
+  onFocusGroup?: (() => void) | undefined;
+  /**
+   * `index` draws the heading as the checked entry of the Focus index, above the tree. It keeps
+   * the group menu and status. The group stays expanded there, so it has no toggle.
+   */
+  presentation?: "tree" | "index" | undefined;
+  /** Index entry: the thread count of the whole top-level group. */
+  indexCount?: number | undefined;
   coordinationByThreadKey?: ReadonlyMap<string, ThreadCoordinationState> | undefined;
 }) {
   const gt = useGT();
@@ -456,33 +470,47 @@ export function SidebarThreadGroup(props: {
     }
   }, [descendantGroupIds, members, node, offset]);
   const ancestorRailLevels = Array.from({ length: visualDepth }, (_, level) => level);
+  const rootRail = props.followsGroupDrag || !dragging ? props.rootRail : undefined;
+  const indexEntry = props.presentation === "index";
   return (
     <li
       ref={setNodeRef}
-      data-group-item={group.id}
+      data-group-item={indexEntry ? undefined : group.id}
+      data-group-index-anchor={indexEntry ? group.id : undefined}
       // The gap above is padding: the drag preview sums row heights and ignores margins.
       className={cn(
         "group/thread-group relative flex h-9 shrink-0 list-none items-center pt-1",
-        props.tint &&
-          cn(
-            "isolate before:absolute before:inset-x-0 before:top-1 before:bottom-0 before:-z-10 before:rounded-t-md",
-            collapsed && "before:rounded-b-md",
-            projectIconTintClassName(props.tint),
-          ),
+        indexEntry
+          ? cn(
+              "isolate h-8 rounded-md border border-sidebar-border pt-0 before:absolute before:inset-0 before:-z-10 before:rounded-md",
+              props.tint ? projectIconTintClassName(props.tint) : "before:bg-sidebar-row-hover",
+            )
+          : props.tint &&
+              cn(
+                "isolate before:absolute before:inset-x-0 before:top-1 before:bottom-0 before:-z-10 before:rounded-t-md",
+                collapsed && "before:rounded-b-md",
+                projectIconTintClassName(props.tint),
+              ),
         dragging && "z-20 rounded-md bg-sidebar shadow-lg",
         props.followsGroupDrag && "z-20 bg-sidebar",
       )}
-      style={{
-        paddingInlineStart: visualDepth > 0 ? visualDepth * 14 : undefined,
-        transform: props.followsGroupDrag
-          ? `translate3d(0, var(${SIDEBAR_GROUP_DRAG_OFFSET}, 0px), 0)`
-          : props.contextDrag
-            ? undefined
-            : CSS.Translate.toString(transform),
-        transition: props.followsGroupDrag ? "none" : transition,
-        visibility:
-          !dragging && !props.followsGroupDrag && transform?.scaleY === 0 ? "hidden" : undefined,
-      }}
+      style={
+        indexEntry
+          ? undefined
+          : {
+              paddingInlineStart: visualDepth > 0 ? visualDepth * 14 : undefined,
+              transform: props.followsGroupDrag
+                ? `translate3d(0, var(${SIDEBAR_GROUP_DRAG_OFFSET}, 0px), 0)`
+                : props.contextDrag
+                  ? undefined
+                  : CSS.Translate.toString(transform),
+              transition: props.followsGroupDrag ? "none" : transition,
+              visibility:
+                !dragging && !props.followsGroupDrag && transform?.scaleY === 0
+                  ? "hidden"
+                  : undefined,
+            }
+      }
       // React bubbles events from the portaled menu here; only the heading's own DOM counts.
       onPointerDown={(event) => {
         if (event.currentTarget.contains(event.target as Node)) listeners?.onPointerDown?.(event);
@@ -501,40 +529,77 @@ export function SidebarThreadGroup(props: {
         setMenuOpen(true);
       }}
     >
+      {depth === 0 && rootRail && !collapsed && !indexEntry ? (
+        // Starts under the chevron, which sits on the top-level column, so the rail reads as
+        // one line from the heading to the group's last row.
+        <span
+          aria-hidden
+          data-testid="sidebar-group-root-rail"
+          className={cn(sidebarRootRailLineClassName(rootRail), "top-6.5")}
+          style={{ insetInlineStart: 12 }}
+        />
+      ) : null}
       {ancestorRailLevels.map((level) => (
         <span
           key={level}
           aria-hidden
-          className={cn(
-            "pointer-events-none absolute -top-px bottom-0 w-px bg-sidebar-foreground",
-            active ? "opacity-40" : "opacity-20",
-          )}
+          className={
+            level === 0 && rootRail
+              ? sidebarRootRailLineClassName(rootRail)
+              : cn(
+                  "pointer-events-none absolute -top-px bottom-0 w-px bg-sidebar-foreground",
+                  active ? "opacity-40" : "opacity-20",
+                )
+          }
           style={{ insetInlineStart: 12 + level * 14 }}
         />
       ))}
       <button
         type="button"
-        data-sidebar-row={id}
+        data-sidebar-row={indexEntry ? undefined : id}
         data-sidebar-parent={
-          props.outline.parentGroupId !== null
-            ? `group:${section}:${props.outline.parentGroupId}`
-            : section === "active" || section === "pinned"
-              ? undefined
-              : `shelf:${section}`
+          indexEntry
+            ? undefined
+            : props.outline.parentGroupId !== null
+              ? `group:${section}:${props.outline.parentGroupId}`
+              : section === "active" || section === "pinned"
+                ? undefined
+                : `shelf:${section}`
         }
-        aria-expanded={!collapsed}
-        onClick={props.onToggle}
+        aria-expanded={indexEntry ? undefined : !collapsed}
+        aria-current={indexEntry ? "true" : undefined}
+        data-sidebar-tree-anchor={indexEntry ? id : undefined}
+        onClick={indexEntry ? undefined : props.onToggle}
+        onKeyDown={
+          indexEntry
+            ? (event) => {
+                // The group's rows stay in the list below, so ArrowRight returns to them.
+                if (event.key !== "ArrowRight" || event.altKey || event.ctrlKey) return;
+                if (event.metaKey || event.shiftKey) return;
+                const child = document.querySelector<HTMLElement>(
+                  `[data-sidebar-row][data-sidebar-parent="${globalThis.CSS.escape(id)}"]`,
+                );
+                if (!child) return;
+                event.preventDefault();
+                child.scrollIntoView({ block: "nearest" });
+                child.focus({ preventScroll: true });
+              }
+            : undefined
+        }
         className={cn(
           // The count ends where the rows' status icons end. A touch screen shows the menu button beside it.
-          "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md ps-1.5 pe-2.5 any-pointer-coarse:pe-9 text-left text-sm font-medium outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md ps-1.5 text-left text-sm font-medium outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          indexEntry ? "pe-1.5" : "pe-2.5 any-pointer-coarse:pe-9",
           active
             ? "text-sidebar-foreground"
             : "text-sidebar-foreground/75 hover:text-sidebar-foreground",
         )}
       >
-        <ChevronDownIcon
-          className={cn("size-3 shrink-0 text-icon-muted", collapsed && "-rotate-90")}
-        />
+        {indexEntry ? null : (
+          <ChevronDownIcon
+            className={cn("size-3 shrink-0 text-icon-muted", collapsed && "-rotate-90")}
+          />
+        )}
         {group.icon ? <ThreadGroupIcon icon={group.icon} className="size-4 shrink-0" /> : null}
         <SharedTooltipTrigger
           render={
@@ -626,8 +691,11 @@ export function SidebarThreadGroup(props: {
         ) : null}
         <span
           className={cn(
-            "flex min-w-3 justify-center text-xs font-normal text-secondary-label tabular-nums not-any-pointer-coarse:group-has-[[data-sidebar-action-for]:focus-visible]/thread-group:opacity-0 not-any-pointer-coarse:group-any-hover/thread-group:opacity-0",
-            menuOpen && "not-any-pointer-coarse:opacity-0",
+            "flex min-w-3 justify-center text-xs font-normal text-secondary-label tabular-nums",
+            // The index entry keeps its count and check beside its own action slot.
+            !indexEntry &&
+              "not-any-pointer-coarse:group-has-[[data-sidebar-action-for]:focus-visible]/thread-group:opacity-0 not-any-pointer-coarse:group-any-hover/thread-group:opacity-0",
+            !indexEntry && menuOpen && "not-any-pointer-coarse:opacity-0",
           )}
         >
           {status ? (
@@ -638,6 +706,8 @@ export function SidebarThreadGroup(props: {
               />
               <span className="sr-only">{status.label}</span>
             </>
+          ) : indexEntry && props.indexCount !== undefined ? (
+            props.indexCount
           ) : (
             <>
               {totalMemberCount}
@@ -645,7 +715,30 @@ export function SidebarThreadGroup(props: {
             </>
           )}
         </span>
+        {indexEntry ? (
+          <>
+            <CheckIcon aria-hidden className="size-3.5 shrink-0" />
+            <span className="sr-only">{gt`Focused`}</span>
+          </>
+        ) : null}
       </button>
+      {props.onFocusGroup ? (
+        <SharedTooltipTrigger
+          render={
+            <Button
+              data-testid="sidebar-group-focus-button"
+              size="icon-xs"
+              variant="ghost-muted"
+              className="me-0.5 shrink-0 sm:me-1"
+              aria-label={gt`Focus ${{ name: group.name }}`}
+              onClick={props.onFocusGroup}
+            />
+          }
+          label={<T>Focus this group</T>}
+        >
+          <LocateFixedIcon aria-hidden />
+        </SharedTooltipTrigger>
+      ) : null}
       <Menu
         open={menuOpen}
         onOpenChange={(open) => {
@@ -659,8 +752,14 @@ export function SidebarThreadGroup(props: {
         {/* Sits over the count, which hides while this shows. The open menu takes the hover. */}
         <span
           className={cn(
-            "absolute top-1 right-0.5 bottom-0 flex items-center opacity-0 group-any-hover/thread-group:opacity-100 has-[:focus-visible]:opacity-100 any-pointer-coarse:opacity-100 sm:right-1",
-            menuOpen && "opacity-100",
+            indexEntry
+              ? "me-0.5 flex shrink-0 items-center"
+              : cn(
+                  "absolute top-1 bottom-0 flex items-center opacity-0 group-any-hover/thread-group:opacity-100 has-[:focus-visible]:opacity-100 any-pointer-coarse:opacity-100",
+                  // The focus button keeps its place, so the menu button covers the count beside it.
+                  props.onFocusGroup ? "right-7 sm:right-8" : "right-0.5 sm:right-1",
+                  menuOpen && "opacity-100",
+                ),
           )}
         >
           <MenuTrigger

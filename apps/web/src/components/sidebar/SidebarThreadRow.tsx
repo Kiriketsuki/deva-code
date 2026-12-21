@@ -8,6 +8,11 @@ import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
 import { projectIconTintClassName } from "../../projectIconColors";
+import {
+  sidebarRootRailColorClassName,
+  sidebarRootRailLineClassName,
+  type SidebarRootRail,
+} from "./sidebarRootRail";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
@@ -939,6 +944,8 @@ type SidebarThreadRowProps = {
   activeGroup?: boolean | undefined;
   /** Outline rows: the group's color, drawn behind the row. */
   groupTint?: ProjectIconColor | undefined;
+  /** Outline rows: the top-level group's rail, drawn at the top-level column. */
+  rootRail?: SidebarRootRail | undefined;
   layout: SidebarRowLayout;
   navigationParent?: string | undefined;
   /** Read by the list motion, which fades a row that moves into or out of Working. */
@@ -2167,6 +2174,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         : props.settlementSupported || (variantAction !== "unsettle" && showSnoozeButton);
     const visualGroupDepth = Math.min(props.groupDepth ?? 0, THREAD_GROUP_MAX_DEPTH - 1);
     const inIndentedGroup = props.dragInGroup ?? outline;
+    // A row dragged on its own can land in another group, so it drops the group's rail colour.
+    const rootRail = props.dragInGroup == null ? props.rootRail : undefined;
+    const connectorRail = visualGroupDepth === 0 ? rootRail : undefined;
     const ancestorRailLevels =
       outline && props.dragInGroup !== false
         ? Array.from({ length: visualGroupDepth }, (_, level) => level)
@@ -2205,10 +2215,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           <span
             key={level}
             aria-hidden
-            className={cn(
-              "pointer-events-none absolute -top-px bottom-0 w-px bg-sidebar-foreground",
-              props.activeGroup ? "opacity-40" : "opacity-20",
-            )}
+            className={
+              level === 0 && rootRail
+                ? sidebarRootRailLineClassName(rootRail)
+                : cn(
+                    "pointer-events-none absolute -top-px bottom-0 w-px bg-sidebar-foreground",
+                    props.activeGroup ? "opacity-40" : "opacity-20",
+                  )
+            }
             style={{ insetInlineStart: 12 + level * 14 }}
           />
         ))}
@@ -2220,18 +2234,29 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             className={cn(
               "pointer-events-none absolute -top-px bottom-0 w-2",
               visualGroupDepth === 0 && "start-3",
-              "text-sidebar-foreground",
-              props.activeGroup ? "opacity-40" : "opacity-20",
+              connectorRail
+                ? sidebarRootRailColorClassName(connectorRail)
+                : cn("text-sidebar-foreground", props.activeGroup ? "opacity-40" : "opacity-20"),
             )}
             style={
               visualGroupDepth > 0 ? { insetInlineStart: 12 + visualGroupDepth * 14 } : undefined
             }
           >
             {props.lastInGroup ? null : (
-              <span className="absolute inset-y-0 start-0 w-px bg-current" />
+              <span
+                className={cn(
+                  "absolute inset-y-0 start-0 bg-current",
+                  connectorRail ? "w-0.5" : "w-px",
+                )}
+              />
             )}
             {/* Meets the middle of the title line at any interface font size. */}
-            <span className="absolute start-0 top-0 h-[calc(--spacing(4.5)+1px)] w-full rounded-es border-s border-b border-current" />
+            <span
+              className={cn(
+                "absolute start-0 top-0 h-[calc(--spacing(4.5)+1px)] w-full rounded-es border-b border-current",
+                connectorRail ? "border-s-2" : "border-s",
+              )}
+            />
           </span>
         ) : null}
         <ThreadHoverCardTrigger

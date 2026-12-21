@@ -34,6 +34,15 @@ export function installSidebarTree(root: HTMLElement) {
       : null;
   };
 
+  // Focus moves a group's heading out of the list into the group index above it. The heading
+  // names itself there, so a top-level row can still reach its parent.
+  const externalParent = (parent: string | undefined) =>
+    parent === undefined
+      ? undefined
+      : (document.querySelector<HTMLElement>(
+          `[data-sidebar-tree-anchor="${CSS.escape(parent)}"]`,
+        ) ?? undefined);
+
   const focusRow = (row: HTMLElement) => {
     // Revealing before focusing also materializes content-visibility:auto descendants.
     row.scrollIntoView({ block: "nearest" });
@@ -132,9 +141,9 @@ export function installSidebarTree(root: HTMLElement) {
       case "ArrowLeft":
         if (row.getAttribute("aria-expanded") === "true") row.click();
         else
-          target = rows.find(
-            (candidate) => candidate.dataset.sidebarRow === row.dataset.sidebarParent,
-          );
+          target =
+            rows.find((candidate) => candidate.dataset.sidebarRow === row.dataset.sidebarParent) ??
+            externalParent(row.dataset.sidebarParent);
         break;
       // Row handlers own Enter, Space, F2 rename, and the context menu.
       default:
