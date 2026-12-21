@@ -110,7 +110,7 @@ export const make = Effect.gen(function* () {
         worktreePath: owner.worktreePath,
         branch: owner.branch,
         modelSelection,
-        runtimeMode: owner.runtimeMode,
+        runtimeMode: "approval-required",
         interactionMode: owner.interactionMode,
         hierarchyRole: "answerer",
         hierarchyParentThreadId: ownerId,

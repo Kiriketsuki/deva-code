@@ -192,6 +192,7 @@ it.effect("reuses a paired Answerer and queues only an explicit handoff behind t
       modelSelection,
       hierarchyParentThreadId: ownerId,
       hierarchyRole: "answerer",
+      runtimeMode: "approval-required",
       constitutionSummary: { threadRole: "answerer", pairedOwnerThreadId: ownerId },
       projectId,
     });

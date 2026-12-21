@@ -7,6 +7,7 @@ import {
   NonNegativeInt,
   hasActiveThreadConstitution,
   NO_GOVERNANCE_AUTHORITY,
+  type OrchestrationV2AppThread,
   type OrchestrationV2ServerCommand,
   renderThreadConstitutionPrompt,
   summarizeThreadConstitution,
@@ -116,7 +117,12 @@ export class ThreadConstitutionService extends Context.Service<
   }
 >()("deva/orchestration-v2/ThreadConstitutionService") {}
 
-function clampRuntimePolicyForAuthority<P extends { readonly interactionMode: string }>(
+interface TurnPolicy {
+  readonly interactionMode: string;
+  readonly environment?: Readonly<Record<string, unknown>> | undefined;
+}
+
+function clampRuntimePolicyForAuthority<P extends TurnPolicy>(
   policy: P,
   authority: GovernanceAuthority & Partial<Pick<ThreadConstitution, "threadRole">>,
 ): P {
@@ -129,25 +135,31 @@ function clampRuntimePolicyForAuthority<P extends { readonly interactionMode: st
     governanceReadOnly: true,
     approvalPolicy: "never",
     sandboxPolicy: { type: "readOnly", networkAccess: false },
-    environment: {},
+    environment: Object.fromEntries(
+      Object.entries(policy.environment ?? {}).filter(
+        ([key]) => key === "GH_TOKEN" || key === "GITHUB_TOKEN",
+      ),
+    ),
   };
 }
 
-/**
- * The runtime policy a provider turn gets. An unreadable constitution fails closed to plan mode,
- * so a storage fault never widens a read-only thread.
- */
+// Plan mode alone leaves a full-access Codex sandbox writable during a storage fault.
 export const runtimePolicyForTurn = Effect.fn("ThreadConstitutionService.runtimePolicyForTurn")(
-  function* <P extends { readonly interactionMode: string }>(
+  function* <P extends TurnPolicy>(
     service: Pick<ThreadConstitutionService["Service"], "authorityFor">,
     threadId: ThreadId,
     policy: P,
+    thread?: Pick<OrchestrationV2AppThread, "hierarchyRole" | "toolOverrides">,
   ) {
     const authority = yield* service.authorityFor(threadId).pipe(
       Effect.tapError((error) =>
         Effect.logWarning("Thread constitution read failed. The turn runs in plan mode.", error),
       ),
-      Effect.orElseSucceed(() => NO_GOVERNANCE_AUTHORITY),
+      Effect.orElseSucceed(() =>
+        thread?.hierarchyRole === "answerer" || thread?.toolOverrides?.templateId === "answerer"
+          ? { ...NO_GOVERNANCE_AUTHORITY, threadRole: "answerer" as const }
+          : NO_GOVERNANCE_AUTHORITY,
+      ),
     );
     return clampRuntimePolicyForAuthority(policy, authority);
   },

@@ -307,7 +307,11 @@ describe("F4 read-only plan mode", () => {
     runtimeMode: "full-access",
     approvalPolicy: "on-request",
     sandboxPolicy: { type: "dangerFullAccess", networkAccess: true },
-    environment: { GH_TOKEN: "test-only" },
+    environment: {
+      GH_TOKEN: "workspace",
+      GITHUB_TOKEN: "fallback",
+      OTHER: "drop",
+    } as Record<string, string>,
   } as const;
   const service = (threadRole: GovernanceRoleId) => ({
     authorityFor: () => Effect.succeed({ ...roleAuthority(threadRole), threadRole }),
@@ -324,7 +328,7 @@ describe("F4 read-only plan mode", () => {
         assert.equal(result.interactionMode, "plan");
         assert.equal(result.approvalPolicy, "never");
         assert.isTrue(result.governanceReadOnly);
-        assert.isEmpty(result.environment);
+        assert.deepEqual(result.environment, { GH_TOKEN: "workspace", GITHUB_TOKEN: "fallback" });
         assert.deepEqual(result.sandboxPolicy, { type: "readOnly", networkAccess: false });
       }),
   );
@@ -336,23 +340,30 @@ describe("F4 read-only plan mode", () => {
     }),
   );
 
-  it.effect("fails closed to plan mode when the constitution read fails", () =>
+  it.effect("uses the projected Answerer role or template when the constitution read fails", () =>
     Effect.gen(function* () {
-      const failed = yield* runtimePolicyForTurn(
-        {
-          authorityFor: () =>
-            Effect.fail(
-              new ThreadConstitutionOperationError({
-                threadId: CALLER,
-                operation: "get",
-                cause: new Error("db"),
-              }),
-            ),
-        },
-        CALLER,
-        policy,
-      );
+      const unavailable = {
+        authorityFor: () =>
+          Effect.fail(
+            new ThreadConstitutionOperationError({
+              threadId: CALLER,
+              operation: "get",
+              cause: new Error("db"),
+            }),
+          ),
+      };
+      const failed = yield* runtimePolicyForTurn(unavailable, CALLER, policy);
       assert.deepStrictEqual(failed, { ...policy, interactionMode: "plan" });
+      const answerer = yield* runtimePolicyForTurn(service("answerer"), CALLER, policy);
+      for (const thread of [
+        { hierarchyRole: "answerer" },
+        { toolOverrides: { templateId: "answerer" } },
+      ] as const) {
+        assert.deepStrictEqual(
+          yield* runtimePolicyForTurn(unavailable, CALLER, policy, thread),
+          answerer,
+        );
+      }
     }),
   );
 

@@ -1524,6 +1524,7 @@ export const layer: Layer.Layer<
             constitutions.value,
             projection.thread.id,
             resolvedPolicy.success,
+            projection.thread,
           )
         : resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
