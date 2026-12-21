@@ -2552,11 +2552,13 @@ export const layer: Layer.Layer<
               );
               const threadConstitution = yield* threadConstitutionService.forProvider(
                 input.run.threadId,
+                input.runtimePolicy.cwd,
               );
               const runtimePolicy = yield* ThreadConstitutionService.runtimePolicyForTurn(
                 threadConstitutionService,
                 input.run.threadId,
                 input.runtimePolicy,
+                input.appThread,
               );
               // Ingestion can settle the run during the context read. A failed
               // ownership read fails the start below.

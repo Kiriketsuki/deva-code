@@ -308,7 +308,10 @@ describe("F5 deleted custom role", () => {
         assert.isTrue((yield* constitutions.authorityFor(OWNER)).canMerge);
         const settings = yield* ServerSettings.ServerSettingsService;
         yield* settings.updateSettings({ threadCustomRoles: [] });
-        assert.deepStrictEqual(yield* constitutions.authorityFor(OWNER), NO_GOVERNANCE_AUTHORITY);
+        assert.deepStrictEqual(yield* constitutions.authorityFor(OWNER), {
+          ...NO_GOVERNANCE_AUTHORITY,
+          threadRole: "owner",
+        });
         const result = yield* governance.authorizeMerge(agent(OWNER), {
           ...mainInput,
           baseRef: "main",

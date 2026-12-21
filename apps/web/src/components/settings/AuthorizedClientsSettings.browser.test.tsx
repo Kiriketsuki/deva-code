@@ -1,6 +1,10 @@
 import { RegistryContext } from "@effect/atom-react";
 import {
+  AuthDiagnosticsReadScope,
+  AuthFilesystemReadScope,
+  AuthOrchestrationReadScope,
   AuthStandardClientScopes,
+  AuthTerminalReadScope,
   EnvironmentId,
   managedCapabilityDenial,
   type ManagedPolicySummary,
@@ -12,7 +16,11 @@ import { userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { render } from "../../../test/render";
-import { AuthorizedClientsHeaderAction, PairingClientsList } from "./AuthorizedClientsSettings";
+import {
+  AuthorizedClientsHeaderAction,
+  PairingClientsList,
+  PairingLinkAction,
+} from "./AuthorizedClientsSettings";
 
 const localId = EnvironmentId.make("local");
 const serviceId = EnvironmentId.make("service");
@@ -120,6 +128,56 @@ describe("AuthorizedClientsHeaderAction", () => {
   });
 });
 
+describe("Phone pairing permissions", () => {
+  const renderPhone = () =>
+    render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <PairingLinkAction
+          phone
+          environmentId={localId}
+          onPairingLinkCreated={() => {}}
+          delegatableScopes={AuthStandardClientScopes}
+        />
+      </RegistryContext.Provider>,
+    );
+
+  it("keeps phone pairing behind the selected computer's policy", async () => {
+    setup([[localId, remoteClientsOff]]);
+    await using screen = await renderPhone();
+    await expect.element(screen.getByRole("button", { name: "Review permissions" })).toBeDisabled();
+  });
+
+  it("reviews the actual grant and creates only the selected permissions", async () => {
+    setup([]);
+    state.createPairingCredential.mockReset();
+    const creation = Promise.withResolvers<unknown>();
+    state.createPairingCredential.mockReturnValue(creation.promise);
+    await using screen = await renderPhone();
+    await screen.getByRole("button", { name: "Review permissions" }).click();
+    await expect.element(screen.getByText("Edit files on this computer.")).toBeVisible();
+    await expect.element(screen.getByText("Run terminal commands.")).toBeVisible();
+    await screen.getByRole("button", { name: "Read only" }).click();
+    await expect.element(screen.getByText("Run terminal commands.")).not.toBeInTheDocument();
+    expect(state.createPairingCredential).not.toHaveBeenCalled();
+    await screen.getByRole("button", { name: "Create link" }).click();
+    expect(state.createPairingCredential).toHaveBeenCalledExactlyOnceWith({
+      environmentId: localId,
+      input: {
+        scopes: [
+          AuthOrchestrationReadScope,
+          AuthFilesystemReadScope,
+          AuthDiagnosticsReadScope,
+          AuthTerminalReadScope,
+        ],
+      },
+    });
+    await userEvent.keyboard("{Escape}");
+    await expect.element(screen.getByRole("dialog")).toBeVisible();
+    creation.resolve({ _tag: "Success", value: { id: "phone" } });
+    await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
+  });
+});
+
 describe("PairingClientsList", () => {
   const pairingLink = {
     id: "link-1",
@@ -132,7 +190,7 @@ describe("PairingClientsList", () => {
 
   const list = (options: { endpointUrl: string | null; shareOpen: boolean }) => (
     <PairingClientsList
-      servedByEnvironment={false}
+      browserServerUrl={null}
       endpointUrl={options.endpointUrl}
       endpoints={[]}
       defaultEndpointKey={null}

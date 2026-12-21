@@ -57,7 +57,7 @@ export function selectableRoleKey(
 }
 
 /**
- * The five governance roles, then the named custom roles. A custom role runs as its base role, so
+ * The built-in governance roles, then the named custom roles. A custom role runs as its base role, so
  * its authority is the base authority minus its deny list.
  */
 export function listSelectableRoles(

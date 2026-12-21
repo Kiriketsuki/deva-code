@@ -342,7 +342,7 @@ type TurnTerminal =
 type Rule = Permission.Rule;
 type RulesPolicy = Pick<
   ProviderAdapter.ProviderAdapterRuntimePolicy,
-  "runtimeMode" | "interactionMode" | "workspace"
+  "runtimeMode" | "interactionMode" | "workspace" | "governanceReadOnly"
 >;
 type NativeForm = EventOf<"form.created">["data"]["form"];
 
@@ -449,51 +449,61 @@ export const openCode2SessionRules = (
   grants: ReadonlyArray<Rule>,
   mcpServerName: string | null,
   userTools: UserToolRules,
-): ReadonlyArray<Rule> => [
-  ...(policy.runtimeMode === "full-access"
-    ? [rule("*", "allow")]
-    : [
-        rule("shell", "ask"),
-        rule("edit", policy.runtimeMode === "auto-accept-edits" ? "allow" : "ask"),
-        rule("external_directory", "ask"),
-        // The thread's other folders count as workspace; `edit` still decides whether writes ask.
-        // A glob character in the path would allow sibling folders, so such a root keeps asking.
-        ...(policy.workspace?.extraRoots ?? [])
-          .filter((root) => !/[*?]/.test(root))
-          .map((root): Rule => ({
-            action: "external_directory",
-            resource: `${root.replace(/\/$/, "")}/*`,
-            effect: "allow",
-          })),
-      ]),
-  ...grants,
-  // Plan edits are re-allowed only for plan paths; free-tier sessions refuse denied shell/read.
-  ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
-  ...paths,
-  ...mcpRules(
-    mcpServerName,
-    userTools.mcpServers,
-    userTools.staleMcpServers,
-    userTools.suppressedNativeMcpServers,
-  ),
-  // Allowlist templates deny all skills first, then re-allow listed skills (last matching rule wins).
-  ...(userTools.skillPolicy?.mode === "allowlist" && !userTools.skillPolicy.includeNativeSkills
+): ReadonlyArray<Rule> =>
+  policy.governanceReadOnly
     ? [
-        { action: "skill", resource: "*", effect: "deny" as const },
-        ...userTools.skillPolicy.allowedSkills.map((name): Rule => ({
+        rule("*", "deny"),
+        ...["read", "glob", "grep", "list", "webfetch", "websearch"].map((action) =>
+          rule(action, "allow"),
+        ),
+        ...mcpRules(mcpServerName, [], []),
+      ]
+    : [
+        ...(policy.runtimeMode === "full-access"
+          ? [rule("*", "allow")]
+          : [
+              rule("shell", "ask"),
+              rule("edit", policy.runtimeMode === "auto-accept-edits" ? "allow" : "ask"),
+              rule("external_directory", "ask"),
+              // The thread's other folders count as workspace; `edit` still decides whether writes ask.
+              // A glob character in the path would allow sibling folders, so such a root keeps asking.
+              ...(policy.workspace?.extraRoots ?? [])
+                .filter((root) => !/[*?]/.test(root))
+                .map((root): Rule => ({
+                  action: "external_directory",
+                  resource: `${root.replace(/\/$/, "")}/*`,
+                  effect: "allow",
+                })),
+            ]),
+        ...grants,
+        // Plan edits are re-allowed only for plan paths; free-tier sessions refuse denied shell/read.
+        ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
+        ...paths,
+        ...mcpRules(
+          mcpServerName,
+          userTools.mcpServers,
+          userTools.staleMcpServers,
+          userTools.suppressedNativeMcpServers,
+        ),
+        // Allowlist templates deny all skills first, then re-allow listed skills (last matching rule wins).
+        ...(userTools.skillPolicy?.mode === "allowlist" &&
+        !userTools.skillPolicy.includeNativeSkills
+          ? [
+              { action: "skill", resource: "*", effect: "deny" as const },
+              ...userTools.skillPolicy.allowedSkills.map((name): Rule => ({
+                action: "skill",
+                resource: name,
+                effect: "allow",
+              })),
+            ]
+          : []),
+        // Skills the user switched off follow every allow, including saved grants and allowlist entries.
+        ...userTools.disabledSkills.map((name): Rule => ({
           action: "skill",
           resource: name,
-          effect: "allow",
+          effect: "deny",
         })),
-      ]
-    : []),
-  // Skills the user switched off follow every allow, including saved grants and allowlist entries.
-  ...userTools.disabledSkills.map((name): Rule => ({
-    action: "skill",
-    resource: name,
-    effect: "deny",
-  })),
-];
+      ];
 
 const sameRules = (left: ReadonlyArray<Rule> | undefined, right: ReadonlyArray<Rule>) =>
   left?.length === right.length &&

@@ -2,30 +2,84 @@ import * as NodeModule from "node:module";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { NavigationState } from "@react-navigation/native";
+import { APP_SCHEMES } from "./appSchemes";
 import {
+  APP_LINK_PREFIXES,
   consumeInitialAppURL,
   FILE_PATH_LINK_PARAM,
   findLinkedRoute,
   findStackRoute,
   restoreDraftLinkState,
+  resolvePairingLinkPath,
   shouldHandleAppLink,
   updateLinkedRoute,
 } from "./appLinking";
 
-describe("shouldHandleAppLink", () => {
-  it.each(["t3code://"])("ignores scheme-only URL %s", (url) => {
-    expect(shouldHandleAppLink(url, true)).toBe(false);
-  });
+const { getStateFromPath } = NodeModule.createRequire(
+  NodeModule.createRequire(import.meta.url).resolve("@react-navigation/native/package.json"),
+)("@react-navigation/core") as {
+  readonly getStateFromPath: typeof import("@react-navigation/native").getStateFromPath;
+};
 
-  it.each(["t3code://threads/env-1/thread-1", "t3code://pair?pairingUrl=x"])(
-    "handles path-bearing URL %s",
+describe("shouldHandleAppLink", () => {
+  it.each(["t3code://", "devacode://", "devacode-dev:/", "devacode-preview:"])(
+    "ignores scheme-only URL %s",
     (url) => {
-      expect(shouldHandleAppLink(url, true)).toBe(true);
+      expect(shouldHandleAppLink(url, true)).toBe(false);
     },
   );
 
+  it.each([
+    "t3code://threads/env-1/thread-1",
+    "t3code://pair?pairingUrl=x",
+    "devacode://pair?pairingUrl=x",
+  ])("handles path-bearing URL %s", (url) => {
+    expect(shouldHandleAppLink(url, true)).toBe(true);
+  });
+
   it.each(["t3code://expo-sharing/anything"])("ignores lifecycle URL %s", (url) => {
     expect(shouldHandleAppLink(url, true)).toBe(false);
+  });
+});
+
+describe("pairing app links", () => {
+  it.each([
+    ["production", "t3code", "devacode"],
+    ["preview", "t3code-preview", "devacode-preview"],
+    ["development", "t3code-dev", "devacode-dev"],
+  ] as const)(
+    "keeps generated %s links stable and accepts both prefixes",
+    (variant, legacy, current) => {
+      expect(APP_SCHEMES[variant]).toEqual([legacy, current]);
+      expect(APP_LINK_PREFIXES).toEqual(expect.arrayContaining([`${legacy}://`, `${current}://`]));
+    },
+  );
+
+  it.each(["pair", "/pair/"])(
+    "opens the direct form without forwarding external parameters from %s",
+    (path) => {
+      const link = `${path}?pairingUrl=sample&autoConnect=1&routeFor=other&linked=another#token=test`;
+      const state = getStateFromPath(resolvePairingLinkPath(link), {
+        initialRouteName: "Home",
+        screens: { Home: "", ConnectionsNew: "connections/new", NotFound: "*" },
+      });
+      expect(state?.routes).toEqual([
+        { name: "Home" },
+        {
+          name: "ConnectionsNew",
+          params: { mode: "direct", freshPairing: "1" },
+          path: "connections/new?mode=direct&freshPairing=1",
+        },
+      ]);
+    },
+  );
+
+  it.each([
+    "pair/other?pairingUrl=x",
+    "connections/new?autoConnect=1&pairingUrl=dev",
+    "threads/env/pair",
+  ])("preserves %s", (path) => {
+    expect(resolvePairingLinkPath(path)).toBe(path);
   });
 });
 
@@ -125,11 +179,6 @@ describe("consumeInitialAppURL", () => {
 });
 
 describe("file deep links", () => {
-  const { getStateFromPath } = NodeModule.createRequire(
-    NodeModule.createRequire(import.meta.url).resolve("@react-navigation/native/package.json"),
-  )("@react-navigation/core") as {
-    readonly getStateFromPath: typeof import("@react-navigation/native").getStateFromPath;
-  };
   const screens = {
     ThreadFiles: "threads/:environmentId/:threadId/files",
     ThreadFile: `threads/:environmentId/:threadId/files/${FILE_PATH_LINK_PARAM}`,

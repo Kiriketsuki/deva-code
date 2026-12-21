@@ -172,6 +172,7 @@ import * as HandheldCompactionService from "./orchestration-v2/HandheldCompactio
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
+import * as AnswererService from "./orchestration-v2/AnswererService.ts";
 import * as ThreadConstitutionService from "./orchestration-v2/ThreadConstitutionService.ts";
 import * as GovernanceEventSink from "./orchestration-v2/GovernanceEventSink.ts";
 import * as ThreadGovernanceService from "./orchestration-v2/ThreadGovernanceService.ts";
@@ -186,6 +187,7 @@ import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
+import * as LocalSecretClassifier from "./secrets/LocalSecretClassifier.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import {
   SHELL_EVENT_BATCH_SIZE,
@@ -2578,6 +2580,9 @@ export const layerServerConfigWsRpc = (options: {
           secretReferences: true,
           secretRequestReferences: true,
           pastedSecretFiles: true,
+          pastedSecretReferences: true,
+          localSecretClassification:
+            LocalSecretClassifier.loopbackEndpoint(hostEnvironment.DEVA_DEKIDE_URL) !== null,
           featureFlags: {
             secretProviders: featureFlags.secretProviders,
           },
@@ -3560,6 +3565,7 @@ const layerWsRpc = (
         const currentSessionId = currentSession.sessionId;
         const sql = yield* SqlClient.SqlClient;
         const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+        const answerers = yield* AnswererService.make;
         const threadConstitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
         const governance = yield* ThreadGovernanceService.ThreadGovernanceService;
         const governanceEvents = yield* GovernanceEventSink.GovernanceEventSink;
@@ -3602,6 +3608,7 @@ const layerWsRpc = (
         const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
           new WorkflowRequestError({ message: error.message });
         const secretRequests = yield* SecretRequests.SecretRequests;
+        const classifier = yield* LocalSecretClassifier.LocalSecretClassifier;
         const pullRequests = yield* PullRequestService.PullRequestService;
         const issues = yield* IssueService.IssueService;
         const threadIssues = yield* ThreadIssueService.ThreadIssueService;
@@ -4281,6 +4288,7 @@ const layerWsRpc = (
             kiokuMemory.getGitSyncStatus().pipe(Effect.mapError((error) => error.toRpcError())),
           [WS_METHODS.memoryGitSync]: (input) =>
             kiokuMemory.syncGit(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.threadAnswerer]: (input) => answerers.execute(input, sessionActor),
           [WS_METHODS.threadConstitutionGet]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(threadConstitutions.get(input.threadId)),
@@ -4383,6 +4391,7 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(secretRequests.answer(input)),
             ),
+          [WS_METHODS.secretsClassifyPasted]: ({ text }) => classifier.classify(text),
           [WS_METHODS.secretsStorePasted]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(random.uuidV4().pipe(Effect.orDie)),
@@ -4391,7 +4400,9 @@ const layerWsRpc = (
                   threadId: input.threadId,
                   requestNamespace: "composer",
                   requestKey,
-                  value: input.value,
+                  ...("reference" in input
+                    ? { reference: input.reference }
+                    : { value: input.value }),
                 }),
               ),
               Effect.map((file) => ({ file })),
@@ -5679,6 +5690,7 @@ export const layer = Layer.unwrap(
                 Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),
               ),
               Layer.provide(OtlpEndpointCheck.layer),
+              Layer.provide(LocalSecretClassifier.layer),
               Layer.provide(
                 Layer.succeed(
                   PullRequestReviewGuideService.PullRequestReviewGuideService,

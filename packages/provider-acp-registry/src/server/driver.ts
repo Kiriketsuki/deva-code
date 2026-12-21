@@ -32,13 +32,14 @@ import {
   makeLazyProviderTextGeneration,
 } from "@deva/provider-core/server/lazyAdapter";
 import { acpSelectionTransition } from "@deva/provider-core/server/selectionTransition";
-import type { AcpRegistryAdapterDriverEnv } from "./adapter.ts";
+import type { AcpRegistryAdapterDriverEnv, LocalAcpFlavor } from "./adapter.ts";
 import { ProviderDriverError } from "@deva/provider-core/server/errors";
 import { makeManagedServerProvider } from "@deva/provider-core/server/managedProvider";
 import { mergeProviderInstanceEnvironment } from "@deva/provider-core/server/instanceEnvironment";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
+  type ProviderDriverCreateInput,
   type ProviderInstance,
 } from "@deva/provider-core/server/driver";
 import {
@@ -170,10 +171,6 @@ export function updateAcpRegistryEnrichmentCache(input: {
   };
 }
 const EMPTY_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
-const MAINTENANCE = makeManualOnlyProviderMaintenanceCapabilities({
-  provider: DRIVER_KIND,
-  packageName: null,
-});
 
 function modelsFromDiscovery(
   discovery:
@@ -303,6 +300,7 @@ function acpRegistrySnapshotReadiness(
 }
 
 interface SnapshotIdentity {
+  readonly driverKind?: ProviderDriverKind;
   readonly instanceId: ProviderInstance["instanceId"];
   readonly displayName: string | undefined;
   readonly accentColor: string | undefined;
@@ -330,7 +328,7 @@ function baseSnapshot(
         officialAcpRegistryIconUrlForAgentId(input.settings.agentId));
   return {
     instanceId: input.instanceId,
-    driver: DRIVER_KIND,
+    driver: input.driverKind ?? DRIVER_KIND,
     ...(input.displayName ? { displayName: input.displayName } : {}),
     ...(input.accentColor ? { accentColor: input.accentColor } : {}),
     ...(iconUrl ? { iconUrl } : {}),
@@ -657,24 +655,25 @@ export type AcpRegistryDriverEnv =
   | Digest.Digest
   | ProviderHost.ProviderHost;
 
-export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryDriverEnv> = {
-  driverKind: DRIVER_KIND,
-  metadata: {
-    displayName: "ACP Registry",
-    snapshotOmitsDisplayName: true,
-    supportsMultipleInstances: true,
-    hasDefaultInstance: false,
-  },
-  configSchema: AcpRegistrySettings,
-  defaultConfig: () => decodeSettings({}),
+export const LocalAcpDriver = {
   create: Effect.fn("AcpRegistryDriver.create")(function* ({
+    flavor,
+    probeVersion,
+    isolateProbeHistory,
     instanceId,
     displayName,
     accentColor,
     environment,
     enabled,
     config,
+  }: ProviderDriverCreateInput<AcpRegistrySettings> & {
+    readonly flavor?: LocalAcpFlavor;
+    readonly probeVersion?: (
+      environment: NodeJS.ProcessEnv,
+    ) => Effect.Effect<string | null, never, ChildProcessSpawner.ChildProcessSpawner>;
+    readonly isolateProbeHistory?: boolean;
   }) {
+    const driverKind = flavor?.driver ?? DRIVER_KIND;
     const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
     const runtimeCoordinator = yield* Effect.serviceOption(
       AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator,
@@ -695,10 +694,11 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     const hostEnvironment = yield* HostProcess.Environment;
     const host = yield* ProviderHost.ProviderHost;
     const continuationIdentity = defaultProviderContinuationIdentity({
-      driverKind: DRIVER_KIND,
+      driverKind,
       instanceId,
     });
     const identity = {
+      driverKind,
       instanceId,
       displayName,
       accentColor,
@@ -711,11 +711,12 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     );
     const orchestrationAdapter = yield* makeLazyProviderAdapter({
       instanceId,
-      driver: DRIVER_KIND,
+      driver: driverKind,
       planSelectionTransition: (transition) => Effect.succeed(acpSelectionTransition(transition)),
       loadModule: () => import("./adapter.ts"),
-      create: ({ AcpRegistryAdapterDriver }) =>
-        AcpRegistryAdapterDriver.create({
+      create: ({ createLocalAcpAdapter }) =>
+        createLocalAcpAdapter({
+          ...(flavor ? { flavor } : {}),
           instanceId,
           displayName,
           accentColor,
@@ -840,6 +841,14 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     // A local executable's version comes only from probing it, so readiness checks reuse the last report.
     const reportedLocalVersion = yield* Ref.make<string | null>(null);
     const checkProvider = checkAcpRegistryProviderReadiness(readinessInput).pipe(
+      Effect.tap((provider) =>
+        !probeVersion || !provider.installed || !provider.enabled
+          ? Effect.void
+          : probeVersion(processEnvironment).pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.tap((version) => Ref.set(reportedLocalVersion, version)),
+            ),
+      ),
       Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
       Effect.zipWith(Ref.get(reportedLocalVersion), (provider, version) =>
         provider.installed && provider.version === null && version !== null
@@ -895,7 +904,10 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         (input) =>
           loadProbe("probe_failed").pipe(
             Effect.flatMap(({ probeAcpRegistryConfiguration }) =>
-              probeAcpRegistryConfiguration(input),
+              probeAcpRegistryConfiguration({
+                ...input,
+                ...(isolateProbeHistory ? { isolateProbeHistory } : {}),
+              }),
             ),
             Effect.tap((result) =>
               Ref.set(modelsFromSelectRef, result.modelsFromModelSelect === true),
@@ -992,7 +1004,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       const remember = Effect.fn("AcpRegistryDriver.rememberEnrichment")(function* (
         enriched: ServerProvider,
       ) {
-        if (effectiveConfig.source === "local" && enriched.status === "ready") {
+        if (!probeVersion && effectiveConfig.source === "local" && enriched.status === "ready") {
           yield* Ref.set(reportedLocalVersion, enriched.version);
         }
         if (enriched.status === "ready") {
@@ -1050,17 +1062,25 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     const snapshot = yield* makeManagedServerProvider<
       ProviderSnapshotSettings<AcpRegistrySettings>
     >({
-      resolveMaintenance: () => Effect.succeed(MAINTENANCE),
+      resolveMaintenance: () =>
+        Effect.succeed(
+          makeManualOnlyProviderMaintenanceCapabilities({
+            provider: driverKind,
+            packageName: null,
+          }),
+        ),
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,
       // Inspection may fetch the registry when its disk cache is missing; creation must not wait on that.
       initialSnapshot: () => buildInitialAcpRegistrySnapshot(readinessInput),
       checkProvider,
+      awaitEnrichmentOnRefresh: flavor !== undefined,
       enrichSnapshot: Effect.fn("enrichSnapshot")(function* ({
         snapshot,
         getSnapshot,
         publishSnapshot,
+        signalEnriched,
       }) {
         let targetSnapshot = snapshot;
         if (!targetSnapshot.installed) {
@@ -1124,7 +1144,13 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
                   }
                 }
               }
-              yield* publishSnapshot(yield* withLiveRuntimeState(provider));
+              yield* publishSnapshot(
+                yield* withLiveRuntimeState(
+                  probeVersion
+                    ? { ...provider, version: targetSnapshot.version ?? provider.version }
+                    : provider,
+                ),
+              );
             }),
           );
         const enrichment = enrichProviderCached(targetSnapshot, publishEnriched);
@@ -1215,7 +1241,12 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             ),
         );
         yield* Effect.all(
-          [publishEnrichment, publishLiveCommands, publishLiveConfiguration, publishUrlAuthAction],
+          [
+            publishEnrichment.pipe(Effect.ensuring(signalEnriched)),
+            publishLiveCommands,
+            publishLiveConfiguration,
+            publishUrlAuthAction,
+          ],
           {
             concurrency: "unbounded",
             discard: true,
@@ -1226,7 +1257,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       Effect.mapError(
         (cause) =>
           new ProviderDriverError({
-            driver: DRIVER_KIND,
+            driver: driverKind,
             instanceId,
             detail: "Failed to build the ACP Registry provider snapshot.",
             cause,
@@ -1265,7 +1296,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       try: () => import("./auth.ts"),
       catch: (cause) =>
         new ProviderDriverError({
-          driver: DRIVER_KIND,
+          driver: driverKind,
           instanceId,
           detail: "Could not load ACP Registry authentication.",
           cause,
@@ -1303,7 +1334,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
 
     return {
       instanceId,
-      driverKind: DRIVER_KIND,
+      driverKind,
       continuationIdentity,
       displayName,
       accentColor,
@@ -1327,10 +1358,13 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         .pipe(Effect.andThen(hasRegistryAgent ? catalog.invalidateIndex() : Effect.void)),
       orchestrationAdapter,
       textGeneration: yield* makeLazyProviderTextGeneration({
-        driver: DRIVER_KIND,
+        driver: driverKind,
         load: Effect.promise(() => import("./textGeneration.ts")).pipe(
           Effect.flatMap(({ makeAcpRegistryTextGeneration }) =>
             makeAcpRegistryTextGeneration({
+              ...(flavor?.applyModelSelection
+                ? { applyModelSelection: flavor.applyModelSelection }
+                : {}),
               instanceId,
               settings: effectiveConfig,
               environment: processEnvironment,
@@ -1483,4 +1517,17 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       },
     } satisfies ProviderInstance;
   }),
+};
+
+export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryDriverEnv> = {
+  driverKind: DRIVER_KIND,
+  metadata: {
+    displayName: "ACP Registry",
+    snapshotOmitsDisplayName: true,
+    supportsMultipleInstances: true,
+    hasDefaultInstance: false,
+  },
+  configSchema: AcpRegistrySettings,
+  defaultConfig: () => decodeSettings({}),
+  create: LocalAcpDriver.create,
 };

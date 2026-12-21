@@ -118,9 +118,8 @@ export function startDevAutoConnect(
 }
 
 /**
- * A pairing link that lands on an open pairing form fills that form. React Navigation would push
- * `ConnectionsNew` over the Settings page's `SettingsEnvironmentNew`, stacking two copies of the
- * same form. The form keys on the link's pairing URL, so new params remount it with the prefill.
+ * Avoid stacking a second pairing form. A public link carries no credentials, so even two
+ * consecutive links with identical params need separate form instances.
  */
 export function pairingFormLinkAction(
   link: PartialState<NavigationState>,
@@ -129,8 +128,12 @@ export function pairingFormLinkAction(
   const linked = findLinkedRoute(link, PAIRING_FORM_ROUTES);
   const open = current?.routes[current.index];
   if (!linked || !current || !open || !PAIRING_FORM_ROUTES.includes(open.name)) return undefined;
+  const action =
+    linked.params && "freshPairing" in linked.params && linked.params.freshPairing === "1"
+      ? StackActions.replace(open.name, linked.params)
+      : CommonActions.replaceParams(linked.params ?? {});
   return {
-    ...CommonActions.replaceParams(linked.params ?? {}),
+    ...action,
     source: open.key,
     target: current.key,
   };

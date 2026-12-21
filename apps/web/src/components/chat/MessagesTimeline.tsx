@@ -20,7 +20,7 @@ import { AudioPreviewUnmountContext } from "../files/AudioPreview";
 import { ThreadFindTimelineContext } from "./ThreadFindProvider";
 import { MarkdownFindContext } from "./markdownFindContext";
 import { ChatCanvasTimelineContext } from "./ChatCanvasContext";
-import { WorkLogBlock, WorkLogRow } from "./WorkLog";
+import { WorkLogBlock } from "./WorkLog";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import type { WorktreeSetupSnapshot } from "@deva/contracts";
 import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
@@ -48,7 +48,7 @@ const EMPTY_RESPONDING_REQUEST_IDS: TimelineRowSharedState["respondingRequestIds
 const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
 
 import { resolveChatListAnchoredEndSpace } from "@deva/shared/chatList";
-import { observeVisibleAnimation } from "../../lib/visibleAnimation";
+
 import {
   memo,
   use,
@@ -74,7 +74,6 @@ import { type PendingApproval, type TimelineEntry } from "../../session-logic";
 import type { CodexArtifactTemplate } from "@deva/shared/codexArtifactTemplates";
 import { type ChatFileAttachment, type TurnDiffSummary } from "../../types";
 import {
-  ArrowRightIcon,
   BotIcon,
   CircleAlertIcon,
   MessageSquareIcon,
@@ -108,6 +107,8 @@ import {
   resolveTimelineMinimapHitStrip,
   TIMELINE_MINIMAP_TARGET_OFFSET,
   timelineTurnFoldRunIdsByEntryId,
+  compactionAwaitingRow,
+  insertCompactionApproachRows,
   timelineRowHistoryEndOrdinal,
   liveAnswerPreview,
   type MessagesTimelineRow,
@@ -135,7 +136,7 @@ import {
   type TimelineRow,
 } from "./timelineRowContext";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
-import { TimelineRowTimestamp, ActivityShimmerOverlay } from "./TimelineRowParts";
+import { TimelineRowTimestamp } from "./TimelineRowParts";
 import {
   WorkGroupSection,
   WorkingTimelineRow,
@@ -300,6 +301,7 @@ interface MessagesTimelineProps {
   footerStatus?: ReactNode;
 
   listRef: React.RefObject<LegendListRef | null>;
+  approachMarkers?: readonly import("@deva/client-runtime/state/compaction-proximity").CompactionApproachMarker[];
   timelineEntries: ReadonlyArray<TimelineEntry>;
   latestRun: TimelineLatestRun | null;
   /** The run the screen reader announcer follows; see announcedRun. */
@@ -433,6 +435,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   awaitingUser = null,
   awaitingRequestId = null,
   listRef,
+  approachMarkers,
   timelineEntries,
   findOpen = false,
   findExpanded = false,
@@ -782,7 +785,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     toolCallVisibility,
     revealedMessageId,
   });
-  const rows = useStableRows(rawRows, listIdentityKey);
+  const rows = useStableRows(
+    insertCompactionApproachRows(rawRows, approachMarkers),
+    listIdentityKey,
+  );
   // A long turn can page its user message out; that thread opens at the end like any other.
   const anchorLastUserMessage =
     openAtLastUserMessage &&
@@ -1488,13 +1494,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
   };
-  const compactionAwaitingRow =
-    isCompacting &&
-    !rows.some(
-      (row) =>
-        (row.kind === "context-compaction" && row.active) ||
-        (row.kind === "working" && row.compacting),
-    );
   const backgroundWorktreeSetup =
     worktreeSetup !== null &&
     worktreeSetup.phase === "running" &&
@@ -1504,7 +1503,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       : null;
   const activityState: TimelineRowActivityState = {
     isWorking,
-    isCompacting: compactionAwaitingRow,
+    isCompacting: compactionAwaitingRow(rows, isCompacting),
     isRevertingCheckpoint,
     backgroundWorktreeSetup,
     awaitingUser: awaitingUser !== null,
@@ -2084,6 +2083,22 @@ function getItemType(item: MessagesTimelineRow) {
     : `message:${item.message.id}`;
 }
 
+function ApproachingCompactionRow() {
+  const gt = useGT();
+  const label = gt`Approaching compaction`;
+  return (
+    <div
+      role="separator"
+      aria-label={label}
+      className="flex items-center gap-3 py-1 text-xs text-warning-foreground"
+    >
+      <span className="h-px flex-1 bg-border" />
+      {label}
+      <span className="h-px flex-1 bg-border" />
+    </div>
+  );
+}
+
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
   const isWorkLogEvent =
@@ -2112,6 +2127,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
                     row.message.role === "assistant" &&
                     !row.showAssistantMeta) ||
                   row.kind === "worktree-setup" ||
+                  row.kind === "approaching-compaction" ||
                   row.kind === "context-compaction" ||
                   row.kind === "event" ||
                   row.kind === "attempt-fold" ||
@@ -2160,7 +2176,10 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       ) : null}
       {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
-      {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
+      {row.kind === "approaching-compaction" ? <ApproachingCompactionRow /> : null}
+      {row.kind === "context-compaction" ? (
+        <ContextCompactionTimelineRow key={row.id} row={row} />
+      ) : null}
       {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "assistant" ? (
         <AssistantTimelineRow row={row} />
@@ -2208,74 +2227,52 @@ function ContextCompactionTimelineRow({
   row: Extract<TimelineRow, { kind: "context-compaction" }>;
 }) {
   const gt = useGT();
-  const label =
-    row.title && row.compacted
-      ? row.tokenCounts
-        ? gt`${{ title: row.title }} ${{ before: row.tokenCounts.before }} → ${{ after: row.tokenCounts.after }} tokens`
-        : row.title
-      : row.label;
+  const { workGroupViewState, onToggleWorkEntry } = use(TimelineRowCtx);
+  const { expandedEntries } = workGroupViewState;
+  const [expanded, setExpanded] = useState(() => expandedEntries.has(row.id));
+  const label = row.compacted ? (row.title ?? gt`Context compacted`) : row.label;
   const Icon = row.failed ? CircleAlertIcon : Minimize2Icon;
-  const content = (
-    <>
-      {row.tokenCounts ? (
-        <>
-          {row.title ? (
-            <T>
-              <Var>{row.title}</Var> <Var>{row.tokenCounts.before}</Var>
-              <ArrowRightIcon aria-hidden="true" className="mx-1 inline size-3" />
-              <Var>{row.tokenCounts.after}</Var> tokens
-            </T>
-          ) : (
-            <T>
-              Context compacted <Var>{row.tokenCounts.before}</Var>
-              <ArrowRightIcon aria-hidden="true" className="mx-1 inline size-3" />
-              <Var>{row.tokenCounts.after}</Var> tokens
-            </T>
-          )}
-        </>
-      ) : (
-        label
-      )}
-      {row.failure ? (
-        <span className="opacity-80">
-          {" · "}
-          <span className="select-text!">{row.failure}</span>
-        </span>
-      ) : null}
-    </>
-  );
-  const renderRow = (highlighted: boolean) => (
-    <WorkLogRow
-      icon={
-        <Icon
-          aria-hidden
-          className={cn(
-            "block size-4 shrink-0 stroke-2",
-            row.failed ? "text-destructive" : highlighted ? "text-foreground" : "text-icon-muted",
-          )}
-        />
-      }
-      label={
-        <span className={cn(row.failed && "text-destructive", highlighted && "text-foreground")}>
-          {content}
-        </span>
-      }
-      wrapLabel
-    />
+  const heading = (
+    <span className={cn("inline-flex items-center gap-1.5", row.failed && "text-destructive")}>
+      <Icon aria-hidden className="size-3.5 shrink-0" />
+      {label}
+      {row.failure ? <span className="select-text!"> · {row.failure}</span> : null}
+    </span>
   );
   return (
-    <div
-      role="separator"
-      aria-label={row.failure ? `${label}: ${row.failure}` : label}
-      className="py-1"
-    >
-      <div
-        ref={row.active ? observeVisibleAnimation : undefined}
-        className="relative w-fit max-w-full overflow-hidden"
-      >
-        {renderRow(false)}
-        {row.active ? <ActivityShimmerOverlay>{renderRow(true)}</ActivityShimmerOverlay> : null}
-      </div>
+    <div className="flex items-start gap-3 py-1 text-xs text-muted-foreground">
+      <span className="mt-2 h-px min-w-4 flex-1 bg-border" />
+      {row.compacted && (row.summary || row.tokenCounts) ? (
+        <details
+          className="min-w-0 max-w-[85%]"
+          open={expanded}
+          onToggle={(event) => {
+            const open = event.currentTarget.open;
+            if (open === expanded) return;
+            onToggleWorkEntry(row.id);
+            if (open) expandedEntries.add(row.id);
+            else expandedEntries.delete(row.id);
+            setExpanded(open);
+          }}
+        >
+          <summary className="cursor-pointer text-center hover:text-foreground">{heading}</summary>
+          {row.tokenCounts ? (
+            <p className="mt-2 text-center tabular-nums">
+              <T>
+                <Var>{row.tokenCounts.before}</Var> → <Var>{row.tokenCounts.after}</Var> tokens
+              </T>
+            </p>
+          ) : null}
+          {row.summary ? (
+            <p className="mt-2 whitespace-pre-wrap wrap-anywhere select-text!">{row.summary}</p>
+          ) : null}
+        </details>
+      ) : (
+        <div role="separator" aria-label={row.failure ? `${label}: ${row.failure}` : label}>
+          {heading}
+        </div>
+      )}
+      <span className="mt-2 h-px min-w-4 flex-1 bg-border" />
     </div>
   );
 }

@@ -36,6 +36,7 @@ export const THREAD_CONSTITUTION_AUTHORITY_HEADING = "## Effective Authority (en
 export const ThreadConstitution = Schema.Struct({
   threadId: ThreadId,
   threadRole: GovernanceRoleId,
+  pairedOwnerThreadId: Schema.optional(ThreadId),
   customRoleId: Schema.optional(RoleDefinitionId),
   ownerScope: Schema.optional(OwnerScope),
   stakeholders: ThreadStakeholders,
@@ -54,6 +55,7 @@ export type ThreadConstitution = typeof ThreadConstitution.Type;
 /** Shell rows carry only this summary. They never carry `threadDoc` or `promptSnapshot`. */
 export const ThreadConstitutionSummary = Schema.Struct({
   threadRole: GovernanceRoleId,
+  pairedOwnerThreadId: Schema.optional(ThreadId),
   customRoleId: Schema.optional(RoleDefinitionId),
   customRoleName: Schema.optional(TrimmedNonEmptyString),
   revision: NonNegativeInt,
@@ -108,6 +110,7 @@ export const PersistedThreadConstitutionSummary = Schema.Union([
 
 const ConstitutionFields = {
   threadRole: Schema.optional(GovernanceRoleId),
+  pairedOwnerThreadId: Schema.optional(ThreadId),
   customRoleId: Schema.optional(Schema.NullOr(RoleDefinitionId)),
   ownerScope: Schema.optional(Schema.NullOr(OwnerScope)),
   stakeholders: Schema.optional(ThreadStakeholders),
@@ -200,6 +203,7 @@ export type ThreadConstitutionError = typeof ThreadConstitutionError.Type;
 export type ThreadConstitutionContent = Pick<
   ThreadConstitution,
   | "threadRole"
+  | "pairedOwnerThreadId"
   | "customRoleId"
   | "ownerScope"
   | "stakeholders"
@@ -234,6 +238,9 @@ export function summarizeThreadConstitution(
   const customRoleName = options?.customRoleName?.trim();
   return {
     threadRole: constitution.threadRole,
+    ...(constitution.pairedOwnerThreadId === undefined
+      ? {}
+      : { pairedOwnerThreadId: constitution.pairedOwnerThreadId }),
     ...(constitution.customRoleId === undefined ? {} : { customRoleId: constitution.customRoleId }),
     ...(customRoleName ? { customRoleName } : {}),
     revision: constitution.revision,
@@ -338,6 +345,19 @@ export function renderEffectiveAuthorityHeader(
   ];
   if (constitution.customRoleId !== undefined) {
     lines.push(customRoleLine(constitution.customRoleId, customRole));
+  }
+  if (constitution.threadRole === "answerer") {
+    lines.push(
+      `- Write: denied ${ENFORCED}`,
+      `- Merge: denied ${ENFORCED}`,
+      `- Spawn write workers: denied ${ENFORCED}`,
+    );
+    if (constitution.pairedOwnerThreadId) {
+      lines.push(
+        `- Paired Owner: ${headerValue(constitution.pairedOwnerThreadId)}. Read THREAD.md via deva_thread_constitution_read and children via deva_thread_list. Only hand off approved changes via deva_thread_send (queue).`,
+      );
+    }
+    return lines.join("\n");
   }
   lines.push(authority.canWrite ? "- Write: allowed" : WRITE_DENIED_LINE);
   if (constitution.threadRole === "orch") {

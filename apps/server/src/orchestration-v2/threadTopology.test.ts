@@ -119,6 +119,13 @@ it.effect(
       yield* createThread(orchestrator, "t-g2", { group: g2 });
       yield* createThread(orchestrator, "t-g3", { group: g3 });
 
+      assert.instanceOf(
+        yield* createThread(orchestrator, "bad-monogram", {
+          group: { ...g2, icon: { kind: "monogram", text: "ABC", color: "blue" } },
+        }).pipe(Effect.flip),
+        Orchestrator.OrchestratorDispatchError,
+      );
+
       // Depth 4 rejected on create.
       assert.instanceOf(
         yield* createThread(orchestrator, "t-g4", { group: g4 }).pipe(Effect.flip),
@@ -693,13 +700,19 @@ it.effect(
       assert.isUndefined(afterSameGroup.group?.pinned);
 
       // Moving to a different group clears groupPinnedAt.
-      yield* orchestrator.dispatch({
+      const move = yield* orchestrator.dispatch({
         type: "thread.group.set",
+        expectedGroup: afterSameGroup.group ?? null,
         commandId: nextCommandId("gp-move-group"),
         threadId: tOwner,
         group: otherGroup,
       });
+      assert.deepEqual(
+        move.storedEvents.map(({ event }) => event.type),
+        ["thread.tags-updated"],
+      );
       const afterMove = (yield* orchestrator.getThreadProjection(tOwner)).thread;
+      assert.deepEqual(afterMove.group, otherGroup);
       assert.isNull(afterMove.groupPinnedAt);
       const afterMoveShell = yield* projectionStore.getThreadShell(tOwner);
       assert.isFalse("groupPinnedAt" in afterMoveShell!);

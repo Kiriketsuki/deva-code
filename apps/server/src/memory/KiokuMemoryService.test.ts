@@ -12,8 +12,12 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 
+import { decodeKiokuGraphPayload } from "../../../../packages/client-runtime/src/rpc/memoryWireCodec.ts";
+import { createMemoryLayoutState } from "../../../../packages/client-runtime/src/state/memoryGraphLayout.ts";
+import { buildMemoryGraphViewModel } from "../../../../packages/client-runtime/src/state/memoryGraphViewModel.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as KiokuMemoryService from "./KiokuMemoryService.ts";
+import { makeKiokuEvent, type SirkeOpenEvent, type SirkeVerdictEvent } from "./kiokuEvents.ts";
 import { KIOKU_DB_NAME, KIOKU_STATE_VERSION } from "./kiokuIndexDb.ts";
 import { KIOKU_LOG_LOCK_NAME, withKiokuLock } from "./kiokuLock.ts";
 
@@ -95,6 +99,58 @@ it.effect(
         }
       }
     }).pipe(Effect.provide(makeMemoryLayer(null))),
+);
+
+it.effect("folds a Sirke root and verdict into two connected memory graph nodes", () =>
+  Effect.gen(function* () {
+    const repoDir = makeTempDir("deva-kioku-sirke-");
+    try {
+      const scope = { host: "kiraext", actor: "orch", account: "personal", repo: "deva-code" };
+      const rootId = "kiraext.S-01MAA0RCV9CA4524";
+      const verdictId = "kiraext.R-01MAA0RCV9CA4525";
+      const open = makeKiokuEvent<SirkeOpenEvent>("sirke.open", scope, {
+        sirke_id: rootId,
+        title: "Layout convergence",
+        author: "orch",
+        summary: "Check the layout",
+      });
+      const verdict = makeKiokuEvent<SirkeVerdictEvent>("sirke.verdict", scope, {
+        id: verdictId,
+        sirke_id: rootId,
+        parent_record_id: rootId,
+        depth: 0,
+        status: "go",
+        author: "judge",
+        summary: "Layout converged",
+        findings: [],
+        evidence: ["Layout test passed"],
+      });
+      NodeFS.writeFileSync(
+        NodePath.join(repoDir, "events.jsonl"),
+        `${JSON.stringify(open)}\n${JSON.stringify(verdict)}\n`,
+      );
+
+      const graph = yield* KiokuMemoryService.KiokuMemoryService.use((memory) =>
+        memory.getGraph(),
+      ).pipe(Effect.provide(makeMemoryLayer(repoDir)));
+      const snapshot = yield* decodeKiokuGraphPayload(graph, "memory.graph.get");
+      expect(snapshot.sirkeRecords).toMatchObject([
+        { id: rootId, kind: "circle", parentRecordId: null },
+        { id: verdictId, kind: "verdict", parentRecordId: rootId },
+      ]);
+      const view = buildMemoryGraphViewModel(snapshot, { layer: "attempts" });
+      const layout = createMemoryLayoutState(view);
+      expect(layout.nodes).toMatchObject([
+        { id: rootId, kind: "sirke_loop" },
+        { id: verdictId, kind: "sirke_record" },
+      ]);
+      expect(layout.edges).toMatchObject([
+        { source: rootId, target: verdictId, kind: "sirke_record_parent" },
+      ]);
+    } finally {
+      NodeFS.rmSync(repoDir, { recursive: true, force: true });
+    }
+  }),
 );
 
 it.effect(

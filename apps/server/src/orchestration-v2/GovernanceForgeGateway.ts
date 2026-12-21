@@ -1,11 +1,14 @@
-import { GovernanceOperationError } from "@deva/contracts";
+import { GovernanceOperationError, SourceControlProviderKind } from "@deva/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import * as ProcessRunner from "../processRunner.ts";
+import { SourceControlDrivers } from "../sourceControl/builtInDrivers.ts";
+import { sanitizeGovernanceDetail } from "./governanceDetail.ts";
 
 /** The PR state the server reads from the forge. Agent claims never fill these fields. */
 export interface GovernancePullRequest {
@@ -221,7 +224,10 @@ const MetricsRunJson = Schema.Struct({
   summary: Schema.NullOr(Schema.String),
 });
 const MetricsSummary = Schema.Struct({ testCount: Schema.Number, coveragePct: Schema.Number });
-const MergeJson = Schema.Struct({ merged: Schema.Boolean, sha: Schema.NullOr(Schema.String) });
+const MergeJson = Schema.Union([
+  Schema.Struct({ merged: Schema.Literal(true), sha: Schema.NullOr(Schema.String) }),
+  Schema.Struct({ merged: Schema.Literal(false) }),
+]);
 const RevertJson = Schema.Struct({
   data: Schema.Struct({
     revertPullRequest: Schema.Struct({
@@ -253,30 +259,110 @@ const jsonLines = <S extends Schema.Top & { readonly DecodingServices: never }>(
   return rows;
 };
 
+const forgeError = (operation: string, detail: string, token?: string) =>
+  new GovernanceOperationError({ operation, detail: sanitizeGovernanceDetail(detail, token) });
+
+const decodeFailure = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      message: Schema.optional(Schema.String),
+      status: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
+      errors: Schema.optional(
+        Schema.Array(Schema.Struct({ message: Schema.optional(Schema.String) })),
+      ),
+    }),
+  ),
+);
+
+const GH_TIMEOUT_SECONDS = 60;
+const timeoutDetail = `The GitHub CLI timed out after ${GH_TIMEOUT_SECONDS} seconds.`;
+
 /** Reads GitHub through the `gh` CLI. Any spawn, exit, or parse failure fails closed. */
 const makeGitHubCli = Effect.gen(function* () {
   const runner = yield* ProcessRunner.ProcessRunner;
+  const drivers = yield* Effect.serviceOption(SourceControlDrivers);
 
-  const gh = (operation: string, args: ReadonlyArray<string>) =>
-    runner.run({ command: "gh", args, timeout: "60 seconds" }).pipe(
-      Effect.mapError((cause) => new GovernanceOperationError({ operation, cause })),
-      Effect.flatMap((output) =>
-        output.code === 0 && !output.timedOut
-          ? Effect.succeed(output.stdout)
-          : Effect.fail(
-              new GovernanceOperationError({
-                operation,
-                cause: new Error(output.stderr.trim() || `gh exited with code ${output.code}`),
-              }),
-            ),
-      ),
-    );
+  const runGh = Effect.fn("GovernanceForgeGateway.runGh")(function* (
+    operation: string,
+    repository: string,
+    args: ReadonlyArray<string>,
+  ) {
+    const driver = Option.isSome(drivers)
+      ? yield* drivers.value.get(SourceControlProviderKind.make("github"))
+      : null;
+    const credentials = driver?.serverCliCredentials
+      ? yield* driver
+          .serverCliCredentials("github.com", repository)
+          .pipe(Effect.mapError((error) => forgeError(operation, error.detail)))
+      : null;
+    const token = credentials?.env.GH_TOKEN;
+    const env = {
+      GH_PROMPT_DISABLED: "1",
+      GH_DEBUG: "",
+      ...(token === undefined ? {} : { GH_TOKEN: Redacted.value(token) }),
+    };
+    const output = yield* runner
+      .run({
+        command: "gh",
+        args: [...args, "--hostname", "github.com"],
+        timeout: `${GH_TIMEOUT_SECONDS} seconds`,
+        env,
+      })
+      .pipe(
+        Effect.mapError((error) =>
+          forgeError(
+            operation,
+            error._tag === "ProcessTimeoutError"
+              ? timeoutDetail
+              : error._tag === "ProcessSpawnError"
+                ? "Could not start the GitHub CLI. Check that gh is installed on the server."
+                : "Could not read the GitHub CLI response.",
+          ),
+        ),
+      );
+    if (output.timedOut) return yield* forgeError(operation, timeoutDetail);
+
+    const failure = (fallback = `gh exited with code ${output.code}.`) => {
+      const body = Option.getOrUndefined(decodeFailure(output.stdout));
+      const status =
+        /\bHTTP\s+(\d{3})\b/i.exec(output.stderr)?.[1] ??
+        /^[45]\d{2}$/.exec(String(body?.status))?.[0];
+      const diagnostic = /^(?:gh:\s*|HTTP \d{3}:\s*)(.+)/im.exec(output.stderr)?.[1];
+      const message =
+        body?.message ||
+        body?.errors?.[0]?.message ||
+        diagnostic?.replace(/\s*\(HTTP \d{3}\).*$/i, "") ||
+        output.stderr.trim().split(/\r?\n/, 1)[0] ||
+        fallback;
+      let hint = "";
+      if (status === "401" || status === "403" || output.code === 4) {
+        const owner = repository.split("/")[0];
+        hint =
+          credentials?.accessHint ??
+          `Check the GitHub account override for ${owner} in Settings → Source control & issues.`;
+      }
+      const detail = `${status ? `HTTP ${status} ` : ""}${message}`;
+      const summary = sanitizeGovernanceDetail(detail, env.GH_TOKEN).slice(0, 300);
+      return forgeError(operation, `${summary} ${hint}`, env.GH_TOKEN);
+    };
+    return { ...output, failure };
+  });
+
+  const gh = Effect.fn("GovernanceForgeGateway.gh")(function* (
+    operation: string,
+    repository: string,
+    args: ReadonlyArray<string>,
+  ) {
+    const output = yield* runGh(operation, repository, args);
+    if (output.code !== 0) return yield* output.failure();
+    return output.stdout;
+  });
 
   const decodeJson =
     <S extends Schema.Top & { readonly DecodingServices: never }>(operation: string, schema: S) =>
     (text: string) =>
       Schema.decodeEffect(Schema.fromJsonString(schema))(text).pipe(
-        Effect.mapError((cause) => new GovernanceOperationError({ operation, cause })),
+        Effect.mapError(() => forgeError(operation, "GitHub returned an invalid JSON response.")),
       );
 
   const decodeLines =
@@ -284,9 +370,7 @@ const makeGitHubCli = Effect.gen(function* () {
     (text: string) => {
       const rows = jsonLines(schema, text);
       return rows === undefined
-        ? Effect.fail(
-            new GovernanceOperationError({ operation, cause: new Error("Invalid JSON lines.") }),
-          )
+        ? Effect.fail(forgeError(operation, "GitHub returned invalid JSON lines."))
         : Effect.succeed(rows);
     };
 
@@ -294,10 +378,7 @@ const makeGitHubCli = Effect.gen(function* () {
     const located = parseGitHubPullRequestUrl(prUrl);
     return located === undefined
       ? Effect.fail(
-          new GovernanceOperationError({
-            operation,
-            cause: new Error("The governance gate supports only github.com pull request URLs."),
-          }),
+          forgeError(operation, "The governance gate supports only github.com pull request URLs."),
         )
       : Effect.succeed(located);
   };
@@ -309,11 +390,12 @@ const makeGitHubCli = Effect.gen(function* () {
   ) {
     const operation = "forge.readPullRequest";
     const { repository, number, canonicalUrl } = yield* locate(operation, prUrl);
-    const pull = yield* gh(operation, ["api", `repos/${repository}/pulls/${number}`]).pipe(
-      Effect.flatMap(decodeJson(operation, PullJson)),
-    );
+    const pull = yield* gh(operation, repository, [
+      "api",
+      `repos/${repository}/pulls/${number}`,
+    ]).pipe(Effect.flatMap(decodeJson(operation, PullJson)));
     const [owner, name] = repository.split("/");
-    const threads = yield* gh(operation, [
+    const threads = yield* gh(operation, repository, [
       "api",
       "graphql",
       "-f",
@@ -354,7 +436,7 @@ const makeGitHubCli = Effect.gen(function* () {
     pr: GovernancePullRequest,
   ) {
     const operation = "forge.listChangedFiles";
-    const rows = yield* gh(operation, [
+    const rows = yield* gh(operation, pr.repository, [
       "api",
       "--paginate",
       `repos/${pr.repository}/pulls/${pr.number}/files?per_page=100`,
@@ -373,14 +455,14 @@ const makeGitHubCli = Effect.gen(function* () {
     pr: GovernancePullRequest,
   ) {
     const operation = "forge.listChecks";
-    const runs = yield* gh(operation, [
+    const runs = yield* gh(operation, pr.repository, [
       "api",
       "--paginate",
       `repos/${pr.repository}/commits/${pr.headSha}/check-runs?filter=all&per_page=100`,
       "--jq",
       ".check_runs[] | {name, app_id: .app.id, status, conclusion, started_at}",
     ]).pipe(Effect.flatMap(decodeLines(operation, CheckRunJson)));
-    const statuses = yield* gh(operation, [
+    const statuses = yield* gh(operation, pr.repository, [
       "api",
       "--paginate",
       `repos/${pr.repository}/commits/${pr.headSha}/statuses?per_page=100`,
@@ -412,20 +494,14 @@ const makeGitHubCli = Effect.gen(function* () {
     branch: string,
   ) {
     const operation = "forge.readBranchProtection";
-    const output = yield* runner
-      .run({
-        command: "gh",
-        args: ["api", `repos/${repository}/branches/${encodeURIComponent(branch)}/protection`],
-        timeout: "60 seconds",
-      })
-      .pipe(Effect.mapError((cause) => new GovernanceOperationError({ operation, cause })));
+    const output = yield* runGh(operation, repository, [
+      "api",
+      `repos/${repository}/branches/${encodeURIComponent(branch)}/protection`,
+    ]);
     if (output.code !== 0) {
       const classified = classifyProtectionFailure(output.stdout, output.stderr);
       if (classified !== null) return classified;
-      return yield* new GovernanceOperationError({
-        operation,
-        cause: new Error(output.stderr.trim() || `gh exited with code ${output.code}`),
-      });
+      return yield* output.failure();
     }
     const protection = yield* decodeJson(operation, ProtectionJson)(output.stdout);
     return {
@@ -444,24 +520,15 @@ const makeGitHubCli = Effect.gen(function* () {
     sha: string,
   ) {
     const operation = "forge.readFileAt";
-    const output = yield* runner
-      .run({
-        command: "gh",
-        args: [
-          "api",
-          "-H",
-          "Accept: application/vnd.github.raw",
-          `repos/${repository}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${sha}`,
-        ],
-        timeout: "60 seconds",
-      })
-      .pipe(Effect.mapError((cause) => new GovernanceOperationError({ operation, cause })));
+    const output = yield* runGh(operation, repository, [
+      "api",
+      "-H",
+      "Accept: application/vnd.github.raw",
+      `repos/${repository}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${sha}`,
+    ]);
     if (output.code === 0) return output.stdout;
     if (/HTTP 404/i.test(output.stderr)) return null;
-    return yield* new GovernanceOperationError({
-      operation,
-      cause: new Error(output.stderr.trim() || `gh exited with code ${output.code}`),
-    });
+    return yield* output.failure();
   });
 
   const readTestMetrics = Effect.fn("GovernanceForgeGateway.readTestMetrics")(function* (
@@ -471,7 +538,7 @@ const makeGitHubCli = Effect.gen(function* () {
     allowAnyAppId?: boolean,
   ) {
     const operation = "forge.readTestMetrics";
-    const runs = yield* gh(operation, [
+    const runs = yield* gh(operation, repository, [
       "api",
       `repos/${repository}/commits/${sha}/check-runs?check_name=${TEST_METRICS_CHECK_NAME}&filter=latest`,
       "--jq",
@@ -496,7 +563,7 @@ const makeGitHubCli = Effect.gen(function* () {
     headSha: string,
   ) {
     const operation = "forge.merge";
-    const merged = yield* gh(operation, [
+    const output = yield* runGh(operation, pr.repository, [
       "api",
       "-X",
       "PUT",
@@ -505,27 +572,23 @@ const makeGitHubCli = Effect.gen(function* () {
       `sha=${headSha}`,
       "-f",
       "merge_method=squash",
-    ]).pipe(Effect.flatMap(decodeJson(operation, MergeJson)));
+    ]);
+    if (output.code !== 0) return yield* output.failure();
+    const merged = yield* decodeJson(operation, MergeJson)(output.stdout);
     if (!merged.merged) {
-      return yield* new GovernanceOperationError({
-        operation,
-        cause: new Error("GitHub did not merge the pull request."),
-      });
+      return yield* output.failure("GitHub did not merge the pull request.");
     }
     return { mergeCommitSha: merged.sha };
   });
 
   const revert = Effect.fn("GovernanceForgeGateway.revert")(function* (prUrl: string) {
     const operation = "forge.revert";
-    const key = canonicalPullRequestUrl(prUrl);
+    const { repository, canonicalUrl: key } = yield* locate(operation, prUrl);
     const nodeId = nodeIds.get(key) ?? (yield* readPullRequest(prUrl), nodeIds.get(key));
-    if (nodeId === undefined) {
-      return yield* new GovernanceOperationError({
-        operation,
-        cause: new Error("The pull request node id is unknown."),
-      });
+    if (!nodeId) {
+      return yield* forgeError(operation, "The pull request node id is unknown.");
     }
-    const reverted = yield* gh(operation, [
+    const reverted = yield* gh(operation, repository, [
       "api",
       "graphql",
       "-f",

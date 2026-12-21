@@ -145,6 +145,11 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import {
+  instanceDefaultModel,
+  type ModelPreferences,
+  visibleModels,
+} from "../provider/instanceDefaultModel.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   clientModeCeiling,
@@ -153,6 +158,7 @@ import {
   requireThreadScope,
   threadLinkFor,
 } from "./McpInvocationContext.ts";
+import * as GroupPlan from "./threadGroupPlan.ts";
 import * as SpawnGroup from "./spawnGroup.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
@@ -379,20 +385,6 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
 const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
 const LISTED_MODEL_LIMIT = 8;
 
-type ModelPreferences =
-  | { readonly hiddenModels: ReadonlyArray<string>; readonly modelOrder: ReadonlyArray<string> }
-  | undefined;
-
-/** The models the user has not hidden, in their chosen order. */
-function visibleModels(provider: ServerProvider, preferences: ModelPreferences) {
-  const order = preferences?.modelOrder ?? [];
-  const rank = new Map(order.map((slug, index) => [slug, index]));
-  const rankOf = (model: ServerProviderModel) => rank.get(model.slug) ?? order.length;
-  return provider.models
-    .filter((model) => model.isCustom || !preferences?.hiddenModels?.includes(model.slug))
-    .toSorted((a, b) => rankOf(a) - rankOf(b));
-}
-
 /**
  * Lists visible models, keeping pinned models and limiting large catalogs by default.
  * Whole provider words select the provider; partial words filter models when any match.
@@ -523,7 +515,7 @@ export const modelCatalogSwitchedByOptions = (
   options: ReadonlyArray<ProviderOptionSelection> | undefined,
 ) => {
   if (
-    provider.driver !== ACP_DRIVER_KIND ||
+    (provider.driver !== ACP_DRIVER_KIND && provider.driver !== "deepseekHarness") ||
     options === undefined ||
     advertisedModel(provider, model) !== undefined
   ) {
@@ -1989,24 +1981,14 @@ const make = Effect.gen(function* () {
    * The user's top starred model on this instance, else their top visible model. With every model
    * hidden it falls back to the provider's first model, as before, rather than refusing the call.
    */
-  const instanceDefaultModel = Effect.fn("OrchestratorMcpService.instanceDefaultModel")(function* (
-    provider: ServerProvider,
-  ) {
-    const settings = yield* serverSettings.getSettings.pipe(
-      Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
-    );
-    const starred = new Set(
-      (settings.favorites ?? [])
-        .filter((favorite) => favorite.provider === provider.instanceId)
-        .map((favorite) => resolveModelFavoriteSlug([provider], favorite)),
-    );
-    const models = visibleModels(
-      provider,
-      settings.providerModelPreferences?.[provider.instanceId],
-    );
-    return (models.find((model) => starred.has(model.slug)) ?? models[0] ?? provider.models[0])
-      ?.slug;
-  });
+  const readInstanceDefaultModel = Effect.fn("OrchestratorMcpService.instanceDefaultModel")(
+    function* (provider: ServerProvider) {
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+      );
+      return instanceDefaultModel(provider, settings);
+    },
+  );
 
   const resolveTarget = Effect.fn("OrchestratorMcpService.resolveTarget")(function* (input: {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
@@ -2103,7 +2085,7 @@ const make = Effect.gen(function* () {
         : input.skipProjectEnablementFilter === true
           ? // A retry only replays its accepted command, so it resolves as before preferences.
             provider.models[0]?.slug
-          : yield* instanceDefaultModel(provider));
+          : yield* readInstanceDefaultModel(provider));
     if (model === undefined) {
       return yield* failure(
         "model_unavailable",
@@ -3884,6 +3866,10 @@ const make = Effect.gen(function* () {
     createThreads: Effect.fn("OrchestratorMcpService.createThreads")(
       function* (callerScope, input) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "deva_thread_launch");
+        if (input.group) yield* GroupPlan.checkInput(scope, input.group, parent.thread);
+        for (const item of input.threads) {
+          if (item.group) yield* GroupPlan.checkInput(scope, item.group, parent.thread);
+        }
         const parentRun = ThreadManagementService.latestActiveRun(parent);
         if (
           parentRun === undefined ||
@@ -3912,22 +3898,40 @@ const make = Effect.gen(function* () {
             ),
           ),
         );
-        const created = yield* Effect.forEach(
-          input.threads,
-          (request, index) =>
+        const requests = yield* Effect.forEach(input.threads, (request, index) =>
+          Effect.gen(function* () {
+            const commandId = stableCommandId({
+              scope,
+              requestKey: key,
+              operation: "create-thread",
+              index,
+            });
+            const isRetryOfAcceptedCreation = yield* threadManagement.hasReceipt(commandId);
+            return { request, commandId, isRetryOfAcceptedCreation };
+          }),
+        );
+        const { groups, root } = yield* Effect.gen(function* () {
+          const shared = yield* GroupPlan.launchGroup(scope, input.group, input.clientRequestId);
+          const inputs = yield* Effect.forEach(
+            requests,
+            ({ request, isRetryOfAcceptedCreation }, index) =>
+              isRetryOfAcceptedCreation
+                ? Effect.undefined
+                : request.group
+                  ? GroupPlan.launchGroup(scope, request.group, input.clientRequestId, index)
+                  : Effect.succeed(shared),
+          );
+          return yield* GroupPlan.plan(threadManagement, parent.thread, inputs);
+        }).pipe(
+          Effect.provideService(Digest.Digest, digest),
+          Effect.provideService(SecureRandom.SecureRandom, random),
+        );
+        const create = Effect.forEach(
+          requests,
+          ({ request, commandId, isRetryOfAcceptedCreation }, index) =>
             Effect.gen(function* () {
-              const commandId = stableCommandId({
-                scope,
-                requestKey: key,
-                operation: "create-thread",
-                index,
-              });
-              const threadId = stableThreadId({
-                scope,
-                requestKey: key,
-                index,
-              });
-              const isRetryOfAcceptedCreation = yield* threadManagement.hasReceipt(commandId);
+              const group = groups[index];
+              const threadId = stableThreadId({ scope, requestKey: key, index });
               const committedThread = isRetryOfAcceptedCreation
                 ? yield* threadManagement
                     .getThreadShell(threadId)
@@ -4002,6 +4006,7 @@ const make = Effect.gen(function* () {
                   interactionMode,
                   branch: parent.thread.branch,
                   worktreePath: parent.thread.worktreePath,
+                  ...(group === undefined ? {} : { group }),
                   ...(hierarchyRole === undefined ? {} : { hierarchyRole }),
                   ...(toolOverrides === undefined ? {} : { toolOverrides }),
                   ...(parent.thread.linkOrigin === undefined
@@ -4104,7 +4109,7 @@ const make = Effect.gen(function* () {
                 );
               // A retry leaves the thread's group to the user. One that raced the first call
               // only shows as a replay.
-              if (!isRetryOfAcceptedCreation && !created.replayed)
+              if (!request.group && !input.group && !isRetryOfAcceptedCreation && !created.replayed)
                 yield* SpawnGroup.groupSpawnedThread(
                   scope,
                   threadManagement,
@@ -4128,7 +4133,7 @@ const make = Effect.gen(function* () {
             }),
           { concurrency: 1 },
         );
-        return { threads: created };
+        return { threads: yield* GroupPlan.withCallerRoot(threadManagement, root, create) };
       },
     ),
     listThreads: Effect.fn("OrchestratorMcpService.listThreads")(function* (scope, input) {

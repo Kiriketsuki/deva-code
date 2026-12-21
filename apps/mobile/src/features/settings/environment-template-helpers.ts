@@ -37,12 +37,14 @@ export const PROVIDER_SUPPRESSION_ORDER = [
   "claudeAgent",
   "codex",
   "pi",
+  "deepseekHarness",
   "opencode",
   "antigravity",
   "acpRegistry",
 ] as const satisfies ReadonlyArray<keyof typeof PROVIDER_TEMPLATE_SUPPRESSION_MATRIX>;
 
 export const HIERARCHY_ROLE_LABELS: Readonly<Record<ThreadHierarchyRole, string | Msg>> = {
+  answerer: msg("Answerer"),
   owner: msg("Owner"),
   orch: msg("Orchestrator"),
   build: msg("Build"),

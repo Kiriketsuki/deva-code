@@ -1,4 +1,4 @@
-import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -52,6 +52,7 @@ const endedThreadId = ThreadId.make("thread:ended");
 const backgroundThreadId = ThreadId.make("thread:background");
 const oldProviderThreadId = ThreadId.make("thread:old-provider-background");
 const archivedThreadId = ThreadId.make("thread:archived-background");
+const answererId = ThreadId.make("thread:answerer");
 const unknownOwnerThreadId = ThreadId.make("thread:unknown-background-owner");
 
 const seedThread = (
@@ -209,6 +210,8 @@ const makeSeededThreadsLayer = () => {
       yield* seedRun(projections, fullAccessThreadId, "running");
 
       yield* seedThread(projections, endedThreadId);
+      yield* seedThread(projections, answererId);
+      yield* seedRun(projections, answererId, "running");
 
       yield* seedThread(projections, backgroundThreadId);
       yield* seedBackgroundProviderSubagent(projections, backgroundThreadId, codexInstanceId);
@@ -705,6 +708,10 @@ const governedRoles: ReadonlyMap<ThreadId, GovernanceRoleId> = new Map([
 ]);
 
 const GovernedLinkedToolkit = Toolkit.make(
+  Tool.make("deva_thread_send", {
+    ...probe,
+    parameters: Schema.Struct({ threadId: ThreadId, mode: Schema.optional(Schema.String) }),
+  }),
   Tool.make("deva_thread_launch", linkedProbe),
   Tool.make("deva_thread_constitution_update", linkedProbe),
   Tool.make("deva_project_delete", linkedProbe),
@@ -746,18 +753,27 @@ const makeGovernedLinkedServer = (forwarded: Array<string>) => {
       for (const [threadId, threadRole] of governedRoles) {
         yield* constitutions.update({ threadId, threadRole }, { kind: "user" });
       }
+      yield* constitutions.initializeForThread(
+        answererId,
+        {
+          threadRole: "answerer",
+          pairedOwnerThreadId: supervisedThreadId,
+        },
+        { kind: "user" },
+      );
     }),
   ).pipe(
     Layer.provideMerge(
-      ThreadConstitutionService.layer.pipe(
-        Layer.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
-      ),
+      ThreadConstitutionService.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
     ),
     Layer.orDie,
   );
   return McpHttpServer.toolkitRegistration(
     GovernedLinkedToolkit,
     McpToolAccess.toLayer(GovernedLinkedToolkit, {
+      deva_thread_send: McpToolAccess.writes(({ mode }) =>
+        Effect.succeed({ ran: mode ?? "missing" }),
+      ),
       deva_thread_launch: McpToolAccess.writes(ranHere),
       deva_thread_constitution_update: McpToolAccess.writes(ranHere),
       deva_project_delete: McpToolAccess.writes(ranHere),
@@ -790,6 +806,15 @@ it.layer(makeGovernedLinkedServer(forwardedCalls))("H1 governed linked tool acce
       const outcome = yield* call(tool, scope, { environmentId: box });
       expect(outcome).toBe("capability_denied");
       expect(forwardedCalls).toEqual([]);
+    }),
+  );
+
+  it.effect("queues an Answerer send when the caller omits mode", () =>
+    Effect.gen(function* () {
+      const outcome = yield* call("deva_thread_send", threadCaller(answererId), {
+        threadId: supervisedThreadId,
+      });
+      expect(outcome).toBe("queue");
     }),
   );
 

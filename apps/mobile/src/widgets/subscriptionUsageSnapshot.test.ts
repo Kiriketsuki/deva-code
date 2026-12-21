@@ -65,6 +65,14 @@ describe("subscription widget snapshots", () => {
     expect(snapshot.url).toBe(deepLink);
     expect(JSON.stringify(snapshot)).not.toContain("private@example.com");
   });
+  it("names Deva Code, not T3, in widget copy", () => {
+    const { text } = buildSubscriptionUsageSnapshot(presentations(), deepLink);
+    expect(text?.refresh).toBe("Open Deva Code to refresh");
+    expect(text?.openApp).toBe("Open Deva Code");
+    expect(text?.tapToConnect).toBe("Tap to connect in Deva Code");
+    expect(text?.moreInApp["1"]).toBe("1 more in Deva Code");
+    expect(JSON.stringify(text)).not.toMatch(/\bT3\b/);
+  });
   it("uses the freshest copy of an account across environments before pooling", () => {
     const input = presentations();
     input.set(EnvironmentId.make("other"), {

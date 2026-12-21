@@ -10,6 +10,7 @@ import {
   KiokuFactId,
   KiokuLinkEndpointId,
   KiokuMemoryGraphSnapshot,
+  KiokuSirkeRecordId,
   MemoryGraphProblem,
 } from "./kiokuMemoryGraph.ts";
 import {
@@ -236,6 +237,32 @@ describe("kiokuMemoryGraph contracts", () => {
     expect(decoded.gitSync).toMatchObject({ configured: true, dirtyCount: 2, branch: "main" });
   });
 
+  it("decodes a Sirke root and a verdict that names the loop ID as its parent", () => {
+    const loop = snapshot46.sirkeLoops[0]!;
+    const root = {
+      ...snapshot46.sirkeRecords[0]!,
+      id: loop.id,
+      op: "sirke.open",
+      kind: "circle",
+      depth: 0,
+      axis: "",
+      axisLabel: "",
+      status: "open",
+      scores: null,
+    };
+    const verdict = {
+      ...root,
+      id: "kiraext.R-01MA6J9N5QPZSCVQ",
+      parentRecordId: loop.id,
+      op: "sirke.verdict",
+      kind: "verdict",
+      status: "go",
+      evidence: ["Layout converged"],
+    };
+    const decoded = decodeSnapshot({ ...snapshot46, sirkeRecords: [root, verdict] });
+    expect(decoded.sirkeRecords).toEqual([root, verdict]);
+  });
+
   it("accepts host-qualified and short IDs and rejects wrong prefixes", () => {
     const decodeFactId = Schema.decodeUnknownSync(KiokuFactId);
     expect(decodeFactId("kiraext.F-01MA6J9N5QPZSCVP")).toBe("kiraext.F-01MA6J9N5QPZSCVP");
@@ -247,6 +274,10 @@ describe("kiokuMemoryGraph contracts", () => {
     const decodeEndpoint = Schema.decodeUnknownSync(KiokuLinkEndpointId);
     expect(decodeEndpoint("kiraext.P-01MA6J9N5QPZSCVP")).toBe("kiraext.P-01MA6J9N5QPZSCVP");
     expect(() => decodeEndpoint("A-001")).toThrow();
+
+    const decodeRecordId = Schema.decodeUnknownSync(KiokuSirkeRecordId);
+    expect(decodeRecordId("S-001")).toBe("S-001");
+    expect(() => decodeRecordId("P-001")).toThrow();
 
     expect(() =>
       decodeSnapshot({

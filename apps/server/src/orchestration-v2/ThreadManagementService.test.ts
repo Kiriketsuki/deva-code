@@ -4,6 +4,7 @@ import {
   CommandId,
   EnvironmentId,
   EventId,
+  IssueTrackerKind,
   MessageId,
   type OrchestrationV2Command,
   type OrchestrationV2TurnItem,
@@ -13,6 +14,8 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   ThreadId,
+  ThreadConstitutionValidationError,
+  type ServerProvider,
   TurnItemId,
 } from "@deva/contracts";
 import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
@@ -25,12 +28,15 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
+import { ThreadConstitutionService } from "./ThreadConstitutionService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   ThreadWorktreeRestore,
   WorktreeRecreateError,
 } from "../workspace/restoreMissingWorktree.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import * as AnswererService from "./AnswererService.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
@@ -93,6 +99,204 @@ const makeLayer = (options?: {
   );
   return options?.agentScope === undefined ? base : base.pipe(Layer.provide(options.agentScope));
 };
+
+const provider = (name: string, model: string, enabled = true): ServerProvider => ({
+  instanceId: ProviderInstanceId.make(name),
+  driver: ProviderDriverKind.make(name),
+  enabled,
+  installed: true,
+  version: "test",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-09-13T00:00:00.000Z",
+  models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
+  slashCommands: [],
+  skills: [],
+});
+
+it.effect("reuses a paired Answerer and queues only an explicit handoff behind the Owner run", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const handoffs: Array<Parameters<typeof threads.sendToThread>[0]> = [];
+    const answers = yield* AnswererService.make.pipe(
+      Effect.provideService(ThreadManagementService.ThreadManagementService, {
+        ...threads,
+        sendToThread: (input) => {
+          handoffs.push(input);
+          return threads.sendToThread(input);
+        },
+      }),
+      Effect.provide(ProviderRegistryMock.layer([provider("codex", "other-model")])),
+    );
+    const actor = { kind: "user" } as const;
+    const ownerId = ThreadId.make("answerer-owner");
+    const projectId = ProjectId.make("answerer-project");
+    const create = {
+      type: "thread.create",
+      commandId: CommandId.make("pair-create"),
+      threadId: ownerId,
+      projectId,
+      title: "Owner: auth",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+      constitution: { threadRole: "owner" },
+    } as const;
+    yield* threads.dispatch(create);
+    const mismatch = yield* Effect.flip(
+      threads.dispatch({
+        ...create,
+        threadId: ThreadId.make("mismatched-child"),
+        commandId: CommandId.make("pair-mismatch"),
+        hierarchyParentThreadId: ThreadId.make("other-parent"),
+        constitution: { threadRole: "answerer", pairedOwnerThreadId: ownerId },
+      }),
+    );
+    expect(mismatch).toMatchObject({ cause: "The paired Owner must match the hierarchy parent." });
+    yield* threads.dispatch({
+      type: "thread.issue.link",
+      commandId: CommandId.make("link"),
+      threadId: ownerId,
+      projectId,
+      tracker: IssueTrackerKind.make("github"),
+      host: "github.com",
+      scope: "org/repo",
+      key: "111",
+      displayKey: "#111",
+      url: "https://github.com/org/repo/issues/111",
+      source: "manual",
+      title: "Login",
+    });
+    const send = (threadId: ThreadId, text: string) =>
+      threads.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`send-${threadId}`),
+        threadId,
+        messageId: MessageId.make(`message-${threadId}`),
+        text,
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+    yield* send(ownerId, "Keep working");
+    const ask = answers.execute({ threadId: ownerId, action: "ask" }, actor);
+    const child = yield* ask;
+    expect(yield* ask).toEqual(child);
+    const projection = yield* threads.getThreadRecords(child.threadId, []);
+    expect(projection.thread).toMatchObject({
+      modelSelection,
+      hierarchyParentThreadId: ownerId,
+      hierarchyRole: "answerer",
+      runtimeMode: "approval-required",
+      constitutionSummary: { threadRole: "answerer", pairedOwnerThreadId: ownerId },
+      projectId,
+    });
+    const constitutions = yield* ThreadConstitutionService;
+    expect((yield* constitutions.forProvider(child.threadId))?.renderedText).toContain(
+      "org/repo#111",
+    );
+    yield* send(child.threadId, "Please fix the login button");
+    const before = yield* threads.getThreadRecords(ownerId, ["runs", "messages"]);
+    expect(before.messages).toHaveLength(1);
+    yield* answers.execute({ ...child, action: "handoff" }, actor);
+    expect(handoffs).toMatchObject([
+      { threadId: ownerId, senderThreadId: child.threadId, mode: "queue" },
+    ]);
+    const after = yield* threads.getThreadRecords(ownerId, ["runs", "messages"]);
+    expect(after.runs[0]?.id).toBe(before.runs[0]?.id);
+    expect(after.runs[0]?.status).toBe(before.runs[0]?.status);
+    expect(after.runs[1]?.status).toBe("queued");
+    expect(after.messages[1]?.text).toContain("Please fix the login button");
+    yield* threads.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("move-owner"),
+      threadId: ownerId,
+      worktreePath: "/worktrees/new",
+    });
+    const stale = yield* Effect.flip(answers.execute({ ...child, action: "handoff" }, actor));
+    expect(stale).toBeInstanceOf(ThreadConstitutionValidationError);
+    expect(stale.message).toContain("no longer active");
+    expect(handoffs).toHaveLength(1);
+    expect((yield* threads.getThreadRecords(ownerId, ["messages"])).messages).toHaveLength(2);
+    const replacement = yield* ask;
+    expect(replacement.threadId).not.toBe(child.threadId);
+    expect((yield* threads.getThreadRecords(replacement.threadId, [])).thread.worktreePath).toBe(
+      "/worktrees/new",
+    );
+    expect(yield* ask).toEqual(replacement);
+  }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect(
+  "refuses Ask without a compatible instance and prefers Claude over Codex for a Pi Owner",
+  () =>
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const constitutions = yield* ThreadConstitutionService;
+      const pi = provider("pi", "pi-model");
+      const ownerId = ThreadId.make("pi-owner");
+      yield* threads.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("pi-create"),
+        threadId: ownerId,
+        projectId: ProjectId.make("pi-project"),
+        title: "Owner",
+        modelSelection: { instanceId: pi.instanceId, model: "pi-model" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+        constitution: { threadRole: "owner" },
+      });
+      const ask = (...providers: ServerProvider[]) =>
+        AnswererService.make.pipe(
+          Effect.provide(ProviderRegistryMock.layer([pi, ...providers])),
+          Effect.flatMap((answers) =>
+            answers.execute({ threadId: ownerId, action: "ask" }, { kind: "user" }),
+          ),
+        );
+      const failure = yield* Effect.flip(ask(provider("claudeAgent", "disabled", false)));
+      expect(failure).toBeInstanceOf(ThreadConstitutionValidationError);
+      expect(failure.message).toContain("Enable a Claude or Codex instance");
+      expect(yield* constitutions.findAnswerer(ownerId)).toBeUndefined();
+      const codex = provider("codex", "codex-model");
+      const child = yield* ask(codex, provider("claudeAgent", "claude-model"));
+      expect((yield* threads.getThreadRecords(child.threadId, [])).thread.modelSelection).toEqual({
+        instanceId: "claudeAgent",
+        model: "claude-model",
+      });
+      yield* threads.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("pi-move"),
+        threadId: ownerId,
+        worktreePath: "/other",
+      });
+      const second = yield* ask(codex);
+      expect((yield* threads.getThreadRecords(second.threadId, [])).thread.modelSelection).toEqual({
+        instanceId: "codex",
+        model: "codex-model",
+      });
+    }).pipe(
+      Effect.provide(
+        makeLayer({
+          settings: {
+            providerInstances: { [ProviderInstanceId.make("pi")]: { driver: "pi", enabled: true } },
+          },
+          adapters: ["pi", "claudeAgent", "codex"].map((name) => ({
+            ...makeStubAdapter(ProviderInstanceId.make(name)),
+            driver: ProviderDriverKind.make(name),
+          })),
+        }),
+      ),
+    ),
+);
 
 it("stamps authoritative provenance on commands that create threads or messages", () => {
   const command: OrchestrationV2Command = {

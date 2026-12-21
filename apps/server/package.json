@@ -1,6 +1,6 @@
 {
   "name": "deva",
-  "version": "0.16.1",
+  "version": "0.21.1",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -30,6 +30,7 @@
     "@deva/provider-acp": "workspace:*",
     "@deva/provider-acp-registry": "workspace:*",
     "@deva/provider-core": "workspace:*",
+    "@deva/provider-deepseek-harness": "workspace:*",
     "@deva/provider-opencode": "workspace:*",
     "@deva/provider-pi": "workspace:*",
     "@deva/source-control-core": "workspace:*",

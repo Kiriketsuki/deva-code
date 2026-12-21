@@ -33,6 +33,7 @@ const PROVIDER_LABELS: Readonly<Record<KiokuProviderDriverKind, string>> = {
   codex: "Codex",
   opencode: "OpenCode",
   pi: "Pi",
+  deepseekHarness: "DeepSeek Harness",
   acpRegistry: "ACP Registry",
   antigravity: "Antigravity",
 };

@@ -115,6 +115,36 @@ const emptyProjection = {
 } as OrchestrationV2ThreadProjection;
 
 describe("applyOrchestrationV2ProjectionEvent", () => {
+  it("projects a nested launch and direct move without retaining the previous group pin", () => {
+    const mid = { id: "build", name: "Build", parentGroupId: "root", pinned: true };
+    const created = applyOrchestrationV2ProjectionEvent(emptyProjection, {
+      id: EventId.make("create-build"),
+      type: "thread.created",
+      threadId,
+      occurredAt: now,
+      payload: { ...emptyProjection.thread, group: mid, groupPinnedAt: now },
+    })!;
+    expect(created.thread.group).toEqual(mid);
+    expect(created.thread.groupPinnedAt).toEqual(now);
+    const leaf = {
+      id: "unit",
+      name: "Unit",
+      parentGroupId: mid.id,
+      pinned: true,
+      icon: { kind: "lucide", name: "rocket", color: "sky" } as const,
+    };
+    const moved = applyOrchestrationV2ProjectionEvent(created, {
+      id: EventId.make("move-build"),
+      type: "thread.tags-updated",
+      threadId,
+      occurredAt: DateTime.makeUnsafe("2026-06-21T00:00:00.000Z"),
+      payload: { ...created.thread, group: leaf, groupPinnedAt: null },
+    })!;
+    expect(moved.thread.group).toEqual(leaf);
+    expect(moved.thread.groupPinnedAt).toBeNull();
+    expect(moved.updatedAt).toEqual(created.updatedAt);
+  });
+
   it("applies a compact PR sync without replacing other links or thread metadata", () => {
     const link = (number: number): ThreadPullRequestLink => ({
       host: "github.com",

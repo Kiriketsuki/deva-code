@@ -26,6 +26,7 @@ export {
 } from "@deva/shared/composerTrigger";
 export type ComposerSlashCommand =
   | "model"
+  | "secret"
   | "side"
   | "btw"
   | "clear"
