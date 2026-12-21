@@ -1571,6 +1571,16 @@ export function createServerEnvironmentAtoms<R, E>(
   return {
     configValueAtom,
     skillMentionsAtom,
+    moneyUpdate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:money-update",
+      tag: WS_METHODS.serverMoneyUpdate,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    moneySummary: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:money-summary",
+      tag: WS_METHODS.serverMoneySummary,
+      idleTtlMs: 0,
+    }),
     runStorageCleanup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:run-storage-cleanup",
       tag: WS_METHODS.serverRunStorageCleanup,

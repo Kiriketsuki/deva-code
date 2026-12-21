@@ -1,5 +1,6 @@
 import { EnvironmentTemplateRole } from "./environmentTemplates.ts";
 import { QuotaFailureKind, ThreadPriority } from "./priorityQuotaScheduler.ts";
+import { BudgetExhausted } from "./money.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { MessageEnvelope, OrchestrationV2LinkedSender } from "./orchestrationBus.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
@@ -4953,6 +4954,7 @@ export type OrchestrationV2ThreadStreamItem = typeof OrchestrationV2ThreadStream
 export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<OrchestrationV2DispatchCommandError>()(
   "OrchestrationV2DispatchCommandError",
   {
+    budget: Schema.optionalKey(BudgetExhausted),
     commandId: CommandId,
     commandType: Schema.String,
     message: Schema.String,
