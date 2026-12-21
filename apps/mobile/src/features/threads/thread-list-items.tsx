@@ -1,3 +1,4 @@
+import { descendantActivityLabel } from "./descendantActivity";
 import type { ThreadGroupRow } from "@deva/client-runtime/state/thread-groups";
 import {
   coordinationOwnStatusThread,
@@ -1326,7 +1327,7 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
 
 /** Static coordination badge for parent rows (no looping animations). */
 function ThreadCoordinationBadge(props: {
-  readonly status: "child_needs_attention" | "waiting_on_children" | "waiting_on_pr";
+  readonly status: "child_needs_attention" | "waiting_on_children" | "waiting_on_pr" | "working";
   readonly label: string;
   readonly selected: boolean;
 }) {
@@ -1336,33 +1337,35 @@ function ThreadCoordinationBadge(props: {
       ? "exclamationmark.circle.fill"
       : status === "waiting_on_children"
         ? "clock"
-        : PullRequestGlyph.pullRequest;
+        : status === "working"
+          ? "arrow.triangle.branch"
+          : PullRequestGlyph.pullRequest;
   const bgClassName = selected
     ? "bg-user-bubble-foreground/15"
     : status === "child_needs_attention"
       ? "bg-warning-foreground/15"
-      : status === "waiting_on_children"
+      : status === "waiting_on_children" || status === "working"
         ? "bg-adaptive-sky-600-400/15"
         : "bg-foreground-muted/15";
   const textClassName = selected
     ? selectedThreadRowColors.foregroundClassName
     : status === "child_needs_attention"
       ? "text-warning-foreground"
-      : status === "waiting_on_children"
+      : status === "waiting_on_children" || status === "working"
         ? "text-adaptive-sky-600-400"
         : "text-foreground-muted";
   const tintClassName = selected
     ? selectedThreadRowColors.iconTintClassName
     : status === "child_needs_attention"
       ? "accent-warning-foreground"
-      : status === "waiting_on_children"
+      : status === "waiting_on_children" || status === "working"
         ? "accent-adaptive-sky-600-400"
         : "accent-foreground-muted";
   return (
     <View
       testID={`thread-coordination-badge-${status}`}
       className={cn(
-        "max-w-[132px] shrink flex-row items-center gap-1 rounded-md px-1.5 py-0.5",
+        "max-w-[148px] shrink flex-row items-center gap-1 rounded-md px-1.5 py-0.5",
         bgClassName,
       )}
     >
@@ -1563,8 +1566,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     props.delegatedTasks?.summary,
   );
   const coordinationStatus =
-    coordinationBadgeKind === "working" ||
-    (coveredByTasks && coordinationBadgeKind === "waiting_on_children")
+    coveredByTasks &&
+    (coordinationBadgeKind === "working" || coordinationBadgeKind === "waiting_on_children")
       ? null
       : coordinationBadgeKind;
   const hideDuplicateWaitingStatus = hidesOwnWaitingStatus(coordinationStatus, ownStatus);
@@ -1614,24 +1617,18 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             },
           )}`
         : null;
-  const attentionChildCount = Math.max(1, coordination?.attentionChildCount ?? 0);
-  const runningChildCount = coordination?.runningChildCount ?? 0;
   const coordinationBadgeLabel =
-    coordinationStatus === "child_needs_attention"
-      ? gt`${plural(
-          { count: attentionChildCount },
-          {
-            "=1": "Child needs you",
-            other: part`${{ count: attentionChildCount }} children need you`,
-          },
-        )}`
-      : coordinationStatus === "waiting_on_children"
-        ? runningChildCount > 0
-          ? gt`Waiting · ${{ count: runningChildCount }}`
-          : gt({ context: "thread status" })`Waiting`
-        : coordinationStatus === "waiting_on_pr"
-          ? gt`Waiting on PR`
-          : null;
+    coordinationStatus === "waiting_on_pr"
+      ? gt`Waiting on PR`
+      : coordinationStatus === null
+        ? null
+        : descendantActivityLabel(coordination, gt);
+  const breakdown =
+    coordinationStatus !== null && coordination && coordination.totalActiveChildCount > 0
+      ? coordination.nestedActiveCount > 0
+        ? gt`${{ direct: coordination.directActiveCount }} direct · ${{ nested: coordination.nestedActiveCount }} nested`
+        : gt`${{ direct: coordination.directActiveCount }} direct`
+      : null;
   const baseAccessibilityLabel = threadListRowAccessibilityLabel(
     {
       title: thread.title,
@@ -1649,6 +1646,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const rowAccessibilityLabel = [
     baseAccessibilityLabel,
     coordinationBadgeLabel,
+    breakdown,
     hostPressure?.title ?? null,
   ]
     .filter(Boolean)

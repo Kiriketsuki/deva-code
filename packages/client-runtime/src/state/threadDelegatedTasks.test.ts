@@ -430,6 +430,12 @@ describe("delegatedTasksCoverCoordination", () => {
 
   it("covers a pill when the tasks account for every active child", () => {
     expect(delegatedTasksCoverCoordination(coordination(2), summary(1, 1))).toBe(true);
+    expect(
+      delegatedTasksCoverCoordination(
+        { totalActiveChildCount: 2, nestedActiveCount: 1 },
+        summary(1, 1),
+      ),
+    ).toBe(false);
   });
 
   it("does not cover a pill that counts more children than the tasks", () => {

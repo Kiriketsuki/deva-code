@@ -290,12 +290,17 @@ export function delegatedTaskMapsEqual(
  * counts more children than the tasks cover, or one that needs the user, still shows.
  */
 export function delegatedTasksCoverCoordination(
-  coordination: Pick<ThreadCoordinationState, "totalActiveChildCount"> | undefined,
+  coordination:
+    | (Pick<ThreadCoordinationState, "totalActiveChildCount"> & {
+        readonly nestedActiveCount?: number | undefined;
+      })
+    | undefined,
   summary: DelegatedTaskSummary | undefined,
 ): boolean {
   return (
     summary !== undefined &&
     coordination !== undefined &&
+    (coordination.nestedActiveCount ?? 0) === 0 &&
     coordination.totalActiveChildCount <= summary.runningCount + summary.attentionCount
   );
 }

@@ -2,6 +2,9 @@ import { createChildThreadApprovalsAtom } from "@deva/client-runtime/state/threa
 import {
   delegatedTaskMapsEqual,
   resolveDelegatedTasksByParent,
+  resolveThreadCoordinationStates,
+  threadCoordinationNowAtom,
+  threadCoordinationStatesEqual,
 } from "@deva/client-runtime/state/thread-topology";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
@@ -145,6 +148,26 @@ export const delegatedTasksByParentKeyAtom = Atom.make((get) =>
   Atom.withEquality(delegatedTaskMapsEqual),
   Atom.withLabel("mobile-delegated-tasks-by-parent"),
 );
+
+const EMPTY_THREAD_COORDINATION_ATOM = Atom.make(undefined);
+const threadCoordinationByKeyAtom = Atom.family((rootKey: string) =>
+  Atom.make((get) =>
+    resolveThreadCoordinationStates(get(environmentThreadShells.quietThreadShellsAtom), {
+      rootKey,
+      now: get(threadCoordinationNowAtom),
+    }).get(rootKey),
+  ).pipe(
+    Atom.withEquality(threadCoordinationStatesEqual),
+    Atom.withLabel(`mobile-thread-coordination:${rootKey}`),
+  ),
+);
+
+export function useThreadCoordination(threadKey: string | null) {
+  return useAtomValue(
+    threadKey === null ? EMPTY_THREAD_COORDINATION_ATOM : threadCoordinationByKeyAtom(threadKey),
+  );
+}
+
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,

@@ -1654,6 +1654,43 @@ describe("thread list coordination state", () => {
     )!;
     expect(threadListRowsAreEqual(rowA, rowB)).toBe(true);
 
+    const grandchild = {
+      ...workingChild,
+      id: ThreadId.make("grandchild"),
+      hierarchyParentThreadId: workingChild.id,
+    };
+    const nestedRows = (parentTitle: string) =>
+      buildThreadListRowItems({
+        items: buildThreadListItems({
+          threads: [
+            parent,
+            { ...workingChild, title: parentTitle, settledOverride: "settled" },
+            grandchild,
+          ],
+          environmentId,
+          searchQuery: "",
+          now: NOW,
+        }).items,
+        pendingTasks: [],
+        snoozeLabelNow: NOW,
+      }).find((row) => row.key === rowA.key)!;
+    const nested = nestedRows("Intermediate");
+    expect(waitingParentItem.coordination).toMatchObject({
+      directActiveCount: 1,
+      nestedActiveCount: 0,
+    });
+    expect(nested).toMatchObject({
+      item: {
+        coordination: {
+          directActiveCount: 0,
+          nestedActiveCount: 1,
+          activeChildren: [{ depth: 2, parentTitle: "Intermediate" }],
+        },
+      },
+    });
+    expect(threadListRowsAreEqual(rowA, nested)).toBe(false);
+    expect(threadListRowsAreEqual(nested, nestedRows("Renamed"))).toBe(false);
+
     // When the child needs approval (while parent shell object reference stays identical!),
     // threadListRowsAreEqual MUST detect the coordination change.
     const layoutAttention = buildThreadListItems({
