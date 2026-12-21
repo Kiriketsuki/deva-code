@@ -38,7 +38,10 @@ export function awayAlertText(
   item: AwayAlertItem,
   titles: Readonly<Record<AwayAlertItem["kind"], string>>,
 ) {
-  return { title: titles[item.kind], body: item.body };
+  return {
+    title: item.kind === "needs-you" && item.title ? item.title : titles[item.kind],
+    body: item.body,
+  };
 }
 
 const priority = { low: 0, normal: 1, high: 2, urgent: 3 };

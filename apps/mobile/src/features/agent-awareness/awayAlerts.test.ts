@@ -67,7 +67,7 @@ describe("away notifications", () => {
     );
     expect(content).toMatchObject({
       title: "2 updates while you were away",
-      body: "Needs you: Choose a plan",
+      body: "Question: Choose a plan",
     });
     const opened: string[] = [];
     const input = {
@@ -91,7 +91,7 @@ describe("away notifications", () => {
     const content = awayNotificationContent(environment, batch, mSource, (path, kind) =>
       accept(path, kind, "away", 5100),
     );
-    expect(content).toMatchObject({ title: "Needs you", body: "Choose a plan" });
+    expect(content).toMatchObject({ title: "Question", body: "Choose a plan" });
     expect(accept("/threads/env/owner%2F1", "failure", "relay", 5400)).toBe(true);
     expect(accept("/threads/env/owner%2F1", "needs-you", "relay", 5400)).toBe(false);
     expect(accept("/threads/other/owner%2F1", "needs-you", "relay", 5400)).toBe(true);
