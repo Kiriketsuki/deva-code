@@ -115,6 +115,36 @@ export function mapSettingsSecrets(
   );
 }
 
+/** Every secret slot name in `settings`. A plain row counts too, because a save removes its slot. */
+function secretSlotNames(settings: ServerSettings): ReadonlySet<string> {
+  const names = new Set<string>();
+  mapSettingsSecrets(settings, (secret) => {
+    names.add(secret.secretName);
+    return secret;
+  });
+  return names;
+}
+
+/**
+ * The first slot that `next` adds whose name matches another slot when case is ignored, or
+ * undefined. Slot names are base64url text, and a case-insensitive file system stores two names
+ * that differ only in case as one file. So such a slot can replace or remove the secret of another.
+ */
+export function findSecretSlotCollision(
+  current: ServerSettings,
+  next: ServerSettings,
+): string | undefined {
+  const existing = secretSlotNames(current);
+  const taken = new Set([...existing].map((name) => name.toLowerCase()));
+  for (const name of secretSlotNames(next)) {
+    if (existing.has(name)) continue;
+    const key = name.toLowerCase();
+    if (taken.has(key)) return name;
+    taken.add(key);
+  }
+  return undefined;
+}
+
 /**
  * Maps each value a secret field holds, literal or reference, with the secret name of its slot.
  * Provider environment variables are left as they are.
