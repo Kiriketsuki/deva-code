@@ -172,6 +172,7 @@ import * as HandheldCompactionService from "./orchestration-v2/HandheldCompactio
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
+import * as AnswererService from "./orchestration-v2/AnswererService.ts";
 import * as ThreadConstitutionService from "./orchestration-v2/ThreadConstitutionService.ts";
 import * as GovernanceEventSink from "./orchestration-v2/GovernanceEventSink.ts";
 import * as ThreadGovernanceService from "./orchestration-v2/ThreadGovernanceService.ts";
@@ -3560,6 +3561,7 @@ const layerWsRpc = (
         const currentSessionId = currentSession.sessionId;
         const sql = yield* SqlClient.SqlClient;
         const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+        const answerers = yield* AnswererService.make;
         const threadConstitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
         const governance = yield* ThreadGovernanceService.ThreadGovernanceService;
         const governanceEvents = yield* GovernanceEventSink.GovernanceEventSink;
@@ -4281,6 +4283,7 @@ const layerWsRpc = (
             kiokuMemory.getGitSyncStatus().pipe(Effect.mapError((error) => error.toRpcError())),
           [WS_METHODS.memoryGitSync]: (input) =>
             kiokuMemory.syncGit(input).pipe(Effect.mapError((error) => error.toRpcError())),
+          [WS_METHODS.threadAnswerer]: (input) => answerers.execute(input, sessionActor),
           [WS_METHODS.threadConstitutionGet]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(threadConstitutions.get(input.threadId)),

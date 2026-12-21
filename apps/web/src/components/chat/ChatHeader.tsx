@@ -55,6 +55,10 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { ComposerTemplatePickerConfig } from "./CompactComposerControlsMenu";
 import { ChatHeaderTemplateBadge } from "./TemplatePickerControl";
+import { answererAction } from "@deva/client-runtime/state/thread-constitution";
+import { threadConstitutionEnvironment } from "~/state/threadConstitution";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { Button } from "../ui/button";
 import { ThreadConstitutionBadge } from "./ThreadConstitutionBadge";
 import { SwarmHeaderPill } from "./SwarmHeaderPill";
 
@@ -114,6 +118,29 @@ export const ChatHeader = memo(function ChatHeader({
   onOpenSwarm,
 }: ChatHeaderProps) {
   const gt = useGT();
+  const action = answererAction(constitutionSummary);
+  const runAnswerer = useAtomCommand(threadConstitutionEnvironment.answerer, {
+    reportFailure: false,
+  });
+  const handleAnswerer = async () => {
+    if (!action || !readEnvironmentScope(activeThreadEnvironmentId, AuthOrchestrationOperateScope))
+      return;
+    const result = await runAnswerer({
+      environmentId: activeThreadEnvironmentId,
+      input: { threadId: activeThreadId, action },
+    });
+    if (result._tag === "Success") {
+      if (action === "ask") onOpenThread(result.value.threadId);
+      else toastManager.add({ type: "success", title: gt`Sent to Owner` });
+    } else if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Answerer action failed`,
+        description: error instanceof Error ? error.message : gt`An error occurred.`,
+      });
+    }
+  };
   const projects = useProjects();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const iconFallbacks = useProjectIconFallbacks(activeProject, projectGroupingSettings);
@@ -488,6 +515,11 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      {isServerThread && canOperateThread && action ? (
+        <Button variant="ghost" size="sm" onClick={handleAnswerer}>
+          {action === "ask" ? gt`Ask` : gt`Hand off to Owner`}
+        </Button>
+      ) : null}
       {isServerThread && onOpenConstitution !== undefined ? (
         <ThreadConstitutionBadge
           summary={constitutionSummary}

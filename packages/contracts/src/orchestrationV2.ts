@@ -534,6 +534,10 @@ export const OrchestrationV2ThreadOpens = Schema.Struct({
 });
 export type OrchestrationV2ThreadOpens = typeof OrchestrationV2ThreadOpens.Type;
 
+const LenientThreadHierarchyRole = Schema.NullOr(ThreadHierarchyRole).pipe(
+  Schema.catchDecoding(() => Effect.succeedSome(null)),
+);
+
 // Open stats only rank search results, so a value this build cannot read (an
 // older or newer shape) becomes null instead of failing the whole thread.
 const LenientThreadOpens = Schema.NullOr(OrchestrationV2ThreadOpens).pipe(
@@ -625,7 +629,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   tags: Schema.optional(StoredThreadTags),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
-  hierarchyRole: Schema.optional(Schema.NullOr(ThreadHierarchyRole)),
+  hierarchyRole: Schema.optional(LenientThreadHierarchyRole),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
   /** Small summary of the thread role. It never carries `threadDoc` or `promptSnapshot`. */
@@ -2755,7 +2759,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   tags: Schema.optional(StoredThreadTags),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
-  hierarchyRole: Schema.optional(Schema.NullOr(ThreadHierarchyRole)),
+  hierarchyRole: Schema.optional(LenientThreadHierarchyRole),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
   /** Small summary of the thread role. It never carries `threadDoc` or `promptSnapshot`. */

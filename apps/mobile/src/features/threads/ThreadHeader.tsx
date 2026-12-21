@@ -1,3 +1,6 @@
+import { answererAction } from "@deva/client-runtime/state/thread-constitution";
+import { threadConstitutionEnvironment } from "../../state/threadConstitution";
+import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
@@ -132,6 +135,27 @@ export function ThreadHeader(props: {
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = [];
+  const openThread = useOpenLinkedThread();
+  const runAnswerer = useAtomCommand(threadConstitutionEnvironment.answerer, {
+    reportFailure: false,
+  });
+  const action = answererAction(thread?.constitutionSummary);
+  if (action && thread && canOperate) {
+    actions.push({
+      accessibilityLabel: action === "ask" ? gt`Ask` : gt`Hand off to Owner`,
+      icon: action === "ask" ? "questionmark.circle.fill" : "arrow.up.circle",
+      onPress: async () => {
+        if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+        const result = await runAnswerer({ environmentId, input: { threadId: thread.id, action } });
+        if (AsyncResult.isSuccess(result)) {
+          if (action === "ask") openThread({ environmentId, threadId: result.value.threadId });
+          else Dialog.alert(gt`Sent to Owner`);
+        } else if (AsyncResult.isFailure(result)) {
+          Dialog.alert(gt`Answerer action failed`, String(Cause.squash(result.cause)));
+        }
+      },
+    });
+  }
   if (props.hasThreadCwd) {
     actions.push({
       accessibilityLabel: filesVisible ? gt`Close files` : gt`Open files`,

@@ -643,6 +643,7 @@ export const WS_METHODS = {
   threadsMoveWorkspace: "threads.moveWorkspace",
   threadConstitutionGet: "thread.constitution.get",
   threadConstitutionUpdate: "thread.constitution.update",
+  threadAnswerer: "thread.answerer",
   threadConstitutionSyncDefault: "thread.constitution.syncDefault",
   governanceMergeAuthorize: "governance.merge.authorize",
   governanceMergeExecute: "governance.merge.execute",
@@ -979,6 +980,12 @@ const WsThreadConstitutionGetRpc = Rpc.make(WS_METHODS.threadConstitutionGet, {
 const WsThreadConstitutionUpdateRpc = Rpc.make(WS_METHODS.threadConstitutionUpdate, {
   payload: ThreadConstitutionUpdateInput,
   success: ThreadConstitutionUpdateResult,
+  error: Schema.Union([ThreadConstitutionError, EnvironmentAuthorizationError]),
+});
+
+const WsThreadAnswererRpc = Rpc.make(WS_METHODS.threadAnswerer, {
+  payload: Schema.Struct({ threadId: ThreadId, action: Schema.Literals(["ask", "handoff"]) }),
+  success: Schema.Struct({ threadId: ThreadId }),
   error: Schema.Union([ThreadConstitutionError, EnvironmentAuthorizationError]),
 });
 
@@ -3366,6 +3373,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadsMoveWorkspaceRpc,
   WsThreadConstitutionGetRpc,
   WsThreadConstitutionUpdateRpc,
+  WsThreadAnswererRpc,
   WsThreadConstitutionSyncDefaultRpc,
   ...GovernanceRpcs,
   WsProjectsWriteFileRpc,

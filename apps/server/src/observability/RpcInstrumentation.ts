@@ -318,6 +318,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.memoryGitSync]: "memory",
   [WS_METHODS.threadConstitutionGet]: "orchestration",
   [WS_METHODS.threadConstitutionUpdate]: "orchestration",
+  [WS_METHODS.threadAnswerer]: "orchestration",
   [WS_METHODS.threadConstitutionSyncDefault]: "orchestration",
   [WS_METHODS.governanceMergeAuthorize]: "governance",
   [WS_METHODS.governanceMergeExecute]: "governance",

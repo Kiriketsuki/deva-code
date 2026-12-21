@@ -281,7 +281,7 @@ const SubmitOutputTool = Tool.make("deva_submit_output", {
 const ThreadConstitutionReadTool = Tool.make("deva_thread_constitution_read", {
   ...commandTool,
   description:
-    "Read a thread's governance role, role prompt snapshot, THREAD.md document, and rendered prompt byte budget. Omit `threadId` for this thread.",
+    "Read role, prompt snapshot, THREAD.md and the rendered prompt byte budget. Omit `threadId` for this thread.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),

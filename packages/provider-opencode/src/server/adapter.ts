@@ -709,6 +709,14 @@ export function openCodePermissionRules(
   disabledSkills: ReadonlyArray<string> = [],
   skillPolicy?: McpProviderSession.McpProviderSessionSkillPolicy,
 ): PermissionRuleset {
+  if (runtimePolicy.governanceReadOnly) {
+    return [
+      { permission: "*", pattern: "*", action: "deny" },
+      ...["read", "glob", "grep", "list", "webfetch", "websearch", "deva-code_*"].map(
+        (permission) => ({ permission, pattern: "*", action: "allow" as const }),
+      ),
+    ];
+  }
   const skillAllowlistRules: PermissionRuleset =
     skillPolicy?.mode === "allowlist" && !skillPolicy.includeNativeSkills
       ? [
@@ -3761,9 +3769,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           turn: ActiveOpenCodeTurn,
           kiokuMemoryContext?: string | undefined,
         ) => {
-          const agent =
-            getModelSelectionStringOptionValue(turn.modelSelection, "agent") ??
-            (turn.runtimePolicy.interactionMode === "plan" ? "plan" : undefined);
+          const agent = turn.runtimePolicy.governanceReadOnly
+            ? "plan"
+            : (getModelSelectionStringOptionValue(turn.modelSelection, "agent") ??
+              (turn.runtimePolicy.interactionMode === "plan" ? "plan" : undefined));
           const variant = OpenCodeRuntime.openCodeVariant(turn.modelSelection);
           return {
             ...(agent === undefined ? {} : { agent }),

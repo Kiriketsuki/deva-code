@@ -379,9 +379,9 @@ describe("environmentTemplates shared helpers", () => {
       expect(Object.hasOwn(decode(base), "starterPrompt")).toBe(false);
     });
 
-    it("keeps built-in presets sparse", () => {
+    it("gives only Answerer a built-in starter prompt", () => {
       for (const template of Object.values(BUILTIN_ENVIRONMENT_TEMPLATES)) {
-        expect(Object.hasOwn(template, "starterPrompt")).toBe(false);
+        expect(Object.hasOwn(template, "starterPrompt")).toBe(template.id === "answerer");
       }
     });
 
@@ -456,6 +456,7 @@ describe("environmentTemplates shared helpers", () => {
 
 describe("template thread titles", () => {
   it.each([
+    ["answerer", "answerer", "Answerer:"],
     ["owner", "owner", "Owner:"],
     ["orchestrator", "orch", "Orch:"],
     ["coder", "build", "Build:"],
@@ -467,7 +468,8 @@ describe("template thread titles", () => {
   ] as const)("resolves %s naming defaults", (id, role, prefix) => {
     const template = BUILTIN_ENVIRONMENT_TEMPLATES[id];
     expect(resolveTemplateHierarchyRole({ template })).toBe(role);
-    const pattern = prefix + (role === "owner" ? " {{area}}" : " {{area}} · {{slug}}");
+    const pattern =
+      prefix + (role === "owner" || role === "answerer" ? " {{area}}" : " {{area}} · {{slug}}");
     expect(resolveTemplateTitlePreview({ template })).toEqual({
       prefix,
       pattern,
