@@ -456,6 +456,9 @@
   "153dca26049e2574": "Finished",
   "7bbe1621e610886a": "First updates",
   "6357d6c1062772ec": "More updates",
+  "4d3e220cd7bdce69": ["Clear all, ", ["label"]],
+  "77bd27a6bfdea965": "Marks every thread in this list as read.",
+  "cdaab21b8bdf92d7": "Clear all",
   "d39f4427827563b3": "Load more",
   "e97a2d246812a23c": "Image unavailable",
   "4349281c5fbbf97e": "Couldn't save the reaction",
@@ -729,6 +732,26 @@
   "a8fc51f0b2663813": "Snoozed thread",
   "01d4c303ea0528cd": "Unpinned thread",
   "c9d86f68f5e2e61f": "Undo",
+  "d551a86cd9b34470": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Could not clear ", ["count"], " update"],
+        "other": ["Could not clear ", ["count"], " updates"]
+      }
+    ]
+  ],
+  "a45bfa27f0a65b51": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Could not restore ", ["count"], " update"],
+        "other": ["Could not restore ", ["count"], " updates"]
+      }
+    ]
+  ],
   "dd633616606eb095": "Search labels",
   "fc859072a76ba3d6": "Search people",
   "07c70cd83e3aa30c": "Couldn't load labels",
@@ -2148,7 +2171,6 @@
   "a68b246164e32833": "Name, e.g. Work",
   "4453bd64f3953ed4": ["Config folder, e.g. ", ["path"]],
   "200b118f02777c45": "Add",
-  "5d91deb6e6c5cb88": "Ready",
   "abe5ca7213ed4daf": "DeepSeek Harness binary path",
   "6dd647ab5f06aad0": "Launch arguments",
   "22fafd391beda8f6": "DeepSeek API key",
@@ -2841,7 +2863,6 @@
   "c9b98458b4103db5": "Local LLM",
   "2817cd8f9d90912d": "Text generation",
   "8a9ebf7fadf3f569": "Deterministic",
-  "30744965b7824336": "Off",
   "0da14d5fb3117987": "Suggest only",
   "44b2e4c41804b1f2": "Auto-route",
   "6f448af7b4c3c0eb": "Gemini Decision 1",
@@ -11148,7 +11169,6 @@
   "a27f4299d30f4fd2": "Needs an answer",
   "9440a93941cd8f94": "Setting up",
   "bd285e910d8d3f7c": "Limited",
-  "81637e5d81ca080e": "Connecting",
   "290697130e4e1406": "Reconnecting",
   "ccb1bd8c7385aa66": "Loading issue",
   "dd9fcfe87ea82d44": [
@@ -12231,7 +12251,6 @@
   "7b410f5fedda57dc": "One override available",
   "1102421634a5b3df": "Budget warning",
   "ec88119e5d2dfbe2": "Global",
-  "c1899370994a56c8": "Provider",
   "843add799b088347": "font size",
   "96cc94129a2d07b1": "code",
   "6478d64cbee44450": "diffs",
@@ -12339,7 +12358,6 @@
   "b8995a7504d41b97": ["Context usage at ", ["percent"], "% of threshold"],
   "3bc1d1c7deb5125b": "Context usage",
   "a80e8d7f1b036d9c": "Tokens used",
-  "15166c1be00d83be": "Unavailable",
   "8bbc1996c7e665b1": "Threshold",
   "180a160f89d51b43": "Source",
   "353f06a88a38cba6": "Compact now",
@@ -12649,7 +12667,6 @@
   "31912589eb1c89e4": ["Set priority on ", ["label"]],
   "c0964b837665285e": "Remaining quota unknown",
   "dc2dba10a4ff852d": [["percent"], "% left"],
-  "48ccf4190b671dc7": ["Resets ", ["time"]],
   "0b324eaacf642883": "Reset unknown",
   "5ba7d03bc81695bc": "Could not update reroute",
   "b1ef1adf46d6210d": ["Allowed priorities: ", ["priorities"]],
@@ -13159,7 +13176,6 @@
   "436a67f9af336f99": "Waiting on PR",
   "f6d86e60d4084b09": [["direct"], " direct · ", ["nested"], " nested"],
   "670aeac26ee3750d": [["direct"], " direct"],
-  "70adbcda44286953": ["Needs you · ", ["count"]],
   "fdd6a5f1e20d56d1": [
     [
       "count",
@@ -13896,7 +13912,6 @@
   "b647f53a6b1b9128": "Icon",
   "c90bd09493af2694": "Could not pin thread to group",
   "ee283f879919832b": "Could not unpin thread from group",
-  "980e076b0bd7db94": "No parent",
   "9f93cd2411723c4a": "Long-press a thread. Choose More → Add to group, or More → Group if already grouped. Forks and agent-started threads join automatically. Subagents stay separate.",
   "3842b7c563d94e76": "Long-press a thread. Under More (then Organize if shown), choose Add to group or Move to group. Forks and agent-started threads join automatically. Subagents stay separate.",
   "47cd1f3aafc890ef": [
@@ -14038,6 +14053,16 @@
     ]
   ],
   "80573729671bc914": "Cancel selection",
+  "71bcac3ff597b29c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Cleared ", ["count"], " update"],
+        "other": ["Cleared ", ["count"], " updates"]
+      }
+    ]
+  ],
   "f47d10ffa0b3695e": [
     [
       "count",
@@ -14109,6 +14134,7 @@
     ]
   ],
   "892bb98d33e1ccf2": "The thread could not be marked unread.",
+  "aaaae8acf2c3fe38": "The thread could not be marked read.",
   "4c0c891c91aca1dd": "Could not mark thread unread",
   "a34a4a636f193311": [
     [

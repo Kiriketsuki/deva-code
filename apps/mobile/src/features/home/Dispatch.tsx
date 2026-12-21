@@ -7,6 +7,7 @@ import { Pressable, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { useClearAwayUpdates } from "./useClearAwayUpdates";
 import type { WorkspaceDecision, WorkspaceSummary } from "./workspaceOverview.logic";
 
 type OpenThread = (thread: EnvironmentThreadShell) => void;
@@ -111,8 +112,10 @@ function UpdateDigest(props: {
   readonly onOpen: OpenThread;
 }) {
   const gt = useGT();
+  const clearUpdates = useClearAwayUpdates();
   const [expanded, setExpanded] = useState(false);
   const [page, setPage] = useState(0);
+  const [clearing, setClearing] = useState(false);
   const count = props.updates.length;
   const pages = Math.ceil(count / PAGE_SIZE);
   const current = Math.min(page, pages - 1);
@@ -204,6 +207,25 @@ function UpdateDigest(props: {
           ) : null}
         </View>
       ) : null}
+      <View className="flex-row justify-end border-t border-border px-4">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Clear all, ${{ label }}`}
+          accessibilityHint={gt`Marks every thread in this list as read.`}
+          accessibilityState={{ disabled: clearing, busy: clearing }}
+          disabled={clearing}
+          className="min-h-11 flex-row items-center gap-1.5 active:opacity-70"
+          onPress={() => {
+            setClearing(true);
+            void clearUpdates(props.updates).finally(() => setClearing(false));
+          }}
+        >
+          <SymbolView name="checkmark" size={14} tintColorClassName="accent-primary-text" />
+          <Text textRole="label" className="font-t3-medium text-primary-text">
+            {gt`Clear all`}
+          </Text>
+        </Pressable>
+      </View>
     </View>
   );
 }
