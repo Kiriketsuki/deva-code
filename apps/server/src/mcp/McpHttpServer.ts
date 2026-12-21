@@ -109,6 +109,8 @@ import { MemoryToolkit } from "./toolkits/memory/tools.ts";
 import * as MemoryHandlers from "./toolkits/memory/handlers.ts";
 import { RoutingToolkit } from "./toolkits/routing/tools.ts";
 import * as RoutingHandlers from "./toolkits/routing/handlers.ts";
+import { HierarchyToolkit } from "./toolkits/hierarchy/tools.ts";
+import * as HierarchyHandlers from "./toolkits/hierarchy/handlers.ts";
 import { EventToolkit } from "./toolkits/events/tools.ts";
 import * as EventHandlers from "./toolkits/events/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
@@ -1189,6 +1191,7 @@ export const layerTools = Layer.mergeAll(
   layerMemoryToolkit,
   layerEventToolkit,
   layerRoutingToolkit,
+  servedToolkitRegistration(HierarchyToolkit, HierarchyHandlers.layer),
 );
 
 const enabledWhenFallbackClient = {

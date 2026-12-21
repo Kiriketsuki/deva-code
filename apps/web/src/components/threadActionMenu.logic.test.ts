@@ -34,6 +34,16 @@ const baseState: ThreadActionMenuState = {
 };
 
 describe("buildThreadActionMenuItems", () => {
+  it("offers broadcasts only on parents and locks them for readers", () => {
+    const action = (hasHierarchyChildren: boolean, canOperate: boolean) =>
+      buildThreadActionMenuItems({ ...baseState, hasHierarchyChildren, canOperate }).find(
+        (item) => item.id === "broadcast",
+      );
+    expect(action(false, true)).toBeUndefined();
+    expect(action(true, false)?.disabled).toBe(true);
+    expect(action(true, true)).toMatchObject({ label: "Broadcast to active children" });
+  });
+
   it.each([false, true])(
     "disables both lifecycle directions without permission (reversed: %s)",
     (reversed) => {

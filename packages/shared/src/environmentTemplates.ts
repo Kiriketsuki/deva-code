@@ -57,6 +57,7 @@ export const DEVA_TOOLKIT_TOOLS: Readonly<Record<DevaToolkitId, ReadonlyArray<st
     "deva_submit_output",
     "deva_thread_constitution_read",
     "deva_thread_constitution_update",
+    "deva_hierarchy_broadcast",
     "deva_governance_merge_authorize",
     "deva_governance_merge_execute",
     "deva_compaction",

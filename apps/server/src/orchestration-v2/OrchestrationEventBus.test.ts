@@ -182,6 +182,139 @@ describe("OrchestrationEventBus", () => {
     );
   });
 
+  it.effect("suppresses a broadcast echo only for the automatic parent callback", () => {
+    const recorder = makeRecordingOrchestrator();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+      const sink = yield* EventSink.EventSinkV2;
+      const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+      const sql = yield* SqlClient.SqlClient;
+      yield* bus.start();
+      const parent = ThreadId.make("owner");
+      const sourceThreadId = ThreadId.make("child");
+      const at = IsoDateTime.make(DateTime.formatIso(baseTime));
+      yield* sink.write({
+        events: [
+          threadCreatedEvent("owner", makeThread(parent, baseTime)),
+          threadCreatedEvent(
+            "child",
+            makeThread(sourceThreadId, baseTime, { hierarchyParentThreadId: parent }),
+          ),
+        ],
+      });
+      const queued = makeRun(sourceThreadId, RunId.make("queued"), baseTime);
+      yield* sink.write({ events: [runEvent("first", "run.created", queued)] });
+      yield* sql`INSERT INTO orchestration_v2_hierarchy_broadcasts VALUES('b','agent',${parent},'thread',${parent},'direct_children','queue_next_turn',0,'hash',${at},'{}')`;
+      yield* sql`INSERT INTO orchestration_v2_hierarchy_broadcast_recipients VALUES('b',${sourceThreadId},'queued',NULL,'command',${queued.id},${at})`;
+      const settle = (seconds: number) => {
+        const time = IsoDateTime.make(DateTime.formatIso(DateTime.add(baseTime, { seconds })));
+        return bus.publish({
+          type: "thread.settled",
+          sourceThreadId,
+          occurredAt: time,
+          settledAt: time,
+          busEventId: "settle" + seconds,
+        });
+      };
+      const flush = Effect.gen(function* () {
+        yield* TestClock.adjust(Duration.millis(300));
+        yield* bus.drain;
+      });
+      yield* settle(1);
+      yield* flush;
+      assert.isEmpty(recorder.dispatched);
+      assert.deepStrictEqual(
+        yield* sql`SELECT suppression_reason FROM orchestration_v2_event_deliveries WHERE status='suppressed'`,
+        [{ suppression_reason: "broadcast_echo" }],
+      );
+      const grandchild = ThreadId.make("grandchild");
+      yield* sink.write({
+        events: [
+          threadCreatedEvent(
+            "grandchild",
+            makeThread(grandchild, baseTime, { hierarchyParentThreadId: sourceThreadId }),
+          ),
+        ],
+      });
+      yield* sql`UPDATE orchestration_v2_hierarchy_broadcasts SET scope='all_descendants' WHERE broadcast_id='b'`;
+      yield* sql`INSERT INTO orchestration_v2_hierarchy_broadcast_recipients VALUES('b',${grandchild},'started',NULL,'g','grandchild-run',${at})`;
+      yield* bus.publish({
+        type: "thread.settled",
+        sourceThreadId: grandchild,
+        runId: RunId.make("grandchild-run"),
+        occurredAt: at,
+        settledAt: at,
+        busEventId: "grandchild-settle",
+      });
+      yield* sql`INSERT INTO orchestration_v2_hierarchy_broadcasts VALUES('human','user',NULL,'thread',${parent},'direct_children','queue_next_turn',0,'human',${at},'{}')`;
+      yield* sql`INSERT INTO orchestration_v2_hierarchy_broadcast_recipients VALUES('human',${sourceThreadId},'queued',NULL,'h','human-run',${at})`;
+      yield* bus.publish({
+        type: "thread.failed",
+        sourceThreadId,
+        runId: RunId.make("human-run"),
+        occurredAt: at,
+        busEventId: "human-failure",
+      });
+      yield* flush;
+      assert.isEmpty(recorder.dispatched);
+      assert.lengthOf(
+        yield* sql`SELECT 1 FROM orchestration_v2_event_deliveries WHERE suppression_reason='broadcast_echo'`,
+        3,
+      );
+      yield* bus.subscribe({
+        subscriberThreadId: parent,
+        sourceThreadId,
+        eventTypes: ["thread.settled"],
+        oneShot: true,
+        coalesceWindowMs: 10,
+      });
+      yield* settle(2);
+      yield* flush;
+      assert.strictEqual(recorder.dispatched.length, 1);
+      yield* bus.publish({
+        type: "thread.blocked",
+        sourceThreadId,
+        occurredAt: at,
+        busEventId: "blocked",
+        requestId: "question",
+        requestKind: "approval",
+      });
+      yield* flush;
+      assert.strictEqual(recorder.dispatched.length, 2);
+      const other = makeRun(
+        sourceThreadId,
+        RunId.make("later"),
+        DateTime.add(baseTime, { seconds: 3 }),
+        { ordinal: 2 },
+      );
+      yield* sink.write({ events: [runEvent("next", "run.created", other)] });
+      yield* settle(4);
+      yield* flush;
+      assert.strictEqual(recorder.dispatched.length, 3);
+      yield* sql`INSERT INTO orchestration_v2_hierarchy_broadcasts VALUES('s','agent',${parent},'thread',${parent},'direct_children','steer_active_only',0,'steer',${at},'{}')`;
+      yield* sql`INSERT INTO orchestration_v2_hierarchy_broadcast_recipients VALUES('s',${sourceThreadId},'steered',NULL,'steer',${other.id},${at})`;
+      yield* bus.publish({
+        type: "thread.failed",
+        sourceThreadId,
+        occurredAt: at,
+        busEventId: "failure",
+        runId: other.id,
+      });
+      yield* settle(5);
+      yield* flush;
+      assert.strictEqual(recorder.dispatched.length, 4);
+      assert.include(recorder.dispatched[3]!.text, "thread.failed");
+      assert.include(recorder.dispatched[3]!.text, "settled");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        OrchestrationEventBus.layer.pipe(
+          Layer.provideMerge(makeBaseInfra()),
+          Layer.provideMerge(recorder.layer),
+        ),
+      ),
+    );
+  });
   it.effect("coalesces 5 simultaneous child completions into exactly 1 parent wake turn", () => {
     const recorder = makeRecordingOrchestrator();
     return Effect.gen(function* () {

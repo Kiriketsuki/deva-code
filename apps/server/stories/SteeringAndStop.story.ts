@@ -577,10 +577,14 @@ describe("Regressions: Steering & Stop Safety", () => {
         ...steer("long update ".repeat(200), /deva_thread_read .*"itemId":"turn-item:message:/),
         Story.when(Thread.restart(t, "replacement")),
         Story.turnInterrupts(t),
-        Story.turnStarts(
-          t,
-          /worker[^\n]*\n\nupdate one\n\n[^\n]*worker[^\n]*\n\n[^\n]*deva_thread_read [^\n]*\n\nUser message:\nreplacement$/,
-        ),
+        Story.call(Provider.startTurn, {
+          threadId: t,
+          text: /^update one\n\n[^\n]*deva_thread_read [^\n]*\n\nUser message:\nreplacement$/,
+          promptText:
+            /sender_thread=thread:worker[\s\S]*update one[\s\S]*sender_thread=thread:worker[\s\S]*deva_thread_read/,
+        }),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(t)),
         Story.emit(Provider.restartPromptRecorded(t)),
         Story.emit(Provider.turnCompleted(t)),
         Story.runs(t, ["completed"]),
@@ -693,7 +697,7 @@ describe("Regressions: Steering & Stop Safety", () => {
   });
 
   it.effect(
-    "[PR #52085] refuses an agent steer into a turn waiting on a live user question",
+    "[PR #52085] refuses agent and human broadcast steers into a turn waiting on a live user question",
     () => {
       const t1 = Thread.ref("no-agent-steer-on-question");
       return story(
@@ -704,6 +708,18 @@ describe("Regressions: Steering & Stop Safety", () => {
           Thread.steer(t1, "agent nudge", {
             createdBy: "agent",
             creationSource: "mcp",
+          }),
+        ),
+        Story.rejected("OrchestratorSteerBlockedByQuestionError"),
+        Story.when(
+          Thread.steer(t1, "human broadcast", {
+            createdBy: "user",
+            creationSource: "server",
+            envelope: {
+              origin: "inter_thread",
+              relation: "parent_broadcast",
+              broadcastId: "human",
+            },
           }),
         ),
         Story.rejected("OrchestratorSteerBlockedByQuestionError"),

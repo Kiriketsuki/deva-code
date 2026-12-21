@@ -1,3 +1,4 @@
+import { sanitizeEnvelopeMetadata } from "./envelopeMetadata.ts";
 import * as Schema from "effect/Schema";
 
 import {
@@ -13,6 +14,11 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import {
+  HierarchyBroadcastId,
+  renderInheritedPolicyLines,
+  type InheritedHierarchyPolicy,
+} from "./hierarchyBroadcast.ts";
 import { canonicalJsonDigest } from "./canonicalDigest.ts";
 
 /**
@@ -30,7 +36,7 @@ export type OrchestrationV2LinkedSender = typeof OrchestrationV2LinkedSender.Typ
 export const HumanMessageChannel = Schema.Literals(["web", "mobile"]);
 export type HumanMessageChannel = typeof HumanMessageChannel.Type;
 
-export const InterThreadRelation = Schema.Literals(["parent", "child", "peer"]);
+export const InterThreadRelation = Schema.Literals(["parent", "child", "peer", "parent_broadcast"]);
 export type InterThreadRelation = typeof InterThreadRelation.Type;
 
 export const HumanMergeOverrideScope = Schema.Literals(["turn"]);
@@ -48,6 +54,7 @@ export const MessageEnvelopeInterThread = Schema.Struct({
   senderTitle: Schema.optional(Schema.String),
   senderRole: Schema.optional(Schema.String),
   relation: InterThreadRelation,
+  broadcastId: Schema.optional(HierarchyBroadcastId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
   busEventId: Schema.optional(TrimmedNonEmptyString),
 });
@@ -192,24 +199,7 @@ export type ServerSetHumanPresenceInput = typeof ServerSetHumanPresenceInput.Typ
 
 // A leading slash token with a second slash is a filesystem path, not a slash command.
 const LEADING_HUMAN_COMMAND = /^\s*(?:\/[^\s/]+(?:\s|$)|\p{Sc}[a-zA-Z0-9:_-]*[a-zA-Z](?:\s|$))/u;
-// Antigravity scans the whole prompt for `/command`, so word-joiners neutralize commands in metadata.
-const QUOTED_SLASH_COMMAND = /(?<=^|\s)\/(?=[^\s/]+(?:\s|$))/gu;
 const COLLIDING_BOUNDARY_TAG = /<(\/?deva_(?:envelope|body)\b)/gi;
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]+/g;
-
-function sanitizeEnvelopeMetadata(value: string, maxLength = 160): string {
-  const collapsed = value
-    .replace(CONTROL_CHARS, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(QUOTED_SLASH_COMMAND, "/\u2060");
-  return collapsed.length > maxLength
-    ? `${collapsed.slice(0, maxLength).toWellFormed()}...`
-    : collapsed;
-}
-
 function escapeBoundaryTags(text: string): string {
   return text.replace(COLLIDING_BOUNDARY_TAG, "&lt;$1");
 }
@@ -250,6 +240,8 @@ function formatEnvelopeLines(
       break;
     case "inter_thread": {
       const attrs = [`relation=${envelope.relation}`];
+      if (envelope.broadcastId !== undefined)
+        attrs.push(`broadcast_id=${sanitizeEnvelopeMetadata(envelope.broadcastId, 64)}`);
       if (envelope.senderThreadId !== undefined) {
         attrs.push(`sender_thread=${sanitizeEnvelopeMetadata(envelope.senderThreadId, 96)}`);
       }
@@ -294,6 +286,7 @@ export interface FormatTurnMessageWithEnvelopeInput {
   readonly envelope: MessageEnvelope;
   readonly presence?: HumanPresenceSnapshot | ThreadHumanPresenceSnapshot | null | undefined;
   readonly messageId: MessageId | string;
+  readonly inheritedPolicy?: InheritedHierarchyPolicy | "cleared" | undefined;
   readonly boundaryNonce?: string | undefined;
 }
 
@@ -310,7 +303,10 @@ export function formatTurnMessageWithEnvelopeDetails(
   input: FormatTurnMessageWithEnvelopeInput,
 ): FormattedTurnMessageWithEnvelope {
   const token = deriveBoundaryToken(input.messageId, input.boundaryNonce);
-  const envelopeLines = formatEnvelopeLines(input.envelope, input.presence);
+  const envelopeLines = [...formatEnvelopeLines(input.envelope, input.presence)];
+  if (input.inheritedPolicy === "cleared") envelopeLines.push("inherited_policy: cleared");
+  else if (input.inheritedPolicy)
+    envelopeLines.push(...renderInheritedPolicyLines(input.inheritedPolicy.entries).lines);
   const envelopeBlock = `<deva_envelope id="${token}">\n${envelopeLines.join("\n")}\n</deva_envelope>`;
   const escapedBody = escapeBoundaryTags(input.text);
 
@@ -436,6 +432,7 @@ export const OrchestrationBusEvent = Schema.Union([
     ...OrchestrationBusEventBase,
     type: Schema.Literal("thread.settled"),
     sourceThreadId: ThreadId,
+    runId: Schema.optional(RunId),
     title: Schema.optional(Schema.String),
     settledAt: IsoDateTime,
   }),
@@ -581,6 +578,7 @@ export const EventDeliveryStatus = Schema.Literals([
 export type EventDeliveryStatus = typeof EventDeliveryStatus.Type;
 
 export const EventDeliverySuppressionReason = Schema.Literals([
+  "broadcast_echo",
   "max_chain_depth",
   "ping_pong_loop",
   "subscriber_unavailable",

@@ -8,6 +8,7 @@ import {
 /** Tools that start a thread, a delegated task, a workflow run, or a scheduled run. */
 const GOVERNANCE_SPAWN_TOOLS: ReadonlySet<string> = new Set([
   "delegate_task",
+  "deva_hierarchy_broadcast",
   "deva_thread_launch",
   "deva_thread_import",
   "deva_thread_transfer",
@@ -21,6 +22,7 @@ type ToolActions = Readonly<Record<string, readonly string[]>>;
 const NON_SPAWN_ACTIONS: ToolActions = { deva_schedule: ["delete"] };
 
 const READ_ACTIONS: ToolActions = {
+  deva_hierarchy_broadcast: ["preview", "policy_get"],
   deva_thread_transfer: ["status"],
   deva_schedule: ["list"],
   deva_compaction: ["status"],
@@ -49,7 +51,10 @@ const READ_ONLY_ROLE_SELF_TOOLS: ReadonlySet<string> = new Set(["deva_thread_org
  * A linked environment sees a forwarded call as an outside client, so it cannot check that the
  * target thread descends from the caller. The gate refuses these tools for every thread caller.
  */
-const LOCAL_LINEAGE_TOOLS: ReadonlySet<string> = new Set(["deva_thread_constitution_update"]);
+const LOCAL_LINEAGE_TOOLS: ReadonlySet<string> = new Set([
+  "deva_thread_constitution_update",
+  "deva_hierarchy_broadcast",
+]);
 
 // Readonly annotations also cover notifications and rendered apps. Only inspection belongs here.
 const ANSWERER_READS: ReadonlySet<string> = new Set([
@@ -144,6 +149,17 @@ export function governanceToolRefusal(input: {
       `${toolName} is refused in a linked environment, because that environment cannot check the thread lineage. Ask the user to change it there.`,
     );
   }
+  if (
+    toolName === "deva_hierarchy_broadcast" &&
+    typeof input.params === "object" &&
+    input.params !== null &&
+    ("root" in input.params ||
+      "target" in input.params ||
+      "senderThreadId" in input.params ||
+      "threadId" in input.params ||
+      "groupId" in input.params)
+  )
+    return refusal("Hierarchy actions use only the calling thread.");
   if (hasAction(READ_ACTIONS, toolName, input.params)) return undefined;
   if (
     !authority.canSpawn &&

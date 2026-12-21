@@ -1,3 +1,4 @@
+import { openHierarchyDialog } from "../HierarchyBroadcastDialog";
 import { scopedThreadKey, scopeThreadRef } from "@deva/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/models";
 import {
@@ -20,7 +21,7 @@ import type { TimestampFormat } from "@deva/contracts/settings";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import * as Schema from "effect/Schema";
-import { useLayoutEffect, useState } from "react";
+import { Fragment, useLayoutEffect, useState } from "react";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { observeResize } from "~/lib/observeResize";
@@ -713,6 +714,31 @@ export function SidebarThreadGroup(props: {
               <T>New sub-group…</T>
             </MenuItem>
           ) : null}
+          {Array.from(new Set(members.map((member) => member.environmentId))).map((machine) => {
+            const label = destinations.find(
+              (d) => d.projectRef.environmentId === machine,
+            )?.environmentLabel;
+            const target = {
+              environmentId: machine,
+              root: { kind: "group" as const, groupId: group.id },
+              title: group.name,
+            };
+            return (
+              <Fragment key={machine}>
+                <MenuItem
+                  disabled={!props.canEdit}
+                  onClick={() => openHierarchyDialog({ ...target, mode: "broadcast" })}
+                >
+                  <T>Broadcast to active children</T>
+                  {label && <MenuItemDetail>{label}</MenuItemDetail>}
+                </MenuItem>
+                <MenuItem onClick={() => openHierarchyDialog({ ...target, mode: "policy" })}>
+                  <T>Policy for descendants</T>
+                  {label && <MenuItemDetail>{label}</MenuItemDetail>}
+                </MenuItem>
+              </Fragment>
+            );
+          })}
           {props.onViewInGraph ? (
             <MenuItem onClick={props.onViewInGraph}>
               <NetworkIcon />

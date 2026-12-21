@@ -9,6 +9,8 @@ import {
   ThreadId,
   WS_METHODS,
   type AuthEnvironmentScope,
+  type HierarchyPolicyRevisionConflict,
+  type HierarchyRequestError,
   type AuthSessionState,
   type ThreadConstitution,
   type ThreadConstitutionError,
@@ -30,6 +32,7 @@ import { layerRemoteHttpClient, type RpcSession } from "@deva/client-runtime/rpc
 import { executeAtomQuery } from "@deva/client-runtime/state/runtime";
 import { createEnvironmentSessionAtoms } from "@deva/client-runtime/state/session";
 import { createThreadConstitutionEnvironmentAtoms } from "@deva/client-runtime/state/thread-constitution";
+import { createHierarchyEnvironmentAtoms } from "@deva/client-runtime/state/hierarchy";
 import { createThreadGovernanceEnvironmentAtoms } from "@deva/client-runtime/state/thread-governance";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -101,7 +104,14 @@ export async function createConstitutionHarness(options: {
     input: ThreadConstitutionUpdateInput,
   ) => Effect.Effect<ThreadConstitutionUpdateResult, ThreadConstitutionError>;
   readonly onSyncDefault?: (input: unknown) => Effect.Effect<ThreadConstitutionUpdateResult>;
-  readonly governance?: Readonly<Record<string, (input: never) => Effect.Effect<unknown>>>;
+  readonly governance?: Readonly<
+    Record<
+      string,
+      (
+        input: never,
+      ) => Effect.Effect<unknown, HierarchyRequestError | HierarchyPolicyRevisionConflict>
+    >
+  >;
 }) {
   const scopes: ReadonlyArray<AuthEnvironmentScope> =
     options.canEdit === false
@@ -191,6 +201,7 @@ export async function createConstitutionHarness(options: {
   return {
     registry,
     constitutionEnvironment,
+    hierarchyEnvironment: createHierarchyEnvironmentAtoms(runtime),
     governanceEnvironment: createThreadGovernanceEnvironmentAtoms(runtime),
     [Symbol.dispose]: () => {
       unmountShell();

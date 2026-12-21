@@ -19,6 +19,7 @@ import { governanceToolRefusal } from "./governanceToolGate.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import { CoordinatorQueuesToolkit } from "./toolkits/coordinatorQueues/tools.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
+import { HierarchyToolkit } from "./toolkits/hierarchy/tools.ts";
 import { EventToolkit } from "./toolkits/events/tools.ts";
 import { ExternalImportToolkit } from "./toolkits/externalImport/tools.ts";
 import { HandheldCompactionToolkit } from "./toolkits/handheldCompaction/tools.ts";
@@ -46,6 +47,7 @@ const SERVED_TOOLKITS: ReadonlyArray<{ readonly tools: Readonly<Record<string, T
   CoordinatorQueuesToolkit,
   EnvironmentToolkit,
   EventToolkit,
+  HierarchyToolkit,
   ExternalImportToolkit,
   HandheldCompactionToolkit,
   HomeWidgetToolkit,
@@ -93,6 +95,25 @@ const roleAuthority = (role: GovernanceRoleId) =>
   resolveConstitutionAuthority(role, undefined, null);
 
 describe("F4 governance tool gate", () => {
+  it("restricts hierarchy writes to local callers with both permissions", () => {
+    const tool = "deva_hierarchy_broadcast";
+    assert.deepStrictEqual(Object.keys(HierarchyToolkit.tools), [tool]);
+    assert.strictEqual(DEVA_TOOL_TO_TOOLKIT[tool], "thread");
+    for (const role of ["owner", "orch", "none", "worker", "reviewer"] as const) {
+      const authority = roleAuthority(role);
+      for (const action of ["preview", "policy_get"])
+        assert.isUndefined(refused(tool, authority, { action }));
+      for (const action of ["send", "policy_set", "policy_clear"])
+        assert.strictEqual(
+          refused(tool, authority, { action }) === undefined,
+          authority.canWrite && authority.canSpawn,
+        );
+      assert.isDefined(refused(tool, authority, { action: "preview" }, true));
+      assert.isDefined(
+        refused(tool, authority, { action: "policy_get", target: { kind: "group", groupId: "g" } }),
+      );
+    }
+  });
   const writeTools = [
     "deva_governance_merge_execute",
     "deva_thread_constitution_update",

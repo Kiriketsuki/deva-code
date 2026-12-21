@@ -1,3 +1,4 @@
+import { HierarchyPolicyEditor, InheritedPolicyBanner } from "../HierarchyPolicyEditor";
 import {
   renderThreadConstitutionPrompt,
   resolveEffectiveAuthority,
@@ -393,6 +394,16 @@ export function ThreadConstitutionDrawer({
         <div className="min-h-0 flex-1 overflow-hidden">
           <ScrollArea focusRing={false}>
             <div className="flex flex-col gap-4 p-6">
+              {open && (
+                <>
+                  <InheritedPolicyBanner environmentId={environmentId} threadId={threadId} />
+                  <HierarchyPolicyEditor
+                    key={threadKey}
+                    environmentId={environmentId}
+                    target={{ kind: "thread", threadId }}
+                  />
+                </>
+              )}
               {!canEdit ? (
                 <Alert variant="info" size="compact">
                   <LockIcon aria-hidden />

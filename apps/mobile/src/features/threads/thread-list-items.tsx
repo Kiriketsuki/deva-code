@@ -1,4 +1,5 @@
 import { descendantActivityLabel } from "./descendantActivity";
+import { environmentServerConfigsAtom } from "../../state/server";
 import type { ThreadGroupRow } from "@deva/client-runtime/state/thread-groups";
 import {
   coordinationOwnStatusThread,
@@ -752,6 +753,7 @@ function ThreadGroupRail(props: {
 }
 
 const GROUP_MENU_ACTION_IDS = {
+  broadcast: "group:broadcast",
   pinSubgroup: "group:toggle-pin",
   edit: "group:edit",
   ungroup: "group:ungroup",
@@ -799,6 +801,12 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
         ]
       : []),
     {
+      id: GROUP_MENU_ACTION_IDS.broadcast,
+      title: gt`Broadcast to active children`,
+      image: "megaphone",
+      attributes: { disabled: !props.canEdit },
+    },
+    {
       id: GROUP_MENU_ACTION_IDS.edit,
       title: gt`Edit group`,
       image: "pencil",
@@ -812,6 +820,27 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
     },
   ];
   const onMenuAction = ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
+    if (nativeEvent.event === GROUP_MENU_ACTION_IDS.broadcast) {
+      const open = (environmentId: EnvironmentId) =>
+        navigation.navigate("HierarchyBroadcast", {
+          environmentId,
+          root: { kind: "group", groupId: heading.group.id },
+          title: heading.group.name,
+        });
+      const [first, ...others] = heading.environmentIds;
+      if (first && others.length === 0) open(first);
+      else {
+        const configs = appAtomRegistry.get(environmentServerConfigsAtom);
+        void Dialog.choose(
+          gt`Choose a machine`,
+          heading.environmentIds.map((id) => ({
+            text: configs.get(id)?.environment.label ?? id,
+            onPress: () => open(id),
+          })),
+        );
+      }
+      return;
+    }
     if (nativeEvent.event === GROUP_MENU_ACTION_IDS.pinSubgroup) {
       toggleSubgroupPin(heading.group, m);
     }

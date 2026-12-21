@@ -24,6 +24,10 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import * as Result from "effect/Result";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -39,6 +43,13 @@ import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as AnswererService from "./AnswererService.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import {
+  makeCapturingCodexAdapter,
+  type CapturedTurn,
+} from "../../testkit/CapturingCodexAdapter.ts";
+import { OrchestrationEffectWorkerV2 } from "./EffectWorker.ts";
+import { HierarchyPolicyService } from "./HierarchyPolicyService.ts";
+import { HierarchyBroadcastService } from "./HierarchyBroadcastService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -296,6 +307,184 @@ it.effect(
         }),
       ),
     ),
+);
+
+it.effect("retains a policy clear notice after a refused turn until the provider accepts it", () =>
+  Effect.gen(function* () {
+    const captured = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+    const base = makeCapturingCodexAdapter(captured, { modelSelection, response: "ok" });
+    const prompts: string[] = [];
+    const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
+      ...base,
+      openSession: (input) =>
+        base.openSession(input).pipe(
+          Effect.map((session) => ({
+            ...session,
+            startTurn: (turn: ProviderAdapter.ProviderAdapterTurnInput) => {
+              prompts.push(turn.message.text);
+              return prompts.length === 2
+                ? Effect.fail(
+                    new ProviderAdapter.ProviderAdapterTurnStartError({
+                      driver,
+                      threadId: turn.threadId,
+                      providerThreadId: turn.providerThread.id,
+                      runId: turn.runId,
+                      cause: "Prompt refused",
+                      refusedBeforePrompt: true,
+                    }),
+                  )
+                : session.startTurn(turn);
+            },
+          })),
+        ),
+    };
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const policies = yield* HierarchyPolicyService;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const worker = yield* OrchestrationEffectWorkerV2;
+      const parent = ThreadId.make("policy-parent");
+      const child = ThreadId.make("policy-child");
+      const projectId = ProjectId.make("policy-project");
+      for (const threadId of [parent, child]) {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-" + threadId),
+          threadId,
+          projectId,
+          title: threadId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+          ...(threadId === child ? { hierarchyParentThreadId: parent } : {}),
+        });
+      }
+      const send = Effect.fnUntraced(function* (text: string) {
+        const { run } = yield* threads.sendToThread({
+          commandId: CommandId.make(text),
+          projectId,
+          threadId: child,
+          messageId: MessageId.make(text),
+          text,
+          attachments: [],
+          mode: "auto",
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* worker.drain();
+        const terminal = yield* threads
+          .streamStoredEventsFrom({ threadId: child, afterSequence: 0, eventType: "run.updated" })
+          .pipe(
+            Stream.filterMap(({ event }) =>
+              event.type === "run.updated" &&
+              event.payload.id === run.id &&
+              (event.payload.status === "completed" || event.payload.status === "failed")
+                ? Result.succeed(event.payload.status)
+                : Result.fail(undefined),
+            ),
+            Stream.runHead,
+            Effect.map(Option.getOrThrow),
+          );
+        // The terminal event schedules checkpoint capture before the next turn can start.
+        yield* worker.drain();
+        return terminal;
+      });
+      const target = { kind: "thread", threadId: parent } as const;
+      const user = { kind: "user" } as const;
+      yield* policies.set({ target, text: "Test the change", expectedRevision: 0 }, user);
+      expect(yield* send("first")).toBe("completed");
+      yield* policies.clear({ target, expectedRevision: 1 }, user);
+      expect(yield* send("refused")).toBe("failed");
+      expect(yield* send("accepted")).toBe("completed");
+      expect(yield* send("next")).toBe("completed");
+      expect(prompts[0]).toContain("Test the change");
+      expect(prompts[1]).toContain("inherited_policy: cleared");
+      expect(prompts[2]).toContain("inherited_policy: cleared");
+      expect(prompts[3]).not.toContain("inherited_policy:");
+    }).pipe(Effect.provide(makeLayer({ adapters: [adapter] })));
+  }),
+);
+
+it.effect(
+  "dispatches a queued broadcast through the real orchestrator and refuses a stale steer",
+  () =>
+    Effect.gen(function* () {
+      const broadcasts = yield* HierarchyBroadcastService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = ThreadId.make("parent");
+      const child = ThreadId.make("child");
+      for (const threadId of [parent, child]) {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-" + threadId),
+          threadId,
+          projectId: ProjectId.make("project"),
+          title: threadId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+          ...(threadId === child ? { hierarchyParentThreadId: parent } : {}),
+        });
+      }
+      const request = {
+        root: { kind: "thread", threadId: parent },
+        delivery: "queue_next_turn",
+        scope: "direct_children",
+        text: "Check the code",
+        broadcastId: "test",
+        includeSettled: false,
+      } as const;
+      const actor = { kind: "agent", threadId: parent } as const;
+      const first = yield* broadcasts.send(request, actor);
+      expect(first.outcomes).toHaveLength(1);
+      expect((yield* broadcasts.send(request, actor)).replayed).toBe(true);
+      const projection = yield* orchestrator.getThreadProjection(child);
+      expect(projection.runs).toHaveLength(1);
+      expect(projection.messages[0]?.envelope).toMatchObject({
+        relation: "parent_broadcast",
+        broadcastId: "test",
+        senderThreadId: parent,
+      });
+      const run = projection.runs[0]!;
+      const completedAt = yield* DateTime.now;
+      const sink = yield* EventSink.EventSinkV2;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("complete"),
+            type: "run.updated",
+            threadId: child,
+            runId: run.id,
+            occurredAt: completedAt,
+            payload: { ...run, status: "completed", completedAt },
+          },
+        ],
+      });
+      const stale = yield* Effect.result(
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("late"),
+          messageId: MessageId.make("late"),
+          threadId: child,
+          text: "Stale",
+          createdBy: "agent",
+          creationSource: "mcp",
+          attachments: [],
+          envelope: { origin: "inter_thread", relation: "parent_broadcast", broadcastId: "late" },
+          dispatchMode: { type: "steer_active", targetRunId: run.id },
+        }),
+      );
+      expect(stale._tag).toBe("Failure");
+      expect((yield* orchestrator.getThreadProjection(child)).runs).toHaveLength(1);
+    }).pipe(Effect.provide(makeLayer())),
 );
 
 it("stamps authoritative provenance on commands that create threads or messages", () => {

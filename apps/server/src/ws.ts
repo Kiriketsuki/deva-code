@@ -44,6 +44,10 @@ import * as Stream from "effect/Stream";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
 import { subscribeChatGptHandoff } from "./provider/CodexChatGptHandoff.ts";
 import {
+  HierarchyRequestError,
+  HierarchyPolicyRevisionConflict,
+  HierarchyBroadcastConflict,
+  HierarchyCapabilityDenied,
   AgentToolsListError,
   GitCommandError,
   OrchestrationDispatchCommandError,
@@ -174,6 +178,8 @@ import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as AnswererService from "./orchestration-v2/AnswererService.ts";
+import * as HierarchyBroadcastService from "./orchestration-v2/HierarchyBroadcastService.ts";
+import * as HierarchyPolicyService from "./orchestration-v2/HierarchyPolicyService.ts";
 import * as ThreadConstitutionService from "./orchestration-v2/ThreadConstitutionService.ts";
 import * as GovernanceEventSink from "./orchestration-v2/GovernanceEventSink.ts";
 import * as ThreadGovernanceService from "./orchestration-v2/ThreadGovernanceService.ts";
@@ -360,6 +366,19 @@ import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import { requestUrl } from "./requestUrl.ts";
 
+const isHierarchyError = Schema.is(
+  Schema.Union([
+    HierarchyPolicyRevisionConflict,
+    HierarchyBroadcastConflict,
+    HierarchyCapabilityDenied,
+  ]),
+);
+const mapHierarchyError = (error: unknown) =>
+  isHierarchyError(error)
+    ? error
+    : new HierarchyRequestError({
+        message: "Could not complete the hierarchy request. Please try again.",
+      });
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
 const isProviderUploadFeedbackError = Schema.is(ProviderUploadFeedbackError);
 const isOrchestratorThreadAlreadyExistsError = Schema.is(
@@ -3568,6 +3587,8 @@ const layerWsRpc = (
         const sql = yield* SqlClient.SqlClient;
         const threadManagement = yield* ThreadManagementService.ThreadManagementService;
         const answerers = yield* AnswererService.make;
+        const broadcasts = yield* HierarchyBroadcastService.HierarchyBroadcastService;
+        const policies = yield* HierarchyPolicyService.HierarchyPolicyService;
         const threadConstitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
         const governance = yield* ThreadGovernanceService.ThreadGovernanceService;
         const governanceEvents = yield* GovernanceEventSink.GovernanceEventSink;
@@ -3575,6 +3596,15 @@ const layerWsRpc = (
         const sessionActor = isHumanWsSessionSubject(currentSession.subject)
           ? ({ kind: "user" } as const)
           : ({ kind: "agent" } as const);
+        // Hierarchy services bind an agent actor to its thread. A non-human socket has no thread.
+        const hierarchyActor: Effect.Effect<{ readonly kind: "user" }, HierarchyCapabilityDenied> =
+          sessionActor.kind === "user"
+            ? Effect.succeed(sessionActor)
+            : Effect.fail(
+                new HierarchyCapabilityDenied({
+                  message: "Only a signed-in person can broadcast or change policies here.",
+                }),
+              );
         const intakeContext = yield* Effect.context<
           | ThreadManagementService.ThreadManagementService
           | ThreadLaunchService.ThreadLaunchService
@@ -4292,6 +4322,30 @@ const layerWsRpc = (
           [WS_METHODS.memoryGitSync]: (input) =>
             kiokuMemory.syncGit(input).pipe(Effect.mapError((error) => error.toRpcError())),
           [WS_METHODS.threadAnswerer]: (input) => answerers.execute(input, sessionActor),
+          [WS_METHODS.hierarchyBroadcastPreview]: (input) =>
+            hierarchyActor.pipe(
+              Effect.flatMap((actor) => broadcasts.preview(input, actor)),
+              Effect.mapError(mapHierarchyError),
+            ),
+          [WS_METHODS.hierarchyBroadcastSend]: (input) =>
+            hierarchyActor.pipe(
+              Effect.flatMap((actor) => broadcasts.send(input, actor)),
+              Effect.mapError(mapHierarchyError),
+            ),
+          [WS_METHODS.hierarchyPolicyRead]: (input) =>
+            policies.read(input.target).pipe(Effect.mapError(mapHierarchyError)),
+          [WS_METHODS.hierarchyPolicyInherited]: (input) =>
+            policies.inheritedFor(input.threadId).pipe(Effect.mapError(mapHierarchyError)),
+          [WS_METHODS.hierarchyPolicySet]: (input) =>
+            hierarchyActor.pipe(
+              Effect.flatMap((actor) => policies.set(input, actor)),
+              Effect.mapError(mapHierarchyError),
+            ),
+          [WS_METHODS.hierarchyPolicyClear]: (input) =>
+            hierarchyActor.pipe(
+              Effect.flatMap((actor) => policies.clear(input, actor)),
+              Effect.mapError(mapHierarchyError),
+            ),
           [WS_METHODS.threadConstitutionGet]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(threadConstitutions.get(input.threadId)),

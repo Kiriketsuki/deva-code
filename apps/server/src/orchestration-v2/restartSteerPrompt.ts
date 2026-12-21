@@ -13,10 +13,12 @@ import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import * as HumanPresenceService from "./HumanPresenceService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import type { HierarchyPolicyService } from "./HierarchyPolicyService.ts";
 import { isProviderCommand } from "./runOutput.ts";
 
 export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSteerPrompt")(
   function* (input: {
+    readonly hierarchyPolicy?: HierarchyPolicyService["Service"] | undefined;
     readonly attempt: OrchestrationV2RunAttempt;
     readonly attempts: ReadonlyArray<OrchestrationV2RunAttempt>;
     readonly providerMessage: OrchestrationV2ConversationMessage;
@@ -77,8 +79,18 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
         envelopePrefixLength: 0,
         promptAttachments: providerMessage.attachments,
         carriedSteerMessageIds: [],
+        policyAccepted: undefined,
       };
     }
+    const policy =
+      input.hierarchyPolicy === undefined
+        ? undefined
+        : yield* input.hierarchyPolicy.forProvider(providerMessage.threadId).pipe(
+            Effect.tapError((error) =>
+              Effect.logWarning("Could not read inherited policy.", error),
+            ),
+            Effect.orElseSucceed(() => undefined),
+          );
     let envelopePrefixLength = 0;
     const parts: Array<string> = [];
     let offset = 0;
@@ -91,6 +103,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
       const messageId = "messageId" in part ? part.messageId : part.id;
       const formatted = formatTurnMessageWithEnvelopeDetails({
         text: body,
+        inheritedPolicy: index === promptMessages.length - 1 ? policy?.inheritedPolicy : undefined,
         envelope: resolveMessageEnvelope(part),
         presence,
         messageId,
@@ -112,6 +125,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
       promptText,
       envelopePrefixLength,
       promptAttachments,
+      policyAccepted: policy?.accepted,
       carriedSteerMessageIds: carriedSteers.map((steer) => steer.messageId),
     };
   },

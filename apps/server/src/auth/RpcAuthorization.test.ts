@@ -80,6 +80,23 @@ describe("RPC authorization scopes", () => {
     );
   });
 
+  it("lets readers preview broadcasts but reserves delivery and policy changes for operators", () => {
+    for (const method of [
+      WS_METHODS.hierarchyBroadcastPreview,
+      WS_METHODS.hierarchyPolicyRead,
+      WS_METHODS.hierarchyPolicyInherited,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
+    }
+    for (const method of [
+      WS_METHODS.hierarchyBroadcastSend,
+      WS_METHODS.hierarchyPolicySet,
+      WS_METHODS.hierarchyPolicyClear,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+    }
+  });
+
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {
     for (const method of [
       WS_METHODS.scheduledTasksListWebhookDeliveries,

@@ -529,6 +529,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "event-list",
   ),
   deva_route_status: tool(["Check", "Checking", "Checked", "routing status"], "event-list"),
+  deva_hierarchy_broadcast: tool(["Use", "Using", "Used", "hierarchy directives"], "thread-update"),
   deva_events: tool(["Use", "Using", "Used", "event subscriptions"], "event-list"),
   deva_events_subscribe: tool(
     ["Subscribe", "Subscribing", "Subscribed", "to orchestration events"],

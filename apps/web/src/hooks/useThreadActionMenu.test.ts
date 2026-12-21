@@ -18,6 +18,8 @@ function deferred<T>() {
 }
 
 const state = vi.hoisted(() => ({
+  broadcast: vi.fn(),
+  childEnvironment: null as string | null,
   granted: new Set<string>(),
   effects: [] as string[],
   latestRun: null as { readonly status: string; readonly completedAt: string | null } | null,
@@ -50,6 +52,7 @@ vi.mock("gt-react", async (importOriginal) => {
 vi.mock("../components/customSnoozeDialogStore", () => ({
   requestCustomSnooze: async () => ({ snoozedUntil: "2099-01-02T00:00:00Z" }),
 }));
+vi.mock("../components/HierarchyBroadcastDialog", () => ({ openHierarchyDialog: state.broadcast }));
 vi.mock("../components/ThreadGroupDialog", () => ({
   joinableGroups: () => [],
   openThreadGroupDialog: vi.fn(),
@@ -82,7 +85,10 @@ vi.mock("../state/entities", () => ({
   readEnvironmentSettings: () => null,
   readEnvironmentSupportsSettlePolicy: () => true,
   readEnvironmentSupportsThreadTopology: () => false,
-  readThreadShells: () => [],
+  readThreadShells: () =>
+    state.childEnvironment
+      ? [{ environmentId: state.childEnvironment, id: "child", hierarchyParentThreadId: "thread" }]
+      : [],
   readThreadShell: () => ({
     id: "thread",
     environmentId: "secondary",
@@ -229,6 +235,8 @@ const createMenu = (options: { readonly onFind?: (threadRef: typeof target) => v
   });
 
 beforeEach(() => {
+  state.broadcast.mockClear();
+  state.childEnvironment = null;
   state.granted = new Set(["primary"]);
   state.effects = [];
   state.latestRun = null;
@@ -241,6 +249,23 @@ beforeEach(() => {
 });
 
 describe("thread menu permissions", () => {
+  it("limits child discovery and delivery to the selected machine", async () => {
+    state.granted.add("secondary");
+    state.childEnvironment = "primary";
+    const menu = createMenu();
+    expect(menu.readMenu()?.items.some((item) => item.id === "broadcast")).toBe(false);
+    state.childEnvironment = "secondary";
+    const parent = menu.readMenu()!;
+    expect(parent.items.some((item) => item.id === "broadcast")).toBe(true);
+    await parent.run("broadcast");
+    expect(state.broadcast).toHaveBeenCalledWith({
+      mode: "broadcast",
+      environmentId: target.environmentId,
+      root: { kind: "thread", threadId: target.threadId },
+      title: "Thread",
+    });
+  });
+
   it.each(["delete"] as const)("%s rechecks after the native menu closes", async (action) => {
     state.granted.add("secondary");
     const choice = deferred<ThreadActionMenuId | null>();
