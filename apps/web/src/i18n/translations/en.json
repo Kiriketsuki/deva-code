@@ -9753,6 +9753,20 @@
     ["url"],
     ". The Owner's main merge grant is back to human only."
   ],
+  "9c6d051dc859a268": "Could not complete the merge request.",
+  "c6498c97c9da5ec4": ["Owner wants to merge PR #", ["number"], " into ", ["branch"]],
+  "ef2103d6d0909dc9": [["lines"], " changed lines"],
+  "6e963b16129a0934": [
+    ["lines"],
+    " changed lines · ",
+    ["passed"],
+    "/",
+    ["total"],
+    " checks passing"
+  ],
+  "bce0c83baa62d691": "Approve once",
+  "af8030f8844a058d": "Switch to Autonomous",
+  "b3b64259d6648e1d": "Decline",
   "e54b32133412a84d": "Reseeding fresh context…",
   "c467b81b91f72ca8": "Paused for pre-compaction review",
   "85a33b91b2be861b": "Preparing pre-compaction checklist…",
@@ -10146,21 +10160,23 @@
   "88c91fd12cf0f7d7": "Choose editor",
   "d31c34d173692f9e": "Human only",
   "850fa3b5ae467420": "Standard",
+  "c1b9323855d72854": "Autonomous",
   "329e16bc379d5263": "Strict",
   "85c2d61fe802c994": "Only a human merges into the default branch.",
-  "56b4c24024b7730d": [
+  "21d734b73fec4b21": "The Owner can merge without asking you when the selected requirements pass.",
+  "57de625e222297b9": [
     "At most ",
     ["lines"],
     " changed lines and ",
     ["merges"],
-    " automatic merges a day. Non-doc diffs must change tests. All 5 invariants must pass."
+    " automatic merges a day. Code changes must include tests. CI, coverage and independent review must pass."
   ],
-  "a6bb6003e6d840de": [
+  "76ee2c3893657e31": [
     "At most ",
     ["lines"],
     " changed lines and ",
     ["merges"],
-    " automatic merges a day. All 5 invariants must pass."
+    " automatic merges a day. CI, coverage and independent review must pass."
   ],
   "99ceceeceaa95d5a": "Could not check branch protection.",
   "d16869af9542c9a5": "Could not load approvals.",
@@ -10169,13 +10185,22 @@
   "a542fb9f1bf0b2ca": ["Merged into ", ["branch"]],
   "68bdd0f679d7461c": "The server did not merge the pull request.",
   "8ebbb5ca72092d29": "Could not merge the pull request.",
-  "531c6f4d636ccd18": "Main merge",
-  "40342ad7a192e4ce": "Main merge preset",
+  "6843c9c91d7ce26e": "Owner main-branch merge policy",
+  "de25b24e8b2b20cc": "Who can merge to main",
+  "12ca18fac6124234": "CI checks passing",
+  "173664703f17542b": "Clean & mergeable",
+  "14d4f07e127bd0cd": "Require review approval",
+  "6d765e3ba1f51095": "Require coverage report",
+  "7bf6939341fdfb10": "Line limit",
+  "89a5c7b33d832dbd": "Daily merge limit",
+  "51b7a4502718bb66": "Unlimited",
   "6d376cdc42e25056": "Approved",
   "1ddb3bcfa4532444": "Pending",
-  "8fb1e10d9cdad07d": "Main merge",
-  "a0d9918859bb4170": "Merge preset",
-  "264565e0a1e834c0": "These gates verify required checks, protected paths, the test ratchet, and an independent diff review. They do not prove the business logic is correct.",
+  "8b71d308c307d6f8": "Owner main-branch merge policy",
+  "2ebd478b68898965": "Who can merge to main",
+  "65eedc59d3072943": "The Owner can merge without human approval. Each merge targets the exact commit and appears in the audit log.",
+  "230552c5c48d90f2": "Turn this off to allow merges without passing CI checks.",
+  "9f5e0a0559fcb8e7": "These rules also protect sensitive files and prevent test coverage from falling. They do not prove the business logic is correct.",
   "facee3f6d325164a": [
     {
       "i": 1,
@@ -11598,6 +11623,7 @@
   "18617c48ad63b6fb": "Fork from the last response",
   "cdba0f49a3696806": "Start a fresh session; earlier messages stay visible",
   "6f2d2f7423e01ea0": "Pause to curate a handoff checklist and reseed a fresh context window",
+  "c01d6906b4faff0f": "Allow merges for this turn only",
   "5b64e8bec77304dd": "Run provider command",
   "e9be2b28ba668425": [["scope"], " skill"],
   "574819fc38a37ad1": "Run provider skill",
@@ -12700,7 +12726,7 @@
     },
     " has GitHub branch protection."
   ],
-  "29028939ed61c57f": "Cascade approvals",
+  "e25d5b509bfd5c0f": "Merge requests",
   "d09ef5a76f8d24ff": "No merge waits on this Owner.",
   "3fd2ba2286086234": "Approve",
   "1903d5b0dcab4d0d": "Reject",
@@ -23647,6 +23673,8 @@
   "c9dfe145a351c5d0": "Home Screen widget",
   "a789f67e42c92e5d": "Home Screen widgets aren't supported on this platform. The next version of the Deva Code phone app can add this widget.",
   "1d39176684bf17b3": "Couldn't insert skill instructions. Choose a complete, readable local skill file.",
+  "7044bd08aaeec2c5": "Merge allowed (this turn)",
+  "6b13cad327e94f19": "Allow merge",
   "215ec8bfe5df602c": "Still inserting skill instructions into this message.",
   "3f03e263cdc77407": "Send again once they appear in the draft.",
   "b782e83d7a9d58a7": "Use one right panel width in every thread. When off, each thread keeps its own width.",

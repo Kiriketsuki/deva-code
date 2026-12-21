@@ -17,6 +17,10 @@ import {
 } from "@deva/client-runtime/state/thread-governance";
 import {
   renderThreadConstitutionPrompt,
+  renderEffectiveAuthorityHeader,
+  buildMainMergeGrant,
+  resolveMainMergeGrant,
+  type MainMergeGrantInput,
   THREAD_CONSTITUTION_HARD_MAX_BYTES,
   type ScopedThreadRef,
   type ThreadConstitution,
@@ -25,7 +29,7 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { use, useEffect, useState } from "react";
-import { Platform, ScrollView, View } from "react-native";
+import { Platform, ScrollView, View, Switch } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
@@ -63,9 +67,11 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const canEdit = useAtomValue(threadConstitutionEnvironment.update.permissionAtom(environmentId));
   const update = useAtomCommand(threadConstitutionEnvironment.update, { reportFailure: false });
-  const [edits, setEdits] = useState<{ base: ThreadConstitution; draft: ConstitutionDraft } | null>(
-    null,
-  );
+  const [edits, setEdits] = useState<{
+    base: ThreadConstitution;
+    draft: ConstitutionDraft;
+    grant?: MainMergeGrantInput;
+  } | null>(null);
   const [saving, setSaving] = useState(false);
   const [reloadIndex, setReloadIndex] = useState(0);
   const [loadedIndex, setLoadedIndex] = useState<number | null>(null);
@@ -103,10 +109,27 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
   const original = edits?.base ?? cached;
   const base = constitutionDraftFrom(original);
   const draft = edits?.draft ?? base;
-  const dirty = isConstitutionDraftDirty(base, draft);
+  const dirty = isConstitutionDraftDirty(base, draft) || edits?.grant !== undefined;
+  const grant = edits?.grant
+    ? resolveMainMergeGrant(edits.grant, { updatedAt: edits.base.updatedAt, updatedBy: "preview" })
+    : (original?.mainMergeGrant ?? null);
+  const preset = grant?.preset ?? "human_only";
+  const limits = buildMainMergeGrant(preset, {
+    updatedAt: "1970-01-01T00:00:00.000Z",
+    updatedBy: "preview",
+  });
+  const presets = {
+    human_only: gt`Human only`,
+    standard: gt`Standard`,
+    strict: gt`Strict`,
+    autonomous: gt`Autonomous`,
+  };
+  const changeGrant = (next: MainMergeGrantInput) => {
+    if (original && editable) setEdits({ base: original, draft, grant: next });
+  };
   const editable = canEdit && original !== null && !loading && !saving;
   const change = (patch: Partial<ConstitutionDraft>) => {
-    if (editable && original) setEdits({ base: original, draft: { ...draft, ...patch } });
+    if (editable && original) setEdits({ ...edits, base: original, draft: { ...draft, ...patch } });
   };
   const roles = listSelectableRoles(settings);
   const roleKey = selectableRoleKey(draft.threadRole, draft.customRoleId);
@@ -122,18 +145,16 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
   const promptSnapshot = isRoleSelectionChanged(base, draft)
     ? resolveCurrentDefaultPrompt(draft, settings)
     : draft.promptSnapshot;
-  const rendered = renderThreadConstitutionPrompt(
-    {
-      threadRole: draft.threadRole,
-      ...(draft.customRoleId === undefined ? {} : { customRoleId: draft.customRoleId }),
-      ...(draft.ownerScope === null ? {} : { ownerScope: draft.ownerScope }),
-      stakeholders: draft.stakeholders,
-      mainMergeGrant: original?.mainMergeGrant ?? null,
-      promptSnapshot,
-      threadDoc: draft.threadDoc,
-    },
-    { customRole: customRole ?? null },
-  );
+  const preview = {
+    threadRole: draft.threadRole,
+    ...(draft.customRoleId === undefined ? {} : { customRoleId: draft.customRoleId }),
+    ...(draft.ownerScope === null ? {} : { ownerScope: draft.ownerScope }),
+    stakeholders: draft.stakeholders,
+    mainMergeGrant: grant,
+    promptSnapshot,
+    threadDoc: draft.threadDoc,
+  };
+  const rendered = renderThreadConstitutionPrompt(preview, { customRole: customRole ?? null });
   const save = async () => {
     if (!editable || !original || !dirty || conflict) return;
     setSaving(true);
@@ -144,6 +165,7 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
         threadId,
         expectedRevision: original.revision,
         ...buildConstitutionPatch(base, draft),
+        ...(edits?.grant ? { mainMergeGrant: edits.grant } : {}),
       },
     });
     setSaving(false);
@@ -202,6 +224,79 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
               <Text className="shrink text-base text-foreground-muted">{roleName}</Text>
             </View>
           </Menu>
+          {original.threadRole === "owner" ? (
+            <>
+              <Text className="font-t3-semibold text-foreground">{gt`Owner main-branch merge policy`}</Text>
+              <Text>{gt`Who can merge to main`}</Text>
+              <View className="flex-row flex-wrap gap-2">
+                {(["human_only", "standard", "strict", "autonomous"] as const).map((option) => (
+                  <Button
+                    key={option}
+                    label={presets[option]}
+                    size="compact"
+                    disabled={!editable || preset === option}
+                    onPress={() => changeGrant({ preset: option })}
+                  />
+                ))}
+              </View>
+              <Text className="text-sm text-foreground-muted">
+                {preset === "human_only"
+                  ? gt`A human approves each merge.`
+                  : preset === "autonomous"
+                    ? gt`The Owner can merge without asking you. Each merge targets the exact commit and appears in the audit log.`
+                    : limits.requireTestsForNonDoc
+                      ? gt`At most ${{ lines: String(limits.maxChangedLines) }} changed lines and ${{ merges: String(limits.maxAutoMergesPerDay) }} automatic merges a day. Code changes must include tests. CI, coverage and independent review must pass.`
+                      : gt`At most ${{ lines: String(limits.maxChangedLines) }} changed lines and ${{ merges: String(limits.maxAutoMergesPerDay) }} automatic merges a day. CI, coverage and independent review must pass.`}
+              </Text>
+              {grant?.preset === "autonomous" ? (
+                <>
+                  {(
+                    [
+                      ["requireChecksPassing", gt`CI checks passing`],
+                      ["requireCleanMergeable", gt`Clean & mergeable`],
+                      ["requireReviewApproval", gt`Require review approval`],
+                      ["requireCoverageArtifact", gt`Require coverage report`],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <View className="flex-row items-center justify-between" key={key}>
+                      <Text>{label}</Text>
+                      <Switch
+                        accessibilityLabel={label}
+                        disabled={!editable}
+                        value={grant[key]}
+                        onValueChange={(value) => changeGrant({ ...grant, [key]: value })}
+                      />
+                    </View>
+                  ))}
+                  {(
+                    [
+                      ["maxChangedLines", gt`Line limit`],
+                      ["maxAutoMergesPerDay", gt`Daily merge limit`],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <View key={key}>
+                      <Text>{label}</Text>
+                      <TextInput
+                        editable={editable}
+                        accessibilityLabel={label}
+                        keyboardType="number-pad"
+                        placeholder={gt`Unlimited`}
+                        value={String(grant[key] ?? "")}
+                        onChangeText={(value) => {
+                          if (/^[0-9]*$/.test(value) && Number.isSafeInteger(Number(value)))
+                            changeGrant({ ...grant, [key]: value === "" ? null : Number(value) });
+                        }}
+                      />
+                    </View>
+                  ))}
+                </>
+              ) : null}
+              <Text className="font-t3-semibold text-foreground">{gt`Effective authority`}</Text>
+              <Text selectable className="text-xs text-foreground-secondary">
+                {renderEffectiveAuthorityHeader(preview, customRole)}
+              </Text>
+            </>
+          ) : null}
           {promptSnapshot ? (
             <Text selectable className="text-sm text-foreground-secondary">
               {promptSnapshot}

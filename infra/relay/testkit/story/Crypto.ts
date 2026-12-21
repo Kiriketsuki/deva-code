@@ -229,13 +229,13 @@ export const signLinkProof = (input: {
       endpoint: input.endpoint ?? {
         httpBaseUrl: managedTunnelsEnabled
           ? `https://${input.host.environmentId}.${TEST_TUNNEL_DOMAIN}`
-          : "http://127.0.0.1:3773",
+          : "http://127.0.0.1:3783",
         wsBaseUrl: managedTunnelsEnabled
           ? `wss://${input.host.environmentId}.${TEST_TUNNEL_DOMAIN}`
-          : "ws://127.0.0.1:3773",
+          : "ws://127.0.0.1:3783",
         providerKind: managedTunnelsEnabled ? "cloudflare_tunnel" : "manual",
       },
-      origin: input.origin ?? { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+      origin: input.origin ?? { localHttpHost: "127.0.0.1", localHttpPort: 3783 },
       scopes,
     },
     { typ: RELAY_LINK_PROOF_TYP },

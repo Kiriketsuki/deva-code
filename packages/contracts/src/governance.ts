@@ -48,7 +48,12 @@ export function resolveStrictestOrchMergeMode(
     : "report_to_owner";
 }
 
-export const MainMergeGrantPreset = Schema.Literals(["human_only", "standard", "strict"]);
+export const MainMergeGrantPreset = Schema.Literals([
+  "human_only",
+  "standard",
+  "strict",
+  "autonomous",
+]);
 export type MainMergeGrantPreset = typeof MainMergeGrantPreset.Type;
 
 /**
@@ -73,7 +78,7 @@ export type MainMergeInvariant = (typeof MAIN_MERGE_INVARIANTS)[number];
 /**
  * CI, lint, type and coverage configuration, CI scripts, and the role, policy, gate and migration
  * files. A pattern without a slash matches the file name at any depth. Matching ignores case.
- * The gate unions this list with each grant, so a grant stored before a new entry still gets it.
+ * Standard and Strict always include these paths, even for grants saved before a path was added.
  */
 export const DEFAULT_MAIN_MERGE_PROTECTED_PATHS: ReadonlyArray<string> = [
   ".github/**",
@@ -109,8 +114,12 @@ export const DEFAULT_MAIN_MERGE_PROTECTED_PATHS: ReadonlyArray<string> = [
 
 export const MainMergeGrant = Schema.Struct({
   preset: MainMergeGrantPreset,
-  maxChangedLines: NonNegativeInt,
-  maxAutoMergesPerDay: NonNegativeInt,
+  maxChangedLines: Schema.NullOr(NonNegativeInt),
+  maxAutoMergesPerDay: Schema.NullOr(NonNegativeInt),
+  requireChecksPassing: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  requireCleanMergeable: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  requireReviewApproval: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  requireCoverageArtifact: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   requireTestsForNonDoc: Schema.Boolean,
   allowedCheckAppIds: Schema.Array(NonNegativeInt),
   protectedPaths: Schema.Array(Schema.String),
@@ -122,8 +131,12 @@ export type MainMergeGrant = typeof MainMergeGrant.Type;
 /** A client asks for a preset and may narrow it. The server stamps `updatedAt` and `updatedBy`. */
 export const MainMergeGrantInput = Schema.Struct({
   preset: MainMergeGrantPreset,
-  maxChangedLines: Schema.optional(NonNegativeInt),
-  maxAutoMergesPerDay: Schema.optional(NonNegativeInt),
+  maxChangedLines: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  maxAutoMergesPerDay: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  requireChecksPassing: Schema.optional(Schema.Boolean),
+  requireCleanMergeable: Schema.optional(Schema.Boolean),
+  requireReviewApproval: Schema.optional(Schema.Boolean),
+  requireCoverageArtifact: Schema.optional(Schema.Boolean),
   requireTestsForNonDoc: Schema.optional(Schema.Boolean),
   allowedCheckAppIds: Schema.optional(Schema.Array(NonNegativeInt)),
   protectedPaths: Schema.optional(Schema.Array(Schema.String)),
@@ -134,12 +147,28 @@ type MainMergeGrantLimits = Omit<MainMergeGrant, "updatedAt" | "updatedBy">;
 
 const MAIN_MERGE_GRANT_PRESET_LIMITS: Readonly<Record<MainMergeGrantPreset, MainMergeGrantLimits>> =
   {
+    autonomous: {
+      preset: "autonomous",
+      maxChangedLines: null,
+      maxAutoMergesPerDay: null,
+      requireTestsForNonDoc: false,
+      requireChecksPassing: true,
+      requireCleanMergeable: true,
+      requireReviewApproval: false,
+      requireCoverageArtifact: false,
+      allowedCheckAppIds: [],
+      protectedPaths: [],
+    },
     human_only: {
       preset: "human_only",
       maxChangedLines: NonNegativeInt.make(0),
       maxAutoMergesPerDay: NonNegativeInt.make(0),
       requireTestsForNonDoc: true,
       allowedCheckAppIds: [],
+      requireChecksPassing: true,
+      requireCleanMergeable: true,
+      requireReviewApproval: true,
+      requireCoverageArtifact: true,
       protectedPaths: DEFAULT_MAIN_MERGE_PROTECTED_PATHS,
     },
     standard: {
@@ -148,6 +177,10 @@ const MAIN_MERGE_GRANT_PRESET_LIMITS: Readonly<Record<MainMergeGrantPreset, Main
       maxAutoMergesPerDay: NonNegativeInt.make(3),
       requireTestsForNonDoc: false,
       allowedCheckAppIds: [],
+      requireChecksPassing: true,
+      requireCleanMergeable: true,
+      requireReviewApproval: true,
+      requireCoverageArtifact: true,
       protectedPaths: DEFAULT_MAIN_MERGE_PROTECTED_PATHS,
     },
     strict: {
@@ -156,6 +189,10 @@ const MAIN_MERGE_GRANT_PRESET_LIMITS: Readonly<Record<MainMergeGrantPreset, Main
       maxAutoMergesPerDay: NonNegativeInt.make(1),
       requireTestsForNonDoc: true,
       allowedCheckAppIds: [],
+      requireChecksPassing: true,
+      requireCleanMergeable: true,
+      requireReviewApproval: true,
+      requireCoverageArtifact: true,
       protectedPaths: DEFAULT_MAIN_MERGE_PROTECTED_PATHS,
     },
   };
@@ -172,7 +209,7 @@ export function buildMainMergeGrant(
 }
 
 /**
- * Applies a grant request to its preset. A request can only narrow the preset: lower caps, more
+ * Applies a grant request to its preset. Outside Autonomous a request can only narrow the preset: lower caps, more
  * protected paths, and a test requirement that stays on once the preset sets it.
  */
 export function resolveMainMergeGrant(
@@ -180,13 +217,27 @@ export function resolveMainMergeGrant(
   stamp: { readonly updatedAt: string; readonly updatedBy: string },
 ): MainMergeGrant {
   const base = buildMainMergeGrant(input.preset, stamp);
+  if (input.preset === "autonomous") {
+    return {
+      ...base,
+      requireChecksPassing: input.requireChecksPassing ?? base.requireChecksPassing,
+      requireCleanMergeable: input.requireCleanMergeable ?? base.requireCleanMergeable,
+      requireReviewApproval: input.requireReviewApproval ?? base.requireReviewApproval,
+      requireCoverageArtifact: input.requireCoverageArtifact ?? base.requireCoverageArtifact,
+      maxChangedLines: input.maxChangedLines ?? base.maxChangedLines,
+      maxAutoMergesPerDay: input.maxAutoMergesPerDay ?? base.maxAutoMergesPerDay,
+      requireTestsForNonDoc: input.requireTestsForNonDoc ?? base.requireTestsForNonDoc,
+      allowedCheckAppIds: input.allowedCheckAppIds ?? base.allowedCheckAppIds,
+      protectedPaths: input.protectedPaths ?? base.protectedPaths,
+    };
+  }
   return {
     ...base,
     maxChangedLines: NonNegativeInt.make(
-      Math.min(base.maxChangedLines, input.maxChangedLines ?? base.maxChangedLines),
+      Math.min(base.maxChangedLines ?? 0, input.maxChangedLines ?? Infinity),
     ),
     maxAutoMergesPerDay: NonNegativeInt.make(
-      Math.min(base.maxAutoMergesPerDay, input.maxAutoMergesPerDay ?? base.maxAutoMergesPerDay),
+      Math.min(base.maxAutoMergesPerDay ?? 0, input.maxAutoMergesPerDay ?? Infinity),
     ),
     requireTestsForNonDoc: base.requireTestsForNonDoc || input.requireTestsForNonDoc === true,
     allowedCheckAppIds: input.allowedCheckAppIds ?? base.allowedCheckAppIds,
@@ -217,7 +268,18 @@ export type GovernanceApprovalStatus = typeof GovernanceApprovalStatus.Type;
 export const GovernanceOwnerDecision = Schema.Literals(["approved", "rejected"]);
 export type GovernanceOwnerDecision = typeof GovernanceOwnerDecision.Type;
 
+export const MainMergeRequestDetails = Schema.Struct({
+  prNumber: NonNegativeInt,
+  prTitle: Schema.String,
+  changedLines: NonNegativeInt,
+  checksPassed: Schema.optional(NonNegativeInt),
+  checksTotal: Schema.optional(NonNegativeInt),
+  reasons: Schema.Array(Schema.String),
+});
+export type MainMergeRequestDetails = typeof MainMergeRequestDetails.Type;
+
 export const GovernanceMergeApproval = Schema.Struct({
+  mainRequest: Schema.optional(MainMergeRequestDetails),
   id: TrimmedNonEmptyString,
   threadId: ThreadId,
   prUrl: TrimmedNonEmptyString,
@@ -272,6 +334,7 @@ export const GovernanceMergeAuthorizeResult = Schema.Struct({
 export type GovernanceMergeAuthorizeResult = typeof GovernanceMergeAuthorizeResult.Type;
 
 export const GovernanceMergeExecuteInput = Schema.Struct({
+  enforceOwnerPolicy: Schema.optional(Schema.Boolean),
   ...MergeTarget,
   approvalId: Schema.optional(TrimmedNonEmptyString),
 });
@@ -364,10 +427,18 @@ export const GovernanceEvent = Schema.Union([
       "governance.merge.authorized",
       "governance.merge.denied",
       "governance.merge.approval_requested",
+      "governance.merge.approval_decided",
       "governance.merge.executed",
       "governance.merge.reverted",
     ]),
     ...GovernanceEventBase,
+    approvalId: Schema.optional(Schema.String),
+    baseRef: Schema.optional(Schema.String),
+    prNumber: Schema.optional(NonNegativeInt),
+    prTitle: Schema.optional(Schema.String),
+    changedLines: Schema.optional(NonNegativeInt),
+    checksPassed: Schema.optional(NonNegativeInt),
+    checksTotal: Schema.optional(NonNegativeInt),
     threadId: ThreadId,
     prUrl: Schema.String,
     headSha: Schema.String,
@@ -424,9 +495,12 @@ export class GovernanceApprovalRequiredError extends Schema.TaggedError<Governan
     threadId: ThreadId,
     prUrl: Schema.String,
     approvalId: Schema.String,
+    reasons: Schema.optional(Schema.Array(Schema.String)),
   },
 ) {
   override get message(): string {
+    if (this.reasons)
+      return `${this.reasons.join(" ")} Opened a one-click human approval request for ${this.prUrl} (${this.approvalId}).`;
     return `The merge of ${this.prUrl} needs a human approval (${this.approvalId}).`;
   }
 }

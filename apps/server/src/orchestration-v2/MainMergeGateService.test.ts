@@ -19,7 +19,7 @@ import {
   type FakeForge,
   type FakeReviewer,
 } from "./governance.testkit.ts";
-import { globToRegExp, matchesProtectedPath } from "./MainMergeGateInvariants.ts";
+import { globToRegExp, matchesProtectedPath, summarizeChecks } from "./MainMergeGateInvariants.ts";
 import { MainMergeGateService } from "./MainMergeGateService.ts";
 
 const STAMP = { updatedAt: "2026-12-19T00:00:00.000Z", updatedBy: "user" };
@@ -532,7 +532,7 @@ describe("MainMergeGateService", () => {
           });
           const locked = yield* evaluate(value);
           assert.isFalse(locked.passed);
-          assert.match(locked.reasons.join(" "), /locks head/);
+          assert.match(locked.reasons.join(" "), /reviewer rejected this commit/);
           assert.strictEqual(value.reviewer.prompts.length, 1);
           const newHead = "d".repeat(40);
           value.forge.pr = { ...value.forge.pr, headSha: newHead };
@@ -611,5 +611,93 @@ describe("MainMergeGateService", () => {
         }),
       );
     });
+  });
+});
+
+describe("Autonomous", () => {
+  it.effect("uses current checks and only the selected limits", () => {
+    const value = setup();
+    const { forge, reviewer } = value;
+    const grant = resolveMainMergeGrant({ preset: "autonomous" }, STAMP);
+    forge.pr = { ...forge.pr, additions: 5936, mergeableState: "has_hooks" };
+    forge.files = [{ path: ".github/workflows/test.yml", status: "modified", patch: null }];
+    forge.metrics = {};
+    const success = forge.checks[0]!;
+    forge.checks = [{ ...success, startedAt: "2026-12-18", conclusion: "failure" }, success];
+    return run(
+      value,
+      Effect.gen(function* () {
+        const gate = yield* MainMergeGateService;
+        for (let i = 0; i < 4; i++) yield* gate.reserveMerge(OWNER, 4);
+        const evaluateMix = (patch: Partial<MainMergeGrant> = {}) =>
+          evaluate(value, { grant: { ...grant, ...patch } });
+        assert.isTrue((yield* evaluateMix()).passed);
+        assert.deepStrictEqual(reviewer.prompts, []);
+        for (const patch of [
+          { maxChangedLines: 400 },
+          { maxAutoMergesPerDay: 4 },
+          { requireTestsForNonDoc: true },
+          { requireCoverageArtifact: true },
+          { protectedPaths: [".github/**"] },
+        ]) {
+          assert.isFalse((yield* evaluateMix(patch)).passed);
+        }
+        forge.pr = { ...forge.pr, isDraft: true };
+        assert.isFalse((yield* evaluateMix()).passed);
+        assert.isTrue((yield* evaluateMix({ requireCleanMergeable: false })).passed);
+        forge.pr = { ...forge.pr, isDraft: false, reviewDecision: "APPROVED" };
+        assert.isTrue((yield* evaluateMix({ requireReviewApproval: true })).passed);
+        assert.deepStrictEqual(reviewer.prompts, []);
+        forge.pr = { ...forge.pr, reviewDecision: null };
+        assert.isTrue((yield* evaluateMix({ requireReviewApproval: true })).passed);
+        assert.strictEqual(reviewer.prompts.length, 1);
+        const status = {
+          ...success,
+          kind: "commit_status" as const,
+          appId: null,
+          startedAt: "2026-12-20",
+        };
+        const failed = { ...success, conclusion: "failure" };
+        for (const conclusion of ["neutral", "skipped", "success"]) {
+          forge.checks = [
+            { ...failed, startedAt: "2026-12-18" },
+            { ...success, conclusion },
+          ];
+          assert.isTrue((yield* evaluateMix()).passed);
+        }
+        for (const checks of [
+          [failed, status],
+          [{ ...success, name: "other" }, status],
+          [status],
+          [{ ...success, appId: null }],
+          [failed, { ...success, appId: 999, startedAt: "2026-12-20" }],
+          [success, { ...status, conclusion: "pending" }],
+          [success, { ...status, conclusion: "failure" }],
+          [],
+          [{ ...success, name: "other" }],
+          [success, { ...success, name: "other", conclusion: "failure" }],
+          [{ ...success, status: "queued", conclusion: null }],
+        ]) {
+          forge.checks = checks;
+          const result = yield* evaluateMix();
+          assert.isFalse(result.passed);
+          assert.match(result.reasons[0]!, /check/i);
+          assert.isTrue((yield* evaluateMix({ requireChecksPassing: false })).passed);
+        }
+        assert.deepStrictEqual(summarizeChecks([failed, status]), {
+          checksPassed: 0,
+          checksTotal: 1,
+        });
+        assert.deepStrictEqual(summarizeChecks([success, { ...status, conclusion: "failure" }]), {
+          checksPassed: 1,
+          checksTotal: 2,
+        });
+        forge.pr = { ...forge.pr, state: "closed" };
+        assert.isFalse(
+          (yield* evaluateMix({ requireChecksPassing: false, requireCleanMergeable: false }))
+            .passed,
+        );
+      }),
+    );
   });
 });
