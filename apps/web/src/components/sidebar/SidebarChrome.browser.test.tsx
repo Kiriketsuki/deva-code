@@ -82,4 +82,37 @@ describe("SidebarChromeFooter", () => {
     }
     useThreadUndoNotice.setState({ notice: null });
   });
+
+  it("keeps the footer on one row at the default 16rem width with the update pill shown", async () => {
+    using stack = new DisposableStack();
+    stack.use(
+      stubGlobal("desktopBridge", {
+        onUpdateState: () => () => {},
+        getUpdateState: async () => UPDATE,
+      }),
+    );
+    const registry = AtomRegistry.make({
+      initialValues: [
+        [environmentSummaries.pullRequestsSupportedAtom, true],
+        [environmentSummaries.issuesSupportedAtom, true],
+      ],
+    });
+    stack.defer(() => registry.dispose());
+    await using screen = await render(
+      <RegistryContext value={registry}>
+        <SidebarProvider>
+          <div className="w-[16rem]">
+            <SidebarChromeFooter isElectron={false} />
+          </div>
+        </SidebarProvider>
+      </RegistryContext>,
+    );
+    await expect.element(screen.getByRole("button", { name: /update/i })).toBeVisible();
+    const tops = new Set(
+      [...screen.container.querySelectorAll("button")].map((control) =>
+        Math.round(control.getBoundingClientRect().top),
+      ),
+    );
+    expect([...tops]).toHaveLength(1);
+  });
 });
