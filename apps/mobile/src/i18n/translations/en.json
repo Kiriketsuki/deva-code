@@ -3079,6 +3079,7 @@
   "136a1ec7ee2c07fb": ["Keep ", ["skill"], " for thread"],
   "d718fdf33b5ef28a": "Your next message starts a fresh session. The agent won't see earlier messages in this thread.",
   "771962ef67527f6f": "Space to use",
+  "41e1630b5989e164": "Checking the pasted text for secrets.",
   "0fd616f271df36e3": "open",
   "d373676784a91203": "closed",
   "24b2406e0c651daa": "merged",

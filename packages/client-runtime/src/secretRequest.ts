@@ -358,8 +358,8 @@ interface PastedKeyShape {
   readonly name: string;
   /** Group 1 is the documented prefix; group 2, if any, is the random part. */
   readonly pattern: RegExp;
-  /** The random part's alphabet, checked so camelCase names and readable slugs don't match. */
-  readonly body: "alnum" | "letters" | null;
+  /** Fixed formats give stronger evidence than variable-length tokens. */
+  readonly body: "fixed" | "strict" | null;
 }
 
 const PASTED_KEY_SHAPES: ReadonlyArray<PastedKeyShape> = [
@@ -367,47 +367,47 @@ const PASTED_KEY_SHAPES: ReadonlyArray<PastedKeyShape> = [
   {
     name: "ANTHROPIC_API_KEY",
     pattern: /^(sk-ant-(?:api03|admin01)-)([A-Za-z0-9_-]{93})AA$/,
-    body: "alnum",
+    body: "fixed",
   },
   {
     name: "CLAUDE_CODE_OAUTH_TOKEN",
     pattern: /^(sk-ant-oat01-)[A-Za-z0-9_-]{80,120}$/,
-    body: "alnum",
+    body: "strict",
   },
   {
     name: "OPENAI_API_KEY",
     pattern:
       /^(sk-(?:proj|svcacct|admin)-)(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})T3BlbkFJ(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})$/,
-    body: "alnum",
+    body: "fixed",
   },
   {
     name: "OPENAI_API_KEY",
     pattern: /^(sk-)[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}$/,
-    body: "alnum",
+    body: "fixed",
   },
-  { name: "GITHUB_TOKEN", pattern: /^(gh[pousr]_)[A-Za-z0-9]{36}$/, body: "alnum" },
+  { name: "GITHUB_TOKEN", pattern: /^(gh[pousr]_)[A-Za-z0-9]{36}$/, body: "fixed" },
   {
     name: "GITHUB_TOKEN",
     pattern: /^(github_pat_)[A-Za-z0-9]{22}_[A-Za-z0-9]{59}$/,
-    body: "alnum",
+    body: "fixed",
   },
-  { name: "GOOGLE_API_KEY", pattern: /^(AIza)[0-9A-Za-z_-]{35}$/, body: "alnum" },
-  { name: "GROQ_API_KEY", pattern: /^(gsk_)[A-Za-z0-9]{52}$/, body: "alnum" },
-  { name: "XAI_API_KEY", pattern: /^(xai-)[A-Za-z0-9]{80}$/, body: "alnum" },
-  { name: "HF_TOKEN", pattern: /^(hf_)[A-Za-z]{34}$/, body: "letters" },
-  { name: "PERPLEXITY_API_KEY", pattern: /^(pplx-)[A-Za-z0-9]{48}$/, body: "alnum" },
-  { name: "REPLICATE_API_TOKEN", pattern: /^(r8_)[A-Za-z0-9]{37}$/, body: "alnum" },
+  { name: "GOOGLE_API_KEY", pattern: /^(AIza)[0-9A-Za-z_-]{35}$/, body: "fixed" },
+  { name: "GROQ_API_KEY", pattern: /^(gsk_)[A-Za-z0-9]{52}$/, body: "fixed" },
+  { name: "XAI_API_KEY", pattern: /^(xai-)[A-Za-z0-9]{80}$/, body: "fixed" },
+  { name: "HF_TOKEN", pattern: /^(hf_)[A-Za-z]{34}$/, body: "fixed" },
+  { name: "PERPLEXITY_API_KEY", pattern: /^(pplx-)[A-Za-z0-9]{48}$/, body: "fixed" },
+  { name: "REPLICATE_API_TOKEN", pattern: /^(r8_)[A-Za-z0-9]{37}$/, body: "fixed" },
   {
     name: "STRIPE_SECRET_KEY",
     pattern: /^((?:sk|rk)_(?:live|test)_)[A-Za-z0-9]{24,247}$/,
-    body: "alnum",
+    body: "strict",
   },
-  { name: "NPM_TOKEN", pattern: /^(npm_)[A-Za-z0-9]{36}$/, body: "alnum" },
-  { name: "LINEAR_API_KEY", pattern: /^(lin_api_)[A-Za-z0-9]{40}$/, body: "alnum" },
+  { name: "NPM_TOKEN", pattern: /^(npm_)[A-Za-z0-9]{36}$/, body: "fixed" },
+  { name: "LINEAR_API_KEY", pattern: /^(lin_api_)[A-Za-z0-9]{40}$/, body: "fixed" },
   {
     name: "SENDGRID_API_KEY",
     pattern: /^(SG\.)[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/,
-    body: "alnum",
+    body: "fixed",
   },
   {
     name: "SLACK_TOKEN",
@@ -440,10 +440,12 @@ export interface PastedSecret {
   readonly name: string;
 }
 
-// Random bodies have both cases with two capitals in a row somewhere (and a digit, when the
-// alphabet has digits); camelCase names and Title-Case slugs almost never do.
-function looksRandom(body: string, alphabet: "alnum" | "letters") {
-  return /[a-z]/.test(body) && /[A-Z]{2}/.test(body) && (alphabet === "letters" || /\d/.test(body));
+function looksRandom(body: string, format: "fixed" | "strict") {
+  if (format === "fixed" && body.length >= 30) {
+    if (/(?:[A-Z]?[a-z]{3,}-){3}/.test(body)) return false;
+    return [/[a-z]/, /[A-Z]/, /\d/].filter((pattern) => pattern.test(body)).length >= 2;
+  }
+  return /[a-z]/.test(body) && /[A-Z]{2}/.test(body) && /\d/.test(body);
 }
 
 function matchPastedKey(value: string) {
@@ -566,7 +568,7 @@ function highEntropy(value: string) {
 }
 
 const PRIVATE_KEY =
-  /^-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----\r?\n(?:[A-Za-z0-9+/]+={0,2}\r?\n)+-----END \1-----$/;
+  /^-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----\r?\n(?:(?:[\w-]+:[ \t]*[^\r\n]+\r?\n)+\r?\n)?(?:[A-Za-z0-9+/]+={0,2}\r?\n)+-----END \1-----$/;
 const SECRET_VARIABLE =
   /(?:^|_)(?:TOKEN|SECRET|KEY|PASSWORD|PASS|PASSWD|CREDENTIALS?|APIKEY)(?:_|$)/;
 const QUALIFIER =
@@ -576,7 +578,10 @@ const KNOWN_PREFIX = /^(?:sk-|gh[pousr]_|github_pat_|AIza|xox[bp]-|AKIA|eyJ)/;
 function detectLine(text: string, allowFallback: boolean): PastedSecret | null {
   const trimmed = text.trim();
   if (trimmed.length === 0 || trimmed.length > 4096) return null;
-  if (PRIVATE_KEY.test(trimmed)) return { name: "PRIVATE_KEY", value: trimmed };
+  if (trimmed.startsWith("-----BEGIN ")) {
+    const value = trimmed.replace(/^[ \t]+|[ \t]+$/gm, "");
+    if (PRIVATE_KEY.test(value)) return { name: "PRIVATE_KEY", value };
+  }
   const bearer = /^Authorization:[ \t]*Bearer[ \t]+([A-Za-z0-9._~+/-]{8,}=*)$/i.exec(trimmed);
   if (bearer) return { name: "BEARER_TOKEN", value: bearer[1]! };
   const assignment = PASTED_ASSIGNMENT.exec(trimmed);
@@ -586,12 +591,12 @@ function detectLine(text: string, allowFallback: boolean): PastedSecret | null {
   const value = assignment?.[3] ?? assignment?.[4] ?? trimmed;
   const name = matchPastedKey(value);
   if (name) return { value, name: assigned ?? name };
-  if (!allowFallback || KNOWN_PREFIX.test(value)) return null;
+  if (!allowFallback || (!assigned && KNOWN_PREFIX.test(value))) return null;
   // AWS secret access keys use a 40-character alphabet that includes slashes.
   if (
     assigned === "AWS_SECRET_ACCESS_KEY" &&
     /^[A-Za-z0-9/+]{40}$/.test(value) &&
-    looksRandom(value, "alnum") &&
+    looksRandom(value, "strict") &&
     !/^[0-9a-f]+$/i.test(value)
   ) {
     return { value, name: assigned };
@@ -628,7 +633,7 @@ function extractSecrets(
   let index = 0;
   const secrets: Array<PastedSecret & { text: string }> = [];
   const remaining = text.replace(
-    /(^-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----\r?\n[\s\S]+?\r?\n-----END \2-----[ \t]*|[^\r\n]*)(\r\n?|\n|$)/gm,
+    /(^[ \t]*-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[ \t]*\r?\n[\s\S]+?\r?\n[ \t]*-----END \2-----[ \t]*|[^\r\n]*)(\r\n?|\n|$)/gm,
     (whole, line: string, pem: string | undefined, ending: string) => {
       const restored = lines?.[index++];
       if (pem) index += line.split("\n").length - 1;

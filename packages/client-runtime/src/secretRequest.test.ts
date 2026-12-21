@@ -247,6 +247,9 @@ describe("detectPastedSecret", () => {
   const hex = (length: number) => "0123456789abcdef".repeat(8).slice(0, length);
   const base62 = (length: number) => "aB3dEF5gH7jK9mN1pQ2rS4tU6vW8xY0zA".repeat(8).slice(0, length);
   const aiza = `AIza${base62(35)}`;
+  const lowercaseBody = "abcdefghijklmnopqrstuvwxyz0123456789";
+  const lowercaseGithub = "ghp_" + lowercaseBody;
+  const lowercaseGoogle = "AIzaSyA1b2c3" + lowercaseBody.slice(0, 27);
 
   it("names a known key shape", () => {
     const key = `sk-or-v1-${hex(64)}`;
@@ -267,6 +270,20 @@ describe("detectPastedSecret", () => {
     const key = `gsk_${base62(52)}`;
     expect(detectPastedSecret(`MY_GROQ="${key}"`)).toMatchObject({ value: key, name: "MY_GROQ" });
     expect(detectPastedSecret(`GOOGLE_API_KEY=${aiza}`)?.name).toBe("GOOGLE_API_KEY");
+  });
+
+  it("keeps known prefixes under their assigned names alone and in an env block", () => {
+    const secrets = [
+      { name: "DEEPSEEK_API_KEY", value: "sk-3f9a2c7e1b5d4086af3e9c2b7d1e5f40" },
+      { name: "OPENAI_API_KEY", value: "sk-" + base62(44) },
+      { name: "GITHUB_TOKEN", value: lowercaseGithub },
+      { name: "GOOGLE_API_KEY", value: lowercaseGoogle },
+    ].map(({ name, value }) => ({ name, value, text: `${name}=${value}` }));
+    for (const secret of secrets) {
+      expect(detectPastedSecrets(secret.text)).toEqual({ secrets: [secret], text: "" });
+    }
+    const block = secrets.map((secret) => secret.text).join("\n");
+    expect(detectPastedSecrets(block)).toEqual({ secrets, text: "" });
   });
 
   it("keeps duplicate keys in order and removes only detected lines from a mixed paste", () => {
@@ -300,6 +317,10 @@ describe("detectPastedSecret", () => {
       ["sk-" + base62(20) + "T3BlbkFJ" + base62(20), "OPENAI_API_KEY"],
       ["sk-ant-api03-" + base62(93) + "AA", "ANTHROPIC_API_KEY"],
       ["ghp_" + base62(36), "GITHUB_TOKEN"],
+      [lowercaseGithub, "GITHUB_TOKEN"],
+      [lowercaseGoogle, "GOOGLE_API_KEY"],
+      ["npm_" + lowercaseBody, "NPM_TOKEN"],
+      ["hf_" + "aB".repeat(17), "HF_TOKEN"],
       ["gho_" + base62(36), "GITHUB_TOKEN"],
       ["ghs_" + base62(36), "GITHUB_TOKEN"],
       ["github_pat_" + base62(22) + "_" + base62(59), "GITHUB_TOKEN"],
@@ -324,6 +345,22 @@ describe("detectPastedSecret", () => {
     const pasted = pastedSecretsInEdit("", "before\n" + pem + "\n" + other);
     expect(pasted?.text).toBe("before\n" + other);
     expect(pasted?.secrets).toMatchObject([{ name: "PRIVATE_KEY", value: pem }]);
+  });
+
+  it("extracts encrypted and indented PEM keys and retains the original paste", () => {
+    const pem = "-----BEGIN RSA PRIVATE KEY-----\nabcDEF123456\n-----END RSA PRIVATE KEY-----";
+    const encrypted = pem.replace(
+      "abcDEF",
+      "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0123456789ABCDEF\n\nabcDEF",
+    );
+    const indented = pem.replace(/^/gm, "    ");
+    expect(detectPastedSecrets(`before\n${encrypted}\n${indented}\nafter`)).toEqual({
+      text: "before\nafter",
+      secrets: [
+        { name: "PRIVATE_KEY", value: encrypted, text: encrypted },
+        { name: "PRIVATE_KEY", value: pem, text: indented },
+      ],
+    });
   });
 
   it("extracts only private assignments in an env block", () => {

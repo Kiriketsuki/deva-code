@@ -1,5 +1,7 @@
 import { detectComposerTrigger, replaceTextRange } from "@deva/shared/composerTrigger";
+import { mSource } from "gt-react";
 import { expect, it, vi } from "vite-plus/test";
+import { toastManager } from "../ui/toast";
 import {
   classifyDraftPaste,
   hasDuplicateSecretNames,
@@ -7,7 +9,7 @@ import {
   plainPasteEdit,
   secretInsertionOffset,
 } from "./composerSecrets";
-import { pendingDraftWork } from "./pendingDraftWork";
+import { notifyIfDraftWorkPending, pendingDraftWork } from "./pendingDraftWork";
 import { appendPendingKeys } from "./pendingKeys";
 
 const positive = { _tag: "Success", value: { status: "classified", secret: true } } as const;
@@ -49,6 +51,23 @@ it("holds send during classification and ignores a late answer after an edit or 
     expect(input.readPrompt()).toBe(undo ? before : before + " now");
     expect(pendingDraftWork.has(input.draftKey)).toBe(false);
   }
+});
+
+it("reports a secret check until the last overlapping classification finishes", async () => {
+  using toast = vi.spyOn(toastManager, "add").mockReturnValue("check");
+  const first = setup();
+  const second = setup();
+  const firstWork = classifyDraftPaste(first.input);
+  const secondWork = classifyDraftPaste(second.input);
+  first.answer.resolve(positive);
+  await firstWork;
+  expect(notifyIfDraftWorkPending(second.input.draftKey, mSource)).toBe(true);
+  expect(toast).toHaveBeenCalledWith(
+    expect.objectContaining({ title: "Checking the pasted text for secrets." }),
+  );
+  second.answer.resolve(positive);
+  await secondWork;
+  expect(notifyIfDraftWorkPending(second.input.draftKey, mSource)).toBe(false);
 });
 
 it("releases send after rejection, unavailable or timeout without accepting a late result", async () => {

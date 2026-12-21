@@ -4,20 +4,24 @@ import { hasPendingKeys } from "./pendingKeys";
 import { toastManager } from "../ui/toast";
 import { invalidatePendingSubmit } from "./preparingComposerImages";
 
+type WorkKind = "attachment" | "skill" | "classification";
+
 // Count per draft so overlapping pastes cannot release each other and strand chips.
 class PendingDraftWork {
-  private readonly counts = new Map<string, number>();
-  private readonly skillTextReads = new Set<string>();
+  private readonly counts = new Map<string, Record<WorkKind, number>>();
   private readonly waiters = new Map<string, Set<() => void>>();
 
-  begin(draftKey: string): void {
-    this.counts.set(draftKey, (this.counts.get(draftKey) ?? 0) + 1);
+  begin(draftKey: string, kind: WorkKind = "attachment"): void {
+    const counts = this.counts.get(draftKey) ?? { attachment: 0, skill: 0, classification: 0 };
+    counts[kind]++;
+    this.counts.set(draftKey, counts);
   }
 
-  end(draftKey: string): void {
-    const remaining = (this.counts.get(draftKey) ?? 0) - 1;
-    if (remaining > 0) this.counts.set(draftKey, remaining);
-    else {
+  end(draftKey: string, kind: WorkKind = "attachment"): void {
+    const counts = this.counts.get(draftKey);
+    if (!counts || !counts[kind]) return;
+    counts[kind]--;
+    if (!counts.attachment && !counts.skill && !counts.classification) {
       this.counts.delete(draftKey);
       for (const finish of this.waiters.get(draftKey) ?? []) finish();
     }
@@ -53,22 +57,16 @@ class PendingDraftWork {
 
   /** A `:skill-name` read holds the send like an import, but leaves no chip to wait on. */
   async readSkillText(draftKey: string, read: () => Promise<void>) {
-    this.begin(draftKey);
-    this.skillTextReads.add(draftKey);
+    this.begin(draftKey, "skill");
     try {
       await read();
     } finally {
-      this.skillTextReads.delete(draftKey);
-      this.end(draftKey);
+      this.end(draftKey, "skill");
     }
   }
 
-  readingSkillText(draftKey: string): boolean {
-    return this.skillTextReads.has(draftKey);
-  }
-
-  has(draftKey: string): boolean {
-    return (this.counts.get(draftKey) ?? 0) > 0;
+  has(draftKey: string, kind?: WorkKind): boolean {
+    return kind ? Boolean(this.counts.get(draftKey)?.[kind]) : this.counts.has(draftKey);
   }
 }
 
@@ -76,6 +74,14 @@ class PendingDraftWork {
 export const pendingDraftWork = new PendingDraftWork();
 
 export function notifyIfDraftWorkPending(draftKey: string, resolve: MessageResolver): boolean {
+  if (pendingDraftWork.has(draftKey, "classification")) {
+    toastManager.add({
+      type: "info",
+      title: resolve(msg("Checking the pasted text for secrets.")),
+      description: resolve(msg("Try again in a moment.")),
+    });
+    return true;
+  }
   if (hasPendingKeys(draftKey)) {
     toastManager.add({
       type: "info",
@@ -85,7 +91,7 @@ export function notifyIfDraftWorkPending(draftKey: string, resolve: MessageResol
   }
   if (!pendingDraftWork.has(draftKey)) return false;
   toastManager.add(
-    pendingDraftWork.readingSkillText(draftKey)
+    pendingDraftWork.has(draftKey, "skill")
       ? {
           type: "info",
           title: resolve(msg("Still inserting skill instructions into this message.")),

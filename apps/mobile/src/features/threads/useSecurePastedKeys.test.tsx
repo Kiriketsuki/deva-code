@@ -39,7 +39,7 @@ function setup() {
       canStore: true,
       canFill: true,
       canClassify: true,
-      holdSend: current.beginContextPaste,
+      holdSend: current.beginSecretCheck,
     });
     useLayoutEffect(() => {
       offer = handler;
@@ -76,6 +76,7 @@ function setup() {
 
 it("holds send without blocking typing and ignores a late result after a draft change", async () => {
   using state = setup();
+  expect(state.queue.pendingSecretChecks).toBe(1);
   expect(state.queue.deferSend()).toBe(true);
   state.change(pasted + "!");
   await act(async () => state.answer.resolve(positive));
@@ -83,6 +84,7 @@ it("holds send without blocking typing and ignores a late result after a draft c
   expect(state.fill).not.toHaveBeenCalled();
   expect(state.confirm).not.toHaveBeenCalled();
   expect(state.queue.isPending()).toBe(false);
+  expect(state.queue.pendingSecretChecks).toBe(0);
   expect(state.submit).not.toHaveBeenCalled();
 });
 
@@ -112,6 +114,7 @@ it("Send anyway leaves the classified text at the original insertion point", asy
 it("releases send without changing the draft when classification fails", async () => {
   using state = setup();
   await act(async () => state.answer.reject(new Error("offline")));
+  expect(state.queue.pendingSecretChecks).toBe(0);
   expect(state.queue.deferSend()).toBe(false);
   expect(state.draft).toBe(pasted);
   expect(state.confirm).not.toHaveBeenCalled();

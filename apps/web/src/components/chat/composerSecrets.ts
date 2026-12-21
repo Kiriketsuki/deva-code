@@ -15,7 +15,7 @@ export async function classifyDraftPaste(input: {
 }) {
   const expected = input.readPrompt();
   const version = input.readRevision();
-  pendingDraftWork.begin(input.draftKey);
+  pendingDraftWork.begin(input.draftKey, "classification");
   try {
     const paste = await classifiedPaste(input.text, input.classify);
     if (
@@ -27,7 +27,7 @@ export async function classifyDraftPaste(input: {
       input.accept(paste);
     }
   } finally {
-    pendingDraftWork.end(input.draftKey);
+    pendingDraftWork.end(input.draftKey, "classification");
   }
 }
 

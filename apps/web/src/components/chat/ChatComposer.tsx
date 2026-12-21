@@ -2494,7 +2494,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         const useCentralRead = item.skill.source === "central" || item.skill.source === "project";
         if (!environmentId || (!useCentralRead && !gitCwd)) return;
         const workKey = attachmentTargetKey;
-        if (pendingDraftWork.has(workKey)) return;
+        if (pendingDraftWork.has(workKey)) {
+          notifyIfDraftWorkPending(workKey, m);
+          return;
+        }
         void pendingDraftWork.readSkillText(workKey, async () => {
           const instructions = useCentralRead
             ? await runAtomCommand(

@@ -597,7 +597,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     canStore: canAddSecret,
     canFill: props.canOperateThread,
     canClassify,
-    holdSend: nativePasteSubmit.beginContextPaste,
+    holdSend: nativePasteSubmit.beginSecretCheck,
   });
   const { pendingImages: pendingNativeImageCount, pendingText: pendingPastedTextAttachmentCount } =
     nativePasteSubmit;
@@ -617,6 +617,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const sendBlockedReason =
     (queuedEdit?.saving === true ? gt`Saving…` : null) ??
     props.sendBlockedReason ??
+    (nativePasteSubmit.pendingSecretChecks > 0
+      ? gt`Checking the pasted text for secrets.`
+      : null) ??
     (pendingPastedTextAttachmentCount > 0 ? gt`Attaching pasted text` : null) ??
     attachmentBlockReason;
   const canSend =
