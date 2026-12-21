@@ -1,3 +1,5 @@
+import { MoneyManager } from "../usage/MoneyManager.ts";
+import { BudgetExhausted } from "@deva/contracts";
 import type {
   OrchestrationV2ThreadLinkMetadata,
   OrchestrationV2SearchThreadInput,
@@ -295,6 +297,7 @@ function formatQuestionReplyText(
 export class OrchestratorDispatchError extends Schema.TaggedError<OrchestratorDispatchError>()(
   "OrchestratorDispatchError",
   {
+    budget: Schema.optionalKey(BudgetExhausted),
     commandId: CommandId,
     commandType: Schema.String,
     cause: Schema.optional(Schema.Defect()),
@@ -1978,6 +1981,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       : handheldCompactionStore.value.isPaused(threadId).pipe(Effect.orElseSucceed(() => false));
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const money = yield* Effect.serviceOption(MoneyManager);
+  const checkSpend = Effect.fn("Orchestrator.checkSpend")(function* (
+    commandId: CommandId,
+    threadId: ThreadId,
+    provider: string,
+    human: boolean,
+  ) {
+    const fields = { commandId, commandType: "message.dispatch" };
+    if (Option.isNone(money)) {
+      if ((yield* serverSettings.getSettings.pipe(Effect.orDie)).spendBudgets.some((b) => b.hard))
+        return yield* new OrchestratorDispatchError(fields);
+      return;
+    }
+    const budget = yield* money.value
+      .check(threadId, provider, "message.dispatch", human)
+      .pipe(Effect.mapError((cause) => new OrchestratorDispatchError({ ...fields, cause })));
+    if (budget) return yield* new OrchestratorDispatchError({ ...fields, budget });
+  });
   const runtimePolicy = yield* RuntimePolicyV2;
   // Dispatch records the checkpoint root. ProviderTurnStartService discovers the live folders after commit.
   const resolveCheckpointCwd = (thread: OrchestrationV2AppThread, modelSelection: ModelSelection) =>
@@ -3096,6 +3117,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Queued run ${queuedRun.id} is missing projection state.`,
         });
       }
+      yield* checkSpend(commandId, threadId, queuedRun.providerInstanceId, false);
       // A scheduled delivery starts on the thread's current pick, so /goal must suit that provider.
       yield* ensureGoalCommandSupported(
         { commandId, type: "message.dispatch" },
@@ -9590,6 +9612,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
+      if (dispatchMode.type === "restart_active")
+        yield* checkSpend(command.commandId, command.threadId, modelSelection.instanceId, false);
       yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
       yield* dispatchSteerIntoRun({
         command,
@@ -9715,6 +9739,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.createdBy === "user" &&
       (command.creationSource === "web" || command.creationSource === "mobile") &&
       command.scheduledTaskId === undefined;
+    if (startsOrQueuesRun)
+      yield* checkSpend(
+        command.commandId,
+        command.threadId,
+        modelSelection.instanceId,
+        !shouldQueue && sentByUserFromClient,
+      );
     const heldRunsToRelease =
       sentByUserFromClient &&
       startsOrQueuesRun &&
@@ -19584,6 +19615,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // Refusals depend on modes or an open question the user can change; a recorded rejection
           // would block the retry.
           if (
+            (cause._tag === "OrchestratorDispatchError" && cause.budget !== undefined) ||
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
             cause._tag === "OrchestratorSteerBlockedByQuestionError"

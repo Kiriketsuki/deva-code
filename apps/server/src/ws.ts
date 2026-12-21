@@ -1,4 +1,5 @@
 import * as DecisionEngineService from "./decision/DecisionEngineService.ts";
+import { MoneyManager } from "./usage/MoneyManager.ts";
 import {
   formatTemplateTitleWithPrefix,
   resolveTemplateHierarchyRole,
@@ -1341,6 +1342,7 @@ export function wsMessageEnvelope(subject: string, channel: "web" | "mobile", re
 }
 
 const HUMAN_GLOBAL_WS_METHODS: ReadonlySet<string> = new Set([
+  WS_METHODS.serverMoneyUpdate,
   WS_METHODS.serverUpdateSettings,
   WS_METHODS.serverSetHumanPresence,
   WS_METHODS.projectsMutate,
@@ -3472,8 +3474,13 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                   Effect.map((result) => ({ sequence: result.sequence })),
                   Effect.mapError((cause) => {
                     if (cause._tag === "EnvironmentAuthorizationError") return cause;
-                    const detail = userFacingDispatchErrorMessage(cause);
+                    const budget =
+                      cause._tag === "OrchestratorDispatchError" ? cause.budget : undefined;
+                    const detail = budget
+                      ? "Spend budget exhausted."
+                      : userFacingDispatchErrorMessage(cause);
                     return new OrchestrationV2DispatchCommandError({
+                      ...(budget ? { budget } : {}),
                       commandId: command.commandId,
                       commandType: command.type,
                       message: detail ?? "Failed to dispatch orchestration V2 command",
@@ -3669,6 +3676,7 @@ const layerWsRpc = (
                 ),
                 Effect.orElseSucceed(() => null),
               );
+        const money = yield* MoneyManager;
         const usage = yield* UsageService.UsageService;
         const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
         const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
@@ -4950,6 +4958,9 @@ const layerWsRpc = (
           [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,
           [WS_METHODS.serverGetProcessResourceHistory]: (input) =>
             processResourceMonitor.readHistory(input),
+          [WS_METHODS.serverMoneySummary]: (input) => money.watch(input.threadId),
+          [WS_METHODS.serverMoneyUpdate]: (input) =>
+            money.update(input, isHumanWsSessionSubject(currentSession.subject)),
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),

@@ -390,6 +390,7 @@ const launchThreadBatch = Effect.fn("ProjectMcp.launchThreadBatch")(function* ({
 });
 
 const makeLaunchesThread = (
+  checkSpawn: Effect.Success<typeof OrchestrationMcp.makeCheckSpawn>,
   layerEventBusOption: Option.Option<OrchestrationEventBus.OrchestrationEventBus["Service"]>,
 ) =>
   McpToolAccess.startsThreads(
@@ -738,6 +739,13 @@ const makeLaunchesThread = (
             : canJoinSpawnGroup
               ? caller.id
               : undefined;
+        if (!replaying)
+          yield* checkSpawn(
+            caller?.id ?? threadId,
+            modelSelection.instanceId,
+            "deva_thread_launch",
+            { project: projectId, parent: hierarchyParentThreadId ?? undefined },
+          );
         const launchGroup =
           groups[0] ??
           (input.groupPinned === true && canJoinSpawnGroup && caller.group != null
@@ -934,7 +942,10 @@ export const layer = McpToolAccess.toLayer(
     const layerEventBusOption = yield* Effect.serviceOption(
       OrchestrationEventBus.OrchestrationEventBus,
     );
-    const launchesThread = makeLaunchesThread(layerEventBusOption);
+    const launchesThread = makeLaunchesThread(
+      yield* OrchestrationMcp.makeCheckSpawn,
+      layerEventBusOption,
+    );
     return {
       deva_thread_launch: McpToolAccess.either(
         (input) => input.threads !== undefined,

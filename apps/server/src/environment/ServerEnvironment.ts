@@ -269,6 +269,7 @@ export const make = Effect.gen(function* () {
       usageLimitSources: true,
       providerWorkspaceSnapshotsOnDemand: true,
       modelCatalogRefresh: true,
+      moneyManager: true,
       usagePriceOverrides: true,
       usageModelAliases: true,
       threadPinning: true,
