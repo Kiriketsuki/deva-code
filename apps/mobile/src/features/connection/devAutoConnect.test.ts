@@ -49,7 +49,7 @@ vi.mock("../../lib/rootNavigation", () => ({
 }));
 import { startDevAutoConnect } from "./devAutoConnect";
 
-const PAIRING_URL = "http://192.168.1.10:3773/pair#token=abc";
+const PAIRING_URL = "http://192.168.1.10:3783/pair#token=abc";
 
 function settingsLink(params: object): PartialState<NavigationState> {
   return {

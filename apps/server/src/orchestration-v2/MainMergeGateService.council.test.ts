@@ -95,7 +95,7 @@ describe("F2 gate reviews key on the repository and head", () => {
           value.forge.pr = { ...value.forge.pr, ...variant };
           const result = yield* evaluate(value);
           assert.isFalse(result.passed, variant.prUrl);
-          assert.match(result.reasons.join(" "), /locks head/);
+          assert.match(result.reasons.join(" "), /reviewer rejected this commit/);
         }
         assert.strictEqual(value.reviewer.prompts.length, 1);
       }),

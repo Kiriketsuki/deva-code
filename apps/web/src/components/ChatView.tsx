@@ -447,6 +447,7 @@ import {
   isThreadErrorBannerDismissedForSession,
   shouldShowThreadErrorBanner,
 } from "./chat/ThreadErrorBanner";
+import { GovernancePendingMergeCard } from "./chat/GovernancePendingMergeCard";
 import { GovernanceMainMergeToasts } from "./chat/GovernanceMainMergeToasts";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
@@ -3903,6 +3904,7 @@ export default function ChatView(props: ChatViewProps) {
     panelAnimationsActive,
     panelAnimationDurationMs,
     keepFullHistory,
+    canOperateThread,
     freshSessionAvailable: freshSessionCommandAvailable,
     onForkLatest,
     handheldCompactionAvailable:
@@ -4686,8 +4688,20 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                               />
                             ) : null}
+                            {composerMounted &&
+                            activeConstitutionSummary?.threadRole === "owner" ? (
+                              <GovernancePendingMergeCard
+                                key={routeThreadKey}
+                                environmentId={environmentId}
+                                threadId={threadId}
+                              />
+                            ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
+                                showMergeControl={
+                                  activeConstitutionSummary?.threadRole === "owner" ||
+                                  activeConstitutionSummary?.threadRole === "orch"
+                                }
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}

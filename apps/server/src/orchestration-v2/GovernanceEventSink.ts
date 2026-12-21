@@ -23,7 +23,12 @@ const make = Effect.gen(function* () {
   const publish: GovernanceEventSink["Service"]["publish"] = Effect.fn(
     "GovernanceEventSink.publish",
   )(function* (event) {
-    yield* Effect.logInfo("Governance event.", { type: event.type, actor: event.actor });
+    yield* Effect.logInfo(
+      "Governance event.",
+      event.type === "governance.merge.executed"
+        ? { ...event }
+        : { type: event.type, actor: event.actor },
+    );
     yield* PubSub.publish(hub, event);
   });
 

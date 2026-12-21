@@ -9,6 +9,7 @@ import { thrownErrorMessage } from "@deva/client-runtime/errors";
 
 import {
   isClearComposerCommand,
+  parseAllowMergeCommand,
   isForkComposerCommand,
   isReseedComposerCommand,
   parseSideChatCommand,
@@ -288,6 +289,7 @@ interface ComposerSendInput {
   readonly keepFullHistory: boolean;
   /** `/clear` can arm a fresh session on this thread. */
   readonly freshSessionAvailable: boolean;
+  readonly canOperateThread?: boolean;
   readonly onForkLatest: ForkLatest | undefined;
   /** `/reseed` can start handheld pre-compaction on this thread. */
   readonly handheldCompactionAvailable?: boolean;
@@ -897,13 +899,32 @@ export function useComposerSend(input: ComposerSendInput) {
       });
     // A direct "send annotation" writes the draft and sends in the same tick; the reference
     // must be in the text now, not after the next render.
+    const mayOverride =
+      input.canOperateThread === true &&
+      !directAnnotation &&
+      !queuedRunEdit.isEditing &&
+      !activePendingUserInput &&
+      pendingApprovals.length === 0;
+    const mergeCommand = mayOverride ? parseAllowMergeCommand(promptAtSend) : null;
+    const store = useComposerDraftStore.getState();
+    if (mergeCommand === "") {
+      setComposerDraftPrompt(composerDraftTarget, "");
+      store.setAllowMergeOverride(composerDraftTarget, true);
+      if (isCurrentRouteThread()) {
+        promptRef.current = "";
+        composerRef.current?.resetCursorState();
+      }
+      return;
+    }
+    const draftAtSend = store.getComposerDraft(composerDraftTarget);
+    const allowMergeOverride =
+      mayOverride && (mergeCommand !== null || draftAtSend?.allowMergeOverride === true);
     const draftPrompt = directAnnotation
       ? ensureInlineContextReferences(promptAtSend, [
           previewAnnotationContextReference(directAnnotation.annotation),
         ])
-      : promptAtSend;
-    const replyTo =
-      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
+      : (mergeCommand ?? promptAtSend);
+    const replyTo = draftAtSend?.replyTo ?? null;
     const promptForSend = withReplyReference(draftPrompt, replyTo);
     if (warnStrandedThreadContext(promptForSend, composerThreadContexts)) return;
     if (queuedRunEdit.isEditing) {
@@ -1082,6 +1103,7 @@ export function useComposerSend(input: ComposerSendInput) {
     }
     const threadIdForSend = activeThread.id;
     const sendSnapshot = snapshotComposerSend({
+      allowMergeOverride,
       prompt: promptForSend,
       images: composerImages,
       files: composerFiles,
@@ -1781,6 +1803,7 @@ export function useComposerSend(input: ComposerSendInput) {
           runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,
           dispatchMode: turnDispatchMode,
+          ...(allowMergeOverride ? { allowMergeOverride: true } : {}),
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,
@@ -1969,7 +1992,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       }
                       // Text alone would paste chips with no attachment behind them.
                       void writeTextToClipboard(
-                        failedText,
+                        sendSnapshot.allowMergeOverride ? `/allow-merge ${failedText}` : failedText,
                         {
                           target: "failed message",
                           unavailableMessage: msg(

@@ -240,6 +240,7 @@ interface StartThreadBootstrap {
 }
 
 export interface StartThreadTurnInput extends ThreadCommandInput {
+  readonly allowMergeOverride?: boolean;
   readonly manualContinuationOfRunId?: RunId;
   readonly message: {
     readonly messageId: MessageId;
@@ -977,6 +978,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       ...(bootstrap?.constitution === undefined ? {} : { constitution: bootstrap.constitution }),
       initialMessage: {
         messageId: input.message.messageId,
+        ...(input.allowMergeOverride ? { allowMergeOverride: true } : {}),
         text: input.message.text,
         ...(context ? { context } : {}),
         attachments,
@@ -995,6 +997,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         creationSource: input.creationSource ?? "web",
         threadId: input.threadId,
         messageId: input.message.messageId,
+        ...(input.allowMergeOverride ? { allowMergeOverride: true } : {}),
         ...(input.manualContinuationOfRunId === undefined
           ? {}
           : { manualContinuationOfRunId: input.manualContinuationOfRunId }),
@@ -1034,6 +1037,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       creationSource: input.creationSource ?? "web",
       threadId: input.threadId,
       messageId: input.message.messageId,
+      ...(input.allowMergeOverride ? { allowMergeOverride: true } : {}),
       text: input.message.text,
       ...(context ? { context } : {}),
       ...(input.message.idleCompaction === undefined
