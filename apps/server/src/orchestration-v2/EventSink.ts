@@ -77,6 +77,15 @@ export class EventSinkStreamError extends Schema.TaggedError<EventSinkStreamErro
 export const EventSinkV2Error = Schema.Union([EventSinkWriteError, EventSinkStreamError]);
 export type EventSinkV2Error = typeof EventSinkV2Error.Type;
 
+// Bind the applied mark to the same transaction as the requested provider switch.
+export const RerouteCommit = Context.Reference<
+  | {
+      readonly commandId: CommandId;
+      readonly markApplied: Effect.Effect<boolean, SqlError.SqlError>;
+    }
+  | undefined
+>("deva/orchestration-v2/EventSink/RerouteCommit", { defaultValue: () => undefined });
+
 interface ProviderBatchPublication {
   readonly publish: Array<Effect.Effect<void>>;
   readonly projection: ProjectionStore.ProviderBatchProjection;
@@ -1176,6 +1185,15 @@ const layerBase: Layer.Layer<
             return yield* Effect.die(
               new Error(`Command ${input.commandId} produced no orchestration events.`),
             );
+          }
+          if (input.commandType === "provider.switch") {
+            const reroute = yield* RerouteCommit;
+            if (reroute?.commandId === input.commandId && !(yield* reroute.markApplied)) {
+              return yield* new EventSinkWriteError({
+                eventCount: storedEvents.length,
+                commandId: input.commandId,
+              });
+            }
           }
           const outcomes = yield* applyStoredEvents(storedEvents);
           const cancelledEffectIds = yield* cancelUnsettledEffects(

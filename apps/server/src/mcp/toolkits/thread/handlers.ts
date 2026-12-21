@@ -5,6 +5,9 @@ import {
   type GovernanceError,
   effectiveThreadSettlePolicy,
   NonNegativeInt,
+  threadGroupAncestors,
+  type ThreadGroup,
+  isDelegatedAppThread,
   type ProviderUserInputAnswers,
   renderThreadConstitutionPrompt,
   resolveConstitutionAuthority,
@@ -29,16 +32,19 @@ import * as GroupPlan from "../../threadGroupPlan.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 import {
+  assertTargetWithinLimits,
   dispatchFailure,
   newCommandId,
   readCaller,
   readThread,
   unavailable,
 } from "../../threadAccess.ts";
+import { assertNotLinked, assertSameLink } from "../../linkOrigin.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as PriorityQuotaService from "../../../orchestration-v2/PriorityQuotaService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ThreadConstitutionService from "../../../orchestration-v2/ThreadConstitutionService.ts";
@@ -197,6 +203,27 @@ const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A,
 const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap(GroupPlan.requireGroups),
 );
+
+/** `groupId` and every group nested under it, from the live topology. */
+const groupSubtree = Effect.fn("mcp.groupSubtree")(function* (
+  threads: ThreadManagement.ThreadManagementServiceShape,
+  group: ThreadGroup,
+  root: boolean,
+) {
+  const topology = yield* threads.listLiveThreadGroupTopology().pipe(Effect.mapError(unavailable));
+  const scopeId = root ? (threadGroupAncestors(group.id, topology).at(-1) ?? group.id) : group.id;
+  const ids = [
+    scopeId,
+    ...[...topology.keys()].filter((id) => threadGroupAncestors(id, topology).includes(scopeId)),
+  ];
+  const members = yield* Effect.forEach(ids, (groupId) =>
+    threads.getShellSnapshot({ groupId }).pipe(
+      Effect.map((snapshot) => [...snapshot.threads, ...snapshot.archivedThreads]),
+      Effect.mapError(unavailable),
+    ),
+  );
+  return { scopeId, members: members.flat() };
+});
 
 /** The calling agent's own thread. Governance never takes the acting thread from the input. */
 const governanceCaller = Effect.gen(function* () {
@@ -568,7 +595,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           message: "`title` goes with rename only.",
         });
       }
-      const { threads, projection, caller } = yield* readThread(input.threadId);
+      const context = yield* readThread(input.threadId);
+      const { threads, projection, caller } = context;
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
       if (input.action === "settle") {
         if (effectiveThreadSettlePolicy(projection.thread) === "immune") {
@@ -584,6 +612,56 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }
       let command: OrchestrationV2Command;
       switch (input.action) {
+        case "priority":
+          command = {
+            ...common,
+            type: "thread.metadata.update",
+            priority: yield* required(input.priority, "priority"),
+          };
+          break;
+        case "group_priority":
+        case "subgroup_priority": {
+          yield* threadGroupsOn;
+          yield* assertNotLinked(context, "change group priority");
+          if (caller && isDelegatedAppThread(caller)) {
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message: "Delegated threads cannot change group priority.",
+            });
+          }
+          const group = projection.thread.group;
+          const subgroup = input.action === "subgroup_priority";
+          if (!group || (subgroup && !group.parentGroupId)) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "This thread is outside the requested group or subgroup.",
+            });
+          }
+          const { scopeId, members } = yield* groupSubtree(threads, group, !subgroup);
+          for (const member of members) {
+            yield* assertTargetWithinLimits(context.limits, member, context.scope.client);
+            yield* assertSameLink(context, member);
+          }
+          const quota = yield* PriorityQuotaService.PriorityQuotaService;
+          yield* quota
+            .setGroupPriority({
+              scopeKind: subgroup ? "subgroup" : "group",
+              scopeId,
+              parentGroupId: subgroup ? (group.parentGroupId ?? null) : null,
+              priority: yield* required(input.priority, "priority"),
+            })
+            .pipe(
+              Effect.tapError((cause) => Effect.logWarning("mcp.group-priority.failed", { cause })),
+              Effect.mapError(
+                () =>
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "Could not set group priority.",
+                  }),
+              ),
+            );
+          return { updated: true as const };
+        }
         case "snooze":
           command = {
             ...common,

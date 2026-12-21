@@ -27,6 +27,41 @@ import {
 import * as IdAllocator from "./IdAllocator.ts";
 import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 
+it("keeps transport retries unless the provider reports a quota status or kind", () => {
+  const transport = { class: "transport_error", retryable: true } as const;
+  for (const message of ["rate limit", "usage limit", "429 upstream proxy timeout"]) {
+    const failure = makeProviderFailure({ ...transport, message });
+    assert.equal(failure.class, "transport_error");
+    assert.equal(failure.retryable, true);
+    assert.isUndefined(failure.quotaKind);
+  }
+  assert.equal(makeProviderFailure({ ...transport, status: 429 }).class, "usage_limit");
+  assert.equal(
+    makeProviderFailure({ ...transport, quotaKind: "credits_exhausted" }).class,
+    "usage_limit",
+  );
+});
+
+it("classifies provider failures without treating overload as a usage window", () => {
+  const billing = makeProviderFailure({
+    message: "insufficient credits",
+    class: "provider_error",
+    status: 429,
+  });
+  assert.equal(billing.class, "usage_limit");
+  assert.equal(billing.quotaKind, "credits_exhausted");
+  const overload = makeProviderFailure({ code: "overloaded_error", class: "provider_error" });
+  assert.equal(overload.class, "provider_error");
+  assert.equal(overload.quotaKind, "transient_overload");
+  const explicit = makeProviderFailure({ quotaKind: "pool_saturated", message: "429" });
+  assert.equal(explicit.quotaKind, "pool_saturated");
+  const limited = makeProviderFailure({
+    message: "Third-party quota reached until 2030-01-01T01:00:00Z",
+  });
+  assert.equal(limited.resetAt, "2030-01-01T01:00:00.000Z");
+  assert.equal(limited.quotaKind, "quota_window_exhausted");
+});
+
 it("redacts credentials and URL secrets from provider failures", () => {
   const failure = makeProviderFailure({
     message:

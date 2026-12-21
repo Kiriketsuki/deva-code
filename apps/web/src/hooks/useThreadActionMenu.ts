@@ -1,4 +1,5 @@
 import { openHierarchyDialog } from "../components/HierarchyBroadcastDialog";
+import { priorityFromAction } from "@deva/client-runtime/state/priority-quota";
 import {
   joinableGroups,
   openThreadGroupDialog,
@@ -142,6 +143,9 @@ export function useThreadActionMenu(input: {
   const setThreadHierarchy = useOrchestrationCommand(threadEnvironment.setHierarchy, {
     reportFailure: false,
   });
+  const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
@@ -260,6 +264,7 @@ export function useThreadActionMenu(input: {
     const items = buildThreadActionMenuItems(
       {
         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
+        priority: thread.priority,
         canTriage: threadTriagePermitted(threadRef.environmentId),
         canFind: onFind !== undefined,
         // With Labs off, an open window still offers its way back.
@@ -319,6 +324,17 @@ export function useThreadActionMenu(input: {
           new Error(m(msg("This connection cannot change threads."))),
           m,
         );
+        return;
+      }
+      const priority = priorityFromAction(action);
+      if (priority !== undefined) {
+        const result = await updateThreadMetadata({
+          environmentId: threadRef.environmentId,
+          input: { threadId: threadRef.threadId, priority },
+        });
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          failureToast(m(msg("Could not change priority")), squashAtomCommandFailure(result), m);
+        }
         return;
       }
       if (action.startsWith("snooze:")) {

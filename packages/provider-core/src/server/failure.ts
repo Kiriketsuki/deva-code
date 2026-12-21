@@ -10,10 +10,12 @@ import {
   type ProviderDriverKind,
   type ProviderThreadId,
   type ProviderTurnId,
+  type QuotaFailureKind,
   type RunId,
   type ThreadId,
   type TurnItemId,
 } from "@deva/contracts";
+import { classifyProviderQuotaError } from "@deva/shared/providerErrorClassifier";
 import * as DateTime from "effect/DateTime";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
@@ -346,6 +348,9 @@ export function makeProviderFailure(input: {
   readonly message?: string | undefined;
   readonly code?: string | null | undefined;
   readonly class?: OrchestrationV2ProviderFailureClass;
+  readonly quotaKind?: QuotaFailureKind | null;
+  readonly quotaModel?: string | undefined;
+  readonly status?: number | null;
   readonly retryable?: boolean | null;
   readonly resetAt?: string | null;
   readonly verificationUrl?: unknown;
@@ -363,15 +368,39 @@ export function makeProviderFailure(input: {
     rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;
   const verificationUrl = Option.getOrUndefined(decodeVerificationUrl(input.verificationUrl));
 
+  const transportWithoutQuotaStatus =
+    input.class === "transport_error" && input.status !== 402 && input.status !== 429;
+  const classified =
+    requestTooLarge || transportWithoutQuotaStatus
+      ? null
+      : classifyProviderQuotaError({
+          message,
+          code,
+          status: input.status ?? null,
+          failureClass: input.class ?? null,
+          resetAt: input.resetAt ?? null,
+        });
+  const quotaKind = input.quotaKind ?? classified?.kind;
+  const quotaModel = input.quotaModel ?? classified?.model;
+  const failureClass =
+    quotaKind &&
+    quotaKind !== "transient_overload" &&
+    (input.class == null ||
+      input.class === "unknown" ||
+      input.class === "provider_error" ||
+      input.class === "transport_error")
+      ? "usage_limit"
+      : (input.class ?? "unknown");
+  const resetAt = input.resetAt ?? classified?.resetAt;
   return {
-    class: input.class ?? "unknown",
+    class: failureClass,
+    ...(quotaKind ? { quotaKind } : {}),
+    ...(quotaKind === "pool_saturated" && quotaModel ? { quotaModel } : {}),
     message: message || DEFAULT_PROVIDER_FAILURE_MESSAGE,
     code,
     retryable: requestTooLarge ? false : (input.retryable ?? null),
-    ...(input.class === "usage_limit" &&
-    input.resetAt != null &&
-    Number.isFinite(Date.parse(input.resetAt))
-      ? { resetAt: DateTime.formatIso(DateTime.makeUnsafe(input.resetAt)) }
+    ...(failureClass === "usage_limit" && resetAt != null && Number.isFinite(Date.parse(resetAt))
+      ? { resetAt: DateTime.formatIso(DateTime.makeUnsafe(resetAt)) }
       : {}),
     ...(verificationUrl === undefined ? {} : { verificationUrl }),
   };

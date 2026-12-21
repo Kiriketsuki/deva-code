@@ -1,3 +1,5 @@
+import * as PriorityQuotaService from "../src/orchestration-v2/PriorityQuotaService.ts";
+import * as QuotaHealthService from "../src/usage/QuotaHealthService.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -165,6 +167,9 @@ const layerLaunch = ThreadLaunch.layer.pipe(Layer.provideMerge(layerProjectOrche
  * Tests that customize a service can provide their override before providing this layer.
  */
 export const layerMcpToolkitSupport = ScheduledTaskService.layer.pipe(
+  Layer.provideMerge(
+    Layer.fresh(PriorityQuotaService.layer.pipe(Layer.provide(QuotaHealthService.layer))),
+  ),
   Layer.provideMerge(layerLaunch),
 );
 

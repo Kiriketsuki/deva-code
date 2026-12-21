@@ -1,3 +1,5 @@
+import { EnvironmentTemplateRole } from "./environmentTemplates.ts";
+import { QuotaFailureKind, ThreadPriority } from "./priorityQuotaScheduler.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { MessageEnvelope, OrchestrationV2LinkedSender } from "./orchestrationBus.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
@@ -599,6 +601,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
+  delegationRole: Schema.optional(EnvironmentTemplateRole),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
@@ -638,6 +641,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
+  priority: Schema.optional(Schema.NullOr(ThreadPriority)),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
   hierarchyRole: Schema.optional(LenientThreadHierarchyRole),
@@ -1970,6 +1974,8 @@ export const GoogleAccountVerificationUrl = TrimmedNonEmptyString.check(
 /** Producers must redact credentials from diagnostic text before construction. */
 export const OrchestrationV2ProviderFailure = Schema.Struct({
   class: OrchestrationV2ProviderFailureClass,
+  quotaKind: Schema.optional(Schema.NullOr(QuotaFailureKind)),
+  quotaModel: Schema.optionalKey(TrimmedNonEmptyString),
   message: OrchestrationV2ProviderFailureMessage,
   code: Schema.NullOr(OrchestrationV2ProviderFailureCode),
   retryable: Schema.NullOr(Schema.Boolean),
@@ -2733,6 +2739,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   handoffBlocked: Schema.optional(Schema.Literal(true)),
   status: OrchestrationV2ShellThreadStatus,
   lastError: Schema.optional(Schema.NullOr(Schema.String)),
+  lastErrorQuotaKind: Schema.optional(Schema.NullOr(QuotaFailureKind)),
   lastErrorClass: Schema.optional(Schema.NullOr(OrchestrationV2ProviderFailureClass)),
   lastErrorCode: Schema.optional(Schema.NullOr(Schema.String)),
   usageLimitResetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
@@ -2770,6 +2777,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
+  priority: Schema.optional(Schema.NullOr(ThreadPriority)),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
   hierarchyRole: Schema.optional(LenientThreadHierarchyRole),
@@ -2834,6 +2842,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   status: Schema.optionalKey(OrchestrationV2ThreadShell.fields.status),
   lastError: OrchestrationV2ThreadShell.fields.lastError,
   lastErrorClass: OrchestrationV2ThreadShell.fields.lastErrorClass,
+  lastErrorQuotaKind: OrchestrationV2ThreadShell.fields.lastErrorQuotaKind,
   lastErrorCode: OrchestrationV2ThreadShell.fields.lastErrorCode,
   usageLimitResetAt: OrchestrationV2ThreadShell.fields.usageLimitResetAt,
   pendingRuntimeRequest: Schema.optionalKey(
@@ -2867,6 +2876,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   activeOrderKey: OrchestrationV2ThreadShell.fields.activeOrderKey,
   activeOrderAt: OrchestrationV2ThreadShell.fields.activeOrderAt,
   tags: OrchestrationV2ThreadShell.fields.tags,
+  priority: OrchestrationV2ThreadShell.fields.priority,
   group: OrchestrationV2ThreadShell.fields.group,
   hierarchyParentThreadId: OrchestrationV2ThreadShell.fields.hierarchyParentThreadId,
   hierarchyRole: OrchestrationV2ThreadShell.fields.hierarchyRole,
@@ -3742,6 +3752,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("thread.metadata.update"),
+    priority: Schema.optional(Schema.NullOr(ThreadPriority)),
     commandId: CommandId,
     threadId: ThreadId,
     title: Schema.optional(TrimmedNonEmptyString),
@@ -4079,6 +4090,7 @@ export const OrchestrationV2Command = Schema.Union([
     parentRunId: RunId,
     parentNodeId: NodeId,
     task: TrimmedNonEmptyString,
+    delegationRole: Schema.optional(EnvironmentTemplateRole),
     title: Schema.optional(TrimmedNonEmptyString),
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,

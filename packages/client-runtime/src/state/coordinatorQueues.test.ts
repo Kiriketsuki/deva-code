@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
+  DEFAULT_QUOTA_CRUNCH_POLICY,
   AuthOrchestrationOperateScope,
   CoordinatorNeedsYouId,
   EnvironmentId,
@@ -31,6 +32,7 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RpcHttp from "../rpc/http.ts";
 import type { RpcSession } from "../rpc/session.ts";
+import { createPriorityQuotaAtoms } from "./priorityQuota.ts";
 import type { EnvironmentCatalogState } from "./connections.ts";
 import {
   createCoordinatorQueuesEnvironmentAtoms,
@@ -331,14 +333,33 @@ describe("coordinatorQueues client-runtime state", () => {
       }),
   );
 
-  it.effect("gates mutating commands via permissionAtom using AuthOrchestrationOperateScope", () =>
+  it.effect("streams quota state and gates queue and quota mutations on orchestration access", () =>
     Effect.gen(function* () {
       let currentSession = makeAuthSession(["orchestration:read"]);
       let resolveCalls = 0;
+      const snapshot = {
+        crunchActive: false,
+        crunchPolicy: DEFAULT_QUOTA_CRUNCH_POLICY,
+        groupPriorities: [],
+        providers: [],
+        recentReroutes: [],
+        updatedAt: "2026-06-20T00:00:00.000Z",
+      };
+      const calls: string[] = [];
+      const quotaMutation = (method: string) => () =>
+        Effect.sync(() => {
+          calls.push(method);
+          return snapshot;
+        });
 
       const rpcSession = {
         closed: Effect.never,
         client: {
+          [WS_METHODS.priorityQuotaSubscribe]: () =>
+            Stream.concat(Stream.make(snapshot), Stream.never),
+          [WS_METHODS.priorityQuotaSetGroupPriority]: quotaMutation("group"),
+          [WS_METHODS.priorityQuotaApplyReroute]: quotaMutation("apply"),
+          [WS_METHODS.priorityQuotaDismissReroute]: quotaMutation("dismiss"),
           [WS_METHODS.coordinatorQueuesResolveNeedsYou]: () => {
             resolveCalls += 1;
             return Effect.succeed({} as never);
@@ -383,6 +404,33 @@ describe("coordinatorQueues client-runtime state", () => {
         Effect.sync(() => reg.dispose()),
       );
 
+      const quota = createPriorityQuotaAtoms(
+        runtime,
+        Atom.make<EnvironmentCatalogState>({
+          isReady: true,
+          entries: new Map([[ENV_PRIMARY, makeCatalogEntry(ENV_PRIMARY)]]),
+        }),
+        () => Atom.make(new Map()),
+      );
+      const snapshotAtom = quota.snapshotAtom(ENV_PRIMARY);
+      const loaded = yield* AtomRegistry.toStream(atoms, snapshotAtom).pipe(
+        Stream.filter((value) => value !== null),
+        Stream.runHead,
+      );
+      expect(Option.getOrNull(loaded)).toEqual(snapshot);
+      const event = { environmentId: ENV_PRIMARY, input: { eventId: "event-1" } };
+      const group = {
+        environmentId: ENV_PRIMARY,
+        input: { scopeKind: "group" as const, scopeId: "group-1", priority: null },
+      };
+      const mutate = () =>
+        Effect.all([
+          quota.setGroupPriority.run(atoms, group).pipe(Effect.exit),
+          quota.applyReroute.run(atoms, event).pipe(Effect.exit),
+          quota.dismissReroute.run(atoms, event).pipe(Effect.exit),
+        ]);
+      expect((yield* mutate()).map((exit) => exit._tag)).toEqual(["Failure", "Failure", "Failure"]);
+      expect(calls).toEqual([]);
       expect(queues.resolveNeedsYou.requiredScopes()).toEqual([AuthOrchestrationOperateScope]);
       expect(queues.dismissNeedsYou.requiredScopes()).toEqual([AuthOrchestrationOperateScope]);
       expect(queues.overrideDecision.requiredScopes()).toEqual([AuthOrchestrationOperateScope]);
@@ -419,6 +467,8 @@ describe("coordinatorQueues client-runtime state", () => {
         granted = yield* Queue.take(permQueue);
       }
       expect(atoms.get(permAtom)).toBe(true);
+      expect((yield* mutate()).map((exit) => exit._tag)).toEqual(["Success", "Success", "Success"]);
+      expect(calls).toEqual(["group", "apply", "dismiss"]);
     }),
   );
 });

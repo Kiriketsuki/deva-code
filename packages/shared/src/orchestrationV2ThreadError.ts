@@ -4,6 +4,7 @@ import type {
   OrchestrationV2TurnItem,
 } from "@deva/contracts";
 import * as DateTime from "effect/DateTime";
+import { classifyProviderQuotaError } from "./providerErrorClassifier.ts";
 
 type ErrorTurnItem = Extract<OrchestrationV2TurnItem, { type: "error" }>;
 /** Only error items are read, so callers may pass items stripped of other fields. */
@@ -55,6 +56,14 @@ export function threadErrorSummary(
       currentFailure?.class === "usage_limit" ? (currentFailure.resetAt ?? null) : null,
     lastError: sessionError ?? failure?.message ?? null,
     lastErrorClass: currentFailure?.class ?? null,
+    lastErrorQuotaKind:
+      currentFailure?.quotaKind ??
+      classifyProviderQuotaError({
+        message: sessionError ?? currentFailure?.message ?? null,
+        code: currentFailure?.code ?? null,
+        failureClass: currentFailure?.class ?? null,
+      })?.kind ??
+      null,
     lastErrorCode: currentFailure?.code ?? null,
   };
 }

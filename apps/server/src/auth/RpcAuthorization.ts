@@ -145,6 +145,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverReportClientActivity]: AuthOrchestrationReadScope,
   [WS_METHODS.scheduledTasksSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.homeWidgetsSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.priorityQuotaGetState]: AuthOrchestrationReadScope,
+  [WS_METHODS.priorityQuotaSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.coordinatorQueuesSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.coordinatorQueuesGet]: AuthOrchestrationReadScope,
   [WS_METHODS.handheldCompactionGet]: AuthOrchestrationReadScope,

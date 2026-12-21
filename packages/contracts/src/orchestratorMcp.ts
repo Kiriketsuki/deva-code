@@ -1,3 +1,4 @@
+import { ProviderQuotaGroupSnapshot, ProviderQuotaStatus } from "./priorityQuotaScheduler.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
@@ -775,6 +776,11 @@ export const OrchestratorMcpModelOption = Schema.Struct({
 export type OrchestratorMcpModelOption = typeof OrchestratorMcpModelOption.Type;
 
 export const OrchestratorMcpProviderCapability = Schema.Struct({
+  quotaStatus: Schema.optional(ProviderQuotaStatus),
+  remainingPct: Schema.optional(Schema.NullOr(Schema.Number)),
+  resetsAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  healthyPoolAccounts: Schema.optional(NonNegativeInt),
+  quotaGroups: Schema.optional(Schema.Array(ProviderQuotaGroupSnapshot)),
   providerInstanceId: ProviderInstanceId,
   driverKind: ProviderDriverKind,
   displayName: Schema.NullOr(Schema.String),

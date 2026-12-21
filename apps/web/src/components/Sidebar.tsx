@@ -1,3 +1,5 @@
+import { QuotaNotices } from "./PriorityQuota";
+import { priorityFromAction } from "@deva/client-runtime/state/priority-quota";
 import { thrownErrorMessage } from "@deva/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
@@ -3636,6 +3638,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   threadRef.environmentId,
                   AuthOrchestrationOperateScope,
                 ),
+                priority: thread.priority,
                 canTriage: threadTriagePermitted(threadRef.environmentId),
                 ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
                   ? { grouped: !!thread.group }
@@ -3687,7 +3690,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           !checkThreadOperations([thread], isThreadTriageAction(clicked.value), messages)
         )
           return;
-        if (clicked.value?.startsWith("snooze:")) {
+        const priority = priorityFromAction(clicked.value);
+        if (priority !== undefined) {
+          const result = await updateThreadMetadata({
+            environmentId: threadRef.environmentId,
+            input: { threadId: threadRef.threadId, priority },
+          });
+          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+            toastManager.add({ type: "error", title: gt`Could not change priority` });
+          }
+          return;
+        }
+        if (clicked.value.startsWith("snooze:")) {
           const preset =
             clicked.value === "snooze:custom"
               ? await requestCustomSnooze()
@@ -4059,6 +4073,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
+      <QuotaNotices />
       <SidebarContent
         ref={sidebarContentRef}
         className={cn(

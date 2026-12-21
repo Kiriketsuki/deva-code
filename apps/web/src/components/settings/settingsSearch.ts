@@ -1189,6 +1189,13 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "quota-fallback",
+    title: msg("Quota and fallback"),
+    to: "/settings/providers",
+    searchTerms: [msg("crunch mode priority limits fallback chains provider reroute")],
+    providerSettingsOnly: true,
+  },
+  {
     id: "usage-providers",
     title: msg("Usage providers"),
     to: "/settings/providers",

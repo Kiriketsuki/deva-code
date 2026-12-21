@@ -88,6 +88,7 @@ export interface ListWaitsInput {
 }
 
 export interface AddNeedsYouInput {
+  readonly id?: CoordinatorNeedsYouId;
   readonly threadId: ThreadId;
   readonly projectId?: ProjectId | null | undefined;
   readonly title: string;
@@ -998,6 +999,14 @@ const make = Effect.gen(function* () {
     const defaultTaken = trimOrNull(input.defaultTaken);
 
     const write = Effect.gen(function* () {
+      if (input.id !== undefined) {
+        const [existing] = yield* decodeNeedsYouRows(
+          yield* sql`
+          SELECT ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)} FROM coordinator_needs_you_items
+          WHERE item_id = ${input.id} AND thread_id = ${input.threadId}`,
+        );
+        if (existing) return toNeedsYouItem(existing);
+      }
       const counted = yield* sql<{ readonly count: number }>`
         SELECT COUNT(*) AS "count"
         FROM coordinator_needs_you_items
@@ -1009,7 +1018,7 @@ const make = Effect.gen(function* () {
           reason: `Thread already has ${MAX_OPEN_NEEDS_YOU_PER_THREAD} open needs-you items. Resolve or dismiss one first.`,
         });
       }
-      const id = CoordinatorNeedsYouId.make(`needs-you:${yield* random.uuidV4()}`);
+      const id = input.id ?? CoordinatorNeedsYouId.make(`needs-you:${yield* random.uuidV4()}`);
       const inserted = yield* sql`
         INSERT INTO coordinator_needs_you_items (
           item_id, thread_id, project_id, title, summary, category, priority,

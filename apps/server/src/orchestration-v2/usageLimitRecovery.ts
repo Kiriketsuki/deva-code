@@ -1,4 +1,10 @@
-import { CommandId, MessageId, type OrchestrationV2Command } from "@deva/contracts";
+import {
+  CommandId,
+  MessageId,
+  type OrchestrationV2Command,
+  type ThreadId,
+  type RunId,
+} from "@deva/contracts";
 import * as DateTime from "effect/DateTime";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -11,15 +17,27 @@ export function limitRecoveryCommand(
   snooze = false,
 ): OrchestrationV2Command | null {
   if (
+    thread.priority === "hold" ||
     thread.status !== "failed" ||
     thread.lastErrorClass !== "usage_limit" ||
     !thread.latestRunId ||
-    !thread.usageLimitResetAt ||
     thread.archivedAt !== null ||
     thread.settledOverride === "settled" ||
     thread.pendingRuntimeRequest !== null
   )
     return null;
+  const snoozed =
+    thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs;
+  if (thread.appliedRerouteId) {
+    if (snoozed) return null;
+    return resumeCommand(
+      thread.id,
+      thread.latestRunId,
+      thread.appliedRerouteId,
+      CommandId.make(thread.appliedRerouteId),
+    );
+  }
+  if (thread.lastErrorQuotaKind === "credits_exhausted" || !thread.usageLimitResetAt) return null;
   const resetMs = Date.parse(thread.usageLimitResetAt);
   // An already-expired window reported with a fresh failure cannot start a retry loop.
   if (
@@ -44,22 +62,28 @@ export function limitRecoveryCommand(
       },
     };
   }
-  if (
-    !recovery.autoResume ||
-    resetMs > nowMs ||
-    (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)
-  )
-    return null;
-  const deliveryIdentity = `${identity}:${recovery.requestId ?? "legacy"}`;
+  if (!recovery.autoResume || resetMs > nowMs || snoozed) return null;
+  return resumeCommand(
+    thread.id,
+    thread.latestRunId,
+    `${identity}:${recovery.requestId ?? "legacy"}`,
+    recovery.requestId,
+  );
+}
+
+function resumeCommand(
+  threadId: ThreadId,
+  runId: RunId,
+  deliveryIdentity: string,
+  requestId?: CommandId,
+): OrchestrationV2Command {
   return {
     type: "message.dispatch",
     commandId: CommandId.make(`limit-resume:${deliveryIdentity}`),
     messageId: MessageId.make(`limit-resume:${deliveryIdentity}`),
-    threadId: thread.id,
-    usageLimitContinuationOfRunId: thread.latestRunId,
-    ...(recovery.requestId === undefined
-      ? {}
-      : { usageLimitRecoveryRequestId: recovery.requestId }),
+    threadId,
+    usageLimitContinuationOfRunId: runId,
+    ...(requestId === undefined ? {} : { usageLimitRecoveryRequestId: requestId }),
     text: "Continue where you left off.",
     attachments: [],
     dispatchMode: { type: "start_immediately" },

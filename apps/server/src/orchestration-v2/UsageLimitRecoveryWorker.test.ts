@@ -27,16 +27,17 @@ import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as CoordinatorQueueService from "./CoordinatorQueueService.ts";
+import * as PriorityQuotaService from "./PriorityQuotaService.ts";
+import * as QuotaRerouteService from "./QuotaRerouteService.ts";
+import * as Scheduler from "../scheduling/Scheduler.ts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
-import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import {
   makeRun,
   makeThread,
@@ -44,7 +45,14 @@ import {
   threadCreatedEvent,
   turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
-import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import {
+  workerLayer,
+  quotaTest,
+  seedFailure,
+  source,
+  target,
+  provider,
+} from "./quotaRecovery.testkit.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 it.effect("idle sweeps skip SQL until the next wake time or a relevant event", () =>
@@ -58,12 +66,10 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
       snoozeLimitedThreads: false,
     };
 
-    const databaseLayer = SqlitePersistence.layerMemory;
-    const baseRuntime = ProviderReplayHarness.layerWithRegistry(
-      { name: "usage-limit-recovery-worker" },
-      ProviderAdapterRegistry.layerFromAdapters([]),
-      { databaseLayer, runEffectWorker: false, settings },
-    );
+    const baseRuntime = McpToolkitSupport.makeMcpTestBaseLayer({
+      name: "usage-limit-recovery-worker",
+      settings,
+    });
     const observedProjectionStore = Layer.effect(
       ProjectionStore.ProjectionStoreV2,
       Effect.gen(function* () {
@@ -79,12 +85,7 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
       }),
     ).pipe(Layer.provide(baseRuntime));
 
-    const workerDeps = Layer.mergeAll(
-      baseRuntime,
-      observedProjectionStore,
-      Scheduler.layer,
-      ServerSettings.layerTest(settings),
-    );
+    const workerDeps = Layer.mergeAll(baseRuntime, observedProjectionStore, Scheduler.layer);
 
     const threadId = ThreadId.make("thread:limit-recovery-idle-sweep");
     const armedRunId = RunId.make("run:limit-recovery-armed");
@@ -115,7 +116,7 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
         ],
       });
 
-      yield* Layer.build(UsageLimitRecoveryWorker.layer);
+      yield* Layer.build(workerLayer);
 
       assert.equal(yield* Queue.take(queries), 0);
       // Eleven idle ticks before the recorded wake time, then the wake tick itself.
@@ -243,7 +244,7 @@ describe("limitRecoveryCommand arming", () => {
         });
         const layerTest = Layer.merge(
           OrchestratorMcpService.layer,
-          UsageLimitRecoveryWorker.layer.pipe(
+          workerLayer.pipe(
             Layer.provide(
               Layer.succeed(Scheduler.Scheduler, {
                 register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
@@ -447,4 +448,289 @@ describe("limitRecoveryCommand arming", () => {
         }).pipe(Effect.provide(layerTest));
       }),
   );
+});
+
+it.effect("caps each tick and releases lower priorities only after headroom returns", () => {
+  const { layer, providers, publishHealth, sweep } = quotaTest();
+  return Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const normal = yield* seedFailure("a-normal", "P2", "due");
+    const held = yield* seedFailure("b-held", "hold", "due");
+    const newer = yield* seedFailure("c-newer", "P0", "due");
+    const older = yield* seedFailure("d-older", "P0", "due", 10);
+    const messages = (id: ThreadId) =>
+      store.getThreadProjection(id).pipe(Effect.map((p) => p.messages.length));
+    yield* sweep;
+    assert.equal(yield* messages(older), 1);
+    assert.equal(yield* messages(newer), 0);
+    yield* sweep;
+    assert.equal(yield* messages(newer), 1);
+    yield* sweep;
+    assert.equal(yield* messages(normal), 0);
+    providers[0] = provider(source, 40);
+    yield* publishHealth;
+    yield* sweep;
+    assert.equal(yield* messages(normal), 1);
+    assert.equal(yield* messages(held), 0);
+  }).pipe(Effect.provide(layer), (test) => Effect.andThen(TestClock.setTime(nowMs), test));
+});
+
+it.effect.each(["credits", "long"] as const)(
+  "switches once on %s and skips exhausted hops",
+  (failure) => {
+    const { layer, sweep } = quotaTest();
+    return Effect.gen(function* () {
+      const id = yield* seedFailure("switch", "P1", failure);
+      yield* sweep;
+      yield* sweep;
+      const state = yield* (yield* PriorityQuotaService.PriorityQuotaService).getState();
+      assert.lengthOf(state.recentReroutes, 1);
+      assert.equal(state.recentReroutes[0]?.status, "applied");
+      assert.equal(state.recentReroutes[0]?.toProviderInstanceId, target);
+      const thread = yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadProjection(id);
+      assert.equal(thread.thread.providerInstanceId, target);
+      assert.lengthOf(thread.runs, 2);
+      assert.deepEqual(thread.runs[1]?.modelSelection, {
+        instanceId: target,
+        model: "other-model",
+      });
+      assert.equal(thread.runs[1]?.usageLimitContinuationOfRunId, thread.runs[0]?.id);
+      assert.deepEqual(
+        thread.messages.map((m) => m.text),
+        ["Continue where you left off."],
+      );
+      yield* sweep;
+      assert.lengthOf(
+        (yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadProjection(id)).runs,
+        2,
+      );
+      const decisions =
+        yield* (yield* CoordinatorQueueService.CoordinatorQueueService).listDecisions();
+      assert.lengthOf(decisions, 1);
+      assert.equal(decisions[0]?.id, state.recentReroutes[0]?.decisionId);
+    }).pipe(Effect.provide(layer), (test) => Effect.andThen(TestClock.setTime(nowMs), test));
+  },
+);
+
+it.effect("suggestions require one explicit apply even without a reset", () => {
+  const { layer, sweep } = quotaTest("suggest");
+  return Effect.gen(function* () {
+    const id = yield* seedFailure("suggest", "P0", "credits");
+    const unknown = yield* seedFailure("unknown", "P0", "unknown");
+    yield* sweep;
+    yield* sweep;
+    const state = yield* (yield* PriorityQuotaService.PriorityQuotaService).getState();
+    assert.lengthOf(state.recentReroutes, 2);
+    assert.equal(
+      state.recentReroutes.find((item) => item.threadId === unknown)?.status,
+      "suggested",
+    );
+    const event = state.recentReroutes.find((item) => item.threadId === id)!;
+    assert.equal(event.status, "suggested");
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    assert.equal((yield* store.getThread(id)).providerInstanceId, source);
+    const reroute = yield* QuotaRerouteService.QuotaRerouteService;
+    yield* reroute.applyReroute(event.id);
+    assert.equal((yield* store.getThread(id)).providerInstanceId, target);
+    assert.equal(
+      (yield* reroute.applyReroute(event.id).pipe(Effect.flip))._tag,
+      "PriorityQuotaError",
+    );
+    yield* sweep;
+    yield* sweep;
+    const resumed = yield* store.getThreadProjection(id);
+    assert.lengthOf(resumed.runs, 2);
+    assert.equal(resumed.runs[1]?.providerInstanceId, target);
+    assert.lengthOf((yield* store.getThreadProjection(unknown)).runs, 1);
+    assert.lengthOf(
+      yield* (yield* CoordinatorQueueService.CoordinatorQueueService).listDecisions(),
+      1,
+    );
+  }).pipe(Effect.provide(layer), (test) => Effect.andThen(TestClock.setTime(nowMs), test));
+});
+
+it.effect.each(["auto", "off"] as const)(
+  "asks the user once when no fallback is available in %s",
+  (mode) => {
+    const { layer, sweep } = quotaTest(mode, mode === "auto");
+    return Effect.gen(function* () {
+      const id = yield* seedFailure("unavailable", "P0", "credits");
+      yield* sweep;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      assert.isNull(yield* store.getLimitRecoveryWakeAt(now));
+      assert.isEmpty(
+        yield* store.getLimitRecoveryCandidates({
+          now,
+          autoResume: true,
+          snooze: false,
+          includeFallbacks: true,
+        }),
+      );
+      yield* sweep;
+      assert.lengthOf(
+        yield* (yield* CoordinatorQueueService.CoordinatorQueueService).listNeedsYou({
+          threadId: id,
+        }),
+        1,
+      );
+      assert.lengthOf(
+        (yield* (yield* PriorityQuotaService.PriorityQuotaService).getState()).recentReroutes,
+        0,
+      );
+    }).pipe(Effect.provide(layer), (test) => Effect.andThen(TestClock.setTime(nowMs), test));
+  },
+);
+
+it.effect("gates applied reroutes on target headroom and shares its cap", () => {
+  const { layer, providers, publishHealth, sweep } = quotaTest();
+  return Effect.gen(function* () {
+    const normal = yield* seedFailure("normal", "P2", "credits");
+    const urgent = yield* seedFailure("urgent", "P0", "credits");
+    const second = yield* seedFailure("second", "P1", "long");
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const runs = (id: ThreadId) =>
+      store.getThreadProjection(id).pipe(Effect.map((p) => p.runs.length));
+    yield* sweep;
+    providers[0] = provider(source, 10);
+    providers[2] = provider(target, 90);
+    yield* sweep;
+    assert.equal(yield* runs(urgent), 2);
+    assert.equal(yield* runs(second), 1);
+    yield* sweep;
+    assert.equal(yield* runs(second), 2);
+    yield* sweep;
+    assert.equal(yield* runs(normal), 1);
+    providers[2] = provider(target, 10);
+    yield* publishHealth;
+    yield* sweep;
+    assert.equal(yield* runs(normal), 2);
+  }).pipe(Effect.provide(layer), (test) => Effect.andThen(TestClock.setTime(nowMs), test));
+});
+
+it.effect("a group hold prevents an applied reroute from resuming", () => {
+  const { layer, sweep } = quotaTest();
+  return Effect.gen(function* () {
+    const id = yield* seedFailure("group-hold", null, "credits", 5, {
+      group: { id: "work", name: "Work" },
+    });
+    const quota = yield* PriorityQuotaService.PriorityQuotaService;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    yield* sweep;
+    assert.equal((yield* store.getThread(id)).providerInstanceId, target);
+    yield* quota.setGroupPriority({ scopeKind: "group", scopeId: "work", priority: "hold" });
+    yield* sweep;
+    assert.lengthOf((yield* store.getThreadProjection(id)).runs, 1);
+    yield* quota.setGroupPriority({ scopeKind: "group", scopeId: "work", priority: "P0" });
+    yield* sweep;
+    assert.lengthOf((yield* store.getThreadProjection(id)).runs, 2);
+  }).pipe(Effect.provide(layer), (test) => Effect.andThen(TestClock.setTime(nowMs), test));
+});
+
+it.effect("ignores stored group and subgroup holds while thread groups are off", () => {
+  const { layer, sweep } = quotaTest();
+  return Effect.gen(function* () {
+    const quota = yield* PriorityQuotaService.PriorityQuotaService;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    yield* quota.setGroupPriority({ scopeKind: "group", scopeId: "work", priority: "hold" });
+    yield* quota.setGroupPriority({
+      scopeKind: "subgroup",
+      scopeId: "sub",
+      parentGroupId: "other",
+      priority: "hold",
+    });
+    yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+      threadGroupsEnabled: false,
+    });
+    const group = yield* seedFailure("disabled-group", null, "credits", 5, {
+      group: { id: "work", name: "Work" },
+    });
+    const sub = yield* seedFailure("disabled-sub", null, "credits", 5, {
+      group: { id: "sub", name: "Sub", parentGroupId: "other" },
+    });
+    const held = yield* seedFailure("explicit-hold", "hold", "credits");
+    yield* sweep;
+    yield* sweep;
+    yield* sweep;
+    for (const id of [group, sub]) assert.lengthOf((yield* store.getThreadProjection(id)).runs, 2);
+    assert.lengthOf((yield* store.getThreadProjection(held)).runs, 1);
+    assert.lengthOf(yield* quota.listGroupPriorities(), 2);
+  }).pipe(Effect.provide(layer), (test) => Effect.andThen(TestClock.setTime(nowMs), test));
+});
+
+it.effect.each(["apply", "dismiss"] as const)(
+  "keeps a failed auto switch available for %s",
+  (action) => {
+    const { layer, sweep } = quotaTest("auto", false, true);
+    return Effect.gen(function* () {
+      const id = yield* seedFailure("failed-switch", "P0", "credits");
+      const quota = yield* PriorityQuotaService.PriorityQuotaService;
+      const reroutes = yield* QuotaRerouteService.QuotaRerouteService;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      yield* sweep;
+      yield* sweep;
+      const { recentReroutes } = yield* quota.getState();
+      assert.lengthOf(recentReroutes, 1);
+      const event = recentReroutes[0]!;
+      assert.equal(event.status, "suggested");
+      assert.equal((yield* store.getThread(id)).providerInstanceId, source);
+      if (action === "apply") yield* reroutes.applyReroute(event.id);
+      else yield* reroutes.dismissReroute(event.id);
+      yield* sweep;
+      assert.equal(
+        (yield* quota.getRerouteEvent(event.id))?.status,
+        action === "apply" ? "applied" : "dismissed",
+      );
+      assert.lengthOf((yield* store.getThreadProjection(id)).runs, action === "apply" ? 2 : 1);
+    }).pipe(Effect.provide(layer), (test) => Effect.andThen(TestClock.setTime(nowMs), test));
+  },
+);
+
+it.effect("template wins over role and role wins over default", () => {
+  const { layer, sweep } = quotaTest("off");
+  return Effect.gen(function* () {
+    const role = yield* seedFailure("reviewer", "P1", "credits", 5, { delegationRole: "review" });
+    const template = yield* seedFailure("coder", "P1", "credits", 5, {
+      delegationRole: "review",
+      toolOverrides: { templateId: "coder" },
+    });
+    yield* sweep;
+    const state = yield* (yield* PriorityQuotaService.PriorityQuotaService).getState();
+    assert.equal(state.recentReroutes.find((e) => e.threadId === role)?.status, "suggested");
+    assert.equal(state.recentReroutes.find((e) => e.threadId === template)?.status, "applied");
+  }).pipe(Effect.provide(layer), (test) => Effect.andThen(TestClock.setTime(nowMs), test));
+});
+
+it.effect("reports quota in orchestration capabilities", () => {
+  const { layer } = quotaTest();
+  return Effect.gen(function* () {
+    const threadId = yield* seedFailure("owner", "P0", "unknown");
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const capabilities = yield* service.capabilities({
+      environmentId: EnvironmentId.make("quota"),
+      requestNamespace: "quota",
+      client: undefined,
+      thread: { threadId, providerSessionId: "quota", providerInstanceId: source },
+      capabilities: new Set(["orchestration"]),
+      issuedAt: 0,
+    });
+    const groups = capabilities.providers.find(
+      (p) => p.providerInstanceId === "antigravity",
+    )?.quotaGroups;
+    assert.include(groups?.find((g) => g.group === "gemini") ?? {}, {
+      quotaStatus: "low",
+      remainingPct: 20,
+      resetsAt: null,
+      healthyPoolAccounts: 0,
+    });
+    assert.include(
+      capabilities.providers.find((p) => p.providerInstanceId === source)!,
+      {
+        quotaStatus: "low",
+        remainingPct: 10,
+        resetsAt: null,
+        healthyPoolAccounts: 0,
+      },
+    );
+  }).pipe(Effect.provide(layer), (test) => Effect.andThen(TestClock.setTime(nowMs), test));
 });

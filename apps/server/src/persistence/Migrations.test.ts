@@ -340,6 +340,26 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("adds group priorities and reroute events at 170", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepStrictEqual(
+        migrationManifest.find(([id]) => id === 170),
+        [170, "PriorityQuotaScheduler"],
+      );
+      const tables = sql<{ readonly name: string }>`SELECT name FROM sqlite_master
+        WHERE type = 'table' AND name IN ('priority_quota_group_priorities', 'priority_quota_reroute_events')
+        ORDER BY name`;
+      yield* runMigrations({ toMigrationInclusive: 169 });
+      assert.deepStrictEqual(yield* tables, []);
+      yield* runMigrations({ toMigrationInclusive: 170 });
+      assert.deepStrictEqual(
+        (yield* tables).map((row) => row.name),
+        ["priority_quota_group_priorities", "priority_quota_reroute_events"],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("adds the decision log and its indexes at 171", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

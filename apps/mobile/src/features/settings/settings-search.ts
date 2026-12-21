@@ -107,6 +107,7 @@ const SETTINGS_SEARCH_TERMS = {
     "Gemini",
     "logprobs",
   ],
+  SettingsQuota: [msg("Crunch mode"), msg("Fallback chain"), msg("Set priority")],
   SettingsTemplates: [
     msg({ context: "settings search keyword" })`environment templates`,
     msg({ context: "settings search keyword" })`presets`,

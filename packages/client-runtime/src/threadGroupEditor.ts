@@ -108,6 +108,8 @@ export function groupIconSvg(icon: Extract<ProjectIconOverride, { kind: "lucide"
 interface Draft {
   id: string;
   originalName: string;
+  originalParentGroupId: string | null;
+  parentGroupId: string | null;
   originalIcon: ThreadGroup["icon"];
   name: string;
   mode: ProjectIconOverride["kind"];
@@ -123,6 +125,8 @@ export function groupDraft(group: ThreadGroup, threads: readonly EnvironmentThre
   return {
     id,
     originalName: name,
+    originalParentGroupId: group.parentGroupId ?? null,
+    parentGroupId: group.parentGroupId ?? null,
     originalIcon: icon,
     name,
     mode: icon?.kind ?? "lucide",
@@ -135,14 +139,18 @@ export function groupDraft(group: ThreadGroup, threads: readonly EnvironmentThre
 
 export function threadGroupEdits(draft: Draft, threads: readonly EnvironmentThreadShell[]) {
   const next = editedThreadGroup(draft);
-  if (!next) return [];
+  if (!next || draft.parentGroupId === draft.id) return [];
+  const moved = draft.parentGroupId !== draft.originalParentGroupId;
   const keepIcon = sameThreadGroup(next, { ...next, icon: draft.originalIcon });
   return threadGroupEditTargets(threads, draft.id).flatMap((thread) => {
     const live = thread.group!;
     const name = next.name === draft.originalName ? live.name : next.name;
     // An icon edit keeps the sub-group's parent and pin, so it does not move the group.
     const { icon: _liveIcon, ...placement } = live;
-    const group = keepIcon ? { ...live, name } : { ...placement, ...next, name };
+    const edited = keepIcon ? { ...live, name } : { ...placement, ...next, name };
+    // A move drops the pin, because the pin ordered the group inside its old parent.
+    const { pinned: _pinned, ...unpinned } = edited;
+    const group = moved ? { ...unpinned, parentGroupId: draft.parentGroupId } : edited;
     return sameThreadGroup(live, group) ? [] : [{ thread, group }];
   });
 }

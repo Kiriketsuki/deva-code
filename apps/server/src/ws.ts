@@ -148,6 +148,7 @@ import {
   SOURCE_CONTROL_MEDIA_ASSET,
   ChatAttachmentId,
   PersistChatAttachmentsError,
+  PriorityQuotaError,
   RpcClientId,
   ThreadId,
   type TerminalMetadataStreamEvent,
@@ -171,6 +172,8 @@ import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as CoordinatorQueueService from "./orchestration-v2/CoordinatorQueueService.ts";
+import * as QuotaRerouteService from "./orchestration-v2/QuotaRerouteService.ts";
+import * as PriorityQuotaService from "./orchestration-v2/PriorityQuotaService.ts";
 import * as KiokuMemoryService from "./memory/KiokuMemoryService.ts";
 import * as SirkeEngineService from "./memory/SirkeEngineService.ts";
 import * as HandheldCompactionService from "./orchestration-v2/HandheldCompactionService.ts";
@@ -3631,6 +3634,8 @@ const layerWsRpc = (
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const coordinatorQueues = yield* CoordinatorQueueService.CoordinatorQueueService;
+        const reroutes = yield* QuotaRerouteService.QuotaRerouteService;
+        const priorityQuota = yield* PriorityQuotaService.PriorityQuotaService;
         const kiokuMemory = yield* KiokuMemoryService.KiokuMemoryService;
         const sirkeEngine = yield* SirkeEngineService.SirkeEngineService;
         const handheldCompaction = yield* HandheldCompactionService.HandheldCompactionService;
@@ -4249,6 +4254,52 @@ const layerWsRpc = (
           [WS_METHODS.homeWidgetsDelete]: (input) =>
             Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(
               Effect.andThen(homeWidgets.delete(input.id)),
+            ),
+          [WS_METHODS.priorityQuotaGetState]: () =>
+            priorityQuota
+              .getState()
+              .pipe(
+                Effect.mapError(
+                  (cause) => new PriorityQuotaError({ cause, operation: "getState" }),
+                ),
+              ),
+          [WS_METHODS.priorityQuotaSubscribe]: () =>
+            priorityQuota
+              .subscribe()
+              .pipe(
+                Stream.mapError(
+                  (cause) => new PriorityQuotaError({ cause, operation: "subscribe" }),
+                ),
+              ),
+          [WS_METHODS.priorityQuotaSetGroupPriority]: (input) =>
+            serverSettings.getSettings.pipe(
+              Effect.mapError(
+                (cause) => new PriorityQuotaError({ cause, operation: "setGroupPriority" }),
+              ),
+              Effect.flatMap((settings) =>
+                settings.threadGroupsEnabled
+                  ? priorityQuota.setGroupPriority(input).pipe(
+                      Effect.andThen(priorityQuota.getState()),
+                      Effect.mapError(
+                        (cause) => new PriorityQuotaError({ cause, operation: "setGroupPriority" }),
+                      ),
+                    )
+                  : Effect.fail(new PriorityQuotaError({ operation: "threadGroupsDisabled" })),
+              ),
+            ),
+          [WS_METHODS.priorityQuotaDismissReroute]: (input) =>
+            reroutes.dismissReroute(input.eventId).pipe(
+              Effect.andThen(priorityQuota.getState()),
+              Effect.mapError(
+                (cause) => new PriorityQuotaError({ cause, operation: "dismissReroute" }),
+              ),
+            ),
+          [WS_METHODS.priorityQuotaApplyReroute]: (input) =>
+            reroutes.applyReroute(input.eventId).pipe(
+              Effect.andThen(priorityQuota.getState()),
+              Effect.mapError(
+                (cause) => new PriorityQuotaError({ cause, operation: "applyReroute" }),
+              ),
             ),
           [WS_METHODS.coordinatorQueuesSubscribe]: (input) => coordinatorQueues.subscribe(input),
           [WS_METHODS.coordinatorQueuesGet]: (input) => coordinatorQueues.getSnapshot(input),

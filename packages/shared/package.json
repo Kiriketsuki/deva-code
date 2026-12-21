@@ -29,6 +29,14 @@
       "types": "./src/authScopeOptions.ts",
       "import": "./src/authScopeOptions.ts"
     },
+    "./priorityQuota": {
+      "types": "./src/priorityQuota.ts",
+      "import": "./src/priorityQuota.ts"
+    },
+    "./providerErrorClassifier": {
+      "types": "./src/providerErrorClassifier.ts",
+      "import": "./src/providerErrorClassifier.ts"
+    },
     "./orchestrationV2ThreadError": {
       "types": "./src/orchestrationV2ThreadError.ts",
       "import": "./src/orchestrationV2ThreadError.ts"

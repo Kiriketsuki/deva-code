@@ -51,6 +51,7 @@ import {
   claudeShellMergeGuardOutput,
 } from "./governanceClaudeShellHook.ts";
 
+import { classifyProviderQuotaError } from "@deva/shared/providerErrorClassifier";
 import { imageMimeTypeFromBytes } from "@deva/shared/image";
 import { viewedImagePreviewPath } from "@deva/shared/mediaPreview";
 import { pastedUrl } from "@deva/shared/oauthCallback";
@@ -5734,8 +5735,19 @@ function providerFailureFromResult(
           receivedAt,
         )
       : undefined;
+  // The public 429 message hides the gateway's model. Only its outer cooldown counts.
+  const gateway =
+    apiErrorStatus === 429
+      ? classifyProviderQuotaError({
+          message: message.result,
+          nowMs: DateTime.toEpochMillis(receivedAt),
+        })
+      : null;
   return makeProviderFailure({
     message: listedError ?? structuredError ?? failureHint ?? message.result,
+    ...(gateway?.kind === "pool_saturated"
+      ? { quotaKind: gateway.kind, quotaModel: gateway.model }
+      : {}),
     code:
       apiErrorStatus === null
         ? (message.terminal_reason ?? "sdk_result_error")

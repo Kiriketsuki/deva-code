@@ -5,6 +5,8 @@ import { useNavigation } from "@react-navigation/native";
 import { environmentThreadShells } from "../../state/threads";
 import { hierarchyEnvironment } from "../../state/hierarchy";
 import { InheritedPolicyPill } from "./HierarchySheets";
+import { priorityChoices, priorityLabel } from "@deva/client-runtime/state/priority-quota";
+import { useChangePriority } from "./PriorityQuota";
 import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
@@ -78,6 +80,7 @@ export function ThreadHeader(props: {
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const denied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
   const thread = !denied && serverConfig ? props.thread : undefined;
+  const { canChange, changePriority } = useChangePriority(environmentId);
   const triage = useThreadListActions();
   const [customFor, setCustomFor] = useState<string | null>(null);
   const listNow = useThreadListNow(thread ? [thread] : []);
@@ -119,6 +122,17 @@ export function ThreadHeader(props: {
         : { title: gt({ context: "verb, thread action" })`Unpin`, icon: "pin.slash" }),
       onPress: () => void triage[pin](thread),
     });
+    if (canChange)
+      titleMenu.push({
+        id: "priority",
+        title: gt`Set priority`,
+        icon: "flag",
+        items: priorityChoices.map((priority) => ({
+          id: "priority:" + (priority ?? "clear"),
+          title: m(priorityLabel(priority)),
+          onPress: () => void changePriority(thread.id, priority),
+        })),
+      });
     if (snoozeKey) {
       const date = new Date(now);
       const choices = threadTitleSnoozes(date, serverConfig.settings.snoozePresets, m);

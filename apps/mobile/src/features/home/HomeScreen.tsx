@@ -1,3 +1,4 @@
+import { QuotaNotices } from "../threads/PriorityQuota";
 import { createListedThreadGroupsCache } from "@deva/client-runtime/state/thread-groups";
 import { useGT, useMessages } from "gt-react-native";
 
@@ -1039,6 +1040,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const listHeader = (
     <>
       {topSpacer}
+      <QuotaNotices />
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}
