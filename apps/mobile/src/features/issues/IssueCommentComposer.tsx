@@ -186,14 +186,8 @@ export function IssueCommentComposer(props: {
       />
       <View className="w-full self-center" style={{ maxWidth: props.contentMaxWidth }}>
         <ComposerSurface
-          animateLayout={false}
+          paddingVertical={chrome.paddingVertical}
           tone={props.audiences && audience === "internal" ? "warning" : undefined}
-          style={{
-            borderRadius: chrome.borderRadius,
-            borderCurve: "circular",
-            overflow: "hidden",
-            paddingVertical: chrome.paddingVertical,
-          }}
         >
           {props.blocked !== null ? (
             <View className="h-[44px] flex-row items-center">

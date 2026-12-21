@@ -433,6 +433,29 @@
       }
     ]
   ],
+  "8f8f343c71bbf387": "Review request",
+  "fa9bd1a16bc85e25": "Answer in thread",
+  "062692ddfc963a7c": "The agent needs your approval to continue.",
+  "bcea9c7fa00c7fb4": "The agent has a question for you.",
+  "11fa5bdc047f6fff": "A task needs your attention outside this thread.",
+  "4b4347a583a51a97": "Needs you",
+  "e389778bd29ba348": ["Next request, ", ["position"], " of ", ["count"]],
+  "a9ed64dfe9f20d4e": [["action"], " for ", ["title"]],
+  "88ccbecdba23e145": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " update"],
+        "other": [["count"], " updates"]
+      }
+    ]
+  ],
+  "d8d416744d30522c": ["While you were away, ", ["label"]],
+  "bf3e82e7e40e6f96": "While you were away",
+  "153dca26049e2574": "Finished",
+  "7bbe1621e610886a": "First updates",
+  "6357d6c1062772ec": "More updates",
   "d39f4427827563b3": "Load more",
   "e97a2d246812a23c": "Image unavailable",
   "4349281c5fbbf97e": "Couldn't save the reaction",

@@ -42,6 +42,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { makeRawThreadShell, makeThreadShellFixture } from "../../test-fixtures";
 import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
+import { summarizeWorkspace } from "../home/workspaceOverview.logic";
 import {
   buildThreadListItems,
   buildThreadListRowItems,
@@ -308,6 +309,7 @@ describe("search lists ranked matches", () => {
       ["mentioned", "card"],
     ]);
     expect([...layout.contentOnlyThreadKeys]).toEqual([matchKey("mentioned")]);
+    expect(layout.workspaceSections).toEqual([]);
   });
 });
 
@@ -1310,10 +1312,14 @@ describe("Working section beta", () => {
     ]);
     expect(layout.workingCount).toBe(1);
     expect(layout.workingShelfHeaderIndex).toBe(4);
+    const overview = summarizeWorkspace(layout.workspaceSections);
+    expect(overview.working).toBe(2);
+    expect(overview.decisions.map(({ thread }) => thread.id)).toEqual(["asks-approval"]);
 
     const off = build({ workingShelfEnabled: false });
     expect(ids(off)).toContain("working");
     expect(off.workingCount).toBe(0);
+    expect(summarizeWorkspace(off.workspaceSections)).toEqual(overview);
   });
 });
 

@@ -44,6 +44,7 @@ export const CHRYSAKI = {
 } as const;
 
 export const CHRYSAKI_CREATE = { background: "#14664e", foreground: "#ffffff" } as const;
+export const CHRYSAKI_BORDER = "linear-gradient(to right, #1a8a6a, #1c3d7a, #583090)";
 
 function palette(appearance: ThemeAppearance): ThemeColors {
   const dark = appearance === "dark";

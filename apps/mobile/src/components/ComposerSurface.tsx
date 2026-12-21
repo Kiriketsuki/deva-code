@@ -1,8 +1,7 @@
 import { useState, type ReactNode } from "react";
-import { I18nManager, Platform, type ViewStyle } from "react-native";
-import Animated, {
+import { I18nManager, Platform, View } from "react-native";
+import {
   FadeIn,
-  type LayoutAnimationFunction,
   ReduceMotion,
   useAnimatedReaction,
   useAnimatedStyle,
@@ -15,7 +14,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAdaptiveWorkspaceLayout } from "../features/layout/AdaptiveWorkspaceLayout";
 import { useSidebarWorkspaceTabs } from "../features/layout/workspace/useSystemWorkspaceTabBar";
-import { useAndroidFloatingTabs } from "../features/settings/appearance/AppearancePreferencesProvider";
+import {
+  useAndroidFloatingTabs,
+  useAppearancePreferences,
+} from "../features/settings/appearance/AppearancePreferencesProvider";
 import { compactEditorInsets } from "../features/threads/compactEditorInsets";
 import {
   useDeviceType,
@@ -25,8 +27,12 @@ import {
 import type { ScaledTextRole } from "../features/settings/appearance/useScaledTextRole";
 import { MOBILE_TYPOGRAPHY } from "../lib/typography";
 import { useUniwindTheme } from "../lib/useUniwindTheme";
-import { GlassSurface } from "./ui/GlassSurface";
+import { DEFAULT_MOBILE_THEME_ID } from "../lib/mobileTheme";
+import { CHRYSAKI_BORDER } from "../lib/chrysaki";
 
+// A long model name truncates before it can squeeze the one-line draft.
+export const INLINE_EDITOR_MIN_WIDTH = "40%";
+const INLINE_EDITOR_HEIGHT = 36;
 const COLLAPSED_EDITOR_DEFAULT_INSET = 6;
 // iOS puts line-height slack above glyphs. DM Sans's lowercase midline is
 // descender (0.31em) + half x-height (0.504em) above the line bottom.
@@ -160,102 +166,43 @@ export function useCompactComposerEditor(
 }
 
 export const COMPOSER_TRANSITION_DURATION_MS = 220;
-// Side panes animate dock width; nested horizontal transitions would make the surface trail the toolbar.
-const composerHeightTransition: LayoutAnimationFunction = (values) => {
-  "worklet";
-  const timing = {
-    duration: COMPOSER_TRANSITION_DURATION_MS,
-    reduceMotion: ReduceMotion.System,
-  };
-  return {
-    initialValues: {
-      originX: values.targetOriginX,
-      originY: values.currentOriginY,
-      width: values.targetWidth,
-      height: values.currentHeight,
-    },
-    animations: {
-      originX: values.targetOriginX,
-      originY: withTiming(values.targetOriginY, timing),
-      width: values.targetWidth,
-      height: withTiming(values.targetHeight, timing),
-    },
-  };
-};
-const COMPOSER_LAYOUT_TRANSITION = Platform.OS === "android" ? undefined : composerHeightTransition;
-// Share of the one-row composer the draft keeps; a long model name truncates first.
-export const INLINE_EDITOR_MIN_WIDTH = "40%";
-const INLINE_EDITOR_HEIGHT = 36;
-
-const AnimatedGlassSurface = Animated.createAnimatedComponent(GlassSurface);
 
 export function ComposerSurface(props: {
   readonly children: ReactNode;
-  readonly style: ViewStyle;
-  readonly animateLayout?: boolean;
+  readonly paddingVertical: number;
   readonly tone?: "warning";
 }) {
-  const colors = useUniwindTheme();
-  const targetBorderRadius =
-    typeof props.style.borderRadius === "number" ? props.style.borderRadius : 0;
-  const shouldAnimate = props.animateLayout !== false && Platform.OS !== "android";
-  const animatedBorderRadius = useDerivedValue(() =>
-    shouldAnimate
-      ? withTiming(targetBorderRadius, {
-          duration: COMPOSER_TRANSITION_DURATION_MS,
-          reduceMotion: ReduceMotion.System,
-        })
-      : targetBorderRadius,
-  );
-  const borderCurve = props.style.borderCurve;
-  const animatedShapeStyle = useAnimatedStyle(() => ({
-    borderRadius: animatedBorderRadius.value,
-    ...(borderCurve ? { borderCurve } : {}),
-  }));
-  const layoutTransition = shouldAnimate ? COMPOSER_LAYOUT_TRANSITION : undefined;
-
-  // Animate every native frame or glass and content jump to final height inside the clip.
+  const { themeId } = useAppearancePreferences();
+  const warning = props.tone === "warning";
+  const rim = !warning && themeId === DEFAULT_MOBILE_THEME_ID;
   return (
-    <Animated.View
-      className={
-        Platform.OS === "android" ? undefined : "shadow-[0_6px_28px] shadow-adaptive-black-a15-a35"
-      }
-      layout={layoutTransition}
-      style={[
-        animatedShapeStyle,
-        {
-          overflow: "hidden",
-        },
-      ]}
+    <View
+      className={warning ? "bg-warning-border" : "bg-border"}
+      style={{
+        borderRadius: 15,
+        overflow: "hidden",
+        experimental_backgroundImage: rim ? CHRYSAKI_BORDER : undefined,
+      }}
     >
-      <AnimatedGlassSurface
-        chrome="none"
-        fallbackColor={colors["--color-composer-surface"]}
-        fallbackClassName="border border-composer-border"
-        glassEffectStyle="regular"
-        pointerEvents="none"
-        tintColor="transparent"
-        layout={layoutTransition}
-        style={[{ position: "absolute", inset: 0 }, animatedShapeStyle]}
-      >
-        {null}
-      </AnimatedGlassSurface>
-      <Animated.View
-        collapsable={false}
-        className={props.tone === "warning" ? "bg-warning" : undefined}
-        layout={layoutTransition}
-        style={[props.style, animatedShapeStyle]}
+      <View
+        className={warning ? "bg-warning" : rim ? "bg-card" : "bg-grouped-card"}
+        style={{
+          borderRadius: 14,
+          margin: 1,
+          paddingVertical: props.paddingVertical,
+          overflow: "hidden",
+        }}
       >
         {props.children}
-      </Animated.View>
-    </Animated.View>
+      </View>
+    </View>
   );
 }
 
-/** Space below the composer pill, inside the bottom inset it is given. */
+/** Space below the composer, inside the bottom inset it is given. */
 export const COMPOSER_BOTTOM_GUTTER = 6;
 
-/** Control size and pill shape: larger beside a sidebar tab picker and on iPad. */
+/** Use larger controls beside a sidebar tab picker and on iPad. */
 export function useComposerChrome() {
   const { layout } = useAdaptiveWorkspaceLayout();
   const floatingSidebarComposer = useAndroidFloatingTabs() && layout.usesSplitView;
@@ -265,7 +212,6 @@ export function useComposerChrome() {
   return {
     usesLargeControls,
     controlSize: usesLargeControls ? ("large" as const) : ("regular" as const),
-    borderRadius: usesLargeControls ? 31 : 27,
     paddingVertical: usesLargeControls ? 9 : floatingSidebarComposer ? 6 : 2,
   };
 }
