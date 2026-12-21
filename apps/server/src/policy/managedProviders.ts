@@ -17,6 +17,7 @@ import {
 } from "@deva/contracts";
 import { acpRegistryClient } from "@deva/provider-acp-registry/client";
 import { openCodeClient } from "@deva/provider-opencode/client";
+import { deepSeekHarnessClient } from "@deva/provider-deepseek-harness/client";
 import { piClient } from "@deva/provider-pi/client";
 import type { ProviderClientDefinition } from "@deva/provider-core/client";
 
@@ -40,6 +41,7 @@ const known = (
 const PACKAGED_CLIENTS: ReadonlyArray<ProviderClientDefinition> = [
   openCodeClient,
   piClient,
+  deepSeekHarnessClient,
   acpRegistryClient,
 ];
 
