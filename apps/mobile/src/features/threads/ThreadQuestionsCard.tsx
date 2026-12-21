@@ -1,4 +1,5 @@
 import type {
+  CoordinatorNeedsYouId,
   CoordinatorSteerDelivery,
   CoordinatorSteerStatus,
   ScopedThreadRef,
@@ -116,7 +117,8 @@ function QuestionBody({
 
 export function ThreadQuestionsCard(
   props: ScopedThreadRef & {
-    working: boolean;
+    requestId?: CoordinatorNeedsYouId;
+    working?: boolean;
     maxHeight: number;
     onInputFocusChange: (focused: boolean) => void;
   },
@@ -176,7 +178,11 @@ export function ThreadQuestionsCard(
             {progress}
           </Text>
           <Text className="flex-1 text-right text-xs text-foreground-secondary">
-            {props.working ? gt`Agent still working` : gt`Agent idle`}
+            {props.working === undefined
+              ? null
+              : props.working
+                ? gt`Agent still working`
+                : gt`Agent idle`}
           </Text>
           <SymbolView
             name={collapsed ? "chevron.up" : "chevron.down"}

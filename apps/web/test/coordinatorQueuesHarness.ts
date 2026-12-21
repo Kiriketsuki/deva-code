@@ -237,6 +237,10 @@ export function createPanelTestHarness(options: {
         return Effect.succeed({});
       },
       [WS_METHODS.coordinatorQueuesSubscribe]: () => Stream.make(snapshot),
+      [WS_METHODS.coordinatorQueuesResolveNeedsYou]: (payload: unknown) => {
+        resolveCalls.push(payload);
+        return Effect.succeed({ item: snapshot.needsYou[0]!, decision: snapshot.decisions[0]! });
+      },
       [WS_METHODS.coordinatorQueuesAnswerNeedsYouBatch]: (payload: unknown) => {
         resolveCalls.push(payload);
         if (options.conflictOnce && resolveCalls.length === 1) {

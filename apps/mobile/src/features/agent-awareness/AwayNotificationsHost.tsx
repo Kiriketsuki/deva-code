@@ -28,6 +28,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
 import { claimAndroidAwayAlert } from "./androidNotifications";
 import { alertKey, awayNotificationContent, recentIosRelayKeys } from "./awayAlerts";
 import { agentAwarenessNotificationsReady } from "./remoteRegistration";
@@ -143,7 +144,7 @@ function CardSheet({ target, close }: { target: typeof CardTarget.Type; close: (
           />
         ) : (
           <Text className="text-foreground-muted">
-            {result._tag === "Initial" ? gt`Loading…` : gt`This request is unavailable.`}
+            {result._tag === "Initial" ? gt`Loadingâ€¦` : gt`This request is unavailable.`}
           </Text>
         )}
       </SheetScrollView>
@@ -200,7 +201,7 @@ function DigestSheet({
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, gap: 18 }}
       >
-        <Text className="text-foreground-muted">{gt`Away for ${{ duration }} · ${plural({ count }, { one: part`${{ count }} update`, other: part`${{ count }} updates` })}`}</Text>
+        <Text className="text-foreground-muted">{gt`Away for ${{ duration }} Â· ${plural({ count }, { one: part`${{ count }} update`, other: part`${{ count }} updates` })}`}</Text>
         {digest.groups.map((group) => (
           <View key={group.key} className="gap-3">
             <Text className="font-t3-medium text-lg text-foreground">{group.name}</Text>
@@ -302,6 +303,14 @@ function RequestCard({
         <Text className="text-foreground">
           {state === "answered" ? gt`Answered` : gt`This request is closed.`}
         </Text>
+      ) : item.questions?.length ? (
+        <ThreadQuestionsCard
+          environmentId={environmentId}
+          threadId={item.threadId}
+          requestId={item.id}
+          maxHeight={380}
+          onInputFocusChange={() => {}}
+        />
       ) : (
         <>
           <View className="flex-row flex-wrap gap-2">

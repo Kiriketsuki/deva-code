@@ -2,6 +2,8 @@ import {
   isAwayDigestEmpty,
   type createAwayNotificationsEnvironmentAtoms,
 } from "@deva/client-runtime/state/away-notifications";
+import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queues";
+import { QuestionForm } from "./QuestionForm";
 import type {
   AwayAlertItem,
   AwayDigest,
@@ -101,7 +103,7 @@ function AwayCardDialog({ target, onClose }: { target: CardTarget; onClose: () =
           {card ? (
             <DecisionCard key={card.id} environmentId={target.environmentId} item={card} />
           ) : result._tag === "Initial" ? (
-            <T>Loading…</T>
+            <T>Loadingâ€¦</T>
           ) : (
             <T>This request is unavailable.</T>
           )}
@@ -262,35 +264,43 @@ function DigestRequest({
   const { environment: queues } = use(CoordinatorQueuesRuntimeContext);
   const allowed = useAtomValue(queues.resolveNeedsYou.permissionAtom(environmentId));
   const resolve = useAtomCommand(queues.resolveNeedsYou);
-  const [state, setState] = useState<"open" | "pending" | "answered">("open");
+  const [state, setState] = useState<"open" | "pending" | "answered" | "dismissed">("open");
   return (
     <article className="space-y-2 rounded-lg border p-3">
       <h4 className="font-medium">{item.title}</h4>
       <p className="text-muted-foreground">{item.summary}</p>
-      {state === "answered" ? (
+      {state === "dismissed" ? null : state === "answered" ? (
         <p role="status">
           <T>Answered</T>
         </p>
       ) : (
         <div className="flex flex-wrap gap-2">
-          {item.options.map((option) => (
-            <Button
-              key={option.id}
-              size="sm-multiline"
-              variant={option.tone === "danger" ? "destructive-outline" : "outline"}
-              disabled={!allowed || state === "pending"}
-              onClick={async () => {
-                setState("pending");
-                const result = await resolve({
-                  environmentId,
-                  input: { id: item.id, chosenOptionId: option.id, steerThread: true },
-                });
-                setState(result._tag === "Success" ? "answered" : "open");
-              }}
-            >
-              <span className="wrap-anywhere">{option.label}</span>
-            </Button>
-          ))}
+          {item.questions?.length ? (
+            <QuestionForm
+              threadRef={{ environmentId, threadId: item.threadId }}
+              items={openThreadQuestions([item], item.threadId)}
+              onComplete={setState}
+            />
+          ) : (
+            item.options.map((option) => (
+              <Button
+                key={option.id}
+                size="sm-multiline"
+                variant={option.tone === "danger" ? "destructive-outline" : "outline"}
+                disabled={!allowed || state === "pending"}
+                onClick={async () => {
+                  setState("pending");
+                  const result = await resolve({
+                    environmentId,
+                    input: { id: item.id, chosenOptionId: option.id, steerThread: true },
+                  });
+                  setState(result._tag === "Success" ? "answered" : "open");
+                }}
+              >
+                <span className="wrap-anywhere">{option.label}</span>
+              </Button>
+            ))
+          )}
           <Button size="sm" variant="ghost" onClick={() => openThread(item.threadId)}>
             <T>Open thread</T>
           </Button>
