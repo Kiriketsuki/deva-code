@@ -1625,6 +1625,7 @@ export const makeCheckSpawn = Effect.gen(function* () {
   return Effect.fn("OrchestratorMcpService.checkSpawn")(function* (
     thread: string,
     provider: string,
+    model: string | undefined,
     operation: "delegate_task" | "deva_thread_launch",
     destination?: { project: string; parent?: string | undefined },
   ) {
@@ -1639,7 +1640,7 @@ export const makeCheckSpawn = Effect.gen(function* () {
       return;
     }
     const budget = yield* money.value
-      .check(thread, provider, operation, false, destination)
+      .check(thread, provider, model, operation, false, destination)
       .pipe(Effect.mapError(unavailable));
     if (budget)
       return yield* new OrchestratorMcpFailure({
@@ -3397,7 +3398,12 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
-        yield* checkSpawn(scope.thread.threadId, scope.thread.providerInstanceId, "delegate_task");
+        yield* checkSpawn(
+          scope.thread.threadId,
+          scope.thread.providerInstanceId,
+          input.target.model,
+          "delegate_task",
+        );
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         // Custom template IDs belong to the peer's settings.
         const prefix =
@@ -3507,7 +3513,12 @@ const make = Effect.gen(function* () {
               ),
             );
       if (!isRetryOfAcceptedDelegation)
-        yield* checkSpawn(parent.thread.id, target.modelSelection.instanceId, "delegate_task");
+        yield* checkSpawn(
+          parent.thread.id,
+          target.modelSelection.instanceId,
+          target.modelSelection.model,
+          "delegate_task",
+        );
       const effectiveRole = input.role ?? spawnedTemplate.childTemplate?.defaultRole;
       const title = delegateTitle(
         resolveTemplateTitlePrefix({
@@ -4001,6 +4012,7 @@ const make = Effect.gen(function* () {
                 yield* checkSpawn(
                   parent.thread.id,
                   target.modelSelection.instanceId,
+                  target.modelSelection.model,
                   "deva_thread_launch",
                 );
               const runtimeMode = yield* resolveRuntimeMode(

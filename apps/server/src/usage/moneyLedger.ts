@@ -28,7 +28,12 @@ export interface Charge {
   >;
 }
 
-function windowFor(period: SpendBudget["period"], now: number, session: number, timeZone?: string) {
+export function windowFor(
+  period: SpendBudget["period"],
+  now: number,
+  session: number,
+  timeZone?: string,
+) {
   if (period === "session") return { start: session };
   const unit = period === "monthly" ? "month" : period === "weekly" ? "week" : "day";
   const local = DateTime.makeZonedUnsafe(now, { timeZone: timeZone ?? DateTime.zoneMakeLocal() });

@@ -180,6 +180,7 @@ const database = NodeSqliteClient.layer({ filename: ":memory:" }).pipe(
   Layer.tap((context) =>
     Effect.gen(function* () {
       const sql = Context.get(context, SqlClient.SqlClient);
+      yield* sql`CREATE TABLE orchestration_v2_projection_metadata(projection_name TEXT PRIMARY KEY,last_sequence INTEGER)`;
       yield* sql`CREATE TABLE orchestration_events(sequence INTEGER,event_type TEXT,stream_id TEXT,payload_json TEXT)`;
       yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT,project_id TEXT,provider_instance_id TEXT,created_at TEXT,payload_json TEXT)`;
       yield* sql`CREATE TABLE orchestration_v2_projection_runs(run_id TEXT,requested_at TEXT,payload_json TEXT)`;
@@ -248,17 +249,82 @@ it.effect("keeps deleted top-level launch spend in every scope and applies only 
     expect(summary).toMatchObject({
       value: { total: 10, unpriced: 0, statuses: scopes.map(() => ({ spent: 10, blocked: true })) },
     });
-    expect(yield* manager.check("child", "antigravity", "message.dispatch")).toBeUndefined();
+    expect(
+      yield* manager.check("child", "antigravity", "test", "message.dispatch"),
+    ).toBeUndefined();
     // An unrelated malformed row makes a full rescan fail.
     yield* sql`INSERT INTO orchestration_v2_projection_provider_turns VALUES ('other','child','attempt',NULL,NULL,'invalid')`;
     yield* sql`INSERT INTO orchestration_events VALUES (2,'provider-turn.updated','child','{"id":"turn"}')`;
-    expect(yield* manager.check("child", "pi", "message.dispatch")).toMatchObject({ spent: 10 });
+    expect(yield* manager.check("child", "pi", "test", "message.dispatch")).toMatchObject({
+      spent: 10,
+    });
     yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json=json_set(payload_json,'$.model','unknown-price:free') WHERE provider_turn_id='turn'`;
     yield* sql`INSERT INTO orchestration_events VALUES (3,'provider-turn.updated','child','{"id":"turn"}')`;
-    expect(yield* manager.check("child", "pi", "message.dispatch")).toBeUndefined();
+    expect(yield* manager.check("child", "pi", "test", "message.dispatch")).toBeUndefined();
     expect(yield* Stream.runHead(manager.watch())).toMatchObject({
       value: { total: 0, unpriced: 1, freeOrSubscriptionTurns: 1 },
     });
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect("reloads final turn usage when pruning passes the ledger cursor", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const manager = yield* MoneyManager.MoneyManager;
+    expect(yield* manager.check("child", "pi", "test", "message.dispatch")).toMatchObject({
+      spent: 10,
+    });
+    yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json=json_set(payload_json,'$.turnTokenUsage.outputTokens',3000000)`;
+    yield* sql`INSERT INTO orchestration_events VALUES (1,'provider-turn.updated','child','{"id":"turn"}'),(2,'run.updated','child','{}')`;
+    yield* sql`DELETE FROM orchestration_events WHERE sequence=1`;
+    yield* sql`INSERT INTO orchestration_v2_projection_metadata VALUES ('event-log-pruned-through',1)`;
+    expect(yield* manager.check("child", "pi", "test", "message.dispatch")).toMatchObject({
+      spent: 12,
+    });
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect("exempts free and subscription routes on metered providers", () =>
+  Effect.gen(function* () {
+    const manager = yield* MoneyManager.MoneyManager;
+    for (const model of [
+      "github-copilot/test",
+      "openai-codex/test",
+      "openrouter/free",
+      "test:free",
+    ]) {
+      expect(yield* manager.check("child", "pi", model, "delegate_task")).toBeUndefined();
+      expect(yield* manager.check("child", "opencode", model, "message.dispatch")).toBeUndefined();
+    }
+    expect(yield* manager.check("child", "pi", "test", "deva_thread_launch")).toBeDefined();
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect("rechecks held queues after budget edits, removal, top-up and human override", () =>
+  Effect.gen(function* () {
+    const manager = yield* MoneyManager.MoneyManager;
+    const resumed: unknown[] = [];
+    for (const change of [
+      { type: "save", budget: { ...budget, limit: 12 } },
+      { type: "save", budget: { ...budget, hard: false } },
+      { type: "topUp", id: "cap", amount: 1 },
+      { type: "override", id: "cap", enabled: true },
+      { type: "override", id: "cap", enabled: false },
+      { type: "remove", id: "cap" },
+    ] as const) {
+      yield* updateMoneyForSession(manager, change, "browser", (id, override) =>
+        Effect.sync(() => {
+          resumed.push([id, override]);
+        }),
+      );
+    }
+    expect(resumed).toEqual([
+      ["cap", false],
+      ["cap", false],
+      ["cap", false],
+      ["cap", true],
+      ["cap", false],
+    ]);
   }).pipe(Effect.provide(managerLayer)),
 );
 
@@ -309,24 +375,28 @@ it.effect(
       const topUp = { type: "topUp", id: "cap", amount: 1 } as const;
       const override = { type: "override", id: "cap", enabled: true } as const;
       for (const subject of ["mcp-client", "cli-issued-session", "mcp-approval:peer-link:test"]) {
-        expect(yield* Effect.flip(updateMoneyForSession(manager, topUp, subject))).toMatchObject({
+        expect(
+          yield* Effect.flip(
+            updateMoneyForSession(manager, topUp, subject, () => Effect.die("unauthorized resume")),
+          ),
+        ).toMatchObject({
           detail: "Only a human session can change budgets.",
         });
       }
       yield* Effect.flip(manager.update(override, false));
-      expect(yield* manager.check("child", "pi", "message.dispatch", true)).toMatchObject({
+      expect(yield* manager.check("child", "pi", "test", "message.dispatch", true)).toMatchObject({
         spent: 10,
         limit: 10,
       });
       yield* sql`INSERT INTO orchestration_events VALUES (1,'turn-item.updated','child','{}')`;
       yield* manager.update(override, true);
-      expect(yield* manager.check("root", "pi", "delegate_task")).toBeDefined();
-      expect(yield* manager.check("child", "pi", "deva_thread_launch")).toBeDefined();
-      expect(yield* manager.check("child", "pi", "message.dispatch", true)).toBeUndefined();
-      expect(yield* manager.check("child", "pi", "message.dispatch", true)).toBeDefined();
+      expect(yield* manager.check("root", "pi", "test", "delegate_task")).toBeDefined();
+      expect(yield* manager.check("child", "pi", "test", "deva_thread_launch")).toBeDefined();
+      expect(yield* manager.check("child", "pi", "test", "message.dispatch", true)).toBeUndefined();
+      expect(yield* manager.check("child", "pi", "test", "message.dispatch", true)).toBeDefined();
       yield* sql`INSERT INTO orchestration_events VALUES (2,'provider-turn.updated','child','{"id":"turn"}')`;
       yield* manager.update(topUp, true);
-      expect(yield* manager.check("child", "pi", "delegate_task")).toBeUndefined();
+      expect(yield* manager.check("child", "pi", "test", "delegate_task")).toBeUndefined();
     }).pipe(Effect.provide(managerLayer)),
 );
 

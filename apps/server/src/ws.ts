@@ -1335,8 +1335,16 @@ export function updateMoneyForSession(
   money: MoneyManager["Service"],
   input: Parameters<MoneyManager["Service"]["update"]>[0],
   subject: string,
+  resume: Orchestrator.OrchestratorV2Shape["resumeBudgetQueues"],
 ) {
-  return money.update(input, isHumanWsSessionSubject(subject));
+  return money.update(input, isHumanWsSessionSubject(subject)).pipe(
+    Effect.tap(() => {
+      if (input.type === "poll" || (input.type === "override" && !input.enabled))
+        return Effect.void;
+      const id = input.type === "save" ? input.budget.id : input.id;
+      return resume(id, input.type === "override").pipe(Effect.ignore({ log: true }));
+    }),
+  );
 }
 
 export function wsMessageEnvelope(subject: string, channel: "web" | "mobile", requested?: boolean) {
@@ -4972,14 +4980,11 @@ const layerWsRpc = (
             processResourceMonitor.readHistory(input),
           [WS_METHODS.serverMoneySummary]: (input) => money.watch(input.threadId),
           [WS_METHODS.serverMoneyUpdate]: (input) =>
-            updateMoneyForSession(money, input, currentSession.subject).pipe(
-              Effect.tap(() =>
-                input.type === "topUp" || (input.type === "override" && input.enabled)
-                  ? orchestrationEngine
-                      .resumeBudgetQueues(input.id, input.type === "override")
-                      .pipe(Effect.ignore({ log: true }))
-                  : Effect.void,
-              ),
+            updateMoneyForSession(
+              money,
+              input,
+              currentSession.subject,
+              orchestrationEngine.resumeBudgetQueues,
             ),
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,

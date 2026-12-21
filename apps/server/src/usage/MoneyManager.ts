@@ -21,6 +21,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { EVENT_LOG_PRUNED_THROUGH } from "../persistence/OrchestrationEventStore.ts";
 import { UsageService } from "./UsageService.ts";
 import { createOverrideRateTable, type RateTable } from "./usagePricing.ts";
 import {
@@ -41,6 +42,7 @@ export class MoneyManager extends Context.Service<
     readonly check: (
       thread: string,
       provider: string,
+      model: string | undefined,
       operation: Operation,
       human?: boolean,
       destination?: { project: string; parent?: string | undefined },
@@ -89,6 +91,15 @@ export function metered(
   }
 }
 
+function freeRoute(config: ServerSettings, provider: string, model: string | undefined) {
+  const driver = config.providerInstances[ProviderInstanceId.make(provider)]?.driver ?? provider;
+  return (
+    (driver === "opencode" || driver === "pi") &&
+    model !== undefined &&
+    /(:free$|^openrouter\/free$|^(github-copilot|openai-codex)\/)/i.test(model)
+  );
+}
+
 export class MoneyRates extends Context.Service<MoneyRates, Effect.Effect<RateTable>>()(
   "deva/usage/MoneyManager/MoneyRates",
 ) {}
@@ -113,19 +124,25 @@ const make = Effect.gen(function* () {
       sequence: number;
     }>`SELECT COALESCE(MAX(sequence),0) AS sequence FROM orchestration_events`;
     const end = latest?.sequence ?? 0;
-    if (sequence === end) return [];
-    const initial = sequence === undefined;
-    const changes = initial
-      ? []
-      : yield* sql<{ thread: string; kind: string; id: string }>`
+    const changes =
+      sequence === undefined || sequence === end
+        ? []
+        : yield* sql<{ thread: string; kind: string; id: string }>`
       SELECT stream_id AS thread, event_type AS kind, json_extract(payload_json,'$.id') AS id
       FROM orchestration_events WHERE sequence > ${sequence ?? 0} AND sequence <= ${end}
         AND (event_type LIKE 'thread.%' OR event_type = 'provider-turn.updated')
     `;
+    // Read the watermark after the delta so concurrent pruning cannot hide a gap.
+    const [pruned] = yield* sql<{ last_sequence: number }>`
+      SELECT last_sequence FROM orchestration_v2_projection_metadata
+      WHERE projection_name = ${EVENT_LOG_PRUNED_THROUGH}
+    `;
+    const initial = sequence === undefined || (pruned?.last_sequence ?? 0) > sequence;
+    if (!initial && sequence === end) return [];
     const changedThreads = new Set<string>();
     const deleted = new Set<string>();
     const ids = new Set<string>();
-    for (const event of changes) {
+    for (const event of initial ? [] : changes) {
       if (event.kind === "provider-turn.updated") ids.add(event.id);
       else changedThreads.add(event.thread);
       if (event.kind === "thread.deleted") deleted.add(event.thread);
@@ -165,6 +182,11 @@ const make = Effect.gen(function* () {
       WHERE ${initial ? sql`` : sql`t.provider_turn_id IN (SELECT value FROM json_each(${encodeJson([...ids])})) AND`}
         json_extract(t.payload_json,'$.turnTokenUsage') IS NOT NULL
     `;
+    if (initial) {
+      threads.clear();
+      turns.clear();
+      cache = undefined;
+    }
     for (const account of accounts) {
       const old = threads.get(account.id);
       if (
@@ -243,12 +265,7 @@ const make = Effect.gen(function* () {
             cache.ledger.replace(id, undefined, now);
             continue;
           }
-          const driver =
-            config.providerInstances[ProviderInstanceId.make(turn.provider)]?.driver ??
-            turn.provider;
-          const freeOrSubscription =
-            (driver === "opencode" || driver === "pi") &&
-            /(:free$|^openrouter\/free$|^(github-copilot|openai-codex)\/)/i.test(turn.model);
+          const freeOrSubscription = freeRoute(config, turn.provider, turn.model);
           cache.ledger.replace(
             id,
             { ...turn, model: aliases.get(turn.model) ?? turn.model, freeOrSubscription },
@@ -281,12 +298,14 @@ const make = Effect.gen(function* () {
   const check = Effect.fn("MoneyManager.check")(function* (
     thread: string,
     provider: string,
+    model: string | undefined,
     operation: Operation,
     human = false,
     destination?: { project: string; parent?: string | undefined },
   ) {
     const config = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
-    if (!config.spendBudgets.some((b) => b.hard)) return undefined;
+    if (!config.spendBudgets.some((b) => b.hard) || freeRoute(config, provider, model))
+      return undefined;
     const auth = yield* authTypes;
     if (!metered(config, provider, env, auth.get(provider))) return undefined;
     const result = yield* read(config, auth, undefined, false);
@@ -378,7 +397,11 @@ export const layer = layerWithRates.pipe(
   Layer.provide(
     Layer.effect(
       MoneyRates,
-      Effect.map(UsageService, (usage) => usage.moneyRates),
+      Effect.gen(function* () {
+        const usage = yield* UsageService;
+        yield* usage.moneyRates;
+        return usage.moneyRates;
+      }),
     ),
   ),
 );

@@ -638,17 +638,19 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const ensureRates = Effect.fn("UsageService.ensureRates")(function* (force: boolean) {
+  const ensureRates = Effect.fn("UsageService.ensureRates")(function* (
+    force: boolean,
+    backgroundCold = false,
+  ) {
     yield* loadSavedRates;
     const now = yield* Clock.currentTimeMillis;
     const maxAgeMs = force ? RATES_REFRESH_FLOOR_MS : RATES_TTL_MS;
     if (ratesFetchedAtMs !== null && now - ratesFetchedAtMs < maxAgeMs) return;
     if (ratesLastFailedAtMs !== null && now - ratesLastFailedAtMs < RATES_REFRESH_FLOOR_MS) return;
 
-    // When cached rates are already available, refresh stale tables in the background so a slow
-    // GitHub fetch never stalls Usage tab loads; forced refreshes and cold starts still await.
-    if (!force && rates.size > 0) {
-      ratesStatus = "cached";
+    // Spend checks run under the thread lock and cannot wait for a cold fetch.
+    if (!force && (rates.size > 0 || backgroundCold)) {
+      if (rates.size > 0) ratesStatus = "cached";
       yield* Effect.uninterruptible(
         Effect.suspend(() => {
           if (backgroundRatesRefreshRunning) return Effect.void;
@@ -2676,7 +2678,7 @@ export const make = Effect.gen(function* () {
     readSummary,
     refreshRates,
     awaitPersisted,
-    moneyRates: ensureRates(false).pipe(Effect.map(() => rates)),
+    moneyRates: ensureRates(false, true).pipe(Effect.map(() => rates)),
   } as const;
 });
 

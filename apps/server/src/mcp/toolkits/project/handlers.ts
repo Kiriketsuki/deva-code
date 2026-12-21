@@ -743,6 +743,7 @@ const makeLaunchesThread = (
           yield* checkSpawn(
             caller?.id ?? threadId,
             modelSelection.instanceId,
+            modelSelection.model,
             "deva_thread_launch",
             { project: projectId, parent: hierarchyParentThreadId ?? undefined },
           );
