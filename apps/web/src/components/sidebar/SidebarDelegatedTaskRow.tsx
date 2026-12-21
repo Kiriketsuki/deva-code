@@ -15,6 +15,7 @@ import { part, plural, useGT } from "gt-react";
 
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { cn } from "~/lib/utils";
+import { sidebarRootRailLineClassName, type SidebarRootRail } from "./sidebarRootRail";
 import {
   resolveThreadStatusPresentation,
   SIDEBAR_GROUP_DRAG_OFFSET,
@@ -34,6 +35,8 @@ interface SidebarDelegatedTaskRowProps {
   readonly groupDepth: number | null;
   /** The parent row ends its group's rail, so the rail stops above this row. */
   readonly lastInGroup: boolean;
+  /** The parent row's top-level group rail, drawn at the top-level column. */
+  readonly rootRail?: SidebarRootRail | undefined;
   /** The last sibling ends the task rail. */
   readonly lastTask: boolean;
   readonly isActive: boolean;
@@ -138,7 +141,11 @@ export const SidebarDelegatedTaskRow = memo(function SidebarDelegatedTaskRow(
         <span
           key={offset}
           aria-hidden
-          className="pointer-events-none absolute -top-px bottom-0 w-px bg-sidebar-foreground opacity-20"
+          className={
+            offset === GROUP_RAIL_BASE_PX && props.rootRail
+              ? sidebarRootRailLineClassName(props.rootRail)
+              : "pointer-events-none absolute -top-px bottom-0 w-px bg-sidebar-foreground opacity-20"
+          }
           style={{ insetInlineStart: offset }}
         />
       ))}

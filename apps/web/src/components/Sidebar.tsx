@@ -321,6 +321,10 @@ import {
   SidebarSectionHeader,
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
+import { SidebarGroupFocusBar, SidebarReturnToThread } from "./sidebar/SidebarGroupFocusBar";
+import { countRootGroupThreads } from "./sidebar/sidebarGroupFocus";
+import { sidebarRootRailOf, type SidebarRootRail } from "./sidebar/sidebarRootRail";
+import { useSidebarGroupFocus } from "./sidebar/useSidebarGroupFocus";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -2610,7 +2614,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             composerDraftHasUserContent(store.draftsByThreadKey[draftKey])),
       ),
   );
-  const sidebarListItemsFresh = ((): readonly SidebarListItem[] => {
+  const sidebarListItemsAll = ((): readonly SidebarListItem[] => {
     const rowsOf = (
       list: readonly EnvironmentThreadShell[],
       section: SidebarSection,
@@ -2692,6 +2696,39 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     items.push(...settledRows);
     return items;
   })();
+  // Folder mode lists active threads by project, so it has no group tree to focus.
+  const groupFocus = useSidebarGroupFocus({
+    allItems: sidebarListItemsAll,
+    enabled: !isMobile && projectFolders === null,
+    routeThreadKey: routeRowThreadKey,
+    contentRef: sidebarContentRef,
+  });
+  const sidebarListItemsFresh = groupFocus.items;
+  const rootGroupById = new Map<string, ThreadGroup>();
+  for (const item of sidebarListItemsAll) {
+    if (item.kind !== "group" || (item.depth ?? 0) !== 0 || rootGroupById.has(item.group)) continue;
+    const group = groupOutlines.get(item.key)?.group;
+    if (group) rootGroupById.set(item.group, group);
+  }
+  const rootThreadCounts = countRootGroupThreads(
+    [pinnedThreads, activeThreads, workingThreads, snoozedThreads].flat(),
+    threadGroupParents,
+  );
+  const rootFocusGroups = groupFocus.rootGroupIds.flatMap((id) => {
+    const group = rootGroupById.get(id);
+    return group ? [{ id, group, threadCount: rootThreadCounts.get(id) ?? 0 }] : [];
+  });
+  const rootRailOfOutline = (outline: {
+    readonly section: SidebarSection;
+    readonly group: ThreadGroup;
+    readonly ancestorGroupIds: readonly string[];
+  }) =>
+    sidebarRootRailOf(
+      rootGroupById.get(outline.ancestorGroupIds[0] ?? outline.group.id) ??
+        groupOutlines.get(
+          `group:${outline.section}:${outline.ancestorGroupIds[0] ?? outline.group.id}`,
+        )?.group,
+    );
   // Preserve the list while streamed updates leave order unchanged to retain row memoization.
   const sidebarListItemsKey = sidebarListItemsFresh
     .map((item) =>
@@ -4078,6 +4115,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       <QuotaNotices />
       <SidebarContent
         ref={sidebarContentRef}
+        onKeyDown={groupFocus.handleKeyDown}
         className={cn(
           "min-h-full",
           // dnd-kit scrolls by the labels that open above the lifted row; a short list must have that room.
@@ -4089,59 +4127,71 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               : "min-h-[calc(100%+3rem)]"),
         )}
         fixedHeader={
-          <SidebarGroup
-            className="z-[1]"
-            onBlur={(event) => {
-              const next = event.relatedTarget;
-              if (
-                next &&
-                (event.currentTarget.contains(next) || next === clearSearchHistoryRef.current)
-              ) {
-                return;
-              }
-              setSearchFocused(false);
-              if (showRecentSearches) setSearchHighlightKey(null);
-            }}
-          >
-            <SidebarThreadHeader
-              hasProjects={projects.length > 0 || excludedIds.length > 0}
-              isTopologyView={isTopologyView}
-              onToggleTopologyView={handleToggleTopologyView}
-              topologyShortcutLabel={topologyShortcutLabel}
-              projectScope={
-                <SidebarProjectScopeMenu
-                  environments={environments}
-                  excludedEnvironmentIds={excludedEnvironmentIds}
-                  onChangeEnvironmentFilter={changeEnvironmentFilter}
-                  scopeGroups={scopeGroups}
-                  scopedProjectGroups={scopedProjectGroups}
-                  projectScopeKeys={projectScopeKeys}
-                  showProjectEnvironments={showProjectEnvironments}
-                  primaryEnvironmentId={primaryEnvironmentId}
-                  environmentMachineById={environmentMachineById}
-                  keybindings={keybindings}
-                  onSetProjectScopeKeys={setProjectScopeKeys}
-                  onToggleProjectScopeKey={toggleProjectScopeKey}
-                  onOpenProjectSettings={openProjectSettings}
-                  onOpenAddProject={openAddProjectCommandPalette}
-                />
-              }
-              onNewThread={handleNewThreadClick}
-              newThreadDisabled={projects.length === 0}
-              newThreadShortcutLabel={newThreadShortcutLabel}
-              newThreadInProjectShortcutLabel={newThreadInProjectShortcutLabel}
-              showNewThreadInProjectHint={!canReuseCurrentProject}
-              searchInputRef={threadSearchInputRef}
-              searchQuery={threadSearchQuery}
-              onSearchQueryChange={changeThreadSearch}
-              onSearchFocus={() => setSearchFocused(true)}
-              onSearchKeyDown={handleThreadSearchKeyDown}
-              isSearching={isSearchingThreads}
-              searchResultCount={searchResultKeys.length}
-              activeSearchResultIndex={activeSearchResultIndex}
-              onClearSearch={clearThreadSearch}
-            />
-          </SidebarGroup>
+          <>
+            <SidebarGroup
+              className="z-[1]"
+              onBlur={(event) => {
+                const next = event.relatedTarget;
+                if (
+                  next &&
+                  (event.currentTarget.contains(next) || next === clearSearchHistoryRef.current)
+                ) {
+                  return;
+                }
+                setSearchFocused(false);
+                if (showRecentSearches) setSearchHighlightKey(null);
+              }}
+            >
+              <SidebarThreadHeader
+                hasProjects={projects.length > 0 || excludedIds.length > 0}
+                isTopologyView={isTopologyView}
+                onToggleTopologyView={handleToggleTopologyView}
+                topologyShortcutLabel={topologyShortcutLabel}
+                projectScope={
+                  <SidebarProjectScopeMenu
+                    environments={environments}
+                    excludedEnvironmentIds={excludedEnvironmentIds}
+                    onChangeEnvironmentFilter={changeEnvironmentFilter}
+                    scopeGroups={scopeGroups}
+                    scopedProjectGroups={scopedProjectGroups}
+                    projectScopeKeys={projectScopeKeys}
+                    showProjectEnvironments={showProjectEnvironments}
+                    primaryEnvironmentId={primaryEnvironmentId}
+                    environmentMachineById={environmentMachineById}
+                    keybindings={keybindings}
+                    onSetProjectScopeKeys={setProjectScopeKeys}
+                    onToggleProjectScopeKey={toggleProjectScopeKey}
+                    onOpenProjectSettings={openProjectSettings}
+                    onOpenAddProject={openAddProjectCommandPalette}
+                  />
+                }
+                onNewThread={handleNewThreadClick}
+                newThreadDisabled={projects.length === 0}
+                newThreadShortcutLabel={newThreadShortcutLabel}
+                newThreadInProjectShortcutLabel={newThreadInProjectShortcutLabel}
+                showNewThreadInProjectHint={!canReuseCurrentProject}
+                searchInputRef={threadSearchInputRef}
+                searchQuery={threadSearchQuery}
+                onSearchQueryChange={changeThreadSearch}
+                onSearchFocus={() => setSearchFocused(true)}
+                onSearchKeyDown={handleThreadSearchKeyDown}
+                isSearching={isSearchingThreads}
+                searchResultCount={searchResultKeys.length}
+                activeSearchResultIndex={activeSearchResultIndex}
+                onClearSearch={clearThreadSearch}
+              />
+            </SidebarGroup>
+            {groupFocus.available && showThreadList ? (
+              <SidebarGroupFocusBar
+                mode={groupFocus.mode}
+                rootGroups={rootFocusGroups}
+                focusedRootGroupId={groupFocus.focusedRootGroupId}
+                onModeChange={groupFocus.setMode}
+                onFocusGroup={groupFocus.focusGroup}
+                onKeyDown={groupFocus.handleKeyDown}
+              />
+            ) : null}
+          </>
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
@@ -4415,6 +4465,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       groupDepth: number | null,
                       lastInGroup: boolean,
                       followsGroupDrag: boolean,
+                      rootRail: SidebarRootRail | undefined,
                     ): ReactNode[] => {
                       const tasks = delegatedTasksByParentKey.get(parentKey);
                       if (tasks === undefined || depth > SIDEBAR_DELEGATED_TASK_MAX_DEPTH)
@@ -4434,6 +4485,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             depth={depth}
                             groupDepth={groupDepth}
                             lastInGroup={lastInGroup}
+                            rootRail={rootRail}
                             lastTask={index === tasks.length - 1}
                             isActive={routeThreadKey === item.threadKey}
                             expanded={expanded}
@@ -4454,6 +4506,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               groupDepth,
                               lastInGroup,
                               followsGroupDrag,
+                              rootRail,
                             ),
                           );
                         }
@@ -4491,6 +4544,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         (!outline?.hasChildGroups && outline?.directMembers.at(-1) === thread);
                       const hasTasks = delegatedTasksByParentKey.has(threadKey);
                       const rowTasksExpanded = hasTasks && tasksExpanded(threadKey);
+                      const rowRootRail = outline ? rootRailOfOutline(outline) : undefined;
                       const row = (
                         <MemoSortableThreadRow
                           key={threadKey}
@@ -4519,6 +4573,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           groupTint={
                             groupTintEnabled ? groupIconColor(outline?.group.icon) : undefined
                           }
+                          rootRail={rowRootRail}
                           layout={rowLayout}
                           section={section}
                           navigationParent={
@@ -4628,6 +4683,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 outline === undefined ? null : outline.depth,
                                 rowLastInGroup === true,
                                 followsDraggedGroup,
+                                rowRootRail,
                               )
                             : null}
                         </Fragment>
@@ -4694,6 +4750,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             outline={outline}
                             coordinationByThreadKey={coordinationByThreadKey}
                             tint={groupTintEnabled ? groupIconColor(outline.group.icon) : undefined}
+                            rootRail={rootRailOfOutline(outline)}
+                            onFocusGroup={
+                              outline.depth === 0 && groupFocus.mode === "all"
+                                ? () => groupFocus.focusGroup(outline.group.id)
+                                : undefined
+                            }
                             canEdit={canOperateThreads(outline.members)}
                             canSettle={canOperateThreads(outline.members, true)}
                             canPin={
@@ -4998,6 +5060,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ) : null}
         </SidebarGroup>
       </SidebarContent>
+      {groupFocus.returnTarget !== null && showThreadList && routeRowThreadKey !== null ? (
+        <SidebarReturnToThread
+          group={
+            groupFocus.returnTarget.rootGroupId === null
+              ? null
+              : (rootGroupById.get(groupFocus.returnTarget.rootGroupId) ?? null)
+          }
+          threadTitle={threadByKey.get(routeRowThreadKey)?.title ?? ""}
+          onReturn={groupFocus.returnToOpenThread}
+        />
+      ) : null}
       <SidebarChromeFooter isElectron={isElectron} />
     </SidebarFolderDrop>
   );

@@ -1615,6 +1615,162 @@ describe("sidebar thread group collapse", () => {
   });
 });
 
+describe("sidebar Rails + Focus", () => {
+  const FOCUS_KEY = "deva:sidebar:group-focus";
+
+  async function renderGroupedSidebar(groupCount: number) {
+    const stack = new DisposableStack();
+    // Rails + Focus is a desktop layout. The default test viewport is a phone.
+    await page.viewport(1280, 800);
+    stack.defer(() => void page.viewport(414, 896));
+    for (const key of [FOCUS_KEY, "deva:sidebar:collapsed-groups"]) {
+      const previous = window.localStorage.getItem(key);
+      stack.defer(() =>
+        previous === null
+          ? window.localStorage.removeItem(key)
+          : window.localStorage.setItem(key, previous),
+      );
+      window.localStorage.removeItem(key);
+    }
+    const proj = project("t3code");
+    const roots = Array.from({ length: groupCount }, (_, index) => ({
+      id: `root-${index}`,
+      name: index === 0 ? "AutoConnect" : `Group ${index} with a long descriptive name`,
+      icon: { kind: "lucide" as const, name: "car" as never, color: "green" as const },
+    }));
+    const nested = { id: "audit", name: "Audit", parentGroupId: "root-0" };
+    const thread = (id: string, group?: { id: string; name: string }) =>
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make(id),
+        projectId: proj.id,
+        title: id,
+        ...(group ? { group } : {}),
+      });
+    const threads = [
+      thread("open-thread", roots[0]),
+      ...(groupCount > 0 ? [thread("audit-thread", nested)] : []),
+      thread("loose-thread"),
+      ...roots.slice(1).map((group, index) => thread(`other-${index + 1}`, group)),
+    ];
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [proj.environmentId, { environment: { environmentId: proj.environmentId } } as never],
+      ]),
+    );
+    const threadRef = scopeThreadRef(proj.environmentId, ThreadId.make("open-thread"));
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef });
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: proj.environmentId, projectId: proj.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: threadRef,
+    });
+    const screen = await render(
+      <SidebarProvider>
+        <div className="flex h-[480px] w-64 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+    stack.defer(() => void screen[Symbol.asyncDispose]());
+    const row = (id: string) =>
+      screen.container.querySelector(
+        `[data-thread-item="${scopedThreadKey(scopeThreadRef(proj.environmentId, ThreadId.make(id)))}"]`,
+      );
+    return { screen, row, stack, threads };
+  }
+
+  it("focuses a group from its heading, keeps the open thread reachable, and Escape restores All", async () => {
+    const { screen, row, stack } = await renderGroupedSidebar(2);
+    using _stack = stack;
+
+    await expect.element(page.getByTestId("sidebar-group-focus")).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "All", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+    expect(row("loose-thread")).not.toBeNull();
+    // All shows one rail per top-level group, each heading with a focus button.
+    expect(
+      screen.container.querySelectorAll('[data-testid="sidebar-group-focus-button"]'),
+    ).toHaveLength(2);
+
+    await userEvent.click(
+      page.getByRole("button", { name: "Focus Group 1 with a long descriptive name" }),
+    );
+    await expect
+      .element(page.getByRole("button", { name: "Focus", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+    expect(row("other-1")).not.toBeNull();
+    expect(row("open-thread")).toBeNull();
+    expect(row("loose-thread")).toBeNull();
+    const current = screen.container.querySelector(
+      '[data-testid="sidebar-group-index-item"][aria-current="true"]',
+    );
+    expect(current?.textContent).toContain("Group 1");
+
+    // The open thread lives in another group, so a shortcut leads back to it.
+    await userEvent.click(page.getByTestId("sidebar-return-to-thread"));
+    await expect.poll(() => row("open-thread")).not.toBeNull();
+    expect(row("audit-thread")).not.toBeNull();
+    expect(row("other-1")).toBeNull();
+    expect(screen.container.querySelector('[data-testid="sidebar-return-to-thread"]')).toBeNull();
+
+    // Escape inside the sidebar tree leaves Focus.
+    row("open-thread")!.querySelector<HTMLElement>("[data-sidebar-row]")!.focus();
+    await userEvent.keyboard("{Escape}");
+    await expect
+      .element(page.getByRole("button", { name: "All", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+    await expect.poll(() => row("loose-thread")).not.toBeNull();
+  });
+
+  it("reaches the ninth group from the Groups menu and falls back to All when the group goes", async () => {
+    const { screen, row, stack, threads } = await renderGroupedSidebar(9);
+    using _stack = stack;
+
+    await userEvent.click(page.getByRole("button", { name: "Focus", exact: true }));
+    // Focus starts on the open thread's group, and the index stays short.
+    await expect
+      .poll(
+        () => screen.container.querySelectorAll('[data-testid="sidebar-group-index-item"]').length,
+      )
+      .toBe(3);
+    await userEvent.click(page.getByRole("button", { name: "Groups: choose a group to focus" }));
+    await userEvent.click(page.getByRole("menuitemradio", { name: /Group 8 with/ }));
+    await expect.poll(() => row("other-8")).not.toBeNull();
+    expect(row("open-thread")).toBeNull();
+
+    // A removed group cannot stay focused.
+    vi.mocked(useQuietThreadShells).mockReturnValue(
+      threads.filter((thread) => thread.group?.id !== "root-8"),
+    );
+    await screen.rerender(
+      <SidebarProvider>
+        <div className="flex h-[480px] w-64 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+    await expect.poll(() => row("loose-thread")).not.toBeNull();
+    await expect
+      .element(page.getByRole("button", { name: "All", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("shows no group bar when no thread has a group", async () => {
+    const { screen, stack } = await renderGroupedSidebar(0);
+    using _stack = stack;
+    await expect.poll(() => screen.container.querySelector("[data-thread-item]")).not.toBeNull();
+    expect(screen.container.querySelector('[data-testid="sidebar-group-focus"]')).toBeNull();
+  });
+});
+
 describe("sidebar thread hover card", () => {
   it("lays a right-to-left machine name out right to left", async () => {
     using stack = new DisposableStack();

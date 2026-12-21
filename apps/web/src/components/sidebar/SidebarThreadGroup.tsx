@@ -44,6 +44,7 @@ import {
   CircleCheckIcon,
   EllipsisIcon,
   FolderPlusIcon,
+  LocateFixedIcon,
   NetworkIcon,
   PencilIcon,
   PinIcon,
@@ -56,6 +57,7 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { ThreadGroupIcon } from "../ProjectFavicon";
 import { projectIconTintClassName } from "../../projectIconColors";
+import { sidebarRootRailLineClassName, type SidebarRootRail } from "./sidebarRootRail";
 import {
   animateSidebarLayoutChanges,
   resolveThreadLastVisitedAt,
@@ -323,6 +325,10 @@ export function SidebarThreadGroup(props: {
   newThreadDestinations: () => readonly ThreadGroupDestination[];
   onNewThread: (projectRef: ScopedProjectRef) => void;
   tint: ProjectIconColor | undefined;
+  /** The top-level group's rail, drawn at the top-level column of a nested heading. */
+  rootRail?: SidebarRootRail | undefined;
+  /** All view: isolates this top-level group in Focus. */
+  onFocusGroup?: (() => void) | undefined;
   coordinationByThreadKey?: ReadonlyMap<string, ThreadCoordinationState> | undefined;
 }) {
   const gt = useGT();
@@ -456,6 +462,7 @@ export function SidebarThreadGroup(props: {
     }
   }, [descendantGroupIds, members, node, offset]);
   const ancestorRailLevels = Array.from({ length: visualDepth }, (_, level) => level);
+  const rootRail = props.followsGroupDrag || !dragging ? props.rootRail : undefined;
   return (
     <li
       ref={setNodeRef}
@@ -501,14 +508,28 @@ export function SidebarThreadGroup(props: {
         setMenuOpen(true);
       }}
     >
+      {depth === 0 && rootRail && !collapsed ? (
+        // Starts under the chevron, which sits on the top-level column, so the rail reads as
+        // one line from the heading to the group's last row.
+        <span
+          aria-hidden
+          data-testid="sidebar-group-root-rail"
+          className={cn(sidebarRootRailLineClassName(rootRail), "top-6.5")}
+          style={{ insetInlineStart: 12 }}
+        />
+      ) : null}
       {ancestorRailLevels.map((level) => (
         <span
           key={level}
           aria-hidden
-          className={cn(
-            "pointer-events-none absolute -top-px bottom-0 w-px bg-sidebar-foreground",
-            active ? "opacity-40" : "opacity-20",
-          )}
+          className={
+            level === 0 && rootRail
+              ? sidebarRootRailLineClassName(rootRail)
+              : cn(
+                  "pointer-events-none absolute -top-px bottom-0 w-px bg-sidebar-foreground",
+                  active ? "opacity-40" : "opacity-20",
+                )
+          }
           style={{ insetInlineStart: 12 + level * 14 }}
         />
       ))}
@@ -646,6 +667,23 @@ export function SidebarThreadGroup(props: {
           )}
         </span>
       </button>
+      {props.onFocusGroup ? (
+        <SharedTooltipTrigger
+          render={
+            <Button
+              data-testid="sidebar-group-focus-button"
+              size="icon-xs"
+              variant="ghost-muted"
+              className="me-0.5 shrink-0 sm:me-1"
+              aria-label={gt`Focus ${{ name: group.name }}`}
+              onClick={props.onFocusGroup}
+            />
+          }
+          label={<T>Focus this group</T>}
+        >
+          <LocateFixedIcon aria-hidden />
+        </SharedTooltipTrigger>
+      ) : null}
       <Menu
         open={menuOpen}
         onOpenChange={(open) => {
@@ -659,7 +697,9 @@ export function SidebarThreadGroup(props: {
         {/* Sits over the count, which hides while this shows. The open menu takes the hover. */}
         <span
           className={cn(
-            "absolute top-1 right-0.5 bottom-0 flex items-center opacity-0 group-any-hover/thread-group:opacity-100 has-[:focus-visible]:opacity-100 any-pointer-coarse:opacity-100 sm:right-1",
+            "absolute top-1 bottom-0 flex items-center opacity-0 group-any-hover/thread-group:opacity-100 has-[:focus-visible]:opacity-100 any-pointer-coarse:opacity-100",
+            // The focus button keeps its place, so the menu button covers the count beside it.
+            props.onFocusGroup ? "right-7 sm:right-8" : "right-0.5 sm:right-1",
             menuOpen && "opacity-100",
           )}
         >
