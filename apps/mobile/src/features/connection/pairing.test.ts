@@ -1,4 +1,4 @@
-import { resolveRemotePairingTarget } from "@deva/shared/remote";
+import { buildPairingAppLink, resolveRemotePairingTarget } from "@deva/shared/remote";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildPairingUrl, extractPairingUrlFromQrPayload, parsePairingUrl } from "./pairing";
@@ -32,19 +32,57 @@ describe("buildPairingUrl", () => {
 });
 
 describe("extractPairingUrlFromQrPayload", () => {
-  it.each(["t3code", "t3code-dev", "t3code-preview", "t3nitro", "t3nitro-dev"])(
-    "unwraps %s:// deep links that carry an encoded pairing url",
-    (scheme) => {
-      expect(
-        extractPairingUrlFromQrPayload(
-          `${scheme}://pair?pairingUrl=https%3A%2F%2Fremote.example.com%2Fpair%23token%3Dpairing-token`,
-        ),
-      ).toBe("https://remote.example.com/pair#token=pairing-token");
-    },
-  );
+  it.each([
+    "devacode",
+    "devacode-dev",
+    "devacode-preview",
+    "t3code",
+    "t3code-dev",
+    "t3code-preview",
+    "t3nitro",
+    "t3nitro-dev",
+  ])("reads the same address and code when scanning or pasting a %s link", (scheme) => {
+    const direct = "https://remote.example.com:3773/pair#token=test%2Bcode";
+    const link = buildPairingAppLink(direct).replace(/^devacode:/, `${scheme}:`);
+    const scan = extractPairingUrlFromQrPayload(` ${link}\n`);
+    expect(scan).toBe(direct);
+    expect(parsePairingUrl(scan)).toEqual({
+      host: "https://remote.example.com:3773",
+      code: "test+code",
+    });
+    expect(parsePairingUrl(` ${link}\n`)).toEqual(parsePairingUrl(scan));
+  });
+
+  it.each(["devacode", "t3code", "t3nitro-dev"])("only unwraps %s pairing routes", (scheme) => {
+    for (const route of ["threads", "pair/other"]) {
+      const link = buildPairingAppLink("https://example.com/pair#token=test").replace(
+        "devacode://pair",
+        `${scheme}://${route}`,
+      );
+      expect(extractPairingUrlFromQrPayload(link)).toBe(link);
+      expect(parsePairingUrl(link).code).toBe("");
+    }
+  });
 });
 
 describe("parsePairingUrl", () => {
+  it("uses the computer behind a wrapped hosted link", () => {
+    const link = buildPairingAppLink(
+      "https://ui.example.com/pair?host=https%3A%2F%2Fstudio.example.com%3A3773%2F#token=example",
+    );
+    expect(parsePairingUrl(link)).toEqual({
+      host: "https://studio.example.com:3773",
+      code: "example",
+    });
+  });
+
+  it.each(["", "not a URL", "https://example.com/pair", "file:///pair#token=test"])(
+    "does not extract a code from an invalid nested destination %s",
+    (nested) => {
+      expect(parsePairingUrl(buildPairingAppLink(nested)).code).toBe("");
+    },
+  );
+
   it("reads hosted pairing links into backend host fields", () => {
     expect(
       parsePairingUrl(

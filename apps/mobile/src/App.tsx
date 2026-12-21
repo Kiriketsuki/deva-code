@@ -61,7 +61,13 @@ import { environmentShell, shellCachesReadAtom } from "./state/shell";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import { useControlTheme } from "./components/ui/useControlTheme";
 import { preloadWelcomeArt } from "./components/ui/WelcomeIntro";
-import { consumeInitialAppURL, restoreDraftLinkState, shouldHandleAppLink } from "./lib/appLinking";
+import {
+  APP_LINK_PREFIXES,
+  consumeInitialAppURL,
+  resolvePairingLinkPath,
+  restoreDraftLinkState,
+  shouldHandleAppLink,
+} from "./lib/appLinking";
 import { consumeAndroidLaunchIntent } from "./native/androidLaunchIntent";
 import { hasCloudPublicConfig } from "./features/cloud/publicConfig";
 import { WelcomeAfterSignOut } from "./features/connection/WelcomeRouteScreen";
@@ -133,7 +139,7 @@ const linkingConfig = {
 
 function getAppStateFromPath(path: string, options: Parameters<typeof getStateFromPath>[1]) {
   return pipe(
-    getStateFromPath(path, options),
+    getStateFromPath(resolvePairingLinkPath(path), options),
     (state) => restoreDraftLinkState(state, path),
     (state) => restoreSettingsLinkState(state, settingsLinkPage()),
     withoutPairingTarget,
@@ -143,13 +149,7 @@ function getAppStateFromPath(path: string, options: Parameters<typeof getStateFr
 }
 
 const appLinking = {
-  prefixes: [
-    Linking.createURL("/"),
-    "t3code://",
-    "t3code-dev://",
-    "t3code-preview://",
-    DEFAULT_HOSTED_APP_URL,
-  ],
+  prefixes: [Linking.createURL("/"), ...APP_LINK_PREFIXES, DEFAULT_HOSTED_APP_URL],
   config: { initialRouteName: "Home" },
   filter: (url: string) => shouldHandleAppLink(url, hasCloudPublicConfig()),
   getInitialURL: async () =>
@@ -169,9 +169,10 @@ const appLinking = {
     // A link to a chat is a choice of that chat, also when the app had reopened that same chat.
     if (selection?.payload.detail.name === "Thread") markWorkspaceThreadReopened(undefined);
     return (
-      // Our router handles the selection; React Navigation's type only lists its own actions.
-      (selection as ReturnType<typeof getActionFromState>) ??
-      pairingFormLinkAction(state, current) ??
+      // React Navigation types this callback for common actions only. The root also handles stack actions.
+      ((selection ?? pairingFormLinkAction(state, current)) as ReturnType<
+        typeof getActionFromState
+      >) ??
       settingsLinkAction(state, current) ??
       getActionFromState(state, options)
     );

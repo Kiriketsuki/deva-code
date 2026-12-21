@@ -6,6 +6,7 @@ import { expect, it, vi } from "vite-plus/test";
 const { Children, harness } = vi.hoisted(() => ({
   Children: ({ children }: { children?: ReactNode }) => <>{children}</>,
   harness: {
+    savedPairingUrl: "",
     // The app-wide error slot other features (composer sends, branch refreshes) write to.
     pendingConnectionError: null as string | null,
     connectPress: vi.fn(),
@@ -120,7 +121,7 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
     harness.pendingConnectionError = message;
   },
   useRemoteConnections: () => ({
-    connectionPairingUrl: "",
+    connectionPairingUrl: harness.savedPairingUrl,
     connectedEnvironments: [],
     pairingConnectionError: harness.pendingConnectionError,
     onChangeConnectionPairingUrl: vi.fn(),
@@ -131,6 +132,33 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
 }));
 
 import { ConnectionsNewRouteScreen } from "./ConnectionsNewRouteScreen";
+
+it("opens app links without the address or code saved by an earlier scan", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("__DEV__", false);
+  harness.savedPairingUrl = "https://earlier.example.invalid/pair#token=previous";
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const field = (name: string) =>
+    container.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!.value;
+  try {
+    const params = { mode: "direct", freshPairing: "1" };
+    act(() => root.render(<ConnectionsNewRouteScreen route={{ params }} />));
+    expect(field("Address")).toBe("");
+    expect(field("Code")).toBe("");
+    expect(
+      container.querySelector<HTMLButtonElement>('button[aria-label="submit"]')!.disabled,
+    ).toBe(true);
+    expect(harness.connectPress).not.toHaveBeenCalled();
+    act(() => root.render(<ConnectionsNewRouteScreen key="local" route={{ params: undefined }} />));
+    expect(field("Address")).toBe("https://earlier.example.invalid");
+    expect(field("Code")).toBe("previous");
+  } finally {
+    act(() => root.unmount());
+    harness.savedPairingUrl = "";
+    vi.unstubAllGlobals();
+  }
+});
 
 it("splits a pasted pairing link and preserves the code during address edits", () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
