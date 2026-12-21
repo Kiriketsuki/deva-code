@@ -98,6 +98,7 @@ const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
     ThreadManagementService.ThreadManagementService,
     SecureRandom.SecureRandom,
     ThreadMetadataMcpService.ThreadMetadataMcpService,
+    ThreadConstitutionService.ThreadConstitutionService,
   ],
 })
   .annotate(Tool.Title, "Organize a thread")

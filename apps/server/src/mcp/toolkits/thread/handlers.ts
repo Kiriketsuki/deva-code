@@ -40,6 +40,7 @@ import {
   unavailable,
 } from "../../threadAccess.ts";
 import { assertNotLinked, assertSameLink } from "../../linkOrigin.ts";
+import { descent, refuseAuthority } from "../../threadDescent.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -257,23 +258,11 @@ const customRoleFor = Effect.fn("mcp.customRoleFor")(function* (constitution: Th
   return current.threadCustomRoles.find((role) => role.id === constitution.customRoleId) ?? null;
 });
 
-/** Lineage walks stop here, so a corrupt parent cycle cannot loop. */
-const MAX_LINEAGE_DEPTH = 64;
-
-/**
- * An agent edits another thread's constitution only when that thread descends from the caller and
- * the caller is an Owner or Orch that can spawn. A sibling, a parent, or an unrelated thread is
- * refused, so one thread cannot inject a prompt into another.
- */
-const assertConstitutionTarget = Effect.fn("mcp.assertConstitutionTarget")(function* (
-  targetThreadId: ThreadId,
+/** The caller directs another thread only as an Owner or Orch that can spawn. */
+const assertDirectingCaller = Effect.fn("mcp.assertDirectingCaller")(function* (
+  callerThreadId: ThreadId,
+  message: string,
 ) {
-  const { scope, threads } = yield* readCaller();
-  const callerThreadId = scope.thread?.threadId;
-  // An outside client acts on a user-granted token. The escalation guard still limits it.
-  if (callerThreadId === undefined || callerThreadId === targetThreadId) return;
-  const refuse = (message: string) =>
-    new OrchestratorMcpFailure({ code: "capability_denied", message });
   const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
   const callerConstitution = yield* constitutions
     .get(callerThreadId)
@@ -285,19 +274,58 @@ const assertConstitutionTarget = Effect.fn("mcp.assertConstitutionTarget")(funct
   );
   const role = callerConstitution.threadRole;
   if (!authority.canSpawn || (role !== "owner" && role !== "orch")) {
-    return yield* refuse(
-      "Only an Owner or Orch that can spawn edits another thread's constitution.",
+    return yield* refuseAuthority(message);
+  }
+});
+
+/**
+ * An agent edits another thread's constitution only when that thread descends from the caller and
+ * the caller is an Owner or Orch that can spawn. A sibling, a parent, or an unrelated thread is
+ * refused, so one thread cannot inject a prompt into another.
+ */
+const assertConstitutionTarget = Effect.fn("mcp.assertConstitutionTarget")(function* (
+  targetThreadId: ThreadId,
+) {
+  const { scope, threads } = yield* readCaller();
+  const callerThreadId = scope.thread?.threadId;
+  // A linked environment arrives as a client, so this server cannot check where its call began.
+  if (callerThreadId === undefined && scope.client?.linked === true) {
+    return yield* refuseAuthority(
+      "A linked environment does not edit a constitution on this machine.",
     );
   }
-  let current: ThreadId | null = targetThreadId;
-  for (let depth = 0; current !== null && depth < MAX_LINEAGE_DEPTH; depth += 1) {
-    const lookup: ThreadId = current;
-    const shell = yield* threads.getThreadShell(lookup).pipe(Effect.mapError(unavailable));
-    const parent: ThreadId | null = shell?.lineage.parentThreadId ?? null;
-    if (parent === callerThreadId) return;
-    current = parent;
+  // An outside client acts on a user-granted token. The escalation guard still limits it.
+  if (callerThreadId === undefined || callerThreadId === targetThreadId) return;
+  yield* assertDirectingCaller(
+    callerThreadId,
+    "Only an Owner or Orch that can spawn edits another thread's constitution.",
+  );
+  // In a corrupt parent cycle each member counts as the other's ancestor. A walk that hits a
+  // cycle or the depth cap proves nothing, so only a clean one-way descent grants authority.
+  if (
+    (yield* descent(threads, targetThreadId, callerThreadId)) !== "descends" ||
+    (yield* descent(threads, callerThreadId, targetThreadId)) !== "unrelated"
+  ) {
+    return yield* refuseAuthority("The target thread does not descend from the calling thread.");
   }
-  return yield* refuse("The target thread does not descend from the calling thread.");
+});
+
+/**
+ * Parents come from launch or from the user, never from an agent command. A thread caller or a
+ * linked client may not change the parent of an existing thread, so no agent can build the
+ * hierarchy edge that grants constitution authority. A role-only change and an outside client keep
+ * the current rules.
+ */
+const assertNoAgentReparent = Effect.fn("mcp.assertNoAgentReparent")(function* (
+  nextParent: ThreadId | null | undefined,
+) {
+  const { scope } = yield* readCaller();
+  if (nextParent === undefined) return;
+  if (scope.thread !== undefined || scope.client?.linked === true) {
+    return yield* refuseAuthority(
+      "An agent does not change the parent of an existing thread. Launch the thread under its parent, or ask the user to move it.",
+    );
+  }
 });
 
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
@@ -700,6 +728,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               message: "set_hierarchy requires `parentThreadId` or `hierarchyRole`.",
             });
           }
+          yield* assertNoAgentReparent(input.parentThreadId);
           command = {
             ...common,
             type: "thread.hierarchy.set",

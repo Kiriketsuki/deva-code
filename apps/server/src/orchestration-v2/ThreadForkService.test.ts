@@ -212,6 +212,26 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
   }),
 );
 
+it.effect("gives a fork the trust of its source's hierarchy edge", () =>
+  Effect.gen(function* () {
+    const sourceRun = makeSourceRun("completed");
+    const parent = ThreadId.make("thread:fork-hierarchy-parent");
+    // A fork keeps its source's parent, so it keeps that edge's trust (issue 147).
+    for (const trust of [true, false, undefined] as const) {
+      const result = yield* planFork(sourceRun, {
+        ...makeSourceProjection(sourceRun),
+        thread: {
+          ...makeSourceThread(),
+          hierarchyParentThreadId: parent,
+          ...(trust === undefined ? {} : { hierarchyParentTrusted: trust }),
+        },
+      });
+      assert.equal(result.targetThread.hierarchyParentThreadId, parent);
+      assert.equal(result.targetThread.hierarchyParentTrusted, trust, String(trust));
+    }
+  }),
+);
+
 it.effect("rejects in-progress and rolled-back fork sources", () =>
   Effect.gen(function* () {
     for (const status of ["running", "rolled_back"] as const) {
