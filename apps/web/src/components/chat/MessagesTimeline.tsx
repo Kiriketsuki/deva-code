@@ -107,6 +107,7 @@ import {
   resolveTimelineMinimapHitStrip,
   TIMELINE_MINIMAP_TARGET_OFFSET,
   timelineTurnFoldRunIdsByEntryId,
+  compactionAwaitingRow,
   insertCompactionApproachRows,
   timelineRowHistoryEndOrdinal,
   liveAnswerPreview,
@@ -1493,13 +1494,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
   };
-  const compactionAwaitingRow =
-    isCompacting &&
-    !rows.some(
-      (row) =>
-        (row.kind === "context-compaction" && row.active) ||
-        (row.kind === "working" && row.compacting),
-    );
   const backgroundWorktreeSetup =
     worktreeSetup !== null &&
     worktreeSetup.phase === "running" &&
@@ -1509,7 +1503,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       : null;
   const activityState: TimelineRowActivityState = {
     isWorking,
-    isCompacting: compactionAwaitingRow,
+    isCompacting: compactionAwaitingRow(rows, isCompacting),
     isRevertingCheckpoint,
     backgroundWorktreeSetup,
     awaitingUser: awaitingUser !== null,
@@ -2089,6 +2083,22 @@ function getItemType(item: MessagesTimelineRow) {
     : `message:${item.message.id}`;
 }
 
+function ApproachingCompactionRow() {
+  const gt = useGT();
+  const label = gt`Approaching compaction`;
+  return (
+    <div
+      role="separator"
+      aria-label={label}
+      className="flex items-center gap-3 py-1 text-xs text-warning-foreground"
+    >
+      <span className="h-px flex-1 bg-border" />
+      {label}
+      <span className="h-px flex-1 bg-border" />
+    </div>
+  );
+}
+
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
   const isWorkLogEvent =
@@ -2166,17 +2176,10 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       ) : null}
       {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
-      {row.kind === "approaching-compaction" ? (
-        <div
-          role="separator"
-          className="flex items-center gap-3 py-1 text-xs text-warning-foreground"
-        >
-          <span className="h-px flex-1 bg-border" />
-          <T>Approaching compaction</T>
-          <span className="h-px flex-1 bg-border" />
-        </div>
+      {row.kind === "approaching-compaction" ? <ApproachingCompactionRow /> : null}
+      {row.kind === "context-compaction" ? (
+        <ContextCompactionTimelineRow key={row.id} row={row} />
       ) : null}
-      {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "assistant" ? (
         <AssistantTimelineRow row={row} />
@@ -2224,11 +2227,10 @@ function ContextCompactionTimelineRow({
   row: Extract<TimelineRow, { kind: "context-compaction" }>;
 }) {
   const gt = useGT();
-  const label = row.active
-    ? gt`Compacting context...`
-    : row.compacted
-      ? (row.title ?? gt`Context compacted`)
-      : row.label;
+  const { workGroupViewState, onToggleWorkEntry } = use(TimelineRowCtx);
+  const { expandedEntries } = workGroupViewState;
+  const [expanded, setExpanded] = useState(() => expandedEntries.has(row.id));
+  const label = row.compacted ? (row.title ?? gt`Context compacted`) : row.label;
   const Icon = row.failed ? CircleAlertIcon : Minimize2Icon;
   const heading = (
     <span className={cn("inline-flex items-center gap-1.5", row.failed && "text-destructive")}>
@@ -2241,7 +2243,18 @@ function ContextCompactionTimelineRow({
     <div className="flex items-start gap-3 py-1 text-xs text-muted-foreground">
       <span className="mt-2 h-px min-w-4 flex-1 bg-border" />
       {row.compacted && (row.summary || row.tokenCounts) ? (
-        <details className="min-w-0 max-w-[85%]">
+        <details
+          className="min-w-0 max-w-[85%]"
+          open={expanded}
+          onToggle={(event) => {
+            const open = event.currentTarget.open;
+            if (open === expanded) return;
+            onToggleWorkEntry(row.id);
+            if (open) expandedEntries.add(row.id);
+            else expandedEntries.delete(row.id);
+            setExpanded(open);
+          }}
+        >
           <summary className="cursor-pointer text-center hover:text-foreground">{heading}</summary>
           {row.tokenCounts ? (
             <p className="mt-2 text-center tabular-nums">

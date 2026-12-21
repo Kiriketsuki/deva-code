@@ -27,6 +27,7 @@ import type { TurnDiffSummary } from "../../types";
 import { describe, expect, it } from "vite-plus/test";
 import { MessageId, RunId } from "@deva/contracts";
 import {
+  compactionAwaitingRow,
   insertCompactionApproachRows,
   computeStableMessagesTimelineRows,
   deriveMessagesTimelineRows,
@@ -273,9 +274,9 @@ describe("deriveMessagesTimelineRows", () => {
     expect(marked.slice(0, -1)).toEqual(rows);
   });
 
-  it.each([false])(
-    "gives live compaction the activity slot and restores Thinking (runless: %s)",
-    (runless) => {
+  it.each([undefined, "beforeCacheExpires"] as const)(
+    "shows a single active compaction label and restores Thinking (reason: %s)",
+    (reason) => {
       const fixture = makeStreamingTimelineFixture();
       const last = fixture.visibleTurnItems.at(-1)!;
       if (last.item.type !== "assistant_message") throw new Error("Expected assistant fixture");
@@ -302,18 +303,33 @@ describe("deriveMessagesTimelineRows", () => {
       });
       const runningRows = deriveMessagesTimelineRows({
         ...input,
-        runningRunId: runless ? null : fixture.runId,
-        runlessWorkActive: runless,
-        timelineEntries: runless
-          ? runningEntries.map((entry) =>
-              entry.kind === "work" ? { ...entry, entry: { ...entry.entry, runId: null } } : entry,
-            )
-          : runningEntries,
+        timelineEntries: runningEntries.map((entry) =>
+          reason &&
+          entry.kind === "message" &&
+          entry.message.runId === fixture.runId &&
+          entry.message.role === "user"
+            ? { ...entry, message: { ...entry.message, text: "/compact", idleCompaction: reason } }
+            : entry,
+        ),
       });
-      expect(runningRows.find((row) => row.kind === "context-compaction")).toMatchObject({
-        active: true,
-        label: "Compacting context",
-      });
+      expect(runningRows.filter((row) => row.kind === "context-compaction")).toMatchObject([
+        {
+          active: true,
+          label: reason ? "Compacting before the cache expires…" : "Compacting context...",
+        },
+      ]);
+      expect(compactionAwaitingRow(runningRows, true)).toBe(false);
+      if (!reason) {
+        const working = runningRows.find((row) => row.kind === "working");
+        expect(working?.createdAt).toBe(input.activeTurnStartedAt);
+        expect(working?.compactingLabel).toBeUndefined();
+        expect(
+          compactionAwaitingRow(
+            runningRows.filter((row) => row.kind !== "context-compaction"),
+            true,
+          ),
+        ).toBe(true);
+      }
       expect(runningRows.some((row) => row.kind === "thinking")).toBe(false);
 
       const completedRows = deriveMessagesTimelineRows({

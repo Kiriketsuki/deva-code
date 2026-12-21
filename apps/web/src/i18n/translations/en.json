@@ -10055,7 +10055,6 @@
   "af6bc7ae73374c91": "Loading work history",
   "015a485547489ae6": "No messages yet",
   "70267e0b78c1df51": "Send a message to start the conversation.",
-  "1023d9f294ea35fa": "Approaching compaction",
   "97171212de2d9263": [
     {
       "i": 1,
@@ -23304,6 +23303,7 @@
   "e49e4b1059a2797c": "scroll position anchor jump bottom end last message reply start reading",
   "f2e105ed82b1ed6f": "Loading skipped items…",
   "6b499328e2821246": "Load skipped items",
+  "8b82cff740d95294": "Approaching compaction",
   "7748c2ceb28c823d": "Compacting context...",
   "8e13d7c081a05ceb": "Edit group",
   "6e2bc642c17e5d14": "Remove icon",

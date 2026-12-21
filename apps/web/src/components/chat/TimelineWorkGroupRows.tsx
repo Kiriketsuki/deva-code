@@ -398,14 +398,14 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
   const { onToggleWorkGroup } = use(TimelineRowCtx);
   const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup } =
     use(TimelineRowActivityCtx);
-  const compacting = row.compacting === true || isCompacting;
+  const compacting = row.compactingLabel !== undefined || isCompacting;
   const shimmer = isPreparingWorktree;
   const label = isPreparingWorktree ? (
     <T>Setting up worktree…</T>
   ) : compacting ? (
     <span className="inline-flex items-center gap-1.5">
       <Minimize2Icon aria-hidden="true" className="size-3" />
-      <T>Compacting context...</T>
+      {row.compactingLabel ?? <T>Compacting context...</T>}
     </span>
   ) : row.createdAt ? (
     <T>

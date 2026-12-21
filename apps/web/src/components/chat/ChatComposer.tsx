@@ -522,11 +522,11 @@ export interface ChatComposerProps {
   onForkLatest?: ForkLatest | undefined;
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   onFreshSession?: (() => void) | undefined;
-  /** Starts handheld pre-compaction and opens the checklist sheet; absent where `/reseed` is unavailable. */
   compactionProximity?:
     | import("@deva/client-runtime/state/compaction-proximity").CompactionProximity
     | undefined;
   canCompactNow?: boolean;
+  /** Starts handheld pre-compaction and opens the checklist sheet; absent where `/reseed` is unavailable. */
   onHandheldCompaction?: (() => void) | undefined;
   environmentUnavailable: {
     readonly label: string;
