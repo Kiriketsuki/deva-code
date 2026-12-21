@@ -325,21 +325,25 @@ export async function actOnMainMerge(
     );
     if (loaded._tag !== "Success") throw squashAtomCommandFailure(loaded);
     const owner = loaded.value.constitution;
-    if (owner.threadRole !== "owner" || owner.mainMergeGrant?.preset === "autonomous") return;
-    const updated = await runAtomCommand(
-      registry,
-      constitution.update,
-      {
-        environmentId,
-        input: {
-          threadId,
-          expectedRevision: owner.revision,
-          mainMergeGrant: { preset: "autonomous" },
+    if (owner.threadRole !== "owner") {
+      throw new Error("This thread is no longer an Owner. Only an Owner can switch to Autonomous.");
+    }
+    if (owner.mainMergeGrant?.preset !== "autonomous") {
+      const updated = await runAtomCommand(
+        registry,
+        constitution.update,
+        {
+          environmentId,
+          input: {
+            threadId,
+            expectedRevision: owner.revision,
+            mainMergeGrant: { preset: "autonomous" },
+          },
         },
-      },
-      options,
-    );
-    if (updated._tag !== "Success") throw squashAtomCommandFailure(updated);
+        options,
+      );
+      if (updated._tag !== "Success") throw squashAtomCommandFailure(updated);
+    }
   } else {
     const decision = await runAtomCommand(
       registry,

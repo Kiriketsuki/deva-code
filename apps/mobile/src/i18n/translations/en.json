@@ -12309,9 +12309,21 @@
   "6843c9c91d7ce26e": "Owner main-branch merge policy",
   "de25b24e8b2b20cc": "Who can merge to main",
   "27b8c3f591032887": "A human approves each merge.",
-  "335dbfa607dad45d": "Up to 400 lines and 3 merges per day. CI, coverage and review must pass.",
-  "2967163d00352413": "Up to 150 lines and 1 merge per day. Code changes need tests, CI, coverage and review.",
   "0e770d2bd1edcb10": "The Owner can merge without asking you. Each merge targets the exact commit and appears in the audit log.",
+  "57de625e222297b9": [
+    "At most ",
+    ["lines"],
+    " changed lines and ",
+    ["merges"],
+    " automatic merges a day. Code changes must include tests. CI, coverage and independent review must pass."
+  ],
+  "76ee2c3893657e31": [
+    "At most ",
+    ["lines"],
+    " changed lines and ",
+    ["merges"],
+    " automatic merges a day. CI, coverage and independent review must pass."
+  ],
   "12ca18fac6124234": "CI checks passing",
   "173664703f17542b": "Clean & mergeable",
   "14d4f07e127bd0cd": "Require review approval",

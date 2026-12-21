@@ -651,7 +651,28 @@ describe("Autonomous", () => {
         forge.pr = { ...forge.pr, reviewDecision: null };
         assert.isTrue((yield* evaluateMix({ requireReviewApproval: true })).passed);
         assert.strictEqual(reviewer.prompts.length, 1);
+        const status = {
+          ...success,
+          kind: "commit_status" as const,
+          appId: null,
+          startedAt: "2026-12-20",
+        };
+        const failed = { ...success, conclusion: "failure" };
+        for (const conclusion of ["neutral", "skipped", "success"]) {
+          forge.checks = [
+            { ...failed, startedAt: "2026-12-18" },
+            { ...success, conclusion },
+          ];
+          assert.isTrue((yield* evaluateMix()).passed);
+        }
         for (const checks of [
+          [failed, status],
+          [{ ...success, name: "other" }, status],
+          [status],
+          [{ ...success, appId: null }],
+          [failed, { ...success, appId: 999, startedAt: "2026-12-20" }],
+          [success, { ...status, conclusion: "pending" }],
+          [success, { ...status, conclusion: "failure" }],
           [],
           [{ ...success, name: "other" }],
           [success, { ...success, name: "other", conclusion: "failure" }],

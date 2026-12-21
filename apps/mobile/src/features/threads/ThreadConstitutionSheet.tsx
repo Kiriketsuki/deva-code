@@ -18,6 +18,7 @@ import {
 import {
   renderThreadConstitutionPrompt,
   renderEffectiveAuthorityHeader,
+  buildMainMergeGrant,
   resolveMainMergeGrant,
   type MainMergeGrantInput,
   THREAD_CONSTITUTION_HARD_MAX_BYTES,
@@ -113,6 +114,10 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
     ? resolveMainMergeGrant(edits.grant, { updatedAt: edits.base.updatedAt, updatedBy: "preview" })
     : (original?.mainMergeGrant ?? null);
   const preset = grant?.preset ?? "human_only";
+  const limits = buildMainMergeGrant(preset, {
+    updatedAt: "1970-01-01T00:00:00.000Z",
+    updatedBy: "preview",
+  });
   const presets = {
     human_only: gt`Human only`,
     standard: gt`Standard`,
@@ -237,11 +242,11 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
               <Text className="text-sm text-foreground-muted">
                 {preset === "human_only"
                   ? gt`A human approves each merge.`
-                  : preset === "standard"
-                    ? gt`Up to 400 lines and 3 merges per day. CI, coverage and review must pass.`
-                    : preset === "strict"
-                      ? gt`Up to 150 lines and 1 merge per day. Code changes need tests, CI, coverage and review.`
-                      : gt`The Owner can merge without asking you. Each merge targets the exact commit and appears in the audit log.`}
+                  : preset === "autonomous"
+                    ? gt`The Owner can merge without asking you. Each merge targets the exact commit and appears in the audit log.`
+                    : limits.requireTestsForNonDoc
+                      ? gt`At most ${{ lines: String(limits.maxChangedLines) }} changed lines and ${{ merges: String(limits.maxAutoMergesPerDay) }} automatic merges a day. Code changes must include tests. CI, coverage and independent review must pass.`
+                      : gt`At most ${{ lines: String(limits.maxChangedLines) }} changed lines and ${{ merges: String(limits.maxAutoMergesPerDay) }} automatic merges a day. CI, coverage and independent review must pass.`}
               </Text>
               {grant?.preset === "autonomous" ? (
                 <>

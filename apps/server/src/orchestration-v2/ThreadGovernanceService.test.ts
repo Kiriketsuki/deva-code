@@ -669,7 +669,40 @@ describe("human main merge approval", () => {
       }),
     ),
   );
-  it.effect("allows an attested human turn only for an open matching head", () => {
+  it.effect("expires a pending main request when the pull request head changes", () => {
+    const forge = makeFakeForge();
+    return Effect.gen(function* () {
+      const service = yield* ThreadGovernanceService;
+      yield* update({ threadId: OWNER, threadRole: "owner" }, USER);
+      const run = forge.checks[0]!;
+      const status = {
+        ...run,
+        kind: "commit_status" as const,
+        appId: null,
+        startedAt: "2026-12-20",
+      };
+      forge.checks = [{ ...run, conclusion: "failure" }, status];
+      for (const headSha of [HEAD_SHA, "new-head"]) {
+        forge.pr = { ...forge.pr, headSha };
+        const error = yield* Effect.flip(service.executeMerge(agent(OWNER), { ...input, headSha }));
+        assert.strictEqual(error._tag, "GovernanceApprovalRequiredError");
+        const pending = yield* service.listApprovals({ threadId: OWNER, status: "pending" });
+        assert.deepStrictEqual(
+          pending.map((row) => row.headSha),
+          [headSha],
+        );
+        assert.strictEqual(pending[0]?.mainRequest?.checksPassed, headSha === HEAD_SHA ? 1 : 0);
+        assert.strictEqual(pending[0]?.mainRequest?.checksTotal, forge.checks.length);
+        forge.checks = [status];
+      }
+      const expired = yield* service.listApprovals({ threadId: OWNER, status: "expired" });
+      assert.deepStrictEqual(
+        expired.map((row) => row.headSha),
+        [HEAD_SHA],
+      );
+    }).pipe(Effect.provide(makeGovernanceLayer({ forge, reviewer: makeFakeReviewer() })));
+  });
+  it.effect("rejects a stale or paused human override and allows it after resume", () => {
     const forge = makeFakeForge();
     return Effect.gen(function* () {
       const service = yield* ThreadGovernanceService;
@@ -677,6 +710,11 @@ describe("human main merge approval", () => {
       assert.isTrue(
         yield* Effect.isFailure(service.executeMerge(agent(OWNER), { ...input, headSha: "old" })),
       );
+      yield* service.setKillSwitch(USER, { paused: true });
+      const paused = yield* Effect.flip(service.executeMerge(agent(OWNER), input));
+      assert.match(paused.message, /kill switch/);
+      assert.deepStrictEqual(forge.merges, []);
+      yield* service.setKillSwitch(USER, { paused: false });
       assert.isTrue((yield* service.executeMerge(agent(OWNER), input)).merged);
       assert.strictEqual(yield* (yield* MainMergeGateService).mergesToday(OWNER), 0);
     }).pipe(

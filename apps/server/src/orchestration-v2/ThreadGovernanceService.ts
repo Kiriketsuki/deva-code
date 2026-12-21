@@ -56,7 +56,7 @@ import {
   type GovernancePullRequest,
   parseGitHubPullRequestUrl,
 } from "./GovernanceForgeGateway.ts";
-import { currentChecks } from "./MainMergeGateInvariants.ts";
+import { summarizeChecks } from "./MainMergeGateInvariants.ts";
 import { MainMergeGateService } from "./MainMergeGateService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { ThreadConstitutionService } from "./ThreadConstitutionService.ts";
@@ -308,6 +308,14 @@ const make = Effect.gen(function* () {
     capping: ReadonlyArray<ThreadId>,
     details?: MainMergeRequestDetails,
   ) {
+    if (details) {
+      // Pending main requests store their details in decision_note. Integration requests leave it null.
+      yield* sql`
+        UPDATE governance_merge_approvals SET status='expired', decision_note=NULL
+        WHERE thread_id=${input.threadId} AND pr_url=${pr.prUrl} AND head_sha<>${pr.headSha}
+          AND status='pending' AND decision_note IS NOT NULL
+      `.pipe(Effect.mapError(opError("governance.expireApproval")));
+    }
     const existing = yield* readApprovals({
       threadId: input.threadId,
       prUrl: pr.prUrl,
@@ -424,7 +432,10 @@ const make = Effect.gen(function* () {
     }
     const { canMerge } = yield* authority(constitution);
     if (constitution.threadRole !== "owner" || !canMerge) {
-      return denied([`Only an Owner with a main merge grant can merge into ${pr.baseRef}.`], base);
+      return denied(
+        [`Only an Owner with a main-branch merge policy can merge into ${pr.baseRef}.`],
+        base,
+      );
     }
     const result = yield* gate.evaluate({
       ownerThreadId: input.threadId,
@@ -592,7 +603,7 @@ const make = Effect.gen(function* () {
     reasons: ReadonlyArray<string>,
   ) {
     const checks = yield* forge.listChecks(pr).pipe(
-      Effect.map(currentChecks),
+      Effect.map(summarizeChecks),
       Effect.orElseSucceed(() => null),
     );
     const details = {
@@ -600,7 +611,7 @@ const make = Effect.gen(function* () {
       prTitle: pr.title,
       changedLines: pr.additions + pr.deletions,
       reasons,
-      ...(checks ? { checksPassed: checks.passing.length, checksTotal: checks.latest.size } : {}),
+      ...checks,
     };
     const approvalId = yield* sql
       .withTransaction(requestApproval({ ...input, baseRef: pr.baseRef }, pr, [], details))

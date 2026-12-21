@@ -320,7 +320,7 @@ export function OwnerMainMergePanel({
                 <Label htmlFor={key}>{label}</Label>
                 {key === "requireChecksPassing" ? (
                   <p className="text-xs text-muted-foreground">
-                    <T>Turn off for zero-gate YOLO</T>
+                    <T>Turn this off to allow merges without passing CI checks.</T>
                   </p>
                 ) : null}
               </div>

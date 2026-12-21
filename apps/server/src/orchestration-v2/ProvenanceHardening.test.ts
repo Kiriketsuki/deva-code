@@ -149,7 +149,7 @@ describe("WS provenance hardening and human presence classification", () => {
       "administrative-bootstrap",
       "mcp-client",
       "mcp-approval:auto",
-      "peer-link-pairing:test",
+      "mcp-approval:peer-link:test",
     ]) {
       const envelope = wsMessageEnvelope(subject, "web", true);
       assert.strictEqual(envelope.origin, "system_event");

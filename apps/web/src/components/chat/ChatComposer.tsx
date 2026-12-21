@@ -1,4 +1,3 @@
-import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance";
 import { composerRequiresModifier } from "@deva/client-runtime/composer-shortcut-context";
 import { voiceMessageDuration } from "@deva/shared/speech";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
@@ -783,8 +782,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     supportsQuestionAttachments,
   });
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const mergeArm = mergeOverrideArmed(scopedThreadKey(routeThreadRef));
-  const mergeAllowed = useAtomValue(mergeArm);
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
   const {
     heldRequestIds,
@@ -815,6 +812,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isEditingQueuedMessage = editingQueuedAttachments !== null;
   const applyThreadModelPick = useApplyThreadModelPick();
   const composerDraft = useComposerThreadDraft(composerDraftTarget);
+  const mergeAllowed = composerDraft.allowMergeOverride ?? false;
+  const setAllowMergeOverride = useComposerDraftStore((store) => store.setAllowMergeOverride);
   const composerDraftTargetKeyRef = useRef("");
   const committedComposerDraftTargetRef = useRef(composerDraftTarget);
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- publishes the committed draft target to refs read by async handlers
@@ -2374,7 +2373,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         };
         if (item.command === "fork") void props.onForkLatest?.(clearCommand);
         else if (item.command === "allow-merge") {
-          if (canOperateThread && clearCommand()) appAtomRegistry.set(mergeArm, true);
+          if (canOperateThread && clearCommand()) setAllowMergeOverride(composerDraftTarget, true);
         } else if (clearCommand()) props.onFreshSession?.();
         return;
       }
@@ -2988,7 +2987,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           size="xs"
           variant={mergeAllowed ? "default" : "outline"}
           aria-pressed={mergeAllowed}
-          onClick={() => appAtomRegistry.set(mergeArm, !mergeAllowed)}
+          onClick={() => setAllowMergeOverride(composerDraftTarget, !mergeAllowed)}
         >
           {mergeAllowed ? gt`Merge allowed (this turn)` : gt`Allow merge`}
         </Button>

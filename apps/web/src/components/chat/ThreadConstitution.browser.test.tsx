@@ -513,7 +513,8 @@ describe("Thread constitution UI", () => {
     expect(calls).toEqual(["decide", "execute"]);
   });
 
-  it("approves one pending Owner merge for the displayed commit", async () => {
+  const actions = ["approve", "switch", "already autonomous", "lost ownership"];
+  it.each(actions)("handles a pending Owner merge: %s", async (action) => {
     const request: GovernanceMergeApproval = {
       id: "main-request",
       threadId: THREAD_ID,
@@ -538,10 +539,23 @@ describe("Thread constitution UI", () => {
     };
     const calls: unknown[] = [];
     const owner = makeConstitution({ threadRole: "owner" });
+    const autonomous = {
+      ...owner,
+      mainMergeGrant: buildMainMergeGrant("autonomous", {
+        updatedAt: owner.updatedAt,
+        updatedBy: "user",
+      }),
+    };
+    let current = owner;
     using env = await createConstitutionHarness({
       canEdit: true,
       initial: owner,
-      onGet: () => Effect.succeed({ constitution: owner }),
+      onGet: () => Effect.sync(() => ({ constitution: current })),
+      onUpdate: (input) =>
+        Effect.sync(() => {
+          calls.push(input);
+          return { constitution: autonomous };
+        }),
       governance: {
         [WS_METHODS.governanceApprovalsList]: () =>
           Effect.succeed({ approvals: calls.length ? [] : [request] }),
@@ -572,20 +586,48 @@ describe("Thread constitution UI", () => {
     await expect
       .element(screen.getByRole("button", { name: "Switch to Autonomous" }))
       .toBeVisible();
-    await screen.getByRole("button", { name: "Approve once" }).click();
+    if (action === "already autonomous") {
+      current = autonomous;
+    } else if (action === "lost ownership") {
+      current = makeConstitution({ threadRole: "worker" });
+    }
+    await screen
+      .getByRole("button", {
+        name: action === "approve" ? "Approve once" : "Switch to Autonomous",
+      })
+      .click();
+    if (action === "lost ownership") {
+      await expect
+        .element(screen.getByRole("alert"))
+        .toHaveTextContent(
+          "This thread is no longer an Owner. Only an Owner can switch to Autonomous.",
+        );
+      expect(calls).toEqual([]);
+      return;
+    }
     await expect.element(screen.getByText("Line limit exceeded.")).not.toBeInTheDocument();
-    await expect
-      .poll(() => calls)
-      .toEqual([
+    const merge = { threadId: THREAD_ID, prUrl: request.prUrl, headSha: request.headSha };
+    if (action === "approve") {
+      expect(calls).toEqual([
         { approvalId: request.id, decision: "approved" },
-        {
-          threadId: THREAD_ID,
-          prUrl: request.prUrl,
-          headSha: request.headSha,
-          approvalId: request.id,
-        },
+        { ...merge, approvalId: request.id },
       ]);
+    } else {
+      expect(calls).toEqual([
+        ...(action === "switch"
+          ? [
+              {
+                threadId: THREAD_ID,
+                expectedRevision: owner.revision,
+                mainMergeGrant: { preset: "autonomous" },
+              },
+            ]
+          : []),
+        { ...merge, enforceOwnerPolicy: true },
+      ]);
+    }
   });
+
   it("announces a live main merge with a one-click Revert and skips integration merges", async () => {
     const calls: Array<string> = [];
     const merged = (baseBranchClass: "main" | "integration", prNumber: number) => ({

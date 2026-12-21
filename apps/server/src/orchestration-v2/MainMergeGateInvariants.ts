@@ -85,22 +85,46 @@ export function computeDiffHash(files: ReadonlyArray<GovernanceChangedFile>): st
   return hash.digest("hex");
 }
 
-/** Every required check must have only green runs from an allowlisted app. A rerun cannot hide a red first run. */
-export function currentChecks(checks: ReadonlyArray<GovernanceCheck>) {
-  const latest = new Map<string, GovernanceCheck>();
+function passesCheck(check: GovernanceCheck) {
+  if (check.status !== "completed") return false;
+  if (check.kind === "commit_status") return check.conclusion === "success";
+  return (
+    check.appId !== null &&
+    (check.conclusion === "success" ||
+      check.conclusion === "neutral" ||
+      check.conclusion === "skipped")
+  );
+}
+
+function currentChecks(checks: ReadonlyArray<GovernanceCheck>) {
+  const runs = new Map<string, GovernanceCheck>();
+  const statuses = new Map<string, GovernanceCheck>();
   for (const check of checks) {
-    const prior = latest.get(check.name);
-    // A queued run may not have a start time yet. Never hide it behind an older success.
+    const isRun = check.kind === "check_run";
+    const latest = isRun ? runs : statuses;
+    const key = isRun ? `${check.appId}:${check.name}` : check.name;
+    const prior = latest.get(key);
+    // A queued run may lack a start time. Ambiguous ordering must not hide a failure.
     if (
       !prior ||
-      (prior.startedAt !== null && (check.startedAt === null || check.startedAt > prior.startedAt))
-    )
-      latest.set(check.name, check);
+      (prior.startedAt !== null &&
+        (check.startedAt === null || check.startedAt > prior.startedAt)) ||
+      (check.startedAt === prior.startedAt && !passesCheck(check))
+    ) {
+      latest.set(key, check);
+    }
   }
-  const passing = [...latest.values()].filter(
-    (check) => check.status === "completed" && check.conclusion === "success",
-  );
-  return { latest, passing };
+  return { runs: [...runs.values()], statuses: [...statuses.values()] };
+}
+
+export function summarizeChecks(checks: ReadonlyArray<GovernanceCheck>) {
+  const { runs, statuses } = currentChecks(checks);
+  return {
+    checksPassed: runs.length
+      ? runs.filter(passesCheck).length + statuses.filter(passesCheck).length
+      : 0,
+    checksTotal: runs.length + statuses.length,
+  };
 }
 
 export function evaluateCurrentChecks(
@@ -108,19 +132,20 @@ export function evaluateCurrentChecks(
   required: ReadonlyArray<string>,
 ) {
   const invariant = "first_run_green_checks";
-  const { latest, passing } = currentChecks(checks);
-  if (!latest.size) return fail(invariant, "GitHub has reported no CI checks for this commit.");
+  const { runs, statuses } = currentChecks(checks);
+  if (!runs.length) return fail(invariant, "GitHub has reported no CI checks for this commit.");
   for (const name of required)
-    if (!latest.has(name))
+    if (!runs.some((run) => run.name === name))
       return fail(invariant, `Required check ${name} has not run on this commit.`);
-  for (const check of latest.values()) {
+  for (const check of [...runs, ...statuses]) {
     if (check.status !== "completed" || check.conclusion === "pending")
       return fail(invariant, `Check ${check.name} is still pending.`);
-    if (check.conclusion !== "success") return fail(invariant, `Check ${check.name} did not pass.`);
+    if (!passesCheck(check)) return fail(invariant, `Check ${check.name} did not pass.`);
   }
-  return pass(invariant, `All ${passing.length} checks passed.`);
+  return pass(invariant, `All ${runs.length + statuses.length} checks passed.`);
 }
 
+/** Every required check must have only green runs from an allowlisted app. A rerun cannot hide a red first run. */
 export function evaluateFirstRunGreenChecks(input: {
   readonly checks: ReadonlyArray<GovernanceCheck>;
   readonly requiredCheckNames: ReadonlyArray<string>;

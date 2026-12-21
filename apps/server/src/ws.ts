@@ -1298,7 +1298,6 @@ export function isHumanWsSessionSubject(subject: string): boolean {
   if (NON_HUMAN_WS_SESSION_SUBJECTS.has(subject)) return false;
   if (
     subject.startsWith(AuthPairingLinks.MCP_APPROVAL_SUBJECT_PREFIX) ||
-    subject.startsWith("peer-link-pairing:") ||
     subject.startsWith(AuthPairingLinks.PEER_LINK_PAIRING_SUBJECT_PREFIX)
   ) {
     return false;

@@ -10199,7 +10199,7 @@
   "8b71d308c307d6f8": "Owner main-branch merge policy",
   "2ebd478b68898965": "Who can merge to main",
   "65eedc59d3072943": "The Owner can merge without human approval. Each merge targets the exact commit and appears in the audit log.",
-  "af681cb3678257bd": "Turn off for zero-gate YOLO",
+  "230552c5c48d90f2": "Turn this off to allow merges without passing CI checks.",
   "9f5e0a0559fcb8e7": "These rules also protect sensitive files and prevent test coverage from falling. They do not prove the business logic is correct.",
   "facee3f6d325164a": [
     {
