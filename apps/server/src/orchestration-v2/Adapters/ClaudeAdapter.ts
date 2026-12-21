@@ -5,6 +5,9 @@ import {
   mcpToolResultOutput,
   toolOutputImages,
 } from "@deva/shared/toolOutput";
+import { answererReadPath, isAnswererLookup } from "./answererTools.ts";
+import { isWithinRoot } from "../../workspace/KnownWorkspaces.ts";
+import { Realpath } from "../../workspace/WorkspaceFileSystem.ts";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { offerablePromptSuggestion } from "@deva/provider-core/server/promptSuggestion";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
@@ -862,6 +865,13 @@ export interface ClaudeAgentSdkQueryPresetTools {
 export type ClaudeAgentSdkQueryTools = ClaudeAgentSdkQueryToolList | ClaudeAgentSdkQueryPresetTools;
 
 export const CLAUDE_READ_ONLY_ALLOWED_TOOLS = ["Read", "Glob", "Grep"] as const;
+
+const ANSWERER_TOOLS = [
+  ...CLAUDE_READ_ONLY_ALLOWED_TOOLS,
+  "WebSearch",
+  "WebFetch",
+  "Bash",
+] as const;
 
 function claudeAgentSdkQueryToolsForSdk(
   tools: ClaudeAgentSdkQueryTools,
@@ -2727,6 +2737,7 @@ export function makeClaudeQueryOptions(input: {
   readonly onStop?: HookCallback;
   /** Runs before each shell call. It blocks raw GitHub merges in every permission mode. */
   readonly onPreToolUse?: HookCallback;
+  readonly governanceReadOnly?: boolean;
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly appendSystemPromptFileText?: string;
@@ -2932,7 +2943,12 @@ export function makeClaudeQueryOptions(input: {
             ...(input.onPreToolUse === undefined
               ? {}
               : {
-                  PreToolUse: [{ matcher: CLAUDE_SHELL_TOOL_MATCHER, hooks: [input.onPreToolUse] }],
+                  PreToolUse: [
+                    {
+                      matcher: input.governanceReadOnly ? ".*" : CLAUDE_SHELL_TOOL_MATCHER,
+                      hooks: [input.onPreToolUse],
+                    },
+                  ],
                 }),
           },
         }
@@ -4191,8 +4207,9 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
       ? "default"
       : "auto"
     : requestedMode;
-  const readOnlyTools =
-    sandboxPolicyKindForClaudeRuntimePolicy(runtimePolicy) === "readOnly"
+  const readOnlyTools = runtimePolicy.governanceReadOnly
+    ? ANSWERER_TOOLS
+    : sandboxPolicyKindForClaudeRuntimePolicy(runtimePolicy) === "readOnly"
       ? CLAUDE_READ_ONLY_ALLOWED_TOOLS
       : undefined;
   const allowedTools =
@@ -6621,6 +6638,29 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const providerHost = yield* Effect.serviceOption(ProviderHost.ProviderHost);
   const { attachmentsDir, fileSystem, path, random, idAllocator, queryRunner } = adapterOptions;
+  const realpath = yield* Realpath;
+  const allowedDuringReadOnlyTurn = Effect.fn("ClaudeAdapter.allowedDuringReadOnlyTurn")(function* (
+    toolName: string,
+    input: unknown,
+    cwd: string | null,
+  ) {
+    // The Deva MCP server checks each tool and the paired Owner for sends.
+    if (isAnswererLookup(toolName, input) || toolName.startsWith("mcp__deva-code__")) return true;
+    if (!cwd || !CLAUDE_READ_ONLY_ALLOWED_TOOLS.some((name) => name === toolName)) return false;
+    const target = answererReadPath(path, cwd, toolName, input);
+    if (target === undefined) return false;
+    return yield* Effect.tryPromise({
+      try: async () => {
+        const root = await realpath(cwd);
+        const actual = await realpath(target);
+        if (!isWithinRoot(path, actual, root)) return false;
+        // Claude may normalize link/.. before opening the file.
+        const normalized = path.resolve(target);
+        return normalized === target || isWithinRoot(path, await realpath(normalized), root);
+      },
+      catch: () => "unresolved-path" as const,
+    }).pipe(Effect.orElseSucceed(() => false));
+  });
   const loadModelCatalog = (
     adapterOptions.modelCatalog ?? Effect.succeed(BUNDLED_CLAUDE_MODEL_CATALOG)
   ).pipe(
@@ -14652,6 +14692,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             } satisfies PermissionResult;
           }
 
+          const { governanceReadOnly, cwd } = context.input.runtimePolicy;
+          if (governanceReadOnly && !(yield* allowedDuringReadOnlyTurn(toolName, toolInput, cwd))) {
+            return {
+              behavior: "deny",
+              message: "This role permits read tools only.",
+              toolUseID: callbackOptions.toolUseID,
+            } satisfies PermissionResult;
+          }
           const nativeRequestId = callbackOptions.toolUseID;
           const nativeToolInput = claudeNativeToolInputFromRecord(toolInput);
           const heldForEcho = context.heldRootFrames.length > 0;
@@ -14779,6 +14827,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               behavior: "deny",
               message:
                 "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation request in a later turn.",
+              toolUseID: callbackOptions.toolUseID,
+            } satisfies PermissionResult;
+          }
+
+          if (governanceReadOnly) {
+            return {
+              behavior: "allow",
+              updatedInput: toolInput,
               toolUseID: callbackOptions.toolUseID,
             } satisfies PermissionResult;
           }
@@ -15409,6 +15465,26 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           const onPreToolUse: HookCallback = (hookInput) =>
             runPromise(
               Effect.gen(function* () {
+                if (
+                  turnInput.runtimePolicy.governanceReadOnly &&
+                  hookInput.hook_event_name === "PreToolUse"
+                ) {
+                  if (
+                    yield* allowedDuringReadOnlyTurn(
+                      hookInput.tool_name,
+                      hookInput.tool_input,
+                      turnInput.runtimePolicy.cwd,
+                    )
+                  )
+                    return {};
+                  return {
+                    hookSpecificOutput: {
+                      hookEventName: "PreToolUse" as const,
+                      permissionDecision: "deny" as const,
+                      permissionDecisionReason: "This role permits read tools only.",
+                    },
+                  };
+                }
                 // An unreadable setting keeps the guard on.
                 const enabled = Option.isSome(serverSettings)
                   ? yield* serverSettings.value.getSettings.pipe(
@@ -15779,6 +15855,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             onElicitation,
             onStop,
             onPreToolUse,
+            governanceReadOnly: turnInput.runtimePolicy.governanceReadOnly === true,
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(turnInput.threadConstitution === undefined

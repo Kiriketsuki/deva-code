@@ -17,6 +17,14 @@ import {
 } from "./ProviderSettingsForm";
 
 describe("ProviderSettingsForm helpers", () => {
+  it("shows DeepSeek Harness launch settings with a secret API key", () => {
+    const client = providerClients.get(ProviderDriverKind.make("deepseekHarness"));
+    expect(client?.label).toBe("DeepSeek Harness");
+    const fields = deriveProviderSettingsFields(client!);
+    expect(fields.map((field) => field.key)).toEqual(["apiKey", "binaryPath", "launchArgs"]);
+    expect(fields[0]).toMatchObject({ secret: true, acceptsSecretReference: true });
+  });
+
   it("keeps every masked field as a stored secret and offers a reference only where typed so", () => {
     const settingsSchema = makeProviderSettingsSchema({
       token: TrimmedString.pipe(

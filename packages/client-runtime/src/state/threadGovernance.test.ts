@@ -181,7 +181,7 @@ const makeHarness = Effect.fn("TestThreadGovernance.makeHarness")(function* (opt
 });
 
 describe("thread governance helpers", () => {
-  it("lists the five governance roles, then custom roles that only narrow authority", () => {
+  it("lists the built-in governance roles, then custom roles that only narrow authority", () => {
     const roles = listSelectableRoles({ threadCustomRoles: [NARROW_ORCH] });
     expect(roles.map((role) => role.key)).toEqual([
       "none",
@@ -189,6 +189,7 @@ describe("thread governance helpers", () => {
       "orch",
       "worker",
       "reviewer",
+      "answerer",
       "custom:release-orch",
     ]);
     const custom = roles.at(-1);

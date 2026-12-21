@@ -15,6 +15,7 @@ import {
 import * as Predicate from "effect/Predicate";
 import { acpRegistryClient } from "@deva/provider-acp-registry/client";
 import { openCodeClient } from "@deva/provider-opencode/client";
+import { deepSeekHarnessClient } from "@deva/provider-deepseek-harness/client";
 import { piClient } from "@deva/provider-pi/client";
 import {
   readSecretFieldValues,
@@ -29,7 +30,7 @@ const providerSecretFields = new Map([
   ["codex", secretSettingsFields(CodexSettings)],
   ["claudeAgent", secretSettingsFields(ClaudeSettings)],
   ["antigravity", secretSettingsFields(AntigravitySettings)],
-  ...[openCodeClient, piClient, acpRegistryClient].map(
+  ...[openCodeClient, piClient, deepSeekHarnessClient, acpRegistryClient].map(
     (definition) =>
       [definition.driverKind, secretSettingsFields(definition.settingsSchema)] as const,
   ),
@@ -87,18 +88,24 @@ export function mapSettingsSecrets(
       const { valueRedacted: _omit, ...rest } = variable;
       // A secret reference is not itself secret; storage sees the value cleared.
       const reference = typeof variable.value === "string" ? undefined : variable.value;
+      const sensitive =
+        variable.sensitive ||
+        (settings.providerInstances[instanceId as ProviderInstanceId]?.driver ===
+          "deepseekHarness" &&
+          variable.name.toUpperCase() === "DEEPSEEK_API_KEY");
       const result = map({
         secretName: `provider-env-${encode(instanceId)}-${encode(variable.name)}`,
         kind: "environment",
         value: typeof variable.value === "string" ? variable.value : "",
         redacted: reference === undefined && variable.valueRedacted === true,
-        sensitive: variable.sensitive,
+        sensitive,
         providerInstanceId: instanceId,
         environmentVariable: variable.name,
       });
       if (reference !== undefined) return { ...rest, value: reference };
       return {
         ...rest,
+        sensitive,
         value: result.value,
         ...(result.redacted ? { valueRedacted: true } : {}),
       };

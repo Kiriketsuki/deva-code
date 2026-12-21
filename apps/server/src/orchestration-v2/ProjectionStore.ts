@@ -285,7 +285,10 @@ export type ProjectionSettlementCandidate = Pick<
   | "archivedAt"
   | "settledOverride"
   | "pinnedAt"
+  | "groupPinnedAt"
   | "autoSettleDisabledAt"
+  | "hierarchyRole"
+  | "settlePolicy"
   | "snoozedUntil"
   | "snoozedAt"
   | "latestRunId"
@@ -2515,6 +2518,9 @@ export function threadShellFromProjection(
     ...(projection.thread.hierarchyRole == null
       ? {}
       : { hierarchyRole: projection.thread.hierarchyRole }),
+    ...(projection.thread.settlePolicy == null
+      ? {}
+      : { settlePolicy: projection.thread.settlePolicy }),
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
     ...(projection.thread.toolOverrides === undefined
       ? {}
@@ -2809,6 +2815,9 @@ function shellFromState(input: {
     ...(input.state.thread.hierarchyRole == null
       ? {}
       : { hierarchyRole: input.state.thread.hierarchyRole }),
+    ...(input.state.thread.settlePolicy == null
+      ? {}
+      : { settlePolicy: input.state.thread.settlePolicy }),
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),
     ...(input.state.thread.toolOverrides === undefined
       ? {}
@@ -12495,7 +12504,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 )
               )
               AND ${indexedField("$.pinnedAt")} IS NULL
+              AND json_extract(t.payload_json, '$.groupPinnedAt') IS NULL
               AND json_extract(t.payload_json, '$.autoSettleDisabledAt') IS NULL
+              -- A coordinator stays open while an organizational child it leads is still open.
+              AND t.thread_id NOT IN (
+                SELECT json_extract(child.payload_json, '$.hierarchyParentThreadId')
+                FROM orchestration_v2_projection_threads child
+                WHERE child.deleted_at IS NULL AND child.archived_at IS NULL
+                  AND json_valid(child.payload_json)
+                  AND json_extract(child.payload_json, '$.hierarchyParentThreadId') IS NOT NULL
+                  AND json_extract(child.payload_json, '$.settledOverride') IS NOT 'settled'
+              )
+              -- An open wait or Needs You card is work the thread has not finished.
+              AND NOT EXISTS (
+                SELECT 1 FROM coordinator_wait_items wait
+                WHERE wait.thread_id = t.thread_id AND wait.status = 'open'
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM coordinator_needs_you_items card
+                WHERE card.thread_id = t.thread_id AND card.status = 'open'
+              )
               AND (
                 ${indexedField("$.lineage.relationshipToParent")} IS NOT 'subagent'
                 OR NOT EXISTS (
@@ -12589,8 +12617,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 return {
                   ...thread,
                   pinnedAt: thread.pinnedAt ?? null,
-
+                  groupPinnedAt: thread.groupPinnedAt ?? null,
                   autoSettleDisabledAt: thread.autoSettleDisabledAt ?? null,
+                  hierarchyRole: thread.hierarchyRole ?? null,
+                  settlePolicy: thread.settlePolicy ?? null,
                   snoozedUntil: thread.snoozedUntil ?? null,
                   snoozedAt: thread.snoozedAt ?? null,
                   status,

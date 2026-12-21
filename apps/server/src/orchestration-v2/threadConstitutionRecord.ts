@@ -16,7 +16,7 @@ import {
   type ThreadConstitution,
   type ThreadConstitutionInput,
   type ThreadConstitutionSummary,
-  type ThreadId,
+  ThreadId,
 } from "@deva/contracts";
 import type { ProviderThreadConstitutionInput } from "@deva/provider-core/server/ProviderAdapter";
 import * as Option from "effect/Option";
@@ -69,6 +69,17 @@ export interface ThreadRolePromptSources {
 }
 
 const decodeCustomRoleId = Schema.decodeUnknownOption(RoleDefinitionId);
+// An Answerer has no Owner scope. Its pairing uses the same nullable JSON slot.
+const Pairing = Schema.fromJsonString(Schema.Struct({ pairedOwnerThreadId: ThreadId }));
+const decodePairing = Schema.decodeUnknownOption(Pairing);
+export const encodePairingJson = Schema.encodeSync(Pairing);
+
+function pairingFromRow(row: Pick<ThreadConstitutionRow, "thread_role" | "owner_scope_json">) {
+  return row.thread_role === "answerer"
+    ? decodeOptionalJson(row.owner_scope_json, decodePairing)
+    : undefined;
+}
+
 const decodeOwnerScope = Schema.decodeUnknownOption(Schema.fromJsonString(OwnerScope));
 const decodeStakeholders = Schema.decodeUnknownOption(Schema.fromJsonString(ThreadStakeholders));
 const decodeGrant = Schema.decodeUnknownOption(Schema.fromJsonString(MainMergeGrant));
@@ -93,6 +104,7 @@ export function decodeConstitutionRow(
   const ownerScope = decodeOptionalJson(row.owner_scope_json, decodeOwnerScope);
   return {
     threadId,
+    ...pairingFromRow(row),
     threadRole: normalizeGovernanceRoleId(row.thread_role) ?? "none",
     ...(customRoleId === undefined ? {} : { customRoleId }),
     ...(ownerScope === undefined ? {} : { ownerScope }),
@@ -114,6 +126,7 @@ export function summaryFromConstitutionRow(
   const ownerScope = decodeOptionalJson(row.owner_scope_json, decodeOwnerScope);
   const grant = decodeOptionalJson(row.main_merge_grant_json, decodeGrant);
   return {
+    ...pairingFromRow(row),
     threadRole: normalizeGovernanceRoleId(row.thread_role) ?? "none",
     ...(customRoleId === undefined ? {} : { customRoleId }),
     revision: nonNegative(row.revision),
@@ -174,6 +187,9 @@ export function applyConstitutionInput(
   stamp: ConstitutionStamp,
 ): ThreadConstitution {
   const threadRole = input.threadRole ?? current.threadRole;
+  const pairedOwnerThreadId =
+    input.pairedOwnerThreadId ??
+    (threadRole === "answerer" ? current.pairedOwnerThreadId : undefined);
   const roleChanged = threadRole !== current.threadRole;
   const customRoleId =
     input.customRoleId === undefined
@@ -182,7 +198,11 @@ export function applyConstitutionInput(
         : current.customRoleId
       : (input.customRoleId ?? undefined);
   const ownerScope =
-    input.ownerScope === undefined ? current.ownerScope : (input.ownerScope ?? undefined);
+    threadRole === "answerer"
+      ? undefined
+      : input.ownerScope === undefined
+        ? current.ownerScope
+        : (input.ownerScope ?? undefined);
   const mainMergeGrant =
     input.mainMergeGrant === undefined
       ? current.mainMergeGrant
@@ -203,6 +223,7 @@ export function applyConstitutionInput(
   return {
     threadId: current.threadId,
     threadRole,
+    ...(pairedOwnerThreadId === undefined ? {} : { pairedOwnerThreadId }),
     ...(customRoleId === undefined ? {} : { customRoleId }),
     ...(ownerScope === undefined ? {} : { ownerScope }),
     stakeholders: input.stakeholders ?? current.stakeholders,

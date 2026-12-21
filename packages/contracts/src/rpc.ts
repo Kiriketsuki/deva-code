@@ -537,6 +537,8 @@ import {
   SecretRequestAnswerInput,
   SecretRequestError,
   SecretStorePastedInput,
+  SecretClassifyPastedInput,
+  SecretClassifyPastedResult,
   SecretStorePastedResult,
 } from "./secretRequest.ts";
 import {
@@ -643,6 +645,7 @@ export const WS_METHODS = {
   threadsMoveWorkspace: "threads.moveWorkspace",
   threadConstitutionGet: "thread.constitution.get",
   threadConstitutionUpdate: "thread.constitution.update",
+  threadAnswerer: "thread.answerer",
   threadConstitutionSyncDefault: "thread.constitution.syncDefault",
   governanceMergeAuthorize: "governance.merge.authorize",
   governanceMergeExecute: "governance.merge.execute",
@@ -859,6 +862,7 @@ export const WS_METHODS = {
   scheduledTasksRotateWebhookToken: "scheduledTasks.rotateWebhookToken",
   secretsAnswerRequest: "secrets.answerRequest",
   secretsStorePasted: "secrets.storePasted",
+  secretsClassifyPasted: "secrets.classifyPasted",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
 
@@ -979,6 +983,12 @@ const WsThreadConstitutionGetRpc = Rpc.make(WS_METHODS.threadConstitutionGet, {
 const WsThreadConstitutionUpdateRpc = Rpc.make(WS_METHODS.threadConstitutionUpdate, {
   payload: ThreadConstitutionUpdateInput,
   success: ThreadConstitutionUpdateResult,
+  error: Schema.Union([ThreadConstitutionError, EnvironmentAuthorizationError]),
+});
+
+const WsThreadAnswererRpc = Rpc.make(WS_METHODS.threadAnswerer, {
+  payload: Schema.Struct({ threadId: ThreadId, action: Schema.Literals(["ask", "handoff"]) }),
+  success: Schema.Struct({ threadId: ThreadId }),
   error: Schema.Union([ThreadConstitutionError, EnvironmentAuthorizationError]),
 });
 
@@ -3015,6 +3025,12 @@ const WsSecretsAnswerRequestRpc = Rpc.make(WS_METHODS.secretsAnswerRequest, {
   error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsSecretsClassifyPastedRpc = Rpc.make(WS_METHODS.secretsClassifyPasted, {
+  payload: SecretClassifyPastedInput,
+  success: SecretClassifyPastedResult,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsSecretsStorePastedRpc = Rpc.make(WS_METHODS.secretsStorePasted, {
   payload: SecretStorePastedInput,
   success: SecretStorePastedResult,
@@ -3298,6 +3314,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsScheduledTasksRotateWebhookTokenRpc,
   WsSecretsAnswerRequestRpc,
   WsSecretsStorePastedRpc,
+  WsSecretsClassifyPastedRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
   WsServerReportClientActivityRpc,
@@ -3366,6 +3383,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadsMoveWorkspaceRpc,
   WsThreadConstitutionGetRpc,
   WsThreadConstitutionUpdateRpc,
+  WsThreadAnswererRpc,
   WsThreadConstitutionSyncDefaultRpc,
   ...GovernanceRpcs,
   WsProjectsWriteFileRpc,

@@ -38,3 +38,6 @@ jobs:
 
       - name: Format, lint, and typecheck
         run: vp run check
+
+      - name: Check unused files, dependencies and exports
+        run: vp run knip:check

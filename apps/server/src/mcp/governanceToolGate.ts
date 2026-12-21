@@ -1,4 +1,9 @@
-import { type GovernanceAuthority, OrchestratorMcpFailure, type ThreadId } from "@deva/contracts";
+import {
+  type GovernanceAuthority,
+  type GovernanceRoleId,
+  OrchestratorMcpFailure,
+  type ThreadId,
+} from "@deva/contracts";
 
 /** Tools that start a thread, a delegated task, a workflow run, or a scheduled run. */
 const GOVERNANCE_SPAWN_TOOLS: ReadonlySet<string> = new Set([
@@ -43,6 +48,25 @@ const READ_ONLY_ROLE_SELF_TOOLS: ReadonlySet<string> = new Set(["deva_thread_org
  */
 const LOCAL_LINEAGE_TOOLS: ReadonlySet<string> = new Set(["deva_thread_constitution_update"]);
 
+// Readonly annotations also cover notifications and rendered apps. Only inspection belongs here.
+const ANSWERER_READS: ReadonlySet<string> = new Set([
+  "tool_search",
+  "orchestrator_capabilities",
+  "deva_thread_list",
+  "deva_thread_read",
+  "deva_thread_search",
+  "deva_thread_constitution_read",
+  "deva_thread_wait",
+  "list_thread_pull_requests",
+  "list_thread_issues",
+  "deva_fact_search",
+  "deva_fact_list",
+  "deva_sim_search",
+  "deva_worktree_status",
+  "deva_worktree_list",
+  "deva_project_read",
+]);
+
 const refusal = (message: string) =>
   new OrchestratorMcpFailure({ code: "capability_denied", message });
 
@@ -73,6 +97,8 @@ export function governanceToolRefusal(input: {
   readonly params: unknown;
   readonly callerThreadId: ThreadId;
   readonly roleLabel: string;
+  readonly threadRole?: GovernanceRoleId;
+  readonly pairedOwnerThreadId?: ThreadId | undefined;
   readonly authority: GovernanceAuthority;
   /** The tool carries the `Tool.Readonly` annotation. */
   readonly readOnlyTool: boolean;
@@ -81,6 +107,29 @@ export function governanceToolRefusal(input: {
 }): OrchestratorMcpFailure | undefined {
   const { authority, roleLabel } = input;
   const toolName = canonicalToolName(input.toolName);
+  if (input.threadRole === "answerer") {
+    if (ANSWERER_READS.has(toolName) && (input.readOnlyTool || toolName === "deva_thread_read"))
+      return undefined;
+    if (
+      !input.remote &&
+      toolName === "deva_thread_send" &&
+      input.pairedOwnerThreadId &&
+      targetThreadId(input.params) === input.pairedOwnerThreadId
+    ) {
+      const send = input.params as {
+        mode?: unknown;
+        freshContext?: unknown;
+        outputSchema?: unknown;
+      };
+      if (
+        (send.mode === undefined || send.mode === "queue") &&
+        !send.freshContext &&
+        send.outputSchema === undefined
+      )
+        return undefined;
+    }
+    return refusal("Answerers can only inspect work and queue a handoff to their paired Owner.");
+  }
   if (input.remote && LOCAL_LINEAGE_TOOLS.has(toolName)) {
     return refusal(
       `${toolName} is refused in a linked environment, because that environment cannot check the thread lineage. Ask the user to change it there.`,

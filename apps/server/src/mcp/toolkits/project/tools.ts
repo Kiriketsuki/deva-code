@@ -185,7 +185,7 @@ export const ThreadLaunchResult = Schema.Struct({
 const ThreadLaunchTool = Tool.make("deva_thread_launch", {
   ...shared,
   description:
-    "Top-level thread. Task in `message`. Inherits project, model, modes (cannot exceed yours). Outside a thread: `projectId` or `scratch`. Several threads in this checkout: `threads` alone, not delegation. Reuse `clientRequestId` to retry or check via `deva_thread_list`. Follow: `deva_thread_read`/`deva_thread_wait`. Cite `link`.",
+    "Top-level thread. Task in `message`. Inherits project, model, modes (cannot exceed yours). Outside a thread: `projectId` or `scratch`. Several threads in this checkout: `threads` alone, not delegation. Reuse `clientRequestId` to retry or check via `deva_thread_list`. Follow: `deva_thread_read`/`deva_thread_wait`. Cite `link`. Set `group` as in `deva_thread_group`. Items override it. Use `nestUnderCurrentGroup` for a new subgroup.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -209,6 +209,7 @@ const ThreadLaunchTool = Tool.make("deva_thread_launch", {
           "Several threads in your checkout, with your project, branch and worktree. Use only with `clientRequestId`.",
       }),
     ),
+    group: OrchestratorMcpCreateThreadsInput.fields.group,
     generateTitle: Schema.optional(Schema.Boolean),
     modelSelection: Schema.optional(OrchestratorMcpModelSelection),
     runtimeMode: Schema.optional(RuntimeMode),
@@ -250,9 +251,13 @@ const ThreadLaunchTool = Tool.make("deva_thread_launch", {
       description: "Pin the launched thread to the top of its group.",
     }),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
-    delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+    delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom).annotateKey({
+      advertiseAsObject: true,
+    }),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
-    workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+    workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin).annotateKey({
+      advertiseAsObject: true,
+    }),
   }),
   success: Schema.Union([ThreadLaunchResult, OrchestratorMcpCreateThreadsResult]),
   dependencies: [

@@ -48,7 +48,13 @@ import { AssetImageDimensions } from "./assets.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
-import { ThreadGroup, ThreadHierarchyRole, sameThreadGroup } from "./threadTopology.ts";
+import {
+  ThreadGroup,
+  ThreadHierarchyRole,
+  ThreadSettlePolicy,
+  ThreadSettlePolicyOverride,
+  sameThreadGroup,
+} from "./threadTopology.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
 import {
   PersistedThreadConstitutionSummary,
@@ -534,6 +540,15 @@ export const OrchestrationV2ThreadOpens = Schema.Struct({
 });
 export type OrchestrationV2ThreadOpens = typeof OrchestrationV2ThreadOpens.Type;
 
+const LenientThreadHierarchyRole = Schema.NullOr(ThreadHierarchyRole).pipe(
+  Schema.catchDecoding(() => Effect.succeedSome(null)),
+);
+
+// A settle policy from a newer build decodes as null, so the role default applies.
+const LenientThreadSettlePolicy = Schema.NullOr(ThreadSettlePolicyOverride).pipe(
+  Schema.catchDecoding(() => Effect.succeedSome(null)),
+);
+
 // Open stats only rank search results, so a value this build cannot read (an
 // older or newer shape) becomes null instead of failing the whole thread.
 const LenientThreadOpens = Schema.NullOr(OrchestrationV2ThreadOpens).pipe(
@@ -625,7 +640,9 @@ export const OrchestrationV2AppThread = Schema.Struct({
   tags: Schema.optional(StoredThreadTags),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
-  hierarchyRole: Schema.optional(Schema.NullOr(ThreadHierarchyRole)),
+  hierarchyRole: Schema.optional(LenientThreadHierarchyRole),
+  /** Per-thread settle override. Absent: the role default applies. */
+  settlePolicy: Schema.optional(LenientThreadSettlePolicy),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
   /** Small summary of the thread role. It never carries `threadDoc` or `promptSnapshot`. */
@@ -2755,7 +2772,9 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   tags: Schema.optional(StoredThreadTags),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
-  hierarchyRole: Schema.optional(Schema.NullOr(ThreadHierarchyRole)),
+  hierarchyRole: Schema.optional(LenientThreadHierarchyRole),
+  /** Per-thread settle override. Absent: the role default applies. */
+  settlePolicy: Schema.optional(LenientThreadSettlePolicy),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
   /** Small summary of the thread role. It never carries `threadDoc` or `promptSnapshot`. */
@@ -2851,6 +2870,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   group: OrchestrationV2ThreadShell.fields.group,
   hierarchyParentThreadId: OrchestrationV2ThreadShell.fields.hierarchyParentThreadId,
   hierarchyRole: OrchestrationV2ThreadShell.fields.hierarchyRole,
+  settlePolicy: OrchestrationV2ThreadShell.fields.settlePolicy,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
   constitutionSummary: OrchestrationV2ThreadShell.fields.constitutionSummary,
   lastVisitedAt: OrchestrationV2ThreadShell.fields.lastVisitedAt,
@@ -3636,6 +3656,13 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     enabled: Schema.Boolean,
+  }),
+  Schema.Struct({
+    /** Sets the per-thread settle policy. `inherit` clears the override and the legacy opt-out. */
+    type: Schema.Literal("thread.settle-policy.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    settlePolicy: ThreadSettlePolicy,
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pin"),

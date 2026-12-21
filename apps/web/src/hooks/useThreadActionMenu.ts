@@ -17,6 +17,7 @@ import { canSnooze, effectiveSnoozed } from "@deva/client-runtime/state/thread-s
 import {
   AuthOrchestrationOperateScope,
   DEFAULT_ENVIRONMENT_TEMPLATE_ID,
+  roleDefaultSettlePolicy,
   ThreadId,
   validateThreadHierarchyParent,
   type ScopedThreadRef,
@@ -36,6 +37,7 @@ import {
   buildThreadActionMenuItems,
   canMarkLatestRunUnread,
   isThreadTriageAction,
+  settlePolicyFromMenuId,
   threadActionRequiresOperate,
   type ThreadActionMenuId,
   type ThreadActionMenuState,
@@ -67,7 +69,7 @@ import {
   readEnvironmentProviders,
   readEnvironmentServerConfigLoaded,
   readEnvironmentSettings,
-  readEnvironmentSupportsAutoSettleOptOut,
+  readEnvironmentSupportsSettlePolicy,
   readProjects,
   readEnvironmentSupportsThreadTopology,
   readThreadShell,
@@ -125,7 +127,7 @@ export function useThreadActionMenu(input: {
     unsnoozeThread,
     pinThread,
     confirmAndUnpinThread,
-    setThreadAutoSettle,
+    setThreadSettlePolicy,
     archiveThread,
     deleteThread,
     markThreadUnread,
@@ -176,7 +178,7 @@ export function useThreadActionMenu(input: {
     const configLoaded = readEnvironmentServerConfigLoaded(threadRef.environmentId);
     const supports = {
       settlement: configLoaded,
-      autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
+      settlePolicy: readEnvironmentSupportsSettlePolicy(threadRef.environmentId),
       snooze: configLoaded,
       pinning: configLoaded,
       titleRegeneration: configLoaded,
@@ -274,7 +276,9 @@ export function useThreadActionMenu(input: {
         branch: thread.branch ?? null,
         isPinned: thread.pinnedAt != null,
         isSettled: supports.settlement && thread.settledOverride === "settled",
-        autoSettleEnabled: thread.autoSettleDisabledAt == null,
+        settlePolicy:
+          thread.settlePolicy ?? (thread.autoSettleDisabledAt == null ? "inherit" : "explicit"),
+        roleSettlePolicy: roleDefaultSettlePolicy(thread.hierarchyRole),
         isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
         canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
         isRegeneratingTitle,
@@ -507,12 +511,16 @@ export function useThreadActionMenu(input: {
           );
           return;
         }
-        case "auto-settle:enabled":
-        case "auto-settle:disabled":
-          await reportFailure(m(msg("Failed to update auto-settle")), () =>
-            setThreadAutoSettle(threadRef, action === "auto-settle:enabled"),
+        case "settle-policy:inherit":
+        case "settle-policy:immune":
+        case "settle-policy:explicit":
+        case "settle-policy:auto": {
+          const settlePolicy = settlePolicyFromMenuId(action);
+          await reportFailure(m(msg("Failed to update the settle policy")), () =>
+            setThreadSettlePolicy(threadRef, settlePolicy),
           );
           return;
+        }
         case "rename":
           onStartRename?.();
           return;

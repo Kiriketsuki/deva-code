@@ -1,6 +1,8 @@
-import type { ThreadPullRequestLink } from "@deva/contracts";
+import type { EnvironmentId, ThreadId, ThreadPullRequestLink } from "@deva/contracts";
 import { visibleThreadPullRequests } from "@deva/shared/threadPullRequests";
+import { Atom } from "effect/reactivity";
 
+import { minuteTick } from "../clock.ts";
 import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
@@ -29,6 +31,12 @@ export type ThreadCoordinationChildReason =
   | "waiting";
 
 export interface ThreadCoordinationChildSummary {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly depth: number;
+  readonly parentThreadKey: string;
+  readonly parentTitle: string | null;
+  readonly isDelegated: boolean;
   readonly threadKey: string;
   readonly title: string;
   readonly status: "needs_attention" | "working" | "waiting";
@@ -36,12 +44,23 @@ export interface ThreadCoordinationChildSummary {
 }
 
 export interface ThreadCoordinationState {
+  readonly ownWorking: boolean;
+  readonly directRunningCount: number;
+  readonly nestedRunningCount: number;
+  readonly directAttentionCount: number;
+  readonly nestedAttentionCount: number;
+  readonly directActiveCount: number;
+  readonly nestedActiveCount: number;
   readonly status: ThreadCoordinationStatus;
   readonly runningChildCount: number;
   readonly attentionChildCount: number;
   readonly totalActiveChildCount: number;
   readonly watchedPullRequestCount: number;
   readonly activeChildren: readonly ThreadCoordinationChildSummary[];
+}
+
+export function formatCompactDescendantCount(direct: number, nested: number): string {
+  return nested > 0 ? `${direct}+${nested}` : String(direct);
 }
 
 export interface CoordinationThreadLike extends HierarchyThreadLike {
@@ -67,6 +86,8 @@ export interface CoordinationThreadLike extends HierarchyThreadLike {
 }
 
 export interface ResolveThreadCoordinationOptions {
+  /** Limit traversal to one root when only a header needs the result. */
+  readonly rootKey?: string;
   /** Without it, snoozes are not checked: an unparseable clock would read every snooze as live. */
   readonly now?: string | undefined;
   readonly lastVisitedAtByKey?: Readonly<Record<string, string>> | undefined;
@@ -203,10 +224,18 @@ function countWatchedPullRequests(
   return count;
 }
 
+// Snoozes can expire without a shell update. Minute-aligned UTC keeps header updates quiet (at most 59s behind exact expiry).
+export const threadCoordinationNowAtom = Atom.make((get) => {
+  const read = () => `${minuteTick.getSnapshot()}:00.000Z`;
+  get.addFinalizer(minuteTick.subscribe(() => get.setSelf(read())));
+  return read();
+}).pipe(Atom.withLabel("thread-coordination-now"));
+
 interface CoordinationNodeFacts {
   readonly thread: CoordinationThreadLike;
   readonly ownStatus: ThreadListStatus;
   readonly settled: boolean;
+  readonly snoozed: boolean;
   /** Attention reported by the shell for descendants that are not loaded. */
   readonly attentionFallback: number;
   /** Work reported by the shell for descendants that are not loaded. */
@@ -214,6 +243,8 @@ interface CoordinationNodeFacts {
 }
 
 interface CoordinationRollup {
+  readonly nestedAttention: number;
+  readonly nestedRunning: number;
   readonly attention: number;
   readonly running: number;
 }
@@ -228,43 +259,60 @@ function rollUpDescendants(
   facts: ReadonlyMap<string, CoordinationNodeFacts>,
   childrenByParentKey: ReadonlyMap<string, readonly string[]>,
   visited: Set<string>,
-  activeChildren: ThreadCoordinationChildSummary[] | null,
+  activeChildren: ThreadCoordinationChildSummary[],
+  depth = 0,
 ): CoordinationRollup {
-  let attention = 0;
-  let running = 0;
+  let directAttention = 0;
+  let directRunning = 0;
+  let nestedAttention = 0;
+  let nestedRunning = 0;
+  const parent = facts.get(key)!.thread;
   for (const childKey of childrenByParentKey.get(key) ?? []) {
     if (visited.has(childKey)) continue;
     visited.add(childKey);
     const child = facts.get(childKey)!;
-    const below = rollUpDescendants(childKey, facts, childrenByParentKey, visited, activeChildren);
-    if (child.settled) {
-      attention += below.attention;
-      running += below.running;
-      continue;
-    }
-    attention += Math.max(below.attention, child.attentionFallback);
-    running += Math.max(below.running, child.runningFallback);
-    const title = child.thread.title?.trim() || child.thread.id;
-    if (isAttentionRowStatus(child.ownStatus)) {
-      attention += 1;
-      activeChildren?.push({
-        threadKey: childKey,
-        title,
-        status: "needs_attention",
-        reason: child.ownStatus,
-      });
-    } else if (isRunningRowStatus(child.ownStatus)) {
-      running += 1;
-      const waiting = child.ownStatus === "waiting";
-      activeChildren?.push({
-        threadKey: childKey,
-        title,
-        status: waiting ? "waiting" : "working",
-        reason: waiting ? "waiting" : "working",
-      });
-    }
+    const below = rollUpDescendants(
+      childKey,
+      facts,
+      childrenByParentKey,
+      visited,
+      activeChildren,
+      depth + 1,
+    );
+    // A settled child passes through loaded descendants and shell fallbacks for
+    // unloaded descendants. Only the child itself drops out of the count.
+    nestedAttention += below.attention;
+    nestedRunning += below.running;
+    if (child.settled) continue;
+    const status = child.ownStatus;
+    const attention = isAttentionRowStatus(status);
+    if (attention && child.snoozed) continue;
+    if (attention) directAttention++;
+    else if (isRunningRowStatus(status)) directRunning++;
+    else continue;
+    const runningReason = status === "waiting" ? "waiting" : "working";
+    activeChildren.push({
+      threadKey: childKey,
+      environmentId: child.thread.environmentId,
+      threadId: child.thread.id,
+      depth: depth + 1,
+      parentThreadKey: key,
+      parentTitle: depth === 0 ? null : parent.title?.trim() || parent.id,
+      isDelegated: child.thread.hierarchyParentThreadId == null,
+      title: child.thread.title?.trim() || child.thread.id,
+      status: attention ? "needs_attention" : runningReason,
+      reason: attention ? status : runningReason,
+    });
   }
-  return { attention, running };
+  // This node's shell cannot report depth for unloaded descendants. Count any excess as
+  // direct so direct and nested counts still add up to the total.
+  const fact = facts.get(key)!;
+  return {
+    attention: Math.max(directAttention + nestedAttention, fact.attentionFallback),
+    running: Math.max(directRunning + nestedRunning, fact.runningFallback),
+    nestedAttention,
+    nestedRunning,
+  };
 }
 
 function compareActiveChildren(
@@ -274,6 +322,7 @@ function compareActiveChildren(
   const rankDiff =
     COORDINATION_CHILD_STATUS_RANK[a.status] - COORDINATION_CHILD_STATUS_RANK[b.status];
   if (rankDiff !== 0) return rankDiff;
+  if (a.depth !== b.depth) return a.depth - b.depth;
   const titleDiff = a.title.localeCompare(b.title);
   if (titleDiff !== 0) return titleDiff;
   return a.threadKey.localeCompare(b.threadKey);
@@ -284,7 +333,6 @@ function resolveCoordinationStatus(input: {
   readonly attentionChildCount: number;
   readonly runningChildCount: number;
   readonly watchedPullRequestCount: number;
-  readonly snoozed: boolean;
 }): ThreadCoordinationStatus {
   const { facts } = input;
   if (input.attentionChildCount > 0) return "child_needs_attention";
@@ -294,7 +342,7 @@ function resolveCoordinationStatus(input: {
   if (input.runningChildCount > 0 || facts.thread.blockedOnThreadWait === true) {
     return "waiting_on_children";
   }
-  if (input.watchedPullRequestCount > 0 && !input.snoozed) return "waiting_on_pr";
+  if (input.watchedPullRequestCount > 0 && !facts.snoozed) return "waiting_on_pr";
   return "idle";
 }
 
@@ -316,6 +364,7 @@ export function resolveThreadCoordinationStates<T extends CoordinationThreadLike
       thread,
       ownStatus: resolveOwnCoordinationRowStatus(thread, key, options?.lastVisitedAtByKey),
       settled: thread.settledOverride === "settled",
+      snoozed: isSnoozed(thread, options?.now),
       attentionFallback: thread.pendingSubagentRequest != null ? 1 : 0,
       runningFallback: Math.max(thread.runningSubagentCount ?? 0, thread.remoteWorking ? 1 : 0),
     });
@@ -333,6 +382,7 @@ export function resolveThreadCoordinationStates<T extends CoordinationThreadLike
 
   const result = new Map<string, ThreadCoordinationState>();
   for (const [key, fact] of facts) {
+    if (options?.rootKey !== undefined && key !== options.rootKey) continue;
     const activeChildren: ThreadCoordinationChildSummary[] = [];
     const below = rollUpDescendants(
       key,
@@ -341,17 +391,29 @@ export function resolveThreadCoordinationStates<T extends CoordinationThreadLike
       new Set([key]),
       activeChildren,
     );
-    const attentionChildCount = Math.max(below.attention, fact.attentionFallback);
-    const runningChildCount = Math.max(below.running, fact.runningFallback);
+    const {
+      attention: attentionChildCount,
+      running: runningChildCount,
+      nestedAttention: nestedAttentionCount,
+      nestedRunning: nestedRunningCount,
+    } = below;
+    const directAttentionCount = attentionChildCount - nestedAttentionCount;
+    const directRunningCount = runningChildCount - nestedRunningCount;
     activeChildren.sort(compareActiveChildren);
     const watchedPullRequestCount = countWatchedPullRequests(fact.thread.pullRequests);
     result.set(key, {
+      ownWorking: fact.ownStatus === "working" || fact.ownStatus === "preparing",
+      directRunningCount,
+      nestedRunningCount,
+      directAttentionCount,
+      nestedAttentionCount,
+      directActiveCount: directRunningCount + directAttentionCount,
+      nestedActiveCount: nestedRunningCount + nestedAttentionCount,
       status: resolveCoordinationStatus({
         facts: fact,
         attentionChildCount,
         runningChildCount,
         watchedPullRequestCount,
-        snoozed: isSnoozed(fact.thread, options?.now),
       }),
       runningChildCount,
       attentionChildCount,
@@ -408,6 +470,13 @@ export function threadCoordinationStatesEqual(
   if (a === b) return true;
   if (a == null || b == null) return false;
   if (
+    a.ownWorking !== b.ownWorking ||
+    a.directRunningCount !== b.directRunningCount ||
+    a.nestedRunningCount !== b.nestedRunningCount ||
+    a.directAttentionCount !== b.directAttentionCount ||
+    a.nestedAttentionCount !== b.nestedAttentionCount ||
+    a.directActiveCount !== b.directActiveCount ||
+    a.nestedActiveCount !== b.nestedActiveCount ||
     a.status !== b.status ||
     a.runningChildCount !== b.runningChildCount ||
     a.attentionChildCount !== b.attentionChildCount ||
@@ -421,6 +490,12 @@ export function threadCoordinationStatesEqual(
     const left = a.activeChildren[i]!;
     const right = b.activeChildren[i]!;
     if (
+      left.environmentId !== right.environmentId ||
+      left.threadId !== right.threadId ||
+      left.depth !== right.depth ||
+      left.parentThreadKey !== right.parentThreadKey ||
+      left.parentTitle !== right.parentTitle ||
+      left.isDelegated !== right.isDelegated ||
       left.threadKey !== right.threadKey ||
       left.title !== right.title ||
       left.status !== right.status ||

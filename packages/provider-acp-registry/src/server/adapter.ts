@@ -70,7 +70,17 @@ export const ACP_REGISTRY_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(ACP_R
 
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 
+export type LocalAcpFlavor = Pick<
+  AcpAdapterFlavor,
+  | "driver"
+  | "reportsPerTurnPromptUsage"
+  | "applyModelSelection"
+  | "extractPromptUsage"
+  | "readTurnUsage"
+>;
+
 export interface AcpRegistryAdapterOptions {
+  readonly flavor?: LocalAcpFlavor;
   readonly instanceId: Parameters<typeof makeAcpAdapter>[0]["instanceId"];
   readonly settings: AcpRegistrySettings;
   readonly environment: NodeJS.ProcessEnv;
@@ -430,7 +440,7 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
   };
   return yield* makeAcpAdapter({
     instanceId: options.instanceId,
-    flavor,
+    flavor: { ...flavor, ...options.flavor },
     selfInvocation: options.selfInvocation,
     ...(options.continuationRequests === undefined
       ? {}
@@ -459,41 +469,45 @@ export type AcpRegistryAdapterDriverEnv =
   | ProviderEventLoggers.ProviderEventLoggers
   | ProviderHost.ProviderHost;
 
+export const createLocalAcpAdapter = Effect.fn("AcpRegistryAdapterDriver.create")(
+  function* (
+    input: ProviderAdapterDriverCreateInput<AcpRegistrySettings> & {
+      readonly flavor?: LocalAcpFlavor;
+    },
+  ) {
+    const hostEnvironment = yield* HostProcess.Environment;
+    const selfInvocation = yield* resolveSelfInvocation();
+    const providerEventLoggers = yield* ProviderEventLoggers.ProviderEventLoggers;
+    const makeNativeLogger = yield* makeAcpNativeLoggerFactory();
+    return yield* makeAcpRegistryAdapter({
+      ...(input.flavor ? { flavor: input.flavor } : {}),
+      instanceId: input.instanceId,
+      settings: { ...input.config, enabled: input.enabled },
+      environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
+      selfInvocation,
+      continuationRequests: yield* ProviderContinuationRequests.ProviderContinuationRequests,
+      nativeLogging: (threadId) =>
+        makeNativeLogger({
+          nativeEventLogger: providerEventLoggers.native,
+          provider: input.flavor?.driver ?? ACP_REGISTRY_PROVIDER,
+          threadId,
+        }),
+    });
+  },
+  (effect, input) =>
+    effect.pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProviderAdapterDriverCreateError({
+            driver: input.flavor?.driver ?? ACP_REGISTRY_PROVIDER,
+            instanceId: input.instanceId,
+            detail: "Failed to create ACP Registry adapter.",
+            cause,
+          }),
+      ),
+    ),
+);
 export const AcpRegistryAdapterDriver: ProviderAdapterDriver<
   AcpRegistrySettings,
   AcpRegistryAdapterDriverEnv
-> = {
-  create: Effect.fn("AcpRegistryAdapterDriver.create")(
-    function* (input: ProviderAdapterDriverCreateInput<AcpRegistrySettings>) {
-      const hostEnvironment = yield* HostProcess.Environment;
-      const selfInvocation = yield* resolveSelfInvocation();
-      const providerEventLoggers = yield* ProviderEventLoggers.ProviderEventLoggers;
-      const makeNativeLogger = yield* makeAcpNativeLoggerFactory();
-      return yield* makeAcpRegistryAdapter({
-        instanceId: input.instanceId,
-        settings: { ...input.config, enabled: input.enabled },
-        environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
-        selfInvocation,
-        continuationRequests: yield* ProviderContinuationRequests.ProviderContinuationRequests,
-        nativeLogging: (threadId) =>
-          makeNativeLogger({
-            nativeEventLogger: providerEventLoggers.native,
-            provider: ACP_REGISTRY_PROVIDER,
-            threadId,
-          }),
-      });
-    },
-    (effect, input) =>
-      effect.pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderAdapterDriverCreateError({
-              driver: ACP_REGISTRY_PROVIDER,
-              instanceId: input.instanceId,
-              detail: "Failed to create ACP Registry adapter.",
-              cause,
-            }),
-        ),
-      ),
-  ),
-};
+> = { create: createLocalAcpAdapter };

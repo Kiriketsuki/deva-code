@@ -1927,7 +1927,10 @@ export function codexThreadRuntimeParams(input: {
       : {
           // Override only T3's servers so launch-argument MCP servers survive;
           // the user's servers go in the same way, one key each.
-          ...codexUserMcpServers(tools.servers, input.threadId),
+          ...codexUserMcpServers(
+            input.runtimePolicy?.governanceReadOnly ? [] : tools.servers,
+            input.threadId,
+          ),
           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
             ...t3Server,
             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
@@ -1948,7 +1951,9 @@ export function codexThreadRuntimeParams(input: {
   const disabledNativeMcpNames = Array.from(
     new Set([
       ...(tools.disabledAgentMcpServers ?? []),
-      ...(tools.suppressNativeMcps === true ? allNativeMcpNames : []),
+      ...(input.runtimePolicy?.governanceReadOnly || tools.suppressNativeMcps === true
+        ? allNativeMcpNames
+        : []),
     ]),
   ).filter(
     (name) =>
@@ -1974,6 +1979,14 @@ export function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      // Codex Answerers have no sandbox network access, so gh cannot read GitHub.
+      ...(input.runtimePolicy?.governanceReadOnly
+        ? {
+            "features.multi_agent": false,
+            "features.apps": false,
+            "features.code_mode": false,
+          }
+        : {}),
       ...(input.asyncCompaction === "on"
         ? input.lateBackgroundCompaction && input.mcpServerNames?.defaultCompactLimit === true
           ? CODEX_LATE_BACKGROUND_COMPACTION_CONFIG
@@ -7202,6 +7215,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 payload,
               );
             }
+            if (context.input.runtimePolicy.governanceReadOnly)
+              return { decision: "decline" } as const;
             // T3's Full access policy is granular, under which Codex still asks before commands it
             // deems dangerous. Managed-network asks enforce the user's allowlist, so they still ask.
             if (
@@ -7285,6 +7300,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 payload,
               );
             }
+            if (context.input.runtimePolicy.governanceReadOnly)
+              return { decision: "decline" } as const;
             const allowance = sessionAllowance(payload.threadId, context);
             if (allowance.has("file-change")) {
               return {
@@ -7359,6 +7376,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               );
             }
 
+            if (context.input.runtimePolicy.governanceReadOnly)
+              return { permissions: {}, scope: "turn" } as const;
             const requestKind = providerRequestKindFromPermissions(payload.permissions);
             const artifacts = yield* buildApprovalRequestArtifacts({
               context,

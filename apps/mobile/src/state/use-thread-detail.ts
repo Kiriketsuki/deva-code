@@ -77,10 +77,12 @@ export function useSelectedThreadDetailError(): Option.Option<ThreadSyncError> {
 
 export function useSelectedThreadDetailHistory(): EnvironmentThreadState["history"] {
   const { selectedThreadDetailRef } = useThreadSelection();
+  return useThreadHistory(selectedThreadDetailRef);
+}
+
+export function useThreadHistory(ref: ScopedThreadRef | null): EnvironmentThreadState["history"] {
   return useAtomValue(
-    selectedThreadDetailRef === null
-      ? EMPTY_THREAD_HISTORY_ATOM
-      : environmentThreadDetails.historyAtom(selectedThreadDetailRef),
+    ref === null ? EMPTY_THREAD_HISTORY_ATOM : environmentThreadDetails.historyAtom(ref),
   );
 }
 

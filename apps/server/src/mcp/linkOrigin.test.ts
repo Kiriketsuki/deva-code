@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -10,9 +8,6 @@ import {
   NodeId,
   type OrchestrationV2Run,
   type OrchestratorMcpThreadListResult,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   RunId,
   RuntimeRequestId,
@@ -21,7 +16,6 @@ import {
   TurnItemId,
   withMessageSenderNote,
 } from "@deva/contracts";
-import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import { makeSubagentChildThread } from "@deva/provider-core/server/subagentProjection";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -29,243 +23,33 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import * as Layer from "effect/Layer";
 import { McpSchema, McpServer } from "effect/ai";
-
-import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
-import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
-import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
-import * as ServerConfig from "../config.ts";
-import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
-import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
-import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadForkService from "../orchestration-v2/ThreadForkService.ts";
-import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import * as PeerLinks from "../peer/PeerLinks.ts";
-import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
-import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import * as DocumentText from "../provider/DocumentText.ts";
-import * as ServerSettings from "../serverSettings.ts";
-import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as SpawnGroup from "./spawnGroup.ts";
+import {
+  instanceId,
+  projectId,
+  makeTestLayer,
+  laptop,
+  desk,
+  trusted,
+  claudeCode,
+  call,
+  failureCode,
+  launch,
+  adapter,
+  mcpClient,
+} from "../../testkit/McpThreadHarness.ts";
 
 // A linked environment's session drives this one's real orchestrator through
 // its real T3 tools. What the link starts carries its origin, and the link
 // changes only that.
-
-const instanceId = ProviderInstanceId.make("codex");
-const projectId = ProjectId.make("project:link-origin");
-const boxEnvironmentId = EnvironmentId.make("environment:box");
-const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
-  instanceId,
-  driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
-  openSession: () => Effect.die("No provider process needed for these commands"),
-};
-
-const makeTestLayer = () => {
-  const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
-  const layerConfig = ServerConfig.layerTest(process.cwd(), { prefix: "t3-link-origin-" }).pipe(
-    Layer.provide(NodeServices.layer),
-  );
-  const layerSettings = ServerSettings.layerTest();
-  const layerEnvironment = Layer.succeed(
-    ServerEnvironment.ServerEnvironment,
-    ServerEnvironment.ServerEnvironment.of({
-      getEnvironmentId: Effect.succeed(boxEnvironmentId),
-      getDescriptor: Effect.succeed(descriptorOf(boxEnvironmentId, "Box")),
-    }),
-  );
-  const layerSecrets = ServerSecretStore.layer.pipe(
-    Layer.provide(layerConfig),
-    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
-  const layerStores = Layer.mergeAll(
-    layerDatabase,
-    EventStore.layer.pipe(Layer.provide(layerDatabase)),
-    ProjectionStore.layer.pipe(Layer.provide(layerDatabase), Layer.provide(NodeCrypto.layer)),
-  );
-  const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
-    { name: "link-origin" },
-    ProviderAdapterRegistry.layerFromAdapters([adapter]),
-    { databaseLayer: layerDatabase, runEffectWorker: false, threadGroupsEnabled: true },
-  );
-  const layerOrchestration = ThreadManagement.layer.pipe(
-    Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-    Layer.provideMerge(Layer.merge(layerOrchestrator, layerSettings)),
-    Layer.provideMerge(EventSink.layer.pipe(Layer.provide(layerStores))),
-    Layer.provideMerge(layerStores),
-  );
-  const layerPeers = PeerMcpClient.layer.pipe(
-    Layer.provideMerge(PeerLinks.layer),
-    Layer.provide(FetchHttpClient.layer),
-  );
-  const layerSupport = McpToolkitSupport.layerMcpToolkitSupport.pipe(
-    Layer.provideMerge(layerPeers),
-    Layer.provideMerge(layerOrchestration),
-    Layer.provideMerge(layerSecrets),
-    Layer.provideMerge(layerEnvironment),
-    Layer.provideMerge(layerSettings),
-    Layer.provideMerge(layerConfig),
-    Layer.provide(FetchHttpClient.layer),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
-  /** Launches dispatch the real thread.create, and nothing more: no workspace, no run. */
-  const layerLaunches = Layer.effect(
-    ThreadLaunch.ThreadLaunchService,
-    Effect.gen(function* () {
-      const real = yield* ThreadLaunch.ThreadLaunchService;
-      const threads = yield* ThreadManagement.ThreadManagementService;
-      return ThreadLaunch.ThreadLaunchService.of({
-        ...real,
-        launch: (input: ThreadLaunch.ThreadLaunchInput) =>
-          threads
-            .dispatch({
-              type: "thread.create",
-              commandId: input.commandId,
-              threadId: input.threadId!,
-              projectId: input.projectId,
-              title: input.title,
-              modelSelection: input.modelSelection,
-              runtimeMode: input.runtimeMode,
-              interactionMode: input.interactionMode,
-              branch: null,
-              worktreePath: null,
-              ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
-              ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
-              ...(input.hierarchyParentThreadId === undefined
-                ? {}
-                : { hierarchyParentThreadId: input.hierarchyParentThreadId }),
-              ...(input.hierarchyRole === undefined ? {} : { hierarchyRole: input.hierarchyRole }),
-              createdBy: input.createdBy,
-              creationSource: input.creationSource,
-            })
-            .pipe(
-              Effect.flatMap(() => threads.getThreadProjection(input.threadId!)),
-              Effect.map((projection) => ({
-                threadId: input.threadId!,
-                projection,
-                resumed: false,
-              })),
-              Effect.orDie,
-            ),
-      });
-    }),
-  );
-  const layerSeed = Layer.effectDiscard(
-    Effect.gen(function* () {
-      const projectStore = yield* ProjectStore.ProjectStoreV2;
-      yield* projectStore.apply({
-        sequence: 1,
-        eventId: EventId.make("seed:project:link-origin"),
-        aggregateKind: "project",
-        aggregateId: projectId,
-        occurredAt: "2026-10-18T00:00:00.000Z",
-        commandId: null,
-        causationEventId: null,
-        correlationId: null,
-        metadata: {},
-        type: "project.created",
-        payload: {
-          projectId,
-          title: "t3code",
-          workspaceRoot: "/p/t3code",
-          defaultModelSelection: null,
-          scripts: [],
-          createdAt: "2026-10-18T00:00:00.000Z",
-          updatedAt: "2026-10-18T00:00:00.000Z",
-        },
-      });
-    }),
-  );
-  return Layer.mergeAll(
-    McpHttpServer.layerOrchestratorToolkit,
-    McpHttpServer.layerThreadToolkit,
-    McpHttpServer.layerProjectRegistration,
-  ).pipe(
-    Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
-    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-    Layer.provide(layerSeed),
-    Layer.provide(layerLaunches),
-    Layer.provideMerge(layerSupport),
-  );
-};
-
-const mcpClient = McpSchema.McpServerClient.of({
-  clientId: 1,
-  protocolVersion: "2025-06-18",
-  clientCapabilities: {},
-  clientInfo: { name: "link-origin", version: "1" },
-  initializePayload: {
-    protocolVersion: "2025-06-18",
-    capabilities: {},
-    clientInfo: { name: "link-origin", version: "1" },
-  },
-  getClient: Effect.die("unused"),
-});
-
-const clientScope = (
-  sessionId: string,
-  linked: boolean,
-  access: McpInvocationContext.McpClientCaller["access"],
-): McpInvocationContext.McpInvocationScope => ({
-  environmentId: EnvironmentId.make("environment:box"),
-  requestNamespace: `client:${sessionId}`,
-  thread: undefined,
-  client: { sessionId, label: `T3 Code · ${sessionId}`, access, linked },
-  capabilities: new Set(["orchestration", "worktree", "pull-requests"]),
-  issuedAt: 0,
-});
-const laptop = clientScope("laptop", true, "auto");
-const desk = clientScope("desk", true, "auto");
-const trusted = clientScope("trusted", true, "full-access");
-const claudeCode = clientScope("claude-code", false, "full-access");
-
-const call = (
-  scope: McpInvocationContext.McpInvocationScope,
-  name: string,
-  args: Record<string, unknown>,
-) =>
-  McpServer.McpServer.pipe(
-    Effect.flatMap((server) => server.callTool({ name, arguments: args })),
-    Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-    Effect.provideService(McpSchema.McpServerClient, mcpClient),
-  );
-
-const failureCode = (result: McpSchema.CallToolResult) => {
-  const text = result.content[0];
-  return result.isError === true && text?.type === "text"
-    ? (JSON.parse(text.text) as { code: string }).code
-    : undefined;
-};
-
-const launch = (
-  scope: McpInvocationContext.McpInvocationScope,
-  title: string,
-  extra: Record<string, unknown> = {},
-) =>
-  call(scope, "deva_thread_launch", {
-    projectId,
-    title,
-    modelSelection: { instanceId, model: "gpt-5" },
-    ...extra,
-  }).pipe(
-    Effect.map((result) => {
-      assert.equal(result.isError, false, JSON.stringify(result.content));
-      return (result.structuredContent as { threadId: ThreadId }).threadId;
-    }),
-  );
 
 const usersOwnThread = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;

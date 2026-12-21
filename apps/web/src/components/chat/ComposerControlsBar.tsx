@@ -8,6 +8,7 @@ import {
   CompactComposerControlsMenu,
   type ComposerTemplatePickerConfig,
 } from "./CompactComposerControlsMenu";
+import { CompactionMeter } from "./CompactionMeter";
 import { ComposerControl } from "./ComposerControl";
 import {
   ComposerFooterModeControls,
@@ -45,6 +46,8 @@ import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
 const MODEL_TRIGGER_STATES = "data-popup-open:bg-accent data-popup-open:text-foreground";
 
 export function ComposerControlsBar(props: {
+  compactionProximity: ChatComposerProps["compactionProximity"];
+  onCompactNow: ChatComposerProps["onHandheldCompaction"];
   environmentId: EnvironmentId;
   workspaceCwd: string | null;
   routeKind: ChatComposerProps["routeKind"];
@@ -308,6 +311,13 @@ export function ComposerControlsBar(props: {
   ) : (
     <>
       {composerModelPicker}
+      {props.compactionProximity ? (
+        <CompactionMeter
+          proximity={props.compactionProximity}
+          compact={composerControlsCollapsed || iconOnlyBlockCount > 0}
+          onCompact={props.onCompactNow}
+        />
+      ) : null}
 
       <>
         {restingBlockDefs.map((def, index) => {

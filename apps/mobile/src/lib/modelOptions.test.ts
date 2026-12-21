@@ -22,6 +22,30 @@ import {
 } from "./modelOptions";
 
 describe("mobile model options", () => {
+  it("keeps DeepSeek Harness custom model routes in the picker", () => {
+    const config = {
+      providers: [
+        {
+          instanceId: "deepseekHarness",
+          driver: "deepseekHarness",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "unknown" },
+          models: [
+            { slug: "openrouter/org/model", name: "Example", isCustom: true, capabilities: null },
+          ],
+        },
+      ],
+    } as unknown as ServerConfig;
+    expect(buildModelOptions(config, null, undefined, null)).toMatchObject([
+      {
+        providerLabel: "DeepSeek Harness",
+        selection: { instanceId: "deepseekHarness", model: "openrouter/org/model" },
+      },
+    ]);
+  });
+
   it("reuses options for the same config and rebuilds them for a pushed one", () => {
     const provider = {
       instanceId: "codex",

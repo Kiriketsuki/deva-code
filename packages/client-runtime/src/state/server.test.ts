@@ -29,6 +29,7 @@ import {
   nudgeReconnectDuringUpdateRestart,
   resolveServerUpdateProgressResult,
   serverUpdateStateAtom,
+  supportsPastedSecretReferences,
   validateServerUpdateReadyEvent,
   waitForDesktopUpdateTarget,
 } from "./server.ts";
@@ -56,6 +57,20 @@ const snapshotEvent = (config: ServerConfig): ServerConfigStreamEvent => ({
 });
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
+
+it("requires the secret providers flag and pasted reference support together", () => {
+  const config = { ...CONFIG, pastedSecretReferences: true };
+  expect(supportsPastedSecretReferences(config)).toBe(false);
+  const featureFlags = { ...CONFIG.featureFlags, secretProviders: true };
+  expect(supportsPastedSecretReferences({ ...CONFIG, featureFlags })).toBe(false);
+  expect(supportsPastedSecretReferences({ ...config, featureFlags })).toBe(true);
+  expect(
+    supportsPastedSecretReferences({
+      ...config,
+      featureFlags: { ...featureFlags, secretProviders: false },
+    }),
+  ).toBe(false);
+});
 
 describe("update restart reconnect nudges", () => {
   it.effect("retries a desktop commit that was lost before delivery", () =>

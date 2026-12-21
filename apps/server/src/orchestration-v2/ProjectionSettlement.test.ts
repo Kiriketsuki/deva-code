@@ -685,3 +685,72 @@ it.effect("sql: settlement candidate sweep walks active shell index without temp
     );
   }).pipe(Effect.provide(layerSql)),
 );
+
+it.effect("sql: group pins, open organizational children and open queue items hold a thread", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const ids = () =>
+      store
+        .getSettlementCandidates()
+        .pipe(Effect.map((rows) => new Set(rows.map((row) => row.id))));
+    const groupPinned = yield* createThread("group-pinned", { groupPinnedAt: old });
+    const coordinator = yield* createThread("coordinator");
+    const child = yield* createThread("coordinator-child", {
+      hierarchyParentThreadId: coordinator,
+    });
+    const waiting = yield* createThread("waiting");
+    const asking = yield* createThread("asking");
+    yield* sql`
+      INSERT INTO coordinator_wait_items
+        (item_id, thread_id, label, kind, target_key, status, created_at, updated_at)
+      VALUES ('wait:1', ${waiting}, 'child', 'thread', 'child', 'open', '2026-09-01', '2026-09-01')
+    `;
+    yield* sql`
+      INSERT INTO coordinator_needs_you_items
+        (item_id, thread_id, title, summary, category, priority, options_json, status,
+         created_at, updated_at)
+      VALUES ('card:1', ${asking}, 'Pick', '', 'ui', 'normal', '[]', 'open',
+        '2026-09-01', '2026-09-01')
+    `;
+    const held = yield* ids();
+    assert.isFalse(held.has(groupPinned));
+    assert.isFalse(held.has(coordinator));
+    assert.isTrue(held.has(child));
+    assert.isFalse(held.has(waiting));
+    assert.isFalse(held.has(asking));
+
+    const childThread = yield* store.getThread(child);
+    yield* store.apply({
+      id: EventId.make("event:settlement:coordinator-child:settled"),
+      type: "thread.settled",
+      threadId: child,
+      occurredAt: now,
+      payload: { ...childThread, settledOverride: "settled", settledAt: now, updatedAt: now },
+    });
+    yield* sql`UPDATE coordinator_wait_items SET status = 'resolved'`;
+    yield* sql`UPDATE coordinator_needs_you_items SET status = 'dismissed'`;
+    const released = yield* ids();
+    assert.isTrue(released.has(coordinator));
+    assert.isTrue(released.has(waiting));
+    assert.isTrue(released.has(asking));
+    assert.isFalse(released.has(groupPinned));
+  }).pipe(Effect.provide(layerSql)),
+);
+
+it.effect("sql: candidates carry the role and settle policy the service checks", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const owner = yield* createThread("owner", { hierarchyRole: "owner" });
+    const override = yield* createThread("owner-auto", {
+      hierarchyRole: "owner",
+      settlePolicy: "auto",
+    });
+    const candidates = yield* store.getSettlementCandidates();
+    const nowMs = DateTime.toEpochMillis(now);
+    const byId = new Map(candidates.map((row) => [row.id, row]));
+    assert.isFalse(isAutoSettlementCandidate(byId.get(owner)!, nowMs));
+    assert.isTrue(isAutoSettlementCandidate(byId.get(override)!, nowMs));
+    assert.strictEqual(byId.get(override)?.settlePolicy, "auto");
+  }).pipe(Effect.provide(layerSql)),
+);

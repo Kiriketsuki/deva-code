@@ -21,7 +21,9 @@ const harness = vi.hoisted(() => ({
 }));
 
 vi.mock("@react-navigation/native", () => ({
-  StackActions: { replace: vi.fn() },
+  StackActions: {
+    replace: (name: string, params: object) => ({ type: "REPLACE", payload: { name, params } }),
+  },
   CommonActions: {
     replaceParams: (params: object) => ({ type: "REPLACE_PARAMS", payload: { params } }),
   },
@@ -47,7 +49,7 @@ vi.mock("../../lib/rootNavigation", () => ({
     else navigate();
   },
 }));
-import { startDevAutoConnect } from "./devAutoConnect";
+import { pairingFormLinkAction, startDevAutoConnect } from "./devAutoConnect";
 
 const PAIRING_URL = "http://192.168.1.10:3783/pair#token=abc";
 
@@ -68,3 +70,33 @@ it("only prefills without the flag, and ignores the flag in production builds", 
   startDevAutoConnect(settingsLink({ pairingUrl: PAIRING_URL, autoConnect: "1" }));
   expect(harness.pair).not.toHaveBeenCalled();
 });
+
+it.each(["SettingsEnvironmentNew", "ConnectionsNew"])(
+  "replaces an open %s form for every external pairing link",
+  (name) => {
+    const params = { mode: "direct", freshPairing: "1" };
+    const link = { routes: [{ name: "ConnectionsNew", params }] };
+    for (const previous of [{ routeFor: "machine" }, params]) {
+      const current: NavigationState = {
+        key: "root",
+        index: 1,
+        type: "stack",
+        stale: false,
+        routeNames: ["Home", name],
+        routes: [
+          { key: "home", name: "Home" },
+          { key: "form", name, params: previous },
+        ],
+      };
+      expect(pairingFormLinkAction(link, current)).toEqual({
+        type: "REPLACE",
+        source: "form",
+        target: "root",
+        payload: { name, params },
+      });
+      expect(pairingFormLinkAction(settingsLink({ pairingUrl: PAIRING_URL }), current)?.type).toBe(
+        "REPLACE_PARAMS",
+      );
+    }
+  },
+);

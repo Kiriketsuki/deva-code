@@ -63,6 +63,7 @@ const TEXT_GENERATION_FALLBACK_DRIVERS = [
   "cursor",
   "muse",
   "pi",
+  "deepseekHarness",
   "opencode",
   "antigravity",
 ].map((driver) => ProviderDriverKind.make(driver));

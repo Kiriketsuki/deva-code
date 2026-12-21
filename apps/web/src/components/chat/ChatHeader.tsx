@@ -1,12 +1,13 @@
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
+  type MessageId,
   type ScopedThreadRef,
   type ThreadConstitutionSummary,
   type ThreadId,
 } from "@deva/contracts";
 import { contextMenuSourceOf } from "~/contextMenuSource";
-import { scopeThreadRef } from "@deva/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@deva/client-runtime/environment";
 import {
   resolveProjectDisplayTitle,
   selectProjectGroupingSettings,
@@ -55,10 +56,20 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { ComposerTemplatePickerConfig } from "./CompactComposerControlsMenu";
 import { ChatHeaderTemplateBadge } from "./TemplatePickerControl";
+import { answererAction } from "@deva/client-runtime/state/thread-constitution";
+import type { ThreadCoordinationState } from "@deva/client-runtime/state/thread-topology";
+import { threadConstitutionEnvironment } from "~/state/threadConstitution";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { useThreadCoordination } from "../../state/threadCoordination";
+import { Button } from "../ui/button";
+import { DescendantActivityPopover } from "../topology/DescendantActivityPopover";
 import { ThreadConstitutionBadge } from "./ThreadConstitutionBadge";
 import { SwarmHeaderPill } from "./SwarmHeaderPill";
+import { ThreadCommsPopover } from "./ThreadCommsPopover";
 
 interface ChatHeaderProps {
+  threadDetailRef?: ScopedThreadRef | null;
+  workflowOpeningMessageId?: MessageId | null;
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadId: ThreadId;
   activeThreadTitle: string;
@@ -66,6 +77,8 @@ interface ChatHeaderProps {
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
   parentThreadLink: { threadId: ThreadId; title: string } | null;
+  coordination?: ThreadCoordinationState | null | undefined;
+  onOpenDescendantThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
   onOpenThread: (threadId: ThreadId) => void;
   rightPanelOpen: boolean;
   /** Omitted where the project is a plain label: a thread pop-out starts no threads. */
@@ -93,6 +106,8 @@ function resolveRenameCommit(input: {
 }
 
 export const ChatHeader = memo(function ChatHeader({
+  threadDetailRef,
+  workflowOpeningMessageId,
   activeThreadEnvironmentId,
   activeThreadId,
   activeThreadTitle,
@@ -101,6 +116,8 @@ export const ChatHeader = memo(function ChatHeader({
   activeProject,
   parentThreadLink,
   onOpenThread,
+  coordination,
+  onOpenDescendantThread,
   rightPanelOpen,
   onNewThreadInProject,
   onOpenProjectSettings,
@@ -114,6 +131,29 @@ export const ChatHeader = memo(function ChatHeader({
   onOpenSwarm,
 }: ChatHeaderProps) {
   const gt = useGT();
+  const action = answererAction(constitutionSummary);
+  const runAnswerer = useAtomCommand(threadConstitutionEnvironment.answerer, {
+    reportFailure: false,
+  });
+  const handleAnswerer = async () => {
+    if (!action || !readEnvironmentScope(activeThreadEnvironmentId, AuthOrchestrationOperateScope))
+      return;
+    const result = await runAnswerer({
+      environmentId: activeThreadEnvironmentId,
+      input: { threadId: activeThreadId, action },
+    });
+    if (result._tag === "Success") {
+      if (action === "ask") onOpenThread(result.value.threadId);
+      else toastManager.add({ type: "success", title: gt`Sent to Owner` });
+    } else if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Answerer action failed`,
+        description: error instanceof Error ? error.message : gt`An error occurred.`,
+      });
+    }
+  };
   const projects = useProjects();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const iconFallbacks = useProjectIconFallbacks(activeProject, projectGroupingSettings);
@@ -127,6 +167,10 @@ export const ChatHeader = memo(function ChatHeader({
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
   const [collapseParentTitle, setCollapseParentTitle] = useState(false);
   const activeThreadRef = scopeThreadRef(activeThreadEnvironmentId, activeThreadId);
+  const liveCoordination = useThreadCoordination(
+    isServerThread && coordination === undefined ? activeThreadRef : null,
+  );
+  const activity = coordination === undefined ? liveCoordination : coordination;
   const canOperateThread = useEnvironmentScope(
     activeThreadEnvironmentId,
     AuthOrchestrationOperateScope,
@@ -488,6 +532,32 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      {isServerThread && canOperateThread && action ? (
+        <Button variant="ghost" size="sm" onClick={handleAnswerer}>
+          {action === "ask" ? gt`Ask` : gt`Hand off to Owner`}
+        </Button>
+      ) : null}
+      {isServerThread &&
+      activity &&
+      (activity.status === "child_needs_attention" ||
+        activity.status === "waiting_on_children" ||
+        (activity.status === "working" && activity.totalActiveChildCount > 0)) ? (
+        <DescendantActivityPopover
+          coordination={activity}
+          variant="header"
+          side="bottom"
+          align="end"
+          onSelectThread={onOpenDescendantThread ?? ((ref) => onOpenThread(ref.threadId))}
+        />
+      ) : null}
+      {threadDetailRef ? (
+        <ThreadCommsPopover
+          key={scopedThreadKey(threadDetailRef)}
+          threadDetailRef={threadDetailRef}
+          workflowOpeningMessageId={workflowOpeningMessageId ?? null}
+          onOpenThread={onOpenThread}
+        />
+      ) : null}
       {isServerThread && onOpenConstitution !== undefined ? (
         <ThreadConstitutionBadge
           summary={constitutionSummary}

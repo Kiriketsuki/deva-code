@@ -52,15 +52,24 @@ function content(overrides: Partial<ThreadConstitutionContent> = {}): ThreadCons
 }
 
 describe("governance roles", () => {
-  it("defines 5 governance roles with the exact default prompts", () => {
-    expect(GOVERNANCE_ROLE_IDS).toEqual(["none", "owner", "orch", "worker", "reviewer"]);
+  it("defines 6 governance roles with the exact default prompts", () => {
+    expect(GOVERNANCE_ROLE_IDS).toEqual([
+      "none",
+      "owner",
+      "orch",
+      "worker",
+      "reviewer",
+      "answerer",
+    ]);
     expect(GOVERNANCE_ROLE_DEFAULT_PROMPTS).toEqual({
       none: "",
       owner:
-        "You are the standing entry point and accountable Owner for this product, repo, or sub-product. Split work into issues, direct Orchs and workers, coordinate peer-to-peer with sibling Owners, merge integration PRs under your policy, and respect the enforced main merge gate.",
-      orch: "You coordinate workers for your stakeholder Owners. Dispatch tasks, review child PRs, merge them into the integration branch if your merge mode allows, and report to every stakeholder Owner.",
+        "You are the standing entry point and accountable Owner for this product, repo, or sub-product. Split work into issues, direct Orchs and workers, coordinate peer-to-peer with sibling Owners, merge integration PRs under your policy, and respect the enforced main merge gate. When groups are available, launch distinct workstreams and batches in nested sub-groups (depth 3 maximum). Use deva_thread_launch group with nestUnderCurrentGroup: true or parentGroupId. Move existing threads atomically with deva_thread_group threadIds.",
+      orch: "You coordinate workers for your stakeholder Owners. Dispatch tasks, review child PRs, merge them into the integration branch if your merge mode allows, and report to every stakeholder Owner. When groups are available, launch distinct workstreams and batches in nested sub-groups (depth 3 maximum). Use deva_thread_launch group with nestUnderCurrentGroup: true or parentGroupId. Move existing threads atomically with deva_thread_group threadIds.",
       worker:
         "You build one scoped task on your own branch. Open a PR against the base you were given, make checks pass, and report back. Do not merge.",
+      answerer:
+        "Answer questions about the paired Owner's work directly and briefly. Read only. Never edit code. Offer to hand off change requests to the Owner.",
       reviewer:
         "You review one PR at one head SHA. Do not write code. Return GO or NO GO with cited findings.",
     });

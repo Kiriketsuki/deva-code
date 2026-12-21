@@ -338,6 +338,15 @@ export const HANDHELD_COMPACTION_PROVIDER_CAPABILITIES = {
     supportsManualTrigger: true,
     supportsAutoThresholdTrigger: true,
   },
+  deepseekHarness: {
+    usageEventChannel: "provider_thread",
+    reportsNativeThreshold: false,
+    clearStrategy: "fresh_context",
+    reseedStrategy: "opening_prompt",
+    quoteSlashCommands: true,
+    supportsManualTrigger: true,
+    supportsAutoThresholdTrigger: true,
+  },
   acpRegistry: {
     usageEventChannel: "provider_thread",
     reportsNativeThreshold: false,
@@ -440,6 +449,7 @@ const DRIVER_FALLBACK_POLICIES: Readonly<Record<string, HandheldCompactionAutoCo
   antigravity: { thresholdTokens: 256_000 },
   claudeAgent: { reserveTokens: 33_000, highWindowCapTokens: 400_000 },
   opencode: { reserveTokens: 20_000 },
+  deepseekHarness: { ratio: 0.8 },
   pi: { reserveTokens: 16_384 },
 };
 

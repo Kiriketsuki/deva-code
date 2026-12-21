@@ -17,6 +17,7 @@ import {
   buildThreadGroupTree,
   canNestThreadGroup,
   coordinationOwnStatusThread,
+  formatCompactDescendantCount,
   flattenGroupTreeForSection,
   formatGroupBreadcrumb,
   groupBreadcrumbPath,
@@ -1041,7 +1042,8 @@ describe("threadTopology", () => {
       ]);
 
       // 1. child_needs_attention beats parent working
-      expect(states.get(`${ENV_A}:p-attn`)).toEqual({
+      expect(states.get(`${ENV_A}:p-attn`)).toMatchObject({
+        ownWorking: true,
         status: "child_needs_attention",
         runningChildCount: 0,
         attentionChildCount: 1,
@@ -1058,7 +1060,8 @@ describe("threadTopology", () => {
       });
 
       // 2. parent working beats waiting_on_children while still tracking runningChildCount
-      expect(states.get(`${ENV_A}:p-working`)).toEqual({
+      expect(states.get(`${ENV_A}:p-working`)).toMatchObject({
+        ownWorking: true,
         status: "working",
         runningChildCount: 1,
         attentionChildCount: 0,
@@ -1121,21 +1124,45 @@ describe("threadTopology", () => {
       expect(ownerState.attentionChildCount).toBe(1);
       expect(ownerState.runningChildCount).toBe(2);
       expect(ownerState.totalActiveChildCount).toBe(3);
-      expect(ownerState.activeChildren).toEqual([
+      expect(ownerState).toMatchObject({
+        directActiveCount: 0,
+        nestedActiveCount: 3,
+        nestedRunningCount: 2,
+        nestedAttentionCount: 1,
+      });
+      expect(ownerState.activeChildren).toMatchObject([
         {
           threadKey: `${ENV_A}:sub`,
+          environmentId: ENV_A,
+          threadId: ThreadId.make("sub"),
+          depth: 3,
+          parentThreadKey: `${ENV_A}:build`,
+          parentTitle: "Build: indicators",
+          isDelegated: true,
           title: "Subagent: lint",
           status: "needs_attention",
           reason: "input",
         },
         {
           threadKey: `${ENV_A}:build`,
+          environmentId: ENV_A,
+          threadId: ThreadId.make("build"),
+          depth: 2,
+          parentThreadKey: `${ENV_A}:orch`,
+          parentTitle: "Orch: topology",
+          isDelegated: false,
           title: "Build: indicators",
           status: "working",
           reason: "working",
         },
         {
           threadKey: `${ENV_B}:del`,
+          environmentId: ENV_B,
+          threadId: ThreadId.make("del"),
+          depth: 2,
+          parentThreadKey: `${ENV_A}:orch`,
+          parentTitle: "Orch: topology",
+          isDelegated: true,
           title: "Remote: test",
           status: "waiting",
           reason: "waiting",
@@ -1145,6 +1172,13 @@ describe("threadTopology", () => {
       const orchState = states.get(`${ENV_A}:orch`)!;
       expect(orchState.status).toBe("child_needs_attention");
       expect(orchState.totalActiveChildCount).toBe(3);
+      expect(orchState).toMatchObject({
+        directRunningCount: 2,
+        nestedAttentionCount: 1,
+        directActiveCount: 2,
+        nestedActiveCount: 1,
+      });
+      expect(orchState.activeChildren[1]).toMatchObject({ depth: 1, parentTitle: null });
     });
 
     it("excludes forks, settled children, archived children, and deleted children", () => {
@@ -1184,7 +1218,8 @@ describe("threadTopology", () => {
 
       expect(states.has(`${ENV_A}:archived-child`)).toBe(false);
       expect(states.has(`${ENV_A}:deleted-child`)).toBe(false);
-      expect(states.get(`${ENV_A}:parent`)).toEqual({
+      expect(states.get(`${ENV_A}:parent`)).toMatchObject({
+        ownWorking: false,
         status: "idle",
         runningChildCount: 0,
         attentionChildCount: 0,
@@ -1192,6 +1227,56 @@ describe("threadTopology", () => {
         watchedPullRequestCount: 0,
         activeChildren: [],
       });
+    });
+
+    it("attributes excess shell counts at the reporting depth and orders peers by depth first", () => {
+      const owner = makeCoordThread("owner", {
+        runningSubagentCount: 5,
+        pendingSubagentRequest: "approval",
+      });
+      const orch = makeCoordThread("orch", {
+        hierarchyParentThreadId: owner.id,
+        runningSubagentCount: 2,
+        pendingSubagentRequest: "approval",
+        settledOverride: "settled",
+      });
+      const remote = makeCoordThread("remote", {
+        hierarchyParentThreadId: owner.id,
+        remoteWorking: true,
+      });
+      const build = makeCoordThread("a", {
+        hierarchyParentThreadId: orch.id,
+        runtime: makeRuntime("running"),
+      });
+      const direct = makeCoordThread("z", {
+        hierarchyParentThreadId: owner.id,
+        runtime: makeRuntime("running"),
+      });
+      const states = resolveThreadCoordinationStates([owner, orch, remote, build, direct]);
+      const state = states.get(`${ENV_A}:owner`)!;
+      expect(state).toMatchObject({
+        directRunningCount: 2,
+        nestedRunningCount: 3,
+        runningChildCount: 5,
+        directAttentionCount: 0,
+        nestedAttentionCount: 1,
+        attentionChildCount: 1,
+        directActiveCount: 2,
+        nestedActiveCount: 4,
+        totalActiveChildCount: 6,
+      });
+      expect(state.activeChildren.map((c) => [c.threadId, c.depth])).toEqual([
+        [direct.id, 1],
+        [build.id, 2],
+      ]);
+      expect(states.get(`${ENV_A}:orch`)).toMatchObject({
+        directRunningCount: 2,
+        directAttentionCount: 1,
+        nestedActiveCount: 0,
+      });
+      expect(formatCompactDescendantCount(4, 0)).toBe("4");
+      expect(formatCompactDescendantCount(4, 2)).toBe("4+2");
+      expect(formatCompactDescendantCount(0, 2)).toBe("0+2");
     });
 
     it("applies pendingSubagentRequest and runningSubagentCount shell-summary fallbacks", () => {
@@ -1245,7 +1330,11 @@ describe("threadTopology", () => {
       const states = resolveThreadCoordinationStates([cycA, cycB, selfCyc]);
 
       expect(states.get(`${ENV_A}:cyc-b`)?.status).toBe("waiting_on_children");
-      expect(states.get(`${ENV_A}:cyc-b`)?.runningChildCount).toBe(1);
+      expect(states.get(`${ENV_A}:cyc-b`)).toMatchObject({
+        runningChildCount: 1,
+        directActiveCount: 1,
+        nestedActiveCount: 0,
+      });
       expect(states.get(`${ENV_A}:cyc-a`)?.status).toBe("working");
       expect(states.get(`${ENV_A}:cyc-a`)?.runningChildCount).toBe(0);
       expect(states.get(`${ENV_A}:self-cyc`)?.status).toBe("working");
@@ -1324,22 +1413,30 @@ describe("threadTopology", () => {
       ]);
     });
 
+    it("limits a header rollup to the requested root while retaining its descendants", () => {
+      const owner = makeCoordThread("owner");
+      const child = makeCoordThread("child", {
+        hierarchyParentThreadId: owner.id,
+        runtime: makeRuntime("running"),
+      });
+      const threads = [owner, child, makeCoordThread("other")];
+      const rootKey = `${ENV_A}:owner`;
+      const states = resolveThreadCoordinationStates(threads, { rootKey });
+      expect([...states.keys()]).toEqual([rootKey]);
+      expect(states.get(rootKey)?.directActiveCount).toBe(1);
+      expect(states.get(rootKey)).toEqual(resolveThreadCoordinationStates(threads).get(rootKey));
+    });
+
     it("compares coordination states accurately with threadCoordinationStatesEqual", () => {
-      const a = {
-        status: "waiting_on_children" as const,
-        runningChildCount: 1,
-        attentionChildCount: 0,
-        totalActiveChildCount: 1,
-        watchedPullRequestCount: 0,
-        activeChildren: [
-          {
-            threadKey: `${ENV_A}:c1`,
-            title: "Child 1",
-            status: "working" as const,
-            reason: "working" as const,
-          },
-        ],
-      };
+      const parent = makeCoordThread("parent");
+      const a = resolveThreadCoordinationStates([
+        parent,
+        makeCoordThread("c1", {
+          title: "Child 1",
+          hierarchyParentThreadId: parent.id,
+          runtime: makeRuntime("running"),
+        }),
+      ]).get(`${ENV_A}:parent`)!;
       const b = {
         ...a,
         activeChildren: [{ ...a.activeChildren[0]! }],
@@ -1353,6 +1450,32 @@ describe("threadTopology", () => {
       expect(threadCoordinationStatesEqual(a, undefined)).toBe(false);
       expect(threadCoordinationStatesEqual(a, b)).toBe(true);
       expect(threadCoordinationStatesEqual(a, c)).toBe(false);
+      for (const change of [
+        { ownWorking: true },
+        { directRunningCount: 0 },
+        { nestedRunningCount: 1 },
+        { directAttentionCount: 1 },
+        { nestedAttentionCount: 1 },
+        { directActiveCount: 0 },
+        { nestedActiveCount: 1 },
+      ]) {
+        expect(threadCoordinationStatesEqual(a, { ...a, ...change })).toBe(false);
+      }
+      for (const change of [
+        { environmentId: ENV_B },
+        { threadId: parent.id },
+        { depth: 2 },
+        { parentThreadKey: "another" },
+        { parentTitle: "Another" },
+        { isDelegated: true },
+      ]) {
+        expect(
+          threadCoordinationStatesEqual(a, {
+            ...a,
+            activeChildren: [{ ...a.activeChildren[0]!, ...change }],
+          }),
+        ).toBe(false);
+      }
       expect(threadCoordinationStatesEqual(a, { ...a, status: "idle" })).toBe(false);
       expect(threadCoordinationStatesEqual(a, { ...a, watchedPullRequestCount: 1 })).toBe(false);
     });
@@ -1427,6 +1550,50 @@ describe("threadTopology", () => {
       expect(states.get(`${ENV_A}:lonely`)?.status).toBe("waiting_on_children");
       expect(states.get(`${ENV_A}:lonely`)?.runningChildCount).toBe(1);
       expect(states.get(`${ENV_A}:lonely`)?.totalActiveChildCount).toBe(1);
+    });
+
+    it("suppresses snoozed and settled subagent failures until expiry or a fresh failure", () => {
+      const parent = makeCoordThread("parent");
+      const snoozed = makeCoordThread("snoozed", {
+        lineage: { parentThreadId: parent.id, relationshipToParent: "subagent" },
+        runtime: makeRuntime("failed"),
+        snoozedAt: "2026-06-01T12:00:00.000Z",
+        snoozedUntil: "2026-06-01T13:00:00.000Z",
+      });
+      const settled = makeCoordThread("settled", {
+        lineage: snoozed.lineage,
+        runtime: makeRuntime("failed"),
+        settledOverride: "settled",
+      });
+      const now = "2026-06-01T12:30:00.000Z";
+      const rollup = (threads: CoordinationThreadLike[], at = now) =>
+        resolveThreadCoordinationStates([parent, settled, ...threads], { now: at }).get(
+          `${ENV_A}:parent`,
+        );
+      expect(rollup([snoozed])).toMatchObject({
+        status: "idle",
+        attentionChildCount: 0,
+        activeChildren: [],
+      });
+      const attention = {
+        status: "child_needs_attention",
+        attentionChildCount: 1,
+        activeChildren: [{ threadId: snoozed.id, reason: "failed" }],
+      };
+      expect(rollup([snoozed], "2026-06-01T13:00:00.000Z")).toMatchObject(attention);
+      const fresh = makeRuntime("failed", { updatedAt: "2026-06-01T12:15:00.000Z" });
+      expect(rollup([{ ...snoozed, runtime: fresh }])).toMatchObject(attention);
+
+      const nested = makeCoordThread("nested", {
+        hierarchyParentThreadId: snoozed.id,
+        hasPendingApprovals: true,
+      });
+      expect(rollup([snoozed, nested])).toMatchObject({
+        status: "child_needs_attention",
+        directAttentionCount: 0,
+        nestedAttentionCount: 1,
+        activeChildren: [{ threadId: nested.id, reason: "approval" }],
+      });
     });
 
     // regression: #27 review F4, snoozed and settled threads were labeled as waiting.
@@ -1504,7 +1671,11 @@ describe("threadTopology", () => {
       const ownerState = states.get(`${ENV_A}:owner`)!;
       expect(ownerState.status).toBe("waiting_on_children");
       expect(ownerState.runningChildCount).toBe(1);
-      expect(ownerState.activeChildren.map((child) => child.threadKey)).toEqual([`${ENV_A}:build`]);
+      expect(ownerState).toMatchObject({
+        directActiveCount: 0,
+        nestedActiveCount: 1,
+        activeChildren: [{ threadKey: `${ENV_A}:build`, depth: 2, parentTitle: orch.title }],
+      });
       expect(states.get(`${ENV_A}:orch`)?.status).toBe("settled");
     });
 
@@ -1538,6 +1709,13 @@ describe("threadTopology", () => {
   describe("coordination row presentation", () => {
     const state = (overrides: Partial<ThreadCoordinationState> = {}): ThreadCoordinationState => ({
       status: "idle",
+      ownWorking: false,
+      directRunningCount: 0,
+      nestedRunningCount: 0,
+      directAttentionCount: 0,
+      nestedAttentionCount: 0,
+      directActiveCount: 0,
+      nestedActiveCount: 0,
       runningChildCount: 0,
       attentionChildCount: 0,
       totalActiveChildCount: 0,

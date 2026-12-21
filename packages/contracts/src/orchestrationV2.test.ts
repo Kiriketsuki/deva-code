@@ -17,6 +17,8 @@ import {
 import {
   latestProviderTurnForAttempt,
   repositoryRewindCheckpoint,
+  OrchestrationV2AppThread,
+  OrchestrationV2ThreadShell,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
@@ -45,6 +47,16 @@ const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
 );
 
 describe("orchestration V2 contracts", () => {
+  it("decodes an unknown persisted or wire hierarchy role as null", () => {
+    for (const schema of [OrchestrationV2AppThread, OrchestrationV2ThreadShell]) {
+      const decode = Schema.decodeUnknownSync(
+        Schema.Struct({ hierarchyRole: schema.fields.hierarchyRole }),
+      );
+      expect(decode({ hierarchyRole: "future-role" })).toEqual({ hierarchyRole: null });
+      expect(decode({ hierarchyRole: "answerer" })).toEqual({ hierarchyRole: "answerer" });
+    }
+  });
+
   it("decodes thread event types from a newer server as skippable items", () => {
     const decodeWireItems = Schema.decodeUnknownSync(
       Schema.toCodecJson(Schema.Array(OrchestrationV2RpcSchemas.subscribeThread.output)),

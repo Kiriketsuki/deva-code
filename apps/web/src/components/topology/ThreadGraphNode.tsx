@@ -25,6 +25,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { CoordinationTooltipContent } from "./coordinationPresentation";
 
 const HIERARCHY_ROLE_LABELS: Record<ThreadHierarchyRole, string | Msg> = {
+  answerer: msg("Answerer"),
   owner: msg({ context: "thread hierarchy role badge" })`Owner`,
   orch: msg({ context: "thread hierarchy role badge" })`Orch`,
   build: msg({ context: "thread hierarchy role badge" })`Build`,

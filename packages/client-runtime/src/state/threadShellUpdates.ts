@@ -4,7 +4,7 @@ import type {
   PinThreadInput,
   ReorderActiveThreadInput,
   ReorderPinnedThreadInput,
-  SetThreadAutoSettleInput,
+  SetThreadSettlePolicyInput,
   SnoozeThreadInput,
   UnsettleThreadInput,
   UpdateThreadMetadataInput,
@@ -70,11 +70,12 @@ export const unsnooze: ThreadShellUpdate = (thread) => ({
   snoozedAt: null,
 });
 
-export const setAutoSettle =
-  (input: Pick<SetThreadAutoSettleInput, "enabled">): ThreadShellUpdate =>
-  (thread, now) => ({
+export const setSettlePolicy =
+  (input: Pick<SetThreadSettlePolicyInput, "settlePolicy">): ThreadShellUpdate =>
+  (thread) => ({
     ...thread,
-    autoSettleDisabledAt: input.enabled ? null : (thread.autoSettleDisabledAt ?? now),
+    settlePolicy: input.settlePolicy === "inherit" ? null : input.settlePolicy,
+    autoSettleDisabledAt: null,
   });
 
 export const pin =

@@ -115,6 +115,8 @@ function threadDetailToShell(
     unsettledAt: thread.unsettledAt,
     activeOrderKey: thread.activeOrderKey,
     autoSettleDisabledAt: thread.autoSettleDisabledAt,
+    ...(thread.hierarchyRole == null ? {} : { hierarchyRole: thread.hierarchyRole }),
+    ...(thread.settlePolicy == null ? {} : { settlePolicy: thread.settlePolicy }),
     pinnedAt: thread.pinnedAt,
     pinOrderKey: thread.pinOrderKey,
     snoozedUntil: thread.snoozedUntil ?? null,

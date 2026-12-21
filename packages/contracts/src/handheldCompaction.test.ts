@@ -33,13 +33,14 @@ const decodeServerSettingsPatch = Schema.decodeSync(ServerSettingsPatch);
 const decodeKeybindingCommand = Schema.decodeSync(KeybindingCommand);
 
 describe("handheldCompaction contracts", () => {
-  it("exposes explicit capabilities for all 6 kept providers and a safe fallback", () => {
+  it("exposes explicit capabilities for all kept providers and a safe fallback", () => {
     const keptProviders = [
       "claudeAgent",
       "codex",
       "antigravity",
       "opencode",
       "pi",
+      "deepseekHarness",
       "acpRegistry",
     ] as const;
 

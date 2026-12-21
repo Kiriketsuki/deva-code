@@ -164,6 +164,12 @@ export function isConstitutionDraftDirty(
   return Object.keys(buildConstitutionPatch(base, draft)).length > 0;
 }
 
+export function answererAction(summary: ThreadConstitutionSummary | null | undefined) {
+  if (summary?.threadRole === "owner" || summary?.threadRole === "orch") return "ask";
+  if (summary?.threadRole === "answerer" && summary.pairedOwnerThreadId) return "handoff";
+  return undefined;
+}
+
 export function createThreadConstitutionEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
@@ -198,6 +204,15 @@ export function createThreadConstitutionEnvironmentAtoms<R, E>(
 
   return {
     cachedAtom,
+    answerer: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:thread-answerer",
+      tag: WS_METHODS.threadAnswerer,
+      scheduler: commandScheduler,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => `${environmentId}:${input.threadId}:${input.action}`,
+      },
+    }),
     get: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:thread-constitution:get",
       tag: WS_METHODS.threadConstitutionGet,
