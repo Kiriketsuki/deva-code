@@ -26,6 +26,11 @@ const ghReads = new Set(["pr view", "pr diff", "pr list", "pr checks", "issue vi
 const ghOption =
   /^(?:--json|--repo|-R|--comments|--name-only|--patch|--limit|-L|--state|--author|--label|--base|--head|--required)$/;
 
+function isWorktreeRelative(value: string): boolean {
+  // Git also accepts a path after the colon in a revision such as HEAD:src/file.ts.
+  return !/(?:^|:)(?:[~/\\]|[a-z]:)/i.test(value) && !value.split(/[/\\:]/).includes("..");
+}
+
 // Accept plain words only. A shell must see the same arguments that we checked here.
 export function isAnswererCommand(command: string): boolean {
   if (/[^a-zA-Z0-9_./:@,=+~^ -]/.test(command)) return false;
@@ -41,7 +46,14 @@ export function isAnswererCommand(command: string): boolean {
   if (program !== "git") return false;
   const options = gitOptions.get(verb);
   if (!options || (verb === "branch" && args.shift() !== "--list")) return false;
-  return args.every((arg) => !arg.startsWith("-") || arg === "--" || options.test(arg));
+  let pathsOnly = false;
+  for (const arg of args) {
+    if (!pathsOnly && arg === "--") pathsOnly = true;
+    else if (!pathsOnly && arg.startsWith("-")) {
+      if (!options.test(arg)) return false;
+    } else if (!isWorktreeRelative(arg)) return false;
+  }
+  return true;
 }
 
 export function isAnswererLookup(toolName: string, input: unknown): boolean {
@@ -67,7 +79,7 @@ export function answererReadPath(
   const pattern = field(input, toolName === "Glob" ? "pattern" : "glob");
   if (
     pattern !== undefined &&
-    (typeof pattern !== "string" || /^(?:[~/\\]|[a-z]:)|\.\.[/\\]/i.test(pattern))
+    (typeof pattern !== "string" || /[{}]/.test(pattern) || !isWorktreeRelative(pattern))
   )
     return undefined;
   if (target === undefined) return cwd;

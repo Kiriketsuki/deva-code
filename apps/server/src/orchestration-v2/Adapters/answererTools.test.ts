@@ -10,8 +10,14 @@ it("permits web lookups and selected git and GitHub reads", () => {
   for (const command of [
     "git status -sb",
     "git log --oneline -n 5",
+    "git log origin/main..HEAD",
+    "git diff a...b",
+    "git diff HEAD~2 HEAD^ -- src/dir/file.ts",
     "git diff --staged -- src/file.ts",
     "git show HEAD:src/file.ts",
+    "git show main",
+    "git ls-files src/dir/file.ts",
+    "git ls-files -- -file.ts",
     "git blame -L 1,20 src/file.ts",
     "git branch --list",
     "git rev-parse --short HEAD",
@@ -26,12 +32,24 @@ it("permits web lookups and selected git and GitHub reads", () => {
     expect(isAnswererLookup("Bash", { command }), command).toBe(true);
 });
 
-it("rejects shell syntax, write flags, other subcommands and malformed inputs", () => {
+it("rejects shell syntax, outside paths, write flags, other subcommands and malformed inputs", () => {
   for (const command of [
     "git branch new",
     "git branch --list -D main",
     "git branch --list --set-upstream-to=origin/main",
     "git -c core.pager=evil log",
+    "git diff -p /dev/null C:/Users/x/.ssh/id_ed25519",
+    "git diff /dev/null ~/.config/gh/hosts.yml",
+    "git diff C:/Windows/win.ini C:/Windows/system.ini",
+    "git show HEAD:../x",
+    "git log -- ../x",
+    "git blame /etc/passwd",
+    "git ls-files ~",
+    "git ls-files c:other",
+    "git status src/../file",
+    "git branch --list ..",
+    "git rev-parse src\\file",
+    "git diff -- src/file.ts -dir/../../x",
     "git diff --output=x",
     "git diff ^--output=x",
     "git diff ^^^-ox",
@@ -90,7 +108,11 @@ it.effect("limits Answerer reads and search roots to the worktree", () =>
       expect(answererReadPath(path, cwd, tool, {})).toBe(cwd);
       expect(answererReadPath(path, cwd, tool, { path: "../" })).toBeUndefined();
     }
-    expect(answererReadPath(path, cwd, "Glob", { pattern: "../**" })).toBeUndefined();
+    const glob = (pattern: string) => answererReadPath(path, cwd, "Glob", { pattern });
+    expect(glob("src/**/*.ts")).toBe(cwd);
+    for (const pattern of ["../**", "{..,x}/*", "{..,x}/{..,x}/*", "..", "src/..", "a{", "b}"]) {
+      expect(glob(pattern), pattern).toBeUndefined();
+    }
   }).pipe(Effect.provide(NodePath.layerPosix)),
 );
 
