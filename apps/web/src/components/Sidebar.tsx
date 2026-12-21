@@ -4331,7 +4331,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       <QuotaNotices />
       <SidebarContent
         ref={sidebarContentRef}
-        onKeyDown={groupFocus.handleKeyDown}
+        onKeyDownCapture={groupFocus.handleKeyDown}
         className={cn(
           "min-h-full",
           // dnd-kit scrolls by the labels that open above the lifted row; a short list must have that room.

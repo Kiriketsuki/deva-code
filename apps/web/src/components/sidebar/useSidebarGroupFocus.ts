@@ -58,7 +58,10 @@ export interface SidebarGroupFocus {
   readonly focusGroup: (rootGroupId: string, options?: { readonly moveFocus?: boolean }) => void;
   readonly setMode: (mode: SidebarGroupFocusMode) => void;
   readonly returnToOpenThread: () => void;
-  /** Escape outside text fields and menus leaves Focus for All. */
+  /**
+   * Escape outside text fields and menus leaves Focus for All. The list uses it in the capture
+   * phase, because a row's hover card trigger claims Escape in the bubble phase.
+   */
   readonly handleKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => void;
 }
 
@@ -70,6 +73,14 @@ function isTextEntry(target: EventTarget | null): boolean {
     target instanceof HTMLTextAreaElement ||
     target instanceof HTMLSelectElement
   );
+}
+
+/** Scrolls only the sidebar list, and only as far as needed to show the element. */
+function revealInViewport(viewport: HTMLElement, element: Element) {
+  const port = viewport.getBoundingClientRect();
+  const box = element.getBoundingClientRect();
+  if (box.top < port.top) viewport.scrollTop += box.top - port.top;
+  else if (box.bottom > port.bottom) viewport.scrollTop += box.bottom - port.bottom;
 }
 
 function scrollViewportOf(element: HTMLElement | null): HTMLElement | null {
@@ -145,16 +156,20 @@ export function useSidebarGroupFocus(input: {
         `[data-sidebar-row="${CSS.escape(input.routeThreadKey)}"]`,
       );
       if (row) {
-        row.scrollIntoView({ block: "nearest" });
+        revealInViewport(viewport, row);
         row.focus({ preventScroll: true });
         return;
       }
     }
     viewport.scrollTop = scrollTopByView.current.get(viewKey) ?? 0;
-    if (next === null) return;
-    // The view keeps its own scroll position, so a heading that focus lands on may sit out of
-    // view. Reveal it, so keyboard focus is never offscreen.
-    if (target === "heading") next.scrollIntoView({ block: "nearest" });
+    // The view keeps its own scroll position, so the row or heading that holds keyboard focus
+    // may now sit out of view. Reveal it within the list, so keyboard focus is never offscreen.
+    if (next === null) {
+      if (active instanceof HTMLElement && viewport.contains(active))
+        revealInViewport(viewport, active);
+      return;
+    }
+    if (target === "heading") revealInViewport(viewport, next);
     next.focus({ preventScroll: true });
   }, [input.contentRef, input.routeThreadKey, viewKey]);
 

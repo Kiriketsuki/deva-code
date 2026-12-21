@@ -1633,6 +1633,8 @@ describe("sidebar Rails + Focus", () => {
       /** Lists an unsent new-thread draft above the threads. */
       readonly draft?: boolean;
       readonly width?: number;
+      /** The top-level group that holds the nested "Audit" group. */
+      readonly nestedIn?: number;
     } = {},
   ) {
     await using stack = new AsyncDisposableStack();
@@ -1681,7 +1683,11 @@ describe("sidebar Rails + Focus", () => {
       name: index === 0 ? "AutoConnect" : `Group ${index} with a long descriptive name`,
       icon: { kind: "lucide" as const, name: "car" as never, color: "green" as const },
     }));
-    const nested = { id: "audit", name: "Audit", parentGroupId: "root-0" };
+    const nested = {
+      id: "audit",
+      name: "Audit",
+      parentGroupId: `root-${options.nestedIn ?? 0}`,
+    };
     const thread = (id: string, group?: { id: string; name: string }) =>
       makeThreadFixture({
         environmentId: proj.environmentId,
@@ -1940,8 +1946,25 @@ describe("sidebar Rails + Focus", () => {
   });
 
   it("reaches the ninth group from the Groups menu by keyboard and falls back to All when the group goes", async () => {
-    const { screen, row, stack, threads, view } = await renderGroupedSidebar(9);
+    // regression: #179 review RF9, the mode switch ran past a 208 px sidebar beside the menu.
+    const { screen, row, stack, threads, view } = await renderGroupedSidebar(9, { width: 208 });
     await using _stack = stack;
+    const expectBarFits = () => {
+      const bar = page.getByTestId("sidebar-group-focus").element().getBoundingClientRect();
+      for (const control of [
+        page.getByRole("button", { name: "Groups: choose a group to focus" }).element(),
+        page.getByRole("button", { name: "All", exact: true }).element(),
+        page.getByRole("button", { name: "Focus", exact: true }).element(),
+      ]) {
+        const box = control.getBoundingClientRect();
+        expect(box.left).toBeGreaterThanOrEqual(bar.left - 0.5);
+        expect(box.right).toBeLessThanOrEqual(bar.right + 0.5);
+        // The label shows in full.
+        expect(control.scrollWidth).toBeLessThanOrEqual(control.clientWidth + 1);
+      }
+    };
+    await expect.element(page.getByTestId("sidebar-group-focus")).toBeVisible();
+    expectBarFits();
 
     page.getByRole("button", { name: "Focus", exact: true }).element().focus();
     await userEvent.keyboard("{Enter}");
@@ -1950,6 +1973,7 @@ describe("sidebar Rails + Focus", () => {
       .poll(() => document.querySelectorAll("[data-sidebar-focus-index] > li").length)
       .toBe(3);
     expect(checkedEntry()?.textContent).toContain("AutoConnect");
+    expectBarFits();
     const groupsMenu = "Groups: choose a group to focus";
     await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
     if (document.activeElement?.getAttribute("aria-label") !== groupsMenu)
@@ -1962,6 +1986,8 @@ describe("sidebar Rails + Focus", () => {
     await userEvent.keyboard("{End}");
     await userEvent.keyboard("{Enter}");
     await expect.poll(() => checkedEntry()?.textContent ?? "").toContain(lastName);
+    // Choosing a group closes the menu.
+    await expect.poll(() => document.querySelectorAll('[role="menuitemradio"]').length).toBe(0);
     expect(row("open-thread")).toBeNull();
 
     // A removed group cannot stay focused.
@@ -2057,6 +2083,41 @@ describe("sidebar Rails + Focus", () => {
     expect(box.top).toBeGreaterThanOrEqual(port.top - 1);
     expect(box.bottom).toBeLessThanOrEqual(port.bottom + 1);
     expect(allTop).toBeGreaterThan(0);
+  });
+
+  // regression: #179 review RF3a, Escape from a row that stays in the list restored All at the
+  // top and left keyboard focus on that row out of view.
+  it("keeps a retained tree row in view when Escape restores All", async () => {
+    const { row, stack } = await renderGroupedSidebar(2, { fill: 30, nestedIn: 1 });
+    await using _stack = stack;
+    await expect.poll(() => row("fill-1-29")).not.toBeNull();
+    await expect.poll(() => row("audit-thread")).not.toBeNull();
+    const viewport = row("audit-thread")!.closest<HTMLElement>("[data-slot=scroll-area-viewport]")!;
+    expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight);
+    viewport.scrollTop = 0;
+    const inView = (element: Element) => {
+      const box = element.getBoundingClientRect();
+      const port = viewport.getBoundingClientRect();
+      return box.top >= port.top - 1 && box.bottom <= port.bottom + 1;
+    };
+    // All starts at the top, where the nested row of the lower group is out of view.
+    expect(inView(row("audit-thread")!)).toBe(false);
+
+    document
+      .querySelector<HTMLElement>(
+        '[data-group-item="root-1"] [data-testid="sidebar-group-focus-button"]',
+      )!
+      .click();
+    await expect.poll(() => row("fill-0-0")).toBeNull();
+    const nestedRow = row("audit-thread")!.querySelector<HTMLElement>("[data-sidebar-row]")!;
+    nestedRow.focus();
+    // The row's hover card trigger claims Escape in the bubble phase, so Focus reads it first.
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => row("fill-0-0")).not.toBeNull();
+    // The same row keeps keyboard focus, and the list scrolls only as far as needed to show it.
+    expect(document.activeElement).toBe(nestedRow);
+    await expect.poll(() => inView(nestedRow)).toBe(true);
+    expect(window.scrollY).toBe(0);
   });
 
   it("lists an unsent draft below the focused group, so the rail runs straight into its rows", async () => {

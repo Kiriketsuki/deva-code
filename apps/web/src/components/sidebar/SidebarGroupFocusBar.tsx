@@ -105,7 +105,8 @@ export function SidebarGroupFocusBar(props: SidebarGroupFocusBarProps) {
       style={INSET_STYLE}
       onKeyDown={props.onKeyDown}
     >
-      <div className="flex min-h-7 items-center gap-2 ps-1.5">
+      {/* A narrow sidebar drops the mode icons, so the menu and both labels still fit. */}
+      <div className="@container/group-bar flex min-h-7 items-center gap-2 ps-1.5">
         {needsMenu ? (
           <Menu>
             <MenuTrigger
@@ -129,7 +130,8 @@ export function SidebarGroupFocusBar(props: SidebarGroupFocusBarProps) {
                 }}
               >
                 {rootGroups.map((root) => (
-                  <MenuRadioItem key={root.id} value={root.id}>
+                  // Choosing a group is the whole task, so the menu closes on it.
+                  <MenuRadioItem key={root.id} value={root.id} closeOnClick>
                     <span className="flex min-w-0 items-center gap-2">
                       <GroupGlyph group={root.group} rail={sidebarRootRailOf(root.group)} />
                       <GroupName group={root.group} />
@@ -160,11 +162,11 @@ export function SidebarGroupFocusBar(props: SidebarGroupFocusBarProps) {
           }}
         >
           <Toggle value="all">
-            <ListIcon aria-hidden className="size-3" />
+            <ListIcon aria-hidden className="size-3 @max-[14rem]/group-bar:hidden" />
             <T context="all thread groups">All</T>
           </Toggle>
           <Toggle value="focus">
-            <LocateFixedIcon aria-hidden className="size-3" />
+            <LocateFixedIcon aria-hidden className="size-3 @max-[14rem]/group-bar:hidden" />
             <T context="one thread group">Focus</T>
           </Toggle>
         </ToggleGroup>
