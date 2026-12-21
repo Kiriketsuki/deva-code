@@ -90,6 +90,8 @@ export function metered(
       return false;
     case "opencode":
     case "pi":
+    // The DeepSeek harness always calls the pay-per-token DeepSeek API.
+    case "deepseekHarness":
       return true;
     case "acpRegistry":
       return keys.some((k) => k.endsWith("_API_KEY"));

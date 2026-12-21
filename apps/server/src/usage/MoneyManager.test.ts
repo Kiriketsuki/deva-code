@@ -396,6 +396,10 @@ it("uses detected Codex auth before inherited keys", () => {
   expect(MoneyManager.metered(decodeSettings({}), "codex", {}, "apiKey")).toBe(true);
 });
 
+it("meters the DeepSeek harness as pay-per-token", () => {
+  expect(MoneyManager.metered(decodeSettings({}), "deepseekHarness", {})).toBe(true);
+});
+
 it.effect(
   "serverMoneyUpdate refuses non-human sessions and reserves grants and top-ups for humans",
   () =>
