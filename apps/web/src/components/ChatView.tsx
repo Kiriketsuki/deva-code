@@ -276,6 +276,11 @@ import {
 } from "./chat/HandheldCompactionBanner";
 import { providerSupportsHandheldCompaction } from "./chat/handheldCompaction.logic";
 import {
+  deriveCompactionApproachMarkers,
+  deriveCompactionProximity,
+} from "@deva/client-runtime/state/compaction-proximity";
+import {
+  canRunHandheldCompactionAtom,
   handheldCompactionEnvironment,
   useHandheldCompactionSession,
 } from "../state/handheldCompaction";
@@ -3060,7 +3065,22 @@ export default function ChatView(props: ChatViewProps) {
   const startHandheldCompactionCommand = useAtomCommand(handheldCompactionEnvironment.start, {
     reportFailure: false,
   });
+  const compactionPolicy = {
+    driverKind: activeProviderThread?.driver ?? selectedProvider,
+    enabled: settings.handheldCompactionEnabled,
+    thresholdRatio: settings.handheldCompactionThresholdRatio,
+  };
+  const compactionProximity = deriveCompactionProximity(
+    activeContextWindow,
+    compactionPolicy,
+    handheldCompactionSession?.usage,
+  );
+  const approachMarkers = serverProjection
+    ? deriveCompactionApproachMarkers(serverProjection, compactionPolicy)
+    : [];
+  const canRunHandheldCompaction = useAtomValue(canRunHandheldCompactionAtom(environmentId));
   const handheldCompactionAvailable =
+    canRunHandheldCompaction &&
     isServerThread &&
     canOperateThread &&
     activeMessageCount > 0 &&
@@ -4485,6 +4505,7 @@ export default function ChatView(props: ChatViewProps) {
                   onRespondToApproval={onRespondToApprovalStable}
                   canOperateThread={canOperateThread}
                   threadDetailRef={routeThreadDetailRef}
+                  approachMarkers={approachMarkers}
                   entriesInput={timelineEntriesInput}
                   draftEntries={isServerThread ? null : draftTimelineEntries}
                   activeThreadKey={activeThreadKey}
@@ -4781,6 +4802,10 @@ export default function ChatView(props: ChatViewProps) {
                                 onFreshSession={
                                   freshSessionCommandAvailable ? armFreshSessionStable : undefined
                                 }
+                                compactionProximity={
+                                  isServerThread ? compactionProximity : undefined
+                                }
+                                canCompactNow={handheldCompactionSession === null && !isCompacting}
                                 onHandheldCompaction={
                                   (handheldCompactionAvailable ||
                                     handheldCompactionSession !== null) &&
