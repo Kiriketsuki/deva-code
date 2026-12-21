@@ -17,8 +17,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@deva/client-runtime/state/runtime";
-import { T, useGT, Var } from "gt-react";
-import { ChevronDownIcon } from "lucide-react";
+import { part, plural, T, useGT, Var } from "gt-react";
+import { ChevronDownIcon, ClockIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -91,6 +91,9 @@ interface ChatHeaderProps {
   /** Non-role swarm members, or null when the thread has no swarm board to show. */
   questionsCount?: number;
   onOpenQuestions?: () => void;
+  /** Open waits of this thread. A wait is passive, so its pill stays quiet. */
+  waitsCount?: number;
+  onOpenWaits?: (() => void) | undefined;
   swarmWorkerCount?: number | null;
   swarmWorkingCount?: number;
   swarmWaitingCount?: number;
@@ -129,6 +132,8 @@ export const ChatHeader = memo(function ChatHeader({
   onOpenConstitution,
   questionsCount = 0,
   onOpenQuestions,
+  waitsCount = 0,
+  onOpenWaits,
   swarmWorkerCount,
   swarmWorkingCount,
   swarmWaitingCount,
@@ -569,6 +574,23 @@ export const ChatHeader = memo(function ChatHeader({
           </T>
         </Button>
       )}
+      {waitsCount > 0 && onOpenWaits ? (
+        <Button
+          variant="ghost-muted"
+          size="xs-pill"
+          onClick={onOpenWaits}
+          aria-label={gt`Waiting For, ${plural(
+            { count: waitsCount },
+            {
+              one: part`${{ count: waitsCount }} wait`,
+              other: part`${{ count: waitsCount }} waits`,
+            },
+          )}`}
+        >
+          <ClockIcon aria-hidden />
+          <span className="tabular-nums">{waitsCount}</span>
+        </Button>
+      ) : null}
       {isServerThread && onOpenConstitution !== undefined ? (
         <ThreadConstitutionBadge
           summary={constitutionSummary}

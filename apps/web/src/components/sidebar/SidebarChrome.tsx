@@ -3,10 +3,8 @@ import {
   ArrowRightIcon,
   BrainIcon,
   ChartNoAxesColumnIcon,
-  InboxIcon,
   SettingsIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo, useState } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
@@ -24,7 +22,7 @@ import { hasMcpFailuresAtom } from "../../state/presentation";
 import { coordinatorQueuesGlobal } from "../../state/coordinatorQueues";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { GlobalCoordinatorQueuesSheet } from "../queues/GlobalCoordinatorQueuesSheet";
-import { formatQueueBadgeCount } from "../queues/coordinatorQueues.logic";
+import type { CoordinatorQueuesTab } from "../queues/coordinatorQueues.logic";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
 import { T3Wordmark } from "../T3Wordmark";
@@ -48,7 +46,9 @@ import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPr
 import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { IssueGlyph } from "../issue/issuePresentation";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
+import { SidebarCoordinatorQueueItems } from "./SidebarCoordinatorQueueItems";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
+import { SidebarUtilityItem } from "./SidebarUtilityItem";
 import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 import { SidebarPresencePill } from "./SidebarPresencePill";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
@@ -218,29 +218,6 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   );
 }
 
-function SidebarUtilityItem({
-  icon,
-  label,
-  onClick,
-}: {
-  icon: ReactNode;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <SidebarMenuItem className="shrink-0">
-      <SharedTooltipTrigger
-        render={
-          <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
-            {icon}
-          </SidebarMenuButton>
-        }
-        label={label}
-      />
-    </SidebarMenuItem>
-  );
-}
-
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
@@ -251,8 +228,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   });
   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
   const globalQueueCounts = useAtomValue(coordinatorQueuesGlobal.globalCountsAtom);
-  const queueBadge = formatQueueBadgeCount(globalQueueCounts.attentionTotal);
   const [queuesOpen, setQueuesOpen] = useState(false);
+  const [queuesTab, setQueuesTab] = useState<CoordinatorQueuesTab>("needs-you");
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
@@ -284,8 +261,9 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigate({ to: "/usage" });
   };
 
-  const handleQueuesClick = () => {
+  const handleQueuesOpen = (tab: CoordinatorQueuesTab) => {
     closeMobileSidebar();
+    setQueuesTab(tab);
     setQueuesOpen(true);
   };
 
@@ -300,8 +278,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   };
 
   return (
-    // Keep room for undo and updates at the minimum sidebar width.
-    <SidebarMenu className="flex-row items-center @max-[14.5rem]:has-[[data-host-pressure]]:[&_[data-size=icon]]:max-w-6">
+    // A narrow sidebar wraps the row instead of pushing a control past its edge (issue 152).
+    <SidebarMenu className="flex-row flex-wrap items-center [&_[data-size=icon]]:max-w-full @max-[14.5rem]:has-[[data-host-pressure]]:[&_[data-size=icon]]:max-w-6">
       {isOnUtilityPage ? (
         <SidebarMenuItem className="min-w-0 flex-1">
           <SidebarMenuButton onClick={handleBackClick}>
@@ -349,27 +327,10 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleUsageClick}
             />
           ) : null}
-          <SidebarUtilityItem
-            icon={
-              <>
-                <InboxIcon />
-                {queueBadge !== null ? (
-                  <span
-                    aria-hidden
-                    data-slot="coordinator-queues-badge"
-                    className="absolute -right-0.5 -top-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-3xs font-semibold leading-4 text-white tabular-nums ring-2 ring-sidebar"
-                  >
-                    {queueBadge}
-                  </span>
-                ) : null}
-              </>
-            }
-            label={
-              queueBadge !== null
-                ? gt`Coordinator queues (${{ count: queueBadge }})`
-                : gt`Coordinator queues`
-            }
-            onClick={handleQueuesClick}
+          <SidebarCoordinatorQueueItems
+            openNeedsYou={globalQueueCounts.openNeedsYou}
+            openWaits={globalQueueCounts.openWaits}
+            onOpen={handleQueuesOpen}
           />
           <SidebarUtilityItem
             icon={<BrainIcon />}
@@ -381,7 +342,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       <SidebarThreadUndoNotice />
       <SidebarUpdatePill />
       <SidebarHostPressureWarning />
-      <GlobalCoordinatorQueuesSheet open={queuesOpen} onOpenChange={setQueuesOpen} />
+      <GlobalCoordinatorQueuesSheet
+        open={queuesOpen}
+        onOpenChange={setQueuesOpen}
+        initialTab={queuesTab}
+      />
     </SidebarMenu>
   );
 });

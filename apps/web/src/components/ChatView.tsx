@@ -2575,10 +2575,8 @@ export default function ChatView(props: ChatViewProps) {
   const [questionsInboxOpen, setQuestionsInboxOpen] = useState(false);
   const openQuestionsInbox = useStableCallback(() => setQuestionsInboxOpen(true));
   const coordinatorQueuesTabStatus = threadQueueTabStatus(threadQueuesCounts);
-  const coordinatorQueuesAttentionCount =
-    threadQueuesCounts === null
-      ? 0
-      : threadQueuesCounts.openNeedsYou + threadQueuesCounts.openWaits;
+  const coordinatorQueuesNeedsYouCount = threadQueuesCounts?.openNeedsYou ?? 0;
+  const coordinatorQueuesWaitCount = threadQueuesCounts?.openWaits ?? 0;
   const swarmBoardEnabled = useSwarmBoardEnabled(activeThreadRef?.environmentId ?? null);
   const swarmSurfaceAvailable = isServerThread && swarmBoardEnabled;
   // The thread's own provider, not the composer's pick: a swarm runs where the thread runs.
@@ -3032,6 +3030,7 @@ export default function ChatView(props: ChatViewProps) {
     addPullRequestsSurfaceStable,
     addSubagentsSurfaceStable,
     addCoordinatorQueuesSurfaceStable,
+    openCoordinatorQueuesWaitsStable,
     addSwarmSurfaceStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
@@ -4433,6 +4432,8 @@ export default function ChatView(props: ChatViewProps) {
               }
               questionsCount={questionCount(openQuestions)}
               onOpenQuestions={expandQuestions}
+              waitsCount={coordinatorQueuesWaitCount}
+              onOpenWaits={openCoordinatorQueuesWaitsStable}
               activeThreadEnvironmentId={activeThread.environmentId}
               activeThreadId={activeThread.id}
               isServerThread={isServerThread}
@@ -5261,7 +5262,7 @@ export default function ChatView(props: ChatViewProps) {
           subagentsStatus={subagentsTabStatus}
           coordinatorQueuesAvailable={isServerThread}
           coordinatorQueuesStatus={coordinatorQueuesTabStatus}
-          coordinatorQueuesAttentionCount={coordinatorQueuesAttentionCount}
+          coordinatorQueuesNeedsYouCount={coordinatorQueuesNeedsYouCount}
           swarmAvailable={swarmSurfaceAvailable}
           swarmWorkingCount={swarmWorkingCount}
           sideChatAvailable={sideChat.available}

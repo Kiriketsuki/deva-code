@@ -7719,6 +7719,18 @@
   "d619870e078d6648": "running",
   "b89d7e6572690055": "Open a surface",
   "2793dc72905c1a3f": "Open browser in a profile",
+  "02ce646bb1be5443": [
+    ["title"],
+    ", ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item needs you"],
+        "other": [["count"], " items need you"]
+      }
+    ]
+  ],
   "59e0c9a6a91c48b9": ["Close ", ["title"]],
   "6e4a986b9b073dd8": ["Unmute ", ["title"]],
   "95a2c55a4faf398d": ["Mute ", ["title"]],
@@ -15439,7 +15451,6 @@
   "88103a5fd3f10ae2": "Blocked or failed",
   "12a28da336b1c53f": "Override irreversible decision?",
   "c2525133ed8c013d": "New choice",
-  "1b7c524fccf06537": "Needs you",
   "e0637c9a28413197": "This request is unavailable.",
   "02a532c3e77bdd64": "While you were away",
   "452a7d66d2841f5b": [
@@ -21319,8 +21330,30 @@
   "2fbd421139ce3c29": "Go back",
   "c4828c33d09ed09c": "Go forward",
   "25db51bf0e48a58c": "Deva Code home",
-  "e00aea40fefff80a": ["Coordinator queues (", ["count"], ")"],
   "a027a844b49f59b3": "Memory mindmap",
+  "4abe3dd25e2a2e9b": [
+    "Coordinator queues, ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item needs you"],
+        "other": [["count"], " items need you"]
+      }
+    ]
+  ],
+  "68a4df96d5ac0ea4": [
+    "Waiting For, ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " wait"],
+        "other": [["count"], " waits"]
+      }
+    ]
+  ],
+  "f21d650c9440ed0e": "Waiting For",
   "84b20ea99fb739d2": "Coordinator queues",
   "94f651aeecf03f96": "Wait for events, flag the user, and record decisions.",
   "3cd0c3ec69c24550": [

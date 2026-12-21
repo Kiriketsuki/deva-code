@@ -22,6 +22,11 @@ import {
   mergeScopedSnapshots,
   type CoordinatorQueuesTab,
 } from "./coordinatorQueues.logic";
+import {
+  selectCoordinatorQueuesSection,
+  setCoordinatorQueuesSection,
+  useCoordinatorQueuesSectionStore,
+} from "./coordinatorQueuesSectionStore";
 import { MadeDecisionsTab } from "./MadeDecisionsTab";
 import { NeedsYouTab } from "./NeedsYouTab";
 import { WaitingForTab } from "./WaitingForTab";
@@ -38,12 +43,14 @@ function CoordinatorQueuesPanelView(props: {
   readonly showResolved: boolean;
   readonly onToggleShowResolved: () => void;
   readonly onNavigateAway?: (() => void) | undefined;
+  readonly activeTab: CoordinatorQueuesTab;
+  readonly onActiveTabChange: (tab: CoordinatorQueuesTab) => void;
 }) {
-  const { snapshots, threadRef, showResolved, onToggleShowResolved, onNavigateAway } = props;
+  const { snapshots, threadRef, showResolved, onToggleShowResolved, onNavigateAway, activeTab } =
+    props;
   const gt = useGT();
   const router = useRouter();
   const view = useOwnerWindow();
-  const [activeTab, setActiveTab] = useState<CoordinatorQueuesTab>("needs-you");
 
   const merged = mergeScopedSnapshots(snapshots);
   const isGlobal = threadRef === undefined;
@@ -76,7 +83,7 @@ function CoordinatorQueuesPanelView(props: {
           onValueChange={(next) => {
             const candidate = next[0];
             if (QUEUE_TABS.includes(candidate as CoordinatorQueuesTab)) {
-              setActiveTab(candidate as CoordinatorQueuesTab);
+              props.onActiveTabChange(candidate as CoordinatorQueuesTab);
             }
           }}
         >
@@ -91,7 +98,7 @@ function CoordinatorQueuesPanelView(props: {
           <ToggleGroupItem value="waiting-for">
             <T>Waiting For</T>
             {waitsBadge !== null ? (
-              <Badge size="sm" variant="warning">
+              <Badge size="sm" variant="secondary">
                 {waitsBadge}
               </Badge>
             ) : null}
@@ -164,6 +171,9 @@ function ThreadCoordinatorQueuesPanel(props: {
 }) {
   const { environment: queues } = use(CoordinatorQueuesRuntimeContext);
   const [showResolved, setShowResolved] = useState(false);
+  const activeTab = useCoordinatorQueuesSectionStore((sections) =>
+    selectCoordinatorQueuesSection(sections, props.threadRef),
+  );
   const result = useAtomValue(
     queues.threadSnapshotAtom(
       props.threadRef.environmentId,
@@ -182,15 +192,19 @@ function ThreadCoordinatorQueuesPanel(props: {
       showResolved={showResolved}
       onToggleShowResolved={() => setShowResolved((current) => !current)}
       onNavigateAway={props.onNavigateAway}
+      activeTab={activeTab}
+      onActiveTabChange={(tab) => setCoordinatorQueuesSection(props.threadRef, tab)}
     />
   );
 }
 
 function GlobalCoordinatorQueuesPanel(props: {
   readonly onNavigateAway?: (() => void) | undefined;
+  readonly initialTab?: CoordinatorQueuesTab | undefined;
 }) {
   const { global: queuesGlobal } = use(CoordinatorQueuesRuntimeContext);
   const [showResolved, setShowResolved] = useState(false);
+  const [activeTab, setActiveTab] = useState<CoordinatorQueuesTab>(props.initialTab ?? "needs-you");
   const snapshots = useAtomValue(
     showResolved ? queuesGlobal.globalSnapshotsWithResolvedAtom : queuesGlobal.globalSnapshotsAtom,
   );
@@ -201,6 +215,8 @@ function GlobalCoordinatorQueuesPanel(props: {
       showResolved={showResolved}
       onToggleShowResolved={() => setShowResolved((current) => !current)}
       onNavigateAway={props.onNavigateAway}
+      activeTab={activeTab}
+      onActiveTabChange={setActiveTab}
     />
   );
 }
@@ -208,6 +224,8 @@ function GlobalCoordinatorQueuesPanel(props: {
 export function CoordinatorQueuesPanel(props: {
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onNavigateAway?: (() => void) | undefined;
+  /** The global sheet's first section. A thread panel keeps its section in the section store. */
+  readonly initialTab?: CoordinatorQueuesTab | undefined;
 }) {
   if (props.threadRef !== undefined) {
     return (
@@ -217,5 +235,10 @@ export function CoordinatorQueuesPanel(props: {
       />
     );
   }
-  return <GlobalCoordinatorQueuesPanel onNavigateAway={props.onNavigateAway} />;
+  return (
+    <GlobalCoordinatorQueuesPanel
+      onNavigateAway={props.onNavigateAway}
+      initialTab={props.initialTab}
+    />
+  );
 }

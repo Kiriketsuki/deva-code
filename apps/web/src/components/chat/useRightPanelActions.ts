@@ -32,6 +32,7 @@ import { requestWorkspaceContentFocus, requestWorkspaceFocus } from "../../lib/w
 import { readThreadPreviewState, setActivePreviewTab } from "../../previewStateStore";
 import { isBrowserSettingsReadError } from "../../browser/openFileInPreview";
 import { addBrowserSurface } from "../preview/addBrowserSurface";
+import { openThreadCoordinatorQueues } from "../queues/coordinatorQueuesSectionStore";
 import { focusActivePanelTerminal, focusTerminal } from "../../lib/terminalFocus";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { subscribePreviewAction } from "../preview/previewActionBus";
@@ -183,6 +184,11 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().open(activeThreadRef, "coordinator-queues");
   };
   const addCoordinatorQueuesSurfaceStable = useStableCallback(addCoordinatorQueuesSurface);
+  const openCoordinatorQueuesWaits = () => {
+    if (!activeThreadRef || !isServerThread) return;
+    openThreadCoordinatorQueues(activeThreadRef, "waiting-for");
+  };
+  const openCoordinatorQueuesWaitsStable = useStableCallback(openCoordinatorQueuesWaits);
   const addSwarmSurface = () => {
     if (!activeThreadRef || !swarmSurfaceAvailable) return;
     useRightPanelStore.getState().open(activeThreadRef, "swarm");
@@ -378,6 +384,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     addPullRequestsSurfaceStable,
     addSubagentsSurfaceStable,
     addCoordinatorQueuesSurfaceStable,
+    openCoordinatorQueuesWaitsStable,
     addSwarmSurfaceStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,

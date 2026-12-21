@@ -250,6 +250,52 @@ describe("preview file tab context menu", () => {
   });
 });
 
+describe("coordinator queues tab", () => {
+  const QUEUES: RightPanelSurface = { id: "coordinator-queues", kind: "coordinator-queues" };
+  const renderQueues = (
+    status: RightPanelTabsProps["coordinatorQueuesStatus"],
+    openNeedsYou: number,
+  ) =>
+    render(
+      panel(QUEUES, [QUEUES, DIFF_SURFACE], {
+        coordinatorQueuesAvailable: true,
+        coordinatorQueuesStatus: status,
+        coordinatorQueuesNeedsYouCount: openNeedsYou,
+      }),
+    );
+  const dotOf = (tabButton: Element) =>
+    tabButton
+      .closest("[data-active-tab]")
+      ?.querySelector("span.absolute.rounded-full:not([data-slot])") ?? null;
+
+  it("leaves waits out of the tab title and gives them only a muted dot", async () => {
+    await using screen = await renderQueues("waiting", 0);
+    const tab = screen.getByRole("button", { name: "Queues", exact: true });
+    await expect.element(tab).toBeVisible();
+    expect(tab.element().textContent).toBe("Queues");
+    const dot = dotOf(tab.element());
+    expect(dot?.className).toContain("bg-muted-foreground");
+    expect(dot?.className).not.toContain("bg-destructive");
+    expect(dot?.className).not.toContain("bg-warning");
+  });
+
+  it("counts Needs You items only in the title and keeps the red dot", async () => {
+    await using screen = await renderQueues("needs_you", 3);
+    const tab = screen.getByRole("button", { name: "Queues, 3 items need you" });
+    await expect.element(tab).toBeVisible();
+    expect(tab.element().textContent).toBe("Queues (3)");
+    expect(dotOf(tab.element())?.className).toContain("bg-destructive");
+  });
+
+  it("shows no count and no dot when nothing is open", async () => {
+    await using screen = await renderQueues(null, 0);
+    const tab = screen.getByRole("button", { name: "Queues", exact: true });
+    await expect.element(tab).toBeVisible();
+    expect(tab.element().textContent).toBe("Queues");
+    expect(dotOf(tab.element())).toBeNull();
+  });
+});
+
 describe("side chat tab", () => {
   it("lays a right-to-left title out right to left in its tooltip", async () => {
     const sideChat: RightPanelSurface = {

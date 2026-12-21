@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { mSource, msg, T, useGT, useMessages } from "gt-react";
+import { mSource, msg, part, plural, T, useGT, useMessages } from "gt-react";
 import { contextMenuSourceOf } from "../contextMenuSource";
 import {
   preloadPullRequestDetailPanel,
@@ -126,6 +126,7 @@ import { preventThumbButtonFocus, takeThumbButtonNavigation } from "./preview/th
 import { PierreEntryIcon } from "./chat/PierreEntryIcon";
 import {
   formatQueueBadgeCount,
+  threadQueueTabDotTone,
   type CoordinatorQueuesTabStatus,
 } from "./queues/coordinatorQueues.logic";
 import { resolvePullRequestState } from "./pullRequest/pullRequestPresentation";
@@ -203,7 +204,7 @@ export interface RightPanelTabsProps {
   subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
   coordinatorQueuesAvailable?: boolean;
   coordinatorQueuesStatus?: CoordinatorQueuesTabStatus | undefined;
-  coordinatorQueuesAttentionCount?: number | undefined;
+  coordinatorQueuesNeedsYouCount?: number | undefined;
   swarmAvailable?: boolean;
   swarmWorkingCount?: number;
   sideChatAvailable?: boolean;
@@ -847,7 +848,9 @@ function SurfaceIcon({
             <span
               className={cn(
                 "absolute -top-0.5 -right-0.5 size-1.5 rounded-full",
-                coordinatorQueuesStatus === "needs_you" ? "bg-destructive" : "bg-warning",
+                threadQueueTabDotTone(coordinatorQueuesStatus) === "urgent"
+                  ? "bg-destructive"
+                  : "bg-muted-foreground",
               )}
               aria-hidden
             />
@@ -1134,7 +1137,7 @@ function RightPanelTab(
     pullRequestStatusSeed: PullRequestTabStatusSeed | undefined;
     subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
     coordinatorQueuesStatus?: CoordinatorQueuesTabStatus | undefined;
-    coordinatorQueuesAttentionCount?: number | undefined;
+    coordinatorQueuesNeedsYouCount?: number | undefined;
     swarmWorkingCount?: number | undefined;
     ownsDesktopTitleBar: boolean;
   },
@@ -1177,12 +1180,23 @@ function RightPanelTab(
         )
       : NO_THREAD_SHELL;
   const sideChatTitle = useAtomValue(sideChatShellAtom, selectSideChatTabTitle);
-  const queueBadge =
-    surface.kind === "coordinator-queues" && props.coordinatorQueuesAttentionCount !== undefined
-      ? formatQueueBadgeCount(props.coordinatorQueuesAttentionCount)
-      : null;
+  // The tab counts Needs You items only. The header wait pill names open waits (issue 152).
+  const queueNeedsYouCount =
+    surface.kind === "coordinator-queues" ? (props.coordinatorQueuesNeedsYouCount ?? 0) : 0;
+  const queueBadge = formatQueueBadgeCount(queueNeedsYouCount);
   const title =
     sideChatTitle ?? (queueBadge !== null ? `${props.title} (${queueBadge})` : props.title);
+  const queueTitle = props.title;
+  const queueAccessibleLabel =
+    queueNeedsYouCount > 0
+      ? gt`${{ title: queueTitle }}, ${plural(
+          { count: queueNeedsYouCount },
+          {
+            one: part`${{ count: queueNeedsYouCount }} item needs you`,
+            other: part`${{ count: queueNeedsYouCount }} items need you`,
+          },
+        )}`
+      : null;
   const sideChatState = useAtomValue(sideChatShellAtom, sideChatTabState);
   const subagentsTabState =
     surface.kind !== "subagents" ||
@@ -1254,7 +1268,7 @@ function RightPanelTab(
             aria-pressed={props.active || props.selected}
             aria-label={
               tabActivityState === null
-                ? undefined
+                ? (queueAccessibleLabel ?? undefined)
                 : gt`${{ title }}, ${{ state: messages(SIDE_CHAT_STATE_LABELS[tabActivityState]) }}`
             }
             onPointerEnter={props.active ? undefined : () => preloadRightPanelSurface(surface.kind)}
@@ -1840,7 +1854,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       pullRequestStatusSeed={props.pullRequestStatusSeeds?.[surface.id]}
                       subagentsStatus={props.subagentsStatus}
                       coordinatorQueuesStatus={props.coordinatorQueuesStatus}
-                      coordinatorQueuesAttentionCount={props.coordinatorQueuesAttentionCount}
+                      coordinatorQueuesNeedsYouCount={props.coordinatorQueuesNeedsYouCount}
                       swarmWorkingCount={props.swarmWorkingCount}
                       ownsDesktopTitleBar={ownsDesktopTitleBar}
                       onActivate={onActivateTab}

@@ -1,6 +1,7 @@
-import type {
-  CoordinatorQueuesAggregateCounts,
-  CoordinatorQueuesEnvironmentSnapshot,
+import {
+  aggregateCoordinatorQueueCounts,
+  type CoordinatorQueuesAggregateCounts,
+  type CoordinatorQueuesEnvironmentSnapshot,
 } from "@deva/client-runtime/state/coordinator-queues";
 import {
   CoordinatorQueueConflictError,
@@ -109,12 +110,11 @@ export function needsYouPriorityVariant(
   }
 }
 
-export function waitStatusVariant(
-  status: CoordinatorWaitStatus,
-): "warning" | "success" | "secondary" {
+// An open wait is passive, so it never takes the warning or destructive colour (issue 152).
+export function waitStatusVariant(status: CoordinatorWaitStatus): "success" | "secondary" {
   switch (status) {
     case "open":
-      return "warning";
+      return "secondary";
     case "resolved":
       return "success";
     case "cancelled":
@@ -205,6 +205,29 @@ export function threadQueueTabStatus(
   return null;
 }
 
+export interface CoordinatorQueueBadges {
+  readonly needsYou: string | null;
+  readonly waits: string | null;
+}
+
+// Needs You renders red and waits render muted, so the two counts never share one badge.
+export function coordinatorQueueBadges(
+  counts: Pick<CoordinatorQueueCounts, "openNeedsYou" | "openWaits"> | null | undefined,
+): CoordinatorQueueBadges {
+  return {
+    needsYou: formatQueueBadgeCount(counts?.openNeedsYou ?? 0),
+    waits: formatQueueBadgeCount(counts?.openWaits ?? 0),
+  };
+}
+
+export function threadQueueTabDotTone(
+  status: CoordinatorQueuesTabStatus,
+): "urgent" | "muted" | null {
+  if (status === "needs_you") return "urgent";
+  if (status === "waiting") return "muted";
+  return null;
+}
+
 export function mergeScopedSnapshots(
   snapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>,
 ): {
@@ -213,17 +236,11 @@ export function mergeScopedSnapshots(
   readonly waits: ReadonlyArray<ScopedCoordinatorWaitItem>;
   readonly decisions: ReadonlyArray<ScopedCoordinatorDecisionItem>;
 } {
-  let openNeedsYou = 0;
-  let openWaits = 0;
-  let activeDecisions = 0;
   const needsYou: Array<ScopedCoordinatorNeedsYouItem> = [];
   const waits: Array<ScopedCoordinatorWaitItem> = [];
   const decisions: Array<ScopedCoordinatorDecisionItem> = [];
 
   for (const { environmentId, snapshot } of snapshots) {
-    openNeedsYou += snapshot.counts.openNeedsYou;
-    openWaits += snapshot.counts.openWaits;
-    activeDecisions += snapshot.counts.activeDecisions;
     for (const item of snapshot.needsYou) {
       needsYou.push({ environmentId, item });
     }
@@ -236,12 +253,7 @@ export function mergeScopedSnapshots(
   }
 
   return {
-    counts: {
-      openNeedsYou,
-      openWaits,
-      activeDecisions,
-      attentionTotal: openNeedsYou + openWaits,
-    },
+    counts: aggregateCoordinatorQueueCounts(snapshots),
     needsYou: sortNeedsYouItems(needsYou),
     waits: sortWaitItems(waits),
     decisions: sortDecisionItems(decisions),

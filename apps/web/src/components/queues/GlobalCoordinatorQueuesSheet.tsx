@@ -10,10 +10,12 @@ import {
 import { usePortalContainer } from "~/components/ui/portal-container";
 
 import { CoordinatorQueuesPanel } from "./CoordinatorQueuesPanel";
+import type { CoordinatorQueuesTab } from "./coordinatorQueues.logic";
 
 export function GlobalCoordinatorQueuesSheet(props: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  readonly initialTab?: CoordinatorQueuesTab | undefined;
 }) {
   // Ensures portal container context is resolved when rendered in a thread pop-out or main window.
   usePortalContainer();
@@ -32,7 +34,11 @@ export function GlobalCoordinatorQueuesSheet(props: {
           </SheetDescription>
         </SheetHeader>
         <div className="flex min-h-0 flex-1 flex-col">
-          <CoordinatorQueuesPanel onNavigateAway={() => props.onOpenChange(false)} />
+          <CoordinatorQueuesPanel
+            key={props.initialTab ?? "needs-you"}
+            initialTab={props.initialTab}
+            onNavigateAway={() => props.onOpenChange(false)}
+          />
         </div>
       </SheetPopup>
     </Sheet>

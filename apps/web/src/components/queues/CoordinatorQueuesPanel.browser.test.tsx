@@ -19,6 +19,7 @@ import {
 import { render } from "../../../test/render";
 import { AwayDigestDialog } from "./AwayNotificationsHost";
 import { CoordinatorQueuesPanel } from "./CoordinatorQueuesPanel";
+import { setCoordinatorQueuesSection } from "./coordinatorQueuesSectionStore";
 
 describe("CoordinatorQueuesPanel", () => {
   it("renders 3 tabs with live badge counts and handles explicit batch submission with in-flight disable", async () => {
@@ -190,6 +191,29 @@ describe("CoordinatorQueuesPanel", () => {
       status: "resolved",
       wakeOwner: true,
     });
+  });
+
+  it("opens on the section the section store holds, with a muted wait badge", async () => {
+    const envId = EnvironmentId.make("env-panel-initial-waits");
+    const threadId = ThreadId.make("thread-panel-initial-waits");
+    const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
+    using harness = createPanelTestHarness({ environmentId: envId, threadId, canOperate: true });
+    setCoordinatorQueuesSection(threadRef, "waiting-for");
+
+    await using screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+          <CoordinatorQueuesPanel threadRef={threadRef} />
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+
+    await expect.element(screen.getByText("Wait for PR #29 checks")).toBeVisible();
+    const waitingTab = screen.getByRole("button", { name: /Waiting For\s*2/ });
+    await expect.element(waitingTab).toHaveAttribute("aria-pressed", "true");
+    const waitBadge = waitingTab.element().querySelector('[data-slot="badge"]');
+    expect(waitBadge?.textContent).toBe("2");
+    expect(waitBadge?.outerHTML).not.toMatch(/destructive|warning/);
   });
 
   it("supports Made Decisions Override & Steer with expectedVersion and irreversible confirmation", async () => {
