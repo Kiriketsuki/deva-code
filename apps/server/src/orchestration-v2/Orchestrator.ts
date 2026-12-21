@@ -1239,6 +1239,19 @@ function worktreeSetupPending(
   );
 }
 
+function isClientUserMessage(
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    "createdBy" | "creationSource" | "scheduledTaskId"
+  >,
+) {
+  return (
+    message.createdBy === "user" &&
+    (message.creationSource === "web" || message.creationSource === "mobile") &&
+    message.scheduledTaskId === undefined
+  );
+}
+
 function nextQueuedRun(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
 ): OrchestrationV2Run | undefined {
@@ -3129,9 +3142,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId,
           modelSelection,
           options?.userStarted === true &&
-            queuedMessage.createdBy === "user" &&
-            (queuedMessage.creationSource === "web" || queuedMessage.creationSource === "mobile") &&
-            queuedMessage.scheduledTaskId === undefined &&
+            isClientUserMessage(queuedMessage) &&
             (yield* HumanSpendRequest),
           true,
         ).pipe(Effect.provideService(SpendStart, start));
@@ -9605,18 +9616,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.scheduledTaskId !== undefined ||
         (command.createdBy !== "user" &&
           (command.creationSource === "server" || command.creationSource === "provider")));
+    const sentByUserFromClient =
+      command.steerFollowUpOfRunId === undefined && isClientUserMessage(command);
+    const human = sentByUserFromClient && (yield* HumanSpendRequest);
+    const incomingMessage = { ...command, delegatedCompletion };
+    const bufferedNotification = isBufferedProviderNotification(incomingMessage);
     let steerWhenReadyRunId: RunId | undefined;
     if (dispatchMode.type === "steer_active") {
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
       const activeSelection = target?.modelSelection ?? modelSelection;
-      const denied = yield* checkSpend(
-        command.commandId,
-        command.threadId,
-        activeSelection,
-        false,
-        continuation,
-      );
+      const denied =
+        !bufferedNotification &&
+        (yield* checkSpend(
+          command.commandId,
+          command.threadId,
+          activeSelection,
+          human,
+          continuation,
+        ));
       if (denied) {
         dispatchMode = { type: "queue_after_active" };
       } else if (
@@ -9664,21 +9682,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "Broadcast requires an active steering target.",
       });
     }
-    const sentByUserFromClient =
-      command.steerFollowUpOfRunId === undefined &&
-      command.createdBy === "user" &&
-      (command.creationSource === "web" || command.creationSource === "mobile") &&
-      command.scheduledTaskId === undefined;
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
-      if (dispatchMode.type === "restart_active" || command.modelSelection !== undefined)
-        yield* checkSpend(
-          command.commandId,
-          command.threadId,
-          modelSelection,
-          dispatchMode.type === "restart_active" &&
-            sentByUserFromClient &&
-            (yield* HumanSpendRequest),
-        );
+      if (
+        !bufferedNotification &&
+        (dispatchMode.type === "restart_active" || command.modelSelection !== undefined)
+      )
+        yield* checkSpend(command.commandId, command.threadId, modelSelection, human);
       yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
       yield* dispatchSteerIntoRun({
         command,
@@ -9770,15 +9779,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (queueBehindRun !== undefined || pausedForHandheldCompaction) && startsOrQueuesRun;
     // An explicit pick queued ahead reaches the thread only when its run starts. A goal or
     // restart command that stops the active run goes first, so nothing queued applies before it.
-    // Buffered provider wakes drain output their own provider already produced.
-    const incomingMessage = { ...command, delegatedCompletion };
     // A message that names no model runs on the thread's pick when it starts, not a copy from now.
     const followsThreadSelection =
       command.modelSelection === undefined &&
       (command.scheduledTaskId !== undefined ||
-        (shouldQueue &&
-          !followsCurrentConversation(incomingMessage) &&
-          !isBufferedProviderNotification(incomingMessage)));
+        (shouldQueue && !followsCurrentConversation(incomingMessage) && !bufferedNotification));
     if (
       shouldQueue &&
       // A steer whose run ended keeps the thread's selection, as it did before it queued.
@@ -9787,7 +9792,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.modelSelection === undefined &&
       queuedRunStop === undefined &&
       !followsCurrentConversation(incomingMessage) &&
-      !isBufferedProviderNotification(incomingMessage)
+      !bufferedNotification
     ) {
       const tail = queueTailModelSelection(projection);
       // A queued run can name an instance removed from settings since; it fails when it starts.
@@ -9800,15 +9805,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Provider failure or usage limits re-hold the queue.
     const worktreeSetupUnresolved = worktreeSetupPending(projection);
 
+    // Human sends behind a busy run intentionally wait with visible budget status.
+    // Continuations also wait, but agents need a refusal before we accept their work.
     const waitForBudget =
       startsOrQueuesRun &&
-      !isBufferedProviderNotification(incomingMessage) &&
-      !shouldQueue &&
+      !bufferedNotification &&
+      (!shouldQueue || (!continuation && !human)) &&
       (yield* checkSpend(
         command.commandId,
         command.threadId,
         modelSelection,
-        !shouldQueue && sentByUserFromClient && (yield* HumanSpendRequest),
+        human,
         continuation,
       )) !== undefined;
     const heldRunsToRelease =
@@ -14294,14 +14301,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? null
         : parsedGoalCommand;
     const target = projection.runs.find((run) => run.id === command.targetRunId);
+    const human = isClientUserMessage(queuedMessage) && (yield* HumanSpendRequest);
     yield* checkSpend(
       command.commandId,
       command.threadId,
       target?.modelSelection ?? modelSelection,
-      false,
+      human,
     );
     if (target && !modelSelectionsEqual(target.modelSelection, modelSelection))
-      yield* checkSpend(command.commandId, command.threadId, modelSelection, false);
+      yield* checkSpend(command.commandId, command.threadId, modelSelection, human);
     const targetMessage = projection.messages.find(
       (message) => message.id === target?.userMessageId,
     );
@@ -15079,18 +15087,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Run ${command.runId} is not awaiting workspace preparation.`,
         });
       }
-      const { messages } = yield* loadProjectionForCommand(command, ["messages"], {
-        messageIds: [state.run.userMessageId],
-      });
-      const message = messages[0];
-      yield* checkSpend(
-        command.commandId,
-        command.threadId,
-        state.run.modelSelection,
-        message?.createdBy === "user" &&
-          message.scheduledTaskId === undefined &&
-          (message.creationSource === "web" || message.creationSource === "mobile"),
-      );
+      // Dispatch admitted this run. A later cap must not turn workspace setup into a failure.
       const now = yield* DateTime.now;
       const checkpointCwd = yield* resolveCheckpointCwd(
         projection.thread,
@@ -19865,7 +19862,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       committed.committed &&
       plan.effects.some(
         ({ request }) =>
-          request.type === "provider-turn.start" || request.type === "provider-turn.restart",
+          request.type === "provider-turn.start" ||
+          request.type === "provider-turn.restart" ||
+          request.type === "provider-turn.steer",
       )
     )
       start.consume?.();

@@ -160,6 +160,9 @@ function MoneyPanel({
           {notice ? <Text>{notice}</Text> : null}
         </View>
         {data.waitingForBudget ? <Text>{gt`Waiting for budget`}</Text> : null}
+        {writable && data.statuses.some((b) => b.blocked) ? (
+          <Text>{gt`The override applies to the next human message or “Send now” in this thread.`}</Text>
+        ) : null}
         {writable
           ? data.statuses
               .filter((b) => b.blocked)

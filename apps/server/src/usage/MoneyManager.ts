@@ -341,7 +341,10 @@ const make = Effect.gen(function* () {
       const used = result.statuses.filter(
         (b) => b.blocked && result.applies(b, thread, provider) && eligible.has(b.id),
       );
+      // A steer can check both the active and requested provider.
+      const previous = start.consume;
       start.consume = () => {
+        previous?.();
         for (const b of used) if (grants.get(b.id) === eligible.get(b.id)) grants.delete(b.id);
       };
     }

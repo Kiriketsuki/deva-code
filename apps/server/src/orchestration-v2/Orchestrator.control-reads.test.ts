@@ -3,6 +3,7 @@ import * as NodeSqlite from "node:sqlite";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   MessageId,
   EventId,
   ScheduledTaskId,
@@ -38,6 +39,10 @@ import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as Quiescence from "@deva/shared/Quiescence";
+import { checkpointWorkspace } from "@deva/provider-testing/replayWorkspace";
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+import * as EffectWorker from "./EffectWorker.ts";
 import { SpendStart } from "../usage/MoneyManager.ts";
 import * as MoneyTest from "../../testkit/MoneyManagerTestkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -245,6 +250,173 @@ it.effect.each([
       assert.notEqual(started?.queueHeld, true);
     }).pipe(Effect.provide(layer));
   }),
+);
+
+it.effect.each(["agent queue", "human steer", "human promotion", "buffered notification"] as const)(
+  "starts an admitted prepared run after the cap and checks %s on the busy thread",
+  (scenario) =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("budget-steering");
+      const provider = McpToolkitSupport.makeScriptedProviderAdapter({
+        instanceId,
+        driver: adapter.driver,
+        model: modelSelection.model,
+        cwd,
+        capabilities: CodexProviderCapabilities,
+        turns: [],
+      });
+      let blocked = false;
+      let grant = true;
+      const base = McpToolkitSupport.makeMcpTestBaseLayer({
+        name: "budget-steering",
+        adapterRegistry: ProviderAdapterRegistry.layerSingle(provider),
+      }).pipe(
+        Layer.provide(
+          MoneyTest.layer((_thread, _provider, _model, _operation, human) =>
+            Effect.gen(function* () {
+              if (!blocked) return undefined;
+              const start = yield* SpendStart;
+              if (!human || !grant || !start) return MoneyTest.exhausted;
+              start.consume = () => {
+                grant = false;
+              };
+              return undefined;
+            }),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const engine = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = ThreadId.make("thread:budget-steering");
+        const client = { createdBy: "user", creationSource: "web", threadId } as const;
+        yield* engine.dispatch({
+          ...client,
+          type: "thread.create",
+          commandId: CommandId.make("create"),
+          projectId: ProjectId.make("project:budget-steering"),
+          title: "Budget",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+        const message = {
+          ...client,
+          type: "message.dispatch",
+          commandId: CommandId.make("prepare"),
+          messageId: MessageId.make("prepare"),
+          text: "Review",
+          attachments: [],
+        } as const;
+        yield* engine.dispatch({
+          ...message,
+          dispatchMode: {
+            type: "defer_start",
+            workspaceStrategy: { type: "worktree", baseRef: "main" },
+          },
+        });
+        const prepared = (yield* engine.getThreadProjection(threadId)).runs[0]!;
+        assert.equal(prepared.status, "preparing");
+        blocked = true;
+        const sink = yield* EventSink.EventSinkV2;
+        const cursor = yield* sink.latestSequence();
+        yield* engine.dispatch({
+          type: "prepared-run.release",
+          commandId: CommandId.make("release"),
+          threadId,
+          runId: prepared.id,
+        });
+        yield* worker.drain();
+        yield* engine.streamDomainEventsFrom(cursor).pipe(
+          Stream.filter(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.runHead,
+        );
+        const active = yield* engine.getThreadProjection(threadId);
+        assert.equal(active.runs[0]?.status, "running");
+        if (scenario === "agent queue") {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const error = yield* Effect.flip(
+            mcp.sendToThread(
+              {
+                environmentId: EnvironmentId.make("env-local"),
+                requestNamespace: "budget-send",
+                thread: {
+                  threadId,
+                  providerSessionId: active.providerSessions[0]!.id,
+                  providerInstanceId: instanceId,
+                },
+                client: undefined,
+                capabilities: new Set(["orchestration"]),
+                issuedAt: 1,
+              },
+              { threadId, mode: "queue", message: "Follow up" },
+            ),
+          );
+          assert.equal(error.code, "budget_exhausted", error.message);
+          assert.deepEqual(error.budget, MoneyTest.exhausted);
+          assert.lengthOf((yield* engine.getThreadProjection(threadId)).runs, 1);
+          assert.isTrue(grant);
+          return;
+        }
+        const followUp = {
+          ...message,
+          commandId: CommandId.make("follow-up"),
+          messageId: MessageId.make("follow-up"),
+          modelSelection,
+          dispatchMode: { type: "steer_active", targetRunId: prepared.id },
+        } as const;
+        if (scenario === "buffered notification") {
+          yield* engine.dispatch({
+            ...followUp,
+            createdBy: "agent",
+            creationSource: "provider",
+            dispatchMode: { type: "queue_after_active" },
+            notification: {
+              source: { kind: "delegated_task", taskIds: [NodeId.make("child")] },
+              outcome: "updated",
+              summary: "Buffered output",
+            },
+          });
+          assert.isTrue(grant);
+        } else if (scenario === "human promotion") {
+          yield* engine
+            .dispatch({ ...followUp, dispatchMode: { type: "queue_after_active" } })
+            .pipe(Effect.provideService(Orchestrator.HumanSpendRequest, true));
+          const queued = (yield* engine.getThreadProjection(threadId)).runs.find(
+            (run) => run.status === "queued",
+          )!;
+          assert.isTrue(grant);
+          const promote = {
+            type: "queued-message.promote-to-steer",
+            commandId: CommandId.make("promote"),
+            threadId,
+            queuedRunId: queued.id,
+            targetRunId: prepared.id,
+          } as const;
+          assert.deepInclude(yield* Effect.flip(engine.dispatch(promote)), {
+            budget: MoneyTest.exhausted,
+          });
+          yield* engine
+            .dispatch(promote)
+            .pipe(Effect.provideService(Orchestrator.HumanSpendRequest, true));
+          assert.isFalse(grant);
+        } else {
+          assert.deepInclude(yield* Effect.flip(engine.dispatch(followUp)), {
+            budget: MoneyTest.exhausted,
+          });
+          yield* engine
+            .dispatch(followUp)
+            .pipe(Effect.provideService(Orchestrator.HumanSpendRequest, true));
+          assert.isFalse(grant);
+        }
+        const result = yield* engine.getThreadProjection(threadId);
+        assert.equal(result.messages.find((m) => m.id === followUp.messageId)?.runId, prepared.id);
+      }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provideMerge(base))));
+    }),
 );
 
 it.effect("drains a budget queue on run end after a top-up during an active run", () =>

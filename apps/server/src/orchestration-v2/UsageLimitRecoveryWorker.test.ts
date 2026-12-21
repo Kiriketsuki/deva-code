@@ -55,7 +55,7 @@ import {
 } from "./quotaRecovery.testkit.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
-it.effect("idle sweeps skip SQL until the next wake time or a relevant event", () =>
+it.effect("idle sweeps skip SQL and resume queues on budget resets or pricing edits", () =>
   Effect.gen(function* () {
     const startMs = Date.parse("2026-07-01T09:00:00.000Z");
     yield* TestClock.setTime(startMs);
@@ -168,6 +168,28 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
       yield* TestClock.adjust("5 seconds");
       // A streaming item does not wake the worker; the failed run does on the 95s tick.
       assert.equal(yield* Queue.take(queries), 95_000);
+      const preferences = yield* ServerSettings.ServerSettingsService;
+      yield* preferences.updateSettings({ snoozeLimitedThreads: true });
+      yield* TestClock.adjust("5 seconds");
+      assert.deepEqual(resets, [0, 45_000]);
+      for (const edit of [
+        { usageModelAliases: { alias: "priced" } },
+        {
+          usagePriceOverrides: {
+            priced: { inputCostPerMillionTokens: 1, outputCostPerMillionTokens: 2 },
+          },
+        },
+        {
+          providerInstances: {
+            [ProviderInstanceId.make("pi")]: { driver: ProviderDriverKind.make("pi"), config: {} },
+          },
+        },
+        { spendBudgets: [] },
+      ] as const) {
+        yield* preferences.updateSettings(edit);
+        yield* TestClock.adjust("5 seconds");
+      }
+      assert.deepEqual(resets, [0, 45_000, 105_000, 110_000, 115_000, 120_000]);
     }).pipe(Effect.provide(workerDeps));
   }),
 );

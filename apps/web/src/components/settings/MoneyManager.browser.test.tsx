@@ -55,6 +55,9 @@ it("allows a human to grant one turn only when settings are writable", async () 
   expect(screen.container.textContent).toContain("Waiting for budget");
   expect(screen.container.textContent).not.toContain("Allow one human turn");
   await screen.rerender(panel(true, true));
+  expect(screen.container.textContent).toContain(
+    "The override applies to the next human message or “Send now” in this thread.",
+  );
   await screen.locator.getByRole("button", { name: "Allow one human turn" }).click();
   expect(save).toHaveBeenCalledWith({
     type: "override",
