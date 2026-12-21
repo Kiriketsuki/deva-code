@@ -83,6 +83,22 @@ const ownerWithGrant = (threadId: ThreadId) =>
   );
 
 describe("escalation guard", () => {
+  it.effect("reserves standing authority raises for the user and allows agent reductions", () =>
+    provide(
+      Effect.gen(function* () {
+        const self = agent(WORKER);
+        for (const standingAuthority of ["act-and-log", "autonomous"] as const) {
+          const input = { threadId: WORKER, standingAuthority };
+          const error = yield* Effect.flip(update(input, self));
+          assert.strictEqual(error._tag, "ThreadConstitutionEscalationForbiddenError");
+          assert.strictEqual((yield* update(input, USER)).standingAuthority, standingAuthority);
+        }
+        const lowered = yield* update({ threadId: WORKER, standingAuthority: "ask-first" }, self);
+        assert.strictEqual(lowered.standingAuthority, "ask-first");
+      }),
+    ),
+  );
+
   it.effect("blocks every agent escalation path", () =>
     provide(
       Effect.gen(function* () {

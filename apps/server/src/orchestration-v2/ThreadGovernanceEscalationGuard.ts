@@ -126,6 +126,8 @@ function grantEscalations(
   return reasons;
 }
 
+const standingRank = { "ask-first": 0, "act-and-log": 1, autonomous: 2 };
+
 /**
  * Lists every way `next` widens the authority of `current`. Narrowing changes and THREAD.md edits
  * produce no reason.
@@ -136,6 +138,10 @@ function findConstitutionEscalations(
   sources: ThreadRolePromptSources,
 ): ReadonlyArray<string> {
   return [
+    ...(standingRank[next.standingAuthority ?? "ask-first"] >
+    standingRank[current.standingAuthority ?? "ask-first"]
+      ? ["raised standing authority"]
+      : []),
     ...roleEscalations(current, next, sources),
     ...stakeholderEscalations(current.stakeholders, next.stakeholders),
     ...grantEscalations(current.mainMergeGrant, next.mainMergeGrant),
