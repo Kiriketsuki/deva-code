@@ -94,6 +94,7 @@ import { scopeProjectRef } from "@deva/client-runtime/environment";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { CompactionMeter } from "./CompactionMeter";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import {
   ComposerAttachmentStrip,
@@ -178,6 +179,10 @@ export interface ThreadComposerProps {
   readonly onPinDraftSkill?: (skillName: string) => void;
   readonly disableKeepJitSkill?: boolean;
   readonly reportedModelSelection?: ModelSelection | null;
+  readonly compactionProximity?:
+    | import("@deva/client-runtime/state/compaction-proximity").CompactionProximity
+    | undefined;
+  readonly canCompactNow?: boolean;
   readonly hasCompactableConversation: boolean;
   /** Set while the next send compacts the thread first. */
   readonly compactBeforeSend?: {
@@ -1312,6 +1317,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 >
                   {templateControl}
                   {compactControl}
+                  {props.compactionProximity && !props.isDraft ? (
+                    <CompactionMeter
+                      key={props.selectedThread.id}
+                      proximity={props.compactionProximity}
+                      environmentId={props.environmentId}
+                      threadId={props.selectedThread.id}
+                      canStart={props.canCompactNow === true && props.hasCompactableConversation}
+                    />
+                  ) : null}
                   {modelControl}
                 </Animated.View>
                 {showStopAction ? (

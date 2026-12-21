@@ -1,3 +1,7 @@
+import {
+  compactionMarkersByRow,
+  type CompactionApproachMarker,
+} from "@deva/client-runtime/state/compaction-proximity";
 import * as DateTime from "effect/DateTime";
 import { type M, mSource, msg, plural, part } from "gt-react";
 import {
@@ -592,7 +596,29 @@ function timelineEntryHistoryOrdinal(entry: TimelineEntry | undefined): number |
   return entry?.historyOrdinal;
 }
 
+export function insertCompactionApproachRows(
+  rows: MessagesTimelineRow[],
+  markers?: readonly CompactionApproachMarker[],
+) {
+  if (!markers?.length) return rows;
+  const anchors = compactionMarkersByRow(rows, markers, timelineRowHistoryEndOrdinal);
+  if (!anchors.size) return rows;
+  const result: MessagesTimelineRow[] = [];
+  for (const [index, row] of rows.entries()) {
+    result.push(row);
+    const marker = anchors.get(index);
+    if (marker)
+      result.push({
+        kind: "approaching-compaction",
+        id: `approaching-compaction:${marker.turnId}`,
+        createdAt: marker.createdAt,
+      });
+  }
+  return result;
+}
+
 type MessagesTimelineRowContent =
+  | { kind: "approaching-compaction"; id: string; createdAt: string }
   | {
       kind: "worktree-setup";
       id: string;
@@ -684,6 +710,7 @@ type MessagesTimelineRowContent =
       id: string;
       createdAt: string;
       label: string;
+      summary?: string;
       tokenCounts: ReturnType<typeof contextCompactionTokenCounts>;
       active: boolean;
       /** Replaces "Context compacted" when T3 Code compacted without being asked. */
@@ -2487,6 +2514,7 @@ export function deriveMessagesTimelineRows(
         historyEndOrdinal: timelineEntryHistoryOrdinal(timelineEntry),
         ...(title ? { title } : {}),
         ...(compacted ? { compacted: true } : {}),
+        ...(compacted && compaction.summary?.trim() ? { summary: compaction.summary.trim() } : {}),
         ...(failed ? { failed: true } : {}),
         ...(failure ? { failure } : {}),
         createdAt: timelineEntry.createdAt,
@@ -3337,11 +3365,17 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       );
     }
 
+    case "approaching-compaction":
+      return a.createdAt === b.createdAt;
     case "context-compaction": {
       const bc = b as typeof a;
       return (
         a.createdAt === bc.createdAt &&
         a.label === bc.label &&
+        a.summary === bc.summary &&
+        a.compacted === bc.compacted &&
+        a.tokenCounts?.before === bc.tokenCounts?.before &&
+        a.tokenCounts?.after === bc.tokenCounts?.after &&
         a.active === bc.active &&
         a.title === bc.title &&
         a.failed === bc.failed &&

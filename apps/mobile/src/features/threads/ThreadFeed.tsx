@@ -1,3 +1,7 @@
+import {
+  compactionMarkersByRow,
+  type CompactionApproachMarker,
+} from "@deva/client-runtime/state/compaction-proximity";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
@@ -33,6 +37,7 @@ import {
 } from "../../lib/enrichedLinkPresentation";
 import { formatProviderSkillDisplayName } from "@deva/shared/inlineSkills";
 import {
+  CompactionDivider,
   ThreadContextDivider,
   ThreadStatusLine,
   type ThreadStatusLineModel,
@@ -62,7 +67,6 @@ import { useViewabilityAmount, type LegendListRef } from "@legendapp/list/react-
 import { scopeThreadRef } from "@deva/client-runtime/environment";
 import type { HandoffEndpoints } from "@deva/client-runtime/handoff";
 import {
-  IDLE_COMPACTING_LABELS,
   fileQuotePreview,
   resolveUserMessageFileCards,
   resolveUserMessagePresentation,
@@ -73,8 +77,6 @@ import { canForkProjectedAssistantItem } from "@deva/client-runtime/state/thread
 import type { WorkflowOpening } from "@deva/client-runtime/state/subagentRuntime";
 import {
   AuthFilesystemReadScope,
-  idleCompactionOf,
-  isOrchestrationV2WorkActive,
   type OrchestrationMessageContext,
   type ReviewCommentContextRecord,
   type ThreadId,
@@ -120,7 +122,6 @@ import {
 import { classifyMarkdownImageSource } from "@deva/client-runtime/markdown-images";
 import { markdownImageSizeKey } from "@deva/shared/markdownLinks";
 import {
-  contextCompactionTokenCounts,
   resolveViewedImageAsset,
   viewedImageMarkdownSource,
 } from "@deva/client-runtime/work-log/presentation";
@@ -448,6 +449,7 @@ export interface ThreadFeedHistoryControls {
 }
 
 export interface ThreadFeedProps {
+  readonly approachMarkers?: readonly CompactionApproachMarker[] | undefined;
   readonly childThreadInputs?: ThreadFeedDisplay["childThreadInputs"];
   readonly onOpenAgents?: (() => void) | undefined;
   /** The cached messages can be out of date while the thread checks in; they dim until it is current. */
@@ -1900,31 +1902,6 @@ function ThreadAutomationMessageRow(props: {
   );
 }
 
-/** Leads with why T3 Code compacted, when it did so without being asked. */
-function compactionLabel(
-  label: string,
-  title: string | undefined,
-  item: OrchestrationV2ProjectedTurnItem["item"],
-  m: ReturnType<typeof useMessages>,
-  locale: string,
-) {
-  const compacted =
-    item.type === "compaction" &&
-    item.status !== "failed" &&
-    item.status !== "cancelled" &&
-    item.status !== "interrupted" &&
-    !isOrchestrationV2WorkActive(item.status);
-  const tokens = compacted ? contextCompactionTokenCounts(item, locale) : null;
-  const text =
-    title === undefined || !compacted
-      ? label
-      : tokens
-        ? m(msg`${{ title }} ${{ before: tokens.before }} → ${{ after: tokens.after }} tokens`)
-        : title;
-  // Non-breaking spaces keep "549K → 16.8K tokens" on one line when the label wraps.
-  return text.replace(/ (→|tokens)/g, "\u00A0$1").replace(/→ /g, "→\u00A0");
-}
-
 function RunFoldWorking(props: {
   environmentId: EnvironmentId;
   startedAt: string;
@@ -2496,23 +2473,16 @@ function renderFeedEntry(
       entry.runId === props.unsettledTurnId &&
       item.status === "running";
     const labels = props.compactionLabelsByEntryId.get(entry.id);
-    const failure =
-      item.type === "compaction" && item.status === "failed" ? item.summary?.trim() : undefined;
+    if (item.type !== "compaction") return null;
     return (
-      <ThreadContextDivider
-        label={
-          failure
-            ? `${label} · ${failure}`
-            : active && labels
-              ? labels.compacting
-              : compactionLabel(label, labels?.title, item, m, props.locale)
-        }
-        icon={
-          item.status === "failed" ? "exclamationmark.circle" : "arrow.down.right.and.arrow.up.left"
-        }
-        iconColor={iconSubtleColor}
+      <CompactionDivider
+        key={entry.id}
+        label={label}
+        title={labels?.title}
         active={active}
-        failed={item.status === "failed"}
+        item={item}
+        iconColor={iconSubtleColor}
+        locale={props.locale}
       />
     );
   }
@@ -2565,19 +2535,12 @@ function renderFeedEntry(
     if (isCompactionCommandFeedEntry(entry)) {
       // Stands in for the compaction item until the provider reports it.
       const active = props.unsettledTurnId !== null && message.runId === props.unsettledTurnId;
-      const reason = idleCompactionOf(message);
+
       return (
         <ThreadContextDivider
-          label={
-            !active
-              ? m(msg("Context compaction"))
-              : reason === undefined
-                ? m(msg("Compacting context"))
-                : props.m(IDLE_COMPACTING_LABELS[reason])
-          }
+          label={!active ? m(msg("Context compaction")) : m(msg("Compacting context..."))}
           icon="arrow.down.right.and.arrow.up.left"
           iconColor={iconSubtleColor}
-          active={active}
         />
       );
     }
@@ -4404,13 +4367,20 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     workflowOpeningMessageId: workflowOpening?.messageId,
     setupAnchorIndex: props.worktreeSetup || props.preparingWorktree ? setupAnchorIndex : undefined,
   });
+  const approachRows = compactionMarkersByRow(groupedFeed, props.approachMarkers, (row) =>
+    row.type === "pending-fold" ? undefined : feedEntryHistoryEndOrdinal(row),
+  );
+  const approachIds = new Set([...approachRows.keys()].map((index) => groupedFeed[index]!.id));
   const gapSeamsByRow = historyGapSeamsByRow(
     props.historyControls?.gaps,
     groupedFeed,
     (row) => (row.type === "pending-fold" ? undefined : feedEntryHistoryEndOrdinal(row)),
     (row) => (row.type === "run-fold" && !row.expanded ? row.runId : undefined),
   );
-  const gapRowsKey = gapSeamsByRow.size === 0 ? "" : JSON.stringify([...gapSeamsByRow]);
+  const gapRowsKey =
+    gapSeamsByRow.size === 0 && approachIds.size === 0
+      ? ""
+      : JSON.stringify([[...gapSeamsByRow], [...approachIds]]);
   const historyLoading = props.historyControls?.loading ?? false;
   const listExtraData = {
     appearance: listAppearanceData,
@@ -4946,7 +4916,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // estimatedItemSize tall, and scrolling up through unmeasured content
   // corrects each row's height as it mounts — the feed visibly jumps.
   const getFixedItemSize = (entry: ThreadFeedRow) => {
-    if (gapSeamsByRow.has(entry.id)) return undefined;
+    if (approachIds.has(entry.id) || gapSeamsByRow.has(entry.id)) return undefined;
     if (entry.type === "pending-fold") {
       return workRowSizing.fixedRowHeight === undefined
         ? undefined
@@ -5155,6 +5125,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             workspaceRoot: props.workspaceRoot,
             workflowOpening,
           })}
+          {approachIds.has(info.item.id) ? (
+            <ThreadContextDivider
+              label={m(msg("Approaching compaction"))}
+              icon="arrow.down.right.and.arrow.up.left"
+              iconColor={iconSubtleColor}
+            />
+          ) : null}
           {props.worktreeSetup && info.index === setupAnchorIndex ? (
             <WorktreeSetupCard
               key={props.threadId}

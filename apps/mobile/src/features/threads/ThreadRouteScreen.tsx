@@ -104,6 +104,15 @@ import {
   resolvePreferredThreadWorktreePath,
   stagePendingTerminalLaunch,
 } from "../terminal/terminalLaunchContext";
+import {
+  deriveCompactionProximity,
+  deriveCompactionApproachMarkers,
+} from "@deva/client-runtime/state/compaction-proximity";
+import {
+  deriveLatestContextWindowSnapshot,
+  keptProviderTurns,
+  latestProviderTurnTokenUsage,
+} from "@deva/client-runtime/state/context-window";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreen";
 import { ThreadScreenBinding, ThreadScreenFallback, ThreadScreenHost } from "./ThreadScreenHost";
 import { draftRouteIdentity } from "./thread-route-state";
@@ -1680,6 +1689,34 @@ function ThreadRouteContent(
     selectedThreadDetail.runs.findLast((run) => run.workspacePreparation !== undefined)
       ?.workspacePreparation?.type === "worktree";
   const serverConfig = routeEnvironmentRuntime?.serverConfig ?? null;
+  const providerThread = selectedThreadDetail?.providerThreads.find(
+    (thread) => thread.id === selectedThreadDetail.thread.activeProviderThreadId,
+  );
+  const compactionSettings = serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS;
+  const compactionPolicy = {
+    enabled: compactionSettings.handheldCompactionEnabled,
+    thresholdRatio: compactionSettings.handheldCompactionThresholdRatio,
+    driverKind: providerThread?.driver ?? swarmThreadDriver,
+  };
+  const contextWindow = selectedThreadDetail
+    ? deriveLatestContextWindowSnapshot(
+        selectedThreadDetail.visibleTurnItems,
+        latestProviderTurnTokenUsage(
+          keptProviderTurns(selectedThreadDetail),
+          selectedThreadDetail,
+          providerThread,
+        ),
+        providerThread,
+      )
+    : null;
+  const compactionProximity = deriveCompactionProximity(
+    contextWindow,
+    compactionPolicy,
+    handheldCompactionSession?.usage,
+  );
+  const approachMarkers = selectedThreadDetail
+    ? deriveCompactionApproachMarkers(selectedThreadDetail, compactionPolicy)
+    : [];
   return (
     <>
       {inspectorHeader}
@@ -1748,6 +1785,8 @@ function ThreadRouteContent(
             : composer.activeWorkStartedAt
         }
         isCompacting={composer.isCompacting}
+        compactionProximity={compactionProximity}
+        approachMarkers={approachMarkers}
         compactBeforeSend={composer.compactBeforeSend}
         runlessWorkActive={composer.runlessWorkActive}
         extensionStatuses={composer.extensionStatuses}

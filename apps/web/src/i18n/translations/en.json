@@ -3167,6 +3167,9 @@
   "0c2ec130fcde3ee4": [["host"], " sent an incompatible server configuration."],
   "e64a058cde21bcdc": "Update the client and server to compatible versions.",
   "2682ac8c9cb59733": "Upload failed. Tap to retry.",
+  "74c77172838a6f9e": "Handheld compaction",
+  "dfa65f5c2fd8844f": "Automatic compaction",
+  "d9870cd0827549fd": "Model window",
   "e8e07f50232cd188": "0 bytes",
   "355422b3b11276a5": [["size"], " KB"],
   "afdd4f7405c2b82b": [["size"], " MB"],
@@ -10048,43 +10051,19 @@
   "06eaa31e4413f4f0": "Open parent thread",
   "54667f9a590bed16": "Load earlier turns",
   "95e434270986b514": "Loading earlier turns…",
-  "c8b554791f39f200": [["title"], " ", ["before"], " → ", ["after"], " tokens"],
   "be8f34b3eb795bd9": "Couldn't load work. Click to retry.",
   "af6bc7ae73374c91": "Loading work history",
   "015a485547489ae6": "No messages yet",
   "70267e0b78c1df51": "Send a message to start the conversation.",
-  "8c2d81e40e6a8454": [
+  "1023d9f294ea35fa": "Approaching compaction",
+  "97171212de2d9263": [
     {
       "i": 1,
       "v": "v"
     },
-    " ",
+    " → ",
     {
       "i": 2,
-      "v": "v"
-    },
-    {
-      "t": "ArrowRightIcon",
-      "i": 3
-    },
-    {
-      "i": 4,
-      "v": "v"
-    },
-    " tokens"
-  ],
-  "1ef62b9636671aea": [
-    "Context compacted ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    {
-      "t": "ArrowRightIcon",
-      "i": 2
-    },
-    {
-      "i": 3,
       "v": "v"
     },
     " tokens"
@@ -10671,6 +10650,9 @@
   "6db1a671fe0d556c": "Machine load",
   "a249c54a2e2de3b4": "CPU",
   "15166c1be00d83be": "Unavailable",
+  "8bbc1996c7e665b1": "Threshold",
+  "180a160f89d51b43": "Source",
+  "353f06a88a38cba6": "Compact now",
   "9086c514bf648d6b": [
     [
       "count",
@@ -11312,6 +11294,7 @@
     ". Show setup progress."
   ],
   "ff6edf13509031be": "Setting up worktree…",
+  "a673940385804e02": "Compacting context...",
   "eb06160a98c4dd18": [
     "Working for ",
     {
@@ -11321,14 +11304,6 @@
   ],
   "90e4f528f3f30fc2": "Working...",
   "6f4b0e797341e214": "Background setup",
-  "e81927b01b8b505c": [
-    "Compacting for ",
-    {
-      "t": "WorkingTimer",
-      "i": 1
-    }
-  ],
-  "e9b38212eb281365": "Compacting…",
   "a78b9776c0784943": "Agent",
   "4a6f2a7f22f6edd4": "Effort",
   "2021121537d174f1": "Reasoning effort",
@@ -11458,6 +11433,9 @@
   "8b12cec191057d09": "The selected text is still saved in your citation.",
   "0114626b2f60c7b9": ["Compacts automatically at about ", ["tokens"], " tokens."],
   "6aa6204471bcf63b": "Context compacts automatically when needed.",
+  "226e6dede7d032c9": "Context usage not reported by this provider",
+  "b8995a7504d41b97": ["Context usage at ", ["percent"], "% of threshold"],
+  "a80e8d7f1b036d9c": "Tokens used",
   "599230b637e5b1a8": "Waiting for the server before file attachments can send",
   "68c7c2b2ff49a6a3": "This server does not accept file attachments right now. Remove the files to send.",
   "4de003568e8815a2": "Checking machine resources",
@@ -23326,6 +23304,7 @@
   "e49e4b1059a2797c": "scroll position anchor jump bottom end last message reply start reading",
   "f2e105ed82b1ed6f": "Loading skipped items…",
   "6b499328e2821246": "Load skipped items",
+  "7748c2ceb28c823d": "Compacting context...",
   "8e13d7c081a05ceb": "Edit group",
   "6e2bc642c17e5d14": "Remove icon",
   "69d1141bccec3edb": "Edit group",

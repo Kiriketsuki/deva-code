@@ -250,7 +250,7 @@ import {
 } from "./ThreadComposer";
 import { GovernanceMergeApprovalCard } from "./GovernanceMergeApprovalCard";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
-import { ThreadFeed, type ThreadFeedHistoryControls } from "./ThreadFeed";
+import { ThreadFeed, type ThreadFeedProps, type ThreadFeedHistoryControls } from "./ThreadFeed";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
 import { useThreadHasSubagents, useThreadTurnSubagents } from "./ThreadAgentsSheet";
 import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
@@ -305,6 +305,8 @@ export interface ThreadDetailScreenProps {
   readonly extensionStatuses?: NonNullable<OrchestrationV2ProviderSession["extensionStatuses"]>;
   readonly isCompacting: boolean;
   /** Set while the next send compacts the thread first. */
+  readonly approachMarkers?: ThreadFeedProps["approachMarkers"];
+  readonly compactionProximity?: ThreadComposerProps["compactionProximity"];
   readonly compactBeforeSend?: ThreadComposerProps["compactBeforeSend"];
   readonly creationState:
     | {
@@ -1742,6 +1744,7 @@ function ThreadDetailBody(
   };
 
   const feedProps = {
+    approachMarkers: props.approachMarkers,
     toolCallVisibility,
     windowsHost: props.serverConfig?.environment.platform.os === "windows",
     environmentId: props.environmentId,
@@ -2235,6 +2238,12 @@ function ThreadDetailBody(
                         threadToolOverrides={props.threadToolOverrides}
                         onPinDraftSkill={props.draftMode?.onPinSkill}
                         disableKeepJitSkill={!props.draftMode && props.creationState !== null}
+                        compactionProximity={props.compactionProximity}
+                        canCompactNow={
+                          freshSessionAvailable &&
+                          handheldCompactionSession === null &&
+                          !props.isCompacting
+                        }
                         compactBeforeSend={props.compactBeforeSend ?? null}
                         hasCompactableConversation={
                           hasCompactableConversation && !props.isCompacting

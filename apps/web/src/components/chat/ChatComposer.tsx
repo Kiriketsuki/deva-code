@@ -523,6 +523,10 @@ export interface ChatComposerProps {
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   onFreshSession?: (() => void) | undefined;
   /** Starts handheld pre-compaction and opens the checklist sheet; absent where `/reseed` is unavailable. */
+  compactionProximity?:
+    | import("@deva/client-runtime/state/compaction-proximity").CompactionProximity
+    | undefined;
+  canCompactNow?: boolean;
   onHandheldCompaction?: (() => void) | undefined;
   environmentUnavailable: {
     readonly label: string;
@@ -2993,6 +2997,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         </Button>
       ) : null}
       <ComposerControlsBar
+        compactionProximity={props.compactionProximity}
+        onCompactNow={props.canCompactNow ? props.onHandheldCompaction : undefined}
         environmentId={environmentId}
         workspaceCwd={gitCwd}
         routeKind={typeof composerDraftTarget === "string" ? "draft" : routeKind}
