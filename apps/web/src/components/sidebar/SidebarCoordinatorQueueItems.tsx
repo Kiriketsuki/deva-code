@@ -58,7 +58,7 @@ export function SidebarCoordinatorQueueItems({
               <span
                 aria-hidden
                 data-slot="coordinator-waits-badge"
-                className="absolute -right-0.5 -top-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-muted px-1 text-3xs font-medium leading-4 text-muted-foreground tabular-nums ring-2 ring-sidebar"
+                className="absolute -right-0.5 -top-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-secondary px-1 text-3xs font-medium leading-4 text-secondary-foreground tabular-nums ring-2 ring-sidebar"
               >
                 {badges.waits}
               </span>
