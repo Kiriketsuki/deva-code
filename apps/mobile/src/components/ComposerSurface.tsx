@@ -172,22 +172,26 @@ export function ComposerSurface(props: {
   readonly paddingVertical: number;
   readonly tone?: "warning";
 }) {
-  const { themeId } = useAppearancePreferences();
+  const { themeId, mobileLook } = useAppearancePreferences();
+  const atlas = mobileLook === "atlas";
+  const radius = atlas ? 22 : 15;
   const warning = props.tone === "warning";
   const rim = !warning && themeId === DEFAULT_MOBILE_THEME_ID;
   return (
     <View
       className={warning ? "bg-warning-border" : "bg-border"}
       style={{
-        borderRadius: 15,
+        borderRadius: radius,
         overflow: "hidden",
-        experimental_backgroundImage: rim ? CHRYSAKI_BORDER : undefined,
+        experimental_backgroundImage: rim
+          ? CHRYSAKI_BORDER[atlas ? "atlas" : "dispatch"]
+          : undefined,
       }}
     >
       <View
         className={warning ? "bg-warning" : rim ? "bg-card" : "bg-grouped-card"}
         style={{
-          borderRadius: 14,
+          borderRadius: radius - 1,
           margin: 1,
           paddingVertical: props.paddingVertical,
           overflow: "hidden",

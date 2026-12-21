@@ -3,6 +3,7 @@ import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@deva/co
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildHomeProjectScopes } from "./homeThreadList";
+import { buildNexus, initialNexusPosition, nexusFrame, showNexusParent } from "./nexus.logic";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import { buildThreadListItems } from "../threads/threadList";
 
@@ -140,5 +141,60 @@ describe("home project scopes", () => {
         projectGroupingMode: "repository",
       }),
     ).toHaveLength(2);
+  });
+});
+
+describe("Nexus navigation", () => {
+  const node = (id: string, parent?: string, environment = "local") =>
+    makeThread({
+      id: ThreadId.make(id),
+      environmentId: EnvironmentId.make(environment),
+      projectId: ProjectId.make("project"),
+      title: id,
+      hierarchyParentThreadId: parent ? ThreadId.make(parent) : null,
+    });
+
+  it("keeps missing parents separate from another environment with the same thread id", () => {
+    const owner = node("owner");
+    const local = node("worker", "owner");
+    const remote = node("worker", "owner", "remote");
+    const index = buildNexus([[owner], [local, remote]]);
+    const frame = nexusFrame(index, initialNexusPosition(index));
+    expect(frame.points.map(({ node }) => node.thread)).toEqual([owner, local]);
+    const roots = nexusFrame(index, showNexusParent(index, frame.branch!));
+    expect(roots.points.map(({ node }) => node.thread)).toEqual([owner, remote]);
+    expect(roots.selected?.thread).toBe(owner);
+  });
+
+  it("finds the right page when returning from a deep branch and clamps after a refresh", () => {
+    const owner = node("owner");
+    const workers = Array.from({ length: 1000 }, (_, i) => node(`worker-${i}`, "owner"));
+    const leaf = node("leaf", "worker-999");
+    const index = buildNexus([[owner], workers, [leaf]]);
+    const last = Array.from(index.nodesByKey.values()).find(
+      ({ thread }) => thread === workers[999],
+    )!;
+    const position = showNexusParent(index, last);
+    const frame = nexusFrame(index, position);
+    expect(frame.page).toBe(333);
+    expect(frame.selected?.thread).toBe(workers[999]);
+    expect(frame.points.map(({ node }) => node.thread)).toEqual([owner, workers[999], leaf]);
+    const updated = nexusFrame(buildNexus([[owner], workers.slice(0, 2)]), position);
+    expect(updated.page).toBe(0);
+    expect(updated.selected?.thread).toBe(owner);
+    expect(nexusFrame(buildNexus([]), position).points).toEqual([]);
+  });
+
+  it("shows roots once after a reporting loop and never draws a partial third row", () => {
+    const cycle = buildNexus([[node("one", "two"), node("two", "one")]]);
+    const loop = nexusFrame(cycle, initialNexusPosition(cycle));
+    expect(loop.points).toHaveLength(2);
+    expect(loop.branch?.threadKey).toBe(cycle.brokenCycleKeys[0]);
+    const index = buildNexus([
+      [node("owner"), node("lead", "owner")],
+      Array.from({ length: 10 }, (_, i) => node(`worker-${i}`, "lead")),
+    ]);
+    const frame = nexusFrame(index, initialNexusPosition(index));
+    expect(frame.points.map(({ node }) => node.thread.title)).toEqual(["owner", "lead"]);
   });
 });

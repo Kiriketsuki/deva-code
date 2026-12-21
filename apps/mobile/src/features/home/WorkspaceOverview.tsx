@@ -1,39 +1,102 @@
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
 import { useGT } from "gt-react-native";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { Dispatch } from "./Dispatch";
+import { Nexus } from "./Nexus";
 import { summarizeWorkspace, type WorkspaceSections } from "./workspaceOverview.logic";
 
-export function WorkspaceOverview(props: {
+interface WorkspaceOverviewProps {
   readonly sections: WorkspaceSections;
   readonly compact: boolean;
   readonly onOpen: (thread: EnvironmentThreadShell) => void;
   readonly onCreate: () => void;
-}) {
+}
+
+export function WorkspaceOverview(props: WorkspaceOverviewProps) {
+  const { mobileLook } = useAppearancePreferences();
+  return <WorkspaceViews key={mobileLook} {...props} atlas={mobileLook === "atlas"} />;
+}
+
+function WorkspaceViews(props: WorkspaceOverviewProps & { readonly atlas: boolean }) {
   const gt = useGT();
+  const [map, setMap] = useState(props.atlas);
   const summary = useMemo(() => summarizeWorkspace(props.sections), [props.sections]);
   if (summary.count === 0) return null;
   return (
     <View className={props.compact ? "px-3" : "px-5"}>
-      <Dispatch summary={summary} onOpen={props.onOpen} compact={props.compact} />
+      {!map ? <Dispatch summary={summary} onOpen={props.onOpen} compact={props.compact} /> : null}
       <View className="min-h-14 flex-row flex-wrap items-center justify-between gap-2">
-        <View className="flex-row flex-wrap items-center gap-2">
-          <Text
-            accessibilityRole="header"
-            textRole="title"
-            className="font-t3-semibold tracking-tight"
+        <View accessibilityRole="tablist" className="flex-row items-center gap-1">
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityState={{ selected: !map }}
+            accessibilityLabel={gt`Threads`}
+            accessibilityHint={
+              map && summary.decisions.length > 0
+                ? gt`Needs you · ${{ count: summary.decisions.length }}`
+                : undefined
+            }
+            className="min-h-11 min-w-11 flex-row items-center gap-1 pr-2 active:opacity-70"
+            onPress={() => setMap(false)}
           >
-            {gt`Threads`}
-          </Text>
-          {summary.working > 0 ? (
-            <Text textRole="caption" className="text-foreground-muted">
-              {gt`${{ count: summary.working }} working`}
+            <Text
+              textRole={!map ? "headline" : "footnote"}
+              className={
+                !map ? "font-t3-semibold tracking-tight" : "font-t3-medium text-foreground-muted"
+              }
+            >
+              {gt`Threads`}
             </Text>
-          ) : null}
+            {summary.decisions.length > 0 && map ? (
+              <View className="flex-row items-center gap-0.5">
+                <SymbolView
+                  name="exclamationmark.circle"
+                  size={14}
+                  tintColorClassName="accent-warning-foreground"
+                />
+                <Text textRole="caption" className="font-t3-medium text-warning-foreground">
+                  {summary.decisions.length}
+                </Text>
+              </View>
+            ) : null}
+          </Pressable>
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityLabel={gt`Nexus`}
+            accessibilityHint={gt`Explore the reporting map`}
+            accessibilityState={{ selected: map }}
+            className="min-h-11 min-w-11 justify-center active:opacity-70"
+            onPress={() => setMap(true)}
+          >
+            <View
+              className={
+                map
+                  ? "flex-row items-center gap-1.5 rounded-xl bg-thread-selected px-2.5 py-2"
+                  : "flex-row items-center gap-1.5 py-2"
+              }
+            >
+              <SymbolView
+                name="arrow.triangle.branch"
+                size={15}
+                tintColorClassName={
+                  map ? "accent-thread-selected-foreground" : "accent-foreground-muted"
+                }
+              />
+              <Text
+                textRole="footnote"
+                className={
+                  map
+                    ? "font-t3-semibold text-thread-selected-foreground"
+                    : "font-t3-medium text-foreground-muted"
+                }
+              >{gt`Nexus`}</Text>
+            </View>
+          </Pressable>
         </View>
         <Pressable
           className="min-h-11 min-w-11 flex-row items-center justify-center gap-1 active:opacity-70"
@@ -41,18 +104,26 @@ export function WorkspaceOverview(props: {
           accessibilityLabel={gt`New thread`}
           onPress={props.onCreate}
         >
-          <View className="flex-row items-center gap-1.5 rounded-lg bg-prominent-action px-3 py-2">
+          <View className="min-h-9 flex-row items-center justify-center gap-1.5 rounded-lg bg-prominent-action px-2.5 py-1.5">
             <SymbolView
               name="plus"
               size={15}
               tintColorClassName="accent-prominent-action-foreground"
             />
-            <Text textRole="label" className="font-t3-medium text-prominent-action-foreground">
-              {gt`New thread`}
-            </Text>
+            {!props.compact ? (
+              <Text textRole="label" className="font-t3-medium text-prominent-action-foreground">
+                {gt`New thread`}
+              </Text>
+            ) : null}
           </View>
         </Pressable>
       </View>
+      {map ? <Nexus sections={props.sections} onOpen={props.onOpen} /> : null}
+      {summary.working > 0 ? (
+        <Text textRole="caption" className="pb-2 text-foreground-muted">
+          {gt`${{ count: summary.working }} working`}
+        </Text>
+      ) : null}
     </View>
   );
 }
