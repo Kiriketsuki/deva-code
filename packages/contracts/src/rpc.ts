@@ -1,6 +1,13 @@
 import * as Hierarchy from "./hierarchyBroadcast.ts";
 import { MoneySummary, MoneyMutation } from "./money.ts";
 import {
+  ProviderImportApplyInput,
+  ProviderImportApplyResult,
+  ProviderImportError,
+  ProviderImportPreview,
+  ProviderImportPreviewInput,
+} from "./providerImport.ts";
+import {
   DecisionRouteEvaluateInput,
   DecisionRouteAnswer,
   DecisionRouteFeedbackInput,
@@ -835,6 +842,8 @@ export const WS_METHODS = {
   serverSetHumanPresence: "server.setHumanPresence",
   serverMoneySummary: "server.moneySummary",
   serverMoneyUpdate: "server.moneyUpdate",
+  serverProviderImportPreview: "server.providerImportPreview",
+  serverProviderImportApply: "server.providerImportApply",
   serverGetUsageSummary: "server.getUsageSummary",
   serverRefreshUsageRates: "server.refreshUsageRates",
 
@@ -1678,6 +1687,16 @@ const WsMoneySummaryRpc = Rpc.make(WS_METHODS.serverMoneySummary, {
   success: MoneySummary,
   stream: true,
   error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
+});
+const WsProviderImportPreviewRpc = Rpc.make(WS_METHODS.serverProviderImportPreview, {
+  payload: ProviderImportPreviewInput,
+  success: ProviderImportPreview,
+  error: Schema.Union([EnvironmentAuthorizationError, ProviderImportError, ServerSettingsError]),
+});
+const WsProviderImportApplyRpc = Rpc.make(WS_METHODS.serverProviderImportApply, {
+  payload: ProviderImportApplyInput,
+  success: ProviderImportApplyResult,
+  error: Schema.Union([EnvironmentAuthorizationError, ProviderImportError, ServerSettingsError]),
 });
 const WsMoneyUpdateRpc = Rpc.make(WS_METHODS.serverMoneyUpdate, {
   payload: MoneyMutation,
@@ -3437,6 +3456,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerListTextGeneratorModelsRpc,
   WsMoneySummaryRpc,
   WsMoneyUpdateRpc,
+  WsProviderImportPreviewRpc,
+  WsProviderImportApplyRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
