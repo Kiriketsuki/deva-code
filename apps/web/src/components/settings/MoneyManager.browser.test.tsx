@@ -5,7 +5,8 @@ const data: MoneySummary = {
   total: 5,
   hour: 1,
   metered: true,
-  unpriced: 0,
+  unpriced: 2,
+  freeOrSubscriptionTurns: 1,
   polling: false,
   balances: [],
   rows: [{ group: "model", name: "example-model", usd: 5 }],
@@ -15,6 +16,7 @@ const data: MoneySummary = {
       id: "g",
       target: "global",
       period: "daily",
+      resetAt: 1800000000000,
       limit: 5,
       spent: 5,
       thresholds: [75, 90],
@@ -34,6 +36,11 @@ it("allows a human to grant one turn only when settings are writable", async () 
   );
   await using screen = await render(panel(false));
   expect(screen.container.textContent).toContain("Budget exhausted");
+  expect(screen.container.textContent).toContain("Unpriced turns (2)");
+  expect(screen.container.textContent).toContain("Free or subscription turns (1)");
+  expect(screen.container.textContent).toContain(
+    "Resets " + new Date(1800000000000).toLocaleString(),
+  );
   expect(screen.container.textContent).not.toContain("Allow one human turn");
   await screen.rerender(panel(true));
   await screen.locator.getByRole("button", { name: "Allow one human turn" }).click();

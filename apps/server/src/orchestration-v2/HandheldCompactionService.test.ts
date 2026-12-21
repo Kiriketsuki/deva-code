@@ -504,6 +504,7 @@ const makeHarness = Effect.fn("HandheldCompactionServiceTest.makeHarness")(funct
           return { sequence: nextRunCounter++, storedEvents: [] };
         }),
       resumeQueuedRuns: Effect.succeed(0),
+      resumeBudgetQueues: () => Effect.void,
       recoverDelegatedTasks: Effect.void,
       recoverDelegatedTask: unsupported,
       cancelDelegatedTask: unsupported,

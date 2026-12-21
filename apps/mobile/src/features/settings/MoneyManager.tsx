@@ -132,11 +132,15 @@ function MoneyPanel({
     session: gt`Server session`,
   };
   const draft = budgetDraft(scope, target, period, amount, hard, thresholds);
+  const warning =
+    data.unpriced > 0 ? (
+      <Text>{gt`Unpriced turns (${{ count: data.unpriced }}). Totals may be low.`}</Text>
+    ) : null;
+  const routes = data.freeOrSubscriptionTurns ? (
+    <Text>{gt`Free or subscription turns (${{ count: data.freeOrSubscriptionTurns }}). Actual charges may be lower.`}</Text>
+  ) : null;
   const breakdown = (
     <View className="gap-2 px-2">
-      {data.unpriced > 0 ? (
-        <Text>{gt`Missing prices for ${{ count: data.unpriced }} turns. Totals may be low.`}</Text>
-      ) : null}
       {data.rows.map((row) => (
         <View className="flex-row flex-wrap items-center gap-2" key={row.group + row.name}>
           <Text>{groups[row.group]}</Text>
@@ -155,6 +159,8 @@ function MoneyPanel({
           {data.metered ? <Action label={spendUsd(data.total)} onPress={toggle} /> : null}
           {notice ? <Text>{notice}</Text> : null}
         </View>
+        {warning}
+        {routes}
         {expanded ? <ScrollView className="max-h-40">{breakdown}</ScrollView> : null}
       </View>
     );
@@ -175,6 +181,8 @@ function MoneyPanel({
           />
         ) : null}
       </View>
+      {warning}
+      {routes}
       {data.balances.map((b) => (
         <View className="flex-row flex-wrap items-center gap-2" key={b.name}>
           <Text>{b.name}</Text>
@@ -190,6 +198,9 @@ function MoneyPanel({
               <Text selectable className="flex-1 text-xs">
                 {b.target}
               </Text>
+            ) : null}
+            {b.resetAt !== undefined ? (
+              <Text>{gt`Resets ${{ time: new Date(b.resetAt).toLocaleString() }}`}</Text>
             ) : null}
             <Text>{periods[b.period]}</Text>
             <Text>{gt`${{ used: spendUsd(b.spent) }} of ${{ limit: spendUsd(b.limit) }}`}</Text>

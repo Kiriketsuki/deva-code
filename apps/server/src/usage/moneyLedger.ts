@@ -7,6 +7,7 @@ export interface AccountThread {
   readonly project: string;
   readonly provider: string;
   readonly parent: string | null;
+  readonly launcher?: string | null;
 }
 export interface Charge {
   readonly thread: string;
@@ -14,6 +15,7 @@ export interface Charge {
   readonly run: string;
   readonly model: string;
   readonly at: number;
+  readonly freeOrSubscription?: boolean;
   readonly usage: Pick<
     TurnTokenUsage,
     | "inputTokens"
@@ -26,12 +28,25 @@ export interface Charge {
   >;
 }
 
-export function periodStart(period: SpendBudget["period"], now: number, session: number) {
-  if (period === "session") return session;
+function windowFor(period: SpendBudget["period"], now: number, session: number, timeZone?: string) {
+  if (period === "session") return { start: session };
   const unit = period === "monthly" ? "month" : period === "weekly" ? "week" : "day";
-  return DateTime.toEpochMillis(
-    DateTime.startOf(DateTime.makeUnsafe(now), unit, { weekStartsOn: 1 }),
+  const local = DateTime.makeZonedUnsafe(now, { timeZone: timeZone ?? DateTime.zoneMakeLocal() });
+  const start = DateTime.startOf(local, unit, { weekStartsOn: 1 });
+  const next = DateTime.add(
+    start,
+    unit === "month" ? { months: 1 } : { days: unit === "week" ? 7 : 1 },
   );
+  return { start: DateTime.toEpochMillis(start), resetAt: DateTime.toEpochMillis(next) };
+}
+
+export function periodStart(
+  period: SpendBudget["period"],
+  now: number,
+  session: number,
+  timeZone?: string,
+) {
+  return windowFor(period, now, session, timeZone).start;
 }
 
 export function adjustBudget(
@@ -40,13 +55,26 @@ export function adjustBudget(
   now: number,
   session: number,
 ) {
-  if (change.type === "save")
-    return [...budgets.filter((b) => b.id !== change.budget.id), change.budget];
+  if (change.type === "save") {
+    const { topUp: _ignored, ...budget } = change.budget;
+    const previous = budgets.find((b) => b.id === budget.id);
+    const topUp =
+      previous?.period === budget.period &&
+      previous.scope === budget.scope &&
+      previous.target === budget.target &&
+      previous.topUp?.start === periodStart(previous.period, now, session, previous.timeZone)
+        ? {
+            amount: previous.topUp.amount,
+            start: periodStart(budget.period, now, session, budget.timeZone),
+          }
+        : undefined;
+    return [...budgets.filter((b) => b.id !== budget.id), topUp ? { ...budget, topUp } : budget];
+  }
   if (change.type === "remove") return budgets.filter((b) => b.id !== change.id);
   if (change.type !== "topUp") return budgets;
   return budgets.map((b) => {
     if (b.id !== change.id) return b;
-    const start = periodStart(b.period, now, session);
+    const start = periodStart(b.period, now, session, b.timeZone);
     return {
       ...b,
       topUp: { start, amount: change.amount + (b.topUp?.start === start ? b.topUp.amount : 0) },
@@ -54,23 +82,23 @@ export function adjustBudget(
   });
 }
 
-export function ledger(
-  threads: readonly AccountThread[],
-  turns: readonly Charge[],
+export function createLedger(
+  index: ReadonlyMap<string, AccountThread>,
   rates: RateTable,
   overrides: RateTable,
   budgets: readonly SpendBudget[],
   now: number,
   session: number,
-  filter?: string,
 ) {
-  const index = new Map(threads.map((t) => [t.id, t]));
   const owners = (id: string) => {
     const chain = new Set<string>();
-    let key: string | null = id;
-    while (key && !chain.has(key)) {
+    const pending = [id];
+    for (const key of pending) {
+      if (chain.has(key)) continue;
       chain.add(key);
-      key = index.get(key)?.parent ?? null;
+      const thread = index.get(key);
+      if (thread?.parent) pending.push(thread.parent);
+      if (thread?.launcher) pending.push(thread.launcher);
     }
     return chain;
   };
@@ -88,21 +116,71 @@ export function ledger(
         return owners(id).has(b.target);
     }
   };
-  const groups = {
-    owner: new Map<string, number>(),
-    project: new Map<string, number>(),
-    thread: new Map<string, number>(),
-    model: new Map<string, number>(),
-    run: new Map<string, number>(),
-    provider: new Map<string, number>(),
-  };
-  const sums = budgets.map((b) => ({ b, start: periodStart(b.period, now, session), spent: 0 }));
-  let total = 0,
-    hour = 0,
-    unpriced = 0;
-  for (const turn of turns) {
+  const bucket = () => ({
+    total: 0,
+    unpriced: 0,
+    freeOrSubscriptionTurns: 0,
+    recent: new Map<string, { at: number; usd: number }>(),
+    groups: {
+      owner: new Map<string, number>(),
+      project: new Map<string, number>(),
+      thread: new Map<string, number>(),
+      model: new Map<string, number>(),
+      run: new Map<string, number>(),
+      provider: new Map<string, number>(),
+    },
+  });
+  const all = bucket();
+  const byThread = new Map<string, ReturnType<typeof bucket>>();
+  const sums = budgets.map((b) => ({
+    b,
+    ...windowFor(b.period, now, session, b.timeZone),
+    spent: 0,
+  }));
+  let expires = Math.min(Infinity, ...sums.map((s) => s.resetAt ?? Infinity));
+  const entries = new Map<string, { turn: Charge; cost: number; unpriced: boolean }>();
+  function apply(id: string, turn: Charge, cost: number, unpriced: boolean, sign: 1 | -1) {
+    const usd = cost * sign;
+    for (const entry of sums) {
+      if (turn.at >= entry.start && applies(entry.b, turn.thread, turn.provider))
+        entry.spent += usd;
+    }
+    const local = byThread.get(turn.thread) ?? bucket();
+    byThread.set(turn.thread, local);
+    for (const target of [all, local]) {
+      target.total += usd;
+      if (unpriced) target.unpriced += sign;
+      if (turn.freeOrSubscription) target.freeOrSubscriptionTurns += sign;
+      if (sign === -1) target.recent.delete(id);
+      else if (turn.at > now - 3600000) target.recent.set(id, { at: turn.at, usd });
+      const add = (group: keyof typeof target.groups, key: string) => {
+        const map = target.groups[group];
+        const next = (map.get(key) ?? 0) + usd;
+        if (sign === -1 && Math.abs(next) < 1e-12) map.delete(key);
+        else map.set(key, next);
+      };
+      add("provider", turn.provider);
+      add("model", turn.model);
+      if (target === local) add("run", turn.run);
+      if (target === all) {
+        add("thread", turn.thread);
+        add("project", index.get(turn.thread)?.project ?? turn.thread);
+        for (const owner of owners(turn.thread)) add("owner", owner);
+      }
+    }
+  }
+  function replace(id: string, turn: Charge | undefined, at: number) {
+    const old = entries.get(id);
+    if (old) {
+      apply(id, old.turn, old.cost, old.unpriced, -1);
+      entries.delete(id);
+    }
+    if (!turn || turn.usage.localCommand) return;
+    if (turn.at > at) {
+      expires = Math.min(expires, turn.at);
+      return;
+    }
     const u = turn.usage;
-    if (u.localCommand || turn.at > now) continue;
     const read = u.cachedInputTokens ?? 0;
     const write = u.cacheCreationTokens ?? 0;
     const priced = priceUsage(
@@ -122,40 +200,38 @@ export function ledger(
       },
       overrides,
     );
-    const usd = priced.costUsd;
-    for (const entry of sums) {
-      if (turn.at >= entry.start && applies(entry.b, turn.thread, turn.provider))
-        entry.spent += usd;
-    }
-    if (filter !== undefined && filter !== turn.thread) continue;
-    if (priced.costSource === "unpriced") unpriced++;
-    total += usd;
-    if (turn.at > now - 3600000) hour += usd;
-    const add = (group: keyof typeof groups, key: string) =>
-      groups[group].set(key, (groups[group].get(key) ?? 0) + usd);
-    add("thread", turn.thread);
-    add("run", turn.run);
-    add("provider", turn.provider);
-    add("model", turn.model);
-    add("project", index.get(turn.thread)?.project ?? turn.thread);
-    for (const id of owners(turn.thread)) add("owner", id);
+    const unpriced = priced.costSource === "unpriced";
+    entries.set(id, { turn, cost: priced.costUsd, unpriced });
+    apply(id, turn, priced.costUsd, unpriced, 1);
   }
-  const statuses = sums.map(({ b, start, spent }) => {
-    const limit = b.limit + (b.topUp?.start === start ? b.topUp.amount : 0);
-    const used = Math.round(spent * 1e10) / 1e10;
-    return {
-      ...b,
-      limit,
-      spent: used,
-      warning: Math.max(0, ...b.thresholds.filter((p) => used * 100 >= limit * p)),
-      blocked: b.hard && used >= limit,
-    };
-  });
-  return { total, hour, unpriced, groups, statuses, applies, index };
+  function report(at: number, filter?: string, includeHour = true) {
+    const { total, unpriced, freeOrSubscriptionTurns, groups, recent } =
+      filter === undefined ? all : (byThread.get(filter) ?? bucket());
+    let hour = 0;
+    if (includeHour)
+      for (const [id, charge] of recent) {
+        if (charge.at <= at - 3600000) recent.delete(id);
+        else hour += charge.usd;
+      }
+    const statuses = sums.map(({ b, start, spent, resetAt }) => {
+      const limit = b.limit + (b.topUp?.start === start ? b.topUp.amount : 0);
+      const used = Math.round(spent * 1e10) / 1e10;
+      return {
+        ...b,
+        ...(resetAt === undefined ? {} : { resetAt }),
+        limit,
+        spent: used,
+        warning: Math.max(0, ...b.thresholds.filter((p) => used * 100 >= limit * p)),
+        blocked: b.hard && used >= limit,
+      };
+    });
+    return { total, hour, unpriced, freeOrSubscriptionTurns, groups, statuses, applies, index };
+  }
+  return { replace, report, expired: (at: number) => at >= expires };
 }
 
 export function checkSpend(
-  result: ReturnType<typeof ledger>,
+  result: ReturnType<ReturnType<typeof createLedger>["report"]>,
   id: string,
   provider: string,
   operation: "message.dispatch" | "delegate_task" | "deva_thread_launch",
@@ -180,7 +256,7 @@ export function checkSpend(
   );
   if (denied) {
     const { scope, period, limit, spent, target } = denied;
-    return { code: "budget_exhausted", scope, period, limit, spent, target };
+    return { code: "budget_exhausted", budgetId: denied.id, scope, period, limit, spent, target };
   }
   for (const b of blocked) grants.delete(b.id);
   return undefined;

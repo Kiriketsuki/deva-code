@@ -1331,6 +1331,14 @@ export function isHumanWsSessionSubject(subject: string): boolean {
   return true;
 }
 
+export function updateMoneyForSession(
+  money: MoneyManager["Service"],
+  input: Parameters<MoneyManager["Service"]["update"]>[0],
+  subject: string,
+) {
+  return money.update(input, isHumanWsSessionSubject(subject));
+}
+
 export function wsMessageEnvelope(subject: string, channel: "web" | "mobile", requested?: boolean) {
   if (!isHumanWsSessionSubject(subject))
     return { origin: "system_event", eventType: "session_message" } as const;
@@ -3465,6 +3473,10 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                   ).pipe(
                     Effect.provide(intakeContext),
                     Effect.provideService(
+                      Orchestrator.HumanSpendRequest,
+                      isHumanWsSessionSubject(currentSession.subject),
+                    ),
+                    Effect.provideService(
                       CanRememberProjectApproval,
                       currentSession.scopes.includes(AuthSettingsWriteScope),
                     ),
@@ -4960,7 +4972,15 @@ const layerWsRpc = (
             processResourceMonitor.readHistory(input),
           [WS_METHODS.serverMoneySummary]: (input) => money.watch(input.threadId),
           [WS_METHODS.serverMoneyUpdate]: (input) =>
-            money.update(input, isHumanWsSessionSubject(currentSession.subject)),
+            updateMoneyForSession(money, input, currentSession.subject).pipe(
+              Effect.tap(() =>
+                input.type === "topUp" || (input.type === "override" && input.enabled)
+                  ? orchestrationEngine
+                      .resumeBudgetQueues(input.id, input.type === "override")
+                      .pipe(Effect.ignore({ log: true }))
+                  : Effect.void,
+              ),
+            ),
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),

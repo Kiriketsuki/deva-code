@@ -208,7 +208,16 @@ export function budgetDraft(
     !thresholds.every((n) => n >= 1 && n <= 100)
   )
     return null;
-  return { id: [scope, period, target].join(":"), target, scope, period, limit, thresholds, hard };
+  return {
+    id: [scope, period, target].join(":"),
+    target,
+    scope,
+    period,
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    limit,
+    thresholds,
+    hard,
+  };
 }
 
 export const spendUsd = (usd: number) =>

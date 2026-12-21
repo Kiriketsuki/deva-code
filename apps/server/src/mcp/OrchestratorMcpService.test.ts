@@ -1,3 +1,4 @@
+import * as MoneyTest from "../../testkit/MoneyManagerTestkit.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -1666,6 +1667,51 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
   const childProjection = makeThreadProjection(childThreadId, {
     thread: { title: "Child" },
   });
+
+  it.effect("returns budget_exhausted from delegate_task and deva_thread_send", () =>
+    Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const delegate = yield* Effect.flip(
+        service.delegateTask(scope, { task: "Review", mode: "async" }),
+      );
+      const send = yield* Effect.flip(
+        service.sendToThread(scope, { threadId: childThreadId, message: "Review" }),
+      );
+      for (const error of [delegate, send]) {
+        assert.equal(error.code, "budget_exhausted", error.message);
+        assert.deepEqual(error.budget, MoneyTest.exhausted);
+      }
+    }).pipe(
+      Effect.provide(
+        layerOrchestratorMcp({
+          providers: [
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ],
+          adapterInstanceIds: [codexInstanceId],
+          wrapThreads: (real) => ({
+            ...real,
+            hasReceipt: () => Effect.succeed(false),
+            getThreadRecords: (id) =>
+              Effect.succeed(id === parentThreadId ? parentProjection([]) : childProjection),
+            getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+            getProjectThreadRecords: () => Effect.succeed(childProjection),
+            sendToThread: ({ commandId }) =>
+              Effect.fail(
+                new Orchestrator.OrchestratorDispatchError({
+                  commandId,
+                  commandType: "message.dispatch",
+                  budget: MoneyTest.exhausted,
+                }),
+              ),
+          }),
+        }).pipe(Layer.provide(MoneyTest.layer())),
+      ),
+    ),
+  );
 
   it.effect.each([
     "parent completion",

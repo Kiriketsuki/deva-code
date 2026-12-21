@@ -644,6 +644,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   tags: Schema.optional(StoredThreadTags),
   priority: Schema.optional(Schema.NullOr(ThreadPriority)),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
+  launchedByThreadId: Schema.optional(ThreadId),
   hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
   hierarchyRole: Schema.optional(LenientThreadHierarchyRole),
   /** Per-thread settle override. Absent: the role default applies. */
@@ -956,6 +957,7 @@ export const OrchestrationV2Run = Schema.Struct({
   status: OrchestrationV2RunStatus,
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
+  queueBudget: Schema.optional(BudgetExhausted),
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   steerWhenReadyRunId: Schema.optional(RunId),
@@ -3574,6 +3576,7 @@ export const OrchestrationV2Command = Schema.Union([
     hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
     /** Optional organizational role for this thread. */
     hierarchyRole: Schema.optional(Schema.NullOr(ThreadHierarchyRole)),
+    launchedByThreadId: Schema.optional(ThreadId),
     /** Only the server sets this; a client's thread.create never carries one. */
     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
     /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */

@@ -10,6 +10,18 @@ export const SpendBudget = Schema.Struct({
   scope,
   target: TrimmedNonEmptyString,
   period,
+  timeZone: Schema.optionalKey(
+    TrimmedNonEmptyString.check(
+      Schema.makeFilter((zone) => {
+        try {
+          new Intl.DateTimeFormat(undefined, { timeZone: zone }).resolvedOptions();
+          return !/^[+-]/.test(zone);
+        } catch {
+          return false;
+        }
+      }),
+    ),
+  ),
   limit: amount,
   thresholds: Schema.Array(
     Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
@@ -32,6 +44,7 @@ export const MoneyMutation = Schema.Union([
 export type MoneyMutation = typeof MoneyMutation.Type;
 export const BudgetExhausted = Schema.Struct({
   code: Schema.Literal("budget_exhausted"),
+  budgetId: Schema.optionalKey(Schema.String),
   scope,
   period,
   target: Schema.String,
@@ -48,11 +61,13 @@ export const MoneySummary = Schema.Struct({
   total: Schema.Number,
   hour: Schema.Number,
   unpriced: Schema.Number,
+  freeOrSubscriptionTurns: Schema.optionalKey(Schema.Number),
   metered: Schema.Boolean,
   rows: Schema.Array(row),
   statuses: Schema.Array(
     Schema.Struct({
       ...SpendBudget.fields,
+      resetAt: Schema.optionalKey(Schema.Number),
       spent: Schema.Number,
       warning: Schema.Number,
       blocked: Schema.Boolean,

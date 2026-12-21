@@ -481,7 +481,10 @@ it.live(
           path.join(repo, "t3.json"),
           JSON.stringify({
             worktreeLayout: {
-              create: `echo create >> "${ran}" && git worktree add -q -b "$DEVA_WORKTREE_BRANCH" "$DEVA_WORKTREE_PROJECT_PATH"`,
+              create:
+                path.sep === "\\"
+                  ? `echo create>>"${ran}"&& git worktree add -q -b "%DEVA_WORKTREE_BRANCH%" "%DEVA_WORKTREE_PROJECT_PATH%"`
+                  : `echo create >> "${ran}" && git worktree add -q -b "$DEVA_WORKTREE_BRANCH" "$DEVA_WORKTREE_PROJECT_PATH"`,
             },
           }),
         );
@@ -555,11 +558,14 @@ it.live(
             });
             const below = yield* launches.launch({
               ...belowInput,
+              launchedByThreadId: askerId,
               initialMessage: { ...belowInput.initialMessage!, senderThreadId: askerId },
               createdBy: "agent",
               creationSource: "mcp",
             });
-            assert.equal((yield* preparationSettled(below.threadId)).runs[0]?.status, "failed");
+            const belowSettled = yield* preparationSettled(below.threadId);
+            assert.equal(belowSettled.thread.launchedByThreadId, askerId);
+            assert.equal(belowSettled.runs[0]?.status, "failed");
             assert.equal(yield* readRan, "");
 
             // Full-access link runs both the approved layout command and setup script.
@@ -580,7 +586,7 @@ it.live(
             });
             const fullSettled = yield* preparationSettled(full.threadId);
             assert.equal(fullSettled.runs[0]?.status, "starting");
-            assert.equal(yield* readRan, "create\n");
+            assert.equal((yield* readRan).replaceAll("\r\n", "\n"), "create\n");
             assert.equal(fixture.setupCalls.length, 1);
           }).pipe(Effect.provide(fixture.layer));
         }).pipe(Effect.provide(layerTaskFolders));

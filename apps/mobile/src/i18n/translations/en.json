@@ -848,7 +848,12 @@
   "b3f11f03195b5d6b": "Weekly",
   "9cdef6d684681d39": "Monthly",
   "d77fc000a831f340": "Server session",
-  "14f047bccdba9762": ["Missing prices for ", ["count"], " turns. Totals may be low."],
+  "1059a4e9f0d9a3ab": ["Unpriced turns (", ["count"], "). Totals may be low."],
+  "084b5697c01bfe90": [
+    "Free or subscription turns (",
+    ["count"],
+    "). Actual charges may be lower."
+  ],
   "081cda0c3b5534bd": ["Total ", ["total"]],
   "d8c045f660a41279": ["Last hour ", ["spend"]],
   "2d6aaefe5c77abf9": "Hide breakdown",
@@ -856,6 +861,7 @@
   "3ce56c919e241938": "Stop balance checks",
   "7908e95635524fa5": "Check balances",
   "15166c1be00d83be": "Unavailable",
+  "48ccf4190b671dc7": ["Resets ", ["time"]],
   "8ceef047ffccc6f8": [["used"], " of ", ["limit"]],
   "6c247cfc898ae829": "Hard cap",
   "84fcfec75835b92b": "Warnings only",

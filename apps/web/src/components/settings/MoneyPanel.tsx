@@ -77,11 +77,15 @@ export function MoneyPanel({
     session: gt`Server session`,
   };
   const draft = budgetDraft(scope, target, period, amount, hard, thresholds);
+  const warning =
+    data.unpriced > 0 ? (
+      <span>{gt`Unpriced turns (${{ count: data.unpriced }}). Totals may be low.`}</span>
+    ) : null;
+  const routes = data.freeOrSubscriptionTurns ? (
+    <span>{gt`Free or subscription turns (${{ count: data.freeOrSubscriptionTurns }}). Actual charges may be lower.`}</span>
+  ) : null;
   const breakdown = (
     <div className="grid max-h-60 gap-2 overflow-y-auto text-sm">
-      {data.unpriced > 0 ? (
-        <span>{gt`Missing prices for ${{ count: data.unpriced }} turns. Totals may be low.`}</span>
-      ) : null}
       {data.rows.map((row) => (
         <div className="flex flex-wrap items-center gap-2" key={row.group + row.name}>
           <span>{groups[row.group]}</span>
@@ -100,6 +104,8 @@ export function MoneyPanel({
           ) : null}
           {notice ? <span>{notice}</span> : null}
         </div>
+        {warning}
+        {routes}
         {expanded && data.metered ? breakdown : null}
       </div>
     );
@@ -123,6 +129,8 @@ export function MoneyPanel({
           />
         ) : null}
       </div>
+      {warning}
+      {routes}
       {data.balances.map((b) => (
         <div className="flex flex-wrap items-center gap-2" key={b.name}>
           <span>{b.name}</span>
@@ -136,6 +144,9 @@ export function MoneyPanel({
             <span>{groups[b.scope]}</span>
             {b.scope !== "global" ? (
               <span className="min-w-0 flex-1 truncate font-mono text-xs">{b.target}</span>
+            ) : null}
+            {b.resetAt !== undefined ? (
+              <span>{gt`Resets ${{ time: new Date(b.resetAt).toLocaleString() }}`}</span>
             ) : null}
             <span>{periods[b.period]}</span>
             <span>{gt`${{ used: spendUsd(b.spent) }} of ${{ limit: spendUsd(b.limit) }}`}</span>

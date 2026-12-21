@@ -5,6 +5,7 @@ import {
   CommandId,
   MessageId,
   EventId,
+  ScheduledTaskId,
   NodeId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
@@ -37,6 +38,7 @@ import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as Quiescence from "@deva/shared/Quiescence";
+import * as MoneyTest from "../../testkit/MoneyManagerTestkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
@@ -86,6 +88,176 @@ const makeTestLayer = (
     ),
   );
 const layerTest = makeTestLayer();
+
+it.effect.each(["scheduled top-up", "human override"] as const)(
+  "refuses dispatch without a receipt and holds queued starts until a %s",
+  (scenario) =>
+    Effect.gen(function* () {
+      let blocked = true;
+      let grant = false;
+      let humanCheck: boolean | undefined;
+      const money = MoneyTest.layer((_thread, _provider, _operation, human) =>
+        Effect.sync(() => {
+          humanCheck = human;
+          if (grant && human) {
+            grant = false;
+            return undefined;
+          }
+          return blocked ? MoneyTest.exhausted : undefined;
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const sql = yield* SqlClient.SqlClient;
+        const threadId = ThreadId.make("thread:budget");
+        const create = {
+          type: "thread.create",
+          threadId,
+          commandId: CommandId.make("budget-create"),
+          projectId: ProjectId.make("project:budget"),
+          title: "Budget",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+          launchedByThreadId: ThreadId.make("thread:launcher"),
+        } as const;
+        yield* orchestrator.dispatch(create);
+        assert.equal(
+          (yield* projections.getThread(threadId)).launchedByThreadId,
+          "thread:launcher",
+        );
+        const first = {
+          type: "message.dispatch",
+          threadId,
+          commandId: CommandId.make("budget-send"),
+          messageId: MessageId.make("budget-send"),
+          text: "Hello",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        } as const;
+        const error = yield* Effect.flip(orchestrator.dispatch(first));
+        assert.deepInclude(error, { budget: MoneyTest.exhausted });
+        assert.isEmpty(
+          yield* sql`SELECT 1 FROM orchestration_command_receipts WHERE command_id=${first.commandId}`,
+        );
+        blocked = false;
+        yield* orchestrator.dispatch(first);
+        yield* orchestrator.dispatch({
+          ...first,
+          commandId: CommandId.make("budget-scheduled"),
+          messageId: MessageId.make("scheduled"),
+          dispatchMode: { type: "queue_after_active" },
+          ...(scenario === "scheduled top-up"
+            ? { scheduledTaskId: ScheduledTaskId.make("scheduled") }
+            : {}),
+        });
+        const runs = () =>
+          projections.getThreadRecords(threadId, ["runs"]).pipe(Effect.map((p) => p.runs));
+        const [active, queued] = yield* runs();
+        assert.equal(queued?.status, "queued");
+        const now = yield* DateTime.now;
+        yield* projections.apply({
+          type: "run.updated",
+          id: EventId.make("budget-end"),
+          threadId,
+          occurredAt: now,
+          payload: { ...active!, status: "completed", completedAt: now },
+        });
+        blocked = true;
+        yield* orchestrator.resumeQueuedRuns;
+        const held = () => runs().pipe(Effect.map((rows) => rows.find((r) => r.id === queued!.id)));
+        assert.deepInclude(yield* held(), {
+          status: "queued",
+          queueHeld: true,
+          queueBudget: MoneyTest.exhausted,
+        });
+        for (const command of [
+          { type: "queue.resume" },
+          { type: "queued-run.start", runId: queued!.id },
+        ] as const) {
+          yield* orchestrator.dispatch({
+            ...command,
+            threadId,
+            commandId: CommandId.make(command.type),
+          });
+          assert.deepInclude(yield* held(), {
+            status: "queued",
+            queueHeld: true,
+            queueBudget: MoneyTest.exhausted,
+          });
+        }
+        grant = true;
+        yield* orchestrator.resumeBudgetQueues("cap", true);
+        if (scenario === "scheduled top-up") {
+          assert.equal((yield* held())?.queueHeld, true);
+          assert.isTrue(grant);
+          blocked = false;
+          yield* orchestrator.resumeBudgetQueues("cap", false);
+        } else assert.isFalse(grant);
+        assert.equal((yield* held())?.status, "starting");
+        assert.isUndefined((yield* held())?.queueBudget);
+        if (scenario === "human override") {
+          const restarted = yield* Effect.flip(
+            orchestrator.dispatch({
+              ...first,
+              commandId: CommandId.make("restart"),
+              messageId: MessageId.make("restart"),
+              dispatchMode: { type: "restart_active", targetRunId: queued!.id },
+            }),
+          );
+          assert.deepInclude(restarted, { budget: MoneyTest.exhausted });
+          assert.isTrue(humanCheck);
+        } else {
+          const prepared = ThreadId.make("prepared");
+          yield* orchestrator.dispatch({
+            ...create,
+            threadId: prepared,
+            commandId: CommandId.make("prepared-create"),
+          });
+          yield* orchestrator.dispatch({
+            ...first,
+            threadId: prepared,
+            commandId: CommandId.make("prepare"),
+            messageId: MessageId.make("prepare"),
+            dispatchMode: {
+              type: "defer_start",
+              workspaceStrategy: { type: "worktree", baseRef: "main" },
+            },
+          });
+          const runId = (yield* projections.getThreadRecords(prepared, ["runs"])).runs[0]!.id;
+          yield* orchestrator.dispatch({
+            type: "prepared-run.fail",
+            commandId: CommandId.make("prepare-fail"),
+            threadId: prepared,
+            runId,
+            failure: {
+              class: "validation_error",
+              message: "Setup failed",
+              code: null,
+              retryable: false,
+            },
+          });
+          blocked = true;
+          const retry = yield* Effect.flip(
+            orchestrator.dispatch({
+              type: "prepared-run.retry",
+              commandId: CommandId.make("retry"),
+              threadId: prepared,
+              runId,
+            }),
+          );
+          assert.deepInclude(retry, { budget: MoneyTest.exhausted });
+        }
+      }).pipe(Effect.provide(makeTestLayer().pipe(Layer.provide(money))));
+    }),
+);
 
 it.effect.each(
   (["provider.switch", "thread.model-selection.set"] as const).flatMap((type) =>

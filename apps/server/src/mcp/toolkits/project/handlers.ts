@@ -785,6 +785,7 @@ const makeLaunchesThread = (
             : { toolOverrides: spawnedTemplate.toolOverrides }),
           ...(launchGroup === undefined ? {} : { group: launchGroup }),
           ...(launchGroupPinned === undefined ? {} : { groupPinned: launchGroupPinned }),
+          ...(caller === undefined ? {} : { launchedByThreadId: caller.id }),
           ...(hierarchyParentThreadId === undefined ? {} : { hierarchyParentThreadId }),
           ...(hierarchyRole === undefined ? {} : { hierarchyRole }),
           workspaceStrategy: strategy ?? { type: "root" },
