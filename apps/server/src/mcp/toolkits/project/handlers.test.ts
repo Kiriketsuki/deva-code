@@ -804,14 +804,22 @@ it.effect("a launch with `threads` starts the batch in the caller's checkout", (
           },
         },
       });
-      const threads = [{ title: "One" }, { title: "Two", prompt: "Read the logs" }];
+      const group = { name: "Investigate", nestUnderCurrentGroup: true };
+      const threads = [
+        { title: "One" },
+        { title: "Two", prompt: "Read the logs", group: { name: "Logs" } },
+      ];
 
-      const batch = yield* call("deva_thread_launch", { threads, clientRequestId: "batch-1" });
+      const batch = yield* call("deva_thread_launch", {
+        threads,
+        group,
+        clientRequestId: "batch-1",
+      });
       const mixed = yield* call("deva_thread_launch", { threads, title: "Fix", message: "Go" });
       const untitled = yield* call("deva_thread_launch", { message: "Go" });
 
       expect(batch.at(-1)?.result).toEqual({ threads: [] });
-      expect(batches).toEqual([{ threads, clientRequestId: "batch-1" }]);
+      expect(batches).toEqual([{ threads, group, clientRequestId: "batch-1" }]);
       expect(mixed.at(-1)?.result).toMatchObject({
         code: "invalid_request",
         message: expect.stringContaining("title, message"),

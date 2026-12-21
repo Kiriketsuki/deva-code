@@ -14,6 +14,12 @@ it("drops JSON noise, merges tagged unions, and keeps null where it is required"
   const tool = Tool.make("example", {
     parameters: Schema.Struct({
       threadId: Schema.optional(Schema.NullOr(Schema.String)),
+      nested: Schema.optional(
+        Schema.Struct({
+          parentGroupId: Schema.optional(Schema.NullOr(Schema.String)),
+          clear: Schema.optional(Schema.NullOr(Schema.String)).annotateKey({ advertiseNull: true }),
+        }),
+      ),
       beforeRunId: Schema.NullOr(Schema.String),
       limit: Schema.optional(Schema.Int),
       every: Schema.Union([Every, Schema.fromJsonString(Every)]),
@@ -32,6 +38,13 @@ it("drops JSON noise, merges tagged unions, and keeps null where it is required"
     type: "object",
     properties: {
       threadId: { type: "string" },
+      nested: {
+        type: "object",
+        properties: {
+          parentGroupId: { type: "string" },
+          clear: { anyOf: [{ type: "string" }, { type: "null" }] },
+        },
+      },
       beforeRunId: { anyOf: [{ type: "string" }, { type: "null" }] },
       limit: { type: "integer" },
       every: { type: "object", properties: { ms: { type: "integer" } }, required: ["ms"] },
@@ -59,6 +72,8 @@ it("advertises only string enum values, which Gemini requires", () => {
       else collect(value);
     }
   };
+  collect(advertisedJsonSchema(ProjectToolkit.tools.deva_thread_launch));
+  collect(advertisedJsonSchema(ThreadToolkit.tools.deva_thread_group));
   collect(advertisedJsonSchema(ThemeToolkit.tools.deva_theme_set));
 
   expect(enumValues.filter((value) => typeof value !== "string")).toEqual([]);
@@ -154,6 +169,18 @@ it("advertises null for topology detach parameters on deva_thread_launch and dev
   const launchSchema = advertisedJsonSchema(ProjectToolkit.tools.deva_thread_launch) as {
     properties: Record<string, unknown>;
   };
+  const group = {
+    properties: {
+      id: { type: "string" },
+      name: { type: "string" },
+      parentGroupId: { anyOf: [{ type: "string" }, { type: "null" }] },
+      pinned: { type: "boolean" },
+      nestUnderCurrentGroup: { type: "boolean" },
+    },
+    required: ["name"],
+  };
+  expect(launchSchema.properties.group).toMatchObject(group);
+  expect(advertisedOptions(ThreadToolkit.tools.deva_thread_group, ["group"])).toMatchObject(group);
   expect(launchSchema.properties.parentThreadId).toMatchObject({
     anyOf: [{ type: "string" }, { type: "null" }],
   });
@@ -167,4 +194,45 @@ it("advertises null for topology detach parameters on deva_thread_launch and dev
   expect(organizeSchema.properties.hierarchyRole).toMatchObject({
     anyOf: [{ type: "string" }, { type: "null" }],
   });
+});
+
+it("advertises compact launch icons and item groups but decodes the full group schema", () => {
+  const tool = ProjectToolkit.tools.deva_thread_launch;
+  expect(advertisedOptions(tool, ["group", "icon"])).toEqual({ type: "object" });
+  expect(advertisedOptions(tool, ["threads"])).toHaveProperty("items.properties.group", {
+    type: "object",
+  });
+  expect(
+    advertisedOptions(ThreadToolkit.tools.deva_thread_group, ["group", "icon", "color"]),
+  ).toMatchObject({
+    enum: expect.arrayContaining(["sky", "red"]),
+  });
+  const decode = Schema.decodeUnknownSync(Schema.toCodecJson(tool.parametersSchema));
+  for (const icon of [
+    { kind: "emoji", emoji: "🚀" },
+    { kind: "lucide", name: "rocket", color: "sky" },
+    { kind: "monogram", text: "QA", color: "red" },
+  ]) {
+    const group = { id: "qa", name: "Tests", icon, parentGroupId: null, pinned: true };
+    const args = { group, threads: [{ group }] };
+    expect(decode(args)).toMatchObject(args);
+  }
+  const invalid = { name: "Tests", icon: { kind: "lucide", name: "rocket", color: "invalid" } };
+  expect(() => decode({ group: invalid })).toThrow();
+  expect(() => decode({ threads: [{ group: invalid }] })).toThrow();
+  expect(() => decode({ threads: [{ group: { id: "qa" } }] })).toThrow();
+});
+
+it("keeps linked launch metadata compact and validates its required fields", () => {
+  const tool = ProjectToolkit.tools.deva_thread_launch;
+  const decode = Schema.decodeUnknownSync(Schema.toCodecJson(tool.parametersSchema));
+  const environmentId = "laptop";
+  for (const [field, value] of [
+    ["delegatedFrom", { environmentId, threadId: "parent", title: "Parent" }],
+    ["workflowRun", { environmentId, runId: "run", workflow: "build", step: "test" }],
+  ] as const) {
+    expect(advertisedOptions(tool, [field])).toEqual({ type: "object" });
+    expect(decode({ [field]: value })).toMatchObject({ [field]: value });
+    expect(() => decode({ [field]: { environmentId } })).toThrow();
+  }
 });

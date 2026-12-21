@@ -1235,6 +1235,39 @@ describe("group-level and sub-group-level pinning in sidebar logic", () => {
     ]);
   });
 
+  it("keeps a newly launched third-level group together after a direct move", () => {
+    const root = { id: "root", name: "Root" };
+    const mid = { id: "mid", name: "Mid", parentGroupId: root.id };
+    const leaf = { id: "leaf", name: "Leaf", parentGroupId: mid.id, pinned: true };
+    const worker = makeThreadFixture({
+      id: ThreadId.make("worker"),
+      group: root,
+      groupPinnedAt: "2026-06-01T13:00:00.000Z",
+    });
+    const members = [
+      makeThreadFixture({ id: ThreadId.make("owner"), group: root }),
+      makeThreadFixture({ id: ThreadId.make("orch"), group: mid }),
+      makeThreadFixture({
+        id: ThreadId.make("sibling"),
+        group: { id: "other", name: "Other", parentGroupId: mid.id },
+      }),
+      makeThreadFixture({
+        id: ThreadId.make("lead"),
+        group: leaf,
+        groupPinnedAt: "2026-06-01T12:00:00.000Z",
+      }),
+    ];
+    const moved = applySidebarThreadGroupDrop(worker, leaf);
+    expect(moved.groupPinnedAt).toBeNull();
+    expect(adjacentGroupMembers([moved, ...members], true).map((row) => row.id)).toEqual([
+      "owner",
+      "orch",
+      "lead",
+      "worker",
+      "sibling",
+    ]);
+  });
+
   it("offers pin-in-group and unpin-in-group sidebar menu actions with group vs sub-group labels", () => {
     const base: SidebarThreadMenuState = {
       canOperate: true,

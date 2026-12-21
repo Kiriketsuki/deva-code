@@ -24,6 +24,7 @@ import { modelSelectionCommandType } from "@deva/shared/model";
 import { topOfPinnedRunOrderKey } from "@deva/shared/pinOrderKey";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as GroupPlan from "../../threadGroupPlan.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 import {
@@ -193,17 +194,7 @@ const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A,
 
 // The tool is hidden while the setting is off. A call that still arrives is refused here too.
 const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
-  Effect.flatMap((scope) =>
-    scope.threadGroups === true
-      ? Effect.void
-      : Effect.fail(
-          new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message:
-              "Thread groups is off on this machine. The user can turn it on in its Settings.",
-          }),
-        ),
-  ),
+  Effect.flatMap(GroupPlan.requireGroups),
 );
 
 /** The calling agent's own thread. Governance never takes the acting thread from the input. */
@@ -638,67 +629,68 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       return { sequence: result.sequence };
     }),
   ),
-  deva_thread_group: writesThread((input) =>
-    Effect.gen(function* () {
-      yield* threadGroupsOn;
-      const { threads, projection } = yield* readThread(input.threadId);
-      const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
-      const current = projection.thread.group ?? null;
-      if (input.action === "group" && !input.group) {
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "group requires `group` with an id and name.",
-        });
-      }
-      // Repeating a call, or renaming the thread's own group, is safe. Moving is the user's call.
-      if (input.action === "group" && current !== null && current.id !== input.group?.id) {
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: `Thread is already in the group "${current.name}" (${current.id}). Use ungroup first to move it.`,
-        });
-      }
-      const sameExistingGroup = current?.id === input.group?.id;
-      const icon = input.group?.icon ?? (sameExistingGroup ? current?.icon : undefined);
-      const parentGroupId =
-        input.group?.parentGroupId !== undefined
-          ? input.group.parentGroupId
-          : sameExistingGroup
-            ? current?.parentGroupId
-            : undefined;
-      const pinned =
-        parentGroupId == null
-          ? undefined
-          : input.group?.pinned !== undefined
-            ? input.group.pinned
-            : sameExistingGroup
-              ? current?.pinned
-              : undefined;
-      const nextGroup =
-        input.action === "group" && input.group
-          ? (() => {
-              const { parentGroupId: _ignored, pinned: _ignoredPinned, ...baseGroup } = input.group;
-              return {
-                ...baseGroup,
-                ...(icon ? { icon } : {}),
-                ...(parentGroupId == null ? {} : { parentGroupId }),
-                ...(parentGroupId != null && pinned === true ? { pinned: true } : {}),
-              };
-            })()
-          : null;
-      const result = yield* threads
-        .dispatch(
-          nextGroup !== null
-            ? {
-                ...common,
-                type: "thread.group.set",
-                group: nextGroup,
-                expectedGroup: current,
-              }
-            : { ...common, type: "thread.group.set", group: null },
-        )
-        .pipe(Effect.mapError(dispatchFailure));
-      return { sequence: result.sequence };
-    }),
+  deva_thread_group: McpToolAccess.writesThreads(
+    (input) => input.threadIds ?? [input.threadId],
+    (input) =>
+      Effect.gen(function* () {
+        yield* threadGroupsOn;
+        if (input.threadId !== undefined && input.threadIds !== undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Choose threadId or threadIds.",
+          });
+        }
+        const requested = input.action === "group" ? input.group : undefined;
+        if (input.action === "group" && !requested) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Specify group with a name.",
+          });
+        }
+        const ids = input.threadIds ? [...new Set(input.threadIds)] : [input.threadId];
+        const targets = yield* Effect.forEach(ids, (id) => readThread(id));
+        const { scope, threads, caller } = targets[0]!;
+        if (requested) yield* GroupPlan.checkInput(scope, requested, caller);
+        const members = targets.map(({ projection }) => projection.thread);
+        const { groups, root, moves, finalGroup } = yield* GroupPlan.plan(
+          threads,
+          caller,
+          [requested],
+          members,
+        );
+        const group = groups[0] ?? null;
+        const move = Effect.forEach(
+          moves,
+          (member, index) =>
+            Effect.gen(function* () {
+              return yield* threads
+                .dispatch({
+                  type: "thread.group.set",
+                  threadId: member.id,
+                  commandId: yield* newCommandId(),
+                  expectedGroup: member.group ?? null,
+                  group,
+                })
+                .pipe(
+                  Effect.mapError((error) => {
+                    const failure = dispatchFailure(error);
+                    if (index === 0) return failure;
+                    const moved = moves.slice(0, index).map(({ id }) => id);
+                    return new OrchestratorMcpFailure({
+                      code: failure.code,
+                      message: `${failure.message} Already moved thread IDs: ${moved.join(", ")}.`,
+                    });
+                  }),
+                );
+            }),
+          { concurrency: 1 },
+        );
+        const results = yield* GroupPlan.withCallerRoot(threads, root, move);
+        const sequence = results.at(-1)!.sequence;
+        return input.threadIds || (requested && !requested.id)
+          ? { sequence, updatedThreadIds: members.map((member) => member.id), group: finalGroup }
+          : { sequence };
+      }),
   ),
   deva_thread_constitution_read: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
