@@ -43,6 +43,7 @@ import { changeAddress, reviewPairing, type PairingDraft } from "./pairingReview
 
 type ConnectionsNewRouteParams = {
   readonly mode?: string;
+  readonly freshPairing?: string;
   readonly pairingUrl?: string;
   readonly autoConnect?: string;
   readonly routeFor?: EnvironmentId;
@@ -54,8 +55,9 @@ export function ConnectionsNewRouteScreen({
   route,
 }: StaticScreenProps<ConnectionsNewRouteParams | undefined>) {
   const params = route.params ?? {};
-  // Only development builds can prefill credentials from navigation.
-  const routePairingUrl = pairingLinksAllowed() ? (params.pairingUrl?.trim() ?? "") : "";
+  const freshPairing = params.freshPairing === "1";
+  const routePairingUrl =
+    !freshPairing && pairingLinksAllowed() ? (params.pairingUrl?.trim() ?? "") : "";
   const known = useAtomValue(linkedEnvironmentPrefillAtom);
   const linked = known !== null && known.environmentId === params.linked ? known : null;
   const Form = hasCloudPublicConfig() && params.mode !== "direct" ? CloudPairingForm : PairingForm;
@@ -76,7 +78,11 @@ export function ConnectionsNewRouteScreen({
   }
   return (
     <Form
-      key={`${routePairingUrl}:${linked?.environmentId ?? ""}:${params.routeFor ?? ""}:${params.entry ?? ""}`}
+      key={
+        freshPairing
+          ? "fresh"
+          : `${routePairingUrl}:${linked?.environmentId ?? ""}:${params.routeFor ?? ""}:${params.entry ?? ""}`
+      }
       routePairingUrl={routePairingUrl}
       routeFor={params.routeFor ?? linked?.environmentId}
       linked={linked}
@@ -274,7 +280,7 @@ function PairingForm({
               <Text className="font-t3-medium">{gt`Address`}</Text>
               <AppTextInput
                 accessibilityLabel={gt`Address`}
-                placeholder="192.0.2.8:3773"
+                placeholder="192.0.2.8:3783"
                 value={draft.host}
                 editable={!connecting}
                 autoComplete="off"

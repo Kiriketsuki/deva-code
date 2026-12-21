@@ -46,6 +46,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
+import { openCode2SessionRules } from "./v2/adapter.ts";
 import { OpenCodeSettings } from "../settings.ts";
 import {
   advanceOpenCodePromptAdmission,
@@ -2989,6 +2990,20 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
     checkPerms(rOf("auto-accept-edits"), { edit: "allow", bash: "ask" });
     checkPerms(full, { bash: "allow", edit: "allow" });
     checkPerms(
+      openCodePermissionRules({
+        ...policyOf("full-access"),
+        interactionMode: "plan",
+        governanceReadOnly: true,
+      }),
+      {
+        read: "allow",
+        edit: "deny",
+        bash: "deny",
+        task: "deny",
+        unknown_plugin_tool: "deny",
+      },
+    );
+    checkPerms(
       rOf("full-access", { approvalPolicy: { granular: { request_permissions: true } } }),
       { bash: "ask", read: "allow" },
     );
@@ -3001,6 +3016,17 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         },
       }),
       { edit: "ask" },
+    );
+    const restricted = openCode2SessionRules(
+      { ...policyOf("full-access"), interactionMode: "plan", governanceReadOnly: true },
+      [{ action: "edit", resource: "*", effect: "allow" }],
+      [{ action: "shell", resource: "*", effect: "allow" }],
+      "deva-code-test",
+      { mcpServers: ["untrusted"], staleMcpServers: [], disabledSkills: [] },
+    );
+    assert.deepEqual(
+      restricted.filter((rule) => rule.effect === "allow").map((rule) => rule.action),
+      ["read", "glob", "grep", "list", "webfetch", "websearch", "deva-code-test_*"],
     );
     checkPerms(ro, {
       read: "allow",

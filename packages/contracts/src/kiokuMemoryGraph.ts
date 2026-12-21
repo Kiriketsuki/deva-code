@@ -35,7 +35,7 @@ export const KiokuSirkeLoopId = TrimmedNonEmptyString.check(Schema.isPattern(kio
 export type KiokuSirkeLoopId = typeof KiokuSirkeLoopId.Type;
 
 export const KiokuSirkeRecordId = TrimmedNonEmptyString.check(
-  Schema.isPattern(kiokuIdPattern("R")),
+  Schema.isPattern(kiokuIdPattern("SR")),
 );
 export type KiokuSirkeRecordId = typeof KiokuSirkeRecordId.Type;
 

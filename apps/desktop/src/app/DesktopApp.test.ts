@@ -114,7 +114,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           isDevelopment: false,
           isPackaged: true,
           stateDir: "/isolated/userdata",
-          configuredBackendPort: Option.some(3773),
+          configuredBackendPort: Option.none(),
           defaultDesktopSettings: { serverExposureMode: "local-only" },
           ...stub.environment,
         } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
@@ -185,8 +185,9 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           list: Effect.succeed(stub.backends ?? []),
         } as unknown as DesktopBackendPool.DesktopBackendPool["Service"]),
         Effect.provideService(DesktopServerExposure.DesktopServerExposure, {
-          configureFromSettings: () => Effect.succeed({ mode: "local-only" }),
-          backendConfig: Effect.succeed({ httpBaseUrl: new URL("http://127.0.0.1:3773") }),
+          configureFromSettings: ({ port }: { port: number }) =>
+            stub.record(`port:${port}`).pipe(Effect.as({ mode: "local-only" })),
+          backendConfig: Effect.succeed({ httpBaseUrl: new URL("http://127.0.0.1:3783") }),
         } as unknown as DesktopServerExposure.DesktopServerExposure["Service"]),
         Effect.provideService(DesktopWslBackend.DesktopWslBackend, {
           reconcile: Effect.void,
@@ -246,7 +247,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
             },
           }),
           stub.fileSystem,
-          Layer.mock(NetService.NetService, {}),
+          Layer.mock(NetService.NetService, { canListenOnHost: () => Effect.succeed(true) }),
           Path.layer,
           Layer.succeed(
             HttpClient.HttpClient,
@@ -313,7 +314,7 @@ it.effect.each([false])(
       // The backend spawns before menus, and its token is minted without waiting for the renderer.
       assert.deepEqual(
         events.filter((event) => event !== "token"),
-        ["identity", "ready", "identity", "backend", "menu", "window"],
+        ["identity", "ready", "identity", "port:3783", "backend", "menu", "window"],
       );
       assert.isAbove(events.indexOf("token"), events.indexOf("backend"));
       assert.isFalse(yield* Deferred.isDone(registrationStopped));

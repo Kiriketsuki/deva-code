@@ -15,6 +15,8 @@ import {
   ThreadConstitutionUpdateInput,
   ThreadId,
   buildMainMergeGrant,
+  MainMergeGrant,
+  formatTurnMessageWithEnvelope,
   computePromptSourceHash,
   hasActiveThreadConstitution,
   normalizeGovernanceRoleId,
@@ -30,6 +32,7 @@ import {
   type ThreadConstitutionContent,
 } from "./index.ts";
 
+const decodeGrant = Schema.decodeUnknownSync(MainMergeGrant);
 const decodeConstitution = Schema.decodeSync(ThreadConstitution);
 const decodeSummary = Schema.decodeSync(ThreadConstitutionSummary);
 const decodeUpdateInput = Schema.decodeUnknownSync(ThreadConstitutionUpdateInput);
@@ -49,15 +52,24 @@ function content(overrides: Partial<ThreadConstitutionContent> = {}): ThreadCons
 }
 
 describe("governance roles", () => {
-  it("defines 5 governance roles with the exact default prompts", () => {
-    expect(GOVERNANCE_ROLE_IDS).toEqual(["none", "owner", "orch", "worker", "reviewer"]);
+  it("defines 6 governance roles with the exact default prompts", () => {
+    expect(GOVERNANCE_ROLE_IDS).toEqual([
+      "none",
+      "owner",
+      "orch",
+      "worker",
+      "reviewer",
+      "answerer",
+    ]);
     expect(GOVERNANCE_ROLE_DEFAULT_PROMPTS).toEqual({
       none: "",
       owner:
-        "You are the standing entry point and accountable Owner for this product, repo, or sub-product. Split work into issues, direct Orchs and workers, coordinate peer-to-peer with sibling Owners, merge integration PRs under your policy, and respect the enforced main merge gate.",
-      orch: "You coordinate workers for your stakeholder Owners. Dispatch tasks, review child PRs, merge them into the integration branch if your merge mode allows, and report to every stakeholder Owner.",
+        "You are the standing entry point and accountable Owner for this product, repo, or sub-product. Split work into issues, direct Orchs and workers, coordinate peer-to-peer with sibling Owners, merge integration PRs under your policy, and respect the enforced main merge gate. When groups are available, launch distinct workstreams and batches in nested sub-groups (depth 3 maximum). Use deva_thread_launch group with nestUnderCurrentGroup: true or parentGroupId. Move existing threads atomically with deva_thread_group threadIds.",
+      orch: "You coordinate workers for your stakeholder Owners. Dispatch tasks, review child PRs, merge them into the integration branch if your merge mode allows, and report to every stakeholder Owner. When groups are available, launch distinct workstreams and batches in nested sub-groups (depth 3 maximum). Use deva_thread_launch group with nestUnderCurrentGroup: true or parentGroupId. Move existing threads atomically with deva_thread_group threadIds.",
       worker:
         "You build one scoped task on your own branch. Open a PR against the base you were given, make checks pass, and report back. Do not merge.",
+      answerer:
+        "Answer questions about the paired Owner's work directly and briefly. Read only. Never edit code. Offer to hand off change requests to the Owner.",
       reviewer:
         "You review one PR at one head SHA. Do not write code. Return GO or NO GO with cited findings.",
     });
@@ -162,16 +174,65 @@ describe("governance grants and stakeholders", () => {
       maxAutoMergesPerDay: 1,
       requireTestsForNonDoc: true,
     });
+    const auto = buildMainMergeGrant("autonomous", stamp);
+    expect(auto).toMatchObject({
+      maxChangedLines: null,
+      maxAutoMergesPerDay: null,
+      protectedPaths: [],
+      requireReviewApproval: false,
+      requireCoverageArtifact: false,
+      requireCleanMergeable: true,
+      requireChecksPassing: true,
+    });
+    const custom = resolveMainMergeGrant(
+      {
+        preset: "autonomous",
+        requireChecksPassing: false,
+        maxChangedLines: 800,
+        protectedPaths: ["secret/**"],
+      },
+      stamp,
+    );
+    const header = renderEffectiveAuthorityHeader(
+      content({ threadRole: "owner", mainMergeGrant: custom }),
+    );
+    expect(header).toContain("Autonomous [server-enforced]");
+    expect(header).toContain("CI checks passing: Off");
+    expect(header).toContain("Line limit: 800");
+    expect(header).toContain("Daily merge limit: Unlimited");
+    expect(custom.protectedPaths).toEqual(["secret/**"]);
+    const legacy = {
+      ...buildMainMergeGrant("standard", stamp),
+      requireChecksPassing: undefined,
+      requireReviewApproval: undefined,
+      requireCleanMergeable: undefined,
+      requireCoverageArtifact: undefined,
+    };
+    expect(decodeGrant(JSON.parse(JSON.stringify(legacy)))).toMatchObject({
+      requireChecksPassing: true,
+      requireReviewApproval: false,
+    });
+    expect(
+      formatTurnMessageWithEnvelope({
+        text: "merge",
+        messageId: "test",
+        envelope: { origin: "human", channel: "web", mergeOverride: "turn" },
+      }),
+    ).toContain("merge_override: human_turn_authorized");
     const widened = resolveMainMergeGrant(
       {
         preset: "strict",
         maxChangedLines: 9_999,
+        requireChecksPassing: false,
+        requireReviewApproval: false,
         maxAutoMergesPerDay: 50,
         requireTestsForNonDoc: false,
         protectedPaths: ["apps/server/**"],
       },
       stamp,
     );
+    expect(widened.requireChecksPassing).toBe(true);
+    expect(widened.requireReviewApproval).toBe(true);
     expect(widened.maxChangedLines).toBe(150);
     expect(widened.maxAutoMergesPerDay).toBe(1);
     expect(widened.requireTestsForNonDoc).toBe(true);

@@ -629,9 +629,6 @@
   "37217296b2d03faf": "Move to project…",
   "08a29ac62ed7b44d": "Unpin",
   "a0e3354bdf2fe7d5": "Pin",
-  "662e3aee2fab6995": "Auto-settle behavior",
-  "b342eb56e62beedd": "Follow settings",
-  "14d96e3d6fdce978": "Never",
   "675a7f43fe2f3eea": "Rename",
   "3c857a9759c68dc6": "Regenerating…",
   "a63790d180d14271": "Regenerate title",
@@ -690,9 +687,9 @@
   "621572aad5273a78": "The thread could not be pinned.",
   "c677590697eb04bc": "Could not unpin thread",
   "3dbe265bc0385cb2": "The thread could not be unpinned.",
-  "0e92865e18bc4a40": "Could not update auto-settle",
-  "c773f8ffc9995bd7": "This environment's server does not support turning auto-settle off per thread yet. Update the server to use it.",
-  "3a0028d38a615336": "The auto-settle setting could not be changed.",
+  "f640f7ea070d5813": "Could not update the settle policy",
+  "be89cab450aea36e": "This environment's server does not support per-thread settle policies yet. Update the server to use them.",
+  "cbf8b4af8730bd8b": "The settle policy could not be changed.",
   "6ed54762d4e20404": "Could not regenerate title",
   "576d1af7592d38b6": "This environment's server does not support title regeneration yet. Update the server to regenerate thread titles.",
   "c5f3c59f030f5efb": "The thread title could not be regenerated.",
@@ -2088,6 +2085,13 @@
   "a68b246164e32833": "Name, e.g. Work",
   "4453bd64f3953ed4": ["Config folder, e.g. ", ["path"]],
   "200b118f02777c45": "Add",
+  "5d91deb6e6c5cb88": "Ready",
+  "abe5ca7213ed4daf": "DeepSeek Harness binary path",
+  "6dd647ab5f06aad0": "Launch arguments",
+  "22fafd391beda8f6": "DeepSeek API key",
+  "ecf9ddf8cd720e78": "New API key (optional)",
+  "36bf294d4a25daf2": "Keep saved key",
+  "26f88b1cf02d898e": "Remove saved key",
   "a7ddc2e3231f2462": "Refresh environments",
   "21be90f2eb6b7bc8": ["Sign in to your Deva account to set up ", ["product"], "."],
   "a560171b8d005e1d": "Helps the Deva Code team fix connection problems. Traces hold timings, error types, an ID for this app session, and the app version, never your threads, prompts, or code. You can change this in Settings > About Deva Code > Diagnostics.",
@@ -2545,6 +2549,8 @@
   "f969738f6417c716": "Snooze until limits reset",
   "a2311e0445c5d648": "Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset.",
   "74c77172838a6f9e": "Handheld compaction",
+  "dfa65f5c2fd8844f": "Automatic compaction",
+  "d9870cd0827549fd": "Model window",
   "4231b372efba057b": "Handheld pre-compaction",
   "30cd26969b5dc2ed": "Pre-compaction pause threshold",
   "c3f360650bc87130": "Auto-settle",
@@ -3087,6 +3093,11 @@
   "9ce481a7fc9fd402": "Start another shell for this thread",
   "22aa380db6f12f31": "Save securely",
   "3dc0cbed875782b8": "Value",
+  "69b9a667f6add019": ["Reference in ", ["source"]],
+  "2006d0a0a9f8ebcb": "Name",
+  "6ea1dcffff0db492": "This message already has a key with that name.",
+  "f5a4f5ff72463432": "Use letters, digits and underscores, starting with a letter or underscore.",
+  "8952c7b5414527c2": "Add to message",
   "11635de46626cc0f": "Decline",
   "76039f6be23b0a56": "Quote",
   "2b9c5e85ef930e1e": "Comment",
@@ -3100,6 +3111,7 @@
   "53662b2b0650e791": "Select more surrounding text to cite its source accurately.",
   "9291d0f6e8eeb956": "Photo Library",
   "bff221736dc3a885": "Choose Files",
+  "bb79a7ca8beeecaf": "Add Secret",
   "cfa7bb72203c70a8": "Add attachment",
   "d6515e16e908a762": "Take Photo or Video",
   "fe3bfcfb45f5b2b3": "Choose how to send this message",
@@ -3109,16 +3121,21 @@
   "38a21c63de1daf72": "Could not add quote",
   "ec3d4812e6db0664": "This quote would make the message too long to send. Shorten the draft or select less text.",
   "13f7bdd4cffdd47c": "Model unavailable. Open model settings.",
+  "7044bd08aaeec2c5": "Merge allowed (this turn)",
+  "6b13cad327e94f19": "Allow merge",
   "136a1ec7ee2c07fb": ["Keep ", ["skill"], " for thread"],
   "d718fdf33b5ef28a": "Your next message starts a fresh session. The agent won't see earlier messages in this thread.",
   "771962ef67527f6f": "Space to use",
+  "41e1630b5989e164": "Checking the pasted text for secrets.",
   "0fd616f271df36e3": "open",
   "d373676784a91203": "closed",
   "24b2406e0c651daa": "merged",
   "4dd0ee6dfdf759be": "Switch model",
+  "d081e3732b61a373": "Add a key or password, kept out of chat",
   "7622fc5f36567f48": "Ask a side question in a new side chat",
   "fc03ea4f0b8998b7": "Same as /side",
   "18617c48ad63b6fb": "Fork from the last response",
+  "c01d6906b4faff0f": "Allow merges for this turn only",
   "1569c234ac53787a": "Start a fresh session",
   "a1959ad320a84f28": "Commands",
   "3625049ca3119da9": "Skills",
@@ -3238,6 +3255,7 @@
   "08ace06c89b1257e": "Finish sign-in",
   "702686f194689cec": "Don't ask again",
   "688280f8a1e75025": "Turn off",
+  "e0ba31a8b02bd1a8": "Turn on",
   "3c62fffe8c46a2e0": ["Turn off ", ["server"], " for agents in Deva Code"],
   "2f534072153fe558": "Turned off",
   "a10f79215faceff5": [["preview"], ", turned off"],
@@ -3297,6 +3315,10 @@
   "70bba14fec24ad1c": ["Every running agent in ", ["label"], " stops."],
   "fac83bd7643624dd": ["Stop ", ["label"], "?"],
   "dbdf2bf688ab29ef": "Stop",
+  "620d1986101584c3": "Direct child",
+  "e04e27310e7294c3": ["via ", ["parent"]],
+  "33695fe45807e6bf": "Some active subagents have not loaded yet.",
+  "e54585a4d88b8fe5": "Active descendants",
   "b5f8708158e6430a": "Swarm Board",
   "abad91510c3a1ad6": [["working"], " working, ", ["waiting"], " waiting"],
   "82da957e7e4f0b27": "Could not stop workflow",
@@ -3904,6 +3926,20 @@
   "bdb94d9f79978c6b": "View branches and worktrees",
   "cd3933c4d1740135": "Worktree",
   "37266f9174b14d46": "View",
+  "9c6d051dc859a268": "Could not complete the merge request.",
+  "c6498c97c9da5ec4": ["Owner wants to merge PR #", ["number"], " into ", ["branch"]],
+  "ef2103d6d0909dc9": [["lines"], " changed lines"],
+  "6e963b16129a0934": [
+    ["lines"],
+    " changed lines · ",
+    ["passed"],
+    "/",
+    ["total"],
+    " checks passing"
+  ],
+  "bce0c83baa62d691": "Approve once",
+  "af8030f8844a058d": "Switch to Autonomous",
+  "b3b64259d6648e1d": "Decline",
   "0fa16fcdb2476ac4": "Refreshing source control status",
   "86d82205f1fe5f7b": "Failed to refresh git status.",
   "7b8a4f8cd110064f": "Git action failed.",
@@ -7592,6 +7628,73 @@
       "v": "v"
     }
   ],
+  "cb70027936fd1810": ["Comms, total ", ["total"], ", errors ", ["errors"]],
+  "a98b9e398c3438cc": "Comms",
+  "e9b9744cb4396133": "Child thread",
+  "a962846abd7b0dbe": "Comms",
+  "a65ad03dda72be9a": "All",
+  "edb5d67f360eca44": "Peers",
+  "5ae7fd1fc9c3f5a9": "System",
+  "966725358431907a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 2,
+      "d": {
+        "b": {
+          "one": "peer",
+          "other": "peers"
+        },
+        "t": "p"
+      }
+    },
+    " ",
+    "· ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 4,
+      "d": {
+        "b": {
+          "one": "system event",
+          "other": "system events"
+        },
+        "t": "p"
+      }
+    },
+    " ",
+    "· ",
+    {
+      "i": 5,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 6,
+      "d": {
+        "b": {
+          "one": "internal reply",
+          "other": "internal replies"
+        },
+        "t": "p"
+      }
+    }
+  ],
+  "d63629db159f95b8": "No messages in this filter.",
+  "b6095529838a8a99": "Only human messages and replies to you appear in the main chat.",
+  "1233e13d192f04fe": "Peer",
+  "622a159ad0eabdcb": "Running",
+  "fa64a122f5d59080": "Internal reply",
+  "4d8b6c21ef2d02c6": "Error",
   "3e1325a7c4923f84": "Needs you",
   "94d9357656f20c22": ["Waiting on you · ", ["tasks"]],
   "d0a56145cb89b208": "Waiting on a subagent",
@@ -12026,6 +12129,19 @@
   ],
   "43c5fbd02c6f330a": "Show less",
   "918cd5477d0c0e9b": "Show full message",
+  "131b24a9bf2f06a6": "Could not start compaction",
+  "226e6dede7d032c9": "Context usage not reported by this provider",
+  "b8995a7504d41b97": ["Context usage at ", ["percent"], "% of threshold"],
+  "3bc1d1c7deb5125b": "Context usage",
+  "a80e8d7f1b036d9c": "Tokens used",
+  "15166c1be00d83be": "Unavailable",
+  "8bbc1996c7e665b1": "Threshold",
+  "180a160f89d51b43": "Source",
+  "353f06a88a38cba6": "Compact now",
+  "7748c2ceb28c823d": "Compacting context...",
+  "045c9363e47784ef": "Could not save the secret. Try again.",
+  "701a74d85479226f": "Add a secret",
+  "8d152cc8a5489b5d": "Value",
   "4be158f9c86c2b99": "No matching mentions.",
   "9202658afc17a39b": "No skills found.",
   "4381c94345c4140e": "No matching commands.",
@@ -12354,12 +12470,42 @@
   "c19358bac32e58e8": "This connection cannot control this task. You can still edit your draft.",
   "4770c18425335386": "Could not load persistent prompt.",
   "6ee8f84e02c6edc3": "Persistent prompt",
+  "604cfe2d553d76fe": "Human only",
+  "d1d1a52cef61e4ec": "Standard",
+  "2d56772611510e55": "Strict",
+  "1bb3a5703b1bf1ef": "Autonomous",
   "9c5324f86971e071": "Could not save persistent prompt.",
   "b069c989bbdb97c9": "This persistent prompt is read-only.",
   "259cabec04578dbc": ["Revision ", ["revision"], " · ", ["bytes"], " / ", ["max"], " B"],
   "0a6d0b338fcafbfb": "The prompt exceeds the byte limit and will be truncated.",
   "2ba07213e71f6562": ["Thread role: ", ["role"]],
   "de807ea404658743": "Thread role",
+  "6843c9c91d7ce26e": "Owner main-branch merge policy",
+  "de25b24e8b2b20cc": "Who can merge to main",
+  "27b8c3f591032887": "A human approves each merge.",
+  "0e770d2bd1edcb10": "The Owner can merge without asking you. Each merge targets the exact commit and appears in the audit log.",
+  "57de625e222297b9": [
+    "At most ",
+    ["lines"],
+    " changed lines and ",
+    ["merges"],
+    " automatic merges a day. Code changes must include tests. CI, coverage and independent review must pass."
+  ],
+  "76ee2c3893657e31": [
+    "At most ",
+    ["lines"],
+    " changed lines and ",
+    ["merges"],
+    " automatic merges a day. CI, coverage and independent review must pass."
+  ],
+  "12ca18fac6124234": "CI checks passing",
+  "173664703f17542b": "Clean & mergeable",
+  "14d4f07e127bd0cd": "Require review approval",
+  "6d765e3ba1f51095": "Require coverage report",
+  "7bf6939341fdfb10": "Line limit",
+  "89a5c7b33d832dbd": "Daily merge limit",
+  "51b7a4502718bb66": "Unlimited",
+  "36ec325ff7c718b8": "Effective authority",
   "30d2ae1f6b76ea1e": "The server has a newer revision. Reload to discard your edits and see the latest version.",
   "9138e1b425cc768c": "Revert",
   "9c285087ff3b7120": "Edit task",
@@ -12401,11 +12547,11 @@
   "3dc87739c7bec663": "Could not edit message",
   "2d70e3b344c65591": "The conversation couldn't be displayed",
   "3931dd33281646aa": "Starting the task…",
-  "c8b554791f39f200": [["title"], " ", ["before"], " → ", ["after"], " tokens"],
   "a2195e7a986c1341": "Pending",
   "c2cd1abeed1da46d": "Context compaction",
   "176d95d1cc1dfc87": "Sent by Deva Code",
   "c37f986818531665": "Edit pending message",
+  "8b82cff740d95294": "Approaching compaction",
   "de5331276861cb54": "Copy message",
   "afe99176d9110617": "Fork from this response",
   "5280dada1f877583": "Share response",
@@ -12436,6 +12582,34 @@
   "0eacc25529bfcee6": "Loading skipped activity…",
   "b305d7ec9afe74c5": "Load skipped activity",
   "ded43a280aed9f20": "Open thread",
+  "703bf8c46f927201": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 2,
+      "d": {
+        "b": {
+          "one": "work item",
+          "other": "work items"
+        },
+        "t": "p"
+      }
+    }
+  ],
+  "a1c1a1679e7559ef": "Silent turn (no reply)",
+  "1168d0b54232a485": "Failed",
+  "496f4b9a48eba645": "Completed",
+  "3828ee9951f16fb5": [
+    "Open thread ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "5097fdc4275cdf52": "Automation",
   "7635dd64bbbe10ec": "Open automation",
   "36e611becc48c0fc": "No project scripts",
@@ -12443,6 +12617,10 @@
   "f174b5d3c91658f9": "The thread moves with its conversation and its code, including commits you have not pushed and uncommitted changes. This copy becomes read-only.",
   "a87c05459518cd4a": "A message is still waiting to send from this device. Send or discard it first.",
   "7fa8a4d836b4d075": "This machine has no linked machines. Link one in Settings on desktop or web.",
+  "f8962773eb6a6afc": "Ask",
+  "578b379d6ce23ab8": "Hand off to Owner",
+  "bff656c8e7eebde5": "Sent to Owner",
+  "9f3d15cb684ba122": "Answerer action failed",
   "195408eb265c7db4": "Close files",
   "895fa5806e9d7771": ["Audio · ", ["size"]],
   "b25c8e5689b78802": "Audio",
@@ -12648,6 +12826,7 @@
   "d709f5b9ca38b7d9": "Sending…",
   "55122b5dbc32e6d1": "Provider discovery failed.",
   "346e42415ac6d374": "Earlier output not shown",
+  "651d47933464dd59": [["before"], " → ", ["after"], " tokens"],
   "fcbb0fb807f28ffe": "Show provider account",
   "ee1504893044fff8": "Maximize thread",
   "97ef817cf428fd96": "Close thread",
@@ -12732,8 +12911,11 @@
       }
     ]
   ],
+  "6001bf18284e077e": ["Working · ", ["count"]],
   "9bd9931c913fc285": ["Waiting · ", ["count"]],
   "436a67f9af336f99": "Waiting on PR",
+  "f6d86e60d4084b09": [["direct"], " direct · ", ["nested"], " nested"],
+  "670aeac26ee3750d": [["direct"], " direct"],
   "fdd6a5f1e20d56d1": [
     [
       "count",
@@ -12856,6 +13038,19 @@
   "f79d0bbc0cdc88f6": "Steer",
   "ad7ed8b0d622f0f2": "Steered the active turn",
   "90005ecaf617a07c": "Originally queued, then promoted to steer the active turn",
+  "be8d454af1a073e6": "The key was taken out of your draft. Paste it again to retry.",
+  "cc40fa7b1a0a2f5b": "Save this key privately?",
+  "2cb9e12025a5b275": "Save these keys privately?",
+  "be73d131bed13c80": [
+    ["names"],
+    " looks like an API key. Save it to a private file and the chat shows only its name. The agent's commands can read it for 24 hours."
+  ],
+  "fc14e544fd463669": [
+    ["names"],
+    " look like API keys. Save them to private files and the chat shows only their names. The agent's commands can read them for 24 hours."
+  ],
+  "6613dec18998c6c2": "Send anyway",
+  "50de56346231ae6b": "Convert to /secret chip",
   "94e2249f07c5618b": "Worktree setup details",
   "f4863adc6ba72b82": "Setup script",
   "573cc24c455d486e": [
@@ -13147,6 +13342,7 @@
   "60edca873aeab5aa": "These databases still hold space freed by history cleanup. Run the command on each machine to reclaim it. It restarts the background service. Quit the desktop app first if it hosts the environment.",
   "4bc26e3e2f357d11": [["size"], " GiB"],
   "b939ffd88fd3e3c9": "None",
+  "3ea3a24579ce74f9": "Answerer",
   "ccdbbfd679e1e7b8": "Owner",
   "9a0586736abc7259": "Orch",
   "aceca3680e12b83a": "Worker",
@@ -13742,6 +13938,15 @@
   ],
   "aee6ee218f9a6d73": "Deselects this thread.",
   "7e2ae05570ad9a39": "Selects this thread.",
+  "2a304a174e21b6dd": "Settle policy",
+  "51f99ab2634f317e": "Pins, open child threads, open waits and Needs You cards also keep it open.",
+  "083b1f6fc7a2c30b": "Inherit from role",
+  "2956b75018e6465f": "Immune",
+  "3efb9ef7ebb57808": "Explicit only",
+  "5bf68a8e6a91535a": "Auto",
+  "e4cf9157bad77e58": "Stays open after merges and inactivity. Agents cannot settle it.",
+  "e42870d22630c698": "Settles only when someone settles it.",
+  "df5b4af4a0f6706b": "Follows the auto-settle settings.",
   "56ef974c72b05473": "Take Photo",
   "140118abcfb24271": "Recording video",
   "551ac50634a4b00e": "Record video",

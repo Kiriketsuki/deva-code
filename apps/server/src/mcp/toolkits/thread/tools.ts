@@ -15,11 +15,13 @@ import {
   OrchestratorMcpModelSelection,
   OrchestrationV2DispatchCommandResult,
   ThreadGroup,
+  ThreadGroupInput,
   ThreadConstitution,
   GovernanceRoleId,
   GovernanceMergeAuthorizeResult,
   GovernanceMergeExecuteResult,
   ThreadHierarchyRole,
+  ThreadSettlePolicy,
   ThreadId,
   RunId,
   NonNegativeInt,
@@ -44,7 +46,7 @@ import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 
 const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
   description:
-    "Pin, group-pin, snooze, settle, archive, mark unread, retitle, or set organizational hierarchy for a thread. Omit `threadId` for this thread, `snoozedUntil` to never wake. rename needs `title`; regenerate_title takes none. Settling this thread applies at turn end. A failed turn or queued message leaves it active. `pin_in_group`/`unpin_in_group` anchor a grouped thread at the top of its group or sub-group. With `set_hierarchy`, pass `parentThreadId` (null detaches) and/or `hierarchyRole` (null clears).",
+    "Pin, group-pin, snooze, settle, archive, mark unread, retitle, or set organizational hierarchy for a thread. Omit `threadId` for this thread, `snoozedUntil` to never wake. rename needs `title`; regenerate_title takes none. Settling this thread applies at turn end. A failed turn or queued message leaves it active. `pin_in_group`/`unpin_in_group` anchor a grouped thread at the top of its group or sub-group. With `set_hierarchy`, pass `parentThreadId` (null detaches) and/or `hierarchyRole` (null clears). Agents cannot settle `immune` threads (Owner default).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -62,6 +64,7 @@ const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
       "mark_unread",
       ...ThreadMetadataMcpAction.literals,
       "set_hierarchy",
+      "set_settle_policy",
     ]),
     snoozedUntil: Schema.optional(IsoDateTime),
     title: ThreadMetadataMcpUpdateInput.fields.title,
@@ -72,6 +75,7 @@ const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
     hierarchyRole: Schema.optional(Schema.NullOr(ThreadHierarchyRole)).annotateKey({
       advertiseNull: true,
     }),
+    settlePolicy: Schema.optional(ThreadSettlePolicy),
   }),
   // The richest member goes first: a union encodes with the first member that fits.
   success: Schema.Union([
@@ -106,12 +110,20 @@ const commandTool = {
 const ThreadGroupTool = Tool.make("deva_thread_group", {
   ...commandTool,
   description:
-    'Put a thread in a group, or take it out. Omit `threadId` for this thread. `group` needs `group` {id, name, icon?, parentGroupId?}: threads that share an id form one group across projects and machines. Reuse a group by passing its id, name and icon exactly as `deva_thread_list` shows them, or use a new UUID and a short topic name. Optional `parentGroupId` nests a sub-group under an existing group (up to depth 3; pass null to detach to top level, or omit on rename to keep the current parent). For a new group, set `icon` {kind: "lucide", name, color}: the Lucide name that best fits the work (any name on lucide.dev, such as credit-card, flask-conical or rocket) and a color other groups do not use. Changing a group\'s name, icon, or parent updates one thread: apply it to every member. To organize loose threads, list with `allProjects` and group only threads that have no group. A thread in another group needs `ungroup` first.',
+    'Move `threadId` (default self) or `threadIds` directly into `group`, or ungroup. Each move is atomic. Reuse id and name from `deva_thread_list` across projects and machines. Nest via `nestUnderCurrentGroup` or `parentGroupId` (depth 3, null detaches). For a new group, set `icon` {kind: "lucide", name, color}: the Lucide name that best fits the work (any name on lucide.dev, such as credit-card, flask-conical or rocket) and a color other groups do not use. Apply edits to every member. To organize loose threads, list with `allProjects` and group only threads that have no group.',
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     action: Schema.Literals(["group", "ungroup"]),
-    group: Schema.optional(ThreadGroup),
+    threadIds: Schema.optional(
+      Schema.Array(ThreadId).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
+    ),
+    group: Schema.optional(ThreadGroupInput),
+  }),
+  success: Schema.Struct({
+    sequence: NonNegativeInt,
+    updatedThreadIds: Schema.optional(Schema.Array(ThreadId)),
+    group: Schema.optional(Schema.NullOr(ThreadGroup)),
   }),
 })
   .annotate(Tool.Title, "Group a thread")
@@ -281,7 +293,7 @@ const SubmitOutputTool = Tool.make("deva_submit_output", {
 const ThreadConstitutionReadTool = Tool.make("deva_thread_constitution_read", {
   ...commandTool,
   description:
-    "Read a thread's governance role, role prompt snapshot, THREAD.md document, and rendered prompt byte budget. Omit `threadId` for this thread.",
+    "Read role, prompt snapshot, THREAD.md and the rendered prompt byte budget. Omit `threadId` for this thread.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),

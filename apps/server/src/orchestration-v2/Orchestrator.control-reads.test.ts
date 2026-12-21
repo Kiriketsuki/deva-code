@@ -726,6 +726,48 @@ it.effect(
         assert.ok(shell);
         assert.equal(shell.autoSettleDisabledAt == null, enabled);
       }
+      yield* orchestrator.dispatch({
+        type: "thread.auto-settle.set",
+        commandId: CommandId.make("auto-settle-off-before-policy"),
+        threadId,
+        enabled: false,
+      });
+      for (const settlePolicy of ["immune", "auto", "inherit"] as const) {
+        yield* orchestrator.dispatch({
+          type: "thread.settle-policy.set",
+          commandId: CommandId.make(`settle-policy-${settlePolicy}`),
+          threadId,
+          settlePolicy,
+        });
+        const shell = yield* projections.getThreadShell(threadId);
+        assert.ok(shell);
+        // A chosen policy also clears the legacy opt-out.
+        assert.equal(shell.autoSettleDisabledAt, null);
+        assert.equal(shell.settlePolicy ?? null, settlePolicy === "inherit" ? null : settlePolicy);
+      }
+      // An older client toggle keeps only an `auto` override when it turns auto-settle on.
+      for (const [settlePolicy, enabled, expected] of [
+        ["immune", true, null],
+        ["auto", true, "auto"],
+        ["auto", false, null],
+      ] as const) {
+        yield* orchestrator.dispatch({
+          type: "thread.settle-policy.set",
+          commandId: CommandId.make(`legacy-policy-${settlePolicy}-${enabled}`),
+          threadId,
+          settlePolicy,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.auto-settle.set",
+          commandId: CommandId.make(`legacy-toggle-${settlePolicy}-${enabled}`),
+          threadId,
+          enabled,
+        });
+        const shell = yield* projections.getThreadShell(threadId);
+        assert.ok(shell);
+        assert.equal(shell.settlePolicy ?? null, expected);
+        assert.equal(shell.autoSettleDisabledAt == null, enabled);
+      }
       yield* sql`INSERT INTO orchestration_v2_projection_messages
       (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
       VALUES ('obsolete', ${threadId}, NULL, NULL, 'assistant', 0, ${DateTime.formatIso(now)}, ${DateTime.formatIso(now)}, '{"obsolete":true}')`;

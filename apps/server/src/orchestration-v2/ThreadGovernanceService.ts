@@ -13,6 +13,7 @@ import {
   type GovernanceKillSwitchSetInput,
   type GovernanceKillSwitchSetResult,
   type GovernanceMergeApproval,
+  type MainMergeRequestDetails,
   type GovernanceMergeAuthorizeInput,
   type GovernanceMergeAuthorizeResult,
   GovernanceMergeDeniedError,
@@ -42,6 +43,7 @@ import { type ModelFamily, modelFamilyOf } from "./GateReviewRunner.ts";
 import {
   actorLabel,
   applyApprovalDecision,
+  encodeRequest,
   approvalFromRow,
   type ApprovalRow,
   encodeDecisions,
@@ -54,12 +56,14 @@ import {
   type GovernancePullRequest,
   parseGitHubPullRequestUrl,
 } from "./GovernanceForgeGateway.ts";
+import { summarizeChecks } from "./MainMergeGateInvariants.ts";
 import { MainMergeGateService } from "./MainMergeGateService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { ThreadConstitutionService } from "./ThreadConstitutionService.ts";
 
 /** The thread facts governance needs: the models that wrote the work and its linked PR URLs. */
 export interface GovernanceThreadFacts {
+  readonly activeTurnHumanMergeOverride?: boolean;
   readonly modelSelection: ModelSelection | null;
   /** Every model the thread's runs used, so a model switch cannot hide an author family. */
   readonly runModels: ReadonlyArray<{ readonly instanceId: string; readonly model: string }>;
@@ -84,6 +88,19 @@ export class GovernanceThreadDirectory extends Context.Service<
   GovernanceThreadDirectory,
   { readonly read: (threadId: ThreadId) => Effect.Effect<GovernanceThreadFacts> }
 >()("deva/orchestration-v2/ThreadGovernanceService/GovernanceThreadDirectory") {}
+
+export const hasActiveTurnMergeOverride = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
+  sql`
+    SELECT 1 FROM orchestration_v2_projection_runs r
+    JOIN orchestration_v2_projection_messages m ON m.run_id = r.run_id AND m.thread_id = r.thread_id
+    WHERE r.thread_id = ${threadId} AND r.status = 'running' AND m.role = 'user'
+      AND json_extract(m.payload_json, '$.envelope.origin') = 'human'
+      AND json_extract(m.payload_json, '$.envelope.mergeOverride') = 'turn'
+    LIMIT 1
+  `.pipe(
+    Effect.map((rows) => rows.length > 0),
+    Effect.orElseSucceed(() => false),
+  );
 
 export const layerThreadDirectory = Layer.effect(
   GovernanceThreadDirectory,
@@ -110,7 +127,9 @@ export const layerThreadDirectory = Layer.effect(
         ),
         Effect.orElseSucceed(() => [{ instanceId: "", model: "" }]),
       );
+      const activeTurnHumanMergeOverride = yield* hasActiveTurnMergeOverride(sql, threadId);
       return {
+        activeTurnHumanMergeOverride,
         modelSelection: shell?.modelSelection ?? null,
         runModels,
         pullRequestUrls: shell?.pullRequests?.map((link) => link.url) ?? [],
@@ -197,6 +216,9 @@ const make = Effect.gen(function* () {
     extra?: {
       readonly baseBranchClass?: GovernanceBaseBranchClass | undefined;
       readonly mergeCommitSha?: string | null;
+      readonly approvalId?: string;
+      readonly baseRef?: string;
+      readonly details?: MainMergeRequestDetails;
     },
   ) =>
     nowIso.pipe(
@@ -209,6 +231,9 @@ const make = Effect.gen(function* () {
           prUrl: canonicalPullRequestUrl(input.prUrl),
           headSha: input.headSha,
           reasons,
+          ...(extra?.approvalId ? { approvalId: extra.approvalId } : {}),
+          ...(extra?.baseRef ? { baseRef: extra.baseRef } : {}),
+          ...extra?.details,
           ...(extra?.baseBranchClass === undefined
             ? {}
             : { baseBranchClass: extra.baseBranchClass }),
@@ -281,23 +306,41 @@ const make = Effect.gen(function* () {
     input: GovernanceMergeAuthorizeInput,
     pr: GovernancePullRequest,
     capping: ReadonlyArray<ThreadId>,
+    details?: MainMergeRequestDetails,
   ) {
+    if (details) {
+      // Pending main requests store their details in decision_note. Integration requests leave it null.
+      yield* sql`
+        UPDATE governance_merge_approvals SET status='expired', decision_note=NULL
+        WHERE thread_id=${input.threadId} AND pr_url=${pr.prUrl} AND head_sha<>${pr.headSha}
+          AND status='pending' AND decision_note IS NOT NULL
+      `.pipe(Effect.mapError(opError("governance.expireApproval")));
+    }
     const existing = yield* readApprovals({
       threadId: input.threadId,
       prUrl: pr.prUrl,
       headSha: pr.headSha,
       status: "pending",
     });
-    if (existing[0] !== undefined) return existing[0].id;
+    const pending = existing.find(
+      (row) => row.baseRef === pr.baseRef && Boolean(row.mainRequest) === Boolean(details),
+    );
+    if (pending) {
+      if (details)
+        yield* sql`UPDATE governance_merge_approvals SET decision_note=${encodeRequest(details)} WHERE id=${pending.id} AND status='pending'`.pipe(
+          Effect.mapError(opError("governance.refreshApproval")),
+        );
+      return pending.id;
+    }
     const id = NodeCrypto.randomUUID();
     const createdAt = yield* nowIso;
     yield* sql`
       INSERT INTO governance_merge_approvals (
         id, thread_id, pr_url, head_sha, base_ref, capping_owner_thread_ids_json,
-        owner_decisions_json, status, created_at
+        owner_decisions_json, status, created_at,decision_note
       ) VALUES (
         ${id}, ${input.threadId}, ${pr.prUrl}, ${pr.headSha}, ${pr.baseRef},
-        ${encodeIds(capping)}, '{}', 'pending', ${createdAt}
+        ${encodeIds(capping)}, '{}', 'pending', ${createdAt},${details ? encodeRequest(details) : null}
       )
     `.pipe(Effect.mapError(opError("governance.requestApproval")));
     return id;
@@ -345,7 +388,7 @@ const make = Effect.gen(function* () {
       headSha: pr.headSha,
       status: "approved",
     });
-    if (approved[0] !== undefined) {
+    if (approved[0] !== undefined && approved[0].baseRef === pr.baseRef) {
       return {
         decision: "allowed",
         reasons: ["A capping Owner approved this head."],
@@ -376,6 +419,7 @@ const make = Effect.gen(function* () {
     input: GovernanceMergeAuthorizeInput,
     pr: GovernancePullRequest,
     constitution: ThreadConstitution,
+    facts: GovernanceThreadFacts | null,
   ) {
     const base = { baseBranchClass: "main" as const };
     if (actor.kind === "user") {
@@ -388,19 +432,21 @@ const make = Effect.gen(function* () {
     }
     const { canMerge } = yield* authority(constitution);
     if (constitution.threadRole !== "owner" || !canMerge) {
-      return denied([`Only an Owner with a main merge grant can merge into ${pr.baseRef}.`], base);
+      return denied(
+        [`Only an Owner with a main-branch merge policy can merge into ${pr.baseRef}.`],
+        base,
+      );
     }
-    const facts = yield* directory.read(input.threadId);
     const result = yield* gate.evaluate({
       ownerThreadId: input.threadId,
       grant: constitution.mainMergeGrant,
       pr,
-      authorFamilies: authorFamiliesOf(facts),
+      authorFamilies: facts ? authorFamiliesOf(facts) : ["unknown"],
     });
     return result.passed
       ? ({
           decision: "allowed",
-          reasons: ["Every main merge invariant passes."],
+          reasons: ["The pull request meets the Owner’s main merge policy."],
           cappingOwnerThreadIds: [],
           invariantResults: result.invariantResults,
           ...base,
@@ -408,8 +454,18 @@ const make = Effect.gen(function* () {
       : denied(result.reasons, { ...base, invariantResults: result.invariantResults });
   });
 
+  const paused = settings.getSettings.pipe(
+    Effect.map((value) => value.governanceMainAutoMergePaused),
+    Effect.orElseSucceed(() => true),
+  );
+  const overrideReason = "Authorized by explicit human merge override for this turn.";
+  const pauseReason = "The global kill switch has paused main merges.";
   const evaluateAuthorization = Effect.fn("ThreadGovernanceService.evaluateAuthorization")(
-    function* (actor: GovernanceActor, rawInput: GovernanceMergeAuthorizeInput) {
+    function* (
+      actor: GovernanceActor,
+      rawInput: GovernanceMergeAuthorizeInput,
+      enforcePolicy = false,
+    ) {
       const input = { ...rawInput, prUrl: canonicalPullRequestUrl(rawInput.prUrl) };
       yield* checkActorThread(actor, input.threadId);
       // The server reads the PR itself. It never trusts the base or head the caller names.
@@ -417,21 +473,39 @@ const make = Effect.gen(function* () {
       if (Option.isNone(read)) {
         return {
           pr: null,
-          result: denied(["The gate cannot read the pull request from the forge."]),
+          result: denied(["Could not read this pull request from GitHub."]),
         };
       }
       const pr = read.value;
       if (pr.state !== "open") return { pr, result: denied(["The pull request is not open."]) };
       if (pr.headSha !== input.headSha) {
-        return { pr, result: denied([`The head moved to ${pr.headSha}. Authorize that head.`]) };
+        return {
+          pr,
+          result: denied([`The pull request changed. Request approval for commit ${pr.headSha}.`]),
+        };
       }
       const constitution = yield* constitutions
         .get(input.threadId)
         .pipe(Effect.mapError(opError("governance.readConstitution")));
       const baseClass = yield* classifyBase(pr);
+      const isPaused = yield* paused;
+      if (baseClass === "main" && isPaused)
+        return { pr, result: denied([pauseReason], { baseBranchClass: baseClass }) };
+      const facts = actor.kind === "agent" ? yield* directory.read(input.threadId) : null;
+      if (!isPaused && !enforcePolicy && facts?.activeTurnHumanMergeOverride) {
+        return {
+          pr,
+          result: {
+            decision: "allowed",
+            reasons: [overrideReason],
+            baseBranchClass: baseClass,
+            cappingOwnerThreadIds: [],
+          } satisfies GovernanceMergeAuthorizeResult,
+        };
+      }
       const result =
         baseClass === "main"
-          ? yield* authorizeMain(actor, input, pr, constitution)
+          ? yield* authorizeMain(actor, input, pr, constitution, facts)
           : yield* authorizeIntegration(actor, input, pr, constitution);
       return { pr, result, constitution };
     },
@@ -494,16 +568,67 @@ const make = Effect.gen(function* () {
     }
     const pr = yield* forge.readPullRequest(input.prUrl);
     const baseClass = yield* classifyBase(pr);
-    if (pr.state !== "open" || pr.headSha !== input.headSha || baseClass !== "integration") {
+    if (
+      pr.state !== "open" ||
+      pr.headSha !== input.headSha ||
+      approval.baseRef !== pr.baseRef ||
+      (baseClass === "main" &&
+        (approval.decidedByActor !== "user" || approval.cappingOwnerThreadIds.length !== 0))
+    ) {
       return yield* new GovernanceMergeDeniedError({
         threadId: input.threadId,
         prUrl: input.prUrl,
         reasons: ["The pull request changed since the approval. Ask again."],
       });
     }
-    return { pr, baseClass, grant: null as MainMergeGrant | null };
+    if (baseClass === "main" && (yield* paused))
+      return yield* new GovernanceMergeDeniedError({
+        threadId: input.threadId,
+        prUrl: input.prUrl,
+        reasons: [pauseReason],
+      });
+    return {
+      pr,
+      baseClass,
+      grant: null as MainMergeGrant | null,
+      reasons: [`Approved by ${approval.decidedByActor}.`],
+      reserve: false,
+    };
   });
 
+  const requestMainApproval = Effect.fn("ThreadGovernanceService.requestMainApproval")(function* (
+    actor: GovernanceActor,
+    input: GovernanceMergeExecuteInput,
+    pr: GovernancePullRequest,
+    reasons: ReadonlyArray<string>,
+  ) {
+    const checks = yield* forge.listChecks(pr).pipe(
+      Effect.map(summarizeChecks),
+      Effect.orElseSucceed(() => null),
+    );
+    const details = {
+      prNumber: pr.number,
+      prTitle: pr.title,
+      changedLines: pr.additions + pr.deletions,
+      reasons,
+      ...checks,
+    };
+    const approvalId = yield* sql
+      .withTransaction(requestApproval({ ...input, baseRef: pr.baseRef }, pr, [], details))
+      .pipe(Effect.mapError(opError("governance.requestApproval")));
+    yield* mergeEvent("governance.merge.approval_requested", actor, input, reasons, {
+      approvalId,
+      baseBranchClass: "main",
+      baseRef: pr.baseRef,
+      details,
+    });
+    return yield* new GovernanceApprovalRequiredError({
+      threadId: input.threadId,
+      prUrl: input.prUrl,
+      approvalId,
+      reasons,
+    });
+  });
   const executeTarget = Effect.fn("ThreadGovernanceService.executeTarget")(function* (
     actor: GovernanceActor,
     input: GovernanceMergeExecuteInput,
@@ -511,10 +636,15 @@ const make = Effect.gen(function* () {
     if (input.approvalId !== undefined) {
       return yield* executeWithApproval(actor, input, input.approvalId);
     }
-    const { pr, result, constitution } = yield* evaluateAuthorization(actor, {
-      ...input,
-      baseRef: "unused",
-    });
+    const enforcePolicy = actor.kind === "user" && input.enforceOwnerPolicy === true;
+    const { pr, result, constitution } = yield* evaluateAuthorization(
+      enforcePolicy ? { kind: "agent", threadId: input.threadId } : actor,
+      {
+        ...input,
+        baseRef: "unused",
+      },
+      enforcePolicy,
+    );
     if (result.decision === "approval_required" && result.approvalId !== undefined) {
       return yield* new GovernanceApprovalRequiredError({
         threadId: input.threadId,
@@ -523,6 +653,15 @@ const make = Effect.gen(function* () {
       });
     }
     if (result.decision !== "allowed" || pr === null) {
+      if (
+        pr &&
+        constitution?.threadRole === "owner" &&
+        result.baseBranchClass === "main" &&
+        result.invariantResults &&
+        !(yield* paused)
+      ) {
+        return yield* requestMainApproval(actor, input, pr, result.reasons);
+      }
       return yield* new GovernanceMergeDeniedError({
         threadId: input.threadId,
         prUrl: input.prUrl,
@@ -530,7 +669,13 @@ const make = Effect.gen(function* () {
       });
     }
     const baseClass: GovernanceBaseBranchClass = result.baseBranchClass ?? "main";
-    return { pr, baseClass, grant: constitution?.mainMergeGrant ?? null };
+    return {
+      pr,
+      baseClass,
+      grant: constitution?.mainMergeGrant ?? null,
+      reasons: result.reasons,
+      reserve: !!constitution && (actor.kind === "agent" || enforcePolicy),
+    };
   });
 
   /**
@@ -567,19 +712,41 @@ const make = Effect.gen(function* () {
       const input = { ...rawInput, prUrl: canonicalPullRequestUrl(rawInput.prUrl) };
       const target = yield* executeTarget(actor, input);
       const slot =
-        target.baseClass === "main" && actor.kind === "agent"
-          ? yield* reserveMainSlot(input, target.grant)
+        target.baseClass === "main" && target.reserve && target.grant?.maxAutoMergesPerDay !== null
+          ? yield* reserveMainSlot(input, target.grant).pipe(
+              Effect.catchTags({
+                GovernanceMergeDeniedError: (error) =>
+                  requestMainApproval(actor, input, target.pr, error.reasons),
+              }),
+            )
           : null;
+      // A review can take long enough for a human to pause merges.
+      if (target.baseClass === "main" && (yield* paused)) {
+        if (slot !== null) yield* gate.releaseMerge(input.threadId, slot);
+        return yield* new GovernanceMergeDeniedError({
+          threadId: input.threadId,
+          prUrl: input.prUrl,
+          reasons: [pauseReason],
+        });
+      }
       // The forge merges only while the head is still the authorized one.
       const merged = yield* forge
         .merge(target.pr, input.headSha)
         .pipe(Effect.tapError(() => (slot === null ? Effect.void : releaseMainSlot(input, slot))));
+      yield* sql`UPDATE governance_merge_approvals SET status='expired' WHERE pr_url=${input.prUrl} AND status IN ('pending','approved')`.pipe(
+        Effect.ignore,
+      );
       yield* mergeEvent(
         "governance.merge.executed",
         actor,
         input,
-        [`Merged at ${merged.mergeCommitSha ?? "an unknown commit"}.`],
-        { baseBranchClass: target.baseClass, mergeCommitSha: merged.mergeCommitSha },
+        [...target.reasons, `Merged at ${merged.mergeCommitSha ?? "an unknown commit"}.`],
+        {
+          ...(input.approvalId ? { approvalId: input.approvalId } : {}),
+          baseRef: target.pr.baseRef,
+          baseBranchClass: target.baseClass,
+          mergeCommitSha: merged.mergeCommitSha,
+        },
       );
       return { merged: true, mergeCommitSha: merged.mergeCommitSha };
     },
@@ -672,6 +839,12 @@ const make = Effect.gen(function* () {
           error._tag === "GovernanceOperationError"
             ? error
             : opError("governance.decideApproval")(error),
+        ),
+        Effect.tap((row) =>
+          mergeEvent("governance.merge.approval_decided", actor, row, [row.status], {
+            approvalId: row.id,
+            baseRef: row.baseRef,
+          }),
         ),
       );
   });

@@ -263,7 +263,7 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
 import { ConnectionsNewRouteScreen } from "./ConnectionsNewRouteScreen";
 
 const id = EnvironmentId.make("test-desktop");
-const host = "https://studio.example.invalid:3773";
+const host = "https://studio.example.invalid:3783";
 const link = host + "/pair#token=one-time";
 const manual = "Enter address and code";
 const scan = "Scan QR code";
@@ -303,7 +303,9 @@ function form(params?: Params) {
   const container = document.createElement("div");
   const root = createRoot(container);
   unmount = () => act(() => root.unmount());
-  act(() => root.render(<ConnectionsNewRouteScreen route={{ params }} />));
+  const showRoute = (next?: Params) =>
+    act(() => root.render(<ConnectionsNewRouteScreen route={{ params: next }} />));
+  showRoute(params);
   const render = () => act(() => harness.listeners.forEach((listener) => listener()));
   const find = (label: string) =>
     container.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]');
@@ -327,7 +329,7 @@ function form(params?: Params) {
     enter("Address", link);
     await tap(review);
   };
-  return { container, render, find, button, tap, field, enter, reviewLink };
+  return { container, render, find, button, tap, field, enter, reviewLink, showRoute };
 }
 
 function showComputer(phase: string, enabled = true, awaitingApproval = false) {
@@ -341,6 +343,167 @@ function showComputer(phase: string, enabled = true, awaitingApproval = false) {
     connection: { phase, error: null, awaitingApproval },
   });
 }
+
+it("opens app links without the address or code saved by an earlier scan", async () => {
+  const view = form({ mode: "direct" });
+  await view.tap(scan);
+  harness.data = "https://earlier.example.invalid/pair#token=previous";
+  await view.tap("frame");
+  await view.tap("Edit");
+  expect(view.field("Address").value).toBe("https://earlier.example.invalid");
+  expect(view.field("Code").value).toBe("previous");
+
+  const params = { mode: "direct", freshPairing: "1" };
+  view.showRoute(params);
+  expect(view.find("Connect")).toBeNull();
+  await view.tap(manual);
+  expect(view.field("Address").value).toBe("");
+  expect(view.field("Code").value).toBe("");
+  expect(view.button(review).disabled).toBe(true);
+  expect(harness.connectPress).not.toHaveBeenCalled();
+});
+
+it("keeps development prefill separate from fresh external pairing links", async () => {
+  vi.stubGlobal("__DEV__", true);
+  const view = form({ mode: "direct", pairingUrl: link });
+  expect(view.field("Address").value).toBe(host);
+  expect(view.field("Code").value).toBe("one-time");
+  view.showRoute({ mode: "direct", freshPairing: "1", pairingUrl: link });
+  await view.tap(manual);
+  expect(view.field("Address").value).toBe("");
+  expect(view.field("Code").value).toBe("");
+  expect(harness.connectPress).not.toHaveBeenCalled();
+});
+
+it("splits a pasted pairing link and preserves the code during address edits", async () => {
+  const view = form();
+  await view.tap(manual);
+  view.enter("Code", "manual-code");
+  view.enter("Address", "  http://100.82.53.91:3783/pair#token=test-pairing-code\n");
+  expect(view.field("Address").value).toBe("http://100.82.53.91:3783");
+  expect(view.field("Code").value).toBe("test-pairing-code");
+  view.enter("Code", "replacement-code");
+  for (const value of ["", "100.82.53.92:3783", "http://100.82.53.92:3783/"]) {
+    view.enter("Address", value);
+    expect(view.field("Address").value).toBe(value);
+    expect(view.field("Code").value).toBe("replacement-code");
+  }
+});
+
+it.each([
+  "https://store.example.invalid/app",
+  "Example text",
+  "https://host.invalid/mcp",
+  " ",
+  "https://host.invalid/pair#token=%20",
+  "file:///pair#token=test",
+  "https://host.invalid/pair?host=https%3A%2F%2F%2F#token=test",
+  "https://host.invalid/pair?host=void%40test.invalid#token=test",
+  "https://user@host.invalid/pair#token=test",
+  "t3code://threads?pairingUrl=https%3A%2F%2Fhost.invalid%2Fpair%23token%3Dtest",
+  "t3nitro-dev://pair/other?pairingUrl=https%3A%2F%2Fhost.invalid%2Fpair%23token%3Dtest",
+])("rejects an unrelated scan of %s without submitting", async (value) => {
+  const view = form();
+  await view.tap(scan);
+  harness.data = value;
+  await view.tap("frame");
+  expect(view.find("frame")).toBeNull();
+  expect(view.find("Connect")).toBeNull();
+  expect(view.container.textContent).toContain("cannot pair");
+  expect(view.container.textContent).toContain("Sharing & access");
+  expect(view.find("Scan again")).not.toBeNull();
+  await view.tap(manual);
+  expect(view.field("Address").value).toBe("");
+  expect(view.field("Code").value).toBe("");
+  expect(view.button(review).disabled).toBe(true);
+  expect(harness.connectPress).not.toHaveBeenCalled();
+});
+
+it.each([
+  "Example text",
+  "https://store.example.invalid/app?token=DOWNLOAD",
+  "https://store.example.invalid/mcp#token=OTHER",
+  "https://host.invalid/pair?host=#token=test",
+  "https://host.invalid/pair?host=%20#token=test",
+  "https://host.invalid/pair?host=one.invalid&host=two.invalid#token=test",
+  "t3code://pair?pairingUrl=https%3A%2F%2Fstore.invalid%2Fapp%3Ftoken%3Ddownload",
+])("keeps the draft after scanning %s and accepts a deliberate rescan", async (value) => {
+  const view = form();
+  await view.tap(manual);
+  view.enter("Address", "studio.example.invalid");
+  view.enter("Code", "manual-code");
+  await view.tap(scan);
+  const frame = view.button("frame");
+  act(() => {
+    harness.data = value;
+    frame.click();
+    harness.data = "https://other.example.invalid/pair#token=second";
+    frame.click();
+  });
+  expect(view.find("frame")).toBeNull();
+  expect(harness.haptics).toHaveBeenCalledOnce();
+  expect(view.find("Connect")).toBeNull();
+  await view.tap(manual);
+  expect(view.field("Address").value).toBe("studio.example.invalid");
+  expect(view.field("Code").value).toBe("manual-code");
+  await view.tap(scan);
+  harness.data = value;
+  await view.tap("frame");
+  await view.tap("Scan again");
+  harness.data = "https://phone.example.invalid:3783/pair#token=rescanned";
+  await view.tap("frame");
+  expect(view.find("frame")).toBeNull();
+  expect(view.button("Connect").disabled).toBe(false);
+  expect(view.container.textContent).not.toContain("rescanned");
+  await view.tap("Edit");
+  expect(view.field("Address").value).toBe("https://phone.example.invalid:3783");
+  expect(view.field("Code").value).toBe("rescanned");
+  expect(harness.connectPress).not.toHaveBeenCalled();
+});
+
+it.each([
+  "https://studio.example.invalid/pair?token=example",
+  "https://studio.example.invalid/pair/#token=example",
+  "https://ui.example.invalid/pair?host=https%3A%2F%2Fstudio.example.invalid%2F#token=example",
+  "t3code://pair?pairingUrl=https%3A%2F%2Fstudio.example.invalid%2Fpair%23token%3Dexample",
+  "devacode://pair?pairingUrl=https%3A%2F%2Fstudio.example.invalid%2Fpair%23token%3Dexample",
+])("accepts %s for review before connecting", async (value) => {
+  const view = form();
+  await view.tap(scan);
+  harness.data = value;
+  await view.tap("frame");
+  expect(view.container.textContent).toContain("https://studio.example.invalid");
+  expect(view.button("Connect").disabled).toBe(false);
+  expect(harness.alert).not.toHaveBeenCalled();
+  await view.tap("Edit");
+  expect(view.field("Address").value).toBe("https://studio.example.invalid");
+  expect(view.field("Code").value).toBe("example");
+  expect(harness.connectPress).not.toHaveBeenCalled();
+});
+
+it("requires both manual fields for the keyboard and the checkmark", async () => {
+  const view = form();
+  await view.tap(manual);
+  view.enter("Address", "192.0.2.14:3783");
+  view.enter("Code", "  ");
+  expect(view.button(review).disabled).toBe(true);
+  act(() => {
+    view.field("Code").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  expect(view.find("Connect")).toBeNull();
+  view.enter("Code", "example");
+  expect(view.button(review).disabled).toBe(false);
+  view.enter("Address", "Example text");
+  expect(view.button(review).disabled).toBe(true);
+  view.enter("Address", "192.0.2.14:3783");
+  await view.tap(review);
+  expect(harness.connectPress).not.toHaveBeenCalled();
+  await view.tap("Connect");
+  expect(harness.connectPress).toHaveBeenCalledExactlyOnceWith(
+    "http://192.0.2.14:3783/#token=example",
+    undefined,
+  );
+});
 
 it("starts on trusted Wi-Fi and waits for an explicit camera request", async () => {
   const view = form({ pairingUrl: link, autoConnect: "1" });
@@ -380,7 +543,7 @@ it("splits a pasted link, keeps the manual code during edits and reviews on Retu
   expect(view.field("Code").value).toBe("one-time");
   expect(view.field("Code").type).toBe("password");
   view.enter("Code", "replacement-code");
-  for (const value of ["", "192.0.2.14:3773", "http://192.0.2.14:3773/"]) {
+  for (const value of ["", "192.0.2.14:3783", "http://192.0.2.14:3783/"]) {
     view.enter("Address", value);
     expect(view.field("Address").value).toBe(value);
     expect(view.field("Code").value).toBe("replacement-code");
@@ -388,7 +551,7 @@ it("splits a pasted link, keeps the manual code during edits and reviews on Retu
   act(() => {
     view.field("Code").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
-  expect(view.container.textContent).toContain("http://192.0.2.14:3773");
+  expect(view.container.textContent).toContain("http://192.0.2.14:3783");
   expect(view.container.textContent).not.toContain("replacement-code");
   expect(view.button("Connect").dataset.icon).toBe("checkmark");
   expect(harness.connectPress).not.toHaveBeenCalled();

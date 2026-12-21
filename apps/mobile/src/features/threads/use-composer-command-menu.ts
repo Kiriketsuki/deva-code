@@ -154,9 +154,11 @@ export function buildComposerSlashCommandItems(
     readonly hasCompactableConversation?: boolean;
     readonly offersUsageLimits?: boolean;
     /** T3's `/clear` replaces the provider's, which would clear a session T3 still treats as live. */
+    readonly offersMerge?: boolean;
     readonly offersFreshSession?: boolean;
     readonly offersFork?: boolean;
     readonly offersSideChat?: boolean;
+    readonly offersSecret?: boolean;
     readonly selectedProviderStatus: Pick<ServerProvider, "driver" | "slashCommands"> | null;
   },
   resolve: MessageResolver = mSource,
@@ -175,7 +177,17 @@ export function buildComposerSlashCommandItems(
       ]
     : [];
 
-  // Only the model picker works inside a message.
+  if (input.offersSecret && "secret".includes(query)) {
+    items.push({
+      id: "cmd:secret",
+      type: "slash-command",
+      command: "secret",
+      label: "/secret",
+      description: resolve(msg("Add a key or password, kept out of chat")),
+    });
+  }
+
+  // Only the model picker and /secret work inside a message.
   if (!input.atMessageStart) return items;
   if (input.offersSideChat) {
     for (const [command, description] of [
@@ -201,6 +213,14 @@ export function buildComposerSlashCommandItems(
       description: resolve(msg("Fork from the last response")),
     });
   }
+  if (input.offersMerge && "allow-merge".includes(query))
+    items.push({
+      id: "cmd:allow-merge",
+      type: "slash-command",
+      command: "allow-merge",
+      label: "/allow-merge",
+      description: resolve(msg("Allow merges for this turn only")),
+    });
   if (input.offersFreshSession && "clear".includes(query)) {
     items.push({
       id: "cmd:clear",
@@ -213,7 +233,7 @@ export function buildComposerSlashCommandItems(
   for (const command of input.selectedProviderStatus?.slashCommands ?? []) {
     const name = command.name.toLowerCase();
     if (!name.includes(query) && !name.normalize("NFC").includes(nfcQuery)) continue;
-    if (name === "fork") continue;
+    if (name === "allow-merge" || name === "fork") continue;
     if (command.name === "clear" && input.offersFreshSession) continue;
     if (command.name === "compact" && !input.hasCompactableConversation) continue;
     if (command.name === USAGE_LIMITS_COMMAND.name && input.offersUsageLimits && !input.hasThread) {
@@ -326,8 +346,10 @@ export function useComposerCommandMenu({
   modelOptions,
   modelProviders,
   onFreshSession,
+  onAllowMerge,
   onForkLatest,
   offersSideChat = false,
+  onAddSecret,
 }: {
   readonly draftMessage: string;
   readonly ownerKey: string | null;
@@ -354,9 +376,12 @@ export function useComposerCommandMenu({
   readonly modelOptions?: ReadonlyArray<ModelOption>;
   readonly modelProviders?: ReadonlyArray<ServerProvider>;
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
+  readonly onAllowMerge?: () => void;
   readonly onFreshSession?: () => void;
   readonly onForkLatest?: ForkLatest | undefined;
   readonly offersSideChat?: boolean;
+  /** `/secret` opens the add-secret sheet, which inserts where the command was typed. */
+  readonly onAddSecret?: (target: ComposerDraftInsertion) => void;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -485,8 +510,10 @@ export function useComposerCommandMenu({
           hasCompactableConversation,
           offersUsageLimits,
           offersFork: onForkLatest !== undefined,
+          offersMerge: onAllowMerge !== undefined,
           offersFreshSession: onFreshSession !== undefined,
           offersSideChat,
+          offersSecret: onAddSecret !== undefined,
           selectedProviderStatus: selectedProviderStatus
             ? {
                 ...selectedProviderStatus,
@@ -716,7 +743,9 @@ export function useComposerCommandMenu({
       active = mapped;
       if (
         (item.type === "provider-slash-command" ||
-          (item.type === "slash-command" && item.command !== "model")) &&
+          (item.type === "slash-command" &&
+            item.command !== "model" &&
+            item.command !== "secret")) &&
         !isTriggerAtPromptStart(text, active)
       )
         return;
@@ -892,10 +921,22 @@ export function useComposerCommandMenu({
       onOpenModelPicker();
       return;
     }
+    if (item.type === "slash-command" && item.command === "secret" && onAddSecret) {
+      const cleared = replaceTextRange(text, active.rangeStart, active.rangeEnd, "");
+      setSelection({ start: cleared.cursor, end: cleared.cursor });
+      onChangeDraftMessage(cleared.text);
+      onAddSecret({ text: cleared.text, start: cleared.cursor, end: cleared.cursor });
+      return;
+    }
     if (item.type === "slash-command" && item.command === "fork" && onForkLatest) {
       void onForkLatest(
         () => !!ownerKey && getComposerDraftSnapshot(ownerKey).text === text && clearTrigger(),
       );
+      return;
+    }
+    if (item.type === "slash-command" && item.command === "allow-merge" && onAllowMerge) {
+      clearTrigger();
+      onAllowMerge();
       return;
     }
     if (item.type === "slash-command" && item.command === "clear" && onFreshSession) {

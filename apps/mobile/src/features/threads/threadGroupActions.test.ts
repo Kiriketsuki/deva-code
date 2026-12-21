@@ -194,6 +194,41 @@ describe("mobile threadGroupActions nested sub-groups", () => {
     expect(collapsed.items.map((item) => item.thread.id)).toEqual(["t-sub"]);
   });
 
+  it("keeps a live nested group collapsed across a move and expands with its pinned member first", () => {
+    const root = makeGroup("root", "Root");
+    const mid = makeGroup("mid", "Mid", { parentGroupId: root.id });
+    const leaf = makeGroup("leaf", "Leaf", {
+      parentGroupId: mid.id,
+      pinned: true,
+      icon: { kind: "emoji", emoji: "📌" },
+    });
+    const threads = [makeThread("owner", "Owner", root), makeThread("orch", "Orch", mid)];
+    const toggledGroupKeys = new Set([mid.id]);
+    const layout = () =>
+      buildThreadListItems({
+        threads,
+        environmentId: null,
+        searchQuery: "",
+        now: NOW,
+        toggledGroupKeys,
+      });
+    expect(layout().groupHeadings?.at(-1)?.heading.collapsed).toBe(true);
+    threads.push({ ...makeThread("lead", "Lead", leaf), groupPinnedAt: NOW });
+    const worker = makeThread("worker", "Worker", root);
+    threads.push(worker);
+    expect(layout().items.some((row) => row.thread.id === worker.id)).toBe(true);
+    threads[3] = { ...worker, group: leaf, groupPinnedAt: null };
+    expect(layout().items.map((row) => row.thread.id)).toEqual(["owner"]);
+    toggledGroupKeys.clear();
+    const expanded = layout();
+    expect(expanded.groupHeadings?.at(-1)?.heading).toMatchObject({
+      group: leaf,
+      depth: 2,
+      count: 2,
+    });
+    expect(expanded.items.map((row) => row.thread.id)).toEqual(["owner", "orch", "lead", "worker"]);
+  });
+
   it("preserves pinned on rename and child promotion, toggles subgroup pin, and anchors group-pinned rows", () => {
     const root = makeGroup("root", "Root");
     const pinnedSub = makeGroup("sub-pinned", "Pinned Sub", {

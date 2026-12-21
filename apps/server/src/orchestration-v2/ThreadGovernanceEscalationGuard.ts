@@ -13,6 +13,7 @@ import { findCustomRole, type ThreadRolePromptSources } from "./threadConstituti
 
 /** `none` ranks with `worker`. The authority check catches a `worker -> none` spawn gain. */
 const ROLE_RANK: Readonly<Record<GovernanceRoleId, number>> = {
+  answerer: 0,
   reviewer: 0,
   worker: 1,
   none: 1,
@@ -21,7 +22,7 @@ const ROLE_RANK: Readonly<Record<GovernanceRoleId, number>> = {
 };
 
 /** `strict` is narrower than `standard`, so `strict -> standard` widens the grant. */
-const GRANT_RANK = { human_only: 0, strict: 1, standard: 2 } as const;
+const GRANT_RANK = { human_only: 0, strict: 1, standard: 2, autonomous: 3 } as const;
 
 const grantRank = (grant: MainMergeGrant | null) => (grant === null ? 0 : GRANT_RANK[grant.preset]);
 
@@ -96,12 +97,25 @@ function grantEscalations(
   }
   if (current === null || current.preset === "human_only") return [];
   const reasons: Array<string> = [];
-  if (next.maxChangedLines > current.maxChangedLines) reasons.push("it raises maxChangedLines");
-  if (next.maxAutoMergesPerDay > current.maxAutoMergesPerDay) {
+  if (
+    current.maxChangedLines !== null &&
+    (next.maxChangedLines === null || next.maxChangedLines > current.maxChangedLines)
+  )
+    reasons.push("it raises maxChangedLines");
+  if (
+    current.maxAutoMergesPerDay !== null &&
+    (next.maxAutoMergesPerDay === null || next.maxAutoMergesPerDay > current.maxAutoMergesPerDay)
+  ) {
     reasons.push("it raises maxAutoMergesPerDay");
   }
-  if (current.requireTestsForNonDoc && !next.requireTestsForNonDoc) {
-    reasons.push("it turns off requireTestsForNonDoc");
+  for (const key of [
+    "requireTestsForNonDoc",
+    "requireChecksPassing",
+    "requireCleanMergeable",
+    "requireReviewApproval",
+    "requireCoverageArtifact",
+  ] as const) {
+    if (current[key] && !next[key]) reasons.push(`it turns off ${key}`);
   }
   const kept = new Set(next.protectedPaths);
   const removed = current.protectedPaths.filter((path) => !kept.has(path));

@@ -1,3 +1,7 @@
+import {
+  pastedSecretReferenceFiles,
+  secretRequestPrivacyNote,
+} from "@deva/client-runtime/secret-request";
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import * as Dialog from "./ui/Dialog";
 import { ComposerContextId } from "@deva/contracts";
@@ -294,6 +298,11 @@ export function ComposerEditor({
           const path = composerMentionPath(selection.source, draft.context);
           if (path && onOpenMention) {
             onOpenMention(path);
+            return;
+          }
+          const [secret] = pastedSecretReferenceFiles(selection.source);
+          if (secret) {
+            Dialog.alert(secret.name, secretRequestPrivacyNote({ delivery: "file" }, m));
             return;
           }
           const model = enrichedModelReference(selection.source, models);

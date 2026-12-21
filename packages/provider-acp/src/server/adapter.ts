@@ -871,6 +871,14 @@ export interface AcpAdapterFlavor {
    * leaves usage semantics open, so this stays unset until proven live.
    */
   readonly reportsPerTurnPromptUsage?: boolean;
+  readonly extractPromptUsage?: (meta: unknown) => EffectAcpSchema.Usage | undefined;
+  readonly readTurnUsage?: (input: {
+    readonly sessionId: string;
+    readonly cwd: string;
+    readonly startedAtMs: number;
+    readonly model: string;
+    readonly usage: EffectAcpSchema.Usage | undefined;
+  }) => Effect.Effect<EffectAcpSchema.Usage | undefined>;
   /** Antigravity 1.5+ usage: inputTokens leaves out cachedReadTokens, while outputTokens already includes thoughtTokens. */
   readonly geminiPromptUsage?: boolean;
   /**
@@ -2182,6 +2190,7 @@ interface ActiveAcpTurn {
   /** Completed when an update after dispatch matches `cancelAfterPromptStarts.isStart`. */
   readonly promptStarted: Deferred.Deferred<void, never>;
   promptUsage: EffectAcpSchema.Usage | undefined;
+  updateUsage?: EffectAcpSchema.Usage;
   backgroundFinalizeGeneration: number;
   unsettledReplyVerifyGeneration: number;
   unsettledReplyVerifyFiber: Fiber.Fiber<void> | undefined;
@@ -8405,6 +8414,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               !context.finalized &&
               context.nativeThreadId === notification.sessionId
             ) {
+              if (update.sessionUpdate === "usage_update" && flavor.extractPromptUsage) {
+                const usage = flavor.extractPromptUsage(update._meta);
+                if (usage) context.updateUsage = usage;
+              }
               yield* applySteerBoundaryUpdate(context, notification);
             }
             const stateEvent = parseSessionUpdateEvent(notification).events.find(
@@ -11528,6 +11541,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             flavor.executedModel === undefined
               ? undefined
               : yield* flavor.executedModel(context.nativeThreadId);
+          if (flavor.readTurnUsage) {
+            context.promptUsage = yield* flavor.readTurnUsage({
+              sessionId: context.nativeThreadId,
+              cwd: context.input.runtimePolicy.cwd ?? process.cwd(),
+              startedAtMs: DateTime.toEpochMillis(context.startedAt),
+              model: context.input.modelSelection.model,
+              usage: context.promptUsage ?? context.updateUsage,
+            });
+          }
           const settledTurn = providerTurnPayload(context, settledStatus, now);
           const turn: OrchestrationV2ProviderTurn =
             executedModel === undefined
@@ -12509,7 +12531,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             Effect.tap((result) =>
               Effect.suspend(() => {
                 if (flavor.reportsPerTurnPromptUsage === true && !context.finalized) {
-                  context.promptUsage = addAcpUsage(context.promptUsage, result.usage);
+                  context.promptUsage = addAcpUsage(
+                    context.promptUsage,
+                    result.usage ??
+                      flavor.extractPromptUsage?.(result._meta) ??
+                      context.updateUsage,
+                  );
+                  delete context.updateUsage;
                 }
                 return superseded()
                   ? Effect.void
@@ -12789,6 +12817,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
 
         const startTurnUnlocked = Effect.fn("AcpAdapter.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterTurnInput) {
+            if (turnInput.runtimePolicy.governanceReadOnly) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver,
+                detail:
+                  "ACP cannot guarantee read-only tools. Choose a provider with enforced read-only access",
+              });
+            }
             yield* awaitRuntimeTeardown();
             const existing = yield* Ref.get(activeTurn);
             if (existing !== null) {

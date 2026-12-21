@@ -13,6 +13,7 @@ import {
   ThreadId,
 } from "@deva/contracts";
 import { scopeThreadRef } from "@deva/client-runtime/environment";
+import { summarizeCommsText } from "@deva/client-runtime/thread-comms";
 import {
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
@@ -71,10 +72,7 @@ import {
 } from "~/lib/composerContextRecords";
 import {
   collectComposerContextReferences,
-  formatComposerContextHref,
   formatComposerContextReference,
-  markdownLinkExclusionRanges,
-  toComposerContextId,
 } from "@deva/shared/composerContextReferences";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
@@ -96,7 +94,7 @@ import {
   OwnerMessageAuthorContext,
   TimelineRowTimestamp,
 } from "./TimelineRowParts";
-import { pastedSecretReferenceFiles } from "@deva/client-runtime/secret-request";
+import { linkPastedSecretReferences } from "@deva/client-runtime/secret-request";
 import { SavedSecretChip } from "./SavedSecretChip";
 import { UserMessageContextReferenceChip } from "./UserMessageContextChips";
 import {
@@ -462,26 +460,6 @@ function ThreadMovedRow(props: {
   );
 }
 
-function summarizeSystemEventText(text: string): string {
-  const firstLine =
-    text
-      .split(/\r?\n/)
-      .find((line) => line.trim().length > 0)
-      ?.trim() ?? "";
-  const withoutTag = firstLine.replace(/\s+\[[a-z0-9_.-]+\]$/i, "").trim();
-  const legacySettled = /^Child thread \S+ \((.+)\) settled at .+\.?$/.exec(withoutTag);
-  if (legacySettled?.[1]) {
-    return `${legacySettled[1].trim()} settled`;
-  }
-  const titledSettled = /^(.+) settled (?:\([^)]+\) )?at \d{4}-\d{2}-\d{2}T[^.\s]+\.?$/.exec(
-    withoutTag,
-  );
-  if (titledSettled?.[1]) {
-    return `${titledSettled[1].trim()} settled`;
-  }
-  return withoutTag || firstLine;
-}
-
 /** Server-originated system wakes fold into a quiet left-aligned strip instead of a user bubble. */
 function SystemEventMessageRow({
   row,
@@ -494,7 +472,7 @@ function SystemEventMessageRow({
   const [expanded, setExpanded] = useState(false);
   const revealRef = findRevealRef(() => setExpanded(true));
   const { text } = resolveUserMessagePresentation(row.message);
-  const summary = summarizeSystemEventText(text);
+  const summary = summarizeCommsText(text);
   const bodyMounted = expanded || ctx.findActive;
 
   return (
@@ -1544,15 +1522,7 @@ const UserMessageBody = memo(function UserMessageBody(props: {
     return null;
   }
   // Only the display copy uses context links. The actual prompt keeps its full file references.
-  const secrets = pastedSecretReferenceFiles(props.text);
-  const excluded = secrets.length ? markdownLinkExclusionRanges(props.text) : [];
-  let text = props.text;
-  for (let index = secrets.length - 1; index >= 0; index--) {
-    const { name, start, end } = secrets[index]!;
-    if (excluded.some((range) => range.start <= start && start < range.end)) continue;
-    const href = formatComposerContextHref("secret", toComposerContextId(String(index)));
-    text = text.slice(0, start) + `[${name}](${href})` + text.slice(end);
-  }
+  const { text, secrets } = linkPastedSecretReferences(props.text);
   const renderReference = (reference: ChatMarkdownContextReference) => {
     if (reference.kind === "secret") {
       const secret = secrets[Number(reference.contextId)];

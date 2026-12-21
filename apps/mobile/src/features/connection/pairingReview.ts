@@ -1,4 +1,4 @@
-import { readPairingAppLink, resolveRemotePairingTarget } from "@deva/shared/remote";
+import { resolveRemotePairingTarget } from "@deva/shared/remote";
 
 import { buildPairingUrl, extractPairingUrlFromQrPayload } from "./pairing";
 
@@ -15,7 +15,7 @@ function resolveDestination(url: URL) {
 export function readPairingLink(value: string): PairingDraft | null {
   try {
     const raw = value.trim();
-    const link = readPairingAppLink(raw) ?? extractPairingUrlFromQrPayload(raw);
+    const link = extractPairingUrlFromQrPayload(raw);
     if (link !== raw) {
       const wrapper = new URL(raw);
       if (

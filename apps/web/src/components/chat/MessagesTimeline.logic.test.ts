@@ -27,6 +27,8 @@ import type { TurnDiffSummary } from "../../types";
 import { describe, expect, it } from "vite-plus/test";
 import { MessageId, RunId } from "@deva/contracts";
 import {
+  compactionAwaitingRow,
+  insertCompactionApproachRows,
   computeStableMessagesTimelineRows,
   deriveMessagesTimelineRows,
   liveAnswerPreview,
@@ -248,9 +250,33 @@ describe("deriveMessagesTimelineRows", () => {
     },
   );
 
-  it.each([false])(
-    "gives live compaction the activity slot and restores Thinking (runless: %s)",
-    (runless) => {
+  it("places the warning after its turn without duplicating a folded anchor", () => {
+    const fixture = makeStreamingTimelineFixture();
+    const rows = deriveMessagesTimelineRows({
+      isWorking: false,
+      activeTurnStartedAt: null,
+      timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: fixture.visibleTurnItems,
+        optimisticMessages: [],
+      }),
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    const marked = insertCompactionApproachRows(rows, [
+      {
+        turnId: ProviderTurnId.make("warning"),
+        createdAt: fixture.time(5),
+        ordinal: fixture.visibleTurnItems.at(-1)!.item.ordinal,
+      },
+    ]);
+    expect(marked.filter((row) => row.kind === "approaching-compaction")).toHaveLength(1);
+    expect(marked.at(-1)?.id).toBe("approaching-compaction:warning");
+    expect(marked.slice(0, -1)).toEqual(rows);
+  });
+
+  it.each([undefined, "beforeCacheExpires"] as const)(
+    "shows a single active compaction label and restores Thinking (reason: %s)",
+    (reason) => {
       const fixture = makeStreamingTimelineFixture();
       const last = fixture.visibleTurnItems.at(-1)!;
       if (last.item.type !== "assistant_message") throw new Error("Expected assistant fixture");
@@ -277,18 +303,33 @@ describe("deriveMessagesTimelineRows", () => {
       });
       const runningRows = deriveMessagesTimelineRows({
         ...input,
-        runningRunId: runless ? null : fixture.runId,
-        runlessWorkActive: runless,
-        timelineEntries: runless
-          ? runningEntries.map((entry) =>
-              entry.kind === "work" ? { ...entry, entry: { ...entry.entry, runId: null } } : entry,
-            )
-          : runningEntries,
+        timelineEntries: runningEntries.map((entry) =>
+          reason &&
+          entry.kind === "message" &&
+          entry.message.runId === fixture.runId &&
+          entry.message.role === "user"
+            ? { ...entry, message: { ...entry.message, text: "/compact", idleCompaction: reason } }
+            : entry,
+        ),
       });
-      expect(runningRows.find((row) => row.kind === "context-compaction")).toMatchObject({
-        active: true,
-        label: "Compacting context",
-      });
+      expect(runningRows.filter((row) => row.kind === "context-compaction")).toMatchObject([
+        {
+          active: true,
+          label: reason ? "Compacting before the cache expires…" : "Compacting context...",
+        },
+      ]);
+      expect(compactionAwaitingRow(runningRows, true)).toBe(false);
+      if (!reason) {
+        const working = runningRows.find((row) => row.kind === "working");
+        expect(working?.createdAt).toBe(input.activeTurnStartedAt);
+        expect(working?.compactingLabel).toBeUndefined();
+        expect(
+          compactionAwaitingRow(
+            runningRows.filter((row) => row.kind !== "context-compaction"),
+            true,
+          ),
+        ).toBe(true);
+      }
       expect(runningRows.some((row) => row.kind === "thinking")).toBe(false);
 
       const completedRows = deriveMessagesTimelineRows({
@@ -298,7 +339,12 @@ describe("deriveMessagesTimelineRows", () => {
             ...fixture.visibleTurnItems.slice(0, -1),
             {
               ...compact,
-              item: { ...compact.item, status: "completed", afterTokenCount: 19_000 },
+              item: {
+                ...compact.item,
+                status: "completed",
+                afterTokenCount: 19_000,
+                summary: "Retain the current plan.",
+              },
             },
           ],
           optimisticMessages: [],
@@ -306,6 +352,8 @@ describe("deriveMessagesTimelineRows", () => {
       });
       expect(completedRows.find((row) => row.kind === "context-compaction")).toMatchObject({
         active: false,
+        compacted: true,
+        summary: "Retain the current plan.",
         label: "Context compacted 899K → 19K tokens",
         tokenCounts: { before: "899K", after: "19K" },
       });

@@ -67,8 +67,8 @@ describe("Spec: Managed Tunnels, Connect, Limits, T3 Chat, and Reaper", () => {
         Story.User.link(alice, manual, {
           managedTunnelsEnabled: false,
           endpoint: {
-            httpBaseUrl: "http://127.0.0.1:3773",
-            wsBaseUrl: "ws://127.0.0.1:3773",
+            httpBaseUrl: "http://127.0.0.1:3783",
+            wsBaseUrl: "ws://127.0.0.1:3783",
             providerKind: "manual",
           },
           registerResponder: false,
@@ -136,7 +136,7 @@ describe("Spec: Managed Tunnels, Connect, Limits, T3 Chat, and Reaper", () => {
         Story.User.startLink(owner),
         Story.ok(),
         Story.User.completeLink(owner, box, {
-          origin: { localHttpHost: "192.168.1.50", localHttpPort: 3773 },
+          origin: { localHttpHost: "192.168.1.50", localHttpPort: 3783 },
         }),
         Story.status(400),
         Story.expect("no Cloudflare calls on non-loopback origin", ({ ctx }) => {
@@ -152,7 +152,7 @@ describe("Spec: Managed Tunnels, Connect, Limits, T3 Chat, and Reaper", () => {
                 provider.provision({
                   userId: owner.userId,
                   environmentId: box.id,
-                  origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+                  origin: { localHttpHost: "127.0.0.1", localHttpPort: 3783 },
                 }),
               ),
             ),
@@ -170,7 +170,7 @@ describe("Spec: Managed Tunnels, Connect, Limits, T3 Chat, and Reaper", () => {
                 provider.provision({
                   userId: owner.userId,
                   environmentId: box.id,
-                  origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+                  origin: { localHttpHost: "127.0.0.1", localHttpPort: 3783 },
                 }),
               ),
             )
@@ -185,7 +185,7 @@ describe("Spec: Managed Tunnels, Connect, Limits, T3 Chat, and Reaper", () => {
 
         // Full HTTP link safely replaces leftover unlinked allocation.
         Story.User.link(owner, box, {
-          origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+          origin: { localHttpHost: "127.0.0.1", localHttpPort: 3783 },
         }),
         Story.do("record initial tunnel and URL", (state) => {
           initialTunnelId = state.getLinkedHost(box).tunnelId!;
@@ -196,7 +196,7 @@ describe("Spec: Managed Tunnels, Connect, Limits, T3 Chat, and Reaper", () => {
         // Recovery registration rejects mismatched origin or wrong owner, and updates ingress on valid port change.
         Story.Host.registerRecovery(box, {
           origin: { localHttpHost: "127.0.0.1", localHttpPort: 5432 },
-          proofOrigin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+          proofOrigin: { localHttpHost: "127.0.0.1", localHttpPort: 3783 },
         }),
         Story.status(401),
         Story.Host.registerRecovery(box, { cloudUser: other }),
@@ -312,7 +312,7 @@ describe("Spec: Managed Tunnels, Connect, Limits, T3 Chat, and Reaper", () => {
                     provider.provision({
                       userId: alice.userId,
                       environmentId: host.id,
-                      origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+                      origin: { localHttpHost: "127.0.0.1", localHttpPort: 3783 },
                     }),
                   ),
                 ),
@@ -384,7 +384,7 @@ describe("Spec: Managed Tunnels, Connect, Limits, T3 Chat, and Reaper", () => {
                 provider.provision({
                   userId: alice.userId,
                   environmentId: fifth.id,
-                  origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+                  origin: { localHttpHost: "127.0.0.1", localHttpPort: 3783 },
                 }),
               ),
             ),

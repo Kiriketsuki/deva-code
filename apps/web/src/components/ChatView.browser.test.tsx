@@ -1,6 +1,7 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environment";
 import {
+  NonNegativeInt,
   ORCHESTRATION_V2_WS_METHODS,
   ThreadId,
   WS_METHODS,
@@ -490,6 +491,65 @@ it("a draft opened with a pull request chip starts with the caret after the chip
   // Typed text belongs after the chip; before it, `/` touches the chip's link and reads as a path.
   await vi.waitFor(() => expect(editor.element().textContent?.trimEnd().endsWith("/")).toBe(true));
 });
+
+it.each(["toggle", "prefix"])(
+  "retries a rejected merge override from the %s once",
+  async (source) => {
+    const thread = {
+      ...threadWithHistory(`merge-${source}`, 1),
+      constitutionSummary: {
+        threadRole: "orch" as const,
+        revision: NonNegativeInt.make(1),
+        promptRevision: NonNegativeInt.make(1),
+        hasThreadDoc: false,
+      },
+    };
+    const other = threadWithHistory(`other-${source}`, 1);
+    let reject = true;
+    using _environment = installFakeEnvironment([thread, other], {
+      acceptCommands: true,
+      holdCommand: (command) => reject && command.type === "message.dispatch",
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const route = `/${ENVIRONMENT_ID}/${thread.id}`;
+    const router = getRouter(createMemoryHistory({ initialEntries: [route] }));
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    const editor = page.getByTestId("composer-editor");
+    const armed = page.getByRole("button", { name: "Merge allowed (this turn)" });
+    const messages = () =>
+      dispatchedCommands().filter((command) => command.type === "message.dispatch");
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+    if (source === "toggle") {
+      await page.getByRole("button", { name: "Allow merge" }).click();
+      await expect.element(armed).toBeVisible();
+      await router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
+      await expect.element(page.getByText(`Answer 0 for ${other.id}.`)).toBeVisible();
+      await expect.element(armed).not.toBeInTheDocument();
+      await router.navigate({ to: route });
+      await expect.element(armed).toBeVisible();
+    }
+    await userEvent.click(editor);
+    await insertText(source === "prefix" ? "/allow-merge Merge this" : "Merge this");
+    await userEvent.keyboard("{Enter}");
+    const expected = { allowMergeOverride: true, text: "Merge this" };
+    await vi.waitFor(() => expect(messages()[0]).toMatchObject(expected));
+    reject = false;
+    await rejectPendingCommand("Could not send.");
+    await expect.element(editor).toHaveTextContent("Merge this");
+    await expect.element(armed).toBeVisible();
+    await userEvent.click(editor);
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(messages()[1]).toMatchObject(expected));
+    await expect.element(armed).not.toBeInTheDocument();
+    await userEvent.keyboard("Next turn{Enter}");
+    await vi.waitFor(() => expect(messages()[2]?.text).toBe("Next turn"));
+    expect(messages()[2]?.allowMergeOverride).toBeUndefined();
+  },
+);
 
 it("a rejected send leaves the timeline when a new draft was typed meanwhile", async () => {
   const thread = threadWithHistory("rejected-send", 1);

@@ -36,6 +36,7 @@ export const THREAD_CONSTITUTION_AUTHORITY_HEADING = "## Effective Authority (en
 export const ThreadConstitution = Schema.Struct({
   threadId: ThreadId,
   threadRole: GovernanceRoleId,
+  pairedOwnerThreadId: Schema.optional(ThreadId),
   customRoleId: Schema.optional(RoleDefinitionId),
   ownerScope: Schema.optional(OwnerScope),
   stakeholders: ThreadStakeholders,
@@ -54,6 +55,7 @@ export type ThreadConstitution = typeof ThreadConstitution.Type;
 /** Shell rows carry only this summary. They never carry `threadDoc` or `promptSnapshot`. */
 export const ThreadConstitutionSummary = Schema.Struct({
   threadRole: GovernanceRoleId,
+  pairedOwnerThreadId: Schema.optional(ThreadId),
   customRoleId: Schema.optional(RoleDefinitionId),
   customRoleName: Schema.optional(TrimmedNonEmptyString),
   revision: NonNegativeInt,
@@ -108,6 +110,7 @@ export const PersistedThreadConstitutionSummary = Schema.Union([
 
 const ConstitutionFields = {
   threadRole: Schema.optional(GovernanceRoleId),
+  pairedOwnerThreadId: Schema.optional(ThreadId),
   customRoleId: Schema.optional(Schema.NullOr(RoleDefinitionId)),
   ownerScope: Schema.optional(Schema.NullOr(OwnerScope)),
   stakeholders: Schema.optional(ThreadStakeholders),
@@ -200,6 +203,7 @@ export type ThreadConstitutionError = typeof ThreadConstitutionError.Type;
 export type ThreadConstitutionContent = Pick<
   ThreadConstitution,
   | "threadRole"
+  | "pairedOwnerThreadId"
   | "customRoleId"
   | "ownerScope"
   | "stakeholders"
@@ -234,6 +238,9 @@ export function summarizeThreadConstitution(
   const customRoleName = options?.customRoleName?.trim();
   return {
     threadRole: constitution.threadRole,
+    ...(constitution.pairedOwnerThreadId === undefined
+      ? {}
+      : { pairedOwnerThreadId: constitution.pairedOwnerThreadId }),
     ...(constitution.customRoleId === undefined ? {} : { customRoleId: constitution.customRoleId }),
     ...(customRoleName ? { customRoleName } : {}),
     revision: constitution.revision,
@@ -275,11 +282,38 @@ const SHELL_MERGE_LINE =
   "- Merge path: only deva_governance_merge_execute. Deva Code refuses pull_request_merge for this thread [server-enforced]. A raw `gh pr merge` or `gh api` merge is blocked in Claude Code shells while the shell guard is on, and advisory in other providers.";
 
 function mainMergeGateLine(grant: MainMergeGrant | null): string {
-  if (grant === null || grant.preset === "human_only") {
-    return `- Main merge gate: human_only ${ENFORCED}. Only a human merges into the default branch.`;
-  }
-  const tests = grant.requireTestsForNonDoc ? " Non-doc diffs must change tests." : "";
-  return `- Main merge gate: ${grant.preset} ${ENFORCED}. At most ${grant.maxChangedLines} changed lines and ${grant.maxAutoMergesPerDay} automatic merges a day, and every merge invariant must pass.${tests}`;
+  const preset = grant?.preset ?? "human_only";
+  const name = {
+    human_only: "Human only",
+    standard: "Standard",
+    strict: "Strict",
+    autonomous: "Autonomous",
+  }[preset];
+  const title = `- Owner main-branch merge policy: ${name} ${ENFORCED}.`;
+  if (!grant || preset === "human_only") return `${title} Only a human can approve a main merge.`;
+  const fixed = preset !== "autonomous";
+  const on = (value: boolean) => (value ? "On" : "Off");
+  return [
+    title,
+    `CI checks passing: ${on(fixed || grant.requireChecksPassing)}.`,
+    `Clean & mergeable: ${on(fixed || grant.requireCleanMergeable)}.`,
+    `Line limit: ${grant.maxChangedLines ?? "Unlimited"}.`,
+    `Daily merge limit: ${grant.maxAutoMergesPerDay ?? "Unlimited"}.`,
+    `Require review approval: ${on(fixed || grant.requireReviewApproval)}.`,
+    `Require coverage report: ${on(fixed || grant.requireCoverageArtifact)}.`,
+    `Tests for code changes: ${on(grant.requireTestsForNonDoc)}.`,
+    fixed
+      ? "Required checks must pass on the first run. Resolve all review threads and leave package scripts unchanged."
+      : "",
+    grant.protectedPaths.length
+      ? `Protected paths: ${grant.protectedPaths.map((path) => headerValue(path)).join(", ")}.`
+      : "",
+    fixed || grant.requireCoverageArtifact
+      ? `Trusted CI apps: ${grant.allowedCheckAppIds.join(", ") || (fixed ? "none" : "any")}.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 function customRoleLine(customRoleId: string, customRole: RoleDefinition | null | undefined) {
@@ -311,6 +345,19 @@ export function renderEffectiveAuthorityHeader(
   ];
   if (constitution.customRoleId !== undefined) {
     lines.push(customRoleLine(constitution.customRoleId, customRole));
+  }
+  if (constitution.threadRole === "answerer") {
+    lines.push(
+      `- Write: denied ${ENFORCED}`,
+      `- Merge: denied ${ENFORCED}`,
+      `- Spawn write workers: denied ${ENFORCED}`,
+    );
+    if (constitution.pairedOwnerThreadId) {
+      lines.push(
+        `- Paired Owner: ${headerValue(constitution.pairedOwnerThreadId)}. Read THREAD.md via deva_thread_constitution_read and children via deva_thread_list. Only hand off approved changes via deva_thread_send (queue).`,
+      );
+    }
+    return lines.join("\n");
   }
   lines.push(authority.canWrite ? "- Write: allowed" : WRITE_DENIED_LINE);
   if (constitution.threadRole === "orch") {

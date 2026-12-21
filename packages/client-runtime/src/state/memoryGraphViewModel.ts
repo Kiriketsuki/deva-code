@@ -420,7 +420,8 @@ export function buildMemoryGraphViewModel(
     }
 
     for (const record of snapshot.sirkeRecords) {
-      if (!nodeById.has(record.id)) continue;
+      // The loop node also represents the root record created by sirke.open.
+      if (record.id === record.sirkeId || !nodeById.has(record.id)) continue;
       const axisLabel = record.axis ? { label: record.axis } : {};
       if (record.parentRecordId !== null && nodeById.has(record.parentRecordId)) {
         edges.push({

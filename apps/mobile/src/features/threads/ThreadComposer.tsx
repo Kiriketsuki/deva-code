@@ -1,3 +1,4 @@
+import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
@@ -70,6 +71,9 @@ import { themeColorWithAlpha } from "../../lib/mobileTheme";
 import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/remoteRegistration";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
+  type ComposerDraftInsertion,
+  captureComposerDraftInsertion,
+  insertComposerDraftText,
   getComposerDraftSnapshot,
   rememberComposerDraftSelection,
   composerContextImportsAtom,
@@ -93,7 +97,15 @@ import { scopeProjectRef } from "@deva/client-runtime/environment";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { CompactionMeter } from "./CompactionMeter";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
+import { ComposerAddSecretSheet } from "./ComposerAddSecretSheet";
+import { useSecurePastedKeys } from "./useSecurePastedKeys";
+import {
+  detectPastedSecrets,
+  isSuspiciousPaste,
+  pastedSecretReferenceFiles,
+} from "@deva/client-runtime/secret-request";
 import {
   ComposerAttachmentStrip,
   ComposerAttachmentThumbnail,
@@ -177,6 +189,10 @@ export interface ThreadComposerProps {
   readonly onPinDraftSkill?: (skillName: string) => void;
   readonly disableKeepJitSkill?: boolean;
   readonly reportedModelSelection?: ModelSelection | null;
+  readonly compactionProximity?:
+    | import("@deva/client-runtime/state/compaction-proximity").CompactionProximity
+    | undefined;
+  readonly canCompactNow: boolean;
   readonly hasCompactableConversation: boolean;
   /** Set while the next send compacts the thread first. */
   readonly compactBeforeSend?: {
@@ -331,6 +347,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const [previewVideo, setPreviewVideo] = useState<VideoPreviewSource | null>(null);
   const composerOwnerKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
   const composerDraftKey = props.draftKey ?? composerOwnerKey;
+  const mergeArm = mergeOverrideArmed(composerOwnerKey);
+  const mergeAllowed = useAtomValue(mergeArm);
+  const role = props.selectedThread.constitutionSummary?.threadRole;
   const readResetGeneration = useComposerDraftResetGeneration(composerDraftKey);
   const {
     text: draftMessage,
@@ -467,10 +486,46 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     undefined,
     props.selectedThread.projectId,
   );
+  const supportsPastedSecretFiles = useAtomValue(
+    serverEnvironment.configValueAtom(props.environmentId),
+    (config) => config?.pastedSecretFiles === true,
+  );
+  const mayStorePastedSecret = useAtomValue(
+    serverEnvironment.storePastedSecret.permissionAtom(props.environmentId),
+  );
+  const canAddSecret = props.canOperateThread && mayStorePastedSecret && supportsPastedSecretFiles;
+  const classifyEnabled = useAtomValue(
+    serverEnvironment.configValueAtom(props.environmentId),
+    (config) => config?.localSecretClassification === true,
+  );
+  const mayClassify = useAtomValue(
+    serverEnvironment.classifyPastedSecret.permissionAtom(props.environmentId),
+  );
+  const canClassify = canAddSecret && classifyEnabled && mayClassify;
+  const [addingSecret, setAddingSecret] = useState<{
+    readonly target: ComposerDraftInsertion;
+    readonly takenNames: readonly string[];
+  } | null>(null);
+  // A caret, never a selection: edits made while the sheet is open must not be replaced.
+  const openAddSecret = (target: ComposerDraftInsertion) =>
+    setAddingSecret({
+      target: { ...target, end: target.start },
+      takenNames: pastedSecretReferenceFiles(target.text).map((ref) => ref.name),
+    });
+  const insertSecretReference = (reference: string) => {
+    const target = addingSecret?.target;
+    if (!target) return;
+    const before = target.text[target.start - 1];
+    const prefix = before !== undefined && !/\s/u.test(before) ? " " : "";
+    insertComposerDraftText(composerDraftKey, `${prefix}${reference} `, target);
+  };
   const composerMenu = useComposerCommandMenu({
     projects,
     draftMessage: draftMessage,
     ownerKey: composerDraftKey,
+    ...(props.canOperateThread && !props.isDraft
+      ? { onAllowMerge: () => appAtomRegistry.set(mergeArm, true) }
+      : {}),
     environmentId: props.environmentId,
     threadShells: useVisibleThreadShells(draftMessage.includes("@")),
     environments: offersLinkedEnvironments(props.serverConfig)
@@ -495,6 +550,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     ...(props.onFreshSession === undefined ? {} : { onFreshSession: props.onFreshSession }),
     onForkLatest: props.onForkLatest,
     offersSideChat: props.offersSideChat === true,
+    ...(canAddSecret ? { onAddSecret: openAddSecret } : {}),
   });
   const composerLocked = props.interactionLocked === true || queuedEdit?.saving === true;
   const isExpanded = isFocused || settingsSheetPresentation.keepsComposerExpanded;
@@ -506,7 +562,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     draftMessage.length === 0 ? (props.promptSuggestion ?? null) : null;
   const editorPlaceholder = offeredPromptSuggestion ?? props.placeholder;
   const editorPlaceholderHint = offeredPromptSuggestion === null ? undefined : gt`Space to use`;
-  const { usesLargeControls, paddingVertical: surfacePaddingVertical } = useComposerChrome();
+  const chrome = useComposerChrome();
+  const { usesLargeControls } = chrome;
   const showsCommandMenu =
     !composerLocked &&
     composerMenu.trigger !== null &&
@@ -534,6 +591,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     },
   });
 
+  const offerToSecurePastedKeys = useSecurePastedKeys({
+    environmentId: props.environmentId,
+    threadId: props.selectedThread.id,
+    draftKey: composerDraftKey,
+    canStore: canAddSecret,
+    canFill: props.canOperateThread,
+    canClassify,
+    holdSend: nativePasteSubmit.beginSecretCheck,
+  });
   const { pendingImages: pendingNativeImageCount, pendingText: pendingPastedTextAttachmentCount } =
     nativePasteSubmit;
   const hasEditingAttachments =
@@ -552,6 +618,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const sendBlockedReason =
     (queuedEdit?.saving === true ? gt`Saving…` : null) ??
     props.sendBlockedReason ??
+    (nativePasteSubmit.pendingSecretChecks > 0
+      ? gt`Checking the pasted text for secrets.`
+      : null) ??
     (pendingPastedTextAttachmentCount > 0 ? gt`Attaching pasted text` : null) ??
     attachmentBlockReason;
   const canSend =
@@ -985,7 +1054,17 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           />
         ) : null}
 
-        <ComposerSurface paddingVertical={surfacePaddingVertical}>
+        {props.canOperateThread &&
+        !props.isDraft &&
+        (role === "owner" || role === "orch" || mergeAllowed) ? (
+          <Button
+            size="compact"
+            tone="text"
+            label={mergeAllowed ? gt`Merge allowed (this turn)` : gt`Allow merge`}
+            onPress={() => appAtomRegistry.set(mergeArm, !mergeAllowed)}
+          />
+        ) : null}
+        <ComposerSurface chrome={chrome}>
           {showAttachmentStrip ? editingAttachments : null}
           {attachmentBlockReason !== null ? (
             <View className="flex-row items-center gap-1.5 px-4 py-1.5">
@@ -1086,7 +1165,22 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 }
                 onPickMedia={props.onPickDraftMedia}
                 onPickFiles={props.onPickDraftFiles}
+                {...(canAddSecret
+                  ? {
+                      onAddSecret: () =>
+                        openAddSecret(captureComposerDraftInsertion(composerDraftKey)),
+                    }
+                  : {})}
               />
+              {addingSecret ? (
+                <ComposerAddSecretSheet
+                  environmentId={props.environmentId}
+                  threadId={props.selectedThread.id}
+                  takenNames={addingSecret.takenNames}
+                  onAdded={insertSecretReference}
+                  onClose={() => setAddingSecret(null)}
+                />
+              ) : null}
               <Animated.View
                 ref={rowRef}
                 className="min-w-0 flex-1"
@@ -1154,7 +1248,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       );
                       return;
                     }
+                    const previous = getComposerDraftSnapshot(composerDraftKey).text;
                     props.onChangeDraftMessage(text);
+                    offerToSecurePastedKeys(previous, text);
                   }}
                   onSelectionChange={(selection) => {
                     const accepted = acceptedSuggestionRef.current;
@@ -1183,7 +1279,19 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       const selection = { start: insertion.cursor, end: insertion.cursor };
                       props.onChangeDraftMessage(insertion.value);
                       composerMenu.onSelectionChange(selection);
+                      offerToSecurePastedKeys(paste.value, insertion.value, {
+                        start: paste.selection.start,
+                        end: insertion.cursor,
+                        text: paste.text,
+                      });
                     };
+                    if (
+                      (canAddSecret && detectPastedSecrets(paste.text)) ||
+                      (canClassify && isSuspiciousPaste(paste.text))
+                    ) {
+                      insertPaste();
+                      return;
+                    }
                     const capabilities = props.serverConfig?.environment.capabilities;
                     const advertisedMax = capabilities?.fileAttachments?.maxUploadBytes;
                     const maxBytes =
@@ -1287,6 +1395,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 >
                   {templateControl}
                   {compactControl}
+                  {props.compactionProximity && !props.isDraft ? (
+                    <CompactionMeter
+                      key={props.selectedThread.id}
+                      proximity={props.compactionProximity}
+                      environmentId={props.environmentId}
+                      threadId={props.selectedThread.id}
+                      canStart={props.canCompactNow}
+                    />
+                  ) : null}
                   {modelControl}
                 </Animated.View>
                 {showStopAction ? (

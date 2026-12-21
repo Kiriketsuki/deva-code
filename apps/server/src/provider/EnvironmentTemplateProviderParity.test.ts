@@ -97,7 +97,7 @@ function evaluateOpenCodeV2RuleEffect(
   return matched;
 }
 
-describe("EnvironmentTemplate 6-provider native suppression parity", () => {
+describe("EnvironmentTemplate built-in native suppression parity", () => {
   describe("claudeAgent", () => {
     const queryPolicy = ClaudeAdapter.claudeRuntimeQueryPolicyForRuntimePolicy(RUNTIME_POLICY);
 
@@ -490,64 +490,68 @@ describe("EnvironmentTemplate 6-provider native suppression parity", () => {
     });
   });
 
-  describe("antigravity & acpRegistry", () => {
-    it("ACP MCP context preserves t3-tool-exposure and injects only deva-code + template-filtered tools.servers", () => {
-      const session = makeSession(
-        "antigravity",
-        makeTools({
-          templateId: "minimal",
-          servers: [ALLOWED_HTTP_SERVER],
-          suppressNativeMcps: true,
-          fingerprint: "fp-acp-minimal",
-        }),
-      );
+  describe("ACP providers", () => {
+    it.each(["antigravity", "acpRegistry", "deepseekHarness"])(
+      "%s preserves t3-tool-exposure and injects only deva-code + template-filtered tools.servers",
+      (driver) => {
+        const session = makeSession(
+          driver,
+          makeTools({
+            templateId: "minimal",
+            servers: [ALLOWED_HTTP_SERVER],
+            suppressNativeMcps: true,
+            fingerprint: "fp-acp-minimal",
+          }),
+        );
 
-      const proxyContext = acpMcpContext(
-        session,
-        { command: "node", entrypoint: undefined },
-        true,
-        "proxy",
-        undefined,
-      );
-      const devaHttp = proxyContext.httpServers.find((server) => server.name === "deva-code");
-      assert.isDefined(devaHttp);
-      assert.deepEqual(
-        proxyContext.httpServers.map((server) => server.name),
-        ["deva-code", "linear"],
-      );
-      if (devaHttp !== undefined && "headers" in devaHttp) {
-        assert.deepInclude(devaHttp.headers, {
-          name: McpProviderSession.MCP_TOOL_EXPOSURE_HEADER,
-          value: "deferred-proxy",
-        });
-      }
+        const proxyContext = acpMcpContext(
+          session,
+          { command: "node", entrypoint: undefined },
+          true,
+          "proxy",
+          undefined,
+        );
+        const devaHttp = proxyContext.httpServers.find((server) => server.name === "deva-code");
+        assert.isDefined(devaHttp);
+        assert.deepEqual(
+          proxyContext.httpServers.map((server) => server.name),
+          ["deva-code", "linear"],
+        );
+        if (devaHttp !== undefined && "headers" in devaHttp) {
+          assert.deepInclude(devaHttp.headers, {
+            name: McpProviderSession.MCP_TOOL_EXPOSURE_HEADER,
+            value: "deferred-proxy",
+          });
+        }
 
-      const deferredContext = acpMcpContext(
-        session,
-        { command: "node", entrypoint: undefined },
-        true,
-        true,
-        undefined,
-      );
-      const deferredHttp = deferredContext.httpServers.find(
-        (server) => server.name === "deva-code",
-      );
-      assert.isDefined(deferredHttp);
-      if (deferredHttp !== undefined && "headers" in deferredHttp) {
-        assert.deepInclude(deferredHttp.headers, {
-          name: McpProviderSession.MCP_TOOL_EXPOSURE_HEADER,
-          value: "deferred",
-        });
-      }
-    });
+        const deferredContext = acpMcpContext(
+          session,
+          { command: "node", entrypoint: undefined },
+          true,
+          true,
+          undefined,
+        );
+        const deferredHttp = deferredContext.httpServers.find(
+          (server) => server.name === "deva-code",
+        );
+        assert.isDefined(deferredHttp);
+        if (deferredHttp !== undefined && "headers" in deferredHttp) {
+          assert.deepInclude(deferredHttp.headers, {
+            name: McpProviderSession.MCP_TOOL_EXPOSURE_HEADER,
+            value: "deferred",
+          });
+        }
+      },
+    );
 
-    it("PROVIDER_TEMPLATE_SUPPRESSION_MATRIX covers all 6 kept providers with accurate enforcement tiers", () => {
+    it("PROVIDER_TEMPLATE_SUPPRESSION_MATRIX covers all kept providers with accurate enforcement tiers", () => {
       const drivers = Object.keys(PROVIDER_TEMPLATE_SUPPRESSION_MATRIX).toSorted();
       assert.deepEqual(drivers, [
         "acpRegistry",
         "antigravity",
         "claudeAgent",
         "codex",
+        "deepseekHarness",
         "opencode",
         "pi",
       ]);
@@ -556,6 +560,8 @@ describe("EnvironmentTemplate 6-provider native suppression parity", () => {
       assert.equal(PROVIDER_TEMPLATE_SUPPRESSION_MATRIX.claudeAgent.nativeSkills, "enforced");
       assert.equal(PROVIDER_TEMPLATE_SUPPRESSION_MATRIX.codex.nativeMcps, "enforced");
       assert.equal(PROVIDER_TEMPLATE_SUPPRESSION_MATRIX.codex.nativeSkills, "enforced");
+      assert.equal(PROVIDER_TEMPLATE_SUPPRESSION_MATRIX.deepseekHarness.nativeMcps, "advisory");
+      assert.equal(PROVIDER_TEMPLATE_SUPPRESSION_MATRIX.deepseekHarness.nativeSkills, "advisory");
       assert.equal(PROVIDER_TEMPLATE_SUPPRESSION_MATRIX.pi.nativeMcps, "enforced");
       assert.equal(PROVIDER_TEMPLATE_SUPPRESSION_MATRIX.pi.nativeSkills, "enforced");
       assert.equal(PROVIDER_TEMPLATE_SUPPRESSION_MATRIX.opencode.nativeMcps, "partial");

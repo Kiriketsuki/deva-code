@@ -5,6 +5,7 @@ type HeldSend = { readonly followUp?: ActiveTurnComposerAction };
 type PasteState = {
   readonly pendingImages: number;
   readonly pendingText: number;
+  readonly pendingSecretChecks: number;
   readonly released: HeldSend | null;
 };
 
@@ -13,14 +14,15 @@ function createPasteQueue() {
   let pending = 0;
   let pendingImages = 0;
   let pendingText = 0;
+  let pendingSecretChecks = 0;
   let missingImages = 0;
   let failed = false;
   let failures = 0;
   let held: HeldSend | null = null;
-  let snapshot: PasteState = { pendingImages, pendingText, released: null };
+  let snapshot: PasteState = { pendingImages, pendingText, pendingSecretChecks, released: null };
   const listeners = new Set<() => void>();
   const update = () => {
-    snapshot = { pendingImages, pendingText, released: pending ? null : held };
+    snapshot = { pendingImages, pendingText, pendingSecretChecks, released: pending ? null : held };
     for (const notify of listeners) notify();
   };
   const begin = (count: number) => {
@@ -50,6 +52,14 @@ function createPasteQueue() {
     beginContextPaste: () => {
       begin(1);
       return (success: boolean) => finish(1, success);
+    },
+    beginSecretCheck: () => {
+      pendingSecretChecks++;
+      begin(1);
+      return (success: boolean) => {
+        pendingSecretChecks--;
+        finish(1, success);
+      };
     },
     beginTextPaste: () => {
       pendingText++;
@@ -111,7 +121,7 @@ export function useSubmitAfterNativeImages(props: {
   const [current, setCurrent] = useState(initial);
   if (current.draftKey !== draftKey || current.generation !== generation) setCurrent(initial());
   const { queue } = current;
-  const { pendingImages, pendingText, released } = useSyncExternalStore(
+  const { pendingImages, pendingText, pendingSecretChecks, released } = useSyncExternalStore(
     queue.subscribe,
     queue.snapshot,
   );
@@ -127,6 +137,7 @@ export function useSubmitAfterNativeImages(props: {
     ...queue,
     pendingImages,
     pendingText,
+    pendingSecretChecks,
     pasteImages: (uris: ReadonlyArray<string>) => {
       const finish = queue.beginImages(uris.length);
       return props.onPasteImages(uris).then(finish, () => finish(false));

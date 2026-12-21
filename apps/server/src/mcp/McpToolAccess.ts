@@ -302,6 +302,7 @@ export const startsThreads = <P, A, E, R>(
   },
   handle: (params: P, modes: StartedModes) => Effect.Effect<A, E, R>,
   linked: "stamped" | { readonly refused: string },
+  beforeForwarding?: (params: P, caller: Caller) => Effect.Effect<void, OrchestratorMcpFailure>,
 ) => {
   const started = Effect.fn("McpToolAccess.started")(function* (caller: Caller, params: P) {
     const requested = modes(params);
@@ -321,7 +322,12 @@ export const startsThreads = <P, A, E, R>(
         if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
         return yield* handle(params, yield* started(caller, params));
       }),
-    (params: P) => Effect.flatMap(writingCaller, (caller) => started(caller, params)),
+    (params: P) =>
+      Effect.flatMap(writingCaller, (caller) =>
+        started(caller, params).pipe(
+          Effect.tap(() => beforeForwarding?.(params, caller) ?? Effect.void),
+        ),
+      ),
   );
 };
 
@@ -579,18 +585,37 @@ const governedHandlers = Effect.fn("McpToolAccess.governedHandlers")(function* <
       params,
       callerThreadId,
       roleLabel: GOVERNANCE_ROLE_PRESETS[constitution.threadRole].label,
+      threadRole: constitution.threadRole,
+      pairedOwnerThreadId: constitution.pairedOwnerThreadId,
       authority,
       readOnlyTool: readOnlyTool(toolName),
       remote,
     });
     if (refused !== undefined) return yield* refused;
+    if (
+      constitution.threadRole === "answerer" &&
+      (toolName === "deva_thread_send" || toolName === "t3_thread_send")
+    ) {
+      const ownerId = constitution.pairedOwnerThreadId;
+      const owner =
+        ownerId && (yield* constitutions.value.get(ownerId).pipe(Effect.mapError(unavailable)));
+      if (!owner || (owner.threadRole !== "owner" && owner.threadRole !== "orch")) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "The paired Owner is no longer available.",
+        });
+      }
+      return "queue" as const;
+    }
   });
   const wrapped: Record<string, unknown> = {};
   for (const [name, handler] of Object.entries(checked as Record<string, unknown>)) {
     // The cast only threads each handler through. Its own channels stay as declared.
     const run = handler as (params: unknown) => Effect.Effect<unknown>;
     wrapped[name] = (params: unknown) =>
-      gate(name, params, false).pipe(Effect.andThen(() => run(params)));
+      gate(name, params, false).pipe(
+        Effect.flatMap((mode) => run(mode === "queue" ? { ...(params as object), mode } : params)),
+      );
   }
   return { handlers: wrapped as Handlers, gate };
 });

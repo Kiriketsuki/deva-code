@@ -6,6 +6,7 @@ import {
   EnvironmentId,
   EventId,
   GitRefName,
+  GovernanceOperationError,
   MessageId,
   NodeId,
   OrchestratorMcpThreadReadResult,
@@ -33,6 +34,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
+import { governanceFailure } from "./thread/handlers.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
 import * as ServerConfig from "../../config.ts";
 import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -290,6 +292,29 @@ it.effect("runs the governance gate through the production registration", () => 
   );
 });
 
+it("shows only sanitized governance merge details and keeps internal failures opaque", () => {
+  const cause = new Error("private stack and database details");
+  const failure = governanceFailure(
+    new GovernanceOperationError({
+      operation: "forge.merge",
+      detail: "HTTP 403 Forbidden\nBearer private ghp_secret " + "x".repeat(600),
+      cause,
+    }),
+  );
+  expect(failure.code).toBe("orchestration_error");
+  expect(failure.message).toContain("HTTP 403 Forbidden");
+  expect(failure.message).not.toMatch(/private|secret|\n/);
+  expect(failure.message.length).toBeLessThanOrEqual(500);
+  for (const detail of [undefined, " \n "]) {
+    expect(
+      governanceFailure(new GovernanceOperationError({ operation: "sql", cause, detail })),
+    ).toMatchObject({
+      code: "orchestration_error",
+      message: "The operation could not be completed.",
+    });
+  }
+});
+
 it("bounds public command rejections and redacts internal dispatch causes", () => {
   const command = { commandId: CommandId.make("mcp-core-command"), commandType: "thread.settle" };
   expect(
@@ -499,6 +524,47 @@ it.effect("rejects an unknown organize target instead of archiving the calling t
     Effect.provide(
       layerThreadServer({
         seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
+        wrapThreads: (real) => ({
+          dispatch: (command) =>
+            Effect.sync(() => {
+              dispatched.push(command);
+            }).pipe(Effect.andThen(real.dispatch(command))),
+        }),
+      }),
+    ),
+  );
+});
+
+it.effect("refuses an agent settle or policy lift on an Owner thread", () => {
+  const dispatched: Array<unknown> = [];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const organize = (args: Record<string, unknown>) =>
+      server
+        .callTool({ name: "deva_thread_organize", arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    const settle = yield* organize({ action: "settle" });
+    expect(declaredFailure(settle)).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("immune to agent settlement"),
+    });
+    const missing = yield* organize({ action: "set_settle_policy" });
+    expect(declaredFailure(missing)?.message).toContain("settlePolicy");
+    const lift = yield* organize({ action: "set_settle_policy", settlePolicy: "auto" });
+    expect(declaredFailure(lift)?.message).toContain("Only the user can change");
+    yield* organize({ action: "set_settle_policy", settlePolicy: "immune" });
+    expect(dispatched).toMatchObject([
+      { type: "thread.settle-policy.set", settlePolicy: "immune" },
+    ]);
+  }).pipe(
+    Effect.provide(
+      layerThreadServer({
+        seedThreads: [
+          { ...McpToolAccessTestkit.liveThreadShell(threadId), hierarchyRole: "owner" },
+        ],
         wrapThreads: (real) => ({
           dispatch: (command) =>
             Effect.sync(() => {

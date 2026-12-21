@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { readPairingLink, reviewPairing, changeAddress } from "./pairingReview";
 
-const host = "https://studio.example.invalid:3773";
+const host = "https://studio.example.invalid:3783";
 const direct = host + "/pair#token=one%2Btime";
 const hosted =
   "https://ui.example.invalid/pair?host=" + encodeURIComponent(host + "/") + "#token=one%2Btime";
@@ -60,8 +60,8 @@ describe("pairing review", () => {
   });
 
   it.each([
-    ["192.0.2.12:3773", "http://192.0.2.12:3773"],
-    ["[2001:db8::1]:3773", "http://[2001:db8::1]:3773"],
+    ["192.0.2.12:3783", "http://192.0.2.12:3783"],
+    ["[2001:db8::1]:3783", "http://[2001:db8::1]:3783"],
     ["studio.example.invalid", "https://studio.example.invalid"],
     ["https://desktop.example.invalid:443/", "https://desktop.example.invalid"],
     ["wss://desktop.example.invalid:4421", "https://desktop.example.invalid:4421"],

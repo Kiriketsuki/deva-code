@@ -38,6 +38,7 @@ export interface FakeForge {
   fileContents: Record<string, string | null>;
   metrics: Record<string, GovernanceTestMetrics | null>;
   fail: ReadonlySet<string>;
+  failureDetail?: string;
   merges: Array<{ readonly prUrl: string; readonly headSha: string }>;
   reverts: Array<string>;
 }
@@ -108,11 +109,16 @@ export const makeFakeReviewer = (): FakeReviewer => ({
   fail: false,
 });
 
-const forgeError = (operation: string) =>
-  Effect.fail(new GovernanceOperationError({ operation, cause: new Error("forge down") }));
-
-const fakeForgeLayer = (forge: FakeForge) =>
-  Layer.succeed(
+const fakeForgeLayer = (forge: FakeForge) => {
+  const forgeError = (operation: string) =>
+    Effect.fail(
+      new GovernanceOperationError({
+        operation,
+        detail: forge.failureDetail,
+        cause: new Error("forge down"),
+      }),
+    );
+  return Layer.succeed(
     GovernanceForgeGateway,
     GovernanceForgeGateway.of({
       readPullRequest: (prUrl) =>
@@ -158,6 +164,7 @@ const fakeForgeLayer = (forge: FakeForge) =>
       },
     }),
   );
+};
 
 const fakeReviewerLayer = (reviewer: FakeReviewer) =>
   Layer.succeed(
@@ -182,6 +189,7 @@ const fakeReviewerLayer = (reviewer: FakeReviewer) =>
 
 /** The run models each thread used. A test edits it to model a mid-thread model switch. */
 export interface FakeDirectory {
+  activeTurnHumanMergeOverride?: boolean;
   model: string;
   runModels: Array<{ readonly instanceId: string; readonly model: string }>;
 }
@@ -198,6 +206,7 @@ const fakeDirectoryLayer = (directory: FakeDirectory) =>
             instanceId: "claude-default" as never,
             model: directory.model as never,
           },
+          activeTurnHumanMergeOverride: directory.activeTurnHumanMergeOverride ?? false,
           runModels: directory.runModels,
           pullRequestUrls: [PR_URL],
         }),

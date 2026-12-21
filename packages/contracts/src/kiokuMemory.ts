@@ -319,6 +319,7 @@ export const KiokuProviderDriverKind = Schema.Literals([
   "antigravity",
   "opencode",
   "pi",
+  "deepseekHarness",
   "acpRegistry",
 ]);
 export type KiokuProviderDriverKind = typeof KiokuProviderDriverKind.Type;
@@ -360,6 +361,12 @@ export function buildKiokuProviderMemoryPolicies(settings: {
       mode: "mcp-controlled",
       active: settings.kiokuMemoryEnabled,
       mechanism: "Deva MCP + extension system section",
+    },
+    {
+      driverKind: "deepseekHarness",
+      mode: "advisory",
+      active: settings.kiokuMemoryEnabled,
+      mechanism: "Deva MCP + ACP prompt context",
     },
     {
       driverKind: "acpRegistry",

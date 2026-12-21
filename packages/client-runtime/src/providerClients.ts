@@ -9,6 +9,7 @@ import { acpRegistryClient } from "@deva/provider-acp-registry/client";
 import { makeProviderClientRegistry, type ProviderIcon } from "@deva/provider-core/client";
 import { modelShortName } from "@deva/provider-core/modelShortName";
 import { openCodeClient } from "@deva/provider-opencode/client";
+import { deepSeekHarnessClient } from "@deva/provider-deepseek-harness/client";
 import { piClient } from "@deva/provider-pi/client";
 
 // OpenRouter's Ink and Cloud glyphs from https://openrouter.ai/brand.
@@ -68,6 +69,7 @@ export const providerClients = makeProviderClientRegistry([
     nativeCommandsShadowSkills: true,
   },
   piClient,
+  deepSeekHarnessClient,
   acpRegistryClient,
 ]);
 

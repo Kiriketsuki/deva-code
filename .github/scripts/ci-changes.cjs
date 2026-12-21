@@ -33,6 +33,7 @@ const RUST = /^native\/resource-monitor\//;
 const TEST_ONLY_DEPS = {
   // Evals import the server's source to test its real model-facing text.
   "@deva/evals": ["deva"],
+  "@deva/provider-deepseek-harness": ["@deva/client-runtime"],
   "@deva/provider-pi": ["@deva/client-runtime"],
   "@deva/scripts": ["@deva/desktop", "@deva/mobile", "@deva/web", "deva"],
 };

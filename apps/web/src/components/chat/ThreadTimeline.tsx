@@ -1,8 +1,9 @@
-import type { ScopedThreadRef } from "@deva/contracts";
+import { MessageId, type ScopedThreadRef } from "@deva/contracts";
+import { partitionThreadCommsTurnItems } from "@deva/client-runtime/thread-comms";
 import { type ComponentProps, useLayoutEffect } from "react";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
 import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
-import { useTimelineVisibleTurnItems } from "../../state/entities";
+import { useThreadHistory, useTimelineVisibleTurnItems } from "../../state/entities";
 import {
   peekRememberedThreadTimeline,
   rememberReadyThreadTimeline,
@@ -36,12 +37,20 @@ export function ThreadTimeline({
   detailLoading: boolean;
 }) {
   const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
+  const { hasMoreHistory } = useThreadHistory(threadDetailRef);
+  const { conversationItems } = partitionThreadCommsTurnItems(visibleTurnItems, {
+    hasMoreHistory,
+    workflowOpeningMessageId: timelineProps.workflowOpening
+      ? MessageId.make(timelineProps.workflowOpening.messageId)
+      : null,
+    currentThreadId: threadDetailRef?.threadId ?? null,
+  });
   const remembered = peekRememberedThreadTimeline<ReadonlyArray<TimelineEntry>>(activeThreadKey);
   const serverEntries = useIncrementalTimelineEntries(
     activeThreadKey,
     {
       ...entriesInput,
-      visibleTurnItems,
+      visibleTurnItems: conversationItems,
     },
     remembered,
   );
