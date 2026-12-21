@@ -29,6 +29,7 @@
         // These fixture scripts are injected into a browser page by path.
         "fixtures/*/*.js",
         "bump-release-version.mjs",
+        "check-migration-ids.mjs",
         "knip-schemas.ts",
         "linux-after-pack.ts",
         "macos-after-pack.ts",
@@ -47,8 +48,8 @@
         "verify-windows-desktop-artifact.ts",
       ],
       // The `t3` npm package's files: copied into the package, never imported.
-      // Type declaration companion for bump-release-version.mjs (loaded via .mjs import).
-      "ignore": ["npm-launcher/**", "bump-release-version.d.mts"],
+      // Type declaration companions for the .mjs scripts (loaded via .mjs import).
+      "ignore": ["npm-launcher/**", "bump-release-version.d.mts", "check-migration-ids.d.mts"],
     },
     "apps/server": {
       // Vite+ pack entries and the launcher used by installed background services.

@@ -77,9 +77,33 @@ jobs:
             echo "should_publish=$should_publish"
           } >> "$GITHUB_OUTPUT"
 
+  # A database that ran a higher migration id never runs a lower one, and the server then
+  # refuses it. So every new id must be above the ids of each published release. This job
+  # fails early, and publish-release runs the same check again before it publishes.
+  migration-ids:
+    name: Check Migration Ids
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout migration check
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            scripts/check-migration-ids.mjs
+            scripts/check-released-migration-ids.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Check migration ids against every published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check-released-migration-ids.sh
+
   build-bundle:
     name: Build JS Bundle
-    needs: [meta]
+    needs: [meta, migration-ids]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -416,7 +440,7 @@ jobs:
 
   build-android:
     name: Build Android arm64 APK
-    needs: [meta]
+    needs: [meta, migration-ids]
     if: github.event_name == 'release' || inputs.build_android
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -480,11 +504,18 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [meta, build-bundle, build-linux, build-windows, build-macos, build-android]
+    needs:
+      [meta, migration-ids, build-bundle, build-linux, build-windows, build-macos, build-android]
     # A failed platform build stops the publish, and a skipped platform does not. At least
     # one build must pass. A failed needed job also skips the jobs after it, so build-bundle
     # must pass. Then only an input skips a platform. A cancel stops the publish.
-    if: ${{ !cancelled() && needs.build-bundle.result == 'success' && needs.meta.outputs.should_publish == 'true' && (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') && (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') && (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success') }}
+    if: ${{ !cancelled() && needs.migration-ids.result == 'success' && needs.build-bundle.result == 'success' && needs.meta.outputs.should_publish == 'true' && (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') && (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') && (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success') }}
+    # One publish job runs at a time across all versions, so no other version can publish
+    # between the migration check below and the publish. A newer pending job cancels an
+    # older pending one, and the cancelled run publishes nothing.
+    concurrency:
+      group: publish-release-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -499,6 +530,8 @@ jobs:
           sparse-checkout: |
             packaging/arch
             LICENSE
+            scripts/check-migration-ids.mjs
+            scripts/check-released-migration-ids.sh
           sparse-checkout-cone-mode: false
 
       - name: Download built artifacts
@@ -534,6 +567,12 @@ jobs:
             release-assets/PKGBUILD
 
           ls -lh release-assets
+
+      - name: Check migration ids against every published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check-released-migration-ids.sh
 
       # Order: tag at RUN_SHA, proof, draft release, upload, proof, publish. Every failure
       # before the last command leaves no public release, and a rerun continues from there.

@@ -98,6 +98,7 @@ describe("build-platforms.yml", () => {
     assert.notInclude(creates[0], "--target");
 
     const order = [
+      "bash scripts/check-released-migration-ids.sh",
       'gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs"',
       'require_tag "The job published nothing."',
       'gh release create "$TAG"',
@@ -110,5 +111,34 @@ describe("build-platforms.yml", () => {
       order,
       order.toSorted((left, right) => left - right),
     );
+  });
+
+  it("serializes the publish job across versions without a cancel of the running one", () => {
+    const publish = job("publish-release");
+    assert.match(
+      publish,
+      /\n {4}concurrency:\n {6}group: publish-release-\$\{\{ github\.repository \}\}\n {6}cancel-in-progress: false\n/,
+    );
+    assert.notMatch(workflow, /\bqueue:/);
+  });
+
+  it("checks migration ids against every published release before any build starts", () => {
+    for (const name of ["migration-ids", "publish-release"]) {
+      const block = job(name);
+      assert.include(block, "bash scripts/check-released-migration-ids.sh", name);
+      assert.include(block, "scripts/check-migration-ids.mjs\n", name);
+      assert.include(block, "scripts/check-released-migration-ids.sh\n", name);
+    }
+    assert.notInclude(workflow, "actions/runs");
+    for (const [name, block] of jobs) {
+      if (!name.startsWith("build-")) continue;
+      const needs = field(block, "needs");
+      assert.isTrue(
+        needs.includes("migration-ids") || needs.includes("build-bundle"),
+        `${name} waits for migration-ids`,
+      );
+    }
+    assert.include(field(job("build-bundle"), "needs"), "migration-ids");
+    assert.include(field(job("publish-release"), "if"), "needs.migration-ids.result == 'success'");
   });
 });
