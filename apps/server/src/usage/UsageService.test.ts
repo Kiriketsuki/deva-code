@@ -2656,6 +2656,38 @@ describe("UsageService", () => {
     }),
   );
 
+  it.effect("returns cached money rates while the first fetch is pending", () =>
+    Effect.gen(function* () {
+      const { home, settings } = yield* setup;
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const service = yield* UsageService.make.pipe(
+        Effect.provide(
+          layerService({
+            prefix: "usage-service-cold-money-rates",
+            home,
+            settings,
+            ratesResponse: () =>
+              Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.as(
+                  Response.json({
+                    test: { input_cost_per_token: 1e-5, output_cost_per_token: 5e-5 },
+                  }),
+                ),
+              ),
+          }),
+        ),
+      );
+      assert.equal((yield* service.moneyRates).size, 0);
+      yield* Deferred.await(started);
+      assert.equal((yield* service.moneyRates).size, 0);
+      yield* Deferred.succeed(release, undefined);
+      yield* service.refreshRates;
+      assert.isTrue((yield* service.moneyRates).has("test"));
+    }),
+  );
+
   it.effect(
     "refreshes stale cached LiteLLM rates in the background without blocking readSummary",
     () =>

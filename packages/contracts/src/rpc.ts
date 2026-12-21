@@ -1,4 +1,5 @@
 import * as Hierarchy from "./hierarchyBroadcast.ts";
+import { MoneySummary, MoneyMutation } from "./money.ts";
 import {
   DecisionRouteEvaluateInput,
   DecisionRouteAnswer,
@@ -830,6 +831,8 @@ export const WS_METHODS = {
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverSetHumanPresence: "server.setHumanPresence",
+  serverMoneySummary: "server.moneySummary",
+  serverMoneyUpdate: "server.moneyUpdate",
   serverGetUsageSummary: "server.getUsageSummary",
   serverRefreshUsageRates: "server.refreshUsageRates",
 
@@ -1667,6 +1670,17 @@ const WsServerListTextGeneratorModelsRpc = Rpc.make(WS_METHODS.serverListTextGen
   error: Schema.Union([TextGeneratorError, EnvironmentAuthorizationError]),
 });
 
+const WsMoneySummaryRpc = Rpc.make(WS_METHODS.serverMoneySummary, {
+  payload: Schema.Struct({ threadId: Schema.optionalKey(Schema.String) }),
+  success: MoneySummary,
+  stream: true,
+  error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
+});
+const WsMoneyUpdateRpc = Rpc.make(WS_METHODS.serverMoneyUpdate, {
+  payload: MoneyMutation,
+  success: Schema.Void,
+  error: Schema.Union([EnvironmentAuthorizationError, ServerSettingsError, UsageReadError]),
+});
 const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
   payload: UsageSummaryInput,
   success: UsageSummary,
@@ -3409,6 +3423,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsDecisionEngineTestConnectionRpc,
   WsDecisionEngineStatusRpc,
   WsServerListTextGeneratorModelsRpc,
+  WsMoneySummaryRpc,
+  WsMoneyUpdateRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,

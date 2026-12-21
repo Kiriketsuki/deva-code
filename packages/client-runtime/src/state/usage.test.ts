@@ -1,3 +1,4 @@
+import { budgetDraft, spendCue } from "./usage.ts";
 import {
   EnvironmentId,
   UsageDay,
@@ -155,5 +156,22 @@ describe("limits refresh cooldown", () => {
     expect(await joined).toBe("new limits");
     expect(newCheck).toHaveBeenCalledTimes(1);
     expect(otherManual).not.toHaveBeenCalled();
+  });
+});
+
+it("prioritizes a blocked budget and hides subscription pills without warnings", () => {
+  expect(spendCue(false, [])).toBe("hidden");
+  expect(spendCue(true, [])).toBe("spend");
+  expect(
+    spendCue(false, [
+      { blocked: false, warning: 90, override: false },
+      { blocked: true, warning: 75, override: false },
+    ]),
+  ).toBe("blocked");
+  expect(spendCue(true, [{ blocked: true, warning: 90, override: true }])).toBe("override");
+  expect(budgetDraft("owner", "", "daily", "5", true, "75,90")).toBeNull();
+  expect(budgetDraft("global", "", "daily", "5", true, "75,90")).toMatchObject({
+    limit: 5,
+    thresholds: [75, 90],
   });
 });

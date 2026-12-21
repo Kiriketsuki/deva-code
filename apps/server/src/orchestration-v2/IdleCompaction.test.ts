@@ -39,6 +39,7 @@ import * as IdleCompactionService from "./IdleCompactionService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as MoneyTest from "../../testkit/MoneyManagerTestkit.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
 const NOW_MS = Date.parse("2026-10-19T12:00:00.000Z");
@@ -763,7 +764,8 @@ describe("IdleCompactionService", () => {
       command: { type: "thread.snooze", snoozedUntil: DateTime.formatIso(at(60 * MINUTE_MS)) },
     },
     { label: "settled", command: { type: "thread.settle" } },
-  ] as const)("drops an idle compaction that reaches a thread the user $label", (test) =>
+    { label: "over budget", command: undefined },
+  ] as const)("drops an idle compaction when the thread is $label", (test) =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
       const settings = { idleCompaction: "beforeCacheExpires" } as const;
@@ -779,7 +781,7 @@ describe("IdleCompactionService", () => {
           { name: "idle-compaction-stale" },
           ProviderAdapterRegistry.layerFromAdapters([adapter]),
           { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false, settings },
-        ),
+        ).pipe(Layer.provide(test.command === undefined ? MoneyTest.layer() : Layer.empty)),
         ServerSettings.layerTest(settings),
       );
       yield* Effect.gen(function* () {
@@ -789,12 +791,13 @@ describe("IdleCompactionService", () => {
         yield* sink.write({
           events: seedEventsFromRecords(records({ cacheExpiresInMs: 2 * MINUTE_MS }), "stale"),
         });
-        yield* orchestrator.dispatch({
-          ...test.command,
-          threadId,
-          commandId: CommandId.make("user-action"),
-        });
-        yield* orchestrator.dispatch({
+        if (test.command)
+          yield* orchestrator.dispatch({
+            ...test.command,
+            threadId,
+            commandId: CommandId.make("user-action"),
+          });
+        const compact = orchestrator.dispatch({
           type: "message.dispatch",
           commandId: CommandId.make(`server:idle-compact:${threadId}:${runId}`),
           messageId: MessageId.make(`idle-compact:${threadId}:${runId}`),
@@ -806,10 +809,12 @@ describe("IdleCompactionService", () => {
           idleCompaction: "beforeCacheExpires",
           dispatchMode: { type: "start_immediately" },
         });
+        if (test.command) yield* compact;
+        else expect(yield* Effect.flip(compact)).toMatchObject({ budget: MoneyTest.exhausted });
         const after = yield* projections.getThreadProjection(threadId);
         expect(after.runs.map((run) => run.id)).toEqual([runId]);
         if (test.label === "snoozed") expect(after.thread.snoozedUntil).not.toBeNull();
-        else expect(after.thread.settledOverride).toBe("settled");
+        else if (test.label === "settled") expect(after.thread.settledOverride).toBe("settled");
       }).pipe(Effect.provide(runtimeLayer));
     }),
   );

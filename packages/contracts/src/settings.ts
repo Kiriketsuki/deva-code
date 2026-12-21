@@ -1,3 +1,4 @@
+import { SpendBudget } from "./money.ts";
 import {
   DEFAULT_QUOTA_CRUNCH_POLICY,
   ProviderFallbackChain,
@@ -1651,6 +1652,8 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(92)),
   ),
 
+  spendBudgets: Schema.Array(SpendBudget).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  pollProviderBalances: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   usagePriceOverrides: Schema.Record(TrimmedNonEmptyString, UsageModelPriceOverride).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -2395,6 +2398,8 @@ export const ServerSettingsPatch = Schema.Struct({
 
   usageHistoryRetentionDays: Schema.optionalKey(UsageHistoryRetentionDays),
 
+  spendBudgets: Schema.optionalKey(Schema.Array(SpendBudget)),
+  pollProviderBalances: Schema.optionalKey(Schema.Boolean),
   usagePriceOverrides: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, Schema.NullOr(UsageModelPriceOverride)),
   ),
@@ -2429,6 +2434,8 @@ export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 /** Clients choose approvals through the request that offered them. Theme tools validate their defaults. */
 export const ClientServerSettingsPatch = ServerSettingsPatch.mapFields(
   Struct.omit([
+    "spendBudgets",
+    "pollProviderBalances",
     "rememberCodexMcpToolApproval",
     "defaultTheme",
     "defaultThemeSetAt",

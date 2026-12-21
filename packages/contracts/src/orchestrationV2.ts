@@ -1,5 +1,6 @@
 import { EnvironmentTemplateRole } from "./environmentTemplates.ts";
 import { QuotaFailureKind, ThreadPriority } from "./priorityQuotaScheduler.ts";
+import { BudgetExhausted } from "./money.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { MessageEnvelope, OrchestrationV2LinkedSender } from "./orchestrationBus.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
@@ -643,6 +644,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   tags: Schema.optional(StoredThreadTags),
   priority: Schema.optional(Schema.NullOr(ThreadPriority)),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
+  launchedByThreadId: Schema.optional(ThreadId),
   hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
   hierarchyRole: Schema.optional(LenientThreadHierarchyRole),
   /** Per-thread settle override. Absent: the role default applies. */
@@ -1004,6 +1006,7 @@ export function orchestrationV2RunWorkStartedAt(
 }
 
 export const OrchestrationV2RunAttempt = Schema.Struct({
+  metered: Schema.optionalKey(Schema.Boolean),
   id: RunAttemptId,
   // Provider-thread rows can be reused after recovery; retain the native input destination.
   nativeThreadId: Schema.optional(Schema.String),
@@ -3573,6 +3576,7 @@ export const OrchestrationV2Command = Schema.Union([
     hierarchyParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
     /** Optional organizational role for this thread. */
     hierarchyRole: Schema.optional(Schema.NullOr(ThreadHierarchyRole)),
+    launchedByThreadId: Schema.optional(ThreadId),
     /** Only the server sets this; a client's thread.create never carries one. */
     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
     /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */
@@ -4953,6 +4957,7 @@ export type OrchestrationV2ThreadStreamItem = typeof OrchestrationV2ThreadStream
 export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<OrchestrationV2DispatchCommandError>()(
   "OrchestrationV2DispatchCommandError",
   {
+    budget: Schema.optionalKey(BudgetExhausted),
     commandId: CommandId,
     commandType: Schema.String,
     message: Schema.String,

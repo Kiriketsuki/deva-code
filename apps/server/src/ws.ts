@@ -1,4 +1,5 @@
 import * as DecisionEngineService from "./decision/DecisionEngineService.ts";
+import { MoneyManager } from "./usage/MoneyManager.ts";
 import {
   formatTemplateTitleWithPrefix,
   resolveTemplateHierarchyRole,
@@ -1330,6 +1331,23 @@ export function isHumanWsSessionSubject(subject: string): boolean {
   return true;
 }
 
+export function updateMoneyForSession(
+  money: MoneyManager["Service"],
+  input: Parameters<MoneyManager["Service"]["update"]>[0],
+  subject: string,
+  resume: Orchestrator.OrchestratorV2Shape["resumeQueuedRuns"],
+) {
+  return money
+    .update(input, isHumanWsSessionSubject(subject))
+    .pipe(
+      Effect.tap(() =>
+        input.type === "poll" || input.type === "override"
+          ? Effect.void
+          : resume.pipe(Effect.ignore({ log: true })),
+      ),
+    );
+}
+
 export function wsMessageEnvelope(subject: string, channel: "web" | "mobile", requested?: boolean) {
   if (!isHumanWsSessionSubject(subject))
     return { origin: "system_event", eventType: "session_message" } as const;
@@ -1341,6 +1359,7 @@ export function wsMessageEnvelope(subject: string, channel: "web" | "mobile", re
 }
 
 const HUMAN_GLOBAL_WS_METHODS: ReadonlySet<string> = new Set([
+  WS_METHODS.serverMoneyUpdate,
   WS_METHODS.serverUpdateSettings,
   WS_METHODS.serverSetHumanPresence,
   WS_METHODS.projectsMutate,
@@ -3463,6 +3482,10 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                   ).pipe(
                     Effect.provide(intakeContext),
                     Effect.provideService(
+                      Orchestrator.HumanSpendRequest,
+                      isHumanWsSessionSubject(currentSession.subject),
+                    ),
+                    Effect.provideService(
                       CanRememberProjectApproval,
                       currentSession.scopes.includes(AuthSettingsWriteScope),
                     ),
@@ -3472,8 +3495,13 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                   Effect.map((result) => ({ sequence: result.sequence })),
                   Effect.mapError((cause) => {
                     if (cause._tag === "EnvironmentAuthorizationError") return cause;
-                    const detail = userFacingDispatchErrorMessage(cause);
+                    const budget =
+                      cause._tag === "OrchestratorDispatchError" ? cause.budget : undefined;
+                    const detail = budget
+                      ? "Spend budget exhausted."
+                      : userFacingDispatchErrorMessage(cause);
                     return new OrchestrationV2DispatchCommandError({
+                      ...(budget ? { budget } : {}),
                       commandId: command.commandId,
                       commandType: command.type,
                       message: detail ?? "Failed to dispatch orchestration V2 command",
@@ -3669,6 +3697,7 @@ const layerWsRpc = (
                 ),
                 Effect.orElseSucceed(() => null),
               );
+        const money = yield* MoneyManager;
         const usage = yield* UsageService.UsageService;
         const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
         const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
@@ -4950,6 +4979,14 @@ const layerWsRpc = (
           [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,
           [WS_METHODS.serverGetProcessResourceHistory]: (input) =>
             processResourceMonitor.readHistory(input),
+          [WS_METHODS.serverMoneySummary]: (input) => money.watch(input.threadId),
+          [WS_METHODS.serverMoneyUpdate]: (input) =>
+            updateMoneyForSession(
+              money,
+              input,
+              currentSession.subject,
+              orchestrationEngine.resumeQueuedRuns,
+            ),
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),

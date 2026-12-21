@@ -1,5 +1,6 @@
 import {
   UsageProviderKind,
+  type SpendBudget,
   type EnvironmentId,
   type UsageModelFilter,
   type UsageSummary,
@@ -178,3 +179,51 @@ export async function refreshUsage({
     }),
   );
 }
+
+export function spendCue(
+  metered: boolean,
+  budgets: readonly { blocked: boolean; warning: number; override: boolean }[],
+) {
+  if (budgets.some((b) => b.blocked && !b.override)) return "blocked";
+  if (budgets.some((b) => b.blocked)) return "override";
+  if (budgets.some((b) => b.warning > 0)) return "warning";
+  return metered ? "spend" : "hidden";
+}
+
+export function budgetDraft(
+  scope: SpendBudget["scope"],
+  key: string,
+  period: SpendBudget["period"],
+  amount: string,
+  hard: boolean,
+  warnings: string,
+): SpendBudget | null {
+  const target = scope === "global" ? "global" : key.trim();
+  const limit = Number(amount);
+  const thresholds = warnings.split(",").map(Number);
+  if (
+    !target ||
+    !Number.isFinite(limit) ||
+    limit <= 0 ||
+    !thresholds.every((n) => n >= 1 && n <= 100)
+  )
+    return null;
+  return {
+    id: [scope, period, target].join(":"),
+    target,
+    scope,
+    period,
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    limit,
+    thresholds,
+    hard,
+  };
+}
+
+export const spendUsd = (usd: number) =>
+  new Intl.NumberFormat(undefined, {
+    style: "currency",
+    currency: "USD",
+    currencyDisplay: "narrowSymbol",
+    maximumFractionDigits: usd > 0 && usd < 0.01 ? 5 : 2,
+  }).format(usd);

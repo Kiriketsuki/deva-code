@@ -1,3 +1,4 @@
+import { MoneyManager } from "../settings/MoneyManager";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import { FORK_UNAVAILABLE } from "@deva/client-runtime/state/composer-dispatch";
@@ -2227,6 +2228,12 @@ function ThreadDetailBody(
                       {props.selectedThread.constitutionSummary?.threadRole === "owner" ? (
                         <GovernanceMergeApprovalCard
                           key={selectedThreadKey}
+                          environmentId={props.environmentId}
+                          threadId={props.selectedThread.id}
+                        />
+                      ) : null}
+                      {!props.draftMode ? (
+                        <MoneyManager
                           environmentId={props.environmentId}
                           threadId={props.selectedThread.id}
                         />

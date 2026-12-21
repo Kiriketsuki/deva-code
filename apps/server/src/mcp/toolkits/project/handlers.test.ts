@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- a directory junction needs no privilege on Windows.
+import * as MoneyTest from "../../../../testkit/MoneyManagerTestkit.ts";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -53,6 +54,7 @@ const clientLaunchHarness = (input: {
   /** Where Settings saves a project's model; the legacy project field stays null. */
   readonly overrideModel?: ModelSelection;
   readonly defaultAutoPull?: boolean;
+  readonly blocked?: boolean;
   readonly launched: Array<ThreadLaunch.ThreadLaunchInput>;
   /** What `threads` batches reached the orchestrator service. */
   readonly batches?: Array<OrchestratorMcpCreateThreadsInput>;
@@ -260,6 +262,7 @@ const clientLaunchHarness = (input: {
     Layer.provide(layerSupport),
   );
   const layerDependencies = Layer.mergeAll(
+    input.blocked ? MoneyTest.layer() : Layer.empty,
     layerSupport,
     ProviderRegistryMock.layer(input.providers ?? []),
     layerWrappedThreads,
@@ -568,6 +571,29 @@ it.effect("launch applies template naming and respects an explicit hierarchy rol
   ),
 );
 
+it.effect("deva_thread_launch returns budget_exhausted before creating a thread", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const launched: ThreadLaunch.ThreadLaunchInput[] = [];
+      const { call, projectId, modelSelection } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        blocked: true,
+      });
+      const result = yield* call("deva_thread_launch", {
+        projectId,
+        title: "Worker",
+        modelSelection,
+      });
+      expect(result.at(-1)?.result).toMatchObject({
+        code: "budget_exhausted",
+        budget: MoneyTest.exhausted,
+      });
+      expect(launched).toHaveLength(0);
+    }),
+  ),
+);
+
 it.effect("a worker launched by a thread starts with that thread's tool overrides", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -591,9 +617,16 @@ it.effect("a worker launched by a thread starts with that thread's tool override
           toolOverrides,
         },
       });
-      yield* call("deva_thread_launch", { projectId, title: "Worker", modelSelection });
+      yield* call("deva_thread_launch", {
+        projectId,
+        title: "Worker",
+        modelSelection,
+        parentThreadId: null,
+      });
 
+      expect(launched[0]?.hierarchyParentThreadId).toBeNull();
       expect(launched[0]?.toolOverrides).toEqual(toolOverrides);
+      expect(launched[0]?.launchedByThreadId).toBe("thread:bot");
     }),
   ),
 );

@@ -1,3 +1,5 @@
+import { metered } from "../usage/MoneyManager.ts";
+import * as HostProcess from "@deva/shared/HostProcess";
 import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@deva/contracts";
 import {
   classifyCodexManagedError,
@@ -3069,8 +3071,20 @@ export const layer: Layer.Layer<
         status: "running",
         startedAt: run.startedAt ?? now,
       };
+      // Keep billing attribution with the attempt even after an auth or instance change.
+      const authType = Option.isSome(providerRegistry)
+        ? (yield* providerRegistry.value.getProviders).find(
+            (p) => p.instanceId === run.providerInstanceId,
+          )?.auth.type
+        : undefined;
       const runningAttempt: OrchestrationV2RunAttempt = {
         ...attempt,
+        metered: metered(
+          yield* serverSettings.getSettings.pipe(Effect.orDie),
+          run.providerInstanceId,
+          yield* HostProcess.Environment,
+          authType,
+        ),
         ...(runningProviderThread.nativeThreadRef?.nativeId == null
           ? {}
           : { nativeThreadId: runningProviderThread.nativeThreadRef.nativeId }),

@@ -1,3 +1,4 @@
+import { MoneyManager } from "../usage/MoneyManager.ts";
 import {
   formatTemplateTitleWithPrefix,
   resolveTemplateHierarchyRole,
@@ -1618,6 +1619,37 @@ function threadListRowsWithinBudget(
   return count;
 }
 
+export const makeCheckSpawn = Effect.gen(function* () {
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const money = yield* Effect.serviceOption(MoneyManager);
+  return Effect.fn("OrchestratorMcpService.checkSpawn")(function* (
+    thread: string,
+    provider: string,
+    model: string | undefined,
+    operation: "delegate_task" | "deva_thread_launch",
+    destination?: { project: string; parent?: string | undefined },
+  ) {
+    const unavailable = () => failure("orchestration_error", "Spend ledger unavailable.");
+    if (Option.isNone(money)) {
+      if (
+        (yield* serverSettings.getSettings.pipe(Effect.mapError(unavailable))).spendBudgets.some(
+          (b) => b.hard,
+        )
+      )
+        return yield* unavailable();
+      return;
+    }
+    const budget = yield* money.value
+      .check(thread, provider, model, operation, false, destination)
+      .pipe(Effect.mapError(unavailable));
+    if (budget)
+      return yield* new OrchestratorMcpFailure({
+        code: "budget_exhausted",
+        budget,
+        message: "Spend budget exhausted.",
+      });
+  });
+});
 const make = Effect.gen(function* () {
   const observe = yield* HistoryReads.HistoryReads;
   const random = yield* SecureRandom.SecureRandom;
@@ -1632,7 +1664,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
-
+  const checkSpawn = yield* makeCheckSpawn;
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
       Effect.mapError((error) =>
@@ -3366,6 +3398,12 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        yield* checkSpawn(
+          scope.thread.threadId,
+          scope.thread.providerInstanceId,
+          input.target.model,
+          "delegate_task",
+        );
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         // Custom template IDs belong to the peer's settings.
         const prefix =
@@ -3474,6 +3512,13 @@ const make = Effect.gen(function* () {
                   }),
               ),
             );
+      if (!isRetryOfAcceptedDelegation)
+        yield* checkSpawn(
+          parent.thread.id,
+          target.modelSelection.instanceId,
+          target.modelSelection.model,
+          "delegate_task",
+        );
       const effectiveRole = input.role ?? spawnedTemplate.childTemplate?.defaultRole;
       const title = delegateTitle(
         resolveTemplateTitlePrefix({
@@ -3963,6 +4008,13 @@ const make = Effect.gen(function* () {
                 skipProjectEnablementFilter: isRetryOfAcceptedCreation,
                 skipAgentModeRefusal: isRetryOfAcceptedCreation,
               });
+              if (!isRetryOfAcceptedCreation)
+                yield* checkSpawn(
+                  parent.thread.id,
+                  target.modelSelection.instanceId,
+                  target.modelSelection.model,
+                  "deva_thread_launch",
+                );
               const runtimeMode = yield* resolveRuntimeMode(
                 parent.thread.runtimeMode,
                 request.runtimeMode,
@@ -4444,13 +4496,19 @@ const make = Effect.gen(function* () {
           Effect.mapError((error) =>
             isThreadManagementError(error)
               ? threadManagementFailure(error)
-              : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
-                  error._tag === "OrchestratorSubagentThreadReadOnlyError"
-                ? failure("thread_not_sendable", error.message)
-                : failure(
-                    "orchestration_error",
-                    `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                  ),
+              : error._tag === "OrchestratorDispatchError" && error.budget
+                ? new OrchestratorMcpFailure({
+                    code: "budget_exhausted",
+                    budget: error.budget,
+                    message: "Spend budget exhausted.",
+                  })
+                : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
+                    error._tag === "OrchestratorSubagentThreadReadOnlyError"
+                  ? failure("thread_not_sendable", error.message)
+                  : failure(
+                      "orchestration_error",
+                      `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                    ),
           ),
         );
       return {

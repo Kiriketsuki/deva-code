@@ -1,4 +1,5 @@
 import { ProviderQuotaGroupSnapshot, ProviderQuotaStatus } from "./priorityQuotaScheduler.ts";
+import { BudgetExhausted } from "./money.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
@@ -1230,7 +1231,9 @@ export type OrchestratorMcpDeleteScheduledTaskResult =
 export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFailure>()(
   "OrchestratorMcpFailure",
   {
+    budget: Schema.optionalKey(BudgetExhausted),
     code: Schema.Literals([
+      "budget_exhausted",
       "capability_denied",
       "parent_not_active",
       "provider_unavailable",

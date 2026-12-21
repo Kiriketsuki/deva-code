@@ -1,5 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import {
@@ -13,9 +14,11 @@ import * as QuotaHealthService from "../usage/QuotaHealthService.ts";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2AppThread,
+  ServerSettings as Settings,
   ThreadId,
   ThreadPriority,
 } from "@deva/contracts";
+import { windowFor } from "../usage/moneyLedger.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -44,6 +47,8 @@ const makeSweep = Effect.gen(function* () {
   const quota = yield* PriorityQuotaService.PriorityQuotaService;
   const reroutes = yield* QuotaRerouteService.QuotaRerouteService;
   const due = DueHint.make();
+  let nextBudgetReset = 0;
+  let previous: Settings | undefined;
   yield* forkParked(Stream.runForEach(quota.streamChanges, () => due.invalidate));
   yield* forkParked(Stream.runForEach(health.streamChanges, () => due.invalidate));
   yield* forkParked(
@@ -78,6 +83,23 @@ const makeSweep = Effect.gen(function* () {
     if (yield* due.isIdle(nowMs)) return;
     const readVersion = yield* due.version;
     const preferences = yield* settings.getSettings;
+    // Settings edits outside Money Manager can also unblock queued work.
+    if (
+      nowMs >= nextBudgetReset ||
+      !Equal.equals(previous?.usagePriceOverrides, preferences.usagePriceOverrides) ||
+      !Equal.equals(previous?.usageModelAliases, preferences.usageModelAliases) ||
+      !Equal.equals(previous?.spendBudgets, preferences.spendBudgets) ||
+      !Equal.equals(previous?.providerInstances, preferences.providerInstances)
+    ) {
+      yield* orchestrator.resumeQueuedRuns;
+    }
+    previous = preferences;
+    nextBudgetReset = Infinity;
+    for (const budget of preferences.spendBudgets) {
+      if (!budget.hard || budget.period === "session") continue;
+      const { resetAt } = windowFor(budget.period, nowMs, 0, budget.timeZone);
+      nextBudgetReset = Math.min(nextBudgetReset, resetAt ?? Infinity);
+    }
     const candidates = yield* projections.getLimitRecoveryCandidates({
       now,
       includeFallbacks: true,
@@ -226,7 +248,7 @@ const makeSweep = Effect.gen(function* () {
     // A sweep that acted, or failed to, re-checks on the next tick.
     if (acted) return;
     const wakeAt = yield* projections.getLimitRecoveryWakeAt(now);
-    yield* due.record(readVersion, wakeAt ?? Infinity, nowMs);
+    yield* due.record(readVersion, Math.min(wakeAt ?? Infinity, nextBudgetReset), nowMs);
   });
 });
 

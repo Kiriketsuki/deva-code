@@ -23,6 +23,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as MoneyTest from "../../testkit/MoneyManagerTestkit.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
@@ -55,15 +56,28 @@ import {
 } from "./quotaRecovery.testkit.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
-it.effect("idle sweeps skip SQL until the next wake time or a relevant event", () =>
+it.effect("idle sweeps skip SQL and resume queues on budget resets or pricing edits", () =>
   Effect.gen(function* () {
-    const startMs = Date.parse("2026-07-01T09:00:00.000Z");
+    const startMs = Date.parse("2026-07-01T23:59:15.000Z");
+    const resets: number[] = [];
     yield* TestClock.setTime(startMs);
     const startAt = DateTime.makeUnsafe(startMs);
     const queries = yield* Queue.unbounded<number>();
     const settings = {
       autoResumeLimitedThreads: true,
       snoozeLimitedThreads: false,
+      spendBudgets: [
+        {
+          id: "cap",
+          hard: true,
+          period: "daily" as const,
+          timeZone: "UTC",
+          scope: "global" as const,
+          target: "global",
+          thresholds: [],
+          limit: 1,
+        },
+      ],
     };
 
     const baseRuntime = McpToolkitSupport.makeMcpTestBaseLayer({
@@ -85,7 +99,25 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
       }),
     ).pipe(Layer.provide(baseRuntime));
 
-    const workerDeps = Layer.mergeAll(baseRuntime, observedProjectionStore, Scheduler.layer);
+    const workerDeps = Layer.mergeAll(
+      baseRuntime,
+      observedProjectionStore,
+      Layer.effect(
+        Orchestrator.OrchestratorV2,
+        Effect.gen(function* () {
+          const engine = yield* Orchestrator.OrchestratorV2;
+          return Orchestrator.OrchestratorV2.of({
+            ...engine,
+            resumeQueuedRuns: Clock.currentTimeMillis.pipe(
+              Effect.map((ms) => {
+                return resets.push(ms - startMs);
+              }),
+            ),
+          });
+        }),
+      ).pipe(Layer.provide(baseRuntime)),
+      Scheduler.layer,
+    );
 
     const threadId = ThreadId.make("thread:limit-recovery-idle-sweep");
     const armedRunId = RunId.make("run:limit-recovery-armed");
@@ -119,8 +151,10 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
       yield* Layer.build(workerLayer);
 
       assert.equal(yield* Queue.take(queries), 0);
-      // Eleven idle ticks before the recorded wake time, then the wake tick itself.
+      // Midnight resets the budget before the provider limit resets.
       yield* TestClock.adjust("60 seconds");
+      assert.deepEqual(resets, [0, 45000]);
+      assert.equal(yield* Queue.take(queries), 45_000);
       assert.equal(yield* Queue.take(queries), 60_000);
 
       const streamingEvent: OrchestrationV2DomainEvent = turnItemUpdatedEvent(
@@ -168,6 +202,28 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
       yield* TestClock.adjust("5 seconds");
       // A streaming item does not wake the worker; the failed run does on the 95s tick.
       assert.equal(yield* Queue.take(queries), 95_000);
+      const preferences = yield* ServerSettings.ServerSettingsService;
+      yield* preferences.updateSettings({ snoozeLimitedThreads: true });
+      yield* TestClock.adjust("5 seconds");
+      assert.deepEqual(resets, [0, 45_000]);
+      for (const edit of [
+        { usageModelAliases: { alias: "priced" } },
+        {
+          usagePriceOverrides: {
+            priced: { inputCostPerMillionTokens: 1, outputCostPerMillionTokens: 2 },
+          },
+        },
+        {
+          providerInstances: {
+            [ProviderInstanceId.make("pi")]: { driver: ProviderDriverKind.make("pi"), config: {} },
+          },
+        },
+        { spendBudgets: [] },
+      ] as const) {
+        yield* preferences.updateSettings(edit);
+        yield* TestClock.adjust("5 seconds");
+      }
+      assert.deepEqual(resets, [0, 45_000, 105_000, 110_000, 115_000, 120_000]);
     }).pipe(Effect.provide(workerDeps));
   }),
 );
@@ -232,6 +288,7 @@ describe("limitRecoveryCommand arming", () => {
           onInterrupt: () => Effect.suspend(() => limitInFlight),
         });
         const sweeps = new Map<string, Effect.Effect<void>>();
+        let blocked = false;
         const base = McpToolkitSupport.makeMcpTestBaseLayer({
           prefix: "t3-task-cancel-usage-limit-",
           name: "task-cancel-usage-limit",
@@ -241,7 +298,11 @@ describe("limitRecoveryCommand arming", () => {
             EnvironmentId.make("environment:task-cancel-limit"),
             "Task Cancel Limit",
           ),
-        });
+        }).pipe(
+          Layer.provide(
+            MoneyTest.layer(() => Effect.succeed(blocked ? MoneyTest.exhausted : undefined)),
+          ),
+        );
         const layerTest = Layer.merge(
           OrchestratorMcpService.layer,
           workerLayer.pipe(
@@ -437,7 +498,19 @@ describe("limitRecoveryCommand arming", () => {
           }
           assert.equal(cancelled, cancelStatus);
           if (cancel !== "never") yield* TestClock.adjust("1 minute");
+          blocked = resumed;
           yield* sweep;
+          if (resumed) {
+            const held = (yield* orchestrator.getThreadProjection(childThreadId)).runs.find(
+              (run) => run.usageLimitContinuationOfRunId === child.turn.runId,
+            );
+            assert.equal(held?.status, "queued");
+            assert.notEqual(held?.queueHeld, true);
+            blocked = false;
+            yield* orchestrator.resumeQueuedRuns;
+            yield* worker.drain();
+            assert.equal(turns.at(-1)?.turn.runId, held!.id);
+          }
           const childAfter = yield* orchestrator.getThreadProjection(childThreadId);
           assert.deepEqual(
             childAfter.messages.flatMap((message) =>

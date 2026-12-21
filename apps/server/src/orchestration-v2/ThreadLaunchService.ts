@@ -133,6 +133,7 @@ export interface ThreadLaunchInput {
   readonly group?: ThreadGroup;
   /** Pin the new thread to the top of its group. */
   readonly groupPinned?: boolean;
+  readonly launchedByThreadId?: ThreadId;
   readonly hierarchyParentThreadId?: ThreadId | null;
   readonly hierarchyRole?: ThreadHierarchyRole | null;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
@@ -1708,6 +1709,9 @@ const make = Effect.gen(function* () {
               ...(input.constitution === undefined ? {} : { constitution: input.constitution }),
               ...(input.group === undefined ? {} : { group: input.group }),
               ...(input.groupPinned === undefined ? {} : { groupPinned: input.groupPinned }),
+              ...(input.launchedByThreadId === undefined
+                ? {}
+                : { launchedByThreadId: input.launchedByThreadId }),
               ...(input.hierarchyParentThreadId === undefined
                 ? {}
                 : { hierarchyParentThreadId: input.hierarchyParentThreadId }),

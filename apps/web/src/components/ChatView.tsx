@@ -1,3 +1,4 @@
+import { MoneyManager } from "./settings/MoneyManager";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
@@ -4687,6 +4688,12 @@ export default function ChatView(props: ChatViewProps) {
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <div className="relative">
+                      {activeThread && !isDraftHeroState ? (
+                        <MoneyManager
+                          environmentId={activeThread.environmentId}
+                          threadId={activeThread.id}
+                        />
+                      ) : null}
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
                           inert={queuedRunEdit.isSaving}

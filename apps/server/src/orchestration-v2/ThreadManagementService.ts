@@ -112,6 +112,7 @@ export function withCreationProvenance(
     case "thread.create": {
       // Only the server can supply these fields when launching a thread.
       const {
+        launchedByThreadId: _launchedByThreadId,
         linkOrigin: _linkOrigin,
         delegatedFrom: _delegatedFrom,
         initialMessage: _initialMessage,

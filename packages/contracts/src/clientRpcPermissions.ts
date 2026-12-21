@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
 import {
   AuthAccessWriteScope,
+  AuthDiagnosticsReadScope,
   AuthEnvironmentMaintainScope,
   AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
@@ -33,6 +34,8 @@ const GOVERNANCE_RPC_SCOPES = {
 } as const satisfies Readonly<Record<string, AuthEnvironmentScope>>;
 
 export const CLIENT_GUARDED_RPC_SCOPES = {
+  [WS_METHODS.serverMoneySummary]: AuthDiagnosticsReadScope,
+  [WS_METHODS.serverMoneyUpdate]: AuthSettingsWriteScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.providerMcpSignInStart]: AuthProvidersManageScope,
