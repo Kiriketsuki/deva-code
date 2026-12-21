@@ -1,17 +1,13 @@
-import { readHostedPairingRequest } from "@deva/shared/remote";
+import { readPairingAppLink, resolveRemotePairingTarget } from "@deva/shared/remote";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react-native";
 
 import { markedTextEnglish, type MarkedText } from "@deva/client-runtime/errors";
 
-const MOBILE_PAIRING_URL_PARAM = "pairingUrl";
-const MOBILE_PAIRING_DEEP_LINK_PROTOCOLS = new Set([
-  "t3code:",
-  "t3code-dev:",
-  "t3code-preview:",
-  "t3nitro:",
-  "t3nitro-dev:",
-]);
+function unwrapPairingLink(value: string): string {
+  // Old Nitro QR codes use the same route and query as T3 Code.
+  return readPairingAppLink(value.replace(/^t3nitro(?:-dev)?:/i, "t3code:")) ?? value;
+}
 
 function isIpLiteral(host: string): boolean {
   try {
@@ -60,27 +56,11 @@ export function buildPairingUrl(host: string, code: string): string {
 
 export function parsePairingUrl(url: string): { host: string; code: string } {
   const trimmed = url.trim();
-  if (!trimmed) return { host: "", code: "" };
+  if (!trimmed.includes("?") && !trimmed.includes("#")) return { host: trimmed, code: "" };
 
   try {
-    const parsed = new URL(trimmed);
-    const hostedPairingRequest = readHostedPairingRequest(parsed);
-    if (hostedPairingRequest) {
-      return {
-        host: hostedPairingRequest.host.replace(/\/$/, ""),
-        code: hostedPairingRequest.token,
-      };
-    }
-
-    const hashParams = new URLSearchParams(parsed.hash.slice(1));
-    const hashToken = hashParams.get("token");
-    const queryToken = parsed.searchParams.get("token");
-    const code = hashToken || queryToken || "";
-
-    parsed.hash = "";
-    parsed.search = "";
-    parsed.pathname = "/";
-    return { host: parsed.toString().replace(/\/$/, ""), code };
+    const target = resolveRemotePairingTarget({ pairingUrl: unwrapPairingLink(trimmed) });
+    return { host: target.httpBaseUrl.replace(/\/$/, ""), code: target.credential };
   } catch {
     return { host: trimmed, code: "" };
   }
@@ -92,15 +72,5 @@ export function extractPairingUrlFromQrPayload(payload: string): string {
     throw new PairingQrPayloadEmptyError({});
   }
 
-  try {
-    const url = new URL(trimmed);
-    if (MOBILE_PAIRING_DEEP_LINK_PROTOCOLS.has(url.protocol)) {
-      const pairingUrl = url.searchParams.get(MOBILE_PAIRING_URL_PARAM)?.trim() ?? "";
-      if (pairingUrl.length > 0) {
-        return pairingUrl;
-      }
-    }
-  } catch {}
-
-  return trimmed;
+  return unwrapPairingLink(trimmed);
 }

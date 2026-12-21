@@ -1,5 +1,16 @@
 import type { NavigationState, PartialState } from "@react-navigation/native";
 
+import { APP_SCHEMES } from "./appSchemes";
+
+export const APP_LINK_PREFIXES = Object.values(APP_SCHEMES)
+  .flat()
+  .map((scheme) => `${scheme}://`);
+
+// Only an explicit scan or paste may supply a pairing code. Keep the incoming URL out of route state.
+export function resolvePairingLinkPath(path: string): string {
+  return /^\/?pair\/?(?:[?#]|$)/.test(path) ? "connections/new?mode=direct&freshPairing=1" : path;
+}
+
 /**
  * The Expo dev client launches the app via
  * <scheme>://expo-development-client/?url=<packager> — that URL addresses
@@ -12,7 +23,7 @@ export function shouldHandleAppLink(url: string, cloudConfigured: boolean): bool
   return (
     !route.includes("://expo-development-client") &&
     !route.includes("://expo-sharing") &&
-    !/^t3code(-dev|-preview)?:\/*$/.test(url) &&
+    !/^(?:devacode|t3code)(?:-dev|-preview)?:\/*$/.test(url) &&
     (cloudConfigured || !CLOUD_ONLY_LINK_PATH.test(route))
   );
 }

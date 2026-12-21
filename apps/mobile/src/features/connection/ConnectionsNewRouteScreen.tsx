@@ -43,6 +43,7 @@ import { openAccount } from "../layout/account-presentation";
 
 type ConnectionsNewRouteParams = {
   readonly mode?: string;
+  readonly freshPairing?: string;
   readonly pairingUrl?: string;
   readonly autoConnect?: string;
   readonly routeFor?: EnvironmentId;
@@ -64,6 +65,7 @@ export function ConnectionsNewRouteScreen({
     <Form
       key={`${routePairingUrl}:${linked?.environmentId ?? ""}`}
       routePairingUrl={routePairingUrl}
+      freshPairing={params.freshPairing === "1"}
       routeFor={params.routeFor ?? linked?.environmentId}
       linked={linked}
     />
@@ -72,6 +74,7 @@ export function ConnectionsNewRouteScreen({
 
 type PairingFormProps = {
   readonly routePairingUrl: string;
+  readonly freshPairing: boolean;
   readonly routeFor: EnvironmentId | undefined;
   readonly linked: { readonly label: string; readonly host: string | null } | null;
 };
@@ -88,6 +91,7 @@ function CloudPairingForm(props: PairingFormProps) {
 
 function PairingForm({
   routePairingUrl,
+  freshPairing,
   routeFor,
   linked,
   account,
@@ -98,7 +102,9 @@ function PairingForm({
     useRemoteConnections();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const [initialPairing] = useState(() => parsePairingUrl(routePairingUrl || connectionPairingUrl));
+  const [initialPairing] = useState(() =>
+    parsePairingUrl(freshPairing ? "" : routePairingUrl || connectionPairingUrl),
+  );
   const [hostInput, setHostInput] = useState(linked?.host ?? initialPairing.host);
   const [codeInput, setCodeInput] = useState(initialPairing.code);
   const [isSubmitting, setIsSubmitting] = useState(false);
