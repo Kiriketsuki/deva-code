@@ -409,6 +409,7 @@ export interface AcpRegistryModelDiscovery {
 }
 
 export interface AcpRegistryConfigurationProbeInput {
+  readonly isolateProbeHistory?: boolean;
   readonly instanceId: ProviderInstanceId;
   readonly settings: AcpRegistrySettings;
   readonly cwd: string;
@@ -490,9 +491,9 @@ const discoverAcpRegistryModelOptions = Effect.fn("AcpRegistryProbe.discoverMode
 );
 
 const isolateDeepSeekProbeHistory = Effect.fn("AcpRegistryProbe.isolateDeepSeekProbeHistory")(
-  function* (commandPath: string, spawn: AcpSessionRuntime.AcpSpawnInput) {
+  function* (commandPath: string, spawn: AcpSessionRuntime.AcpSpawnInput, force = false) {
     const executable = (commandPath || spawn.command).split(/[\\/]/u).at(-1) ?? "";
-    if (!/^dsh(?:\.cmd|\.exe)?$/iu.test(executable)) return spawn;
+    if (!force && !/^dsh(?:\.cmd|\.exe)?$/iu.test(executable)) return spawn;
 
     const argumentSeparator = spawn.args.indexOf("--");
     const launcherArgs =
@@ -541,6 +542,7 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
       const spawn = yield* isolateDeepSeekProbeHistory(
         input.settings.commandPath,
         resolved.spawn,
+        input.isolateProbeHistory,
       ).pipe(
         Effect.mapError(
           (cause) =>

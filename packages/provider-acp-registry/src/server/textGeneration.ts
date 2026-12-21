@@ -7,6 +7,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import type { LocalAcpFlavor } from "./adapter.ts";
 import type { ProviderTextGeneration } from "@deva/provider-core/server/textGeneration";
 import * as TextGenerationOperations from "@deva/provider-core/server/textGenerationOperations";
 import { findModelConfigOption } from "@deva/provider-acp/server/runtimeModel";
@@ -22,7 +23,8 @@ const TIMEOUT = "3 minutes";
 const isTextGenerationError = Schema.is(TextGenerationError);
 
 export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneration.make")(function* (
-  input: Omit<AcpRegistryConfigurationProbeInput, "cwd">,
+  input: Omit<AcpRegistryConfigurationProbeInput, "cwd"> &
+    Pick<LocalAcpFlavor, "applyModelSelection">,
 ) {
   const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -63,7 +65,13 @@ export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneratio
       );
       const model = request.modelSelection.model;
       const modelOption = findModelConfigOption(yield* runtime.getConfigOptions);
-      if (model.length > 0 && model !== "default" && modelOption?.currentValue !== model) {
+      if (input.applyModelSelection) {
+        yield* input.applyModelSelection({
+          runtime,
+          startResult: started,
+          modelSelection: request.modelSelection,
+        });
+      } else if (model.length > 0 && model !== "default" && modelOption?.currentValue !== model) {
         const modelState = started.sessionSetupResult.models;
         const isCustomModel = readCustomModelEntries(input.settings.customModels).some(
           (entry) => entry.slug === model,
