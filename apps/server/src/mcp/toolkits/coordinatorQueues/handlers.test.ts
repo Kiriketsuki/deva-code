@@ -428,6 +428,7 @@ it.effect(
         {
           action: "add",
           title: "API shape",
+          dedupeKey: "api shape",
           summary: "REST or RPC?",
           category: "architecture",
           options: [

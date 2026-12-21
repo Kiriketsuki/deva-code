@@ -50,7 +50,7 @@ export function toggleOption(
   id: string,
 ): CoordinatorNeedsYouAnswer {
   if (!question.multiSelect) {
-    return { questionId: question.id, optionIds: [id] };
+    return { ...answer, optionIds: [id] };
   }
   const ids = answer.optionIds;
   return {
@@ -66,7 +66,7 @@ export function customAnswer(
 ): CoordinatorNeedsYouAnswer {
   return {
     questionId: question.id,
-    optionIds: question.multiSelect ? answer.optionIds : [],
+    optionIds: answer.optionIds,
     customText: text,
   };
 }

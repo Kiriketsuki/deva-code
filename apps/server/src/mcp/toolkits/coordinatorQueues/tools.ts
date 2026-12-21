@@ -87,7 +87,7 @@ export type CoordinatorVisualArtifactInput = typeof CoordinatorVisualArtifactInp
 const WaitTool = Tool.make("deva_wait", {
   ...sharedQueue,
   description:
-    "Track thread waits. Add label, kind, targetKey. Resolve by id. wakeOwner wakes its thread.",
+    "Omit `threadId` for this thread. Add label, kind, targetKey. Resolve by id. wakeOwner wakes its thread.",
   parameters: Schema.Struct({
     action: Schema.Literals(["add", "resolve", "list"]),
     threadId: Schema.optionalKey(ThreadId),
@@ -117,7 +117,7 @@ export const OPEN_QUESTION_GUIDANCE =
 const NeedsYouTool = Tool.make("deva_needs_you", {
   ...sharedVisualWrite,
   description:
-    "Prefer nonblocking questions here over AskUserQuestion/ask_question. Use request_secret for credentials. Add title, summary, category and optional options or up to 10 questions. Reuse dedupeKey or title to update an open item. UI needs html/image visualArtifact.",
+    "Prefer nonblocking questions over AskUserQuestion/ask_question. Secrets use request_secret. Add title, summary, category, options or 1-10 questions. Reuse dedupeKey to update. UI requires html/image visualArtifact.",
   parameters: Schema.Struct({
     action: Schema.Literals(["add", "dismiss", "list"]),
     threadId: Schema.optionalKey(ThreadId),
@@ -150,7 +150,8 @@ const NeedsYouTool = Tool.make("deva_needs_you", {
 
 const DecisionTool = Tool.make("deva_decision", {
   ...sharedVisualWrite,
-  description: "Log title, chosenOption, rationale. Override by id and overrideChoice.",
+  description:
+    "Omit `threadId` for this thread. Log title, chosenOption, rationale. Override with id, overrideChoice, `expectedVersion`.",
   parameters: Schema.Struct({
     action: Schema.Literals(["log", "override", "list"]),
     threadId: Schema.optionalKey(ThreadId),

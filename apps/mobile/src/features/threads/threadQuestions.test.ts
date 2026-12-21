@@ -40,10 +40,10 @@ it("sends only complete items even when question IDs repeat across items", () =>
     {
       id: single.id,
       expectedRevision: 1,
-      answers: [{ questionId: "clients", optionIds: ["tablet"] }],
+      answers: [{ questionId: "clients", optionIds: ["tablet"], customText: "Desktop" }],
     },
   ]);
-  expect(customAnswer(question, choice, "Console").optionIds).toEqual([]);
+  expect(customAnswer(question, choice, "Console").optionIds).toEqual(["tablet"]);
 });
 
 it("prunes closed items and invalid selections permanently while retaining compatible text across revisions", () => {

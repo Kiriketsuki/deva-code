@@ -1,4 +1,5 @@
 import {
+  canonicalJsonDigest,
   COORDINATOR_VISUAL_DIFF_MAX_LENGTH,
   CommandId,
   CoordinatorDecisionActor,
@@ -74,6 +75,7 @@ const MAX_OPEN_WAITS_PER_THREAD = 100;
 const MAX_OPEN_NEEDS_YOU_PER_THREAD = 50;
 const MAX_DECISIONS_PER_THREAD = 500;
 const MAX_STEER_ERROR_CHARS = 500;
+const PENDING_STEER_TIMEOUT_MINUTES = 2;
 
 export interface AddWaitInput {
   readonly threadId: ThreadId;
@@ -418,12 +420,32 @@ const invalid = (field: string, reason: string) =>
 
 type AnswerInput = CoordinatorQueuesAnswerNeedsYouBatchInput["items"][number];
 
+const normalizeQuestionKey = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
+
+const fallbackQuestionKey = (input: AddNeedsYouInput) => {
+  const identity = input.questions
+    ? { prompts: input.questions.map((q) => normalizeQuestionKey(q.prompt)) }
+    : { labels: (input.options ?? []).map((option) => normalizeQuestionKey(option.label)) };
+  return `${normalizeQuestionKey(input.title)}:${canonicalJsonDigest(identity)}`;
+};
+
 const validateAnswer = Effect.fnUntraced(function* (
   item: CoordinatorNeedsYouItem,
   input: AnswerInput,
+  allowWholeReply: boolean,
 ) {
   let chosenOptionId = trimOrNull(input.chosenOptionId);
   let humanNote = trimOrNull(input.humanNote);
+  if (
+    allowWholeReply &&
+    item.questions &&
+    !input.answers &&
+    !chosenOptionId &&
+    humanNote &&
+    item.questions.every((question) => question.allowCustomAnswer !== false)
+  ) {
+    return { chosenOptionId, humanNote };
+  }
   if (!item.questions && !input.answers) {
     if (!chosenOptionId && !humanNote)
       return yield* invalid("chosenOptionId", "Choose an option or provide a note.");
@@ -470,7 +492,7 @@ const validateAnswer = Effect.fnUntraced(function* (
 });
 
 const formatAnswerLines = (item: CoordinatorNeedsYouItem) => {
-  if (!item.questions) {
+  if (!item.questions || !item.answers) {
     const label =
       item.options.find((o) => o.id === item.chosenOptionId)?.label ?? item.chosenOptionId;
     return [`Answer: ${[label, item.humanNote].filter(Boolean).join("; note: ")}`];
@@ -1079,12 +1101,14 @@ const make = Effect.gen(function* () {
     yield* validateVisualArtifact(input.threadId, visualArtifact);
 
     const options = input.options ?? [];
-    const dedupeKey = input.dedupeKey?.trim() ?? title.toLowerCase();
-    if (!dedupeKey) return yield* invalid("dedupeKey", "Dedupe key must not be blank.");
-    const questions = input.questions;
-    if (questions && (questions.length === 0 || questions.length > 10)) {
+    if (input.questions && (input.questions.length === 0 || input.questions.length > 10)) {
       return yield* invalid("questions", "Provide between one and ten questions.");
     }
+    const questions = input.questions?.map((question) =>
+      question.allowCustomAnswer === undefined && input.allowCustomAnswer !== undefined
+        ? { ...question, allowCustomAnswer: input.allowCustomAnswer }
+        : question,
+    );
     const seenQuestions = new Set<string>();
     for (const question of questions ?? []) {
       if (!question.id.trim() || seenQuestions.has(question.id) || !question.prompt.trim()) {
@@ -1103,6 +1127,10 @@ const make = Effect.gen(function* () {
         return yield* invalid("options", "Option ids must be unique within each question.");
       }
     }
+    // An explicit item id is the caller's own identity, so it also keys the card.
+    const dedupeKey =
+      input.dedupeKey?.trim() ?? (input.id ? `id:${input.id}` : fallbackQuestionKey(input));
+    if (!dedupeKey) return yield* invalid("dedupeKey", "Dedupe key must not be blank.");
     const questionsJson = questions
       ? yield* encodeQuestions(questions).pipe(mapPersistenceError("addNeedsYou"))
       : null;
@@ -1124,9 +1152,15 @@ const make = Effect.gen(function* () {
           SELECT ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)} FROM coordinator_needs_you_items
           WHERE item_id = ${input.id} AND thread_id = ${input.threadId}`,
         );
-        if (existing) return toNeedsYouItem(existing);
+        if (existing) return { item: toNeedsYouItem(existing), changed: false };
       }
       const id = input.id ?? CoordinatorNeedsYouId.make(`needs-you:${yield* random.uuidV4()}`);
+      const contentChanged = sql`(
+        (title, summary, priority, options_json, questions_json, allow_custom_answer, default_taken, visual_artifact_json)
+        IS NOT
+        (excluded.title, excluded.summary, excluded.priority, excluded.options_json, excluded.questions_json,
+         excluded.allow_custom_answer, excluded.default_taken, excluded.visual_artifact_json)
+      )`;
       const inserted = yield* sql`
         INSERT INTO coordinator_needs_you_items (
           item_id, thread_id, project_id, title, summary, category, priority,
@@ -1146,14 +1180,22 @@ const make = Effect.gen(function* () {
           priority = excluded.priority, questions_json = excluded.questions_json,
           options_json = excluded.options_json, allow_custom_answer = excluded.allow_custom_answer,
           default_taken = excluded.default_taken, visual_artifact_json = excluded.visual_artifact_json,
-          updated_at = excluded.updated_at, revision = revision + 1
+          updated_at = excluded.updated_at, revision = revision + ${contentChanged}
+        WHERE ${contentChanged} OR category IS NOT excluded.category
         RETURNING ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
       `;
-      const [decoded] = yield* decodeNeedsYouRows(inserted);
+      // SQLite omits unchanged conflicts from RETURNING. Read the card before releasing the transaction.
+      const rows = inserted.length
+        ? inserted
+        : yield* sql`
+            SELECT ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)} FROM coordinator_needs_you_items
+            WHERE thread_id = ${input.threadId} AND dedupe_key = ${dedupeKey} AND status = 'open'
+          `;
+      const [decoded] = yield* decodeNeedsYouRows(rows);
       if (decoded === undefined) {
         return yield* new CoordinatorQueuePersistenceError({ operation: "addNeedsYou" });
       }
-      if (decoded.revision === 1) {
+      if (decoded.id === id) {
         const [counted] = yield* sql<{ readonly count: number }>`
           SELECT COUNT(*) AS "count" FROM coordinator_needs_you_items
           WHERE thread_id = ${input.threadId} AND status = 'open'
@@ -1165,12 +1207,13 @@ const make = Effect.gen(function* () {
           );
         }
       }
-      return toNeedsYouItem(decoded);
+      return { item: toNeedsYouItem(decoded), changed: inserted.length > 0 };
     });
 
     return yield* sql.withTransaction(write).pipe(
       mapPersistenceError("addNeedsYou"),
-      Effect.tap(() => notifyChanged),
+      Effect.tap(({ changed }) => (changed ? notifyChanged : Effect.void)),
+      Effect.map(({ item }) => item),
       Effect.uninterruptible,
     );
   });
@@ -1258,7 +1301,11 @@ const make = Effect.gen(function* () {
             reason: `Expected revision ${input.expectedRevision}, but the current revision is ${existing.revision}. Review the revised questions and submit again.`,
           });
         }
-        const { chosenOptionId, humanNote } = yield* validateAnswer(existing, input);
+        const { chosenOptionId, humanNote } = yield* validateAnswer(
+          existing,
+          input,
+          batch.threadId === undefined,
+        );
         const matchedOption = existing.options.find((option) => option.id === chosenOptionId);
         const answersJson = yield* encodeAnswers({
           batchId: first.id,
@@ -1614,9 +1661,14 @@ const make = Effect.gen(function* () {
           `;
           if (!target)
             return yield* new CoordinatorQueueNotFoundError({ entity: "needs_you", id: input.id });
+          const now = yield* DateTime.now;
+          const staleBefore = DateTime.formatIso(
+            DateTime.subtract(now, { minutes: PENDING_STEER_TIMEOUT_MINUTES }),
+          );
           const rows = yield* sql`
-            UPDATE coordinator_needs_you_items SET steer_status='pending'
-            WHERE thread_id=${target.threadId} AND status='resolved' AND steer_status='failed'
+            UPDATE coordinator_needs_you_items SET steer_status='pending', updated_at=${DateTime.formatIso(now)}
+            WHERE thread_id=${target.threadId} AND status='resolved'
+              AND (steer_status='failed' OR (steer_status='pending' AND updated_at < ${staleBefore}))
               AND ${target.batchId === null ? sql`item_id=${input.id}` : sql`json_extract(answers_json,'$.batchId')=${target.batchId}`}
             RETURNING ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
           `;
@@ -1625,7 +1677,7 @@ const make = Effect.gen(function* () {
             return yield* new CoordinatorQueueConflictError({
               entity: "needs_you",
               id: input.id,
-              reason: "Only failed deliveries can be retried.",
+              reason: "Only failed or timed-out deliveries can be retried.",
             });
           }
           return claimed
