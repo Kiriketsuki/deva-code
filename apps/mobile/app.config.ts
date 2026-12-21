@@ -3,6 +3,7 @@ import type { ExpoConfig } from "expo/config";
 import { BRAND_ASSET_PATHS } from "../../scripts/lib/brand-assets.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 import { APP_SCHEMES } from "./src/lib/appSchemes.ts";
+import { androidVersionCode } from "./src/lib/appVersion.ts";
 
 type AppVariant = "development" | "preview" | "production";
 
@@ -326,6 +327,7 @@ const config: ExpoConfig = {
   android: {
     icon: variant.assets.appIcon,
     package: variant.androidPackage,
+    versionCode: androidVersionCode(repoEnv.DEVA_MOBILE_VERSION),
     ...(repoEnv.DEVA_ANDROID_GOOGLE_SERVICES_FILE
       ? { googleServicesFile: repoEnv.DEVA_ANDROID_GOOGLE_SERVICES_FILE }
       : {}),
