@@ -4813,8 +4813,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.constitution?.threadRole === "answerer" ||
       command.hierarchyRole === "answerer" ||
       command.toolOverrides?.templateId === "answerer";
-    const hierarchyParentThreadId =
-      command.constitution?.pairedOwnerThreadId ?? command.hierarchyParentThreadId ?? null;
+    const pairedOwnerId = command.constitution?.pairedOwnerThreadId;
+    if (
+      pairedOwnerId !== undefined &&
+      command.hierarchyParentThreadId != null &&
+      pairedOwnerId !== command.hierarchyParentThreadId
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The paired Owner must match the hierarchy parent.",
+      });
+    }
+    const hierarchyParentThreadId = pairedOwnerId ?? command.hierarchyParentThreadId ?? null;
     const hierarchyRole = answerer ? "answerer" : (command.hierarchyRole ?? null);
     const constitution = answerer
       ? {

@@ -262,7 +262,10 @@ const make = Effect.gen(function* () {
   ) {
     const rows = yield* sql<{ thread_id: string }>`SELECT c.thread_id FROM thread_constitutions c
       JOIN orchestration_v2_projection_threads t ON c.thread_id = t.thread_id
+      JOIN orchestration_v2_projection_threads owner ON owner.thread_id = ${ownerId}
       WHERE c.thread_role = 'answerer' AND t.deleted_at IS NULL
+        AND t.project_id = owner.project_id
+        AND json_extract(t.payload_json, '$.worktreePath') IS json_extract(owner.payload_json, '$.worktreePath')
         AND json_extract(c.owner_scope_json, '$.pairedOwnerThreadId') = ${ownerId} LIMIT 1`.pipe(
       Effect.mapError(fail(ownerId, "get")),
     );
@@ -486,7 +489,7 @@ const make = Effect.gen(function* () {
     if (constitution === undefined) return undefined;
     if (constitution.pairedOwnerThreadId) {
       const links = yield* sql<{ key: string }>`
-        SELECT json_extract(i.value, '$.key') AS key
+        SELECT json_extract(i.value, '$.scope') || '#' || json_extract(i.value, '$.key') AS key
         FROM orchestration_v2_projection_threads t, json_each(t.payload_json, '$.issues') i
         WHERE t.thread_id = ${constitution.pairedOwnerThreadId}
         UNION ALL

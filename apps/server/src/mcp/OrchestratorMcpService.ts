@@ -145,6 +145,11 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import {
+  instanceDefaultModel,
+  type ModelPreferences,
+  visibleModels,
+} from "../provider/instanceDefaultModel.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   clientModeCeiling,
@@ -378,20 +383,6 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
  */
 const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
 const LISTED_MODEL_LIMIT = 8;
-
-type ModelPreferences =
-  | { readonly hiddenModels: ReadonlyArray<string>; readonly modelOrder: ReadonlyArray<string> }
-  | undefined;
-
-/** The models the user has not hidden, in their chosen order. */
-function visibleModels(provider: ServerProvider, preferences: ModelPreferences) {
-  const order = preferences?.modelOrder ?? [];
-  const rank = new Map(order.map((slug, index) => [slug, index]));
-  const rankOf = (model: ServerProviderModel) => rank.get(model.slug) ?? order.length;
-  return provider.models
-    .filter((model) => model.isCustom || !preferences?.hiddenModels?.includes(model.slug))
-    .toSorted((a, b) => rankOf(a) - rankOf(b));
-}
 
 /**
  * Lists visible models, keeping pinned models and limiting large catalogs by default.
@@ -1989,24 +1980,14 @@ const make = Effect.gen(function* () {
    * The user's top starred model on this instance, else their top visible model. With every model
    * hidden it falls back to the provider's first model, as before, rather than refusing the call.
    */
-  const instanceDefaultModel = Effect.fn("OrchestratorMcpService.instanceDefaultModel")(function* (
-    provider: ServerProvider,
-  ) {
-    const settings = yield* serverSettings.getSettings.pipe(
-      Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
-    );
-    const starred = new Set(
-      (settings.favorites ?? [])
-        .filter((favorite) => favorite.provider === provider.instanceId)
-        .map((favorite) => resolveModelFavoriteSlug([provider], favorite)),
-    );
-    const models = visibleModels(
-      provider,
-      settings.providerModelPreferences?.[provider.instanceId],
-    );
-    return (models.find((model) => starred.has(model.slug)) ?? models[0] ?? provider.models[0])
-      ?.slug;
-  });
+  const readInstanceDefaultModel = Effect.fn("OrchestratorMcpService.instanceDefaultModel")(
+    function* (provider: ServerProvider) {
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+      );
+      return instanceDefaultModel(provider, settings);
+    },
+  );
 
   const resolveTarget = Effect.fn("OrchestratorMcpService.resolveTarget")(function* (input: {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
@@ -2103,7 +2084,7 @@ const make = Effect.gen(function* () {
         : input.skipProjectEnablementFilter === true
           ? // A retry only replays its accepted command, so it resolves as before preferences.
             provider.models[0]?.slug
-          : yield* instanceDefaultModel(provider));
+          : yield* readInstanceDefaultModel(provider));
     if (model === undefined) {
       return yield* failure(
         "model_unavailable",

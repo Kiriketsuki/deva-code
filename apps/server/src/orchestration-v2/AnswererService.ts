@@ -1,16 +1,21 @@
 import {
   CommandId,
+  resolveProjectProviderInstanceEnabled,
   MessageId,
   ThreadId,
   ThreadConstitutionValidationError,
   ThreadConstitutionOperationError,
   type GovernanceActor,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2AppThread,
 } from "@deva/contracts";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { buildInterThreadEnvelope } from "../mcp/threadAccess.ts";
+import { instanceDefaultModel } from "../provider/instanceDefaultModel.ts";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { ThreadManagementService } from "./ThreadManagementService.ts";
 import { ThreadConstitutionService } from "./ThreadConstitutionService.ts";
 
@@ -34,8 +39,36 @@ function answererBrief(messages: ReadonlyArray<OrchestrationV2ConversationMessag
 
 export const make = Effect.gen(function* () {
   const threads = yield* ThreadManagementService;
+  const registry = yield* ProviderRegistry;
+  const serverSettings = yield* ServerSettingsService;
   const constitutions = yield* ThreadConstitutionService;
   const random = yield* SecureRandom.SecureRandom;
+  const modelForAnswerer = Effect.fn("AnswererService.modelForAnswerer")(function* (
+    owner: Pick<OrchestrationV2AppThread, "projectId" | "modelSelection">,
+  ) {
+    const providers = yield* registry.getProviders;
+    const current = providers.find(
+      (provider) => provider.instanceId === owner.modelSelection.instanceId,
+    );
+    if (current && ["claudeAgent", "codex", "opencode"].includes(current.driver)) {
+      return owner.modelSelection;
+    }
+    const settings = yield* serverSettings.getSettings;
+    for (const driver of ["claudeAgent", "codex"]) {
+      for (const provider of providers) {
+        if (
+          provider.driver !== driver ||
+          !provider.enabled ||
+          !resolveProjectProviderInstanceEnabled(settings, owner.projectId, provider.instanceId)
+        )
+          continue;
+        const model = instanceDefaultModel(provider, settings);
+        if (model) return { instanceId: provider.instanceId, model };
+      }
+    }
+    return undefined;
+  });
+
   const execute = Effect.fn("AnswererService.execute")(function* (
     { threadId, action }: { threadId: ThreadId; action: "ask" | "handoff" },
     actor: GovernanceActor,
@@ -60,6 +93,11 @@ export const make = Effect.gen(function* () {
           yield* threads.dispatch({ type: "thread.unarchive", threadId: existing, commandId });
         return { threadId: existing };
       }
+      const modelSelection = yield* modelForAnswerer(owner);
+      if (!modelSelection)
+        return yield* invalid(
+          "Enable a Claude or Codex instance with a model for this project to use Ask.",
+        );
       const answererId = ThreadId.make(id);
       yield* threads.dispatch({
         type: "thread.create",
@@ -71,7 +109,7 @@ export const make = Effect.gen(function* () {
         projectId: owner.projectId,
         worktreePath: owner.worktreePath,
         branch: owner.branch,
-        modelSelection: owner.modelSelection,
+        modelSelection,
         runtimeMode: owner.runtimeMode,
         interactionMode: owner.interactionMode,
         hierarchyRole: "answerer",
