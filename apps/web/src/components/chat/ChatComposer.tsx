@@ -65,6 +65,7 @@ import {
 import type { EnvironmentConnectionPresentation } from "@deva/client-runtime/connection";
 import {
   executeAtomQuery,
+  isAtomCommandInterrupted,
   runAtomCommand,
   settlePromise,
   squashAtomCommandFailure,
@@ -77,8 +78,11 @@ import { formatComposerModelMention } from "@deva/client-runtime/composer-model-
 import { isPasteAsTextShortcut } from "@deva/client-runtime/text-paste";
 import {
   detectPastedSecrets,
+  isSuspiciousPaste,
   pastedSecretReference,
   pastedSecretReferenceFiles,
+  secretRequestFailureMessage,
+  type PastedSecretSource,
 } from "@deva/client-runtime/secret-request";
 import { scopedThreadKey, scopeThreadRef } from "@deva/client-runtime/environment";
 import { isTriggerAtPromptStart, serializeComposerFileLink } from "@deva/shared/composerTrigger";
@@ -328,7 +332,15 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { Kbd } from "../ui/kbd";
 import { fillPendingSecretRequest } from "./SecretRequestCard";
-import { appendPendingKeys, isPendingKey, usePendingKeys } from "./pendingKeys";
+import {
+  classifyDraftPaste,
+  hasDuplicateSecretNames,
+  keysForPaste,
+  plainPasteEdit,
+  secretInsertionOffset,
+} from "./composerSecrets";
+import { AddSecretDialog } from "./AddSecretDialog";
+import { getPendingKeys, appendPendingKeys, isPendingKey, usePendingKeys } from "./pendingKeys";
 import { PastedSecretChips } from "./PastedSecretChips";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
@@ -1016,29 +1028,56 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     m,
   );
   const [keys, setPendingKeys] = usePendingKeys(composerDraftTargetKey, attachmentTargetKey);
-  const savedNames = keys.length
-    ? pastedSecretReferenceFiles(activePendingProgress?.customAnswer ?? prompt).map(
-        (ref) => ref.name,
-      )
-    : [];
-  const names = new Set(savedNames);
-  const duplicateNames = keys.some((key) => {
-    if (names.has(key.name)) return true;
-    names.add(key.name);
-    return false;
-  });
+  const [addingSecret, setAddingSecret] = useState<{
+    readonly targetKey: string;
+    readonly insertAt: { readonly prompt: string; readonly at: number };
+  } | null>(null);
+  // The dialog belongs to the draft it opened for; switching threads or to a question's draft closes it.
+  if (addingSecret !== null && addingSecret.targetKey !== attachmentTargetKey) {
+    setAddingSecret(null);
+  }
+  /** `at` is where the key goes: the caret, or where `/secret` was typed. */
+  const startAddingSecret = (at: number) =>
+    setAddingSecret({
+      targetKey: attachmentTargetKey,
+      insertAt: { prompt: promptRef.current, at },
+    });
+  const savedNames =
+    keys.length || addingSecret
+      ? pastedSecretReferenceFiles(activePendingProgress?.customAnswer ?? prompt).map(
+          (ref) => ref.name,
+        )
+      : [];
+  const duplicateNames = hasDuplicateSecretNames(savedNames, keys);
   const supportsPastedSecretFiles = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.pastedSecretFiles === true,
   );
   const permitted = useAtomValue(serverEnvironment.storePastedSecret.permissionAtom(environmentId));
   const canStorePastedSecrets = canOperateThread && permitted && supportsPastedSecretFiles;
+  const requiresSelections =
+    activePendingProgress?.activeQuestion?.multiSelect === true &&
+    activePendingProgress.activeQuestion.required === true &&
+    activePendingProgress.activeQuestion.minSelections !== undefined;
   const storeKey = useAtomCommand(serverEnvironment.storePastedSecret, {
     label: "store pasted secret",
     // Failure causes can contain the key.
     reportFailure: false,
     reportDefect: false,
   });
+  const classifyEnabled = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.localSecretClassification === true,
+  );
+  const mayClassify = useAtomValue(
+    serverEnvironment.classifyPastedSecret.permissionAtom(environmentId),
+  );
+  const classify = useAtomCommand(serverEnvironment.classifyPastedSecret, {
+    label: "classify pasted secret",
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const pasteRevision = useRef(0);
   const [savingKeys, setSavingKeys] = useState(false);
   const savingRef = useRef(false);
   const attachmentBlockReason =
@@ -1470,6 +1509,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     sideChatAvailable: props.sideChatAvailable === true,
     sideChatDisabledReason: props.sideChatDisabledReason ?? null,
     forkAvailable: props.onForkLatest !== undefined,
+    secretAvailable: canStorePastedSecrets && !requiresSelections,
     allowMergeAvailable: canOperateThread,
     freshSessionAvailable: props.onFreshSession !== undefined,
     handheldCompactionAvailable: props.onHandheldCompaction !== undefined,
@@ -1980,7 +2020,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return;
     }
     onTypingGuardDraftChange();
-    if (textChanged) pendingPromptHistoryRef.current = null;
+    if (textChanged) {
+      pendingPromptHistoryRef.current = null;
+      pasteRevision.current++;
+    }
     promptRef.current = nextPrompt;
     setPrompt(nextPrompt);
     if (promptHistoryPositionRef.current?.position.recalled !== nextPrompt) {
@@ -2170,6 +2213,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         insertedSpaces: options.citationComment.insertedSpaces,
       });
     }
+    pasteRevision.current++;
     promptRef.current = next.text;
     pendingPromptCursorRef.current = {
       targetKey: attachmentTargetKeyRef.current,
@@ -2363,6 +2407,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
         return;
       }
+      if (item.command === "secret") {
+        const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
+          expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
+          focusEditorAfterReplace: false,
+        });
+        if (applied) {
+          setComposerHighlightedItemId(null);
+          startAddingSecret(trigger.rangeStart);
+        }
+        return;
+      }
       if (item.command === "allow-merge" || item.command === "clear" || item.command === "fork") {
         const clearCommand = () => {
           if (
@@ -2439,7 +2494,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         const useCentralRead = item.skill.source === "central" || item.skill.source === "project";
         if (!environmentId || (!useCentralRead && !gitCwd)) return;
         const workKey = attachmentTargetKey;
-        if (pendingDraftWork.has(workKey)) return;
+        if (pendingDraftWork.has(workKey)) {
+          notifyIfDraftWorkPending(workKey, m);
+          return;
+        }
         void pendingDraftWork.readSkillText(workKey, async () => {
           const instructions = useCentralRead
             ? await runAtomCommand(
@@ -3182,7 +3240,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const insertComposerText = (
     text: string,
-    position: "cursor" | "end",
+    /** A number is an expanded prompt offset. */
+    position: "cursor" | "end" | number,
     options?: {
       ensureLeadingBoundary?: boolean;
       citationCommentAnchor?: AssistantCitationSourceAnchor;
@@ -3202,7 +3261,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       text = importPastedComposerText(options.clipboardPaste, importContextFragment);
     }
     const prompt = promptRef.current;
-    const cursor = position === "cursor" ? readLiveComposerSelection().start : prompt.length;
+    const cursor =
+      position === "cursor"
+        ? readLiveComposerSelection().start
+        : position === "end"
+          ? prompt.length
+          : position;
     const boundary = options?.ensureLeadingBoundary ? leadingBoundary(prompt, cursor) : "";
     const rangeEnd = extendReplacementRangeForTrailingSpace(prompt, cursor, text);
     return applyPromptReplacement(
@@ -3289,11 +3353,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       .catch(() => null);
     return typeof converted === "string" && converted.length > 0 ? converted : null;
   };
-
-  const requiresSelections =
-    activePendingProgress?.activeQuestion?.multiSelect === true &&
-    activePendingProgress.activeQuestion.required === true &&
-    activePendingProgress.activeQuestion.minSelections !== undefined;
 
   const canUseLocalFileFallback = (target: FolderDropTarget = resolveFolderTarget()) =>
     canFallbackLocalFileToPath({
@@ -3581,8 +3640,54 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     data: DataTransfer,
     selection: { readonly start: number; readonly end: number } | null,
   ): boolean => {
-    const paste = detectPastedSecrets(readPastedPlainText(data), clipboard.text);
-    if (!paste) return false;
+    const text = readPastedPlainText(data);
+    const paste = detectPastedSecrets(text, clipboard.text);
+    const at = selection?.start ?? promptRef.current.length;
+    if (!paste) {
+      if (
+        !canStorePastedSecrets ||
+        !classifyEnabled ||
+        !mayClassify ||
+        requiresSelections ||
+        clipboard.context?.records.length ||
+        text !== clipboard.text ||
+        !isSuspiciousPaste(text)
+      )
+        return false;
+      if (!applyPromptReplacement(at, selection?.end ?? at, text)) return false;
+      void classifyDraftPaste({
+        draftKey: attachmentTargetKey,
+        text,
+        classify: (candidate, signal) =>
+          classify({ environmentId, input: { text: candidate } }, { signal }),
+        readPrompt: () => promptRef.current,
+        readRevision: () => pasteRevision.current,
+        isActive: () =>
+          composerMountedRef.current && attachmentTargetKeyRef.current === attachmentTargetKey,
+        accept: (detected) => {
+          if (
+            !applyPromptReplacementStable(at, at + text.length, detected.text, {
+              expectedText: text,
+            })
+          )
+            return;
+          if (
+            canOperateThread &&
+            detected.secrets.length === 1 &&
+            !detected.text &&
+            fillPendingSecretRequest(
+              environmentId,
+              activeThreadId ?? routeThreadRef.threadId,
+              detected.secrets[0]!.value,
+            )
+          )
+            return;
+          const incoming = keysForPaste(promptRef.current, at, text, detected);
+          setPendingKeys((current) => appendPendingKeys(current, incoming));
+        },
+      });
+      return true;
+    }
     const [first] = paste.secrets;
     if (
       canOperateThread &&
@@ -3598,11 +3703,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return true;
     }
     if (!canStorePastedSecrets) return false;
-    setPendingKeys(
-      (current) => appendPendingKeys(current, paste.secrets),
-      requiresSelections ? composerDraftTargetKey : attachmentTargetKey,
-    );
     if (requiresSelections) {
+      setPendingKeys(
+        (current) => appendPendingKeys(current, paste.secrets),
+        composerDraftTargetKey,
+      );
       toastManager.add({
         type: "info",
         title: gt`This answer requires a selection. Review the pasted keys in your draft after answering.`,
@@ -3621,6 +3726,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     } else {
       focusComposer();
     }
+    if (!requiresSelections) {
+      const incoming = keysForPaste(promptRef.current, at, text, { ...paste, text: remaining });
+      setPendingKeys((current) => appendPendingKeys(current, incoming));
+    }
     return true;
   };
   const removeKey = useStableCallback((id: number) =>
@@ -3630,6 +3739,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     const item = keys.find((key) => key.id === id);
     if (item && insertComposerTextAtEnd(item.text, { ensureLeadingBoundary: true })) removeKey(id);
   });
+  const keepPastedText = () => {
+    const edit = plainPasteEdit(promptRef.current, keys);
+    if (edit && applyPromptReplacement(edit.start, edit.end, edit.text)) {
+      setPendingKeys((current) => current.filter((key) => !edit.pending.includes(key)));
+    }
+  };
   const renameKey = useStableCallback((id: number, name: string) => {
     setPendingKeys((current) => current.map((key) => (key.id === id ? { ...key, name } : key)));
   });
@@ -3645,13 +3760,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       if (original && original.id !== id) removeKey(original.id);
     }
   });
-  const saveKeys = async () => {
+  /** `insertAt` places the references where the dialog opened, while the draft is unchanged. */
+  const saveKeys = async (
+    pending: typeof keys,
+    insertAt?: { readonly prompt: string; readonly at: number },
+  ) => {
     try {
       const saved = [];
-      for (const key of keys) {
+      for (const key of pending) {
+        const threadId = activeThreadId ?? routeThreadRef.threadId;
         const result = await storeKey({
           environmentId,
-          input: { threadId: activeThreadId ?? routeThreadRef.threadId, value: key.value },
+          input:
+            key.reference === undefined
+              ? { threadId, value: key.value }
+              : { threadId, reference: key.reference },
         });
         if (
           !composerMountedRef.current ||
@@ -3663,7 +3786,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         )
           return;
         if (result._tag !== "Success") {
-          toastManager.add({ type: "error", title: gt`Could not secure all keys. Try again.` });
+          toastManager.add({
+            type: "error",
+            title: gt`Could not secure all keys. Try again.`,
+            // A provider read can fail for a reason the user can fix, like a locked vault.
+            ...(key.reference !== undefined && !isAtomCommandInterrupted(result)
+              ? { description: secretRequestFailureMessage(squashAtomCommandFailure(result), m) }
+              : {}),
+          });
           break;
         }
         saved.push({ key, file: result.value.file });
@@ -3673,12 +3803,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       );
       const ready = saved.filter(({ key }) => !liveNames.has(key.name));
       const references = ready.map(({ key, file }) => pastedSecretReference(key.name, file));
+      const insertOptions = { ensureLeadingBoundary: true, reservedDraftKey: attachmentTargetKey };
+      const text = references.join(" ") + " ";
+      const offset = secretInsertionOffset(promptRef.current, insertAt);
       if (
         references.length &&
-        insertComposerTextAtEndStable(references.join(" ") + " ", {
-          ensureLeadingBoundary: true,
-          reservedDraftKey: attachmentTargetKey,
-        })
+        (offset !== null
+          ? insertComposerTextStable(text, offset, insertOptions)
+          : insertComposerTextAtEndStable(text, insertOptions))
       ) {
         const inserted = new Set(ready.map(({ key }) => key));
         setPendingKeys((current) => current.filter((key) => !inserted.has(key)));
@@ -3687,18 +3819,49 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       toastManager.add({ type: "error", title: gt`Could not secure all keys. Try again.` });
     }
   };
-  const secureKeys = () => {
-    if (!canStorePastedSecrets || duplicateNames || savingRef.current) return;
+  // A key added while another save runs is saved right after it instead of being left pending.
+  const queuedSave = useRef<{ readonly insertAt?: Parameters<typeof saveKeys>[1] } | null>(null);
+  const secureKeys = function secure(
+    pending: typeof keys = keys,
+    insertAt?: Parameters<typeof saveKeys>[1],
+  ) {
+    if (!canStorePastedSecrets || duplicateNames) return;
+    if (savingRef.current) {
+      queuedSave.current = insertAt === undefined ? {} : { insertAt };
+      return;
+    }
     savingRef.current = true;
     setSavingKeys(true);
-    pendingDraftWork.begin(attachmentTargetKey);
-    void saveKeys().finally(() => {
-      pendingDraftWork.end(attachmentTargetKey);
+    const draftKey = attachmentTargetKey;
+    pendingDraftWork.begin(draftKey);
+    void saveKeys(pending, insertAt).finally(() => {
+      pendingDraftWork.end(draftKey);
       savingRef.current = false;
       setSavingKeys(false);
+      const queued = queuedSave.current;
+      queuedSave.current = null;
+      if (queued !== null) secure(getPendingKeys(draftKey), queued.insertAt);
     });
   };
   const secureKeysStable = useStableCallback(secureKeys);
+  const openAddSecret = useStableCallback(() =>
+    startAddingSecret(readLiveComposerSelection().start),
+  );
+  // An explicitly added key is secured right away, with any keys already waiting beside it.
+  const addSecret = (name: string, secret: PastedSecretSource) => {
+    const insertAt = addingSecret?.insertAt;
+    const key =
+      "value" in secret
+        ? { name, value: secret.value, text: secret.value }
+        : {
+            name,
+            value: secret.reference.reference,
+            text: secret.reference.reference,
+            reference: secret.reference,
+          };
+    setPendingKeys((current) => appendPendingKeys(current, [key]));
+    secureKeys(getPendingKeys(attachmentTargetKey), insertAt);
+  };
 
   /** Handles files and keys for focused and unfocused pastes; `handled` means nothing is left to insert as text. */
   const routeComposerPaste = (
@@ -4444,6 +4607,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerAttachButton = showComposerAttachAction ? (
     <ComposerAttachButton
       onOpenPicker={() => composerAttachInputRef.current?.click()}
+      onAddSecret={canStorePastedSecrets && !requiresSelections ? openAddSecret : undefined}
       onPickFolder={canPickLocalFolder ? pickComposerFolderStable : undefined}
     />
   ) : null;
@@ -4888,7 +5052,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             </div>
 
             {keys.length > 0 ? (
-              <div className="px-3 pb-2">
+              <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2">
                 <PastedSecretChips
                   items={keys}
                   savedNames={savedNames}
@@ -4898,6 +5062,25 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   onRename={renameKey}
                   onReplace={replaceKey}
                 />
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={duplicateNames || !canStorePastedSecrets || savingKeys}
+                  onClick={() => secureKeysStable(keys, keys[0]?.insertion)}
+                >
+                  {gt`Convert to /secret chip`}
+                </Button>
+                {keys.some((key) => key.insertion) ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={savingKeys}
+                    onClick={keepPastedText}
+                  >
+                    {gt`Send anyway`}
+                  </Button>
+                ) : null}
               </div>
             ) : null}
             <ComposerPromptLengthValidation
@@ -4923,18 +5106,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 )}
               >
                 {composerAttachButton ? <div className="me-2">{composerAttachButton}</div> : null}
-                {keys.length > 0 ? (
-                  <Button
-                    type="button"
-                    size="xs"
-                    disabled={duplicateNames || !canStorePastedSecrets || savingKeys}
-                    onClick={secureKeysStable}
-                  >
-                    {keys.length === 1
-                      ? gt`Secure key`
-                      : gt`Secure all (${{ count: keys.length }})`}
-                  </Button>
-                ) : null}
                 <div
                   data-chat-composer-actions="right"
                   data-chat-composer-transition-actions="true"
@@ -5015,6 +5186,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   return (
     <>
       {composerForm}
+      {addingSecret ? (
+        <AddSecretDialog
+          environmentId={environmentId}
+          takenNames={[...savedNames, ...keys.map((key) => key.name)]}
+          blockedReason={duplicateNames ? attachmentBlockReason : null}
+          onAdd={addSecret}
+          close={() => setAddingSecret(null)}
+        />
+      ) : null}
       {addProviderRequest ? (
         <Suspense fallback={null}>
           <LazyComposerAddProviderDialog

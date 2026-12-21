@@ -3,11 +3,17 @@ import {
   SecretReference,
   secretRequestPageUrl,
   type OrchestrationV2TurnItem,
+  type SecretClassifyPastedResult,
   type SecretProviderId,
   type SecretRequestAnswerInput,
   type ServerSettings,
 } from "@deva/contracts";
 import { builtInSecretProviderDefinitions } from "@deva/secret-provider-definitions/registry";
+import {
+  formatComposerContextHref,
+  markdownLinkExclusionRanges,
+  toComposerContextId,
+} from "@deva/shared/composerContextReferences";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { mSource, msg, type Msg } from "gt-i18n";
@@ -352,58 +358,56 @@ interface PastedKeyShape {
   readonly name: string;
   /** Group 1 is the documented prefix; group 2, if any, is the random part. */
   readonly pattern: RegExp;
-  /** The random part's alphabet, checked so camelCase names and readable slugs don't match. */
-  readonly body: "alnum" | "letters" | null;
+  /** Fixed formats give stronger evidence than variable-length tokens. */
+  readonly body: "fixed" | "strict" | null;
 }
 
-// Whole-token matches on documented prefixes and lengths only: a false positive interrupts an
-// ordinary paste, so an unlisted key shape is left alone.
 const PASTED_KEY_SHAPES: ReadonlyArray<PastedKeyShape> = [
   { name: "OPENROUTER_API_KEY", pattern: /^(sk-or-v1-)[0-9a-f]{64}$/, body: null },
   {
     name: "ANTHROPIC_API_KEY",
     pattern: /^(sk-ant-(?:api03|admin01)-)([A-Za-z0-9_-]{93})AA$/,
-    body: "alnum",
+    body: "fixed",
   },
   {
     name: "CLAUDE_CODE_OAUTH_TOKEN",
     pattern: /^(sk-ant-oat01-)[A-Za-z0-9_-]{80,120}$/,
-    body: "alnum",
+    body: "strict",
   },
   {
     name: "OPENAI_API_KEY",
     pattern:
       /^(sk-(?:proj|svcacct|admin)-)(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})T3BlbkFJ(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})$/,
-    body: "alnum",
+    body: "fixed",
   },
   {
     name: "OPENAI_API_KEY",
     pattern: /^(sk-)[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}$/,
-    body: "alnum",
+    body: "fixed",
   },
-  { name: "GITHUB_TOKEN", pattern: /^(gh[pousr]_)[A-Za-z0-9]{36}$/, body: "alnum" },
+  { name: "GITHUB_TOKEN", pattern: /^(gh[pousr]_)[A-Za-z0-9]{36}$/, body: "fixed" },
   {
     name: "GITHUB_TOKEN",
     pattern: /^(github_pat_)[A-Za-z0-9]{22}_[A-Za-z0-9]{59}$/,
-    body: "alnum",
+    body: "fixed",
   },
-  { name: "GOOGLE_API_KEY", pattern: /^(AIza)[0-9A-Za-z_-]{35}$/, body: "alnum" },
-  { name: "GROQ_API_KEY", pattern: /^(gsk_)[A-Za-z0-9]{52}$/, body: "alnum" },
-  { name: "XAI_API_KEY", pattern: /^(xai-)[A-Za-z0-9]{80}$/, body: "alnum" },
-  { name: "HF_TOKEN", pattern: /^(hf_)[A-Za-z]{34}$/, body: "letters" },
-  { name: "PERPLEXITY_API_KEY", pattern: /^(pplx-)[A-Za-z0-9]{48}$/, body: "alnum" },
-  { name: "REPLICATE_API_TOKEN", pattern: /^(r8_)[A-Za-z0-9]{37}$/, body: "alnum" },
+  { name: "GOOGLE_API_KEY", pattern: /^(AIza)[0-9A-Za-z_-]{35}$/, body: "fixed" },
+  { name: "GROQ_API_KEY", pattern: /^(gsk_)[A-Za-z0-9]{52}$/, body: "fixed" },
+  { name: "XAI_API_KEY", pattern: /^(xai-)[A-Za-z0-9]{80}$/, body: "fixed" },
+  { name: "HF_TOKEN", pattern: /^(hf_)[A-Za-z]{34}$/, body: "fixed" },
+  { name: "PERPLEXITY_API_KEY", pattern: /^(pplx-)[A-Za-z0-9]{48}$/, body: "fixed" },
+  { name: "REPLICATE_API_TOKEN", pattern: /^(r8_)[A-Za-z0-9]{37}$/, body: "fixed" },
   {
     name: "STRIPE_SECRET_KEY",
     pattern: /^((?:sk|rk)_(?:live|test)_)[A-Za-z0-9]{24,247}$/,
-    body: "alnum",
+    body: "strict",
   },
-  { name: "NPM_TOKEN", pattern: /^(npm_)[A-Za-z0-9]{36}$/, body: "alnum" },
-  { name: "LINEAR_API_KEY", pattern: /^(lin_api_)[A-Za-z0-9]{40}$/, body: "alnum" },
+  { name: "NPM_TOKEN", pattern: /^(npm_)[A-Za-z0-9]{36}$/, body: "fixed" },
+  { name: "LINEAR_API_KEY", pattern: /^(lin_api_)[A-Za-z0-9]{40}$/, body: "fixed" },
   {
     name: "SENDGRID_API_KEY",
     pattern: /^(SG\.)[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/,
-    body: "alnum",
+    body: "fixed",
   },
   {
     name: "SLACK_TOKEN",
@@ -427,7 +431,7 @@ const PUBLIC_ENV_PREFIXES = [
 ];
 
 const PASTED_ASSIGNMENT =
-  /^(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]{0,63})[ \t]*=[ \t]*(["']?)([^\s"'#]+)\2(?:[ \t]*#.*)?$/;
+  /^(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]{0,63})[ \t]*=[ \t]*(?:(["'])([^\r\n]+?)\2|([^\s"'#]+))(?:[ \t]*#.*)?$/;
 
 export interface PastedSecret {
   /** The key alone, without a `NAME=` the paste carried. */
@@ -436,10 +440,12 @@ export interface PastedSecret {
   readonly name: string;
 }
 
-// Random bodies have both cases with two capitals in a row somewhere (and a digit, when the
-// alphabet has digits); camelCase names and Title-Case slugs almost never do.
-function looksRandom(body: string, alphabet: "alnum" | "letters") {
-  return /[a-z]/.test(body) && /[A-Z]{2}/.test(body) && (alphabet === "letters" || /\d/.test(body));
+function looksRandom(body: string, format: "fixed" | "strict") {
+  if (format === "fixed" && body.length >= 30) {
+    if (/(?:[A-Z]?[a-z]{3,}-){3}/.test(body)) return false;
+    return [/[a-z]/, /[A-Z]/, /\d/].filter((pattern) => pattern.test(body)).length >= 2;
+  }
+  return /[a-z]/.test(body) && /[A-Z]{2}/.test(body) && /\d/.test(body);
 }
 
 function matchPastedKey(value: string) {
@@ -448,45 +454,218 @@ function matchPastedKey(value: string) {
     if (match === null) continue;
     const prefix = match[1] ?? "";
     const body = match[2] ?? value.slice(prefix.length);
-    if (shape.body !== null && !looksRandom(body, shape.body)) return null;
+    if (shape.body !== null && !looksRandom(body, shape.body)) continue;
     return shape.name;
   }
+  if (/^AKIA[A-Z0-9]{16}$/.test(value)) return "AWS_ACCESS_KEY_ID";
+  if (/^eyJ[\w-]{5,}\.eyJ[\w-]{5,}\.[\w-]{16,}$/.test(value)) return "JWT";
   return null;
 }
 
-/** The key when the whole paste is one known API key shape, optionally as a single `NAME=value`. */
-export function detectPastedSecret(text: string): PastedSecret | null {
-  const trimmed = text.trim();
-  if (trimmed.length === 0 || trimmed.length > 512) return null;
-  const assignment = PASTED_ASSIGNMENT.exec(trimmed);
-  const assigned = assignment?.[1]?.toUpperCase();
-  if (assigned !== undefined && PUBLIC_ENV_PREFIXES.some((prefix) => assigned.startsWith(prefix))) {
+const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
+
+function envLines(text: string, uppercaseOnly = false) {
+  const lines = text
+    .split(/\r\n?|\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+  const valid = lines.every((line) => {
+    const assignment = PASTED_ASSIGNMENT.exec(line);
+    return assignment && (!uppercaseOnly || ENV_NAME.test(assignment[1]!));
+  });
+  return valid && lines.length > 0 ? lines : null;
+}
+
+function privateAssignment(line: string) {
+  const match = PASTED_ASSIGNMENT.exec(line);
+  if (!match || PUBLIC_ENV_PREFIXES.some((prefix) => match[1]!.toUpperCase().startsWith(prefix)))
     return null;
+  const value = match[3] ?? match[4]!;
+  return value.length >= 8 && !ordinaryValue(value) ? { name: match[1]!, value } : null;
+}
+
+/** Limit local classification to short tokens or assignment blocks. */
+export function isSuspiciousPaste(text: string) {
+  if (text.length > 4096) return false;
+  const token = text.trim();
+  if (token.length < 8) return false;
+  const assignments = token.includes("=") ? envLines(token) : null;
+  if (assignments) return assignments.some(privateAssignment);
+  return (
+    token.length <= 256 &&
+    !ordinaryValue(token) &&
+    !/\s/.test(token) &&
+    /[a-zA-Z]/.test(token) &&
+    /[^a-zA-Z]/.test(token)
+  );
+}
+
+type Classify = (
+  text: string,
+  signal: AbortSignal,
+) => Promise<
+  | { readonly _tag: "Success"; readonly value: SecretClassifyPastedResult }
+  | { readonly _tag: "Failure" }
+>;
+
+/** A verdict covers one candidate only. Bound the whole paste even if the transport stalls. */
+export async function classifiedPaste(text: string, classify: Classify) {
+  const controller = new AbortController();
+  // oxlint-disable-next-line effecttsgo/global-timers -- This deadline covers client promises outside the Effect runtime.
+  const timeout = setTimeout(() => controller.abort(), 3000);
+  const aborted = new Promise<null>((resolve) =>
+    controller.signal.addEventListener("abort", () => resolve(null), { once: true }),
+  );
+  const assignments = envLines(text);
+  const found = new Map<string, PastedSecret>();
+  try {
+    for (const line of assignments ?? [text.trim()]) {
+      const assignment = assignments ? privateAssignment(line) : null;
+      if (assignments && !assignment) continue;
+      const answer = await Promise.race([classify(line, controller.signal), aborted]);
+      if (answer === null || answer._tag !== "Success" || answer.value.status === "unavailable")
+        break;
+      if (answer.value.secret) {
+        found.set(line, assignment ?? { name: answer.value.name ?? "SECRET", value: line });
+      }
+    }
+  } catch {
+    // Transport failures must not expose the submitted value in error reports.
+  } finally {
+    clearTimeout(timeout);
   }
-  const value = assignment?.[3] ?? trimmed;
+  if (!found.size) return null;
+  return extractSecrets(text, text, (line) => found.get(line.trim()));
+}
+
+function ordinaryValue(value: string) {
+  return (
+    /^(?:[\da-f]{7,64}|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i.test(value) ||
+    /[()[\]]|^\d+(?:\.\d+)?(?:[a-z]+|%)?$|^\d{4}-\d\d-\d\d(?:T.*)?$/i.test(value) ||
+    /^(?:[\w-]+\.)+[\w-]+(?::\d+)?$/.test(value) ||
+    /[\\/]|^\$|^(?:true|false|null|undefined|changeme|example|placeholder|password)$/i.test(value)
+  );
+}
+
+function highEntropy(value: string) {
+  if (
+    value.length < 28 ||
+    /(?:[a-z]{3,}-){3}|(?:[A-Z][a-z]{3,}){2}/.test(value) ||
+    !/^[\w+.-]+={0,2}$/.test(value) ||
+    !/[a-z]/.test(value) ||
+    !/[A-Z]/.test(value) ||
+    !/\d/.test(value)
+  )
+    return false;
+  const counts = new Map<string, number>();
+  for (const char of value) counts.set(char, (counts.get(char) ?? 0) + 1);
+  let entropy = 0;
+  for (const count of counts.values()) {
+    const probability = count / value.length;
+    entropy -= probability * Math.log2(probability);
+  }
+  return entropy >= 4.3;
+}
+
+const PRIVATE_KEY =
+  /^-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----\r?\n(?:(?:[\w-]+:[ \t]*[^\r\n]+\r?\n)+\r?\n)?(?:[A-Za-z0-9+/]+={0,2}\r?\n)+-----END \1-----$/;
+const SECRET_VARIABLE =
+  /(?:^|_)(?:TOKEN|SECRET|KEY|PASSWORD|PASS|PASSWD|CREDENTIALS?|APIKEY)(?:_|$)/;
+const QUALIFIER =
+  /(?:^|_)(?:VERSION|HOST|URL|EXPIRY|PREFIX|SORT|ID|NAME|PATH|FILE|TYPE|TTL|LENGTH|SIZE)(?:_|$)/;
+const KNOWN_PREFIX = /^(?:sk-|gh[pousr]_|github_pat_|AIza|xox[bp]-|AKIA|eyJ)/;
+
+function detectLine(text: string, allowFallback: boolean): PastedSecret | null {
+  const trimmed = text.trim();
+  if (trimmed.length === 0 || trimmed.length > 4096) return null;
+  if (trimmed.startsWith("-----BEGIN ")) {
+    const value = trimmed.replace(/^[ \t]+|[ \t]+$/gm, "");
+    if (PRIVATE_KEY.test(value)) return { name: "PRIVATE_KEY", value };
+  }
+  const bearer = /^Authorization:[ \t]*Bearer[ \t]+([A-Za-z0-9._~+/-]{8,}=*)$/i.exec(trimmed);
+  if (bearer) return { name: "BEARER_TOKEN", value: bearer[1]! };
+  const assignment = PASTED_ASSIGNMENT.exec(trimmed);
+  const assigned = assignment?.[1];
+  if (assigned && PUBLIC_ENV_PREFIXES.some((prefix) => assigned.toUpperCase().startsWith(prefix)))
+    return null;
+  const value = assignment?.[3] ?? assignment?.[4] ?? trimmed;
   const name = matchPastedKey(value);
-  if (name === null) return null;
-  return { value, name: assignment?.[1] ?? name };
+  if (name) return { value, name: assigned ?? name };
+  if (!allowFallback || (!assigned && KNOWN_PREFIX.test(value))) return null;
+  // AWS secret access keys use a 40-character alphabet that includes slashes.
+  if (
+    assigned === "AWS_SECRET_ACCESS_KEY" &&
+    /^[A-Za-z0-9/+]{40}$/.test(value) &&
+    looksRandom(value, "strict") &&
+    !/^[0-9a-f]+$/i.test(value)
+  ) {
+    return { value, name: assigned };
+  }
+  if (ordinaryValue(value)) return null;
+  if (assigned) {
+    return ENV_NAME.test(assigned) &&
+      SECRET_VARIABLE.test(assigned) &&
+      !QUALIFIER.test(assigned) &&
+      value.length >= 8
+      ? { value, name: assigned }
+      : null;
+  }
+  return highEntropy(value) ? { value, name: "SECRET" } : null;
+}
+
+export function detectPastedSecret(text: string) {
+  return detectLine(text, true);
 }
 
 /** Keep detected lines out of draft text, retaining each original for an explicit plain paste. */
 export function detectPastedSecrets(text: string, formatted = text) {
+  const allowFallback = !/[\r\n]/.test(text.trim()) || envLines(text, true) !== null;
+  return extractSecrets(text, formatted, (line) => detectLine(line, allowFallback));
+}
+
+function extractSecrets(
+  text: string,
+  formatted: string,
+  detect: (line: string) => PastedSecret | null | undefined,
+) {
   // Link restoration preserves line breaks. Detect on plain labels and retain formatting only on other lines.
   const lines = formatted === text ? null : formatted.split(/\r\n?|\n/);
   let index = 0;
   const secrets: Array<PastedSecret & { text: string }> = [];
   const remaining = text.replace(
-    /([^\r\n]*)(\r\n?|\n|$)/g,
-    (whole, line: string, ending: string) => {
+    /(^[ \t]*-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[ \t]*\r?\n[\s\S]+?\r?\n[ \t]*-----END \2-----[ \t]*|[^\r\n]*)(\r\n?|\n|$)/gm,
+    (whole, line: string, pem: string | undefined, ending: string) => {
       const restored = lines?.[index++];
-      const secret = detectPastedSecret(line);
-      if (!secret) return restored === undefined ? whole : restored + ending;
+      if (pem) index += line.split("\n").length - 1;
+      const secret = detect(line);
+      if (!secret) return pem || restored === undefined ? whole : restored + ending;
       secrets.push({ ...secret, text: line });
       return "";
     },
   );
   return secrets.length === 0 ? null : { secrets, text: remaining.trim() ? remaining : "" };
 }
+
+/** A key name must work as an env var and must not itself look like a key. */
+export function pastedSecretNameProblem(name: string, taken: readonly string[]) {
+  if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name) || detectPastedSecret(name)) return "invalid";
+  return taken.includes(name) ? "taken" : null;
+}
+
+/** `name`, or `name_2`, `name_3`… trimmed to stay within the 64 characters a reference allows. */
+export function uniquePastedSecretName(name: string, taken: ReadonlySet<string>) {
+  let candidate = name;
+  for (let index = 2; taken.has(candidate); index += 1) {
+    const suffix = `_${index}`;
+    candidate = name.slice(0, 64 - suffix.length) + suffix;
+  }
+  return candidate;
+}
+
+/** What `secrets.storePasted` saves: a typed key, or one read through a secret provider. */
+export type PastedSecretSource =
+  | { readonly value: string }
+  | { readonly reference: SecretReference };
 
 /** What the message carries in place of a stored key; the file path is all the agent needs. */
 export const pastedSecretReference = (name: string, file: string) =>
@@ -503,4 +682,62 @@ export function pastedSecretReferenceFiles(text: string) {
     start: match.index,
     end: match.index + match[0].length,
   }));
+}
+
+/**
+ * A sent message's display copy: each saved-key reference becomes a `secret` context link named
+ * by its key, whose id indexes `secrets`. Only display copies change; the prompt keeps the path.
+ */
+export function linkPastedSecretReferences(text: string) {
+  const secrets = pastedSecretReferenceFiles(text);
+  if (secrets.length === 0) return { text, secrets };
+  const excluded = markdownLinkExclusionRanges(text);
+  let linked = text;
+  for (let index = secrets.length - 1; index >= 0; index--) {
+    const { name, start, end } = secrets[index]!;
+    if (excluded.some((range) => range.start <= start && start < range.end)) continue;
+    const href = formatComposerContextHref("secret", toComposerContextId(String(index)));
+    linked = linked.slice(0, start) + `[${name}](${href})` + linked.slice(end);
+  }
+  return { text: linked, secrets };
+}
+
+const PASTED_SECRET_MIN_INSERT = 8;
+
+/**
+ * The recognized keys one edit inserted, for editors that report a paste only as a text change.
+ * `start`/`end` bound the inserted text in `next`; `text` is what stays once the keys come out.
+ */
+export function pastedEdit(previous: string, next: string) {
+  if (next.length < PASTED_SECRET_MIN_INSERT) return null;
+  let prefix = 0;
+  while (prefix < previous.length && previous[prefix] === next[prefix]) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < previous.length - prefix &&
+    suffix < next.length - prefix &&
+    previous[previous.length - 1 - suffix] === next[next.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  // A replaced selection counts what was inserted, not how much the text grew.
+  if (next.length - suffix - prefix < PASTED_SECRET_MIN_INSERT) return null;
+  // Keys are whole tokens; an insert sharing letters with its neighbours must not lose them.
+  const word = (index: number) => index >= 0 && index < next.length && !/\s/u.test(next[index]!);
+  let start = prefix;
+  let end = next.length - suffix;
+  if (word(start)) while (word(start - 1)) start -= 1;
+  if (word(end - 1)) while (word(end)) end += 1;
+  return { start, end, text: next.slice(start, end) };
+}
+
+export function pastedSecretsInEdit(
+  previous: string,
+  next: string,
+  edit = pastedEdit(previous, next),
+) {
+  if (!edit) return null;
+  const { start, end } = edit;
+  const paste = detectPastedSecrets(edit.text);
+  return paste === null ? null : { start, end, ...paste };
 }

@@ -118,6 +118,12 @@ export function hasFeatureFlag(
   return config?.featureFlags?.[flag] === true;
 }
 
+export function supportsPastedSecretReferences(
+  config: Pick<ServerConfig, "featureFlags" | "pastedSecretReferences"> | null | undefined,
+) {
+  return hasFeatureFlag(config, "secretProviders") && config?.pastedSecretReferences === true;
+}
+
 export function diagnosticsHistorySinceTimestamp(
   previous: Option.Option<{
     readonly windowMs: number;
@@ -2239,6 +2245,10 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) =>
           JSON.stringify([environmentId, input.threadId, input.turnItemId]),
       },
+    }),
+    classifyPastedSecret: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:secrets:classify-pasted",
+      tag: WS_METHODS.secretsClassifyPasted,
     }),
     storePastedSecret: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:secrets:store-pasted",
