@@ -8,7 +8,7 @@ import {
   ListIcon,
   LocateFixedIcon,
 } from "lucide-react";
-import { useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
 import { observeResize } from "~/lib/observeResize";
@@ -40,8 +40,10 @@ interface SidebarGroupFocusBarProps {
   readonly rootGroups: readonly SidebarFocusRootGroup[];
   readonly focusedRootGroupId: string | null;
   readonly onModeChange: (mode: SidebarGroupFocusMode) => void;
-  readonly onFocusGroup: (rootGroupId: string) => void;
+  readonly onFocusGroup: (rootGroupId: string, options?: { readonly moveFocus?: boolean }) => void;
   readonly onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => void;
+  /** The focused group's own heading, drawn as the checked entry. Its menu and status stay. */
+  readonly anchor?: ReactNode;
 }
 
 /** A long name truncates and shows in full in a tooltip, as a group heading does. */
@@ -166,30 +168,60 @@ export function SidebarGroupFocusBar(props: SidebarGroupFocusBarProps) {
         </ToggleGroup>
       </div>
       {props.mode === "focus" ? (
-        <ul aria-label={gt`Top-level groups`} className="flex flex-col gap-px">
-          {indexIds.map((id) => {
+        <ul
+          aria-label={gt`Top-level groups`}
+          data-sidebar-focus-index
+          className="flex flex-col gap-px"
+        >
+          {indexIds.map((id, position) => {
             const root = byId.get(id);
             if (!root) return null;
             const checked = id === focusedRootGroupId;
+            const checkedPosition =
+              focusedRootGroupId === null ? -1 : indexIds.indexOf(focusedRootGroupId);
+            const focusedRail =
+              focusedRootGroupId === null
+                ? null
+                : sidebarRootRailOf(byId.get(focusedRootGroupId)?.group);
+            const last = position === indexIds.length - 1;
             const rail = sidebarRootRailOf(root.group);
+            // One rail leaves the checked group at the tree's top-level column and passes the
+            // entries below it, down to the tree, where the group's rows continue it.
+            const railSegment =
+              focusedRail === null ||
+              checkedPosition === -1 ||
+              position < checkedPosition ? null : (
+                <span
+                  aria-hidden
+                  data-testid={checked ? "sidebar-focus-rail-start" : undefined}
+                  className={cn(
+                    "pointer-events-none absolute start-3 border-current",
+                    checked
+                      ? "top-1/2 w-2 rounded-ss border-s-2 border-t-2"
+                      : "-top-px w-0.5 border-s-2",
+                    last ? "-bottom-1" : "-bottom-px",
+                    sidebarRootRailColorClassName(focusedRail),
+                  )}
+                />
+              );
+            if (checked && props.anchor) {
+              return (
+                <li key={id} className="relative list-none">
+                  {railSegment}
+                  <ul role="presentation" className="ms-5">
+                    {props.anchor}
+                  </ul>
+                </li>
+              );
+            }
             return (
               <li key={id} className="relative list-none">
-                {checked ? (
-                  // The rail leaves the checked group at the tree's top-level column and runs
-                  // down to the tree below, where the group's rows continue it.
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "pointer-events-none absolute start-3 top-1/2 -bottom-1 w-2 rounded-ss border-s-2 border-t-2 border-current",
-                      sidebarRootRailColorClassName(rail),
-                    )}
-                  />
-                ) : null}
+                {railSegment}
                 <button
                   type="button"
                   data-testid="sidebar-group-index-item"
                   aria-current={checked ? "true" : undefined}
-                  onClick={() => props.onFocusGroup(id)}
+                  onClick={() => props.onFocusGroup(id, { moveFocus: true })}
                   className={cn(
                     "ms-5 flex h-8 w-[calc(100%-1.25rem)] min-w-0 cursor-pointer items-center gap-2 rounded-md border px-2 text-start text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                     checked

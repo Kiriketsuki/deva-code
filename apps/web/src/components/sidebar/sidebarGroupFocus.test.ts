@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import type { SidebarListItem } from "../Sidebar.logic";
+import { resolveSidebarDropTarget, type SidebarListItem } from "../Sidebar.logic";
 import {
   countRootGroupThreads,
   filterSidebarItemsForFocus,
   listSidebarRootGroupIds,
+  listVisibleThreadKeys,
   resolveEffectiveFocus,
+  resolveFocusAnchorKey,
   resolveGroupIndexWindow,
   rootGroupIdOf,
   sidebarItemRootGroupId,
@@ -113,21 +115,46 @@ describe("rootGroupIdOf", () => {
 });
 
 describe("countRootGroupThreads", () => {
+  const keyOf = (thread: { readonly key: string }) => thread.key;
+
   it("counts every thread under each top-level group", () => {
     const counts = countRootGroupThreads(
       [
-        { group: { id: "deep" } },
-        { group: { id: "audit" } },
-        { group: { id: "auto" } },
-        { group: { id: "doors" } },
-        { group: null },
-        {},
+        { key: "a", group: { id: "deep" } },
+        { key: "b", group: { id: "audit" } },
+        { key: "c", group: { id: "auto" } },
+        { key: "d", group: { id: "doors" } },
+        { key: "e", group: null },
+        { key: "f" },
       ],
       PARENTS,
+      keyOf,
     );
     expect(counts.get("auto")).toBe(3);
     expect(counts.get("doors")).toBe(1);
     expect(counts.size).toBe(2);
+  });
+
+  it("counts a thread that two lists hold once", () => {
+    const thread = { key: "a", group: { id: "doors" } };
+    expect(countRootGroupThreads([thread, thread], PARENTS, keyOf).get("doors")).toBe(1);
+  });
+});
+
+describe("resolveFocusAnchorKey", () => {
+  it("returns the one heading of a group in a single section", () => {
+    expect(resolveFocusAnchorKey(ITEMS, "auto")).toBe("group:active:auto");
+  });
+
+  it("keeps every heading of a group that spans sections", () => {
+    expect(resolveFocusAnchorKey(ITEMS, "doors")).toBeNull();
+  });
+
+  it("removes the anchor heading from the focused list", () => {
+    const kept = filterSidebarItemsForFocus(ITEMS, "auto", "group:active:auto").flatMap((item) =>
+      item.kind === "marker" ? [] : [item.key],
+    );
+    expect(kept).toEqual(["t-auto", "group:active:audit", "t-audit"]);
   });
 });
 
@@ -157,5 +184,37 @@ describe("resolveEffectiveFocus", () => {
   it("falls back to All when the group was removed", () => {
     expect(resolveEffectiveFocus("gone", ["doors", "auto"])).toBeNull();
     expect(resolveEffectiveFocus(null, ["doors"])).toBeNull();
+  });
+});
+
+describe("listVisibleThreadKeys", () => {
+  it("lists drawn rows and keeps the open row of a collapsed group", () => {
+    expect(listVisibleThreadKeys(ITEMS, null)).not.toContain("t-doors-2");
+    expect(listVisibleThreadKeys(ITEMS, "t-doors-2")).toContain("t-doors-2");
+    expect(listVisibleThreadKeys(filterSidebarItemsForFocus(ITEMS, "auto"), null)).toEqual([
+      "t-auto",
+      "t-audit",
+    ]);
+  });
+});
+
+describe("drops inside a focused group", () => {
+  const focused: readonly SidebarListItem[] = [
+    { kind: "marker", marker: "pinned-header" },
+    { kind: "marker", marker: "pinned-divider" },
+    { kind: "marker", marker: "active-placeholder" },
+    { kind: "group", key: "group:active:auto", section: "active", group: "auto", depth: 0 },
+    { kind: "thread", key: "first", section: "active", group: "auto" },
+    { kind: "thread", key: "second", section: "active", group: "auto" },
+    { kind: "marker", marker: "settled-header" },
+    { kind: "marker", marker: "settled-placeholder" },
+  ];
+
+  it("needs the index's heading to move a row first in its group", () => {
+    const anchor = resolveFocusAnchorKey(focused, "auto");
+    const drawn = filterSidebarItemsForFocus(focused, "auto", anchor);
+    // Without the heading the row would leave its group, so the drop targets keep it.
+    expect(resolveSidebarDropTarget(drawn, "second", "first")?.group ?? null).not.toBe("auto");
+    expect(resolveSidebarDropTarget(focused, "second", "first")?.group).toBe("auto");
   });
 });

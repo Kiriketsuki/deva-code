@@ -66,8 +66,14 @@ test(
     await browser.setViewport({ width: 1280, height: 800 });
     await t3.open(owner);
     const composer = browser.locator('[data-chat-composer-form="true"] [contenteditable="true"]');
+    // The capture waits for the replayed reply and for every seeded row to sync.
+    await screen.getByText("first fixture turn complete", { exact: true }).waitFor();
+    for (const title of ["Owner: Doors Closing", "Review keyframes", "Scratch: loose notes"])
+      await screen.getByText(title, { exact: true }).waitFor();
+    await expect
+      .poll(() => browser.evaluate(() => document.body.innerText.includes("Syncing messages")))
+      .toBe(false);
     await composer.fill("Unsent reply for AutoConnect");
-    await screen.getByText("Doors Closing", { exact: true }).waitFor();
     await app.screenshot("all-groups");
 
     await screen.getByRole("button", "Focus Doors Closing", { exact: true }).tap();
@@ -86,6 +92,19 @@ test(
     );
     await screen.getByText("Owner: Doors Closing", { exact: true }).waitFor({ state: "detached" });
     await app.screenshot("focus-autoconnect");
+    await browser.emulateMedia({ colorScheme: "dark" });
+    await app.screenshot("focus-autoconnect-dark");
+    await browser.emulateMedia({ colorScheme: "light" });
+    // Without colour, the rail width, the check and the open row's highlight still differ.
+    await browser.evaluate(() => {
+      document.documentElement.style.filter = "grayscale(1)";
+      return null;
+    });
+    await app.screenshot("focus-autoconnect-grayscale");
+    await browser.evaluate(() => {
+      document.documentElement.style.filter = "";
+      return null;
+    });
 
     await browser.keyboard.press("Escape");
     await expect(screen.getByRole("button", "All", { exact: true })).toHaveAttribute(
@@ -93,5 +112,17 @@ test(
       "true",
     );
     await expect(composer).toHaveText("Unsent reply for AutoConnect");
+
+    // A narrow desktop sidebar, still above the phone layout.
+    await browser.evaluate(() => {
+      window.localStorage.setItem("chat_thread_sidebar_width", "208");
+      return null;
+    });
+    await browser.setViewport({ width: 1024, height: 800 });
+    await t3.open(owner);
+    await screen.getByText("first fixture turn complete", { exact: true }).waitFor();
+    await screen.getByRole("button", "Focus", { exact: true }).tap();
+    await screen.getByText("Scratch: loose notes", { exact: true }).waitFor({ state: "detached" });
+    await app.screenshot("focus-narrow");
   },
 );

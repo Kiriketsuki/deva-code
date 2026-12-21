@@ -7,6 +7,7 @@ import {
   filterSidebarItemsForFocus,
   listSidebarRootGroupIds,
   resolveEffectiveFocus,
+  resolveFocusAnchorKey,
   sidebarItemRootGroupId,
 } from "./sidebarGroupFocus";
 
@@ -15,23 +16,43 @@ const GroupFocusState = Schema.Struct({
   mode: Schema.Literals(["all", "focus"]),
   groupId: Schema.NullOr(Schema.String),
 });
-type GroupFocusState = typeof GroupFocusState.Type;
+export type GroupFocusState = typeof GroupFocusState.Type;
 const INITIAL_FOCUS: GroupFocusState = { mode: "all", groupId: null };
 const ALL_SCROLL_KEY = "\0all";
 
 export type SidebarGroupFocusMode = "all" | "focus";
 
+/** The stored Focus choice. Read before the list is built, so the focused group opens expanded. */
+export function useSidebarGroupFocusStore() {
+  return useLocalStorage(GROUP_FOCUS_KEY, INITIAL_FOCUS, GroupFocusState);
+}
+
+/** The group Focus may show. A stale id matches no group and changes nothing. */
+export function storedFocusGroupId(stored: GroupFocusState): string | null {
+  return stored.mode === "focus" ? stored.groupId : null;
+}
+
+/** Where keyboard focus goes after a view change removes the focused control. */
+type FocusTarget = "index" | "heading" | null;
+
 export interface SidebarGroupFocus {
   /** The list to render: the full list, or the focused group's tree. */
   readonly items: readonly SidebarListItem[];
+  /** The focused list with the index's heading kept, for drop targets that need the heading. */
+  readonly dropItems: readonly SidebarListItem[];
   readonly available: boolean;
   readonly mode: SidebarGroupFocusMode;
   readonly rootGroupIds: readonly string[];
   readonly focusedRootGroupId: string | null;
+  /**
+   * The focused group's one tree heading, shown as the checked index entry instead of in the
+   * tree. Null when the group has headings in more than one section, which keep their places.
+   */
+  readonly anchorKey: string | null;
   /** The open thread's group when Focus hides its row. Null for an ungrouped thread. */
   readonly returnTarget: { readonly rootGroupId: string | null } | null;
   readonly showAll: () => void;
-  readonly focusGroup: (rootGroupId: string) => void;
+  readonly focusGroup: (rootGroupId: string, options?: { readonly moveFocus?: boolean }) => void;
   readonly setMode: (mode: SidebarGroupFocusMode) => void;
   readonly returnToOpenThread: () => void;
   /** Escape outside text fields and menus leaves Focus for All. */
@@ -57,12 +78,13 @@ function scrollViewportOf(element: HTMLElement | null): HTMLElement | null {
  * server, so a focused group does not change what other clients see.
  */
 export function useSidebarGroupFocus(input: {
+  readonly store: ReturnType<typeof useSidebarGroupFocusStore>;
   readonly allItems: readonly SidebarListItem[];
   readonly enabled: boolean;
   readonly routeThreadKey: string | null;
   readonly contentRef: { readonly current: HTMLElement | null };
 }): SidebarGroupFocus {
-  const [stored, setStored] = useLocalStorage(GROUP_FOCUS_KEY, INITIAL_FOCUS, GroupFocusState);
+  const [stored, setStored] = input.store;
   const rootGroupIds = input.enabled ? listSidebarRootGroupIds(input.allItems) : [];
   const available = rootGroupIds.length > 0;
   const focusedRootGroupId =
@@ -70,11 +92,17 @@ export function useSidebarGroupFocus(input: {
       ? resolveEffectiveFocus(stored.groupId, rootGroupIds)
       : null;
   const mode: SidebarGroupFocusMode = focusedRootGroupId === null ? "all" : "focus";
-  const items = filterSidebarItemsForFocus(input.allItems, focusedRootGroupId);
+  const anchorKey =
+    focusedRootGroupId === null ? null : resolveFocusAnchorKey(input.allItems, focusedRootGroupId);
+  const items = filterSidebarItemsForFocus(input.allItems, focusedRootGroupId, anchorKey);
+  const dropItems =
+    anchorKey === null ? items : filterSidebarItemsForFocus(input.allItems, focusedRootGroupId);
 
   // Each view keeps its own scroll position, so a switch back lands where the user left.
   const scrollTopByView = useRef(new Map<string, number>());
   const revealRouteRow = useRef(false);
+  const pendingFocus = useRef<FocusTarget>(null);
+  const lastFocusedRoot = useRef<string | null>(null);
   const viewKey = focusedRootGroupId ?? ALL_SCROLL_KEY;
   const rememberScroll = () => {
     const viewport = scrollViewportOf(input.contentRef.current);
@@ -85,8 +113,24 @@ export function useSidebarGroupFocus(input: {
   useLayoutEffect(() => {
     if (lastViewKey.current === viewKey) return;
     lastViewKey.current = viewKey;
+    const target = pendingFocus.current;
+    pendingFocus.current = null;
     const viewport = scrollViewportOf(input.contentRef.current);
     if (!viewport) return;
+    const active = document.activeElement;
+    // The control that changed the view can leave with it. Keyboard focus then moves to the
+    // checked index entry, or in All to the group's heading, so Escape and Tab keep working.
+    if (target === "index" || (target !== null && (active === null || active === document.body))) {
+      const next =
+        target === "index"
+          ? document.querySelector<HTMLElement>('[data-sidebar-focus-index] [aria-current="true"]')
+          : lastFocusedRoot.current === null
+            ? null
+            : viewport.querySelector<HTMLElement>(
+                `[data-group-item="${CSS.escape(lastFocusedRoot.current)}"] [data-sidebar-row]`,
+              );
+      next?.focus({ preventScroll: true });
+    }
     if (revealRouteRow.current && input.routeThreadKey !== null) {
       revealRouteRow.current = false;
       const row = viewport.querySelector<HTMLElement>(
@@ -101,17 +145,20 @@ export function useSidebarGroupFocus(input: {
     viewport.scrollTop = scrollTopByView.current.get(viewKey) ?? 0;
   }, [input.contentRef, input.routeThreadKey, viewKey]);
 
-  const write = (next: GroupFocusState) => {
+  const write = (next: GroupFocusState, target: FocusTarget) => {
     rememberScroll();
+    pendingFocus.current = target;
+    lastFocusedRoot.current = focusedRootGroupId;
     setStored(next);
   };
   const showAll = () => {
     if (mode === "all") return;
-    write({ mode: "all", groupId: focusedRootGroupId });
+    write({ mode: "all", groupId: focusedRootGroupId }, "heading");
   };
-  const focusGroup = (rootGroupId: string) => {
+  const focusGroup = (rootGroupId: string, options?: { readonly moveFocus?: boolean }) => {
     if (focusedRootGroupId === rootGroupId) return;
-    write({ mode: "focus", groupId: rootGroupId });
+    // An index click replaces the clicked entry when the checked entry becomes a heading.
+    write({ mode: "focus", groupId: rootGroupId }, options?.moveFocus ? "index" : "heading");
   };
 
   const routeItem =
@@ -141,6 +188,7 @@ export function useSidebarGroupFocus(input: {
     revealRouteRow.current = true;
     if (returnTarget.rootGroupId === null) showAll();
     else focusGroup(returnTarget.rootGroupId);
+    pendingFocus.current = null;
   };
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.key !== "Escape" || mode !== "focus") return;
@@ -154,10 +202,12 @@ export function useSidebarGroupFocus(input: {
 
   return {
     items,
+    dropItems,
     available,
     mode,
     rootGroupIds,
     focusedRootGroupId,
+    anchorKey,
     returnTarget,
     showAll,
     focusGroup,
