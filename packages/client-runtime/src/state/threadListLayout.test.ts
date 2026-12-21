@@ -31,6 +31,25 @@ it("offers the matching pin action in the title menu only for eligible threads",
   expect(threadTitleActions({ ...thread, archivedAt: NOW }, NOW)).toBeNull();
 });
 
+it("moves a group under a parent and back, and refuses its own id as parent", () => {
+  const group = { id: "team", name: "Team", pinned: true, parentGroupId: "old" };
+  const threads = [{ ...active!, group }];
+  const draft = groupDraft(group, threads);
+  expect(threadGroupEdits({ ...draft, iconName: "bug" }, threads)[0]?.group).toMatchObject({
+    parentGroupId: "old",
+    pinned: true,
+  });
+  expect(threadGroupEdits({ ...draft, parentGroupId: "root" }, threads)).toEqual([
+    { thread: threads[0], group: { id: "team", name: "Team", parentGroupId: "root" } },
+  ]);
+  expect(threadGroupEdits({ ...draft, parentGroupId: null }, threads)[0]?.group).toEqual({
+    id: "team",
+    name: "Team",
+    parentGroupId: null,
+  });
+  expect(threadGroupEdits({ ...draft, parentGroupId: "team" }, threads)).toEqual([]);
+});
+
 it("keeps flat project-folder rows in send order when threads share a hidden group", () => {
   const group = { id: "group-a", name: "Alpha" };
   const at = (minute: number) => `2026-06-01T00:0${minute}:00.000Z`;

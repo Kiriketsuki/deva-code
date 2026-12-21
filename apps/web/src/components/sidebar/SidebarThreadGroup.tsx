@@ -1,4 +1,5 @@
 import { openHierarchyDialog } from "../HierarchyBroadcastDialog";
+import { GroupPriority } from "../PriorityQuota";
 import { scopedThreadKey, scopeThreadRef } from "@deva/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/models";
 import {
@@ -339,6 +340,7 @@ export function SidebarThreadGroup(props: {
   const visualDepth = Math.min(depth, THREAD_GROUP_MAX_DEPTH - 1);
   const canCreateSubgroup =
     props.onNewSubgroup !== undefined && props.canEdit && depth + 1 < THREAD_GROUP_MAX_DEPTH;
+  const hosts = Array.from(new Set(members.map((thread) => thread.environmentId)));
   const settled = section === "settled";
   const snoozed = section === "snoozed";
   // Pinning promotes snoozed and settled threads, so those sections do not offer it.
@@ -567,6 +569,14 @@ export function SidebarThreadGroup(props: {
             <span className="sr-only">{gt`Pinned to top of parent group`}</span>
           </SharedTooltipTrigger>
         ) : null}
+        {hosts.map((environmentId) => (
+          <GroupPriority
+            key={environmentId}
+            environmentId={environmentId}
+            group={group}
+            multiple={hosts.length > 1}
+          />
+        ))}
         {sharedWake ? (
           <span className="flex shrink-0 items-center gap-1 text-xs font-normal text-info-foreground">
             <ClockIcon className="size-3" />
@@ -756,6 +766,15 @@ export function SidebarThreadGroup(props: {
               )}
             </MenuItem>
           ) : null}
+          {hosts.map((environmentId) => (
+            <GroupPriority
+              key={environmentId}
+              environmentId={environmentId}
+              group={group}
+              multiple={hosts.length > 1}
+              menu
+            />
+          ))}
           {pinnable ? (
             <MenuItem disabled={!props.canPin} onClick={() => props.onPin(id)}>
               {section === "pinned" ? <PinOffIcon /> : <PinIcon />}

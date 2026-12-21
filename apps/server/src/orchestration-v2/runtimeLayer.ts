@@ -28,6 +28,9 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as CoordinatorQueueService from "./CoordinatorQueueService.ts";
 import * as ContextReseedRegistry from "./ContextReseedRegistry.ts";
+import * as QuotaRerouteService from "./QuotaRerouteService.ts";
+import * as PriorityQuotaService from "./PriorityQuotaService.ts";
+import * as QuotaHealthService from "../usage/QuotaHealthService.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EffectWorker from "./EffectWorker.ts";
@@ -525,12 +528,17 @@ export const layerProduction = Layer.mergeAll(
   layerSecretRequestsProvided,
   layerCoordinatorQueueProvided,
   UsageLimitRecoveryWorker.layer.pipe(
+    Layer.provideMerge(
+      QuotaRerouteService.layer.pipe(Layer.provide(layerCoordinatorQueueProvided)),
+    ),
     Layer.provide(Layer.merge(layerThreadManagementProvided, layerOrchestratorProvided)),
   ),
   layerAgentSessionScannerProvided,
   layerAgentSessionImporterProvided,
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
 ).pipe(
+  Layer.provideMerge(PriorityQuotaService.layer),
+  Layer.provideMerge(QuotaHealthService.layer),
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),
   Layer.provideMerge(layerLeaves),
   Layer.provideMerge(layerProjectService),

@@ -253,6 +253,9 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "providerInstanceId"
   | "status"
   | "lastErrorClass"
+  | "lastErrorQuotaKind"
+  | "priority"
+  | "group"
   | "latestRunId"
   | "usageLimitResetAt"
   | "archivedAt"
@@ -262,9 +265,12 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "updatedAt"
   | "limitRecovery"
   | "snoozedUntil"
->;
+> & { readonly appliedRerouteId?: string; readonly fallbackHandled?: boolean };
 
-type LimitRecoveryRow = ProjectionLimitRecoveryCandidate & { readonly latestRunModel: string };
+type LimitRecoveryRow = ProjectionLimitRecoveryCandidate & {
+  readonly latestRunModel: string;
+  readonly thread?: OrchestrationV2AppThread;
+};
 
 export type ProjectionThreadPullRequests = Pick<
   OrchestrationV2AppThread,
@@ -707,6 +713,7 @@ export interface ShellSnapshotOptions {
   readonly worktreePath?: string;
   readonly threadIds?: ReadonlyArray<ThreadId>;
   readonly groupId?: string;
+  readonly priorityGroupId?: string;
 }
 
 /** What a shell subscriber's trims read from an active thread, without building its shell. */
@@ -950,6 +957,7 @@ export interface ProjectionStoreV2Shape {
   readonly getLimitRecoveryCandidates: (options: {
     readonly threadId?: ThreadId;
     readonly includePendingResumes?: boolean;
+    readonly includeFallbacks?: boolean;
     readonly activeLimitsOnly?: boolean;
     readonly now: DateTime.Utc;
     readonly autoResume: boolean;
@@ -2520,6 +2528,7 @@ export function threadShellFromProjection(
 
     autoSettleDisabledAt: projection.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: projection.thread.pinOrderKey ?? null,
+    ...(projection.thread.priority === undefined ? {} : { priority: projection.thread.priority }),
     ...(projection.thread.group ? { group: projection.thread.group } : {}),
     ...(projection.thread.hierarchyParentThreadId == null
       ? {}
@@ -2691,6 +2700,7 @@ type ShellThreadState = {
   readonly activityRunStartedAt: DateTime.Utc | null;
   readonly lastError: string | null;
   readonly lastErrorClass: OrchestrationV2ThreadShell["lastErrorClass"];
+  readonly lastErrorQuotaKind: OrchestrationV2ThreadShell["lastErrorQuotaKind"];
   readonly lastErrorCode: OrchestrationV2ThreadShell["lastErrorCode"];
   readonly usageLimitResetAt: OrchestrationV2ThreadShell["usageLimitResetAt"];
   readonly pendingRuntimeRequest: OrchestrationV2PendingRuntimeRequestSummary | null;
@@ -2786,6 +2796,7 @@ function shellFromState(input: {
     status: input.state.latestRunStatus,
     lastError: input.state.lastError,
     lastErrorClass: input.state.lastErrorClass,
+    lastErrorQuotaKind: input.state.lastErrorQuotaKind,
     lastErrorCode: input.state.lastErrorCode,
     usageLimitResetAt: input.state.usageLimitResetAt,
     pendingRuntimeRequest: input.state.pendingRuntimeRequest,
@@ -2817,6 +2828,7 @@ function shellFromState(input: {
 
     autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: input.state.thread.pinOrderKey ?? null,
+    ...(input.state.thread.priority === undefined ? {} : { priority: input.state.thread.priority }),
     ...(input.state.thread.group ? { group: input.state.thread.group } : {}),
     ...(input.state.thread.hierarchyParentThreadId == null
       ? {}
@@ -6807,9 +6819,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           readonly completed_at: string | null;
           readonly failure_payload_json: string;
           readonly run_model: string;
+          readonly reroute_id: string | null;
+          readonly fallback_handled: number;
           readonly last_error: string | null;
         }>`
           SELECT t.payload_json, r.run_id, r.completed_at,
+            CASE WHEN reroute.status = 'applied' THEN reroute.event_id END AS reroute_id,
+            (reroute.event_id IS NOT NULL OR needs.item_id IS NOT NULL) AS fallback_handled,
             json_extract(r.payload_json, '$.modelSelection.model') AS run_model,
             item.payload_json AS failure_payload_json,
             (
@@ -6845,9 +6861,29 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ORDER BY error.updated_at DESC, error.ordinal DESC, error.turn_item_id DESC
             LIMIT 1
           )
+          LEFT JOIN coordinator_needs_you_items needs
+            ON needs.item_id = 'quota:' || t.thread_id || ':' || r.run_id
+          LEFT JOIN priority_quota_reroute_events reroute
+            ON reroute.event_id = 'quota:' || t.thread_id || ':' || r.run_id
           WHERE t.deleted_at IS NULL
             AND ${options.threadId === undefined ? sql`1` : sql`t.thread_id = ${options.threadId}`}
-            AND t.provider_instance_id = r.provider_instance_id
+            AND (
+              (t.provider_instance_id = r.provider_instance_id AND
+                (reroute.status IS NOT 'applied' OR ${booleanInt(options.activeLimitsOnly === true)}))
+              OR (
+                ${booleanInt(options.includeFallbacks === true && !options.activeLimitsOnly)}
+                AND reroute.status = 'applied'
+                AND reroute.thread_id = t.thread_id AND reroute.run_id = r.run_id
+                AND reroute.from_provider_instance_id = r.provider_instance_id
+                AND reroute.to_provider_instance_id = t.provider_instance_id
+                AND t.provider_instance_id <> r.provider_instance_id
+                AND reroute.to_model = json_extract(t.payload_json, '$.modelSelection.model')
+                AND NOT EXISTS (
+                  SELECT 1 FROM orchestration_command_receipts receipt
+                  WHERE receipt.command_id = 'limit-resume:' || reroute.event_id
+                )
+              )
+            )
             -- The sweep runs every scheduler tick. Without this list the latest-run
             -- lookup above sorts every run of every thread, tens of milliseconds
             -- for one long thread; only threads with a usage-limit failure qualify.
@@ -6867,7 +6903,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ? sql`(julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${DateTime.formatIso(options.now)})
                   OR (json_extract(item.payload_json, '$.failure.resetAt') IS NULL
                       AND julianday(r.completed_at) > julianday(${DateTime.formatIso(options.now)}, '-7 days')))`
-                : sql`julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(COALESCE(r.completed_at, json_extract(t.payload_json, '$.updatedAt')))
+                : sql`(
+              reroute.status = 'applied'
+              OR julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(COALESCE(r.completed_at, json_extract(t.payload_json, '$.updatedAt')))
+              OR (
+                ${booleanInt(options.includeFallbacks === true)}
+                AND julianday(r.completed_at) > julianday(${DateTime.formatIso(options.now)}, '-7 days')
+                AND (json_extract(item.payload_json, '$.failure.resetAt') IS NULL
+                  OR json_extract(item.payload_json, '$.failure.quotaKind') = 'credits_exhausted')
+              )
+            )
             AND t.archived_at IS NULL
             AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
             AND (
@@ -6893,6 +6938,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 )
                 AND (
                   ${booleanInt(options.autoResume)}
+                  OR ${booleanInt(options.includeFallbacks === true)}
                   OR (${booleanInt(options.snooze)} AND julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${DateTime.formatIso(options.now)}))
                 )
                 -- A subagent of a settled, archived or deleted parent is abandoned work.
@@ -6921,17 +6967,34 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           const item = yield* decodeTurnItemPayload(row.failure_payload_json);
           const summary = threadErrorSummary(
             item.type === "error" ? item.failure : null,
-            row.last_error,
+            row.reroute_id && options.includeFallbacks ? null : row.last_error,
           );
           if (summary.lastErrorClass !== "usage_limit") continue;
+          if (
+            options.includeFallbacks &&
+            !options.activeLimitsOnly &&
+            !row.reroute_id &&
+            row.fallback_handled === 1 &&
+            (summary.lastErrorQuotaKind === "credits_exhausted" || !summary.usageLimitResetAt)
+          )
+            continue;
           candidates.push({
             id: thread.id,
             providerInstanceId: thread.providerInstanceId,
             status: "failed",
             lastErrorClass: summary.lastErrorClass,
+            lastErrorQuotaKind: summary.lastErrorQuotaKind,
+            priority: thread.priority,
+            group: thread.group,
             usageLimitResetAt: summary.usageLimitResetAt,
             latestRunId: RunId.make(row.run_id),
             latestRunModel: row.run_model,
+            ...(options.includeFallbacks
+              ? { thread, fallbackHandled: row.fallback_handled === 1 }
+              : {}),
+            ...(options.includeFallbacks && row.reroute_id
+              ? { appliedRerouteId: row.reroute_id }
+              : {}),
             latestRunCompletedAt:
               row.completed_at === null ? null : DateTime.makeUnsafe(row.completed_at),
             updatedAt: thread.updatedAt,
@@ -12003,6 +12066,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         worktreePath,
         threadIds,
         groupId,
+        priorityGroupId,
         listedOnly = false,
         awarenessOnly = false,
       }: ShellSnapshotOptions & {
@@ -12220,6 +12284,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   END = lower(rtrim(replace(trim(${worktreePath}), '\\', '/'), '/'))`
             }${threadIds === undefined ? sql`` : sql` AND t.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`}${
               groupId === undefined ? sql`` : sql` AND ${indexedField("$.group.id")} = ${groupId}`
+            }${
+              priorityGroupId === undefined
+                ? sql``
+                : sql` AND COALESCE(${indexedField("$.group.parentGroupId")}, ${indexedField("$.group.id")}) = ${priorityGroupId}`
             }
             ORDER BY t.updated_at ASC, t.thread_id ASC
           `;

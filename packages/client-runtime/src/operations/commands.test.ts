@@ -47,6 +47,7 @@ import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { v2Now, v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
 import {
+  updateThreadMetadata,
   forkSideChat,
   interruptThreadTurn,
   promoteQueuedRun,
@@ -155,6 +156,24 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
 });
 
 describe("V2 environment commands", () => {
+  it.effect("dispatches priority-only updates and explicit clears through metadata", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+      for (const priority of ["P2", "hold", null] as const) {
+        yield* updateThreadMetadata({ threadId: v2ThreadId, priority }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        );
+        expect(commands.at(-1)).toMatchObject({
+          type: "thread.metadata.update",
+          threadId: v2ThreadId,
+          priority,
+        });
+      }
+      expect(commands).toHaveLength(3);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
   it.effect("distinguishes sending a selected queued message from resuming queue order", () =>
     Effect.gen(function* () {
       const commands: OrchestrationV2Command[] = [];

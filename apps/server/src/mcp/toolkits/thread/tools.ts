@@ -14,6 +14,7 @@ import {
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
   OrchestrationV2DispatchCommandResult,
+  ThreadPriority,
   ThreadGroup,
   ThreadGroupInput,
   ThreadConstitution,
@@ -38,6 +39,7 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as PriorityQuotaService from "../../../orchestration-v2/PriorityQuotaService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadConstitutionService from "../../../orchestration-v2/ThreadConstitutionService.ts";
 import * as ThreadGovernanceService from "../../../orchestration-v2/ThreadGovernanceService.ts";
@@ -46,7 +48,7 @@ import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 
 const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
   description:
-    "Pin, group-pin, snooze, settle, archive, mark unread, retitle, or set organizational hierarchy for a thread. Omit `threadId` for this thread, `snoozedUntil` to never wake. rename needs `title`; regenerate_title takes none. Settling this thread applies at turn end. A failed turn or queued message leaves it active. `pin_in_group`/`unpin_in_group` anchor a grouped thread at the top of its group or sub-group. With `set_hierarchy`, pass `parentThreadId` (null detaches) and/or `hierarchyRole` (null clears). Agents cannot settle `immune` threads (Owner default).",
+    "Pin, group-pin, snooze, settle, archive, mark unread, retitle, set organizational hierarchy, or set thread, group or subgroup priority (null clears). Omit `threadId` for this thread, `snoozedUntil` to never wake. rename needs `title`; regenerate_title takes none. Settling this thread applies at turn end. A failed turn or queued message leaves it active. `pin_in_group`/`unpin_in_group` anchor a grouped thread at the top of its group or sub-group. With `set_hierarchy`, pass `parentThreadId` (null detaches) and/or `hierarchyRole` (null clears). Agents cannot settle `immune` threads (Owner default).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -65,6 +67,9 @@ const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
       ...ThreadMetadataMcpAction.literals,
       "set_hierarchy",
       "set_settle_policy",
+      "priority",
+      "group_priority",
+      "subgroup_priority",
     ]),
     snoozedUntil: Schema.optional(IsoDateTime),
     title: ThreadMetadataMcpUpdateInput.fields.title,
@@ -76,17 +81,20 @@ const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
       advertiseNull: true,
     }),
     settlePolicy: Schema.optional(ThreadSettlePolicy),
+    priority: Schema.optional(Schema.NullOr(ThreadPriority)),
   }),
   // The richest member goes first: a union encodes with the first member that fits.
   success: Schema.Union([
     ThreadMetadataMcpUpdateResult,
     OrchestrationV2DispatchCommandResult,
+    Schema.Struct({ updated: Schema.Literal(true) }),
     Schema.Struct({ settlesWhenTurnEnds: Schema.Literal(true) }),
   ]),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
   dependencies: [
     McpInvocationContext.McpInvocationContext,
+    PriorityQuotaService.PriorityQuotaService,
     ThreadManagementService.ThreadManagementService,
     SecureRandom.SecureRandom,
     ThreadMetadataMcpService.ThreadMetadataMcpService,

@@ -106,6 +106,7 @@ import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
+import { AVAILABILITY_HEADER_BYTES } from "../usage/QuotaHealthService.ts";
 import budget from "./agentContextBudget.json" with { type: "json" };
 
 const layerOfflineHttpClient = Layer.succeed(
@@ -373,6 +374,7 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
     Effect.gen(function* () {
       const mcp = yield* McpServer.McpServer;
       const measured = {
+        providerAvailabilityMaxBytes: AVAILABILITY_HEADER_BYTES,
         claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
         codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
         // The model sees these fields. outputSchema and annotations are protocol metadata.

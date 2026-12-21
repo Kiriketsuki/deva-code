@@ -143,6 +143,7 @@ import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as QuotaHealthService from "../usage/QuotaHealthService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import {
@@ -1623,6 +1624,7 @@ const make = Effect.gen(function* () {
   const digest = yield* Digest.Digest;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const quotaHealth = yield* Effect.serviceOption(QuotaHealthService.QuotaHealthService);
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const projects = yield* ProjectService.ProjectService;
@@ -3266,6 +3268,7 @@ const make = Effect.gen(function* () {
         toScan.length > 0 ? yield* loadProviders : machineProviders,
         cwd,
       );
+      const snapshots = Option.isSome(quotaHealth) ? yield* quotaHealth.value.getSnapshots : [];
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
@@ -3304,7 +3307,15 @@ const make = Effect.gen(function* () {
               (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
               isFavorite(model),
           });
+          const quota = snapshots.find((s) => s.providerInstanceId === provider.instanceId);
           return {
+            ...(quota && {
+              quotaStatus: quota.quotaStatus,
+              remainingPct: quota.remainingPct,
+              resetsAt: quota.resetsAt,
+              healthyPoolAccounts: quota.healthyPoolAccounts,
+              quotaGroups: quota.groups,
+            }),
             providerInstanceId: provider.instanceId,
             driverKind: provider.driver,
             displayName: provider.displayName ?? null,
@@ -3582,6 +3593,7 @@ const make = Effect.gen(function* () {
               parentRunId: parentRun.id,
               parentNodeId,
               task: delegatedPrompt,
+              ...(effectiveRole === undefined ? {} : { delegationRole: effectiveRole }),
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
               runtimeMode,

@@ -2764,6 +2764,10 @@ const make = Effect.gen(function* () {
     const serverSettings = yield* settingsService.getSettings;
     const settings = serverSettings.storageCleanup;
     const entries: StorageCleanupReportEntry[] = [];
+    const rerouteCutoff = DateTime.formatIso(DateTime.makeUnsafe(now - 30 * 86_400_000));
+    yield* sql`DELETE FROM priority_quota_reroute_events WHERE created_at < ${rerouteCutoff}`.pipe(
+      Effect.catch((cause) => Effect.logWarning("quota reroute cleanup failed", { cause })),
+    );
     yield* cleanCheckpointRefs().pipe(
       Effect.catch((cause) => Effect.logWarning("checkpoint ref cleanup failed", { cause })),
     );

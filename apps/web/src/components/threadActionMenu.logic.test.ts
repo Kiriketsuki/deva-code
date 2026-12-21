@@ -56,6 +56,7 @@ describe("buildThreadActionMenuItems", () => {
       });
       const expected = reversed
         ? [
+            "priority",
             "unpin",
             "unsettle",
             "unsnooze",
@@ -66,6 +67,7 @@ describe("buildThreadActionMenuItems", () => {
             "delete",
           ]
         : [
+            "priority",
             "pin",
             "settle",
             "snooze",
@@ -158,6 +160,13 @@ describe("buildSidebarThreadMenuItems", () => {
       ]);
     expect(disabled(items)).toEqual([
       "pin",
+      "priority",
+      "priority:P0",
+      "priority:P1",
+      "priority:P2",
+      "priority:P3",
+      "priority:hold",
+      "priority:clear",
       "rename",
       "regenerate-title",
       "organize",

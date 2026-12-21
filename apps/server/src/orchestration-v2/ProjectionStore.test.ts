@@ -10077,8 +10077,16 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const store = yield* ProjectionStore.ProjectionStoreV2;
       const threadId = yield* addRolledBackRecoveryCandidate("limit-shell");
       const otherThreadId = yield* addRolledBackRecoveryCandidate("other-limit-shell");
-      const original = (yield* store.getThreadProjection(threadId)).runs[0]!;
+      const initial = yield* store.getThreadProjection(threadId);
+      const original = initial.runs[0]!;
       const now = yield* DateTime.now;
+      yield* store.apply({
+        id: EventId.make("event:limit-shell:priority"),
+        type: "thread.metadata-updated",
+        threadId,
+        occurredAt: now,
+        payload: { ...initial.thread, priority: "P1", group: { id: "work", name: "Work" } },
+      });
       const limitItem = {
         id: TurnItemId.make("limit-shell:error"),
         threadId,
@@ -10122,6 +10130,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         for (const shell of [memoryShell, sqlShell]) {
           assert.equal(shell.lastError, lastError);
           assert.equal(shell.lastErrorClass, lastErrorClass);
+          assert.equal(shell.priority, "P1");
+          assert.equal(
+            shell.lastErrorQuotaKind,
+            lastErrorClass === "usage_limit" ? "quota_window_exhausted" : null,
+          );
           assert.equal(
             shell.usageLimitResetAt,
             lastErrorClass === "usage_limit" ? "2099-01-01T00:00:00.000Z" : null,
@@ -10140,6 +10153,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             providerInstanceId: sqlShell.providerInstanceId,
             status: sqlShell.status,
             lastErrorClass: sqlShell.lastErrorClass,
+            lastErrorQuotaKind: sqlShell.lastErrorQuotaKind,
+            priority: sqlShell.priority,
+            group: sqlShell.group,
             usageLimitResetAt: sqlShell.usageLimitResetAt,
             latestRunId: sqlShell.latestRunId,
             latestRunModel: original.modelSelection.model,

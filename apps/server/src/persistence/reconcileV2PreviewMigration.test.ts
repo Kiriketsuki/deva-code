@@ -148,6 +148,7 @@ describe("V2 preview upgrade", () => {
         [167, "ThreadConstitutions"],
         [168, "ThreadTopologyIndexes"],
         [169, "HandheldCompaction"],
+        [170, "PriorityQuotaScheduler"],
         [171, "DecisionEngine"],
         [172, "HierarchyDirectives"],
       ]);

@@ -20,6 +20,7 @@ export const SETTINGS_PAGE_TARGETS = [
   "SettingsKeyboard",
   "SettingsFollowUp",
   "SettingsRouting",
+  "SettingsQuota",
   "SettingsTemplates",
   "SettingsScheduledTasks",
   "SettingsSkills",

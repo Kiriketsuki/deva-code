@@ -1,3 +1,4 @@
+import { QuotaSettingsPanel } from "./QuotaSettingsPanel";
 import { SettingsGroup } from "./SettingsGroup";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import {
@@ -387,6 +388,7 @@ function ProviderSettingsPanelContent(target: ProviderSettingsTarget) {
       !target.scoped &&
       (searchTargetId === searchableSetting("provider-health-check-interval").id ||
         searchTargetId === searchableSetting("provider-auto-update").id ||
+        searchTargetId === searchableSetting("quota-fallback").id ||
         searchTargetId === searchableSetting("usage-providers").id) &&
       !selectedEnvironmentCanRenderSettings &&
       searchableEnvironmentId !== undefined
@@ -1181,6 +1183,9 @@ export function EnvironmentProviderSettings({
         />
       ) : null}
 
+      <SettingsSection {...searchableSetting("quota-fallback")}>
+        <QuotaSettingsPanel key={environmentId} environmentId={environmentId} readOnly={readOnly} />
+      </SettingsSection>
       <SettingsSection title={gt`Advanced`}>
         <SettingsRow
           {...searchableSetting("provider-auto-update")}

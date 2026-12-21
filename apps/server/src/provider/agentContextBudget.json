@@ -1,5 +1,6 @@
 {
+  "providerAvailabilityMaxBytes": 240,
   "claudeSystemAppendBytes": 1515,
   "codexAdditionalContextBytes": 1163,
-  "mcpToolListJsonBytes": 45231
+  "mcpToolListJsonBytes": 45385
 }

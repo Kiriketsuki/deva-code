@@ -173,6 +173,10 @@ export function governanceToolRefusal(input: {
   if (authority.canWrite || input.readOnlyTool) return undefined;
   if (READ_ONLY_ROLE_REPORT_TOOLS.has(toolName)) return undefined;
   if (READ_ONLY_ROLE_SELF_TOOLS.has(toolName)) {
+    const action = actionOf(input.params);
+    if (action === "group_priority" || action === "subgroup_priority") {
+      return refusal(`The ${roleLabel} role is read-only, so it cannot change group priority.`);
+    }
     const target = targetThreadId(input.params);
     if (!input.remote && (target === undefined || target === input.callerThreadId)) {
       return undefined;

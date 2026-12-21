@@ -1,4 +1,5 @@
 import { THREAD_SETTLE_POLICIES } from "@deva/contracts";
+import { priorityChoices, priorityLabel } from "@deva/client-runtime/state/priority-quota";
 import type {
   ContextMenuItem,
   KeybindingCommand,
@@ -6,6 +7,7 @@ import type {
   ThreadId,
   ThreadSettlePolicy,
   ThreadSettlePolicyOverride,
+  ThreadPriority,
 } from "@deva/contracts";
 import type { SnoozePreset } from "@deva/client-runtime/state/thread-settled";
 import { mSource, msg } from "gt-react";
@@ -13,6 +15,8 @@ import { mSource, msg } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 
 export type ThreadActionMenuId =
+  | "priority"
+  | `priority:${ThreadPriority | "clear"}`
   | "find"
   | "popout"
   | "broadcast"
@@ -119,6 +123,7 @@ export function buildDraftActionMenuItems(
 }
 
 export interface ThreadActionMenuState {
+  readonly priority?: ThreadPriority | null | undefined;
   readonly canOperate: boolean;
   /** Settle, snooze and their undo stay available until the host denies the operate scope. */
   readonly canTriage?: boolean;
@@ -448,6 +453,21 @@ export function joinMenuGroups<T extends string>(
     );
 }
 
+function priorityMenu(
+  state: Pick<ThreadActionMenuState, "priority">,
+  resolve: MessageResolver,
+): ContextMenuItem<ThreadActionMenuId> {
+  return {
+    id: "priority",
+    label: resolve(msg("Set priority")),
+    children: priorityChoices.map((priority) => ({
+      id: `priority:${priority ?? "clear"}` as const,
+      label: resolve(priorityLabel(priority)),
+      checked: priority !== null && state.priority === priority,
+    })),
+  };
+}
+
 /** A submenu, or its only entry shown directly so a single choice needs no extra step. */
 function submenuOrSingle(
   item: ContextMenuItem<ThreadActionMenuId>,
@@ -627,6 +647,7 @@ export function buildSidebarThreadMenuItems(
   const groupedItems = joinMenuGroups([
     status,
     [
+      priorityMenu(state, resolve),
       {
         id: "rename",
         label: resolve(msg("Rename…")),
@@ -740,6 +761,7 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
+    priorityMenu(state, resolve),
     ...(state.supports.pinning
       ? [
           state.isPinned

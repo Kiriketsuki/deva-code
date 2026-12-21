@@ -310,6 +310,11 @@ describe("M1 read-only role allowlist", () => {
   it("lets a reviewer report and settle itself, but not organize another thread", () => {
     assert.isUndefined(refused("deva_thread_send", reviewer, { threadId: OTHER }));
     assert.isUndefined(refused("deva_thread_organize", reviewer, { action: "settle" }));
+    assert.isUndefined(refused("deva_thread_organize", reviewer, { action: "priority" }));
+    for (const action of ["group_priority", "subgroup_priority"]) {
+      assert.isDefined(refused("deva_thread_organize", reviewer, { action }));
+      assert.isDefined(refused("t3_thread_organize", reviewer, { action, threadId: CALLER }));
+    }
     assert.isUndefined(
       refused("t3_thread_organize", reviewer, { action: "settle", threadId: CALLER }),
     );

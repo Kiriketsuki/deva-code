@@ -732,6 +732,14 @@
       "types": "./src/state/mcpApps.ts",
       "default": "./src/state/mcpApps.ts"
     },
+    "./state/quota-editor": {
+      "types": "./src/state/quotaEditor.ts",
+      "default": "./src/state/quotaEditor.ts"
+    },
+    "./state/priority-quota": {
+      "types": "./src/state/priorityQuota.ts",
+      "default": "./src/state/priorityQuota.ts"
+    },
     "./state/coordinator-queues": {
       "types": "./src/state/coordinatorQueues.ts",
       "default": "./src/state/coordinatorQueues.ts"

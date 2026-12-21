@@ -46,6 +46,7 @@ import {
   OrchestratorProjectionError,
   OrchestratorProviderSelectionBusyError,
 } from "../../orchestration-v2/Orchestrator.ts";
+import * as PriorityQuotaService from "../../orchestration-v2/PriorityQuotaService.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadConstitutionService from "../../orchestration-v2/ThreadConstitutionService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
@@ -172,6 +173,7 @@ const layerCoreSupport = (options: CoreSupportOptions = {}) => {
     ...(options.adapterRegistry ? { adapterRegistry: options.adapterRegistry } : {}),
     prefix: options.prefix ?? "t3-mcp-core-",
     name: "mcp-core",
+    settings: { threadGroupsEnabled: true },
     environmentDescriptor: {
       environmentId,
       label: "Test",
@@ -571,6 +573,187 @@ it.effect("refuses an agent settle or policy lift on an Owner thread", () => {
               dispatched.push(command);
             }).pipe(Effect.andThen(real.dispatch(command))),
         }),
+      }),
+    ),
+  );
+});
+
+it.effect("sets and clears thread priority through organize", () => {
+  const dispatched: Array<unknown> = [];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    for (const priority of ["P0", null]) {
+      const result = yield* server
+        .callTool({
+          name: "deva_thread_organize",
+          arguments: { action: "priority", priority },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(result.isError).toBe(false);
+    }
+    expect(dispatched).toMatchObject([
+      { type: "thread.metadata.update", priority: "P0" },
+      { type: "thread.metadata.update", priority: null },
+    ]);
+  }).pipe(
+    Effect.provide(
+      layerThreadServer({
+        seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
+        wrapThreads: (real) => ({
+          dispatch: (command) =>
+            Effect.sync(() => {
+              dispatched.push(command);
+            }).pipe(Effect.andThen(real.dispatch(command))),
+        }),
+      }),
+    ),
+  );
+});
+
+it.effect("organize edits priorities on the current group and subgroup", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const quota = yield* PriorityQuotaService.PriorityQuotaService;
+    const assigned = yield* server
+      .callTool({
+        name: "deva_thread_group",
+        arguments: {
+          action: "group",
+          group: { id: "child", name: "Child", parentGroupId: "parent" },
+        },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...scope,
+          threadGroups: true,
+        }),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(assigned.isError).toBe(false);
+    for (const priority of ["P1", null]) {
+      for (const action of ["group_priority", "subgroup_priority"]) {
+        const result = yield* server
+          .callTool({ name: "deva_thread_organize", arguments: { action, priority } })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, {
+              ...scope,
+              threadGroups: true,
+            }),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+        expect(result.isError).toBe(false);
+      }
+      expect(yield* quota.listGroupPriorities()).toMatchObject(
+        priority
+          ? [
+              { scopeKind: "group", scopeId: "parent", priority },
+              { scopeKind: "subgroup", scopeId: "child", parentGroupId: "parent", priority },
+            ]
+          : [],
+      );
+    }
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(
+          layerCoreSupport({
+            seedThreads: [
+              McpToolAccessTestkit.liveThreadShell(threadId),
+              {
+                ...McpToolAccessTestkit.liveThreadShell(ThreadId.make("parent-member"), {
+                  activeRunId: null,
+                }),
+                group: { id: "parent", name: "Parent" },
+              },
+            ],
+          }),
+        ),
+      ),
+    ),
+  ),
+);
+
+it.effect.each([false, true])(
+  "checks group settings and all member modes with groups enabled %s",
+  (threadGroups) =>
+    Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const result = yield* server
+        .callTool({
+          name: "deva_thread_organize",
+          arguments: { action: "group_priority", priority: "hold" },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...scope,
+            threadGroups,
+          }),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(declaredFailure(result).code).toBe(
+        threadGroups ? "runtime_mode_escalation_denied" : "capability_denied",
+      );
+    }).pipe(
+      Effect.provide(
+        layerThreadServer({
+          seedThreads: [
+            {
+              ...McpToolAccessTestkit.liveThreadShell(threadId, {
+                runtimeMode: "approval-required",
+              }),
+              group: { id: "group", name: "Group" },
+            },
+            {
+              ...McpToolAccessTestkit.liveThreadShell(ThreadId.make("higher"), {
+                activeRunId: null,
+              }),
+              group: { id: "sub", parentGroupId: "group", name: "Sub" },
+            },
+          ],
+        }),
+      ),
+    ),
+);
+
+it.effect("refuses a delegated child changing a sibling group's priority", () => {
+  const sibling = ThreadId.make("sibling");
+  const parent = ThreadId.make("parent");
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const result = yield* server
+      .callTool({
+        name: "deva_thread_organize",
+        arguments: { threadId: sibling, action: "group_priority", priority: "hold" },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...scope,
+          threadGroups: true,
+        }),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(declaredFailure(result)).toMatchObject({ code: "capability_denied" });
+  }).pipe(
+    Effect.provide(
+      layerThreadServer({
+        seedThreads: [
+          {
+            ...McpToolAccessTestkit.liveThreadShell(threadId),
+            lineage: {
+              rootThreadId: parent,
+              parentThreadId: parent,
+              relationshipToParent: "subagent",
+            },
+          },
+          {
+            ...McpToolAccessTestkit.liveThreadShell(sibling, { activeRunId: null }),
+            group: { id: "sibling-group", name: "Sibling" },
+          },
+        ],
       }),
     ),
   );

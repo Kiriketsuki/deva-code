@@ -6374,6 +6374,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return {
             ...thread,
             ...(command.title === undefined ? {} : { title: command.title, titleRenamed: true }),
+            ...(command.priority === undefined ? {} : { priority: command.priority }),
             ...(command.limitRecovery === undefined ? {} : { limitRecovery }),
             ...(command.limitRecovery !== undefined &&
             limitRecovery?.snooze === true &&
@@ -8846,19 +8847,45 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const failure = latestRootProviderFailure(run, projection.turnItems);
       const recovery = projection.thread.limitRecovery;
       const now = yield* DateTime.now;
+      // Recheck the applied destination under the dispatch lock. The old provider's reset does not apply.
+      const rerouted =
+        run &&
+        run.providerInstanceId !== projection.thread.providerInstanceId &&
+        command.usageLimitRecoveryRequestId !== undefined &&
+        command.modelSelection !== undefined &&
+        modelSelectionsEqual(command.modelSelection, projection.thread.modelSelection) &&
+        (yield* projectionStore
+          .getLimitRecoveryCandidates({
+            threadId: command.threadId,
+            now,
+            includeFallbacks: true,
+            includePendingResumes: true,
+            autoResume: false,
+            snooze: false,
+          })
+          .pipe(mapDispatchError(command))).some(
+          (row) =>
+            row.latestRunId === run.id &&
+            row.appliedRerouteId === command.usageLimitRecoveryRequestId,
+        ) &&
+        !(yield* stopReachedRun(command, command.threadId, run.id));
+      const resetDue =
+        run &&
+        projection.thread.providerInstanceId === run.providerInstanceId &&
+        threadShellFromProjection(projection).lastErrorClass === "usage_limit" &&
+        recovery?.autoResume &&
+        recovery.requestId === command.usageLimitRecoveryRequestId &&
+        recovery.runId === run.id &&
+        recovery.resetAt === failure?.resetAt &&
+        Date.parse(recovery.resetAt) <= DateTime.toEpochMillis(now);
       if (
         run?.id !== command.usageLimitContinuationOfRunId ||
         failure?.class !== "usage_limit" ||
-        threadShellFromProjection(projection).lastErrorClass !== "usage_limit" ||
-        !recovery?.autoResume ||
-        recovery.requestId !== command.usageLimitRecoveryRequestId ||
-        recovery.runId !== run.id ||
-        recovery.resetAt !== failure.resetAt ||
-        Date.parse(recovery.resetAt) > DateTime.toEpochMillis(now) ||
+        (!rerouted && !resetDue) ||
+        projection.thread.priority === "hold" ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
         projection.thread.settledOverride === "settled" ||
-        projection.thread.providerInstanceId !== run.providerInstanceId ||
         projection.runtimeRequests.some((request) => request.status === "pending") ||
         (projection.thread.snoozedUntil != null &&
           DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now))
@@ -11802,6 +11829,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
+        ...(command.delegationRole === undefined ? {} : { delegationRole: command.delegationRole }),
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
       };
       const task: OrchestrationV2Subagent = {

@@ -101,6 +101,7 @@ function makeFullThreadShell(
     status: "idle",
     lastError: null,
     lastErrorClass: null,
+    lastErrorQuotaKind: null,
     lastErrorCode: null,
     usageLimitResetAt: null,
     pendingRuntimeRequest: null,
@@ -235,6 +236,9 @@ describe("compact shell wire codec", () => {
 
   it("round-trips shell stream items and keeps thread.patched sparse without array defaults", () => {
     const thread = makeFullThreadShell("thread:stream-1", {
+      priority: "P0",
+      group: { id: "group", name: "Group" },
+      lastErrorQuotaKind: "pool_saturated",
       itemCount: 4,
       visibleItemCount: 4,
       updatedAt: t1,
@@ -268,6 +272,9 @@ describe("compact shell wire codec", () => {
     );
     expect(JSON.stringify(compactUpdated).length).toBeLessThan(plainUpdated.length * 0.45);
     expect(decodeStreamItem(compactUpdated)).toEqual(threadUpdated);
+    const legacy = JSON.parse(plainUpdated);
+    legacy.thread.group.priority = "hold";
+    expect(decodeStreamItem(legacy)).toEqual(threadUpdated);
 
     const projectUpdated = {
       kind: "project.updated",
@@ -293,6 +300,8 @@ describe("compact shell wire codec", () => {
       location: "active",
       threadId: thread.id,
       patch: {
+        priority: null,
+        lastErrorQuotaKind: null,
         itemCount: 5,
         visibleItemCount: 5,
         updatedAt: t1,

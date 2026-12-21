@@ -1,5 +1,11 @@
 import { descendantActivityLabel } from "./descendantActivity";
 import { environmentServerConfigsAtom } from "../../state/server";
+import {
+  priorityChoices,
+  priorityLabel,
+  priorityFromAction,
+} from "@deva/client-runtime/state/priority-quota";
+import { ThreadPriorityBadge, useChangePriority, useGroupPriorityMenu } from "./PriorityQuota";
 import type { ThreadGroupRow } from "@deva/client-runtime/state/thread-groups";
 import {
   coordinationOwnStatusThread,
@@ -759,7 +765,7 @@ const GROUP_MENU_ACTION_IDS = {
   ungroup: "group:ungroup",
 } as const;
 
-/** A thread group's heading: toggles its rows, and long press or ⋯ renames or ungroups it. */
+/** A long press or ⋯ opens the group actions. */
 export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: {
   readonly heading: ThreadListGroupHeading;
   readonly sharedWakeLabelText: string | undefined;
@@ -786,6 +792,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
   );
   const countLabel = `${heading.count}${heading.partial ? "+" : ""}`;
   const pullRequestLabel = `${heading.pullRequestCount}${heading.partial ? "+" : ""}`;
+  const priorityMenu = useGroupPriorityMenu(heading.group, heading.environmentIds);
   const menuActions: MenuAction[] = [
     ...(heading.depth > 0
       ? [
@@ -800,6 +807,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
           } satisfies MenuAction,
         ]
       : []),
+    ...priorityMenu.actions,
     {
       id: GROUP_MENU_ACTION_IDS.broadcast,
       title: gt`Broadcast to active children`,
@@ -844,6 +852,8 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
     if (nativeEvent.event === GROUP_MENU_ACTION_IDS.pinSubgroup) {
       toggleSubgroupPin(heading.group, m);
     }
+    if (nativeEvent.event.startsWith("group-priority:"))
+      return void priorityMenu.run(nativeEvent.event);
     if (nativeEvent.event === GROUP_MENU_ACTION_IDS.edit)
       navigation.navigate("ThreadGroupEdit", heading.group);
     if (nativeEvent.event === GROUP_MENU_ACTION_IDS.ungroup) ungroupThreadGroup(heading.group, m);
@@ -1749,6 +1759,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const handleDelete = useCallback(() => onDeleteThread(thread), [onDeleteThread, thread]);
   const handleRename = useCallback(() => onRenameThread(thread), [onRenameThread, thread]);
   const { canOperateThread, triageOnly } = props;
+  const { canChange, changePriority } = useChangePriority(thread.environmentId);
   const canContinueElsewhere = props.canMoveThreads && threadCanStartHandoff(thread.handoff);
   const canMoveWorkspace =
     useCanMoveThreadWorkspace(thread.environmentId) &&
@@ -2045,6 +2056,18 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         ]
       : [];
     const copyActions: MenuAction[] = [
+      ...(canOperateThread && canChange
+        ? [
+            {
+              id: "priority",
+              title: gt`Set priority`,
+              subactions: priorityChoices.map((value) => ({
+                id: "priority:" + (value ?? "clear"),
+                title: m(priorityLabel(value)),
+              })),
+            },
+          ]
+        : []),
       { id: "copy-thread", title: gt`Copy thread`, image: "text.bubble" },
       { id: "copy-thread-id", title: gt`Copy thread ID`, image: "doc.on.doc" },
     ];
@@ -2121,6 +2144,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     );
   }, [
     autoSettleMenuItems,
+    canOperateThread,
+    canChange,
     canContinueElsewhere,
     canMoveWorkspace,
     canTurnIntoProject,
@@ -2141,6 +2166,11 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   ]);
   const handleMenuAction = useCallback(
     ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
+      const priority = priorityFromAction(nativeEvent.event);
+      if (priority !== undefined) {
+        void changePriority(thread.id, priority);
+        return;
+      }
       if (nativeEvent.event === "select") {
         onStartMultiSelect?.(thread);
         return;
@@ -2244,6 +2274,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       handleUnpin,
       handleUnsettle,
       handleUnsnooze,
+      changePriority,
       markThreadUnread,
       setCustomSnoozeOpen,
       snoozePresets,
@@ -2374,6 +2405,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const rowItemContent: ThreadRowItemContent = {
     environmentId: thread.environmentId,
     title: thread.title,
+    priorityBadge: props.preview ? null : <ThreadPriorityBadge thread={thread} />,
     titleClassName: cn(
       "text-base",
       !recede && "font-t3-medium",
@@ -2785,6 +2817,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
               ) : null}
             </>
           )}
+          {props.preview ? null : <ThreadPriorityBadge thread={thread} />}
           <View className="min-w-0 flex-1">
             <Text
               className={cn(
@@ -2973,6 +3006,7 @@ export function useThreadRowMetrics() {
 
 /** What a thread row shows for each layout item, so the list and the settings preview match. */
 export interface ThreadRowItemContent {
+  readonly priorityBadge?: ReactNode;
   readonly environmentId: EnvironmentId;
   readonly title: string;
   readonly titleClassName: string;
@@ -3058,6 +3092,7 @@ export function threadRowItemNode(
           numberOfLines={token.form === "truncate" ? 1 : 2}
           onTextLayout={metrics.onTitleTextLayout}
         >
+          {content.priorityBadge}
           {content.title}
         </Text>
       );

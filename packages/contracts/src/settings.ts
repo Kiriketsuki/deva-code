@@ -1,4 +1,9 @@
 import {
+  DEFAULT_QUOTA_CRUNCH_POLICY,
+  ProviderFallbackChain,
+  QuotaCrunchPolicy,
+} from "./priorityQuotaScheduler.ts";
+import {
   AuthOrchestrationOperateScope,
   AuthAccessWriteScope,
   AuthSettingsWriteScope,
@@ -13,6 +18,7 @@ import * as SchemaGetter from "effect/SchemaGetter";
 import * as Struct from "effect/Struct";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import {
+  ForwardCompatibleArray,
   ForwardCompatibleNullable,
   CliArgsString,
   ForwardCompatibleOptional,
@@ -1375,6 +1381,12 @@ export const ThreadCustomRoles = Schema.Array(Schema.Unknown).pipe(
 );
 
 export const ServerSettings = Schema.Struct({
+  quotaCrunchPolicy: QuotaCrunchPolicy.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_QUOTA_CRUNCH_POLICY)),
+  ),
+  providerFallbackChains: ForwardCompatibleArray(ProviderFallbackChain).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -2184,6 +2196,8 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  quotaCrunchPolicy: Schema.optionalKey(QuotaCrunchPolicy),
+  providerFallbackChains: Schema.optionalKey(ForwardCompatibleArray(ProviderFallbackChain)),
   rememberCodexMcpToolApproval: Schema.optionalKey(CodexMcpToolApproval),
   revokeCodexMcpToolApprovals: Schema.optionalKey(Schema.Array(CodexMcpToolApproval)),
   setModelFavorites: Schema.optionalKey(

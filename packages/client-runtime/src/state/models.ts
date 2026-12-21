@@ -123,6 +123,7 @@ export interface ThreadRuntimeSummary {
   readonly providerName: string | null;
   readonly lastError: string | null;
   readonly lastErrorClass?: OrchestrationV2ProviderFailureClass | null;
+  readonly lastErrorQuotaKind?: OrchestrationV2ThreadShell["lastErrorQuotaKind"];
   readonly lastErrorCode?: string | null;
   /** The record `lastError` came from, with its change time so a repeated failure differs. */
   readonly lastErrorSource?: string | null;
@@ -248,6 +249,7 @@ export interface EnvironmentThreadShell {
   readonly pinOrderKey: string | null;
   readonly activeOrderKey: string | null;
   readonly activeOrderAt?: string | null;
+  readonly priority?: OrchestrationV2ThreadShell["priority"];
   readonly group?: OrchestrationV2ThreadShell["group"];
   readonly toolOverrides?: OrchestrationV2ThreadShell["toolOverrides"];
   readonly constitutionSummary?: OrchestrationV2ThreadShell["constitutionSummary"];
@@ -319,6 +321,7 @@ export function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeS
     providerName: null,
     lastError: thread.lastError ?? null,
     lastErrorClass: thread.lastErrorClass ?? null,
+    lastErrorQuotaKind: thread.lastErrorQuotaKind ?? null,
     lastErrorCode: thread.lastErrorCode ?? null,
     usageLimitResetAt: thread.usageLimitResetAt ?? null,
     updatedAt: iso(thread.updatedAt),
@@ -443,6 +446,7 @@ export function presentThreadShell(
     ...(thread.activeOrderAt === undefined
       ? {}
       : { activeOrderAt: nullableIso(thread.activeOrderAt) }),
+    ...(thread.priority === undefined ? {} : { priority: thread.priority }),
     ...(thread.group ? { group: thread.group } : {}),
     ...(thread.toolOverrides ? { toolOverrides: thread.toolOverrides } : {}),
     ...(thread.constitutionSummary ? { constitutionSummary: thread.constitutionSummary } : {}),

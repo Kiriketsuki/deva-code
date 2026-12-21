@@ -16,6 +16,10 @@ import { SvgXml } from "react-native-svg";
 
 import { ProjectIconGlyphView } from "../../components/ProjectFavicon";
 import { AppText, AppTextInput } from "../../components/ui/AppText";
+import { canNestThreadGroup } from "@deva/client-runtime/state/thread-topology";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { Menu } from "../../components/ui/Menu";
+import { environmentThreadShells } from "../../state/threads";
 import { Button } from "../../components/ui/Button";
 import { FitSheet } from "../../components/ui/FitSheet";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
@@ -68,7 +72,18 @@ export function ThreadGroupEditSheet({ route }: StaticScreenProps<ThreadGroup>) 
   const m = useMessages();
   const [draft, setDraft] = useState(() => threadGroupDraft(group));
   const [search, setSearch] = useState("");
-  const next = editedThreadGroup(draft);
+  const groups = useAtomValue(environmentThreadShells.listedThreadGroupsAtom);
+  // The server checks depth and cycles too. This list offers only parents it accepts.
+  const parents = groups.filter(
+    (candidate) => candidate.id !== group.id && canNestThreadGroup(group.id, candidate.id, groups),
+  );
+  const parent = groups.find((candidate) => candidate.id === draft.parentGroupId);
+  const invalidParent =
+    draft.parentGroupId !== draft.originalParentGroupId &&
+    draft.parentGroupId !== null &&
+    !parents.some((candidate) => candidate.id === draft.parentGroupId);
+  const next = invalidParent ? null : editedThreadGroup(draft);
+  const parentLabel = parent?.name ?? draft.parentGroupId ?? gt`No parent`;
   const modes = [
     { value: "lucide", label: gt`Icon` },
     { value: "emoji", label: gt`Emoji` },
@@ -121,6 +136,38 @@ export function ThreadGroupEditSheet({ route }: StaticScreenProps<ThreadGroup>) 
           onChangeText={(name) => setDraft({ ...draft, name })}
         />
       </View>
+      {parents.length > 0 || draft.parentGroupId ? (
+        <Menu
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel={gt`Parent group: ${{ name: parentLabel }}`}
+          actions={[{ id: "", name: gt`No parent` }, ...parents].map((candidate) => ({
+            id: "parent:" + candidate.id,
+            title: candidate.name,
+            state: candidate.id === (draft.parentGroupId ?? "") ? "on" : "off",
+          }))}
+          onPressAction={({ nativeEvent }) => {
+            const id = nativeEvent.event.slice("parent:".length);
+            if (!id || parents.some((candidate) => candidate.id === id))
+              setDraft({ ...draft, parentGroupId: id || null });
+          }}
+        >
+          <View className="min-h-12 flex-row items-center gap-3 rounded-xl bg-subtle px-4">
+            <AppText className="text-base text-foreground">{gt`Parent group`}</AppText>
+            <AppText
+              className="flex-1 text-right text-base text-foreground-muted"
+              numberOfLines={1}
+            >
+              {parentLabel}
+            </AppText>
+            <SymbolView
+              name="chevron.down"
+              size={14}
+              tintColorClassName="accent-foreground-muted"
+            />
+          </View>
+        </Menu>
+      ) : null}
       <SegmentedControl
         options={modes}
         selected={draft.mode}

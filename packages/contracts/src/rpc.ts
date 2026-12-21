@@ -10,6 +10,14 @@ import {
   DecisionEngineStatusResult,
 } from "./decisionEngine.ts";
 import {
+  PriorityQuotaError,
+  PriorityQuotaStateSnapshot,
+  PriorityQuotaGetStateInput,
+  PriorityQuotaSetGroupPriorityInput,
+  PriorityQuotaApplyRerouteInput,
+  PriorityQuotaDismissRerouteInput,
+} from "./priorityQuotaScheduler.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -840,6 +848,11 @@ export const WS_METHODS = {
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
+  priorityQuotaGetState: "priorityQuota.getState",
+  priorityQuotaSubscribe: "priorityQuota.subscribe",
+  priorityQuotaSetGroupPriority: "priorityQuota.setGroupPriority",
+  priorityQuotaApplyReroute: "priorityQuota.applyReroute",
+  priorityQuotaDismissReroute: "priorityQuota.dismissReroute",
   coordinatorQueuesSubscribe: "coordinatorQueues.subscribe",
   coordinatorQueuesGet: "coordinatorQueues.get",
   coordinatorQueuesResolveNeedsYou: "coordinatorQueues.resolveNeedsYou",
@@ -3006,6 +3019,37 @@ const WsCoordinatorQueuesSubscribeRpc = Rpc.make(WS_METHODS.coordinatorQueuesSub
   stream: true,
 });
 
+const WsPriorityQuotaGetStateRpc = Rpc.make(WS_METHODS.priorityQuotaGetState, {
+  payload: PriorityQuotaGetStateInput,
+  success: PriorityQuotaStateSnapshot,
+  error: Schema.Union([PriorityQuotaError, EnvironmentAuthorizationError]),
+});
+
+const WsPriorityQuotaSubscribeRpc = Rpc.make(WS_METHODS.priorityQuotaSubscribe, {
+  payload: PriorityQuotaGetStateInput,
+  success: PriorityQuotaStateSnapshot,
+  error: Schema.Union([PriorityQuotaError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsPriorityQuotaSetGroupPriorityRpc = Rpc.make(WS_METHODS.priorityQuotaSetGroupPriority, {
+  payload: PriorityQuotaSetGroupPriorityInput,
+  success: PriorityQuotaStateSnapshot,
+  error: Schema.Union([PriorityQuotaError, EnvironmentAuthorizationError]),
+});
+
+const WsPriorityQuotaApplyRerouteRpc = Rpc.make(WS_METHODS.priorityQuotaApplyReroute, {
+  payload: PriorityQuotaApplyRerouteInput,
+  success: PriorityQuotaStateSnapshot,
+  error: Schema.Union([PriorityQuotaError, EnvironmentAuthorizationError]),
+});
+
+const WsPriorityQuotaDismissRerouteRpc = Rpc.make(WS_METHODS.priorityQuotaDismissReroute, {
+  payload: PriorityQuotaDismissRerouteInput,
+  success: PriorityQuotaStateSnapshot,
+  error: Schema.Union([PriorityQuotaError, EnvironmentAuthorizationError]),
+});
+
 const WsCoordinatorQueuesGetRpc = Rpc.make(WS_METHODS.coordinatorQueuesGet, {
   payload: CoordinatorQueuesQueryInput,
   success: CoordinatorQueueSnapshot,
@@ -3383,6 +3427,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,
   WsCoordinatorQueuesSubscribeRpc,
+  WsPriorityQuotaGetStateRpc,
+  WsPriorityQuotaSubscribeRpc,
+  WsPriorityQuotaSetGroupPriorityRpc,
+  WsPriorityQuotaApplyRerouteRpc,
+  WsPriorityQuotaDismissRerouteRpc,
   WsCoordinatorQueuesGetRpc,
   WsCoordinatorQueuesResolveNeedsYouRpc,
   WsCoordinatorQueuesDismissNeedsYouRpc,

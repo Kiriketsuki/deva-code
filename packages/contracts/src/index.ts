@@ -1,5 +1,6 @@
 export * from "./baseSchemas.ts";
 export * from "./decisionEngine.ts";
+export * from "./priorityQuotaScheduler.ts";
 export * from "./canonicalDigest.ts";
 export * from "./assistantCitations.ts";
 export * from "./composerContext.ts";
