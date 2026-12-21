@@ -39,10 +39,11 @@ export function GovernancePendingMergeCard({
     setError(null);
     try {
       await actOnMainMerge(registry, environmentId, approval, action, governance, constitution);
-      registry.refresh(pending);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : gt`Could not complete the merge request.`);
     }
+    // A failed action can mean the request expired, so the list reloads either way.
+    registry.refresh(pending);
     setBusy(false);
   };
   if (!canList) return null;

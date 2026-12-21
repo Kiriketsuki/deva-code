@@ -18,6 +18,7 @@ import {
   type GovernanceMergeAuthorizeResult,
   GovernanceMergeDeniedError,
   type GovernanceMergeExecuteInput,
+  GovernanceMergeNotReadyError,
   type GovernanceMergeExecuteResult,
   type GovernanceMergeRevertInput,
   type GovernanceMergeRevertResult,
@@ -422,19 +423,25 @@ const make = Effect.gen(function* () {
     facts: GovernanceThreadFacts | null,
   ) {
     const base = { baseBranchClass: "main" as const };
+    const ready = (result: GovernanceMergeAuthorizeResult) => ({
+      result,
+      notReadyReasons: [] as ReadonlyArray<string>,
+    });
     if (actor.kind === "user") {
-      return {
+      return ready({
         decision: "allowed",
         reasons: ["The user merges."],
         cappingOwnerThreadIds: [],
         ...base,
-      } as const;
+      });
     }
     const { canMerge } = yield* authority(constitution);
     if (constitution.threadRole !== "owner" || !canMerge) {
-      return denied(
-        [`Only an Owner with a main-branch merge policy can merge into ${pr.baseRef}.`],
-        base,
+      return ready(
+        denied(
+          [`Only an Owner with a main-branch merge policy can merge into ${pr.baseRef}.`],
+          base,
+        ),
       );
     }
     const result = yield* gate.evaluate({
@@ -443,15 +450,18 @@ const make = Effect.gen(function* () {
       pr,
       authorFamilies: facts ? authorFamiliesOf(facts) : ["unknown"],
     });
-    return result.passed
-      ? ({
-          decision: "allowed",
-          reasons: ["The pull request meets the Owner’s main merge policy."],
-          cappingOwnerThreadIds: [],
-          invariantResults: result.invariantResults,
-          ...base,
-        } as const)
-      : denied(result.reasons, { ...base, invariantResults: result.invariantResults });
+    return {
+      result: result.passed
+        ? ({
+            decision: "allowed",
+            reasons: ["The pull request meets the Owner’s main merge policy."],
+            cappingOwnerThreadIds: [],
+            invariantResults: result.invariantResults,
+            ...base,
+          } as const)
+        : denied(result.reasons, { ...base, invariantResults: result.invariantResults }),
+      notReadyReasons: result.notReadyReasons,
+    };
   });
 
   const paused = settings.getSettings.pipe(
@@ -460,14 +470,49 @@ const make = Effect.gen(function* () {
   );
   const overrideReason = "Authorized by explicit human merge override for this turn.";
   const pauseReason = "The global kill switch has paused main merges.";
+
+  /**
+   * A merged or closed pull request cannot use an approval, so its open requests expire. Only a
+   * request created at or before `readAt` expires. A later request can follow a reopen that the
+   * stale read did not see. The event tells each client to withdraw the request card.
+   */
+  const expireClosedApprovals = Effect.fn("ThreadGovernanceService.expireClosedApprovals")(
+    function* (actor: GovernanceActor, pr: GovernancePullRequest, readAt: string) {
+      const open = yield* readApprovals({ prUrl: pr.prUrl }).pipe(
+        Effect.map((rows) =>
+          rows.filter(
+            (row) =>
+              (row.status === "pending" || row.status === "approved") && row.createdAt <= readAt,
+          ),
+        ),
+      );
+      for (const row of open) {
+        const rows = yield* sql<{ readonly id: string }>`
+          UPDATE governance_merge_approvals SET status='expired'
+          WHERE id=${row.id} AND status IN ('pending','approved') AND created_at <= ${readAt}
+          RETURNING id
+        `.pipe(Effect.mapError(opError("governance.expireApproval")));
+        if (rows.length === 0) continue;
+        // Old clients decode this event type, and the reason names the new status.
+        yield* mergeEvent("governance.merge.approval_decided", actor, row, ["expired"], {
+          approvalId: row.id,
+          baseRef: row.baseRef,
+        });
+      }
+    },
+  );
   const evaluateAuthorization = Effect.fn("ThreadGovernanceService.evaluateAuthorization")(
     function* (
       actor: GovernanceActor,
       rawInput: GovernanceMergeAuthorizeInput,
       enforcePolicy = false,
+      auditActor: GovernanceActor = actor,
     ) {
       const input = { ...rawInput, prUrl: canonicalPullRequestUrl(rawInput.prUrl) };
       yield* checkActorThread(actor, input.threadId);
+      // The facts come first, so an override that appears during the forge read cannot apply.
+      const facts = actor.kind === "agent" ? yield* directory.read(input.threadId) : null;
+      const readAt = yield* nowIso;
       // The server reads the PR itself. It never trusts the base or head the caller names.
       const read = yield* forge.readPullRequest(input.prUrl).pipe(Effect.option);
       if (Option.isNone(read)) {
@@ -477,7 +522,10 @@ const make = Effect.gen(function* () {
         };
       }
       const pr = read.value;
-      if (pr.state !== "open") return { pr, result: denied(["The pull request is not open."]) };
+      if (pr.state !== "open") {
+        yield* expireClosedApprovals(auditActor, pr, readAt);
+        return { pr, result: denied(["The pull request is not open."]) };
+      }
       if (pr.headSha !== input.headSha) {
         return {
           pr,
@@ -491,7 +539,6 @@ const make = Effect.gen(function* () {
       const isPaused = yield* paused;
       if (baseClass === "main" && isPaused)
         return { pr, result: denied([pauseReason], { baseBranchClass: baseClass }) };
-      const facts = actor.kind === "agent" ? yield* directory.read(input.threadId) : null;
       if (!isPaused && !enforcePolicy && facts?.activeTurnHumanMergeOverride) {
         return {
           pr,
@@ -503,11 +550,12 @@ const make = Effect.gen(function* () {
           } satisfies GovernanceMergeAuthorizeResult,
         };
       }
-      const result =
-        baseClass === "main"
-          ? yield* authorizeMain(actor, input, pr, constitution, facts)
-          : yield* authorizeIntegration(actor, input, pr, constitution);
-      return { pr, result, constitution };
+      if (baseClass !== "main") {
+        const result = yield* authorizeIntegration(actor, input, pr, constitution);
+        return { pr, result, constitution };
+      }
+      const main = yield* authorizeMain(actor, input, pr, constitution, facts);
+      return { pr, result: main.result, constitution, notReadyReasons: main.notReadyReasons };
     },
   );
 
@@ -566,7 +614,9 @@ const make = Effect.gen(function* () {
         reasons: ["The approval is not approved for this thread, pull request, and head."],
       });
     }
+    const readAt = yield* nowIso;
     const pr = yield* forge.readPullRequest(input.prUrl);
+    if (pr.state !== "open") yield* expireClosedApprovals(actor, pr, readAt);
     const baseClass = yield* classifyBase(pr);
     if (
       pr.state !== "open" ||
@@ -637,14 +687,26 @@ const make = Effect.gen(function* () {
       return yield* executeWithApproval(actor, input, input.approvalId);
     }
     const enforcePolicy = actor.kind === "user" && input.enforceOwnerPolicy === true;
-    const { pr, result, constitution } = yield* evaluateAuthorization(
+    // One call runs one evaluation on one PR read. The caller retries a not-ready refusal.
+    // The policy actor applies the Owner policy, and the real actor stays the audit actor.
+    const evaluation = yield* evaluateAuthorization(
       enforcePolicy ? { kind: "agent", threadId: input.threadId } : actor,
       {
         ...input,
         baseRef: "unused",
       },
       enforcePolicy,
+      actor,
     );
+    const { pr, result, constitution } = evaluation;
+    // No approval can repair GitHub state, so the refusal opens none and stays retryable.
+    if (result.decision === "denied" && evaluation.notReadyReasons?.length) {
+      return yield* new GovernanceMergeNotReadyError({
+        threadId: input.threadId,
+        prUrl: input.prUrl,
+        reasons: result.reasons,
+      });
+    }
     if (result.decision === "approval_required" && result.approvalId !== undefined) {
       return yield* new GovernanceApprovalRequiredError({
         threadId: input.threadId,

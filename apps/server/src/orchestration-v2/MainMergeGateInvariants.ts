@@ -11,6 +11,35 @@ import type {
   GovernanceTestMetrics,
 } from "./GovernanceForgeGateway.ts";
 
+/**
+ * A gate result with its failure class. A failure marked `notReady` waits on GitHub state that no
+ * human approval can repair, so the server opens no approval for it. Every other failure is a
+ * policy failure that a person can waive.
+ */
+export interface GateInvariantResult extends MainMergeInvariantResult {
+  readonly notReady?: true;
+}
+
+/**
+ * GitHub `mergeable_state` values that block the merge on GitHub itself. `unknown` means GitHub
+ * still computes mergeability, `behind` and `dirty` need a branch update, and `blocked` waits on
+ * branch protection. GitHub refuses the merge in each case, so an approval cannot help.
+ * `unstable`, `has_hooks` and `draft` stay policy failures.
+ */
+const NOT_READY_MERGEABLE_STATES: ReadonlySet<string> = new Set([
+  "unknown",
+  "behind",
+  "blocked",
+  "dirty",
+]);
+
+const notReady = (invariant: MainMergeInvariant, reason: string): GateInvariantResult => ({
+  invariant,
+  passed: false,
+  reason,
+  notReady: true,
+});
+
 const pass = (invariant: MainMergeInvariant, reason: string): MainMergeInvariantResult => ({
   invariant,
   passed: true,
@@ -129,18 +158,21 @@ export function summarizeChecks(checks: ReadonlyArray<GovernanceCheck>) {
 export function evaluateCurrentChecks(
   checks: ReadonlyArray<GovernanceCheck>,
   required: ReadonlyArray<string>,
-) {
+): GateInvariantResult {
   const invariant = "first_run_green_checks";
   const { runs, statuses } = currentChecks(checks);
   if (!runs.length) return fail(invariant, "GitHub has reported no CI checks for this commit.");
   for (const name of required)
     if (!runs.some((run) => run.name === name))
       return fail(invariant, `Required check ${name} has not run on this commit.`);
-  for (const check of [...runs, ...statuses]) {
-    if (check.status !== "completed" || check.conclusion === "pending")
-      return fail(invariant, `Check ${check.name} is still pending.`);
-    if (!passesCheck(check)) return fail(invariant, `Check ${check.name} did not pass.`);
-  }
+  const current = [...runs, ...statuses];
+  const isPending = (check: GovernanceCheck) =>
+    check.status !== "completed" || check.conclusion === "pending";
+  // A finished red check is a policy failure, so it wins over a check that still runs.
+  const failed = current.find((check) => !isPending(check) && !passesCheck(check));
+  if (failed) return fail(invariant, `Check ${failed.name} did not pass.`);
+  const pending = current.find(isPending);
+  if (pending) return notReady(invariant, `Check ${pending.name} is still pending.`);
   return pass(invariant, `All ${runs.length} checks passed.`);
 }
 
@@ -149,7 +181,7 @@ export function evaluateFirstRunGreenChecks(input: {
   readonly checks: ReadonlyArray<GovernanceCheck>;
   readonly requiredCheckNames: ReadonlyArray<string>;
   readonly allowedAppIds: ReadonlyArray<number>;
-}): MainMergeInvariantResult {
+}): GateInvariantResult {
   const invariant = "first_run_green_checks";
   if (input.allowedAppIds.length === 0) {
     return fail(invariant, "No trusted GitHub app is configured to verify CI checks.");
@@ -158,6 +190,7 @@ export function evaluateFirstRunGreenChecks(input: {
     return fail(invariant, "The base branch requires no status checks.");
   }
   const allowed = new Set(input.allowedAppIds);
+  let pendingName: string | null = null;
   for (const name of input.requiredCheckNames) {
     const named = input.checks.filter((check) => check.name === name);
     const spoofed = named.filter(
@@ -170,12 +203,18 @@ export function evaluateFirstRunGreenChecks(input: {
     const runs = named.toSorted((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? ""));
     if (runs.length === 0)
       return fail(invariant, `Required check ${name} has not run on this commit.`);
-    if (runs[0]!.conclusion !== "success") {
+    const done = (run: GovernanceCheck) => run.status === "completed";
+    if (done(runs[0]!) && runs[0]!.conclusion !== "success") {
       return fail(invariant, `The first run of check ${name} did not pass.`);
     }
-    if (runs.some((run) => run.status !== "completed" || run.conclusion !== "success")) {
+    if (runs.some((run) => done(run) && run.conclusion !== "success")) {
       return fail(invariant, `A run of check ${name} did not pass.`);
     }
+    // A run that still goes cannot hide a red run, because every finished run passed above.
+    if (pendingName === null && !runs.every(done)) pendingName = name;
+  }
+  if (pendingName !== null) {
+    return notReady(invariant, `A run of check ${pendingName} is still pending.`);
   }
   return pass(
     invariant,
@@ -300,7 +339,7 @@ export function evaluateHygiene(input: {
   readonly requireCleanMergeable?: boolean;
   readonly mergesToday: number;
   readonly maxAutoMergesPerDay: number | null;
-}): MainMergeInvariantResult {
+}): GateInvariantResult {
   const invariant = "pr_hygiene";
   const changedLines = input.pr.additions + input.pr.deletions;
   if (input.pr.state !== "open") return fail(invariant, "The pull request is not open.");
@@ -310,10 +349,10 @@ export function evaluateHygiene(input: {
       input.pr.mergeableState !== "clean" &&
       !(input.autonomous && input.pr.mergeableState === "has_hooks")
     ) {
-      return fail(
-        invariant,
-        `GitHub does not mark this PR ready to merge (${input.pr.mergeableState}).`,
-      );
+      const reason = `GitHub does not mark this PR ready to merge (${input.pr.mergeableState}).`;
+      return NOT_READY_MERGEABLE_STATES.has(input.pr.mergeableState)
+        ? notReady(invariant, reason)
+        : fail(invariant, reason);
     }
   }
   if (!input.autonomous && input.pr.openReviewThreads > 0) {

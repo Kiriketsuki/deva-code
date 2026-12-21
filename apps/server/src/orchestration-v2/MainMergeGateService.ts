@@ -34,6 +34,7 @@ import {
   evaluateHygiene,
   evaluateProtectedPaths,
   evaluateTestRatchet,
+  type GateInvariantResult,
   packageScriptsChanged,
 } from "./MainMergeGateInvariants.ts";
 
@@ -50,6 +51,12 @@ export interface MainMergeGateResult {
   readonly reasons: ReadonlyArray<string>;
   readonly invariantResults: ReadonlyArray<MainMergeInvariantResult>;
   readonly diffHash: string | null;
+  /**
+   * The failure reasons when every failure waits on GitHub state, such as mergeability that GitHub
+   * still computes or a check that still runs. No approval can repair them. Empty when the gate
+   * passed or when any failure is a policy failure, because a person can waive that one.
+   */
+  readonly notReadyReasons: ReadonlyArray<string>;
 }
 
 /**
@@ -104,6 +111,19 @@ const failed = (invariant: MainMergeInvariant, reason: string): MainMergeInvaria
   passed: false,
   reason,
 });
+
+const SKIPPED_REVIEW_REASON = "The review did not run because another check failed.";
+
+/**
+ * Policy wins. The refusal is not ready only when every failure waits on GitHub. The skipped
+ * review counts as not ready only when every other failure is not ready.
+ */
+const notReadyReasonsOf = (results: ReadonlyArray<GateInvariantResult>) => {
+  const failures = results.filter((result) => !result.passed);
+  const others = failures.filter((result) => result.reason !== SKIPPED_REVIEW_REASON);
+  const waits = others.length > 0 && others.every((result) => result.notReady === true);
+  return waits ? failures.map((result) => result.reason) : [];
+};
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -358,6 +378,7 @@ const make = Effect.gen(function* () {
         reasons: [reason],
         invariantResults: failAll(reason),
         diffHash: null,
+        notReadyReasons: [],
       };
     }
     // The kill switch pauses merges first. It leaves every grant as it is.
@@ -368,6 +389,7 @@ const make = Effect.gen(function* () {
         reasons: [reason],
         invariantResults: failAll(reason),
         diffHash: null,
+        notReadyReasons: [],
       };
     }
     const grant = input.grant;
@@ -378,6 +400,7 @@ const make = Effect.gen(function* () {
         reasons: [reason],
         invariantResults: failAll(reason),
         diffHash: null,
+        notReadyReasons: [],
       };
     }
     const auto = grant.preset === "autonomous";
@@ -398,6 +421,7 @@ const make = Effect.gen(function* () {
         reasons: [reason],
         invariantResults: failAll(reason),
         diffHash: null,
+        notReadyReasons: [],
       };
     }
     const diffHash = computeDiffHash(files.success);
@@ -430,14 +454,22 @@ const make = Effect.gen(function* () {
         )
       : checks.passed && paths.passed && ratchet.passed && hygiene.passed
         ? yield* reviewInvariant(input, files.success, diffHash)
-        : failed("independent_gate_review", "The review did not run because another check failed.");
-    const invariantResults = [checks, paths, ratchet, review, hygiene];
-    const reasons = invariantResults.filter((result) => !result.passed).map((r) => r.reason);
+        : failed("independent_gate_review", SKIPPED_REVIEW_REASON);
+    const classified: ReadonlyArray<GateInvariantResult> = [
+      checks,
+      paths,
+      ratchet,
+      review,
+      hygiene,
+    ];
+    const reasons = classified.filter((result) => !result.passed).map((r) => r.reason);
     return {
       passed: reasons.length === 0,
       reasons,
-      invariantResults,
+      // The class marker is internal. The wire result keeps the contract shape.
+      invariantResults: classified.map(({ notReady: _notReady, ...result }) => result),
       diffHash: needFiles ? diffHash : null,
+      notReadyReasons: notReadyReasonsOf(classified),
     };
   });
 

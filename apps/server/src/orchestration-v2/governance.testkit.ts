@@ -41,6 +41,9 @@ export interface FakeForge {
   failureDetail?: string;
   merges: Array<{ readonly prUrl: string; readonly headSha: string }>;
   reverts: Array<string>;
+  prReads: number;
+  /** Runs after each pull request read, to model a change that lands while the gate works. */
+  afterRead?: Effect.Effect<void> | undefined;
 }
 
 export interface FakeReviewer {
@@ -100,6 +103,7 @@ export const makeFakeForge = (): FakeForge => ({
   fail: new Set(),
   merges: [],
   reverts: [],
+  prReads: 0,
 });
 
 export const makeFakeReviewer = (): FakeReviewer => ({
@@ -122,9 +126,12 @@ const fakeForgeLayer = (forge: FakeForge) => {
     GovernanceForgeGateway,
     GovernanceForgeGateway.of({
       readPullRequest: (prUrl) =>
-        forge.fail.has("readPullRequest")
-          ? forgeError("readPullRequest")
-          : Effect.succeed({ ...forge.pr, prUrl }),
+        Effect.suspend(() => {
+          if (forge.fail.has("readPullRequest")) return forgeError("readPullRequest");
+          forge.prReads += 1;
+          const read = { ...forge.pr, prUrl };
+          return (forge.afterRead ?? Effect.void).pipe(Effect.as(read));
+        }),
       listChangedFiles: () =>
         forge.fail.has("listChangedFiles")
           ? forgeError("listChangedFiles")

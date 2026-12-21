@@ -241,11 +241,13 @@ export function governanceFailure(error: GovernanceError) {
       ? new OrchestratorMcpFailure({ code: "orchestration_error", message })
       : unavailable();
   }
-  return new OrchestratorMcpFailure({
-    code:
-      error._tag === "GovernanceApprovalRequiredError" ? "invalid_request" : "capability_denied",
-    message: error.message,
-  });
+  const code =
+    error._tag === "GovernanceApprovalRequiredError"
+      ? "invalid_request"
+      : error._tag === "GovernanceMergeNotReadyError"
+        ? "not_ready"
+        : "capability_denied";
+  return new OrchestratorMcpFailure({ code, message: error.message });
 }
 
 /** The settings custom role a constitution names, so MCP output matches the provider header. */
