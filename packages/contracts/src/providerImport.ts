@@ -13,7 +13,10 @@ export const ProviderImportPreviewInput = Schema.Struct({
 });
 export type ProviderImportPreviewInput = typeof ProviderImportPreviewInput.Type;
 
-export const ProviderImportCandidateKind = Schema.Literals(["providerInstance", "usageLimitSource"]);
+export const ProviderImportCandidateKind = Schema.Literals([
+  "providerInstance",
+  "usageLimitSource",
+]);
 export type ProviderImportCandidateKind = typeof ProviderImportCandidateKind.Type;
 
 /**
