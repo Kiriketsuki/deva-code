@@ -19,7 +19,7 @@ import {
   type FakeForge,
   type FakeReviewer,
 } from "./governance.testkit.ts";
-import { globToRegExp, matchesProtectedPath } from "./MainMergeGateInvariants.ts";
+import { globToRegExp, matchesProtectedPath, summarizeChecks } from "./MainMergeGateInvariants.ts";
 import { MainMergeGateService } from "./MainMergeGateService.ts";
 
 const STAMP = { updatedAt: "2026-12-19T00:00:00.000Z", updatedBy: "user" };
@@ -684,6 +684,14 @@ describe("Autonomous", () => {
           assert.match(result.reasons[0]!, /check/i);
           assert.isTrue((yield* evaluateMix({ requireChecksPassing: false })).passed);
         }
+        assert.deepStrictEqual(summarizeChecks([failed, status]), {
+          checksPassed: 0,
+          checksTotal: 1,
+        });
+        assert.deepStrictEqual(summarizeChecks([success, { ...status, conclusion: "failure" }]), {
+          checksPassed: 1,
+          checksTotal: 2,
+        });
         forge.pr = { ...forge.pr, state: "closed" };
         assert.isFalse(
           (yield* evaluateMix({ requireChecksPassing: false, requireCleanMergeable: false }))

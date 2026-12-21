@@ -691,8 +691,8 @@ describe("human main merge approval", () => {
           pending.map((row) => row.headSha),
           [headSha],
         );
-        assert.strictEqual(pending[0]?.mainRequest?.checksPassed, headSha === HEAD_SHA ? 1 : 0);
-        assert.strictEqual(pending[0]?.mainRequest?.checksTotal, forge.checks.length);
+        assert.strictEqual(pending[0]?.mainRequest?.checksPassed, 0);
+        assert.strictEqual(pending[0]?.mainRequest?.checksTotal, headSha === HEAD_SHA ? 1 : 0);
         forge.checks = [status];
       }
       const expired = yield* service.listApprovals({ threadId: OWNER, status: "expired" });

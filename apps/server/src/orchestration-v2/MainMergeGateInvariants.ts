@@ -119,11 +119,10 @@ function currentChecks(checks: ReadonlyArray<GovernanceCheck>) {
 
 export function summarizeChecks(checks: ReadonlyArray<GovernanceCheck>) {
   const { runs, statuses } = currentChecks(checks);
+  const failingStatuses = statuses.filter((check) => !passesCheck(check));
   return {
-    checksPassed: runs.length
-      ? runs.filter(passesCheck).length + statuses.filter(passesCheck).length
-      : 0,
-    checksTotal: runs.length + statuses.length,
+    checksPassed: runs.filter(passesCheck).length,
+    checksTotal: runs.length + failingStatuses.length,
   };
 }
 
@@ -142,7 +141,7 @@ export function evaluateCurrentChecks(
       return fail(invariant, `Check ${check.name} is still pending.`);
     if (!passesCheck(check)) return fail(invariant, `Check ${check.name} did not pass.`);
   }
-  return pass(invariant, `All ${runs.length + statuses.length} checks passed.`);
+  return pass(invariant, `All ${runs.length} checks passed.`);
 }
 
 /** Every required check must have only green runs from an allowlisted app. A rerun cannot hide a red first run. */

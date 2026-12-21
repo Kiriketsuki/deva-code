@@ -1992,7 +1992,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       }
                       // Text alone would paste chips with no attachment behind them.
                       void writeTextToClipboard(
-                        failedText,
+                        sendSnapshot.allowMergeOverride ? `/allow-merge ${failedText}` : failedText,
                         {
                           target: "failed message",
                           unavailableMessage: msg(
