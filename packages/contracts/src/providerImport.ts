@@ -97,7 +97,7 @@ export class ProviderImportError extends Schema.TaggedError<ProviderImportError>
   override get message(): string {
     switch (this.reason) {
       case "invalidDirectory":
-        return `The import directory must be an absolute path: ${this.directory}.`;
+        return `The T3 Code data directory is a link or sits behind one: ${this.directory}.`;
       case "sameDirectory":
         return `The import directory is the data directory of this server: ${this.directory}.`;
       case "settingsNotFound":

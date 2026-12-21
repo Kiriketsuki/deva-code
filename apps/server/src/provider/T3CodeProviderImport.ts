@@ -34,8 +34,13 @@ import {
   type SettingsSecret,
 } from "../settingsSecrets.ts";
 import { BUILT_IN_DRIVERS } from "./builtInDrivers.ts";
-import { MAX_ENTRIES, onePerName, openSourceFiles } from "./T3CodeImportFiles.ts";
-import { hasMixedRows, isCanonicalSourceId } from "./T3CodeImportIds.ts";
+import {
+  MAX_ENTRIES_PER_KIND,
+  onePerName,
+  openSourceFiles,
+  type SlotOwner,
+} from "./T3CodeImportFiles.ts";
+import { hasDuplicateRows, isAllowedSourceId, isReservedId } from "./T3CodeImportIds.ts";
 
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeInstance = Schema.decodeUnknownExit(ProviderInstanceConfig);
@@ -106,6 +111,25 @@ function withSensitiveRestores(instance: ProviderInstanceConfig): ProviderInstan
   };
 }
 
+/** The secret slot names of `one`, saved or not. */
+function slotNames(one: ServerSettings): ReadonlyArray<string> {
+  const names: Array<string> = [];
+  mapSettingsSecrets(one, (secret) => {
+    names.push(secret.secretName);
+    return { value: secret.value, redacted: secret.redacted };
+  });
+  return names;
+}
+
+/** The slot names of the raw environment rows, for an entry that may not decode. */
+function rawEnvironmentSlots(id: string, record: Readonly<Record<string, unknown>>) {
+  const rows = Array.isArray(record.environment) ? record.environment : [];
+  return rows.flatMap((row: unknown) => {
+    const name = asRecord(row).name;
+    return typeof name === "string" ? [`provider-env-${encodeName(id)}-${encodeName(name)}`] : [];
+  });
+}
+
 /** The saved secrets of `one`: each one a redaction marker in the source settings. */
 function savedSecrets(one: ServerSettings): ReadonlyArray<SettingsSecret> {
   const wanted: Array<SettingsSecret> = [];
@@ -159,13 +183,18 @@ export const make = Effect.fn("T3CodeProviderImport.make")(function* (
     );
     const rawInstances = Object.entries(asRecord(file.providerInstances));
     const rawSources = Object.entries(asRecord(file.usageLimitSources));
-    if (rawInstances.length + rawSources.length > MAX_ENTRIES) {
+    if (rawInstances.length > MAX_ENTRIES_PER_KIND || rawSources.length > MAX_ENTRIES_PER_KIND) {
       return yield* new ProviderImportError({
         reason: "settingsUnreadable",
         directory: files.directory,
       });
     }
     const entries: Array<SourceEntry> = [];
+    // Every raw entry, valid or not, owns its slot names. A slot with two owners is refused.
+    const owners: Array<SlotOwner> = [];
+    const own = (owner: string, names: Iterable<string>) => {
+      for (const name of names) owners.push({ name, owner });
+    };
     for (const [id, raw] of rawInstances) {
       const decodedId = decodeInstanceId(id);
       const decoded = decodeInstance(raw);
@@ -173,12 +202,18 @@ export const make = Effect.fn("T3CodeProviderImport.make")(function* (
       const driver = typeof record.driver === "string" ? record.driver : "";
       const label = typeof record.displayName === "string" ? record.displayName : id;
       const names = { fieldPrefix: "", sourceKeyName: "" };
+      const owner = `providerInstance:${id}`;
+      own(owner, rawEnvironmentSlots(id, record));
+      if (Exit.isSuccess(decoded)) {
+        own(owner, slotNames(withEntries({ [id]: withSensitiveRestores(decoded.value) }, {})));
+      }
       // The id must decode to the identical key: a trimmed or changed id would name another slot.
       if (
         Exit.isFailure(decodedId) ||
         decodedId.value !== id ||
+        isReservedId(id) ||
         Exit.isFailure(decoded) ||
-        hasMixedRows(withSensitiveRestores(decoded.value))
+        hasDuplicateRows(decoded.value)
       ) {
         entries.push({
           candidate: candidateBase("providerInstance", id, label, driver),
@@ -209,7 +244,10 @@ export const make = Effect.fn("T3CodeProviderImport.make")(function* (
       const record = asRecord(raw);
       const kind = typeof record.kind === "string" ? record.kind : "";
       const label = typeof record.label === "string" ? record.label : id;
-      if (Exit.isFailure(decoded) || !isCanonicalSourceId(id)) {
+      const owner = `usageLimitSource:${id}`;
+      own(owner, [`usage-limit-source-${encodeName(id)}`]);
+      if (Exit.isSuccess(decoded)) own(owner, slotNames(withEntries({}, { [id]: decoded.value })));
+      if (Exit.isFailure(decoded) || !isAllowedSourceId(id)) {
         entries.push({
           candidate: candidateBase("usageLimitSource", id, label, kind),
           invalid: true,
@@ -234,13 +272,7 @@ export const make = Effect.fn("T3CodeProviderImport.make")(function* (
       });
     }
     yield* Effect.annotateCurrentSpan({ "import.entries": entries.length });
-    // Every slot name of the source decides which names are ambiguous without case.
-    const expected = new Set(
-      entries.flatMap((entry) =>
-        entry.one === undefined ? [] : savedSecrets(entry.one).map((secret) => secret.secretName),
-      ),
-    );
-    const secrets = yield* files.openSecrets(expected);
+    const secrets = yield* files.openSecrets(owners);
     return { files, entries, secrets };
   });
 

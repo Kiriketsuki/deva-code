@@ -7,7 +7,8 @@ import * as Path from "effect/Path";
 /** Caps on what one import reads. T3 Code writes files far below them. */
 export const MAX_SETTINGS_BYTES = 1024 * 1024;
 export const MAX_SECRET_BYTES = 64 * 1024;
-export const MAX_ENTRIES = 512;
+/** Per kind. It matches the most ids one apply request can select. */
+export const MAX_ENTRIES_PER_KIND = 256;
 
 // T3 Code names secret files with base64url text, the same scheme as Deva Code.
 const SECRET_NAME = /^[A-Za-z0-9_-]{1,512}$/;
@@ -24,8 +25,8 @@ export interface SecretFiles {
 export interface SourceFiles {
   readonly directory: string;
   readonly readSettings: Effect.Effect<string, ProviderImportError>;
-  /** Lists the secrets directory one time. `expected` holds every slot name of the source. */
-  readonly openSecrets: (expected: Iterable<string>) => Effect.Effect<SecretFiles>;
+  /** Lists the secrets directory one time. `expected` holds every slot of the source and its owner. */
+  readonly openSecrets: (expected: Iterable<SlotOwner>) => Effect.Effect<SecretFiles>;
 }
 
 const NO_SECRETS: SecretFiles = {
@@ -44,14 +45,30 @@ export const onePerName = <A>(
       : lookup(name).pipe(Effect.tap((value) => Effect.sync(() => results.set(name, value))));
 };
 
-/** Slot names that match another expected slot name when case is ignored. */
-const ambiguousNames = (expected: Iterable<string>): ReadonlySet<string> => {
-  const byFolded = new Map<string, Set<string>>();
-  for (const name of expected) {
+/** A secret slot name and the source entry that owns it. */
+export interface SlotOwner {
+  readonly name: string;
+  readonly owner: string;
+}
+
+/**
+ * Slot names with more than one owner, or with another spelling of the same name without case.
+ * A case-insensitive disk keeps such names in one file, so no owner can claim it.
+ */
+const ambiguousNames = (expected: Iterable<SlotOwner>): ReadonlySet<string> => {
+  const byFolded = new Map<string, { names: Set<string>; owners: Set<string> }>();
+  for (const { name, owner } of expected) {
     const key = name.toLowerCase();
-    byFolded.set(key, new Set([...(byFolded.get(key) ?? []), name]));
+    const group = byFolded.get(key) ?? { names: new Set<string>(), owners: new Set<string>() };
+    group.names.add(name);
+    group.owners.add(owner);
+    byFolded.set(key, group);
   }
-  return new Set([...byFolded.values()].filter((names) => names.size > 1).flatMap((n) => [...n]));
+  return new Set(
+    [...byFolded.values()]
+      .filter((group) => group.names.size > 1 || group.owners.size > 1)
+      .flatMap((group) => [...group.names]),
+  );
 };
 
 const fileIdentity = (info: FileSystem.File.Info) =>
@@ -123,6 +140,13 @@ export const openSourceFiles = Effect.fn("T3CodeImportFiles.open")(function* (op
     ),
   );
   if (yield* isGuarded(directory)) return yield* fail("sameDirectory");
+  // The fixed root is the home directory as it resolves, then plain .t3 and userdata folders.
+  // A link at either step would make the server read a directory that it reports as the fixed one.
+  const realHome = yield* realOrSelf(options.homeDirectory);
+  const realT3 = yield* realOrSelf(path.join(options.homeDirectory, ".t3"));
+  if (realT3 !== path.join(realHome, ".t3") || directory !== path.join(realT3, "userdata")) {
+    return yield* fail("invalidDirectory");
+  }
   const plainSecrets = path.join(directory, "secrets");
   const realSecrets = yield* fs.realPath(plainSecrets).pipe(Effect.orElseSucceed(() => undefined));
   if (realSecrets !== undefined && (yield* isGuarded(realSecrets)))
@@ -168,7 +192,7 @@ export const openSourceFiles = Effect.fn("T3CodeImportFiles.open")(function* (op
   });
 
   const openSecrets = Effect.fn("T3CodeImportFiles.openSecrets")(function* (
-    expected: Iterable<string>,
+    expected: Iterable<SlotOwner>,
   ) {
     if (secretsDirectory === undefined) return NO_SECRETS;
     const listing = yield* fs

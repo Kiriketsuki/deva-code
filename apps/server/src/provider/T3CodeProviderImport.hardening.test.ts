@@ -391,7 +391,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
       }).pipe(Effect.scoped),
     );
 
-    it.effect("S6 reads a slot one time when variable names repeat", () =>
+    it.effect("S6 refuses an instance whose variable names repeat, and reads no secret", () =>
       Effect.gen(function* () {
         const id = "dup_rows";
         const name = `provider-env-${encode(id)}-${encode("DUP_KEY")}`;
@@ -410,17 +410,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           Effect.gen(function* () {
             const importer = yield* T3CodeProviderImport;
             const preview = yield* importer.preview({});
-            assert.deepStrictEqual(preview.candidates[0]?.secretsFound, ["DUP_KEY", "DUP_KEY"]);
-            // The preview resolves the slot one time, and reads no content.
-            const probes = calls.filter(
-              ([method, target]) => method === "realPath" && target.includes(name),
-            );
-            assert.strictEqual(probes.length, 1);
+            assert.strictEqual(preview.candidates[0]?.status, "invalid");
+            const applied = yield* importer.apply({
+              providerInstanceIds: [id],
+              usageLimitSourceIds: [],
+            });
+            assert.strictEqual(applied.results[0]?.outcome, "skipped");
             assert.deepStrictEqual(calls.filter(isSecretRead), []);
-            calls.length = 0;
-            yield* importer.apply({ providerInstanceIds: [id], usageLimitSourceIds: [] });
-            assert.strictEqual(calls.filter(isSecretRead).length, 1);
-            assert.strictEqual(yield* storedText(name), FAKE.duplicate);
+            assert.isUndefined(yield* storedText(name));
           }),
         );
       }).pipe(Effect.scoped),

@@ -1,27 +1,24 @@
 import type { ProviderInstanceConfig } from "@deva/contracts";
 
 /**
- * True when `value` holds no lone surrogate. Two ill-formed ids can encode to the same UTF-8 bytes,
- * and so to the same secret slot name.
+ * Names that a plain object treats as special. A settings save assigns entries by key, and
+ * `__proto__` would set the prototype instead of an entry.
  */
-const isWellFormed = (value: string): boolean =>
-  Buffer.from(value, "utf8").toString("utf8") === value;
+const RESERVED_IDS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 
-/** A usage limit source id that names exactly one slot: well formed, not empty, not padded. */
-export const isCanonicalSourceId = (id: string): boolean =>
-  id !== "" && id.trim() === id && isWellFormed(id);
+/** ASCII only, so two distinct ids never encode to one secret file name. */
+const SOURCE_ID = /^[A-Za-z0-9._-]{1,128}$/;
+
+export const isReservedId = (id: string): boolean => RESERVED_IDS.has(id);
+
+/** A usage limit source id from the allowlist: ASCII letters, digits, dot, underscore, hyphen. */
+export const isAllowedSourceId = (id: string): boolean => SOURCE_ID.test(id) && !isReservedId(id);
 
 /**
- * True when two rows of one variable name disagree on whether they hold a secret. The save writes
- * the slot for the secret row and removes it for the plain row, so the import would lose the secret.
+ * True when two environment rows share a name. The save gives each name one secret slot, so two
+ * rows can schedule a write and a removal of that slot. The import refuses such an instance.
  */
-export const hasMixedRows = (instance: ProviderInstanceConfig): boolean => {
-  const secretByName = new Map<string, boolean>();
-  for (const variable of instance.environment ?? []) {
-    const secret = variable.sensitive === true;
-    const seen = secretByName.get(variable.name);
-    if (seen !== undefined && seen !== secret) return true;
-    secretByName.set(variable.name, secret);
-  }
-  return false;
+export const hasDuplicateRows = (instance: ProviderInstanceConfig): boolean => {
+  const names = (instance.environment ?? []).map((variable) => variable.name);
+  return new Set(names).size !== names.length;
 };
