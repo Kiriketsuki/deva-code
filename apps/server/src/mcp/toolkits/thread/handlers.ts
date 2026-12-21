@@ -632,6 +632,17 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         }
         case "set_settle_policy": {
           const settlePolicy = yield* required(input.settlePolicy, "settlePolicy");
+          // An agent must not lift immunity and then settle the thread.
+          if (
+            effectiveThreadSettlePolicy(projection.thread) === "immune" &&
+            settlePolicy !== "immune"
+          ) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message:
+                "This thread is immune to agent settlement. Only the user can change its settle policy.",
+            });
+          }
           command = { ...common, type: "thread.settle-policy.set", settlePolicy };
           break;
         }

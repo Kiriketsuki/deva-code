@@ -6177,12 +6177,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           };
         }
         case "thread.auto-settle.set": {
-          const unchanged = command.enabled === (thread.autoSettleDisabledAt == null);
+          // An older client sees only on or off. Off means "explicit" and on means
+          // "follow settings", so both drop an override that the client cannot show.
+          const settlePolicy = command.enabled && thread.settlePolicy === "auto" ? "auto" : null;
+          const unchanged =
+            command.enabled === (thread.autoSettleDisabledAt == null) &&
+            settlePolicy === (thread.settlePolicy ?? null);
           return {
             ...thread,
             autoSettleDisabledAt: command.enabled ? null : (thread.autoSettleDisabledAt ?? now),
-            // An older client turning auto-settle off means "explicit", so drop any override.
-            ...(command.enabled ? {} : { settlePolicy: null }),
+            settlePolicy,
             updatedAt: unchanged ? thread.updatedAt : now,
           };
         }

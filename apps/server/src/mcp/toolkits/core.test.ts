@@ -535,7 +535,7 @@ it.effect("rejects an unknown organize target instead of archiving the calling t
   );
 });
 
-it.effect("refuses an agent settle on an Owner thread and sets a settle policy", () => {
+it.effect("refuses an agent settle or policy lift on an Owner thread", () => {
   const dispatched: Array<unknown> = [];
   return Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
@@ -553,9 +553,11 @@ it.effect("refuses an agent settle on an Owner thread and sets a settle policy",
     });
     const missing = yield* organize({ action: "set_settle_policy" });
     expect(declaredFailure(missing)?.message).toContain("settlePolicy");
-    yield* organize({ action: "set_settle_policy", settlePolicy: "explicit" });
+    const lift = yield* organize({ action: "set_settle_policy", settlePolicy: "auto" });
+    expect(declaredFailure(lift)?.message).toContain("Only the user can change");
+    yield* organize({ action: "set_settle_policy", settlePolicy: "immune" });
     expect(dispatched).toMatchObject([
-      { type: "thread.settle-policy.set", settlePolicy: "explicit" },
+      { type: "thread.settle-policy.set", settlePolicy: "immune" },
     ]);
   }).pipe(
     Effect.provide(
