@@ -481,6 +481,7 @@ export interface ChatComposerProps {
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
+  showMergeControl?: boolean;
   attachmentUploadsCapabilityKnown: boolean;
   supportsAttachmentUploads: boolean;
   supportsQuestionAttachments: boolean;
@@ -811,6 +812,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isEditingQueuedMessage = editingQueuedAttachments !== null;
   const applyThreadModelPick = useApplyThreadModelPick();
   const composerDraft = useComposerThreadDraft(composerDraftTarget);
+  const mergeAllowed = composerDraft.allowMergeOverride ?? false;
+  const setAllowMergeOverride = useComposerDraftStore((store) => store.setAllowMergeOverride);
   const composerDraftTargetKeyRef = useRef("");
   const committedComposerDraftTargetRef = useRef(composerDraftTarget);
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- publishes the committed draft target to refs read by async handlers
@@ -1463,6 +1466,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     sideChatAvailable: props.sideChatAvailable === true,
     sideChatDisabledReason: props.sideChatDisabledReason ?? null,
     forkAvailable: props.onForkLatest !== undefined,
+    allowMergeAvailable: canOperateThread,
     freshSessionAvailable: props.onFreshSession !== undefined,
     handheldCompactionAvailable: props.onHandheldCompaction !== undefined,
     compactSlashCommandAvailable,
@@ -2355,7 +2359,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
         return;
       }
-      if (item.command === "clear" || item.command === "fork") {
+      if (item.command === "allow-merge" || item.command === "clear" || item.command === "fork") {
         const clearCommand = () => {
           if (
             !composerMountedRef.current ||
@@ -2368,7 +2372,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           return applied;
         };
         if (item.command === "fork") void props.onForkLatest?.(clearCommand);
-        else if (clearCommand()) props.onFreshSession?.();
+        else if (item.command === "allow-merge") {
+          if (canOperateThread && clearCommand()) setAllowMergeOverride(composerDraftTarget, true);
+        } else if (clearCommand()) props.onFreshSession?.();
         return;
       }
       if (item.command === "reseed") {
@@ -2976,6 +2982,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       : expandedControlsIconOnlyBlockCount;
   const composerControls = (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
+      {canOperateThread && (props.showMergeControl || mergeAllowed) ? (
+        <Button
+          size="xs"
+          variant={mergeAllowed ? "default" : "outline"}
+          aria-pressed={mergeAllowed}
+          onClick={() => setAllowMergeOverride(composerDraftTarget, !mergeAllowed)}
+        >
+          {mergeAllowed ? gt`Merge allowed (this turn)` : gt`Allow merge`}
+        </Button>
+      ) : null}
       <ComposerControlsBar
         environmentId={environmentId}
         workspaceCwd={gitCwd}

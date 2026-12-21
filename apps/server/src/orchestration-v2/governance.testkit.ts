@@ -182,6 +182,7 @@ const fakeReviewerLayer = (reviewer: FakeReviewer) =>
 
 /** The run models each thread used. A test edits it to model a mid-thread model switch. */
 export interface FakeDirectory {
+  activeTurnHumanMergeOverride?: boolean;
   model: string;
   runModels: Array<{ readonly instanceId: string; readonly model: string }>;
 }
@@ -198,6 +199,7 @@ const fakeDirectoryLayer = (directory: FakeDirectory) =>
             instanceId: "claude-default" as never,
             model: directory.model as never,
           },
+          activeTurnHumanMergeOverride: directory.activeTurnHumanMergeOverride ?? false,
           runModels: directory.runModels,
           pullRequestUrls: [PR_URL],
         }),

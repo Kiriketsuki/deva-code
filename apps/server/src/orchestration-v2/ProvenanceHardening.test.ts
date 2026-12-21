@@ -22,7 +22,7 @@ import * as Layer from "effect/Layer";
 import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { classifyHumanWsInteraction, isHumanWsSessionSubject } from "../ws.ts";
+import { classifyHumanWsInteraction, isHumanWsSessionSubject, wsMessageEnvelope } from "../ws.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -84,6 +84,7 @@ describe("WS provenance hardening and human presence classification", () => {
           parentRunId: RunId.make("run:spoofed"),
           taskIds: [NodeId.make("task:1")],
         },
+        allowMergeOverride: true,
         idleCompaction: "beforeCacheExpires",
         envelope: {
           origin: "system_event",
@@ -108,6 +109,7 @@ describe("WS provenance hardening and human presence classification", () => {
     assert.isUndefined(sanitized.notification);
     assert.isUndefined(sanitized.delegatedCompletion);
     assert.isUndefined(sanitized.idleCompaction);
+    assert.isUndefined(sanitized.allowMergeOverride);
 
     const spoofedCreate: Extract<OrchestrationV2Command, { readonly type: "thread.create" }> = {
       type: "thread.create",
@@ -142,6 +144,26 @@ describe("WS provenance hardening and human presence classification", () => {
   });
 
   it("excludes non-human WS subjects and classifies only explicit human interactions", () => {
+    for (const subject of [
+      "cli-issued-session",
+      "administrative-bootstrap",
+      "mcp-client",
+      "mcp-approval:auto",
+      "mcp-approval:peer-link:test",
+    ]) {
+      const envelope = wsMessageEnvelope(subject, "web", true);
+      assert.strictEqual(envelope.origin, "system_event");
+      assert.isFalse("mergeOverride" in envelope);
+    }
+    assert.deepStrictEqual(wsMessageEnvelope("desktop-bootstrap", "web", true), {
+      origin: "human",
+      channel: "web",
+      mergeOverride: "turn",
+    });
+    assert.deepStrictEqual(wsMessageEnvelope("desktop-bootstrap", "mobile", false), {
+      origin: "human",
+      channel: "mobile",
+    });
     assert.isTrue(isHumanWsSessionSubject("desktop-bootstrap"));
     assert.isTrue(isHumanWsSessionSubject("one-time-token"));
     assert.isTrue(isHumanWsSessionSubject("cloud-connect"));

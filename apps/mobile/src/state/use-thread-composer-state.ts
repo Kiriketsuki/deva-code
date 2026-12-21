@@ -1,3 +1,4 @@
+import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import * as Effect from "effect/Effect";
@@ -105,7 +106,11 @@ import {
   useComposerDraft,
   useComposerDraftSettings,
 } from "./use-composer-drafts";
-import { isClearComposerCommand, parseSideChatCommand } from "@deva/shared/composerTrigger";
+import {
+  parseAllowMergeCommand,
+  isClearComposerCommand,
+  parseSideChatCommand,
+} from "@deva/shared/composerTrigger";
 import { orchestrationV2WorktreePending } from "@deva/shared/orchestrationV2ThreadError";
 import {
   compactionBlocksSteering,
@@ -671,7 +676,18 @@ export function useThreadComposerState(input: {
     const draft = getComposerDraftSnapshot(threadKey);
     if (appAtomRegistry.get(composerContextImportsAtom)[threadKey]) return null;
     const thread = selectedThreadShell;
-    const text = trimMessageText(draft.text);
+    const mergeArm = mergeOverrideArmed(threadKey);
+    const mayOverride =
+      beforeDispatch === undefined &&
+      readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
+    const command = mayOverride ? parseAllowMergeCommand(draft.text) : null;
+    if (command === "") {
+      appAtomRegistry.set(mergeArm, true);
+      clearComposerDraftContent(threadKey);
+      return null;
+    }
+    const allowMergeOverride = mayOverride && (command !== null || appAtomRegistry.get(mergeArm));
+    const text = trimMessageText(command ?? draft.text);
     const attachments = draft.attachments;
     if (
       composerAttachmentUploadBlockReason(
@@ -944,9 +960,11 @@ export function useThreadComposerState(input: {
           ? {}
           : { dispatchMode: followUpDispatchMode }),
       ...(freshContext ? { freshContext: true } : {}),
+      ...(allowMergeOverride ? { allowMergeOverride: true } : {}),
       createdAt: metadata.createdAt,
     });
     clearComposerDraftContent(threadKey, { deferAttachmentCleanup: true });
+    if (allowMergeOverride) appAtomRegistry.set(mergeArm, false);
     if (freshContext) setFreshSessionPending(threadKey, false);
     enqueuePromise.then(
       () => {
