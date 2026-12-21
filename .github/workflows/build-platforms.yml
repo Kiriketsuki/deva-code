@@ -480,8 +480,11 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [meta, build-linux, build-windows, build-macos, build-android]
-    if: always() && needs.meta.outputs.should_publish == 'true' && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success')
+    needs: [meta, build-bundle, build-linux, build-windows, build-macos, build-android]
+    # A failed platform build stops the publish, and a skipped platform does not. At least
+    # one build must pass. A failed needed job also skips the jobs after it, so build-bundle
+    # must pass. Then only an input skips a platform. A cancel stops the publish.
+    if: ${{ !cancelled() && needs.build-bundle.result == 'success' && needs.meta.outputs.should_publish == 'true' && (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') && (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') && (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
