@@ -185,6 +185,7 @@ export function ThreadSwarmBoardSheet(props: ThreadSwarmBoardSheetProps) {
           <View className="gap-3 px-5">
             <ProofEvidence
               key={snapshot.swarmId}
+              environmentId={target.environmentId}
               snapshot={snapshot}
               selection={selection}
               onSelect={setSelection}

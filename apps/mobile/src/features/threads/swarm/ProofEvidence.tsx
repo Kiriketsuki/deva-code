@@ -1,5 +1,5 @@
 import { resolveSwarmScreenshotUrl } from "@deva/client-runtime/state/swarm-board";
-import type { SwarmBoardScreenshot, SwarmBoardSnapshot } from "@deva/contracts";
+import type { EnvironmentId, SwarmBoardScreenshot, SwarmBoardSnapshot } from "@deva/contracts";
 import { Image } from "expo-image";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
@@ -10,7 +10,12 @@ import { AppText as Text } from "../../../components/ui/AppText";
 import { FilePreviewModal, type FilePreviewSource } from "../../../components/ui/FilePreviewModal";
 import { CHRYSAKI } from "../../../lib/chrysaki";
 import { useSwarmStateLabel } from "./SwarmMemberPills";
-import { proofFrame, type BoardSource, type EvidenceSelection } from "./proof.logic";
+import {
+  proofFrame,
+  proofImageCacheKey,
+  type BoardSource,
+  type EvidenceSelection,
+} from "./proof.logic";
 import { swarmPostTime } from "./swarmBoard.logic";
 
 const amber = CHRYSAKI["swarm-amber"];
@@ -22,6 +27,7 @@ function screenshotUri(base: string | null, shot: SwarmBoardScreenshot) {
 
 function EvidenceImage(props: {
   readonly uri: string | null;
+  readonly cacheKey: string | undefined;
   readonly shot: SwarmBoardScreenshot;
   readonly onExpand?: (source: FilePreviewSource) => void;
 }) {
@@ -53,8 +59,8 @@ function EvidenceImage(props: {
   const image = (
     <Image
       accessible={false}
-      source={{ uri }}
-      cachePolicy="memory"
+      source={{ uri, cacheKey: props.cacheKey }}
+      cachePolicy="memory-disk"
       style={{ width: "100%", height: "100%" }}
       contentFit={onExpand ? "contain" : "cover"}
       onError={() => setFailed(true)}
@@ -80,6 +86,7 @@ function EvidenceImage(props: {
 }
 
 export function ProofEvidence(props: {
+  readonly environmentId: EnvironmentId;
   readonly snapshot: SwarmBoardSnapshot;
   readonly selection: EvidenceSelection | null;
   readonly onSelect: (selection: EvidenceSelection) => void;
@@ -105,6 +112,8 @@ export function ProofEvidence(props: {
   const source = post ? { seq: post.seq } : member ? { agent } : null;
   const select = (item: SwarmBoardScreenshot) =>
     props.onSelect({ swarmId: snapshot.swarmId, shotId: item.id });
+  const cacheKey = (item: SwarmBoardScreenshot) =>
+    proofImageCacheKey(props.environmentId, snapshot.swarmId, item);
   const uri = shot ? screenshotUri(httpBaseUrl, shot) : null;
   const time = swarmPostTime(shot?.time ?? post?.time ?? "");
   return (
@@ -143,7 +152,13 @@ export function ProofEvidence(props: {
           className="w-full overflow-hidden rounded-lg"
           style={{ aspectRatio: 16 / 9, backgroundColor: CHRYSAKI.rail }}
         >
-          <EvidenceImage key={uri ?? shot.id} uri={uri} shot={shot} onExpand={setPreview} />
+          <EvidenceImage
+            key={uri ?? shot.id}
+            cacheKey={cacheKey(shot)}
+            uri={uri}
+            shot={shot}
+            onExpand={setPreview}
+          />
         </View>
       ) : null}
       <Text
@@ -173,7 +188,12 @@ export function ProofEvidence(props: {
                 }}
                 onPress={() => select(item)}
               >
-                <EvidenceImage key={thumbnail ?? item.id} uri={thumbnail} shot={item} />
+                <EvidenceImage
+                  key={thumbnail ?? item.id}
+                  cacheKey={cacheKey(item)}
+                  uri={thumbnail}
+                  shot={item}
+                />
               </Pressable>
             );
           })}

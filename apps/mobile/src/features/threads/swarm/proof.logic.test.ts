@@ -1,7 +1,7 @@
-import type { SwarmBoardMessage, SwarmBoardScreenshot } from "@deva/contracts";
+import { EnvironmentId, type SwarmBoardMessage, type SwarmBoardScreenshot } from "@deva/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { proofFrame } from "./proof.logic";
+import { proofFrame, proofImageCacheKey } from "./proof.logic";
 
 function screenshot(seq: number): SwarmBoardScreenshot {
   return {
@@ -37,6 +37,18 @@ describe("Swarm evidence", () => {
     expect(proofFrame({ ...board, screenshots: screenshots.slice(0, 3) }, selected).shot).toBe(
       screenshots[0],
     );
+  });
+
+  it("shares renewed URLs only for the same board, environment and posted image", () => {
+    const host = EnvironmentId.make("local");
+    const shot = screenshot(1);
+    const original = proofImageCacheKey(host, "board", shot);
+    expect(original).toBeDefined();
+    expect(proofImageCacheKey(host, "board", { ...shot, relativeUrl: "/renewed" })).toBe(original);
+    expect(proofImageCacheKey(EnvironmentId.make("remote"), "board", shot)).not.toBe(original);
+    expect(proofImageCacheKey(host, "other", shot)).not.toBe(original);
+    expect(proofImageCacheKey(host, "board", { ...shot, seq: 2 })).not.toBe(original);
+    expect(proofImageCacheKey(host, "board", { ...shot, seq: 0 })).toBeUndefined();
   });
 
   it("never attributes a frame to a post that does not contain it", () => {

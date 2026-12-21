@@ -1,4 +1,9 @@
-import type { SwarmBoardMessage, SwarmBoardScreenshot, SwarmBoardSnapshot } from "@deva/contracts";
+import type {
+  EnvironmentId,
+  SwarmBoardMessage,
+  SwarmBoardScreenshot,
+  SwarmBoardSnapshot,
+} from "@deva/contracts";
 
 const THUMBNAILS = 5;
 
@@ -8,6 +13,18 @@ export type EvidenceSelection = {
 };
 
 export type BoardSource = { readonly agent: string } | { readonly seq: number };
+
+// The server identifies images by file path. A repost can replace the file, and a
+// narrator frame has no post number, so keep that frame on the URL cache key.
+export function proofImageCacheKey(
+  environmentId: EnvironmentId,
+  swarmId: string,
+  shot: SwarmBoardScreenshot,
+) {
+  return shot.seq === 0
+    ? undefined
+    : `swarm-image:${JSON.stringify([environmentId, swarmId, shot.id, shot.seq])}`;
+}
 
 export function proofFrame(
   snapshot: Pick<SwarmBoardSnapshot, "swarmId" | "screenshots" | "messages">,
