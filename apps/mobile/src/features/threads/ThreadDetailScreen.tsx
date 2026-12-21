@@ -211,6 +211,7 @@ import { pendingThreadCreationMessage } from "../../state/pending-thread-creatio
 import {
   useQuietThreadStructure,
   useQuietVisibleTurnItems,
+  useThreadHistory,
   useTimelineVisibleTurnItems,
 } from "../../state/use-thread-detail";
 import {
@@ -259,6 +260,8 @@ import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
+import { partitionThreadCommsTurnItems } from "@deva/client-runtime/thread-comms";
+import { ThreadCommsPill, useWorkflowOpeningMessageId } from "./ThreadCommsSheet";
 import type { OrchestrationV2ProviderSession, ThreadToolOverrides } from "@deva/contracts";
 import { threadOpens } from "../../state/threadOpens";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
@@ -503,7 +506,14 @@ function ThreadTimelineFeed(
     !projectedMessages?.some((message) => message.id === pendingCreationMessage.messageId)
       ? [pendingThreadCreationMessage(pendingCreationMessage)]
       : [];
-  const baseFeed = buildThreadFeed(timelineVisibleTurnItems, {
+  const workflowOpeningMessageId = useWorkflowOpeningMessageId(feedProps.detailRef);
+  const { hasMoreHistory } = useThreadHistory(feedProps.detailRef);
+  const { conversationItems } = partitionThreadCommsTurnItems(timelineVisibleTurnItems, {
+    hasMoreHistory,
+    currentThreadId: feedProps.threadId,
+    workflowOpeningMessageId,
+  });
+  const baseFeed = buildThreadFeed(conversationItems, {
     anchoredMessages: pendingCreation,
     attempts: structure?.projection.attempts,
     nodes: structure?.projection.nodes,
@@ -2166,6 +2176,12 @@ function ThreadDetailBody(
                 </View>
 
                 <View style={composerSlotHidden ? { display: "none" } : undefined}>
+                  {props.selectedThreadDetailRef ? (
+                    <ThreadCommsPill
+                      key={selectedThreadKey}
+                      detailRef={props.selectedThreadDetailRef}
+                    />
+                  ) : null}
                   {isProviderSubagent ? (
                     <View
                       className="self-center px-3 pt-1.5"

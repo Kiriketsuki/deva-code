@@ -127,6 +127,10 @@
       "types": "./src/projectContentSearch.ts",
       "default": "./src/projectContentSearch.ts"
     },
+    "./thread-comms": {
+      "types": "./src/threadComms.ts",
+      "default": "./src/threadComms.ts"
+    },
     "./user-message": {
       "types": "./src/userMessage.ts",
       "default": "./src/userMessage.ts"

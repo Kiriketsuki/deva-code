@@ -16437,6 +16437,36 @@
   "2543655df54b5176": "Active",
   "5fa281c639117f55": "Starting",
   "4d8b6c21ef2d02c6": "Error",
+  "622a159ad0eabdcb": "Running",
+  "fa64a122f5d59080": "Internal reply",
+  "703bf8c46f927201": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 2,
+      "d": {
+        "b": {
+          "one": "work item",
+          "other": "work items"
+        },
+        "t": "p"
+      }
+    }
+  ],
+  "a1c1a1679e7559ef": "Silent turn (no reply)",
+  "1168d0b54232a485": "Failed",
+  "496f4b9a48eba645": "Completed",
+  "3828ee9951f16fb5": [
+    "Open thread ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "a7f525695195f5b3": "Rename…",
   "5efa21c55ba2ac54": "This connection can create access links but cannot view authorized clients.",
   "40335d08877bc746": "Applying…",
@@ -21261,6 +21291,92 @@
   "19b5de43dfdebc14": "Tool",
   "058a89453f42c2b1": ["Child of ", ["parent"]],
   "e9b9744cb4396133": "Child thread",
+  "a962846abd7b0dbe": "Comms",
+  "89306fac9ceb1c6e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 2,
+      "d": {
+        "b": {
+          "one": "error",
+          "other": "errors"
+        },
+        "t": "p"
+      }
+    }
+  ],
+  "a65ad03dda72be9a": "All",
+  "edb5d67f360eca44": "Peers",
+  "5ae7fd1fc9c3f5a9": "System",
+  "966725358431907a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 2,
+      "d": {
+        "b": {
+          "one": "peer",
+          "other": "peers"
+        },
+        "t": "p"
+      }
+    },
+    " ",
+    "· ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 4,
+      "d": {
+        "b": {
+          "one": "system event",
+          "other": "system events"
+        },
+        "t": "p"
+      }
+    },
+    " ",
+    "· ",
+    {
+      "i": 5,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 6,
+      "d": {
+        "b": {
+          "one": "internal reply",
+          "other": "internal replies"
+        },
+        "t": "p"
+      }
+    }
+  ],
+  "3d4009790fbd4c68": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " new · Show updates"
+  ],
+  "d63629db159f95b8": "No messages in this filter.",
+  "b6095529838a8a99": "Only human messages and replies to you appear in the main chat.",
+  "1233e13d192f04fe": "Peer",
   "51ac9a87c96738cd": [
     [
       "count",
