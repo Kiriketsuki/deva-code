@@ -187,6 +187,7 @@ export const PROVIDER_SUPPRESSION_ORDER = [
   "claudeAgent",
   "codex",
   "pi",
+  "deepseekHarness",
   "opencode",
   "antigravity",
   "acpRegistry",

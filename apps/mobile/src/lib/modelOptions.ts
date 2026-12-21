@@ -14,6 +14,8 @@ import type {
   ServerConfig as T3ServerConfig,
 } from "@deva/contracts";
 import {
+  PROVIDER_DISPLAY_NAMES,
+  ProviderDriverKind,
   isManagedDriverAllowed,
   isProviderDriverKind,
   resolveReportedProviderEnabled,
@@ -79,6 +81,8 @@ function providerDisplayLabel(provider: {
   if (provider.displayName) return provider.displayName;
   if (provider.driver === "codex") return "Codex";
   if (provider.driver === "claudeAgent") return "Claude";
+  if (provider.driver === "deepseekHarness")
+    return PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("deepseekHarness")]!;
   if (provider.driver === "pi") return "Pi";
   return provider.instanceId;
 }

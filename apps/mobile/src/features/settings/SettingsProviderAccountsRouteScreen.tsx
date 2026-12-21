@@ -37,6 +37,7 @@ import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilt
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { AddClaudeAccount, ClaudeAccount } from "./ClaudeAccounts";
+import { DeepSeekHarnessAccount } from "./DeepSeekHarnessAccount";
 import { CLAUDE_DRIVER } from "./claude-accounts";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 
@@ -93,7 +94,10 @@ function EnvironmentProviders({
   readonly environment: SettingsTarget;
   readonly providers: ReadonlyArray<ServerProvider>;
 }) {
-  const accounts = providers.filter(canManageProvider);
+  const harnessAccounts = providers.filter((provider) => provider.driver === "deepseekHarness");
+  const accounts = providers.filter(
+    (provider) => provider.driver !== "deepseekHarness" && canManageProvider(provider),
+  );
   // Claude on an older server has no in-app sign-in; each account is its own instance on a signed-in config folder.
   const claudeAccounts = providers.filter(
     (provider) => provider.driver === CLAUDE_DRIVER && !canManageProvider(provider),
@@ -112,7 +116,14 @@ function EnvironmentProviders({
           divider={index > 0}
         />
       ))}
-      {accounts.length === 0 && claudeAccounts.length === 0 ? (
+      {harnessAccounts.map((provider) => (
+        <DeepSeekHarnessAccount
+          key={provider.instanceId}
+          environment={environment}
+          provider={provider}
+        />
+      ))}
+      {accounts.length === 0 && claudeAccounts.length === 0 && harnessAccounts.length === 0 ? (
         <Text className="p-4 text-foreground-muted">
           <T>Configure a provider with in-app sign-in in web or desktop Settings.</T>
         </Text>
