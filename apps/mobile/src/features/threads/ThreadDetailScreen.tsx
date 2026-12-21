@@ -248,6 +248,7 @@ import {
   ThreadComposer,
   type ThreadComposerProps,
 } from "./ThreadComposer";
+import { GovernanceMergeApprovalCard } from "./GovernanceMergeApprovalCard";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
 import { ThreadFeed, type ThreadFeedHistoryControls } from "./ThreadFeed";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
@@ -2198,6 +2199,13 @@ function ThreadDetailBody(
                     </View>
                   ) : (
                     <>
+                      {props.selectedThread.constitutionSummary?.threadRole === "owner" ? (
+                        <GovernanceMergeApprovalCard
+                          key={selectedThreadKey}
+                          environmentId={props.environmentId}
+                          threadId={props.selectedThread.id}
+                        />
+                      ) : null}
                       <ThreadComposer
                         isDraft={Boolean(props.draftMode)}
                         canOperateThread={props.canOperateThread}

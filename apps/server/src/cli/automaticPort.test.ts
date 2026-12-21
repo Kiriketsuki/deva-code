@@ -101,7 +101,7 @@ const select = (scenario: Scenario) => {
   );
   return Effect.gen(function* () {
     const selectAutomaticPort = yield* AutomaticPort.make;
-    const port = yield* selectAutomaticPort(3773, scenario.host);
+    const port = yield* selectAutomaticPort(3783, scenario.host);
     return { port, commands };
   }).pipe(Effect.provide(layer));
 };
@@ -109,11 +109,12 @@ const select = (scenario: Scenario) => {
 describe("automatic port selection", () => {
   it.effect("moves off the default port only when Windows already listens on it", () =>
     Effect.gen(function* () {
-      const free = yield* select({ kernelRelease: WSL_KERNEL, windowsPorts: [8080] });
-      expect(free.port).toBe(3773);
+      // T3 Code Nightly can keep its listener while Deva Code uses its own default.
+      const free = yield* select({ kernelRelease: WSL_KERNEL, windowsPorts: [3773] });
+      expect(free.port).toBe(3783);
       expect(free.commands).toEqual(["wslpath", NETSTAT_PATH, NETSTAT_PATH]);
 
-      const owned = yield* select({ kernelRelease: WSL_KERNEL, windowsPorts: [3773] });
+      const owned = yield* select({ kernelRelease: WSL_KERNEL, windowsPorts: [3783] });
       expect(owned.port).toBe(50_001);
     }),
   );
@@ -124,10 +125,10 @@ describe("automatic port selection", () => {
         { kernelRelease: "6.8.0-45-generic\n" },
         // macOS and Windows have no kernel release file.
         {},
-        { kernelRelease: WSL_KERNEL, windowsPorts: [3773], host: "100.64.0.7" },
+        { kernelRelease: WSL_KERNEL, windowsPorts: [3783], host: "100.64.0.7" },
       ] satisfies ReadonlyArray<Scenario>) {
         const result = yield* select(scenario);
-        expect(result.port).toBe(3773);
+        expect(result.port).toBe(3783);
         expect(result.commands).toEqual([]);
       }
     }),

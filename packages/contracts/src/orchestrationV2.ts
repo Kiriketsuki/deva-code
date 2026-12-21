@@ -3852,6 +3852,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("message.dispatch"),
+    allowMergeOverride: Schema.optional(Schema.Boolean),
     notification: Schema.optional(OrchestrationV2Notification),
     ...OrchestrationV2CreationFields,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
@@ -4506,6 +4507,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   hierarchyRole: Schema.optional(Schema.NullOr(ThreadHierarchyRole)),
   initialMessage: Schema.optional(
     Schema.Struct({
+      allowMergeOverride: Schema.optional(Schema.Boolean),
       messageId: Schema.optional(MessageId),
       text: Schema.String,
       context: Schema.optional(OrchestrationMessageContext),

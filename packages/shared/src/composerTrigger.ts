@@ -251,3 +251,11 @@ export function parseSideChatCommand(text: string): { prompt: string } | null {
   const match = /^\/(?:side|btw)(?=\s|$)[^\S\n]*([\s\S]*)$/i.exec(text.trim());
   return match ? { prompt: trimMessageText(match[1] ?? "") } : null;
 }
+
+export function parseAllowMergeCommand(text: string): string | null {
+  const match = /^\/allow-merge(?:\s+([\s\S]*))?$/.exec(text.trim());
+  return match ? (match[1] ?? "") : null;
+}
+export function isAllowMergeCommand(text: string): boolean {
+  return parseAllowMergeCommand(text) !== null;
+}

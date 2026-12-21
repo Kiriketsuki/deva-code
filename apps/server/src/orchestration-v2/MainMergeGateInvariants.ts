@@ -85,6 +85,65 @@ export function computeDiffHash(files: ReadonlyArray<GovernanceChangedFile>): st
   return hash.digest("hex");
 }
 
+function passesCheck(check: GovernanceCheck) {
+  if (check.status !== "completed") return false;
+  if (check.kind === "commit_status") return check.conclusion === "success";
+  return (
+    check.appId !== null &&
+    (check.conclusion === "success" ||
+      check.conclusion === "neutral" ||
+      check.conclusion === "skipped")
+  );
+}
+
+function currentChecks(checks: ReadonlyArray<GovernanceCheck>) {
+  const runs = new Map<string, GovernanceCheck>();
+  const statuses = new Map<string, GovernanceCheck>();
+  for (const check of checks) {
+    const isRun = check.kind === "check_run";
+    const latest = isRun ? runs : statuses;
+    const key = isRun ? `${check.appId}:${check.name}` : check.name;
+    const prior = latest.get(key);
+    // A queued run may lack a start time. Ambiguous ordering must not hide a failure.
+    if (
+      !prior ||
+      (prior.startedAt !== null &&
+        (check.startedAt === null || check.startedAt > prior.startedAt)) ||
+      (check.startedAt === prior.startedAt && !passesCheck(check))
+    ) {
+      latest.set(key, check);
+    }
+  }
+  return { runs: [...runs.values()], statuses: [...statuses.values()] };
+}
+
+export function summarizeChecks(checks: ReadonlyArray<GovernanceCheck>) {
+  const { runs, statuses } = currentChecks(checks);
+  const failingStatuses = statuses.filter((check) => !passesCheck(check));
+  return {
+    checksPassed: runs.filter(passesCheck).length,
+    checksTotal: runs.length + failingStatuses.length,
+  };
+}
+
+export function evaluateCurrentChecks(
+  checks: ReadonlyArray<GovernanceCheck>,
+  required: ReadonlyArray<string>,
+) {
+  const invariant = "first_run_green_checks";
+  const { runs, statuses } = currentChecks(checks);
+  if (!runs.length) return fail(invariant, "GitHub has reported no CI checks for this commit.");
+  for (const name of required)
+    if (!runs.some((run) => run.name === name))
+      return fail(invariant, `Required check ${name} has not run on this commit.`);
+  for (const check of [...runs, ...statuses]) {
+    if (check.status !== "completed" || check.conclusion === "pending")
+      return fail(invariant, `Check ${check.name} is still pending.`);
+    if (!passesCheck(check)) return fail(invariant, `Check ${check.name} did not pass.`);
+  }
+  return pass(invariant, `All ${runs.length} checks passed.`);
+}
+
 /** Every required check must have only green runs from an allowlisted app. A rerun cannot hide a red first run. */
 export function evaluateFirstRunGreenChecks(input: {
   readonly checks: ReadonlyArray<GovernanceCheck>;
@@ -93,7 +152,7 @@ export function evaluateFirstRunGreenChecks(input: {
 }): MainMergeInvariantResult {
   const invariant = "first_run_green_checks";
   if (input.allowedAppIds.length === 0) {
-    return fail(invariant, "The grant allowlists no GitHub App ids for checks.");
+    return fail(invariant, "No trusted GitHub app is configured to verify CI checks.");
   }
   if (input.requiredCheckNames.length === 0) {
     return fail(invariant, "The base branch requires no status checks.");
@@ -106,18 +165,16 @@ export function evaluateFirstRunGreenChecks(input: {
         check.kind === "commit_status" || check.appId === null || !allowed.has(check.appId),
     );
     if (spoofed.length > 0) {
-      return fail(
-        invariant,
-        `Check ${name} has a commit status or a run from an app that is not allowlisted.`,
-      );
+      return fail(invariant, `Check ${name} came from an untrusted source.`);
     }
     const runs = named.toSorted((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? ""));
-    if (runs.length === 0) return fail(invariant, `Required check ${name} has no run at the head.`);
+    if (runs.length === 0)
+      return fail(invariant, `Required check ${name} has not run on this commit.`);
     if (runs[0]!.conclusion !== "success") {
-      return fail(invariant, `The first run of check ${name} was not green.`);
+      return fail(invariant, `The first run of check ${name} did not pass.`);
     }
     if (runs.some((run) => run.status !== "completed" || run.conclusion !== "success")) {
-      return fail(invariant, `A run of check ${name} is not green.`);
+      return fail(invariant, `A run of check ${name} did not pass.`);
     }
   }
   return pass(
@@ -155,13 +212,13 @@ export function evaluateProtectedPaths(input: {
   if (touched.length > 0) {
     return fail(
       invariant,
-      `The diff changes protected paths: ${[...new Set(touched)].join(", ")}.`,
+      `The pull request changes protected files: ${[...new Set(touched)].join(", ")}.`,
     );
   }
   if (input.changedScriptFiles.length > 0) {
     return fail(
       invariant,
-      `The diff changes package scripts in ${input.changedScriptFiles.join(", ")}.`,
+      `The pull request changes package scripts in ${input.changedScriptFiles.join(", ")}.`,
     );
   }
   return pass(invariant, "The diff changes no protected path and no package scripts.");
@@ -178,6 +235,7 @@ export function evaluateTestRatchet(input: {
   readonly baseMetrics: GovernanceTestMetrics | null;
   readonly headMetrics: GovernanceTestMetrics | null;
   readonly requireTestsForNonDoc: boolean;
+  readonly skipCoverage?: boolean;
 }): MainMergeInvariantResult {
   const invariant = "monotonic_test_ratchet";
   const deleted = input.files.filter(
@@ -191,35 +249,37 @@ export function evaluateTestRatchet(input: {
   if (deleted.length > 0) {
     return fail(
       invariant,
-      `The diff deletes test files: ${deleted.map((f) => f.path).join(", ")}.`,
+      `The pull request deletes test files: ${deleted.map((f) => f.path).join(", ")}.`,
     );
   }
   for (const file of input.files) {
     if (file.status === "removed") continue;
     if (file.patch === null) {
       if (isTestFile(file.path)) {
-        return fail(invariant, `The forge omitted the patch of test file ${file.path}.`);
+        return fail(invariant, `GitHub did not show the changes to ${file.path}.`);
       }
       continue;
     }
     if (addedLines(file.patch).some((line) => SKIP_OR_ONLY.test(line))) {
-      return fail(invariant, `The diff adds a skip or focus marker in ${file.path}.`);
+      return fail(invariant, `The pull request disables or limits tests in ${file.path}.`);
     }
   }
-  if (input.baseMetrics === null || input.headMetrics === null) {
-    return fail(invariant, "No allowlisted CI artifact gives test count and coverage.");
-  }
-  if (input.headMetrics.testCount < input.baseMetrics.testCount) {
-    return fail(
-      invariant,
-      `The test count drops from ${input.baseMetrics.testCount} to ${input.headMetrics.testCount}.`,
-    );
-  }
-  if (input.headMetrics.coveragePct < input.baseMetrics.coveragePct) {
-    return fail(
-      invariant,
-      `Coverage drops from ${input.baseMetrics.coveragePct}% to ${input.headMetrics.coveragePct}%.`,
-    );
+  if (!input.skipCoverage) {
+    if (input.baseMetrics === null || input.headMetrics === null) {
+      return fail(invariant, "CI must report test count and coverage for both commits.");
+    }
+    if (input.headMetrics.testCount < input.baseMetrics.testCount) {
+      return fail(
+        invariant,
+        `The test count drops from ${input.baseMetrics.testCount} to ${input.headMetrics.testCount}.`,
+      );
+    }
+    if (input.headMetrics.coveragePct < input.baseMetrics.coveragePct) {
+      return fail(
+        invariant,
+        `Coverage drops from ${input.baseMetrics.coveragePct}% to ${input.headMetrics.coveragePct}%.`,
+      );
+    }
   }
   if (input.requireTestsForNonDoc) {
     const nonDoc = input.files.some((file) => !isDocFile(file.path));
@@ -227,41 +287,51 @@ export function evaluateTestRatchet(input: {
       (file) => file.status !== "removed" && isTestFile(file.path),
     );
     if (nonDoc && !touchesTests) {
-      return fail(invariant, "The diff changes code but touches no test.");
+      return fail(invariant, "Code changes must include tests.");
     }
   }
-  return pass(invariant, "No test is lost or muted, and test count and coverage hold.");
+  return pass(invariant, "The selected test requirements passed.");
 }
 
 export function evaluateHygiene(input: {
   readonly pr: GovernancePullRequest;
-  readonly maxChangedLines: number;
+  readonly maxChangedLines: number | null;
+  readonly autonomous?: boolean;
+  readonly requireCleanMergeable?: boolean;
   readonly mergesToday: number;
-  readonly maxAutoMergesPerDay: number;
+  readonly maxAutoMergesPerDay: number | null;
 }): MainMergeInvariantResult {
   const invariant = "pr_hygiene";
   const changedLines = input.pr.additions + input.pr.deletions;
   if (input.pr.state !== "open") return fail(invariant, "The pull request is not open.");
-  if (input.pr.isDraft) return fail(invariant, "The pull request is a draft.");
-  if (input.pr.mergeableState !== "clean") {
-    return fail(invariant, `The mergeable state is ${input.pr.mergeableState}, not clean.`);
+  if (!input.autonomous || input.requireCleanMergeable) {
+    if (input.pr.isDraft) return fail(invariant, "The pull request is a draft.");
+    if (
+      input.pr.mergeableState !== "clean" &&
+      !(input.autonomous && input.pr.mergeableState === "has_hooks")
+    ) {
+      return fail(
+        invariant,
+        `GitHub does not mark this PR ready to merge (${input.pr.mergeableState}).`,
+      );
+    }
   }
-  if (input.pr.openReviewThreads > 0) {
+  if (!input.autonomous && input.pr.openReviewThreads > 0) {
     return fail(invariant, `${input.pr.openReviewThreads} review threads are open.`);
   }
-  if (changedLines > input.maxChangedLines) {
+  if (input.maxChangedLines !== null && changedLines > input.maxChangedLines) {
     return fail(
       invariant,
-      `${changedLines} changed lines exceed the cap of ${input.maxChangedLines}.`,
+      `${changedLines} changed lines exceed the line limit of ${input.maxChangedLines}.`,
     );
   }
-  if (input.mergesToday >= input.maxAutoMergesPerDay) {
+  if (input.maxAutoMergesPerDay !== null && input.mergesToday >= input.maxAutoMergesPerDay) {
     return fail(
       invariant,
-      `The daily cap of ${input.maxAutoMergesPerDay} automatic main merges is used up.`,
+      `The daily limit of ${input.maxAutoMergesPerDay} automatic main merges is used up.`,
     );
   }
-  return pass(invariant, "The pull request is clean, ready, resolved, and within the caps.");
+  return pass(invariant, "The pull request meets the selected merge limits.");
 }
 
 const fence = (nonce: string, label: string, text: string) =>
@@ -332,7 +402,7 @@ export function evaluateGateReview(input: {
   }
   if (input.verdictHeadSha !== input.headSha) {
     return {
-      result: fail(invariant, "The review verdict names a different head commit."),
+      result: fail(invariant, "The reviewer checked a different commit."),
       record: true,
       effectiveVerdict: "NO GO",
     };
@@ -341,7 +411,7 @@ export function evaluateGateReview(input: {
     return {
       result: fail(
         invariant,
-        `The reviewer returned NO GO: ${input.findings.join(" | ") || "no findings"}.`,
+        `The reviewer rejected this change: ${input.findings.join(" | ") || "no findings"}.`,
       ),
       record: true,
       effectiveVerdict: "NO GO",
