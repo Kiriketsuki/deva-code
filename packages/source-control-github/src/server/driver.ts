@@ -1,6 +1,7 @@
 import { SourceControlSignInError, type SourceControlProviderKind } from "@deva/contracts";
 import {
   defineSourceControlDriver,
+  SourceControlCliCredentialError,
   withOwnServices,
   type SourceControlSignIn,
 } from "@deva/source-control-core/server/driver";
@@ -13,6 +14,7 @@ import { definition } from "../shared/definition.ts";
 import * as GitHubAgentEnvironment from "./gitHubAgentEnvironment.ts";
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
+import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubMediaFetch from "./gitHubMediaFetch.ts";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
 import * as GitHubPullRequestProvider from "./GitHubPullRequestProvider.ts";
@@ -99,6 +101,38 @@ export const makeStarRepository = Effect.gen(function* () {
   );
 });
 
+const makeServerCliCredentials = Effect.gen(function* () {
+  const credentials = yield* GitHubCredentials.GitHubCredentials;
+  return Effect.fn("GitHubDriver.serverCliCredentials")(function* (
+    host: string,
+    repository: string,
+  ) {
+    if (host !== "github.com") return null;
+    const credential = yield* credentials.get(host, repository).pipe(
+      Effect.catchTags({
+        GitHubCliMissingError: () => Effect.succeed(null),
+        GitHubNotSignedInError: () => Effect.succeed(null),
+      }),
+      Effect.mapError(
+        (error) =>
+          new SourceControlCliCredentialError({
+            detail:
+              error._tag === "SettingsSecretUnresolvedError"
+                ? "Could not resolve the saved GitHub credential. Check the secret provider in Settings."
+                : error.message,
+          }),
+      ),
+    );
+    if (credential === null) return null;
+    return {
+      env: { GH_TOKEN: credential.token },
+      source: credential.source,
+      accessHint: GitHubCredentials.credentialAccessHint(credential),
+      ...(credential.account === undefined ? {} : { account: credential.account }),
+    };
+  });
+});
+
 const makeInstance = Effect.gen(function* () {
   const mediaHttpClient = yield* HttpClient.HttpClient;
   return yield* withOwnServices(
@@ -113,6 +147,7 @@ const makeInstance = Effect.gen(function* () {
       signIn: makeSignIn,
       isRepositoryStarred: makeIsRepositoryStarred,
       starRepository: makeStarRepository,
+      serverCliCredentials: makeServerCliCredentials,
       agentEnvironment: GitHubAgentEnvironment.make,
     }),
     services,

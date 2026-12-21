@@ -11,6 +11,7 @@ import type * as FileSystem from "effect/FileSystem";
 import type { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import * as Layer from "effect/Layer";
 import type * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import type * as FeatureFlags from "@deva/shared/FeatureFlags";
 
@@ -51,6 +52,11 @@ export interface SourceControlSignIn {
   ) => Effect.Effect<SourceControlAppAccess["status"]>;
 }
 
+export class SourceControlCliCredentialError extends Schema.TaggedError<SourceControlCliCredentialError>()(
+  "SourceControlCliCredentialError",
+  { detail: Schema.String },
+) {}
+
 export interface SourceControlDriverInstance {
   readonly sourceControl: SourceControlProvider.SourceControlProvider["Service"];
   readonly discovery: SourceControlProviderDiscoverySpec;
@@ -74,6 +80,19 @@ export interface SourceControlDriverInstance {
   readonly isRepositoryStarred?: (host: string, repository: string) => Effect.Effect<boolean>;
   /** Stars `repository` as the server's account on `host`; false when the forge refused. */
   readonly starRepository?: (host: string, repository: string) => Effect.Effect<boolean>;
+  /** Only for server CLI calls pinned to this host. Saved secrets must never reach agent shells. */
+  readonly serverCliCredentials?: (
+    host: string,
+    repository: string,
+  ) => Effect.Effect<
+    {
+      readonly env: Readonly<Record<string, Redacted.Redacted<string>>>;
+      readonly account?: string;
+      readonly source?: "settings" | "app" | "env" | "gh";
+      readonly accessHint?: string;
+    } | null,
+    SourceControlCliCredentialError
+  >;
   /**
    * Variables an agent working in the checkout at `cwd` gets, so the host's CLI acts as the
    * account Settings chose for the repository there. Empty when nothing was chosen.

@@ -2,6 +2,7 @@ import { graphemeSegmenter } from "../../../utils/graphemePrefix.ts";
 
 import {
   type CommandId,
+  type GovernanceError,
   NonNegativeInt,
   type ProviderUserInputAnswers,
   renderThreadConstitutionPrompt,
@@ -40,6 +41,7 @@ import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageInt
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ThreadConstitutionService from "../../../orchestration-v2/ThreadConstitutionService.ts";
 import * as ThreadGovernanceService from "../../../orchestration-v2/ThreadGovernanceService.ts";
+import { sanitizeGovernanceDetail } from "../../../orchestration-v2/governanceDetail.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
@@ -212,16 +214,19 @@ const governanceCaller = Effect.gen(function* () {
   return { threadId, actor: { kind: "agent", threadId } as const };
 });
 
-const governanceFailure = (error: { readonly _tag: string; readonly message: string }) =>
-  error._tag === "GovernanceOperationError"
-    ? unavailable()
-    : new OrchestratorMcpFailure({
-        code:
-          error._tag === "GovernanceApprovalRequiredError"
-            ? "invalid_request"
-            : "capability_denied",
-        message: error.message,
-      });
+export function governanceFailure(error: GovernanceError) {
+  if (error._tag === "GovernanceOperationError") {
+    const message = sanitizeGovernanceDetail(error.detail ?? "");
+    return message
+      ? new OrchestratorMcpFailure({ code: "orchestration_error", message })
+      : unavailable();
+  }
+  return new OrchestratorMcpFailure({
+    code:
+      error._tag === "GovernanceApprovalRequiredError" ? "invalid_request" : "capability_denied",
+    message: error.message,
+  });
+}
 
 /** The settings custom role a constitution names, so MCP output matches the provider header. */
 const customRoleFor = Effect.fn("mcp.customRoleFor")(function* (constitution: ThreadConstitution) {
