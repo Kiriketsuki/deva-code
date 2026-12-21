@@ -242,7 +242,6 @@ export function createThreadGovernanceEnvironmentAtoms<R, E>(
                 (event) =>
                   event.type === "governance.merge.approval_requested" ||
                   event.type === "governance.merge.approval_decided" ||
-                  event.type === "governance.merge.approval_expired" ||
                   event.type === "governance.merge.executed" ||
                   event.type === "governance.grant.updated",
               ),

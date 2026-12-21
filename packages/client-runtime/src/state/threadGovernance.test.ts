@@ -360,7 +360,7 @@ describe("thread governance commands", () => {
 
 describe("main merge request card state", () => {
   it.effect.each([
-    { reason: "expired", type: "governance.merge.approval_expired" },
+    { reason: "expired", type: "governance.merge.approval_decided" },
     { reason: "merged", type: "governance.merge.executed" },
   ] as const)("withdraws a request when the server reports it $reason", ({ type }) =>
     Effect.gen(function* () {

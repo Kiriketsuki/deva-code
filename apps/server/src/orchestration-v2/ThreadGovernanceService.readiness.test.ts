@@ -87,16 +87,22 @@ describe("main merge readiness", () => {
   it.effect("an Autonomous Owner merges once GitHub settles from UNKNOWN to CLEAN", () =>
     withForge(
       (forge) => {
-        forge.prUpdates = [{ mergeableState: "unknown" }, { mergeableState: "clean" }];
+        forge.pr = { ...forge.pr, mergeableState: "unknown" };
       },
       (forge) =>
         Effect.gen(function* () {
           yield* setGrant({ preset: "autonomous" });
-          const { outcome, events } = yield* executeWithClock(agent(OWNER));
-          assert.strictEqual(tagOf(outcome), "Success");
+          const first = yield* executeWithClock(agent(OWNER));
+          assert.strictEqual(tagOf(first.outcome), "GovernanceMergeNotReadyError");
+          assert.deepStrictEqual(forge.merges, []);
+          assert.strictEqual(yield* approvalRows, 0);
+          // GitHub settles, and the caller calls again.
+          forge.pr = { ...forge.pr, mergeableState: "clean" };
+          const second = yield* executeWithClock(agent(OWNER));
+          assert.strictEqual(tagOf(second.outcome), "Success");
           assert.deepStrictEqual(forge.merges, [{ prUrl: PR_URL, headSha: HEAD_SHA }]);
           assert.strictEqual(yield* approvalRows, 0);
-          assert.isFalse(events.some((event) => event.type.includes("approval")));
+          assert.isFalse(second.events.some((event) => event.type.includes("approval")));
         }),
     ),
   );
@@ -111,13 +117,16 @@ describe("main merge readiness", () => {
           yield* setGrant({ preset: "autonomous" });
           const { outcome, events } = yield* executeWithClock(agent(OWNER));
           assert.strictEqual(tagOf(outcome), "GovernanceMergeNotReadyError");
-          if (outcome._tag === "Failure") assert.match(outcome.failure.message, /unknown/);
+          if (outcome._tag === "Failure") {
+            assert.match(outcome.failure.message, /unknown/);
+            assert.match(outcome.failure.message, /Retry the merge later/);
+            assert.match(outcome.failure.message, /again after a few seconds/);
+          }
           assert.deepStrictEqual(forge.merges, []);
           assert.strictEqual(yield* approvalRows, 0);
           assert.deepStrictEqual(events, []);
-          // One read, then a small fixed number of re-reads. The wait stays bounded.
-          assert.isAtLeast(forge.prReads, 2);
-          assert.isAtMost(forge.prReads, 5);
+          // One call reads the PR once. The call does not wait.
+          assert.strictEqual(forge.prReads, 1);
         }),
     ),
   );

@@ -428,7 +428,6 @@ export const GovernanceEvent = Schema.Union([
       "governance.merge.denied",
       "governance.merge.approval_requested",
       "governance.merge.approval_decided",
-      "governance.merge.approval_expired",
       "governance.merge.executed",
       "governance.merge.reverted",
     ]),
@@ -520,7 +519,7 @@ export class GovernanceMergeNotReadyError extends Schema.TaggedError<GovernanceM
   },
 ) {
   override get message(): string {
-    return `The pull request ${this.prUrl} is not ready to merge yet: ${this.reasons.join(" ")} Retry the merge later. No human approval was requested.`;
+    return `The pull request ${this.prUrl} is not ready to merge yet: ${this.reasons.join(" ")} Retry the merge later. Call it again after a few seconds. No human approval was requested.`;
   }
 }
 

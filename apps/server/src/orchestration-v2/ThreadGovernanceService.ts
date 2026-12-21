@@ -34,7 +34,6 @@ import {
 } from "@deva/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -184,13 +183,6 @@ const denied = (
   cappingOwnerThreadIds: [],
   ...extra,
 });
-
-/**
- * GitHub computes mergeability for a few seconds after a base branch moves. The server reads the
- * pull request again this many times before it refuses. The bound keeps the tool call short.
- */
-const NOT_READY_REREADS = 3;
-const NOT_READY_REREAD_DELAY = Duration.millis(1500);
 
 const userOnly = (actor: GovernanceActor, threadId: ThreadId, what: string) =>
   actor.kind === "user"
@@ -480,30 +472,32 @@ const make = Effect.gen(function* () {
   const pauseReason = "The global kill switch has paused main merges.";
 
   /**
-   * A merged or closed pull request cannot use an approval, so its open requests expire. The
-   * event tells each client to withdraw the request card.
+   * A merged or closed pull request cannot use an approval, so its open requests expire. Only a
+   * request created at or before `readAt` expires. A later request can follow a reopen that the
+   * stale read did not see. The event tells each client to withdraw the request card.
    */
   const expireClosedApprovals = Effect.fn("ThreadGovernanceService.expireClosedApprovals")(
-    function* (actor: GovernanceActor, pr: GovernancePullRequest) {
+    function* (actor: GovernanceActor, pr: GovernancePullRequest, readAt: string) {
       const open = yield* readApprovals({ prUrl: pr.prUrl }).pipe(
         Effect.map((rows) =>
-          rows.filter((row) => row.status === "pending" || row.status === "approved"),
+          rows.filter(
+            (row) =>
+              (row.status === "pending" || row.status === "approved") && row.createdAt <= readAt,
+          ),
         ),
       );
       for (const row of open) {
         const rows = yield* sql<{ readonly id: string }>`
           UPDATE governance_merge_approvals SET status='expired'
-          WHERE id=${row.id} AND status IN ('pending','approved')
+          WHERE id=${row.id} AND status IN ('pending','approved') AND created_at <= ${readAt}
           RETURNING id
         `.pipe(Effect.mapError(opError("governance.expireApproval")));
         if (rows.length === 0) continue;
-        yield* mergeEvent(
-          "governance.merge.approval_expired",
-          actor,
-          row,
-          [`The pull request is ${pr.state}.`],
-          { approvalId: row.id, baseRef: row.baseRef },
-        );
+        // Old clients decode this event type, and the reason names the new status.
+        yield* mergeEvent("governance.merge.approval_decided", actor, row, ["expired"], {
+          approvalId: row.id,
+          baseRef: row.baseRef,
+        });
       }
     },
   );
@@ -512,9 +506,13 @@ const make = Effect.gen(function* () {
       actor: GovernanceActor,
       rawInput: GovernanceMergeAuthorizeInput,
       enforcePolicy = false,
+      auditActor: GovernanceActor = actor,
     ) {
       const input = { ...rawInput, prUrl: canonicalPullRequestUrl(rawInput.prUrl) };
       yield* checkActorThread(actor, input.threadId);
+      // The facts come first, so an override that appears during the forge read cannot apply.
+      const facts = actor.kind === "agent" ? yield* directory.read(input.threadId) : null;
+      const readAt = yield* nowIso;
       // The server reads the PR itself. It never trusts the base or head the caller names.
       const read = yield* forge.readPullRequest(input.prUrl).pipe(Effect.option);
       if (Option.isNone(read)) {
@@ -525,7 +523,7 @@ const make = Effect.gen(function* () {
       }
       const pr = read.value;
       if (pr.state !== "open") {
-        yield* expireClosedApprovals(actor, pr);
+        yield* expireClosedApprovals(auditActor, pr, readAt);
         return { pr, result: denied(["The pull request is not open."]) };
       }
       if (pr.headSha !== input.headSha) {
@@ -541,7 +539,6 @@ const make = Effect.gen(function* () {
       const isPaused = yield* paused;
       if (baseClass === "main" && isPaused)
         return { pr, result: denied([pauseReason], { baseBranchClass: baseClass }) };
-      const facts = actor.kind === "agent" ? yield* directory.read(input.threadId) : null;
       if (!isPaused && !enforcePolicy && facts?.activeTurnHumanMergeOverride) {
         return {
           pr,
@@ -617,8 +614,9 @@ const make = Effect.gen(function* () {
         reasons: ["The approval is not approved for this thread, pull request, and head."],
       });
     }
+    const readAt = yield* nowIso;
     const pr = yield* forge.readPullRequest(input.prUrl);
-    if (pr.state !== "open") yield* expireClosedApprovals(actor, pr);
+    if (pr.state !== "open") yield* expireClosedApprovals(actor, pr, readAt);
     const baseClass = yield* classifyBase(pr);
     if (
       pr.state !== "open" ||
@@ -689,22 +687,17 @@ const make = Effect.gen(function* () {
       return yield* executeWithApproval(actor, input, input.approvalId);
     }
     const enforcePolicy = actor.kind === "user" && input.enforceOwnerPolicy === true;
-    const evaluate = evaluateAuthorization(
+    // One call runs one evaluation on one PR read. The caller retries a not-ready refusal.
+    // The policy actor applies the Owner policy, and the real actor stays the audit actor.
+    const evaluation = yield* evaluateAuthorization(
       enforcePolicy ? { kind: "agent", threadId: input.threadId } : actor,
       {
         ...input,
         baseRef: "unused",
       },
       enforcePolicy,
+      actor,
     );
-    // A not-ready PR often settles within seconds, so the gate reads it again a few times.
-    // Each read runs the full evaluation, so a later pass cannot skip a check.
-    let evaluation = yield* evaluate;
-    for (let reread = 0; reread < NOT_READY_REREADS; reread += 1) {
-      if (evaluation.result.decision !== "denied" || !evaluation.notReadyReasons?.length) break;
-      yield* Effect.sleep(NOT_READY_REREAD_DELAY);
-      evaluation = yield* evaluate;
-    }
     const { pr, result, constitution } = evaluation;
     // No approval can repair GitHub state, so the refusal opens none and stays retryable.
     if (result.decision === "denied" && evaluation.notReadyReasons?.length) {
