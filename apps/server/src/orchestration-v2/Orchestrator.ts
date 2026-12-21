@@ -17,6 +17,7 @@ import {
   usageLimitBlockedRun,
 } from "@deva/shared/orchestrationV2ThreadError";
 import {
+  effectiveThreadSettlePolicy,
   isListedThreadLineage,
   resolvePromotedParent,
   sameThreadGroup,
@@ -794,6 +795,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.snooze":
     case "thread.unsnooze":
     case "thread.auto-settle.set":
+    case "thread.settle-policy.set":
     case "thread.pin":
     case "thread.unpin":
     case "thread.pin.reorder":
@@ -5205,6 +5207,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.snooze"
           | "thread.unsnooze"
           | "thread.auto-settle.set"
+          | "thread.settle-policy.set"
           | "thread.pin"
           | "thread.unpin"
           | "thread.pin.reorder"
@@ -5557,6 +5560,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.type === "thread.snooze" ||
         command.type === "thread.unsnooze" ||
         command.type === "thread.auto-settle.set" ||
+        command.type === "thread.settle-policy.set" ||
         command.type === "thread.pin" ||
         command.type === "thread.unpin" ||
         command.type === "thread.pin.reorder" ||
@@ -6173,10 +6177,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           };
         }
         case "thread.auto-settle.set": {
-          const unchanged = command.enabled === (thread.autoSettleDisabledAt == null);
+          // An older client sees only on or off. Off means "explicit" and on means
+          // "follow settings", so both drop an override that the client cannot show.
+          const settlePolicy = command.enabled && thread.settlePolicy === "auto" ? "auto" : null;
+          const unchanged =
+            command.enabled === (thread.autoSettleDisabledAt == null) &&
+            settlePolicy === (thread.settlePolicy ?? null);
           return {
             ...thread,
             autoSettleDisabledAt: command.enabled ? null : (thread.autoSettleDisabledAt ?? now),
+            settlePolicy,
+            updatedAt: unchanged ? thread.updatedAt : now,
+          };
+        }
+        case "thread.settle-policy.set": {
+          // A chosen policy replaces the legacy opt-out, so the two never disagree.
+          const settlePolicy = command.settlePolicy === "inherit" ? null : command.settlePolicy;
+          const unchanged =
+            settlePolicy === (thread.settlePolicy ?? null) && thread.autoSettleDisabledAt == null;
+          return {
+            ...thread,
+            settlePolicy,
+            autoSettleDisabledAt: null,
             updatedAt: unchanged ? thread.updatedAt : now,
           };
         }
@@ -6823,6 +6845,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.unsnooze":
           return "thread.unsnoozed" as const;
         case "thread.auto-settle.set":
+        case "thread.settle-policy.set":
           return "thread.auto-settle-set" as const;
         case "thread.pin":
           return "thread.pinned" as const;
@@ -18601,6 +18624,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: `Thread ${command.threadId} changed before automatic settlement.`,
           });
         }
+        // Role and group-pin changes keep updatedAt, so recheck the live settle protections.
+        if (
+          thread.pinnedAt != null ||
+          thread.groupPinnedAt != null ||
+          effectiveThreadSettlePolicy(thread) !== "auto"
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `Thread ${command.threadId} is protected from automatic settlement.`,
+          });
+        }
         const { runs, runtimeRequests } = yield* loadProjectionForCommand(
           command,
           ["runs", "runtimeRequests"],
@@ -18925,6 +18960,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.snooze":
       case "thread.unsnooze":
       case "thread.auto-settle.set":
+      case "thread.settle-policy.set":
       case "thread.pin":
       case "thread.unpin":
       case "thread.pin.reorder":

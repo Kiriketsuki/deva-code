@@ -42,6 +42,7 @@ import {
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ThreadGroup,
+  type ThreadSettlePolicy,
 } from "@deva/contracts";
 import { toServerClock } from "@deva/client-runtime/clock";
 import type { SnoozePresetSetting } from "@deva/contracts/settings";
@@ -88,6 +89,11 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ThreadGroupIcon, ThreadGroupTint } from "./ThreadGroupEditSheet";
+import {
+  buildSettlePolicyMenuAction,
+  selectedThreadSettlePolicy,
+  settlePolicyFromMenuEvent,
+} from "./threadSettlePolicyMenu";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { groupIconFallbacks } from "@deva/client-runtime/state/project-grouping";
 import type {
@@ -1430,12 +1436,15 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly onArchiveThread: (thread: EnvironmentThreadShell) => void;
   readonly onPinThread: (thread: EnvironmentThreadShell) => void;
   readonly onUnpinThread: (thread: EnvironmentThreadShell) => void;
-  readonly onSetThreadAutoSettle: (thread: EnvironmentThreadShell, enabled: boolean) => void;
+  readonly onSetThreadSettlePolicy: (
+    thread: EnvironmentThreadShell,
+    settlePolicy: ThreadSettlePolicy,
+  ) => void;
   readonly settlementSupported: boolean;
   readonly snoozeSupported: boolean;
   readonly snoozePresets: ReadonlyArray<SnoozePresetSetting> | undefined;
   readonly pinningSupported: boolean;
-  readonly autoSettleOptOutSupported: boolean;
+  readonly settlePolicySupported: boolean;
   readonly titleRegenerationSupported: boolean;
   readonly canOperateThread: boolean;
   readonly triageOnly: boolean;
@@ -1481,7 +1490,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     onArchiveThread,
     onPinThread,
     onUnpinThread,
-    onSetThreadAutoSettle,
+    onSetThreadSettlePolicy,
     onMoveThread,
     onStartMultiSelect,
     onToggleMultiSelect,
@@ -1757,9 +1766,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const handleUnsettle = useCallback(() => onUnsettleThread(thread), [onUnsettleThread, thread]);
   const handlePin = useCallback(() => onPinThread(thread), [onPinThread, thread]);
   const handleUnpin = useCallback(() => onUnpinThread(thread), [onUnpinThread, thread]);
-  const handleSetAutoSettle = useCallback(
-    (enabled: boolean) => onSetThreadAutoSettle(thread, enabled),
-    [onSetThreadAutoSettle, thread],
+  const handleSetSettlePolicy = useCallback(
+    (settlePolicy: ThreadSettlePolicy) => onSetThreadSettlePolicy(thread, settlePolicy),
+    [onSetThreadSettlePolicy, thread],
   );
   const handleMoveUp = useCallback(() => onMoveThread?.(thread, "up"), [onMoveThread, thread]);
   const handleMoveDown = useCallback(() => onMoveThread?.(thread, "down"), [onMoveThread, thread]);
@@ -1867,28 +1876,16 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   ]);
   const autoSettleMenuItems = useMemo<MenuAction[]>(
     () =>
-      props.autoSettleOptOutSupported
+      props.settlePolicySupported
         ? [
-            {
-              id: "auto-settle",
-              title: gt`Auto-settle behavior`,
-              image: "timer",
-              subactions: [
-                {
-                  id: "auto-settle:enabled",
-                  title: gt`Follow settings`,
-                  state: thread.autoSettleDisabledAt == null ? "on" : "off",
-                },
-                {
-                  id: "auto-settle:disabled",
-                  title: gt({ context: "never auto-settle this thread" })`Never`,
-                  state: thread.autoSettleDisabledAt == null ? "off" : "on",
-                },
-              ],
-            } satisfies MenuAction,
+            buildSettlePolicyMenuAction(
+              gt,
+              selectedThreadSettlePolicy(thread),
+              thread.hierarchyRole,
+            ),
           ]
         : [],
-    [gt, props.autoSettleOptOutSupported, thread.autoSettleDisabledAt],
+    [gt, props.settlePolicySupported, thread],
   );
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
   const groupMenuItems = useMemo<MenuAction[]>(() => {
@@ -2135,8 +2132,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       if (nativeEvent.event === "unpin") handleUnpin();
       if (nativeEvent.event === "pin-in-group") setThreadGroupPinned(thread, true, m);
       if (nativeEvent.event === "unpin-in-group") setThreadGroupPinned(thread, false, m);
-      if (nativeEvent.event === "auto-settle:enabled") handleSetAutoSettle(true);
-      if (nativeEvent.event === "auto-settle:disabled") handleSetAutoSettle(false);
+      const settlePolicy = settlePolicyFromMenuEvent(nativeEvent.event);
+      if (settlePolicy !== null) handleSetSettlePolicy(settlePolicy);
       if (nativeEvent.event === "arrange") appAtomRegistry.set(threadArrangementOpenAtom, true);
       if (nativeEvent.event === "move-up") handleMoveUp();
       if (nativeEvent.event === "move-down") handleMoveDown();
@@ -2216,7 +2213,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       handlePin,
       handleSettle,
       handleSnooze,
-      handleSetAutoSettle,
+      handleSetSettlePolicy,
       handleUnpin,
       handleUnsettle,
       handleUnsnooze,

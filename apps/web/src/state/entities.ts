@@ -459,10 +459,10 @@ export function readEnvironmentProviders(environmentId: EnvironmentId) {
   return appAtomRegistry.get(serverEnvironment.providersValueAtom(environmentId));
 }
 
-export function readEnvironmentSupportsAutoSettleOptOut(environmentId: EnvironmentId): boolean {
+export function readEnvironmentSupportsSettlePolicy(environmentId: EnvironmentId): boolean {
   return (
     appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
-      .threadAutoSettleOptOut === true
+      .threadSettlePolicy === true
   );
 }
 

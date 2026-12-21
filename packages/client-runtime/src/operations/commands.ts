@@ -29,6 +29,7 @@ import {
   type RuntimeRequestId,
   type ThreadConstitutionInput,
   type ThreadGroup,
+  type ThreadSettlePolicy,
   type ThreadId,
   type ThreadHierarchyRole,
   type ThreadToolOverrides,
@@ -667,19 +668,19 @@ export const pinThread = Effect.fn("EnvironmentCommands.pinThread")(function* (
   });
 });
 
-export interface SetThreadAutoSettleInput extends ThreadCommandInput {
-  readonly enabled: boolean;
+export interface SetThreadSettlePolicyInput extends ThreadCommandInput {
+  readonly settlePolicy: ThreadSettlePolicy;
 }
-export const setThreadAutoSettle = Effect.fn("EnvironmentCommands.setThreadAutoSettle")(function* (
-  input: SetThreadAutoSettleInput,
-) {
-  return yield* dispatch({
-    type: "thread.auto-settle.set",
-    commandId: yield* allocateCommandId(input),
-    threadId: input.threadId,
-    enabled: input.enabled,
-  });
-});
+export const setThreadSettlePolicy = Effect.fn("EnvironmentCommands.setThreadSettlePolicy")(
+  function* (input: SetThreadSettlePolicyInput) {
+    return yield* dispatch({
+      type: "thread.settle-policy.set",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      settlePolicy: input.settlePolicy,
+    });
+  },
+);
 
 export const reorderPinnedThread = Effect.fn("EnvironmentCommands.reorderPinnedThread")(function* (
   input: ReorderPinnedThreadInput,

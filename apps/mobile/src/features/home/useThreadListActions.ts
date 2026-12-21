@@ -4,7 +4,7 @@ import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
 import * as ThreadUndo from "@deva/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./thread-undo-notice";
 import { canSnooze } from "@deva/client-runtime/state/thread-settled";
-import { AuthOrchestrationOperateScope } from "@deva/contracts";
+import { AuthOrchestrationOperateScope, type ThreadSettlePolicy } from "@deva/contracts";
 import * as Cause from "effect/Cause";
 import * as Haptics from "expo-haptics";
 import { type M, useMessages, msg, part, plural } from "gt-react-native";
@@ -48,12 +48,10 @@ function environmentConfigLoaded(environmentId: EnvironmentThreadShell["environm
   return appAtomRegistry.get(environmentServerConfigsAtom).has(environmentId);
 }
 
-function environmentSupportsAutoSettleOptOut(
-  environmentId: EnvironmentThreadShell["environmentId"],
-) {
+function environmentSupportsSettlePolicy(environmentId: EnvironmentThreadShell["environmentId"]) {
   return (
     appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
-      .threadAutoSettleOptOut === true
+      .threadSettlePolicy === true
   );
 }
 
@@ -280,9 +278,9 @@ export function useThreadListActions(): {
   readonly unsettleThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
   readonly pinThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
   readonly unpinThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
-  readonly setThreadAutoSettle: (
+  readonly setThreadSettlePolicy: (
     thread: EnvironmentThreadShell,
-    enabled: boolean,
+    settlePolicy: ThreadSettlePolicy,
   ) => Promise<boolean>;
   readonly moveThread: (
     thread: EnvironmentThreadShell,
@@ -322,7 +320,7 @@ export function useThreadListActions(): {
   const pinMutation = useAtomCommand(threadEnvironment.pin, { reportFailure: false });
   const unpinMutation = useAtomCommand(threadEnvironment.unpin, { reportFailure: false });
   const markUnreadMutation = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
-  const setAutoSettleMutation = useAtomCommand(threadEnvironment.setAutoSettle, {
+  const setSettlePolicyMutation = useAtomCommand(threadEnvironment.setSettlePolicy, {
     reportFailure: false,
   });
   const updateThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
@@ -709,30 +707,33 @@ export function useThreadListActions(): {
     offerUndo(thread, "Unpinned", claim, plan, sequence);
     return true;
   };
-  const setThreadAutoSettle = async (thread: EnvironmentThreadShell, enabled: boolean) => {
-    if (!environmentSupportsAutoSettleOptOut(thread.environmentId)) {
+  const setThreadSettlePolicy = async (
+    thread: EnvironmentThreadShell,
+    settlePolicy: ThreadSettlePolicy,
+  ) => {
+    if (!environmentSupportsSettlePolicy(thread.environmentId)) {
       Dialog.alert(
-        m(msg("Could not update auto-settle")),
+        m(msg("Could not update the settle policy")),
         m(
           msg(
-            "This environment's server does not support turning auto-settle off per thread yet. Update the server to use it.",
+            "This environment's server does not support per-thread settle policies yet. Update the server to use them.",
           ),
         ),
       );
       return false;
     }
     selectionHaptic();
-    const result = await setAutoSettleMutation({
+    const result = await setSettlePolicyMutation({
       environmentId: thread.environmentId,
-      input: { threadId: thread.id, enabled },
+      input: { threadId: thread.id, settlePolicy },
     });
     if (result._tag === "Failure") {
       const error = Cause.squash(result.cause);
       Dialog.alert(
-        m(msg("Could not update auto-settle")),
+        m(msg("Could not update the settle policy")),
         error instanceof Error && errorDisplayMessage(error, m) !== null
           ? (errorDisplayMessage(error, m) ?? error.message)
-          : m(msg("The auto-settle setting could not be changed.")),
+          : m(msg("The settle policy could not be changed.")),
       );
       return false;
     }
@@ -1767,8 +1768,9 @@ export function useThreadListActions(): {
     unpinThread: useStableCallback((thread: EnvironmentThreadShell) =>
       unpinThread(liveThread(thread)),
     ),
-    setThreadAutoSettle: useStableCallback((thread: EnvironmentThreadShell, enabled: boolean) =>
-      setThreadAutoSettle(liveThread(thread), enabled),
+    setThreadSettlePolicy: useStableCallback(
+      (thread: EnvironmentThreadShell, settlePolicy: ThreadSettlePolicy) =>
+        setThreadSettlePolicy(liveThread(thread), settlePolicy),
     ),
     moveThread: useStableCallback(moveThread),
     renameThread: useStableCallback((thread: EnvironmentThreadShell) =>

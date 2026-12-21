@@ -156,6 +156,19 @@ describe("resolveDelegatedTasksByParent", () => {
     expect(byParent.get(keyOf("parent"))!.map((item) => item.threadKey)).toEqual([keyOf("task-1")]);
   });
 
+  it("leaves settled tasks out of the nest", () => {
+    const threads = [
+      shell("parent"),
+      subagentShell("open-task", "parent", { creationSource: "server" }),
+      subagentShell("settled-task", "parent", {
+        creationSource: "server",
+        settledOverride: "settled",
+      }),
+    ];
+    const items = resolveDelegatedTasksByParent(threads).get(keyOf("parent"))!;
+    expect(items.map((item) => item.threadKey)).toEqual([keyOf("open-task")]);
+  });
+
   it("nests grandchildren under their own delegated parent", () => {
     const threads = [
       shell("root"),

@@ -21,6 +21,7 @@ import {
   GovernanceMergeAuthorizeResult,
   GovernanceMergeExecuteResult,
   ThreadHierarchyRole,
+  ThreadSettlePolicy,
   ThreadId,
   RunId,
   NonNegativeInt,
@@ -45,7 +46,7 @@ import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 
 const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
   description:
-    "Pin, group-pin, snooze, settle, archive, mark unread, retitle, or set organizational hierarchy for a thread. Omit `threadId` for this thread, `snoozedUntil` to never wake. rename needs `title`; regenerate_title takes none. Settling this thread applies at turn end. A failed turn or queued message leaves it active. `pin_in_group`/`unpin_in_group` anchor a grouped thread at the top of its group or sub-group. With `set_hierarchy`, pass `parentThreadId` (null detaches) and/or `hierarchyRole` (null clears).",
+    "Pin, group-pin, snooze, settle, archive, mark unread, retitle, or set organizational hierarchy for a thread. Omit `threadId` for this thread, `snoozedUntil` to never wake. rename needs `title`; regenerate_title takes none. Settling this thread applies at turn end. A failed turn or queued message leaves it active. `pin_in_group`/`unpin_in_group` anchor a grouped thread at the top of its group or sub-group. With `set_hierarchy`, pass `parentThreadId` (null detaches) and/or `hierarchyRole` (null clears). Agents cannot settle `immune` threads (Owner default).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -63,6 +64,7 @@ const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
       "mark_unread",
       ...ThreadMetadataMcpAction.literals,
       "set_hierarchy",
+      "set_settle_policy",
     ]),
     snoozedUntil: Schema.optional(IsoDateTime),
     title: ThreadMetadataMcpUpdateInput.fields.title,
@@ -73,6 +75,7 @@ const ThreadOrganizeTool = Tool.make("deva_thread_organize", {
     hierarchyRole: Schema.optional(Schema.NullOr(ThreadHierarchyRole)).annotateKey({
       advertiseNull: true,
     }),
+    settlePolicy: Schema.optional(ThreadSettlePolicy),
   }),
   // The richest member goes first: a union encodes with the first member that fits.
   success: Schema.Union([

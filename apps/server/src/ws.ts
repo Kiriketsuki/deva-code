@@ -1403,6 +1403,7 @@ export function classifyHumanWsInteraction(
       case "queue.resume":
       case "provider.switch":
       case "thread.auto-settle.set":
+      case "thread.settle-policy.set":
       case "thread.tag.set":
       case "thread.group.set":
       case "thread.tool-overrides.set":
