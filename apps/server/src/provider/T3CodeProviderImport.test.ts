@@ -57,13 +57,13 @@ const fixtureSettings = {
       config: { binaryPath: "~/bin/grok" },
     },
     codex: { driver: "codex", usageAccess: "allowed" },
-    claudeAgent_claude_work: {
+    claudeAgent_proxy: {
       driver: "claudeAgent",
-      displayName: "Claude (KLIProxy)",
+      displayName: "Claude (Proxy)",
       environment: WORK_ENV.map(([name]) => redactedVariable(name)),
       enabled: true,
       usageAccess: "allowed",
-      config: { idleCompaction: "beforeCacheExpires", homePath: "~/.claude-work" },
+      config: { idleCompaction: "beforeCacheExpires", homePath: "~/.claude-proxy" },
     },
     "claude-api": {
       driver: "claudeAgent",
@@ -97,7 +97,7 @@ const writeFixture = Effect.fn(function* () {
       path.join(
         directory,
         "secrets",
-        `provider-env-${encode("claudeAgent_claude_work")}-${encode(name)}.bin`,
+        `provider-env-${encode("claudeAgent_proxy")}-${encode(name)}.bin`,
       ),
       value,
     );
@@ -174,9 +174,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("T3CodeProviderIm
           assert.strictEqual(byId(instances, "grok").status, "driverNotKept");
           assert.strictEqual(byId(instances, "codex").status, "exists");
           assert.strictEqual(byId(instances, "broken").status, "invalid");
-          const work = byId(instances, "claudeAgent_claude_work");
+          const work = byId(instances, "claudeAgent_proxy");
           assert.strictEqual(work.status, "new");
-          assert.strictEqual(work.label, "Claude (KLIProxy)");
+          assert.strictEqual(work.label, "Claude (Proxy)");
           assert.deepStrictEqual(
             work.secretsFound,
             WORK_ENV.map(([name]) => name),
@@ -190,14 +190,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("T3CodeProviderIm
           assert.deepStrictEqual(source.secretsFound, ["managementKey"]);
 
           const applied = yield* importer.apply({
-            providerInstanceIds: ["claudeAgent_claude_work", "claude-api", "grok", "codex", "nope"],
+            providerInstanceIds: ["claudeAgent_proxy", "claude-api", "grok", "codex", "nope"],
             usageLimitSourceIds: [SOURCE_ID],
           });
           const outcomes = Object.fromEntries(
             applied.results.map((r) => [`${r.kind}:${r.id}`, `${r.outcome}:${r.status}`]),
           );
           assert.deepStrictEqual(outcomes, {
-            "providerInstance:claudeAgent_claude_work": "imported:new",
+            "providerInstance:claudeAgent_proxy": "imported:new",
             "providerInstance:claude-api": "imported:secretMissing",
             "providerInstance:grok": "skipped:driverNotKept",
             "providerInstance:codex": "skipped:exists",
@@ -207,12 +207,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("T3CodeProviderIm
 
           // Deva Code now holds the instance, with config paths as they were and secrets in its store.
           const current = yield* settings.getSettings;
-          const imported = current.providerInstances["claudeAgent_claude_work" as never]!;
+          const imported = current.providerInstances["claudeAgent_proxy" as never]!;
           assert.strictEqual(imported.driver, "claudeAgent");
-          assert.strictEqual(imported.displayName, "Claude (KLIProxy)");
+          assert.strictEqual(imported.displayName, "Claude (Proxy)");
           assert.deepStrictEqual(imported.config, {
             idleCompaction: "beforeCacheExpires",
-            homePath: "~/.claude-work",
+            homePath: "~/.claude-proxy",
           });
           assert.deepStrictEqual(
             imported.environment?.map((v) => [v.name, v.value, v.sensitive]),
@@ -220,7 +220,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("T3CodeProviderIm
           );
           for (const [name, value] of WORK_ENV) {
             const stored = yield* store.get(
-              `provider-env-${encode("claudeAgent_claude_work")}-${encode(name)}`,
+              `provider-env-${encode("claudeAgent_proxy")}-${encode(name)}`,
             );
             assert.strictEqual(Buffer.from(Option.getOrThrow(stored)).toString("utf8"), value);
           }
@@ -241,7 +241,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("T3CodeProviderIm
           // A second apply changes nothing.
           const devaBefore = yield* snapshotDirectory(config.stateDir);
           const again = yield* importer.apply({
-            providerInstanceIds: ["claudeAgent_claude_work", "claude-api"],
+            providerInstanceIds: ["claudeAgent_proxy", "claude-api"],
             usageLimitSourceIds: [SOURCE_ID],
           });
           assert.deepStrictEqual(
@@ -252,7 +252,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("T3CodeProviderIm
           const second = yield* importer.preview({ directory });
           assert.isTrue(
             second.candidates
-              .filter((c) => ["claudeAgent_claude_work", "claude-api", SOURCE_ID].includes(c.id))
+              .filter((c) => ["claudeAgent_proxy", "claude-api", SOURCE_ID].includes(c.id))
               .every((c) => c.status === "exists"),
           );
         }),
@@ -290,7 +290,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("T3CodeProviderIm
       ).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
       assert.isAbove(lines.length, 0);
       const text = JSON.stringify(responses) + lines.join("\n");
-      assert.isTrue(text.includes("claudeAgent_claude_work"));
+      assert.isTrue(text.includes("claudeAgent_proxy"));
       for (const value of Object.values(FAKE)) assert.notInclude(text, value);
     }).pipe(Effect.scoped),
   );
@@ -305,7 +305,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("T3CodeProviderIm
           const settings = yield* ServerSettingsModule.ServerSettingsService;
           const store = yield* ServerSecretStore.ServerSecretStore;
           const applied = yield* importer.apply({
-            providerInstanceIds: ["claudeAgent_claude_work"],
+            providerInstanceIds: ["claudeAgent_proxy"],
             usageLimitSourceIds: [],
           });
           assert.deepStrictEqual(
@@ -313,9 +313,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("T3CodeProviderIm
             [["failed", "policy"]],
           );
           const current = yield* settings.getSettings;
-          assert.isFalse(Object.hasOwn(current.providerInstances, "claudeAgent_claude_work"));
+          assert.isFalse(Object.hasOwn(current.providerInstances, "claudeAgent_proxy"));
           const stored = yield* store.get(
-            `provider-env-${encode("claudeAgent_claude_work")}-${encode("ANTHROPIC_BASE_URL")}`,
+            `provider-env-${encode("claudeAgent_proxy")}-${encode("ANTHROPIC_BASE_URL")}`,
           );
           assert.isTrue(Option.isNone(stored));
         }),
