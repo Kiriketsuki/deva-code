@@ -428,6 +428,7 @@ export const GovernanceEvent = Schema.Union([
       "governance.merge.denied",
       "governance.merge.approval_requested",
       "governance.merge.approval_decided",
+      "governance.merge.approval_expired",
       "governance.merge.executed",
       "governance.merge.reverted",
     ]),
@@ -505,6 +506,24 @@ export class GovernanceApprovalRequiredError extends Schema.TaggedError<Governan
   }
 }
 
+/**
+ * GitHub does not yet mark the pull request ready to merge, for example while it computes
+ * mergeability or while a check runs. No approval can repair this, so the server opens none.
+ * The caller retries later, and the server then evaluates the full gate again.
+ */
+export class GovernanceMergeNotReadyError extends Schema.TaggedError<GovernanceMergeNotReadyError>()(
+  "GovernanceMergeNotReadyError",
+  {
+    threadId: ThreadId,
+    prUrl: Schema.String,
+    reasons: Schema.Array(Schema.String),
+  },
+) {
+  override get message(): string {
+    return `The pull request ${this.prUrl} is not ready to merge yet: ${this.reasons.join(" ")} Retry the merge later. No human approval was requested.`;
+  }
+}
+
 export class GovernanceOperationError extends Schema.TaggedError<GovernanceOperationError>()(
   "GovernanceOperationError",
   {
@@ -522,6 +541,7 @@ export const GovernanceError = Schema.Union([
   ThreadConstitutionEscalationForbiddenError,
   GovernanceMergeDeniedError,
   GovernanceApprovalRequiredError,
+  GovernanceMergeNotReadyError,
   GovernanceOperationError,
 ]);
 export type GovernanceError = typeof GovernanceError.Type;

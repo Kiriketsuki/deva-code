@@ -731,3 +731,46 @@ describe("Autonomous", () => {
     );
   });
 });
+
+describe("not-ready classification", () => {
+  const success = makeFakeForge().checks[0]!;
+  const pendingRun = { ...success, status: "in_progress", conclusion: null };
+  const red = { ...success, conclusion: "failure", startedAt: "2026-12-19T09:00:00Z" };
+  const cases = [
+    { name: "a pending first run", checks: [pendingRun], notReady: true },
+    { name: "a red first run and a pending rerun", checks: [red, pendingRun], notReady: false },
+    {
+      name: "a green first run and a pending rerun",
+      checks: [success, pendingRun],
+      notReady: true,
+    },
+    { name: "a red run", checks: [{ ...success, conclusion: "failure" }], notReady: false },
+  ];
+  it.effect.each(cases)("classes $name for a Standard Owner", ({ checks, notReady }) => {
+    const value = setup(({ forge }) => {
+      forge.checks = checks;
+    });
+    return run(
+      value,
+      Effect.gen(function* () {
+        const result = yield* evaluate(value);
+        assert.isFalse(result.passed);
+        assert.strictEqual(result.notReadyReasons.length > 0, notReady);
+        // The wire result never carries the internal class marker.
+        assert.isFalse(result.invariantResults.some((item) => "notReady" in item));
+      }),
+    );
+  });
+
+  it.effect("the Human only policy reports no not-ready reason", () => {
+    const value = setup();
+    return run(
+      value,
+      Effect.gen(function* () {
+        const result = yield* evaluate(value, { grant: grantOf("human_only") });
+        assert.isFalse(result.passed);
+        assert.deepStrictEqual(result.notReadyReasons, []);
+      }),
+    );
+  });
+});

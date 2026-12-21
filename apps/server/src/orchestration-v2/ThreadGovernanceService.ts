@@ -18,6 +18,7 @@ import {
   type GovernanceMergeAuthorizeResult,
   GovernanceMergeDeniedError,
   type GovernanceMergeExecuteInput,
+  GovernanceMergeNotReadyError,
   type GovernanceMergeExecuteResult,
   type GovernanceMergeRevertInput,
   type GovernanceMergeRevertResult,
@@ -33,6 +34,7 @@ import {
 } from "@deva/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -182,6 +184,13 @@ const denied = (
   cappingOwnerThreadIds: [],
   ...extra,
 });
+
+/**
+ * GitHub computes mergeability for a few seconds after a base branch moves. The server reads the
+ * pull request again this many times before it refuses. The bound keeps the tool call short.
+ */
+const NOT_READY_REREADS = 3;
+const NOT_READY_REREAD_DELAY = Duration.millis(1500);
 
 const userOnly = (actor: GovernanceActor, threadId: ThreadId, what: string) =>
   actor.kind === "user"
@@ -422,19 +431,25 @@ const make = Effect.gen(function* () {
     facts: GovernanceThreadFacts | null,
   ) {
     const base = { baseBranchClass: "main" as const };
+    const ready = (result: GovernanceMergeAuthorizeResult) => ({
+      result,
+      notReadyReasons: [] as ReadonlyArray<string>,
+    });
     if (actor.kind === "user") {
-      return {
+      return ready({
         decision: "allowed",
         reasons: ["The user merges."],
         cappingOwnerThreadIds: [],
         ...base,
-      } as const;
+      });
     }
     const { canMerge } = yield* authority(constitution);
     if (constitution.threadRole !== "owner" || !canMerge) {
-      return denied(
-        [`Only an Owner with a main-branch merge policy can merge into ${pr.baseRef}.`],
-        base,
+      return ready(
+        denied(
+          [`Only an Owner with a main-branch merge policy can merge into ${pr.baseRef}.`],
+          base,
+        ),
       );
     }
     const result = yield* gate.evaluate({
@@ -443,15 +458,18 @@ const make = Effect.gen(function* () {
       pr,
       authorFamilies: facts ? authorFamiliesOf(facts) : ["unknown"],
     });
-    return result.passed
-      ? ({
-          decision: "allowed",
-          reasons: ["The pull request meets the Owner’s main merge policy."],
-          cappingOwnerThreadIds: [],
-          invariantResults: result.invariantResults,
-          ...base,
-        } as const)
-      : denied(result.reasons, { ...base, invariantResults: result.invariantResults });
+    return {
+      result: result.passed
+        ? ({
+            decision: "allowed",
+            reasons: ["The pull request meets the Owner’s main merge policy."],
+            cappingOwnerThreadIds: [],
+            invariantResults: result.invariantResults,
+            ...base,
+          } as const)
+        : denied(result.reasons, { ...base, invariantResults: result.invariantResults }),
+      notReadyReasons: result.notReadyReasons,
+    };
   });
 
   const paused = settings.getSettings.pipe(
@@ -460,6 +478,35 @@ const make = Effect.gen(function* () {
   );
   const overrideReason = "Authorized by explicit human merge override for this turn.";
   const pauseReason = "The global kill switch has paused main merges.";
+
+  /**
+   * A merged or closed pull request cannot use an approval, so its open requests expire. The
+   * event tells each client to withdraw the request card.
+   */
+  const expireClosedApprovals = Effect.fn("ThreadGovernanceService.expireClosedApprovals")(
+    function* (actor: GovernanceActor, pr: GovernancePullRequest) {
+      const open = yield* readApprovals({ prUrl: pr.prUrl }).pipe(
+        Effect.map((rows) =>
+          rows.filter((row) => row.status === "pending" || row.status === "approved"),
+        ),
+      );
+      for (const row of open) {
+        const rows = yield* sql<{ readonly id: string }>`
+          UPDATE governance_merge_approvals SET status='expired'
+          WHERE id=${row.id} AND status IN ('pending','approved')
+          RETURNING id
+        `.pipe(Effect.mapError(opError("governance.expireApproval")));
+        if (rows.length === 0) continue;
+        yield* mergeEvent(
+          "governance.merge.approval_expired",
+          actor,
+          row,
+          [`The pull request is ${pr.state}.`],
+          { approvalId: row.id, baseRef: row.baseRef },
+        );
+      }
+    },
+  );
   const evaluateAuthorization = Effect.fn("ThreadGovernanceService.evaluateAuthorization")(
     function* (
       actor: GovernanceActor,
@@ -477,7 +524,10 @@ const make = Effect.gen(function* () {
         };
       }
       const pr = read.value;
-      if (pr.state !== "open") return { pr, result: denied(["The pull request is not open."]) };
+      if (pr.state !== "open") {
+        yield* expireClosedApprovals(actor, pr);
+        return { pr, result: denied(["The pull request is not open."]) };
+      }
       if (pr.headSha !== input.headSha) {
         return {
           pr,
@@ -503,11 +553,12 @@ const make = Effect.gen(function* () {
           } satisfies GovernanceMergeAuthorizeResult,
         };
       }
-      const result =
-        baseClass === "main"
-          ? yield* authorizeMain(actor, input, pr, constitution, facts)
-          : yield* authorizeIntegration(actor, input, pr, constitution);
-      return { pr, result, constitution };
+      if (baseClass !== "main") {
+        const result = yield* authorizeIntegration(actor, input, pr, constitution);
+        return { pr, result, constitution };
+      }
+      const main = yield* authorizeMain(actor, input, pr, constitution, facts);
+      return { pr, result: main.result, constitution, notReadyReasons: main.notReadyReasons };
     },
   );
 
@@ -567,6 +618,7 @@ const make = Effect.gen(function* () {
       });
     }
     const pr = yield* forge.readPullRequest(input.prUrl);
+    if (pr.state !== "open") yield* expireClosedApprovals(actor, pr);
     const baseClass = yield* classifyBase(pr);
     if (
       pr.state !== "open" ||
@@ -637,7 +689,7 @@ const make = Effect.gen(function* () {
       return yield* executeWithApproval(actor, input, input.approvalId);
     }
     const enforcePolicy = actor.kind === "user" && input.enforceOwnerPolicy === true;
-    const { pr, result, constitution } = yield* evaluateAuthorization(
+    const evaluate = evaluateAuthorization(
       enforcePolicy ? { kind: "agent", threadId: input.threadId } : actor,
       {
         ...input,
@@ -645,6 +697,23 @@ const make = Effect.gen(function* () {
       },
       enforcePolicy,
     );
+    // A not-ready PR often settles within seconds, so the gate reads it again a few times.
+    // Each read runs the full evaluation, so a later pass cannot skip a check.
+    let evaluation = yield* evaluate;
+    for (let reread = 0; reread < NOT_READY_REREADS; reread += 1) {
+      if (evaluation.result.decision !== "denied" || !evaluation.notReadyReasons?.length) break;
+      yield* Effect.sleep(NOT_READY_REREAD_DELAY);
+      evaluation = yield* evaluate;
+    }
+    const { pr, result, constitution } = evaluation;
+    // No approval can repair GitHub state, so the refusal opens none and stays retryable.
+    if (result.decision === "denied" && evaluation.notReadyReasons?.length) {
+      return yield* new GovernanceMergeNotReadyError({
+        threadId: input.threadId,
+        prUrl: input.prUrl,
+        reasons: result.reasons,
+      });
+    }
     if (result.decision === "approval_required" && result.approvalId !== undefined) {
       return yield* new GovernanceApprovalRequiredError({
         threadId: input.threadId,

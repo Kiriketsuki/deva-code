@@ -41,6 +41,9 @@ export interface FakeForge {
   failureDetail?: string;
   merges: Array<{ readonly prUrl: string; readonly headSha: string }>;
   reverts: Array<string>;
+  /** Changes each pull request read applies first, in order. Models GitHub state that settles. */
+  prUpdates: Array<Partial<GovernancePullRequest>>;
+  prReads: number;
 }
 
 export interface FakeReviewer {
@@ -100,6 +103,8 @@ export const makeFakeForge = (): FakeForge => ({
   fail: new Set(),
   merges: [],
   reverts: [],
+  prUpdates: [],
+  prReads: 0,
 });
 
 export const makeFakeReviewer = (): FakeReviewer => ({
@@ -122,9 +127,13 @@ const fakeForgeLayer = (forge: FakeForge) => {
     GovernanceForgeGateway,
     GovernanceForgeGateway.of({
       readPullRequest: (prUrl) =>
-        forge.fail.has("readPullRequest")
-          ? forgeError("readPullRequest")
-          : Effect.succeed({ ...forge.pr, prUrl }),
+        Effect.suspend(() => {
+          if (forge.fail.has("readPullRequest")) return forgeError("readPullRequest");
+          forge.prReads += 1;
+          const next = forge.prUpdates.shift();
+          if (next !== undefined) forge.pr = { ...forge.pr, ...next };
+          return Effect.succeed({ ...forge.pr, prUrl });
+        }),
       listChangedFiles: () =>
         forge.fail.has("listChangedFiles")
           ? forgeError("listChangedFiles")

@@ -11,6 +11,7 @@ import {
   WS_METHODS,
   type AuthEnvironmentScope,
   type AuthSessionState,
+  type GovernanceEvent,
   type GovernanceMergeApproval,
   type RoleDefinition,
 } from "@deva/contracts";
@@ -19,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { Atom, AtomRegistry } from "effect/reactivity";
@@ -40,6 +42,7 @@ import {
   createThreadGovernanceEnvironmentAtoms,
   hasRoleDefaultPromptChanged,
   listSelectableRoles,
+  mainMergeRequestsAtom,
   makeCustomRoleId,
   resolveCurrentDefaultPrompt,
 } from "./threadGovernance.ts";
@@ -105,6 +108,8 @@ function makeApproval(overrides: Partial<GovernanceMergeApproval> = {}): Governa
 const makeHarness = Effect.fn("TestThreadGovernance.makeHarness")(function* (options: {
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly calls: Array<string>;
+  readonly approvals?: () => ReadonlyArray<GovernanceMergeApproval>;
+  readonly events?: Queue.Queue<GovernanceEvent>;
 }) {
   const record = (method: string, result: unknown) =>
     Effect.sync(() => {
@@ -120,7 +125,11 @@ const makeHarness = Effect.fn("TestThreadGovernance.makeHarness")(function* (opt
           updatedAt: "2026-12-19T00:00:00.000Z",
         }),
       [WS_METHODS.governanceApprovalsList]: () =>
-        record(WS_METHODS.governanceApprovalsList, { approvals: [makeApproval()] }),
+        record(WS_METHODS.governanceApprovalsList, {
+          approvals: options.approvals?.() ?? [makeApproval()],
+        }),
+      [WS_METHODS.governanceEventsSubscribe]: () =>
+        options.events ? Stream.fromQueue(options.events) : Stream.never,
       [WS_METHODS.governanceApprovalsDecide]: () =>
         record(WS_METHODS.governanceApprovalsDecide, {
           approval: makeApproval({ status: "approved" }),
@@ -345,6 +354,66 @@ describe("thread governance commands", () => {
         WS_METHODS.governanceMergeRevert,
         WS_METHODS.governanceBranchProtectionCheck,
       ]);
+    }),
+  );
+});
+
+describe("main merge request card state", () => {
+  it.effect.each([
+    { reason: "expired", type: "governance.merge.approval_expired" },
+    { reason: "merged", type: "governance.merge.executed" },
+  ] as const)("withdraws a request when the server reports it $reason", ({ type }) =>
+    Effect.gen(function* () {
+      const request = makeApproval({
+        threadId: OWNER_THREAD_ID,
+        cappingOwnerThreadIds: [],
+        mainRequest: { prNumber: 7, prTitle: "Fix", changedLines: 3, reasons: ["Human only."] },
+      });
+      let pending: ReadonlyArray<GovernanceMergeApproval> = [request];
+      const events = yield* Queue.unbounded<GovernanceEvent>();
+      const { atoms, registry } = yield* makeHarness({
+        scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+        calls: [],
+        approvals: () => pending,
+        events,
+      });
+      const constitution = {
+        get: { run: () => Effect.void },
+      } as unknown as Parameters<typeof mainMergeRequestsAtom>[3];
+      const cards = mainMergeRequestsAtom(ENVIRONMENT_ID, OWNER_THREAD_ID, atoms, constitution);
+      // Each card list the atom shows. The test waits on these, not on a clock.
+      const shown = yield* Queue.unbounded<ReadonlyArray<string>>();
+      const unsubscribe = registry.subscribe(
+        cards,
+        (value) =>
+          Queue.offerUnsafe(
+            shown,
+            value.map((item) => item.id),
+          ),
+        { immediate: true },
+      );
+      const waitFor = (ids: ReadonlyArray<string>) =>
+        Effect.gen(function* () {
+          // The atom can show other lists before it reaches the expected one.
+          let current = yield* Queue.take(shown);
+          while (JSON.stringify(current) !== JSON.stringify(ids))
+            current = yield* Queue.take(shown);
+        });
+      yield* waitFor([request.id]);
+      pending = [];
+      yield* Queue.offer(events, {
+        type,
+        occurredAt: IsoDateTime.make("2026-12-21T00:00:00.000Z"),
+        actor: "system",
+        threadId: OWNER_THREAD_ID,
+        prUrl: request.prUrl,
+        headSha: request.headSha,
+        reasons: [],
+        approvalId: request.id,
+      });
+      yield* waitFor([]);
+      expect(registry.get(cards)).toEqual([]);
+      unsubscribe();
     }),
   );
 });

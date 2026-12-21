@@ -6,6 +6,7 @@ import {
   EnvironmentId,
   EventId,
   GitRefName,
+  GovernanceMergeNotReadyError,
   GovernanceOperationError,
   MessageId,
   NodeId,
@@ -315,6 +316,19 @@ it("shows only sanitized governance merge details and keeps internal failures op
       message: "The operation could not be completed.",
     });
   }
+});
+
+it("maps a not-ready merge to a retryable code that names the reason", () => {
+  const failure = governanceFailure(
+    new GovernanceMergeNotReadyError({
+      threadId: ThreadId.make("thread-owner"),
+      prUrl: "https://github.com/acme/widgets/pull/7",
+      reasons: ["GitHub does not mark this PR ready to merge (unknown)."],
+    }),
+  );
+  expect(failure.code).toBe("not_ready");
+  expect(failure.message).toContain("(unknown)");
+  expect(failure.message).toContain("Retry the merge later.");
 });
 
 it("bounds public command rejections and redacts internal dispatch causes", () => {
