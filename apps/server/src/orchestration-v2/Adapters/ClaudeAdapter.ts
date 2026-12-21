@@ -5,7 +5,9 @@ import {
   mcpToolResultOutput,
   toolOutputImages,
 } from "@deva/shared/toolOutput";
-import { isAnswererLookup } from "./answererTools.ts";
+import { answererReadPath, isAnswererLookup } from "./answererTools.ts";
+import { isWithinRoot } from "../../workspace/KnownWorkspaces.ts";
+import { Realpath } from "../../workspace/WorkspaceFileSystem.ts";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { offerablePromptSuggestion } from "@deva/provider-core/server/promptSuggestion";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
@@ -870,14 +872,6 @@ const ANSWERER_TOOLS = [
   "WebFetch",
   "Bash",
 ] as const;
-
-function allowedDuringReadOnlyTurn(toolName: string, input: unknown) {
-  return (
-    isAnswererLookup(toolName, input) ||
-    toolName.startsWith("mcp__deva-code__") ||
-    CLAUDE_READ_ONLY_ALLOWED_TOOLS.some((name) => name === toolName)
-  );
-}
 
 function claudeAgentSdkQueryToolsForSdk(
   tools: ClaudeAgentSdkQueryTools,
@@ -6644,6 +6638,29 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const providerHost = yield* Effect.serviceOption(ProviderHost.ProviderHost);
   const { attachmentsDir, fileSystem, path, random, idAllocator, queryRunner } = adapterOptions;
+  const realpath = yield* Realpath;
+  const allowedDuringReadOnlyTurn = Effect.fn("ClaudeAdapter.allowedDuringReadOnlyTurn")(function* (
+    toolName: string,
+    input: unknown,
+    cwd: string | null,
+  ) {
+    // The Deva MCP server checks each tool and the paired Owner for sends.
+    if (isAnswererLookup(toolName, input) || toolName.startsWith("mcp__deva-code__")) return true;
+    if (!cwd || !CLAUDE_READ_ONLY_ALLOWED_TOOLS.some((name) => name === toolName)) return false;
+    const target = answererReadPath(path, cwd, toolName, input);
+    if (target === undefined) return false;
+    return yield* Effect.tryPromise({
+      try: async () => {
+        const root = await realpath(cwd);
+        const actual = await realpath(target);
+        if (!isWithinRoot(path, actual, root)) return false;
+        // Claude may normalize link/.. before opening the file.
+        const normalized = path.resolve(target);
+        return normalized === target || isWithinRoot(path, await realpath(normalized), root);
+      },
+      catch: () => "unresolved-path" as const,
+    }).pipe(Effect.orElseSucceed(() => false));
+  });
   const loadModelCatalog = (
     adapterOptions.modelCatalog ?? Effect.succeed(BUNDLED_CLAUDE_MODEL_CATALOG)
   ).pipe(
@@ -14675,10 +14692,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             } satisfies PermissionResult;
           }
 
-          if (
-            context.input.runtimePolicy.governanceReadOnly &&
-            !allowedDuringReadOnlyTurn(toolName, toolInput)
-          ) {
+          const { governanceReadOnly, cwd } = context.input.runtimePolicy;
+          if (governanceReadOnly && !(yield* allowedDuringReadOnlyTurn(toolName, toolInput, cwd))) {
             return {
               behavior: "deny",
               message: "This role permits read tools only.",
@@ -14816,10 +14831,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             } satisfies PermissionResult;
           }
 
-          if (
-            context.input.runtimePolicy.governanceReadOnly &&
-            isAnswererLookup(toolName, toolInput)
-          ) {
+          if (governanceReadOnly) {
             return {
               behavior: "allow",
               updatedInput: toolInput,
@@ -15457,7 +15469,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   turnInput.runtimePolicy.governanceReadOnly &&
                   hookInput.hook_event_name === "PreToolUse"
                 ) {
-                  if (allowedDuringReadOnlyTurn(hookInput.tool_name, hookInput.tool_input))
+                  if (
+                    yield* allowedDuringReadOnlyTurn(
+                      hookInput.tool_name,
+                      hookInput.tool_input,
+                      turnInput.runtimePolicy.cwd,
+                    )
+                  )
                     return {};
                   return {
                     hookSpecificOutput: {

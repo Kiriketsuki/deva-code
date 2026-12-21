@@ -1,5 +1,8 @@
+import * as NodePath from "@effect/platform-node/NodePath";
 import { expect, it } from "@effect/vitest";
-import { isAnswererCommand, isAnswererLookup } from "./answererTools.ts";
+import * as Effect from "effect/Effect";
+import * as Path from "effect/Path";
+import { answererReadPath, isAnswererCommand, isAnswererLookup } from "./answererTools.ts";
 
 it("permits web lookups and selected git and GitHub reads", () => {
   expect(isAnswererLookup("WebSearch", {})).toBe(true);
@@ -30,6 +33,9 @@ it("rejects shell syntax, write flags, other subcommands and malformed inputs", 
     "git branch --list --set-upstream-to=origin/main",
     "git -c core.pager=evil log",
     "git diff --output=x",
+    "git diff ^--output=x",
+    "git diff ^^^-ox",
+    "gh pr view 2 ^--web",
     "git log --out=x",
     "git show -o x",
     "git diff -ox",
@@ -61,3 +67,42 @@ it("rejects shell syntax, write flags, other subcommands and malformed inputs", 
   expect(isAnswererLookup("Bash", { command: ["git status"] })).toBe(false);
   expect(isAnswererLookup("PowerShell", { command: "git status" })).toBe(false);
 });
+
+it.effect("limits Answerer reads and search roots to the worktree", () =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path;
+    const cwd = "/work/repo";
+    const read = (file_path: unknown) => answererReadPath(path, cwd, "Read", { file_path });
+    expect(read("src/file")).toBe("/work/repo/src/file");
+    expect(read("/work/repo/file")).toBe("/work/repo/file");
+    expect(read("src/../file")).toBeDefined();
+    for (const target of [
+      "../file",
+      "/work/repo-other/file",
+      "/etc/passwd",
+      "~/.config/gh/hosts.yml",
+      "C:\\other\\file",
+      null,
+    ]) {
+      expect(read(target)).toBeUndefined();
+    }
+    for (const tool of ["Glob", "Grep"]) {
+      expect(answererReadPath(path, cwd, tool, {})).toBe(cwd);
+      expect(answererReadPath(path, cwd, tool, { path: "../" })).toBeUndefined();
+    }
+    expect(answererReadPath(path, cwd, "Glob", { pattern: "../**" })).toBeUndefined();
+  }).pipe(Effect.provide(NodePath.layerPosix)),
+);
+
+it.effect("checks drive letters and mixed Windows separators for Answerer reads", () =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path;
+    const read = (file_path: string) =>
+      answererReadPath(path, "C:\\work\\repo", "Read", { file_path });
+    expect(read("c:/WORK/repo\\file")).toBeDefined();
+    expect(read("D:/work/repo/file")).toBeUndefined();
+    expect(read("C:other")).toBeUndefined();
+    expect(read("src/..\\..\\file")).toBeUndefined();
+    expect(read("\\\\server\\share\\file")).toBeUndefined();
+  }).pipe(Effect.provide(NodePath.layerWin32)),
+);

@@ -1,3 +1,7 @@
+import type * as Path from "effect/Path";
+import { isWithinRoot } from "../../workspace/KnownWorkspaces.ts";
+import { field } from "../unknownField.ts";
+
 const gitOptions: ReadonlyMap<string, RegExp> = new Map([
   ["status", /^(?:-s|-b|-sb|--short|--branch|--porcelain(?:=v[12])?)$/],
   [
@@ -26,7 +30,7 @@ const ghOption =
 export function isAnswererCommand(command: string): boolean {
   if (/[^a-zA-Z0-9_./:@,=+~^ -]/.test(command)) return false;
   const [program, verb, ...args] = command.trim().split(/ +/);
-  if (!verb) return false;
+  if (!verb || args.some((arg) => /^\^+-/.test(arg))) return false;
   if (program === "gh") {
     const subcommand = args.shift();
     return (
@@ -50,4 +54,34 @@ export function isAnswererLookup(toolName: string, input: unknown): boolean {
     typeof input.command === "string" &&
     isAnswererCommand(input.command)
   );
+}
+
+export function answererReadPath(
+  path: Path.Path,
+  cwd: string,
+  toolName: string,
+  input: unknown,
+): string | undefined {
+  if (!path.isAbsolute(cwd)) return undefined;
+  const target = field(input, toolName === "Read" ? "file_path" : "path");
+  const pattern = field(input, toolName === "Glob" ? "pattern" : "glob");
+  if (
+    pattern !== undefined &&
+    (typeof pattern !== "string" || /^(?:[~/\\]|[a-z]:)|\.\.[/\\]/i.test(pattern))
+  )
+    return undefined;
+  if (target === undefined) return cwd;
+  if (
+    typeof target !== "string" ||
+    target.startsWith("~") ||
+    target.includes("\0") ||
+    (/^[a-z]:/i.test(target) && !path.isAbsolute(target)) ||
+    (path.sep === "/" && target.includes("\\"))
+  )
+    return undefined;
+  const resolved = path.resolve(cwd, target);
+  if (!isWithinRoot(path, resolved, cwd)) return undefined;
+  // Preserve POSIX link/.. traversal for the native realpath check.
+  if (path.sep === "\\") return resolved;
+  return path.isAbsolute(target) ? target : cwd + "/" + target;
 }
