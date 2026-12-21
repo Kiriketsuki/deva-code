@@ -324,15 +324,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           },
           [],
         );
-        const outside = path.join(home, "outside.txt");
-        yield* fs.writeFileString(outside, FAKE.outside);
+        // Each link has its own target: a hard link raises the link count of its target.
+        const outsideHard = path.join(home, "outside-hard.txt");
+        const outsideSoft = path.join(home, "outside-soft.txt");
+        yield* fs.writeFileString(outsideHard, FAKE.outside);
+        yield* fs.writeFileString(outsideSoft, FAKE.outside);
         yield* fs.link(
-          outside,
+          outsideHard,
           path.join(secrets, `provider-env-${encode(ids[0])}-${encode("KEY")}.bin`),
         );
         const soft = path.join(secrets, `provider-env-${encode(ids[1])}-${encode("KEY")}.bin`);
         // Without the link privilege, the file is absent, which the import also reports as missing.
-        yield* tryLink(outside, soft);
+        yield* tryLink(outsideSoft, soft);
         yield* runWithImport(home, () =>
           Effect.gen(function* () {
             const importer = yield* T3CodeProviderImport;
