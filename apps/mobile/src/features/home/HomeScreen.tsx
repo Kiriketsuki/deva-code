@@ -995,7 +995,11 @@ export function HomeScreen(props: HomeScreenProps) {
               <View className="w-full max-w-[430px]">
                 <EmptyState
                   title={emptyState.title}
-                  detail={emptyState.detail}
+                  detail={
+                    emptyState.showsAddEnvironment && !props.catalogState.hasConnections
+                      ? gt`Pair your phone with a computer that runs Deva Code. Your projects stay on the computer.`
+                      : emptyState.detail
+                  }
                   actionLabel={emptyState.showsAddEnvironment ? gt`Add environment` : undefined}
                   onAction={emptyState.showsAddEnvironment ? props.onAddConnection : undefined}
                   action={

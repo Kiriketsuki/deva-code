@@ -43,7 +43,7 @@ export function WelcomeRouteScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<ReactNavigation.RootParamList>>();
   const insets = useSafeAreaInsets();
   const signIn = gt`Sign in to ${{ product: "Deva Connect" }}`;
-  const pair = gt`Connect locally instead`;
+  const pair = gt`Add environment`;
   const focused = useIsFocused();
   const accountPresented = useAtomValue(accountSheetPresentedAtom);
   const colors = palettes[useControlTheme().colorScheme];
@@ -123,7 +123,7 @@ export function WelcomeRouteScreen() {
             className="mt-3 max-w-[246px] text-center"
             style={{ fontSize: 17, lineHeight: 24, color: colors.muted }}
           >
-            {gt`Sign in once to connect to all your computers.`}
+            {gt`Sign in to reach your computers, or add one directly with a pairing code.`}
           </Text>
           <Pressable
             accessibilityRole="button"
@@ -149,7 +149,9 @@ export function WelcomeRouteScreen() {
             accessibilityRole="button"
             accessibilityLabel={pair}
             accessibilityHint={gt`Pair with a QR code or address`}
-            onPress={() => navigation.navigate("ConnectionsNew", { mode: "direct" })}
+            onPress={() =>
+              navigation.navigate("ConnectionsNew", { mode: "direct", entry: "welcome" })
+            }
             className="mt-1.5 min-h-[54px] w-full items-center justify-center px-4 py-3 active:opacity-70"
           >
             <Text

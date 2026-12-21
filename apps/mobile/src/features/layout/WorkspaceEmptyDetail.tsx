@@ -33,7 +33,7 @@ export function WorkspaceEmptyDetail(props: {
           <View className="w-full max-w-[430px]">
             <EmptyState
               title={gt`No environments connected`}
-              detail={gt`Add an environment to load projects and start coding sessions.`}
+              detail={gt`Pair your phone with a computer that runs Deva Code. Your projects stay on the computer.`}
               variant="plain"
               action={
                 <FloatingActionButton

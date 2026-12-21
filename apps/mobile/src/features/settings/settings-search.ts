@@ -14,11 +14,19 @@ const SETTINGS_SEARCH_TERMS = {
     "clerk",
     msg({ context: "settings search keyword" })`connect`,
   ],
+  pair: [
+    msg({ context: "settings search keyword" })`pair`,
+    msg({ context: "settings search keyword" })`pair my phone`,
+    msg({ context: "settings search keyword" })`connect my phone`,
+    msg({ context: "settings search keyword" })`scan QR code`,
+    msg({ context: "settings search keyword" })`pairing link`,
+    msg({ context: "settings search keyword" })`same Wi-Fi`,
+    msg({ context: "settings search keyword" })`address and code`,
+    msg({ context: "settings search keyword" })`sharing & access`,
+  ],
   SettingsEnvironments: [
     msg({ context: "settings search keyword" })`servers`,
     msg({ context: "settings search keyword" })`connections`,
-    msg({ context: "settings search keyword" })`pair`,
-    msg({ context: "settings search keyword" })`add environment`,
     msg({ context: "settings search keyword" })`remote`,
     msg({ context: "settings search keyword" })`linked environments`,
     msg({ context: "settings search keyword" })`link machine`,
@@ -261,7 +269,7 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`terms`,
     msg({ context: "settings search keyword" })`open source licenses`,
   ],
-} satisfies Partial<Record<SettingsPageTarget | "account", readonly (string | Msg)[]>>;
+} satisfies Partial<Record<SettingsPageTarget | "account" | "pair", readonly (string | Msg)[]>>;
 const termsById: ReadonlyMap<string, readonly (string | Msg)[]> = new Map(
   Object.entries(SETTINGS_SEARCH_TERMS),
 );
