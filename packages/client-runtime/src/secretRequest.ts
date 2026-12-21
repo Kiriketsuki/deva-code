@@ -361,8 +361,6 @@ interface PastedKeyShape {
   readonly body: "alnum" | "letters" | null;
 }
 
-// Whole-token matches on documented prefixes and lengths only: a false positive interrupts an
-// ordinary paste, so an unlisted key shape is left alone.
 const PASTED_KEY_SHAPES: ReadonlyArray<PastedKeyShape> = [
   { name: "OPENROUTER_API_KEY", pattern: /^(sk-or-v1-)[0-9a-f]{64}$/, body: null },
   {
@@ -432,7 +430,7 @@ const PUBLIC_ENV_PREFIXES = [
 ];
 
 const PASTED_ASSIGNMENT =
-  /^(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]{0,63})[ \t]*=[ \t]*(["']?)([^\s"'#]+)\2(?:[ \t]*#.*)?$/;
+  /^(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]{0,63})[ \t]*=[ \t]*(?:(["'])([^\r\n]+?)\2|([^\s"'#]+))(?:[ \t]*#.*)?$/;
 
 export interface PastedSecret {
   /** The key alone, without a `NAME=` the paste carried. */
@@ -453,24 +451,120 @@ function matchPastedKey(value: string) {
     if (match === null) continue;
     const prefix = match[1] ?? "";
     const body = match[2] ?? value.slice(prefix.length);
-    if (shape.body !== null && !looksRandom(body, shape.body)) return null;
+    if (shape.body !== null && !looksRandom(body, shape.body)) continue;
     return shape.name;
+  }
+  if (/^AKIA[A-Z0-9]{16}$/.test(value)) return "AWS_ACCESS_KEY_ID";
+  if (/^eyJ[\w-]+\.[\w-]+\.[\w-]+$/.test(value)) return "JWT";
+  const prefixed = /^(sk-ant-|sk-|gh[pos]_|github_pat_|AIza|xox[bp]-)([\w-]{12,})$/.exec(value);
+  if (prefixed && !/(?:[a-z]{3,}-){3}/i.test(prefixed[2]!) && new Set(prefixed[2]).size >= 6) {
+    switch (prefixed[1]) {
+      case "sk-ant-":
+        return "ANTHROPIC_API_KEY";
+      case "sk-":
+        return "OPENAI_API_KEY";
+      case "AIza":
+        return "GOOGLE_API_KEY";
+      case "xoxb-":
+      case "xoxp-":
+        return "SLACK_TOKEN";
+      default:
+        return "GITHUB_TOKEN";
+    }
   }
   return null;
 }
 
+/** Limit local classification to short tokens or assignment blocks. */
+export function isSuspiciousPaste(text: string) {
+  if (text.length > 4096) return false;
+  const token = text.trim();
+  if (token.length < 8) return false;
+  if (token.includes("=")) {
+    const lines = token
+      .split(/\r?\n/)
+      .filter((line) => line.trim() && !line.trim().startsWith("#"));
+    if (lines.length && lines.every((line) => PASTED_ASSIGNMENT.test(line.trim()))) {
+      return lines.some((line) => {
+        const match = PASTED_ASSIGNMENT.exec(line.trim())!;
+        return (
+          !PUBLIC_ENV_PREFIXES.some((prefix) => match[1]!.toUpperCase().startsWith(prefix)) &&
+          (match[3] ?? match[4]!).length >= 8 &&
+          !ordinaryValue(match[3] ?? match[4]!)
+        );
+      });
+    }
+  }
+  return (
+    token.length <= 256 &&
+    !ordinaryValue(token) &&
+    !/\s/.test(token) &&
+    /[a-zA-Z]/.test(token) &&
+    /[^a-zA-Z]/.test(token)
+  );
+}
+
+export function classifiedPaste(text: string, suggestion?: string) {
+  const assignment = PASTED_ASSIGNMENT.exec(text.trim());
+  const value = assignment?.[3] ?? assignment?.[4] ?? text.trim();
+  const name = assignment?.[1] ?? suggestion ?? "SECRET";
+  return { text: "", secrets: [{ text, value, name }] };
+}
+
+function ordinaryValue(value: string) {
+  return (
+    /^(?:[\da-f]{7,64}|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i.test(value) ||
+    /[\\/]|^\$|^(?:true|false|null|undefined|changeme|example|placeholder|password)$/i.test(value)
+  );
+}
+
+function highEntropy(value: string) {
+  if (
+    value.length < 28 ||
+    /(?:[a-z]{3,}-){3}|(?:[A-Z][a-z]{3,}){2}/.test(value) ||
+    !/^[\w+.-]+={0,2}$/.test(value) ||
+    !/[a-z]/.test(value) ||
+    !/[A-Z]/.test(value) ||
+    !/\d/.test(value)
+  )
+    return false;
+  const counts = new Map<string, number>();
+  for (const char of value) counts.set(char, (counts.get(char) ?? 0) + 1);
+  let entropy = 0;
+  for (const count of counts.values()) {
+    const probability = count / value.length;
+    entropy -= probability * Math.log2(probability);
+  }
+  return entropy >= 4.3;
+}
+
+const PRIVATE_KEY =
+  /^-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----\r?\n[\s\S]+?\r?\n-----END \1-----$/;
+const SECRET_VARIABLE =
+  /(?:^|_)(?:TOKEN|SECRET|KEY|PASSWORD|PASS|CREDENTIALS?|API)(?:_|$)|(?:TOKEN|SECRET|PASSWORD|APIKEY)$/;
+
 /** The key when the whole paste is one known API key shape, optionally as a single `NAME=value`. */
 export function detectPastedSecret(text: string): PastedSecret | null {
   const trimmed = text.trim();
-  if (trimmed.length === 0 || trimmed.length > 512) return null;
+  if (trimmed.length === 0 || trimmed.length > 4096) return null;
+  if (PRIVATE_KEY.test(trimmed)) return { name: "PRIVATE_KEY", value: trimmed };
+  const bearer = /^Authorization:[ \t]*Bearer[ \t]+(\S{8,})$/i.exec(trimmed);
+  if (bearer) return { name: "BEARER_TOKEN", value: bearer[1]! };
   const assignment = PASTED_ASSIGNMENT.exec(trimmed);
   const assigned = assignment?.[1]?.toUpperCase();
   if (assigned !== undefined && PUBLIC_ENV_PREFIXES.some((prefix) => assigned.startsWith(prefix))) {
     return null;
   }
-  const value = assignment?.[3] ?? trimmed;
+  const value = assignment?.[3] ?? assignment?.[4] ?? trimmed;
   const name = matchPastedKey(value);
-  if (name === null) return null;
+  if (name === null) {
+    if (ordinaryValue(value)) return null;
+    if (assigned && SECRET_VARIABLE.test(assigned) && value.length >= 8) {
+      return { name: assignment![1]!, value };
+    }
+    if (!highEntropy(value)) return null;
+    return { value, name: assignment?.[1] ?? "SECRET" };
+  }
   return { value, name: assignment?.[1] ?? name };
 }
 
@@ -481,11 +575,12 @@ export function detectPastedSecrets(text: string, formatted = text) {
   let index = 0;
   const secrets: Array<PastedSecret & { text: string }> = [];
   const remaining = text.replace(
-    /([^\r\n]*)(\r\n?|\n|$)/g,
-    (whole, line: string, ending: string) => {
+    /(^-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----\r?\n[\s\S]+?\r?\n-----END \2-----[ \t]*|[^\r\n]*)(\r\n?|\n|$)/gm,
+    (whole, line: string, pem: string | undefined, ending: string) => {
       const restored = lines?.[index++];
+      if (pem) index += line.split("\n").length - 1;
       const secret = detectPastedSecret(line);
-      if (!secret) return restored === undefined ? whole : restored + ending;
+      if (!secret) return pem || restored === undefined ? whole : restored + ending;
       secrets.push({ ...secret, text: line });
       return "";
     },
@@ -549,14 +644,13 @@ export function linkPastedSecretReferences(text: string) {
   return { text: linked, secrets };
 }
 
-// The shortest recognized key is longer than this, so typing never pays for detection.
-const PASTED_SECRET_MIN_INSERT = 20;
+const PASTED_SECRET_MIN_INSERT = 8;
 
 /**
  * The recognized keys one edit inserted, for editors that report a paste only as a text change.
  * `start`/`end` bound the inserted text in `next`; `text` is what stays once the keys come out.
  */
-export function pastedSecretsInEdit(previous: string, next: string) {
+export function pastedEdit(previous: string, next: string) {
   if (next.length < PASTED_SECRET_MIN_INSERT) return null;
   let prefix = 0;
   while (prefix < previous.length && previous[prefix] === next[prefix]) prefix += 1;
@@ -576,6 +670,16 @@ export function pastedSecretsInEdit(previous: string, next: string) {
   let end = next.length - suffix;
   if (word(start)) while (word(start - 1)) start -= 1;
   if (word(end - 1)) while (word(end)) end += 1;
-  const paste = detectPastedSecrets(next.slice(start, end));
+  return { start, end, text: next.slice(start, end) };
+}
+
+export function pastedSecretsInEdit(
+  previous: string,
+  next: string,
+  edit = pastedEdit(previous, next),
+) {
+  if (!edit) return null;
+  const { start, end } = edit;
+  const paste = detectPastedSecrets(edit.text);
   return paste === null ? null : { start, end, ...paste };
 }

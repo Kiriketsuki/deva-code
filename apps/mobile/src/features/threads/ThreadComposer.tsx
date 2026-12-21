@@ -71,7 +71,10 @@ import { themeColorWithAlpha } from "../../lib/mobileTheme";
 import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/remoteRegistration";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
-  type ComposerDraftInsertion, captureComposerDraftInsertion, insertComposerDraftText, getComposerDraftSnapshot,
+  type ComposerDraftInsertion,
+  captureComposerDraftInsertion,
+  insertComposerDraftText,
+  getComposerDraftSnapshot,
   rememberComposerDraftSelection,
   composerContextImportsAtom,
   countComposerDraftAttachmentsAfterSelection,
@@ -98,7 +101,11 @@ import { CompactionMeter } from "./CompactionMeter";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import { ComposerAddSecretSheet } from "./ComposerAddSecretSheet";
 import { useSecurePastedKeys } from "./useSecurePastedKeys";
-import { pastedSecretReferenceFiles } from "@deva/client-runtime/secret-request";
+import {
+  detectPastedSecrets,
+  isSuspiciousPaste,
+  pastedSecretReferenceFiles,
+} from "@deva/client-runtime/secret-request";
 import {
   ComposerAttachmentStrip,
   ComposerAttachmentThumbnail,
@@ -487,12 +494,21 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     serverEnvironment.storePastedSecret.permissionAtom(props.environmentId),
   );
   const canAddSecret = props.canOperateThread && mayStorePastedSecret && supportsPastedSecretFiles;
+  const classifyEnabled = useAtomValue(
+    serverEnvironment.configValueAtom(props.environmentId),
+    (config) => config?.localSecretClassification === true,
+  );
+  const mayClassify = useAtomValue(
+    serverEnvironment.classifyPastedSecret.permissionAtom(props.environmentId),
+  );
+  const canClassify = canAddSecret && classifyEnabled && mayClassify;
   const offerToSecurePastedKeys = useSecurePastedKeys({
     environmentId: props.environmentId,
     threadId: props.selectedThread.id,
     draftKey: composerDraftKey,
     canStore: canAddSecret,
     canFill: props.canOperateThread,
+    canClassify,
   });
   const [addingSecret, setAddingSecret] = useState<{
     readonly target: ComposerDraftInsertion;
@@ -1266,7 +1282,19 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       const selection = { start: insertion.cursor, end: insertion.cursor };
                       props.onChangeDraftMessage(insertion.value);
                       composerMenu.onSelectionChange(selection);
+                      offerToSecurePastedKeys(paste.value, insertion.value, {
+                        start: paste.selection.start,
+                        end: insertion.cursor,
+                        text: paste.text,
+                      });
                     };
+                    if (
+                      (canAddSecret && detectPastedSecrets(paste.text)) ||
+                      (canClassify && isSuspiciousPaste(paste.text))
+                    ) {
+                      insertPaste();
+                      return;
+                    }
                     const capabilities = props.serverConfig?.environment.capabilities;
                     const advertisedMax = capabilities?.fileAttachments?.maxUploadBytes;
                     const maxBytes =

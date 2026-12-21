@@ -1,4 +1,7 @@
 import {
+  classifiedPaste,
+  isSuspiciousPaste,
+  pastedEdit,
   pastedSecretReference,
   pastedSecretReferenceFiles,
   pastedSecretsInEdit,
@@ -33,6 +36,7 @@ export function useSecurePastedKeys(input: {
   readonly canStore: boolean;
   /** The user can answer this thread's secret requests. */
   readonly canFill: boolean;
+  readonly canClassify: boolean;
 }) {
   const gt = useGT();
   const storeKey = useAtomCommand(serverEnvironment.storePastedSecret, {
@@ -41,6 +45,12 @@ export function useSecurePastedKeys(input: {
     reportFailure: false,
     reportDefect: false,
   });
+  const classify = useAtomCommand(serverEnvironment.classifyPastedSecret, {
+    label: "classify pasted secret",
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const revision = useRef(0);
   const offering = useRef(false);
 
   const secure = async (paste: Paste, pasted: string) => {
@@ -98,11 +108,7 @@ export function useSecurePastedKeys(input: {
     }
   };
 
-  /** Call after each editor change with the draft text before and after it. */
-  return (previous: string, next: string) => {
-    if ((!input.canStore && !input.canFill) || offering.current) return;
-    const paste = pastedSecretsInEdit(previous, next);
-    if (paste === null) return;
+  const offer = (paste: Paste, next: string) => {
     const [only] = paste.secrets;
     // A lone key answers the agent's pending request, as on web, and leaves the draft as it was.
     if (
@@ -136,10 +142,39 @@ export function useSecurePastedKeys(input: {
       message: single
         ? gt`${{ names }} looks like an API key. Save it to a private file and the chat shows only its name. The agent's commands can read it for 24 hours.`
         : gt`${{ names }} look like API keys. Save them to private files and the chat shows only their names. The agent's commands can read them for 24 hours.`,
-      cancelText: gt`Paste as text`,
-      confirmText: gt`Save privately`,
+      cancelText: gt`Send anyway`,
+      confirmText: gt`Convert to /secret chip`,
       onCancel: done,
       onConfirm: () => void secure(paste, next).finally(done),
     });
+  };
+
+  return (previous: string, next: string, native?: NonNullable<ReturnType<typeof pastedEdit>>) => {
+    const version = ++revision.current;
+    if ((!input.canStore && !input.canFill) || offering.current) return;
+    const edit = native ?? pastedEdit(previous, next);
+    if (!edit) return;
+    const paste = pastedSecretsInEdit(previous, next, edit);
+    const { start, end } = edit;
+    if (paste) {
+      offer(paste, next);
+      return;
+    }
+    if (!input.canClassify || !isSuspiciousPaste(edit.text)) return;
+    const operation = startComposerDraftOperation(input.draftKey);
+    void classify({ environmentId: input.environmentId, input: { text: edit.text } })
+      .then((result) => {
+        if (
+          operation.signal.aborted ||
+          version !== revision.current ||
+          getComposerDraftSnapshot(input.draftKey).text !== next ||
+          result._tag !== "Success" ||
+          result.value.status !== "classified" ||
+          !result.value.secret
+        )
+          return;
+        offer({ start, end, ...classifiedPaste(edit.text, result.value.name) }, next);
+      })
+      .finally(operation.finish);
   };
 }

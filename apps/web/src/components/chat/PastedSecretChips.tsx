@@ -1,5 +1,8 @@
 import type { SecretReference } from "@deva/contracts";
-import { pastedSecretNameProblem, secretRequestPrivacyNote } from "@deva/client-runtime/secret-request";
+import {
+  pastedSecretNameProblem,
+  secretRequestPrivacyNote,
+} from "@deva/client-runtime/secret-request";
 import { T, useGT, useMessages } from "gt-react";
 import {
   ChevronDownIcon,
@@ -20,6 +23,13 @@ export type PastedKey = {
   readonly text: string;
   /** Saved by reading this through a secret provider; `value` then holds the reference text. */
   readonly reference?: SecretReference;
+  readonly insertion?: {
+    readonly prompt: string;
+    readonly at: number;
+    readonly original: string;
+    readonly retained: number;
+    readonly count: number;
+  };
 };
 
 interface PastedSecretChipsProps {
