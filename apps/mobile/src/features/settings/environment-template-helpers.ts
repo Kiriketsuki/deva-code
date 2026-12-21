@@ -96,6 +96,7 @@ export const DEVA_TOOLKIT_LABELS: Readonly<Record<DevaToolkitId, string | Msg>> 
   message: msg({ context: "Deva toolkit name" })`User message`,
   skills: msg({ context: "Deva toolkit name" })`Skills`,
   memory: msg({ context: "Deva toolkit name" })`Kioku memory`,
+  routing: msg({ context: "Deva toolkit name" })`Thread routing`,
   events: msg({ context: "Deva toolkit name" })`Event bus`,
 };
 

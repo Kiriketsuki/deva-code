@@ -362,6 +362,13 @@ export function CommandPalette(props: {
         run: () => openSettings(navigation, "SettingsEnvironments"),
       },
       {
+        key: "routing",
+        kind: "action",
+        title: gt`Thread routing`,
+        searchTerms: ["routing", "decision engine", "deKide"],
+        run: () => openSettings(navigation, "SettingsRouting"),
+      },
+      {
         key: "templates",
         kind: "action",
         title: gt`Environment templates`,

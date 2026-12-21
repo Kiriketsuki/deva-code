@@ -15,14 +15,17 @@ const GOVERNANCE_SPAWN_TOOLS: ReadonlySet<string> = new Set([
   "deva_schedule",
 ]);
 
-/** Actions of a spawn tool that start nothing. A delete removes a schedule. */
-const NON_SPAWN_ACTIONS: Readonly<Record<string, string>> = { deva_schedule: "delete" };
+type ToolActions = Readonly<Record<string, readonly string[]>>;
 
-/** The action that only reads, for each tool that takes an `action` field. */
-const READ_ACTIONS: Readonly<Record<string, string>> = {
-  deva_thread_transfer: "status",
-  deva_schedule: "list",
-  deva_compaction: "status",
+/** Actions of a spawn tool that start nothing. A delete removes a schedule. */
+const NON_SPAWN_ACTIONS: ToolActions = { deva_schedule: ["delete"] };
+
+const READ_ACTIONS: ToolActions = {
+  deva_thread_transfer: ["status"],
+  deva_schedule: ["list"],
+  deva_compaction: ["status"],
+  // Evaluation records a local decision but never sends a prompt to another thread.
+  deva_route: ["status", "evaluate"],
 };
 
 /**
@@ -85,8 +88,14 @@ const actionOf = (params: unknown): unknown =>
     ? (params as { readonly action?: unknown }).action
     : undefined;
 
-const hasAction = (actions: Readonly<Record<string, string>>, toolName: string, params: unknown) =>
-  Object.hasOwn(actions, toolName) && actionOf(params) === actions[toolName];
+const hasAction = (actions: ToolActions, toolName: string, params: unknown) => {
+  const action = actionOf(params);
+  return (
+    Object.hasOwn(actions, toolName) &&
+    typeof action === "string" &&
+    actions[toolName]?.includes(action)
+  );
+};
 
 /**
  * The governance refusal for one MCP call, or undefined when the call may run. The server checks

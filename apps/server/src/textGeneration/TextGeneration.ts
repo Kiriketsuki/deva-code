@@ -44,6 +44,7 @@ type TextGenerationOp =
   | "generatePrContent"
   | "generateBranchName"
   | "generateThreadTitle"
+  | "generateRoute"
   | "generateReviewGuide";
 
 const resolveInstance = (
@@ -193,6 +194,14 @@ export const make = Effect.gen(function* () {
         input.modelSelection,
         input.projectId,
         (service, modelSelection) => service.generateBranchName({ ...input, modelSelection }),
+      );
+    }),
+    generateRoute: Effect.fn("TextGeneration.generateRoute")(function (input) {
+      return generate(
+        "generateRoute",
+        input.modelSelection,
+        input.projectId,
+        (service, modelSelection) => service.generateRoute({ ...input, modelSelection }),
       );
     }),
     generateReviewGuide: Effect.fn("TextGeneration.generateReviewGuide")(function (input) {

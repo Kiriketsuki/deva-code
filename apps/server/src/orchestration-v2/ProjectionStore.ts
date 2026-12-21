@@ -20,6 +20,7 @@ import { makeThreadFind } from "./ThreadFind.ts";
 import { unsentManualContinuationSource } from "@deva/shared/orchestrationV2ManualContinuation";
 import { truncatedCommandNotificationPrefix } from "@deva/shared/toolActivity";
 import type {
+  RouteCandidateThread,
   OrchestrationV2ThreadLinkMetadata,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -903,6 +904,14 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<ActiveShellIndexEntry>,
     ProjectionStoreV2Error
   >;
+  readonly getRouteProjectId: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ProjectId | undefined, ProjectionStoreV2Error>;
+  readonly listRouteCandidates: (
+    projectId: ProjectId,
+    sourceThreadId?: ThreadId,
+    candidates?: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyArray<RouteCandidateThread>, ProjectionStoreV2Error>;
   /** Active threads, optionally limited to one project or to candidates for a live status. */
   readonly listActiveThreads: (
     projectId?: ProjectId,
@@ -13530,6 +13539,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       }));
     }, Effect.mapError(shellSnapshotReadError));
 
+    const getRouteProjectId = Effect.fn("ProjectionStore.getRouteProjectId")(function* (
+      threadId: ThreadId,
+    ) {
+      const [row] = yield* sql<{ readonly project_id: ProjectId }>`
+        SELECT project_id FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId} AND deleted_at IS NULL`;
+      return row?.project_id;
+    }, Effect.mapError(shellSnapshotReadError));
+
+    const listRouteCandidates = Effect.fn("ProjectionStore.listRouteCandidates")(function* (
+      projectId: ProjectId,
+      sourceThreadId?: ThreadId,
+      candidates?: ReadonlyArray<ThreadId>,
+    ) {
+      return yield* sql<RouteCandidateThread>`
+        SELECT thread_id AS threadId, title
+        FROM orchestration_v2_projection_threads
+        WHERE project_id = ${projectId} AND deleted_at IS NULL AND archived_at IS NULL
+          ${sourceThreadId ? sql`AND thread_id != ${sourceThreadId}` : sql``}
+          ${candidates ? sql`AND thread_id IN (SELECT value FROM json_each(${encodeIdList(candidates)}))` : sql``}
+        ORDER BY updated_at DESC, thread_id ASC
+        LIMIT 20
+      `;
+    }, Effect.mapError(shellSnapshotReadError));
+
     const listActiveThreads = Effect.fn("ProjectionStore.listActiveThreads")(function* (
       projectId?: ProjectId,
       liveCandidatesOnly?: boolean,
@@ -13743,6 +13777,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       countThreads: readOnReader(countThreads),
       findWelcomeThreadId: readOnReader(findWelcomeThreadId),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
+      getRouteProjectId: readOnReader(getRouteProjectId),
+      listRouteCandidates: readOnReader(listRouteCandidates),
       listActiveThreads: readOnReader(listActiveThreads),
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),

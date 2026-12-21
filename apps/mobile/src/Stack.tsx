@@ -126,6 +126,7 @@ import {
   SettingsWorktreesRouteScreen,
   SettingsEnvironmentSourceControlRouteScreen,
 } from "./features/settings/SettingsServerControlsRouteScreen";
+import { SettingsRoutingRouteScreen } from "./features/settings/SettingsRoutingRouteScreen";
 import { SettingsTemplatesRouteScreen } from "./features/settings/SettingsTemplatesRouteScreen";
 import {
   SettingsScheduledTasksRouteScreen,
@@ -208,6 +209,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsProjectOverview: msg("Projects"),
   SettingsKeyboard: msg("Keyboard"),
   SettingsFollowUp: msg({ context: "noun, settings page title" })`Chat`,
+  SettingsRouting: msg("Thread routing"),
   SettingsTemplates: msg("Templates"),
   SettingsScheduledTasks: msg("Scheduled tasks"),
   SettingsSkills: msg("Skills"),
@@ -389,6 +391,11 @@ const SETTINGS_SCREENS = {
   SettingsFollowUp: createNativeStackScreen({
     screen: SettingsFollowUpRouteScreen,
     linking: "settings/follow-ups",
+    options: settingsPage(),
+  }),
+  SettingsRouting: createNativeStackScreen({
+    screen: SettingsRoutingRouteScreen,
+    linking: "settings/routing",
     options: settingsPage(),
   }),
   SettingsTemplates: createNativeStackScreen({

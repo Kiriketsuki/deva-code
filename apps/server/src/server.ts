@@ -1,3 +1,5 @@
+import * as RouteRepository from "./decision/RouteRepository.ts";
+import * as DecisionEngineService from "./decision/DecisionEngineService.ts";
 import * as ProviderEventLoggers from "@deva/provider-core/server/ProviderEventLoggers";
 import * as DatabaseMigrationProgress from "./persistence/DatabaseMigrationProgress.ts";
 import type { RelayManagedEndpointRuntimeConfig } from "@deva/contracts/relay";
@@ -805,6 +807,15 @@ const layerServerRestart = Layer.effect(
 );
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
+  DecisionEngineService.layer.pipe(
+    Layer.provide(ProjectionStoreV2.layer),
+    Layer.provide(
+      RouteRepository.layer.pipe(
+        Layer.provide(ProjectStore.layer),
+        Layer.provide(layerSourceControlRepositoryService),
+      ),
+    ),
+  ),
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,

@@ -486,6 +486,7 @@ const migrationEntries = [
   [167, "ThreadConstitutions", () => import("./Migrations/167_ThreadConstitutions.ts")],
   [168, "ThreadTopologyIndexes", () => import("./Migrations/168_ThreadTopologyIndexes.ts")],
   [169, "HandheldCompaction", () => import("./Migrations/169_HandheldCompaction.ts")],
+  [171, "DecisionEngine", () => import("./Migrations/171_DecisionEngine.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

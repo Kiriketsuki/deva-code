@@ -51,6 +51,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // The agent's commands can read the stored key, as they can read what a sent message names.
   [WS_METHODS.secretsStorePasted]: AuthOrchestrationOperateScope,
   [WS_METHODS.secretsClassifyPasted]: AuthOrchestrationOperateScope,
+  [WS_METHODS.decisionEngineEvaluate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.decisionEngineRecordFeedback]: AuthOrchestrationOperateScope,
+  [WS_METHODS.decisionEngineTestConnection]: AuthProvidersManageScope,
+  [WS_METHODS.decisionEngineStatus]: AuthOrchestrationReadScope,
   // Listing models spends the stored API key, so only those who can choose a model may.
   [WS_METHODS.serverListTextGeneratorModels]: AuthSettingsWriteScope,
   [WS_METHODS.serverRefreshProviders]: AuthOrchestrationReadScope,

@@ -987,6 +987,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const quota = UsageLimitSourceId.make("quota");
         const router = ProviderInstanceId.make("openrouter");
         const withUsage = yield* serverSettings.updateSettings({
+          decisionEngine: { dekideApiKey: usageReference, localApiKey: "local-test-key" },
           textGenerators: {
             [router]: {
               kind: "openaiCompatible",
@@ -1038,6 +1039,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           }).usageLimitSources[quota]?.kind,
           "http",
         );
+        assert.equal(legacy.decisionEngine.dekideApiKey, SECRET_REDACTED);
+        assert.equal(legacy.decisionEngine.localApiKey, SECRET_REDACTED);
         assert.equal(legacy.textGenerators[router]?.apiKey, SECRET_REDACTED);
         const configOf = (settings: ServerSettings, id: ProviderInstanceId) =>
           settings.providerInstances[id]?.config as Record<string, unknown> | undefined;
@@ -1046,6 +1049,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const echoed = yield* serverSettings.updateSettings({
           sourceControlHosts: legacy.sourceControlHosts,
           usageLimitSources: legacy.usageLimitSources,
+          decisionEngine: legacy.decisionEngine,
           textGenerators: legacy.textGenerators,
           providerInstances: legacy.providerInstances,
         });
@@ -1055,6 +1059,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         });
         assert.deepEqual(echoed.usageLimitSources[hub]?.managementKey, usageReference);
         assert.equal(echoed.usageLimitSources[quota]?.kind, "http");
+        assert.deepEqual(echoed.decisionEngine.dekideApiKey, usageReference);
+        assert.equal(echoed.decisionEngine.localApiKey, "local-test-key");
         assert.deepEqual(echoed.textGenerators[router]?.apiKey, usageReference);
         assert.deepEqual(configOf(echoed, antigravity)?.apiKey, antigravityReference);
         assert.deepEqual(configOf(echoed, openCode)?.serverPassword, openCodeReference);
@@ -1265,6 +1271,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       // Shipped clients decode these as strings. Each must be covered by the older-client case above.
       assert.deepEqual(strictSecretReferencePaths(ServerSettings.ast), [
         "usageLimitSources.*.managementKey",
+        "decisionEngine.dekideApiKey",
+        "decisionEngine.localApiKey",
         "textGenerators.*.apiKey",
       ]);
     }),

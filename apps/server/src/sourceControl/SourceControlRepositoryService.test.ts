@@ -1,4 +1,16 @@
-import { SourceControlProviderKind } from "@deva/contracts";
+import * as Fiber from "effect/Fiber";
+import * as Deferred from "effect/Deferred";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as TestClock from "effect/testing/TestClock";
+import { privacyBlockReason } from "../decision/decisionPrivacyGuard.ts";
+import { DEFAULT_SERVER_SETTINGS } from "@deva/contracts";
+import * as RouteRepository from "../decision/RouteRepository.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import { ProjectId, SourceControlProviderKind } from "@deva/contracts";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -62,20 +74,30 @@ function layer(input: {
   readonly provider?: SourceControlProvider.SourceControlProvider["Service"];
   readonly git?: Partial<GitVcsDriver.GitVcsDriver["Service"]>;
   readonly fileSystem?: FileSystem.FileSystem;
+  readonly selected?: () => { name: string; url: string };
 }) {
   const provider = input.provider ?? makeProvider();
+  const selected = input.selected ?? (() => ({ name: "origin", url: CLONE_URLS.sshUrl }));
   const baseGitLayer = GitVcsDriver.layer.pipe(
     Layer.provide(VcsProcess.layer),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
   const layerService = SourceControlRepositoryService.layer.pipe(
-    Layer.provide(
+    Layer.provideMerge(
       Layer.succeed(
         SourceControlProviderRegistry.SourceControlProviderRegistry,
         SourceControlProviderRegistry.SourceControlProviderRegistry.of({
           resolveLink: () => Effect.undefined,
           get: () => Effect.succeed(provider),
-          resolveHandle: () => Effect.succeed({ provider, context: null }),
+          resolveHandle: () =>
+            Effect.succeed({
+              provider,
+              context: {
+                provider: { kind: provider.kind, name: "GitHub", baseUrl: "https://github.com" },
+                remoteName: selected().name,
+                remoteUrl: selected().url,
+              },
+            }),
           resolve: () => Effect.succeed(provider),
           discover: Effect.succeed([]),
         }),
@@ -117,6 +139,223 @@ function layer(input: {
       )
     : layerService.pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 }
+
+function routeLayer(
+  provider: SourceControlProvider.SourceControlProvider["Service"],
+  selected = () => ({ name: "origin", url: CLONE_URLS.sshUrl }),
+  remotes = () => [selected()],
+  beforeList: Effect.Effect<void> = Effect.void,
+) {
+  const vcs = Layer.effect(
+    VcsDriverRegistry.VcsDriverRegistry,
+    Effect.gen(function* () {
+      const freshness = {
+        source: "live-local" as const,
+        observedAt: yield* DateTime.now,
+        expiresAt: Option.none(),
+      };
+      const driver = {
+        ...(yield* GitVcsDriver.makeVcsDriver),
+        listRemotes: () =>
+          Effect.as(beforeList, {
+            freshness,
+            remotes: remotes().map((remote) => ({
+              ...remote,
+              pushUrl: Option.none(),
+              isPrimary: remote.name === "origin",
+            })),
+          }),
+      };
+      const resolve = ({ cwd }: VcsDriverRegistry.VcsDriverResolveInput) =>
+        Effect.succeed({
+          kind: "git" as const,
+          repository: { kind: "git" as const, rootPath: cwd, metadataPath: null, freshness },
+          driver,
+        });
+      return VcsDriverRegistry.VcsDriverRegistry.of({
+        get: () => Effect.succeed(driver),
+        resolve,
+        detect: resolve,
+      });
+    }),
+  ).pipe(
+    Layer.provide(VcsProcess.layer),
+    Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+  );
+
+  return RouteRepository.layer.pipe(
+    Layer.provide(ProjectStore.layer),
+    Layer.provide(layer({ provider, selected })),
+    Layer.provide(vcs),
+  );
+}
+
+it.effect("warms project visibility once outside routing and drops stale public results", () => {
+  return Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    let lookups = 0;
+    const provider = makeProvider({
+      getRepositoryCloneUrls: Effect.fn("Test.getRepositoryCloneUrls")(function* ({ repository }) {
+        assert.strictEqual(repository, CLONE_URLS.url);
+        lookups++;
+        yield* Deferred.succeed(started, undefined);
+        yield* Effect.sleep("5 seconds");
+        return { ...CLONE_URLS, visibility: "public" as const };
+      }),
+    });
+    const id = ProjectId.make("project");
+    const now = "2026-01-01T00:00:00.000Z";
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO projection_projects
+      (project_id,title,workspace_root,scripts_json,created_at,updated_at)
+      VALUES (${id},'project','/project','[]',${now},${now})`;
+    yield* Effect.gen(function* () {
+      const resolver = yield* RouteRepository.RouteRepository;
+      assert.isUndefined(yield* resolver.get(id));
+      yield* Deferred.await(started);
+      assert.isUndefined(yield* resolver.get(id));
+      yield* TestClock.adjust("5 seconds");
+      assert.strictEqual((yield* resolver.get(id))?.visibility, "public");
+      assert.strictEqual(lookups, 1);
+      assert.isUndefined(yield* resolver.get(ProjectId.make("other")));
+      yield* sql`UPDATE projection_projects SET workspace_root='/private' WHERE project_id=${id}`;
+      const changed = yield* resolver.get(id);
+      assert.include(
+        privacyBlockReason(DEFAULT_SERVER_SETTINGS.decisionEngine, changed?.visibility) ?? "",
+        "unknown",
+      );
+      assert.isUndefined(changed);
+      yield* sql`UPDATE projection_projects SET workspace_root='/project' WHERE project_id=${id}`;
+      yield* TestClock.adjust("61 seconds");
+      assert.isUndefined(yield* resolver.get(id));
+    }).pipe(Effect.provide(routeLayer(provider)));
+  }).pipe(
+    Effect.provide(
+      Sqlite.layerMemory.pipe(Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer))),
+    ),
+  );
+});
+
+it.effect.each(["changed URL", "local origin", "two non-origin remotes"] as const)(
+  "drops a cached public result with %s",
+  (change) => {
+    let selected = {
+      name: change === "changed URL" ? "origin" : "upstream",
+      url: CLONE_URLS.sshUrl,
+    };
+    let remotes = [selected];
+    let lookups = 0;
+    const provider = makeProvider({
+      getRepositoryCloneUrls: () => {
+        lookups++;
+        return Effect.succeed({ ...CLONE_URLS, visibility: "public" as const });
+      },
+    });
+    return Effect.gen(function* () {
+      const id = ProjectId.make("project");
+      const now = "2026-01-01T00:00:00.000Z";
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO projection_projects
+      (project_id,title,workspace_root,scripts_json,created_at,updated_at)
+      VALUES (${id},'project','/project','[]',${now},${now})`;
+      yield* Effect.gen(function* () {
+        const resolver = yield* RouteRepository.RouteRepository;
+        assert.isUndefined(yield* resolver.get(id));
+        yield* TestClock.adjust("0 millis");
+        assert.strictEqual((yield* resolver.get(id))?.visibility, "public");
+        yield* TestClock.adjust("5 seconds");
+        if (change === "changed URL") {
+          selected = { name: "origin", url: "git@github.com:octocat/private.git" };
+          remotes = [selected];
+        } else {
+          remotes = [
+            selected,
+            change === "local origin"
+              ? { name: "origin", url: "/srv/git/private.git" }
+              : { name: "fork", url: "git@github.com:octocat/private.git" },
+          ];
+        }
+        assert.isUndefined(yield* resolver.get(id));
+        if (change !== "changed URL") {
+          assert.isUndefined(yield* resolver.get(id));
+          yield* TestClock.adjust("0 millis");
+          assert.isUndefined(yield* resolver.get(id));
+          assert.strictEqual(lookups, 1);
+        }
+      }).pipe(
+        Effect.provide(
+          routeLayer(
+            provider,
+            () => selected,
+            () => remotes,
+          ),
+        ),
+      );
+    }).pipe(
+      Effect.provide(
+        Sqlite.layerMemory.pipe(Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer))),
+      ),
+    );
+  },
+);
+
+it.effect.each(["timeout", "cancel", "share"] as const)(
+  "owns the public remote re-check through %s",
+  (scenario) =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let calls = 0;
+      let interrupted = 0;
+      const beforeList = Effect.gen(function* () {
+        if (++calls === 1) return;
+        yield* Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              interrupted++;
+            }),
+          ),
+        );
+      });
+      const provider = makeProvider({
+        getRepositoryCloneUrls: () =>
+          Effect.succeed({ ...CLONE_URLS, visibility: "public" as const }),
+      });
+      const id = ProjectId.make("project");
+      const now = "2026-01-01T00:00:00.000Z";
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO projection_projects
+        (project_id,title,workspace_root,scripts_json,created_at,updated_at)
+        VALUES (${id},'project','/project','[]',${now},${now})`;
+      yield* Effect.gen(function* () {
+        const resolver = yield* RouteRepository.RouteRepository;
+        assert.isUndefined(yield* resolver.get(id));
+        yield* TestClock.adjust("5 seconds");
+        const first = yield* Effect.forkChild(resolver.get(id));
+        yield* Deferred.await(started);
+        if (scenario === "share") {
+          const second = yield* Effect.forkChild(resolver.get(id), { startImmediately: true });
+          yield* Deferred.succeed(release, undefined);
+          assert.strictEqual((yield* Fiber.join(first))?.visibility, "public");
+          assert.strictEqual((yield* Fiber.join(second))?.visibility, "public");
+          assert.strictEqual(calls, 2);
+          return;
+        }
+        if (scenario === "cancel") yield* Fiber.interrupt(first);
+        else {
+          yield* TestClock.adjust("250 millis");
+          assert.isUndefined(yield* Fiber.join(first));
+        }
+        yield* TestClock.adjust("1 millis");
+        assert.strictEqual(interrupted, 1);
+      }).pipe(Effect.provide(routeLayer(provider, undefined, undefined, beforeList)));
+    }).pipe(
+      Effect.provide(
+        Sqlite.layerMemory.pipe(Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer))),
+      ),
+    ),
+);
 
 const lookupFailingWith = (cause: unknown, detail: string) =>
   Effect.gen(function* () {

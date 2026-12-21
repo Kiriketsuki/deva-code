@@ -5,6 +5,7 @@ import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthAccessWriteScope,
+  requiredScopesForServerSettingsPatch,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProviderDriverKind,
@@ -40,6 +41,43 @@ import * as RpcAuthorization from "./RpcAuthorization.ts";
 describe("RPC authorization scopes", () => {
   it("declares exactly one scope for every RPC in the server group", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
+  });
+
+  it("requires provider management for routing destinations, credentials and privacy", () => {
+    const ordinary = [
+      "mode",
+      "scopeThreshold",
+      "confidenceThreshold",
+      "timeoutMs",
+      "cooldownSeconds",
+      "deterministicRules",
+    ];
+    for (const [key, value] of Object.entries(DEFAULT_SERVER_SETTINGS.decisionEngine)) {
+      expect(
+        requiredScopesForServerSettingsPatch({ decisionEngine: { [key]: value } }),
+        key,
+      ).toEqual([ordinary.includes(key) ? AuthSettingsWriteScope : AuthProvidersManageScope]);
+    }
+    expect(
+      requiredScopesForServerSettingsPatch({
+        decisionEngine: { mode: "auto", dekidePaidTier: true },
+      }),
+    ).toEqual([AuthSettingsWriteScope, AuthProvidersManageScope]);
+  });
+
+  it("separates routing status, operations and testing a saved provider", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.decisionEngineStatus)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.decisionEngineEvaluate)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.decisionEngineRecordFeedback)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.decisionEngineTestConnection)).toBe(
+      AuthProvidersManageScope,
+    );
   });
 
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {

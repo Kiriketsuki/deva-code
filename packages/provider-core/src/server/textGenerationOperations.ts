@@ -20,6 +20,13 @@ import {
   sanitizeThreadTitle,
 } from "./textGenerationUtils.ts";
 
+export const RouteSelection = Schema.Struct({
+  fits_existing_thread: Schema.Boolean,
+  target_thread: Schema.String,
+  target_role: Schema.String,
+  target_template: Schema.String,
+});
+
 export type Operation = keyof ProviderTextGeneration;
 
 export interface Request<S extends Schema.Top> {
@@ -123,6 +130,18 @@ export function fromRunner(
   const run: Runner = options?.timesResponse
     ? runner
     : (request) => runner(request).pipe(timeoutResponse(request));
+
+  const generateRoute: ProviderTextGeneration["generateRoute"] = Effect.fn(`${name}.generateRoute`)(
+    function (input) {
+      return run({
+        operation: "generateRoute",
+        cwd: input.cwd,
+        modelSelection: input.modelSelection,
+        prompt: input.prompt,
+        outputSchema: RouteSelection,
+      });
+    },
+  );
 
   const generateCommitMessage: ProviderTextGeneration["generateCommitMessage"] = Effect.fn(
     `${name}.generateCommitMessage`,
@@ -229,6 +248,7 @@ export function fromRunner(
     generatePrContent,
     generateBranchName,
     generateThreadTitle,
+    generateRoute,
     generateReviewGuide,
   } satisfies ProviderTextGeneration;
 }

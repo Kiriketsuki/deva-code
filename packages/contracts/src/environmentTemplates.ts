@@ -53,7 +53,7 @@ export function isBuiltInEnvironmentTemplateId(id: string): id is BuiltInEnviron
 export const EnvironmentTemplateMode = Schema.Literals(["inherit", "allowlist"]);
 export type EnvironmentTemplateMode = typeof EnvironmentTemplateMode.Type;
 
-/** All 18 non-search Deva MCP toolkits registered in McpHttpServer.layerTools. */
+/** All non-search Deva MCP toolkits registered in McpHttpServer.layerTools. */
 export const DEVA_TOOLKIT_IDS = [
   "orchestrator",
   "thread",
@@ -73,6 +73,7 @@ export const DEVA_TOOLKIT_IDS = [
   "skills",
   "memory",
   "events",
+  "routing",
 ] as const;
 
 export const DevaToolkitId = Schema.Literals(DEVA_TOOLKIT_IDS);
@@ -100,6 +101,7 @@ export const EnvironmentTemplateToolkitMap = Schema.Struct({
   skills: Schema.optionalKey(DevaToolkitVisibility),
   memory: Schema.optionalKey(DevaToolkitVisibility),
   events: Schema.optionalKey(DevaToolkitVisibility),
+  routing: Schema.optionalKey(DevaToolkitVisibility),
 } satisfies Record<DevaToolkitId, unknown>);
 export type EnvironmentTemplateToolkitMap = typeof EnvironmentTemplateToolkitMap.Type;
 
@@ -219,6 +221,7 @@ const orchestratorProfile = {
     attachment: "deferred",
     coordinatorQueues: "deferred",
     events: "deferred",
+    routing: "deferred",
     html: "deferred",
     message: "eager",
   },
