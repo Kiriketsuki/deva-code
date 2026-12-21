@@ -2,6 +2,7 @@ import {
   computePromptSourceHash,
   GOVERNANCE_ROLE_DEFAULT_PROMPTS,
   type GovernanceEvent,
+  type MainMergeGrantInput,
   type ThreadConstitutionUpdateInput,
   ThreadId,
 } from "@deva/contracts";
@@ -10,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -31,7 +33,7 @@ import {
 import { GovernanceEventSink } from "./GovernanceEventSink.ts";
 import { MainMergeGateService } from "./MainMergeGateService.ts";
 import { ThreadConstitutionService } from "./ThreadConstitutionService.ts";
-import { ThreadGovernanceService } from "./ThreadGovernanceService.ts";
+import { ThreadGovernanceService, hasActiveTurnMergeOverride } from "./ThreadGovernanceService.ts";
 
 interface Setup {
   readonly forge: FakeForge;
@@ -615,4 +617,153 @@ describe("main merges", () => {
       },
     ),
   );
+});
+
+describe("human main merge approval", () => {
+  const input = { threadId: OWNER, prUrl: PR_URL, headSha: HEAD_SHA };
+  it.effect("reuses one human-only request and binds approval to the head", () =>
+    provide(
+      Effect.gen(function* () {
+        const service = yield* ThreadGovernanceService;
+        yield* update({ threadId: OWNER, threadRole: "owner" }, USER);
+        const sink = yield* GovernanceEventSink;
+        const requested = yield* sink.subscribe.pipe(
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        for (let i = 0; i < 2; i++) {
+          const error = yield* Effect.flip(service.executeMerge(agent(OWNER), input));
+          assert.strictEqual(error._tag, "GovernanceApprovalRequiredError");
+          assert.match(error.message, /one-click/);
+        }
+        const approvals = yield* service.listApprovals({ threadId: OWNER, status: "pending" });
+        assert.strictEqual(approvals.length, 1);
+        const approval = approvals[0]!;
+        assert.deepStrictEqual(approval.cappingOwnerThreadIds, []);
+        assert.strictEqual(approval.mainRequest?.checksPassed, 1);
+        const [event] = yield* Fiber.join(requested);
+        assert.strictEqual(event?.type, "governance.merge.approval_requested");
+        if (event?.type === "governance.merge.approval_requested") {
+          assert.strictEqual(event.approvalId, approval.id);
+          assert.strictEqual(event.baseBranchClass, "main");
+          assert.strictEqual(event.checksPassed, 1);
+          assert.strictEqual(event.checksTotal, 1);
+          assert.strictEqual(event.headSha, HEAD_SHA);
+        }
+        const decision = { approvalId: approval.id, decision: "approved" as const };
+        assert.isTrue(yield* escalationTag(service.decideApproval(agent(OWNER), decision)));
+        yield* service.decideApproval(USER, decision);
+        const approved = { ...input, approvalId: approval.id };
+        yield* service.setKillSwitch(USER, { paused: true });
+        assert.isTrue(yield* Effect.isFailure(service.executeMerge(USER, approved)));
+        yield* service.setKillSwitch(USER, { paused: false });
+        assert.isTrue(
+          yield* Effect.isFailure(
+            service.executeMerge(agent(OWNER), { ...approved, headSha: "changed" }),
+          ),
+        );
+        assert.isTrue((yield* service.executeMerge(agent(OWNER), approved)).merged);
+        assert.strictEqual(yield* (yield* MainMergeGateService).mergesToday(OWNER), 0);
+      }),
+    ),
+  );
+  it.effect("allows an attested human turn only for an open matching head", () => {
+    const forge = makeFakeForge();
+    return Effect.gen(function* () {
+      const service = yield* ThreadGovernanceService;
+      yield* update({ threadId: OWNER, threadRole: "owner" }, USER);
+      assert.isTrue(
+        yield* Effect.isFailure(service.executeMerge(agent(OWNER), { ...input, headSha: "old" })),
+      );
+      assert.isTrue((yield* service.executeMerge(agent(OWNER), input)).merged);
+      assert.strictEqual(yield* (yield* MainMergeGateService).mergesToday(OWNER), 0);
+    }).pipe(
+      Effect.provide(
+        makeGovernanceLayer({
+          forge,
+          reviewer: makeFakeReviewer(),
+          directory: { model: "claude", runModels: [], activeTurnHumanMergeOverride: true },
+        }),
+      ),
+    );
+  });
+  it.effect("only humans can widen Autonomous", () =>
+    provide(
+      Effect.gen(function* () {
+        yield* ownerWithGrant(OWNER);
+        const grant = {
+          preset: "autonomous" as const,
+          maxChangedLines: 10,
+          maxAutoMergesPerDay: 1,
+          requireTestsForNonDoc: true,
+          requireReviewApproval: true,
+          requireCoverageArtifact: true,
+          protectedPaths: ["private/**"],
+        };
+        const change = (patch: Partial<MainMergeGrantInput>) =>
+          update({ threadId: OWNER, mainMergeGrant: { ...grant, ...patch } }, agent(OWNER));
+        assert.isTrue(yield* escalationTag(change({})));
+        yield* update({ threadId: OWNER, mainMergeGrant: grant }, USER);
+        for (const patch of [
+          { maxChangedLines: null },
+          { maxAutoMergesPerDay: null },
+          { requireChecksPassing: false },
+          { requireCleanMergeable: false },
+          { requireTestsForNonDoc: false },
+          { requireReviewApproval: false },
+          { requireCoverageArtifact: false },
+          { protectedPaths: [] },
+          { allowedCheckAppIds: [1] },
+        ] as const) {
+          assert.isTrue(yield* escalationTag(change(patch)));
+        }
+        yield* change({ maxChangedLines: 1 });
+      }),
+    ),
+  );
+});
+
+it.effect("matches only an attested user message on a running run of this thread", () =>
+  provide(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json) VALUES ('run',${OWNER},1,'test','running','2026-12-21','{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES ('msg',${OWNER},'run','user',0,'2026-12-21','2026-12-21','{}')`;
+      for (const origin of ["inter_thread", "system_event", "human"]) {
+        yield* sql`UPDATE orchestration_v2_projection_messages SET payload_json=${JSON.stringify({ envelope: { origin, mergeOverride: "turn" } })} WHERE message_id='msg'`;
+        assert.strictEqual(yield* hasActiveTurnMergeOverride(sql, OWNER), origin === "human");
+      }
+      assert.isFalse(yield* hasActiveTurnMergeOverride(sql, ORCH));
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='run'`;
+      assert.isFalse(yield* hasActiveTurnMergeOverride(sql, OWNER));
+    }),
+  ),
+);
+
+it.effect("rechecks the selected policy on a human retry and skips unlimited reservations", () => {
+  const forge = makeFakeForge();
+  const checks = forge.checks;
+  forge.checks = [];
+  const input = { threadId: OWNER, headSha: HEAD_SHA, prUrl: PR_URL, enforceOwnerPolicy: true };
+  return Effect.gen(function* () {
+    const service = yield* ThreadGovernanceService;
+    yield* update(
+      { threadId: OWNER, threadRole: "owner", mainMergeGrant: { preset: "autonomous" } },
+      USER,
+    );
+    const error = yield* Effect.flip(service.executeMerge(USER, input));
+    assert.strictEqual(error._tag, "GovernanceApprovalRequiredError");
+    assert.match(error.message, /no CI checks/);
+    assert.strictEqual(forge.merges.length, 0);
+    forge.checks = checks;
+    assert.isTrue((yield* service.executeMerge(USER, input)).merged);
+    assert.deepStrictEqual(forge.merges, [{ prUrl: PR_URL, headSha: HEAD_SHA }]);
+    assert.strictEqual(yield* (yield* MainMergeGateService).mergesToday(OWNER), 0);
+    assert.deepStrictEqual(
+      yield* service.listApprovals({ threadId: OWNER, status: "pending" }),
+      [],
+    );
+  }).pipe(Effect.provide(makeGovernanceLayer({ forge, reviewer: makeFakeReviewer() })));
 });

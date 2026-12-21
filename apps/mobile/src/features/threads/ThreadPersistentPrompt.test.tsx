@@ -43,6 +43,9 @@ vi.mock("react-native", () => ({
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Pressable: Button,
+  Switch: ({ accessibilityLabel }: { accessibilityLabel: string }) => (
+    <span>{accessibilityLabel}</span>
+  ),
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: commands.navigate }),
@@ -221,6 +224,18 @@ describe("ThreadConstitutionSheet", () => {
     expect(commands.update).not.toHaveBeenCalled();
   });
 
+  it("previews the Owner policy and saves Autonomous", async () => {
+    using screen = setup({ ...original, threadRole: "owner" });
+    await screen.sheet();
+    expect(screen.container.textContent).toContain("Owner main-branch merge policy");
+    await screen.press("Autonomous");
+    expect(screen.container.textContent).toContain("CI checks passing");
+    expect(screen.container.textContent).toContain("Daily merge limit: Unlimited");
+    await screen.press("Save");
+    expect(commands.update.mock.calls[0]?.[1].input.mainMergeGrant).toEqual({
+      preset: "autonomous",
+    });
+  });
   it("saves only the changed document against the original revision", async () => {
     using screen = setup(original);
     await screen.sheet();

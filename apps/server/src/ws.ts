@@ -1298,11 +1298,22 @@ export function isHumanWsSessionSubject(subject: string): boolean {
   if (NON_HUMAN_WS_SESSION_SUBJECTS.has(subject)) return false;
   if (
     subject.startsWith(AuthPairingLinks.MCP_APPROVAL_SUBJECT_PREFIX) ||
+    subject.startsWith("peer-link-pairing:") ||
     subject.startsWith(AuthPairingLinks.PEER_LINK_PAIRING_SUBJECT_PREFIX)
   ) {
     return false;
   }
   return true;
+}
+
+export function wsMessageEnvelope(subject: string, channel: "web" | "mobile", requested?: boolean) {
+  if (!isHumanWsSessionSubject(subject))
+    return { origin: "system_event", eventType: "session_message" } as const;
+  return {
+    origin: "human",
+    channel,
+    ...(requested === true ? { mergeOverride: "turn" as const } : {}),
+  } as const;
 }
 
 const HUMAN_GLOBAL_WS_METHODS: ReadonlySet<string> = new Set([
@@ -3405,9 +3416,15 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                             : command;
                         return yield* ThreadMessageIntake.dispatchCommand(
                           ThreadManagementService.withCreationProvenance(named, {
-                            createdBy: "user",
+                            createdBy: isHumanWsSessionSubject(currentSession.subject)
+                              ? "user"
+                              : "agent",
                             creationSource: channel,
-                            envelope: { origin: "human", channel },
+                            envelope: wsMessageEnvelope(
+                              currentSession.subject,
+                              channel,
+                              command.type === "message.dispatch" && command.allowMergeOverride,
+                            ),
                           }),
                           {
                             managesProviders:
@@ -3548,7 +3565,9 @@ const layerWsRpc = (
         const governance = yield* ThreadGovernanceService.ThreadGovernanceService;
         const governanceEvents = yield* GovernanceEventSink.GovernanceEventSink;
         // Every WebSocket call comes from the signed-in user, so it carries the user actor.
-        const userActor = { kind: "user" } as const;
+        const sessionActor = isHumanWsSessionSubject(currentSession.subject)
+          ? ({ kind: "user" } as const)
+          : ({ kind: "agent" } as const);
         const intakeContext = yield* Effect.context<
           | ThreadManagementService.ThreadManagementService
           | ThreadLaunchService.ThreadLaunchService
@@ -4032,10 +4051,14 @@ const layerWsRpc = (
                                 ...(input.initialMessage.context === undefined
                                   ? {}
                                   : { context: input.initialMessage.context }),
-                                envelope: { origin: "human", channel },
+                                envelope: wsMessageEnvelope(
+                                  currentSession.subject,
+                                  channel,
+                                  input.initialMessage.allowMergeOverride,
+                                ),
                               },
                             }),
-                        createdBy: "user",
+                        createdBy: sessionActor.kind,
                         creationSource: channel,
                       });
                     }).pipe(Effect.provide(intakeContext)),
@@ -4266,7 +4289,7 @@ const layerWsRpc = (
             ),
           [WS_METHODS.threadConstitutionUpdate]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(threadConstitutions.update(input, { kind: "user" })),
+              Effect.andThen(threadConstitutions.update(input, sessionActor)),
               Effect.tap((constitution) =>
                 serverCommandId("constitution-summary").pipe(
                   Effect.flatMap((commandId) =>
@@ -4282,7 +4305,7 @@ const layerWsRpc = (
             ),
           [WS_METHODS.threadConstitutionSyncDefault]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(threadConstitutions.syncDefault(input, { kind: "user" })),
+              Effect.andThen(threadConstitutions.syncDefault(input, sessionActor)),
               Effect.tap((constitution) =>
                 serverCommandId("constitution-summary").pipe(
                   Effect.flatMap((commandId) =>
@@ -4298,26 +4321,26 @@ const layerWsRpc = (
             ),
           [WS_METHODS.governanceMergeAuthorize]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(governance.authorizeMerge(userActor, input)),
+              Effect.andThen(governance.authorizeMerge(sessionActor, input)),
             ),
           [WS_METHODS.governanceMergeExecute]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(governance.executeMerge(userActor, input)),
+              Effect.andThen(governance.executeMerge(sessionActor, input)),
             ),
           [WS_METHODS.governanceMergeRevert]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(governance.revertMerge(userActor, input)),
+              Effect.andThen(governance.revertMerge(sessionActor, input)),
             ),
           [WS_METHODS.governanceApprovalsList]: (input) =>
             governance.listApprovals(input).pipe(Effect.map((approvals) => ({ approvals }))),
           [WS_METHODS.governanceApprovalsDecide]: (input) =>
             governance
-              .decideApproval(userActor, input)
+              .decideApproval(sessionActor, input)
               .pipe(Effect.map((approval) => ({ approval }))),
           [WS_METHODS.governanceBranchProtectionCheck]: (input) =>
             governance.checkBranchProtection(input.threadId, input.baseRef),
           [WS_METHODS.governanceKillSwitchSet]: (input) =>
-            governance.setKillSwitch(userActor, input),
+            governance.setKillSwitch(sessionActor, input),
           [WS_METHODS.governanceEventsSubscribe]: () => governanceEvents.subscribe,
           [WS_METHODS.handheldCompactionGet]: (input) =>
             Effect.annotateCurrentSpan({ "thread.id": input.threadId }).pipe(

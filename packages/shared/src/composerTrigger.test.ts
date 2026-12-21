@@ -6,6 +6,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   detectComposerTrigger,
   parseSideChatCommand,
+  parseAllowMergeCommand,
+  isAllowMergeCommand,
   serializeComposerFileLink,
 } from "./composerTrigger.ts";
 
@@ -218,4 +220,10 @@ describe("parseSideChatCommand", () => {
       prompt: "  retries: 3\n  timeout: 30",
     });
   });
+});
+it("recognizes only a leading allow-merge command", () => {
+  expect(isAllowMergeCommand("/allow-merge")).toBe(true);
+  expect(parseAllowMergeCommand("/allow-merge merge #65")).toBe("merge #65");
+  expect(parseAllowMergeCommand("/allow-merge-all")).toBeNull();
+  expect(parseAllowMergeCommand("say /allow-merge")).toBeNull();
 });

@@ -1,3 +1,4 @@
+import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance";
 import { composerRequiresModifier } from "@deva/client-runtime/composer-shortcut-context";
 import { voiceMessageDuration } from "@deva/shared/speech";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
@@ -481,6 +482,7 @@ export interface ChatComposerProps {
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
+  showMergeControl?: boolean;
   attachmentUploadsCapabilityKnown: boolean;
   supportsAttachmentUploads: boolean;
   supportsQuestionAttachments: boolean;
@@ -781,6 +783,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     supportsQuestionAttachments,
   });
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const mergeArm = mergeOverrideArmed(scopedThreadKey(routeThreadRef));
+  const mergeAllowed = useAtomValue(mergeArm);
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
   const {
     heldRequestIds,
@@ -1463,6 +1467,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     sideChatAvailable: props.sideChatAvailable === true,
     sideChatDisabledReason: props.sideChatDisabledReason ?? null,
     forkAvailable: props.onForkLatest !== undefined,
+    allowMergeAvailable: canOperateThread,
     freshSessionAvailable: props.onFreshSession !== undefined,
     handheldCompactionAvailable: props.onHandheldCompaction !== undefined,
     compactSlashCommandAvailable,
@@ -2355,7 +2360,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
         return;
       }
-      if (item.command === "clear" || item.command === "fork") {
+      if (item.command === "allow-merge" || item.command === "clear" || item.command === "fork") {
         const clearCommand = () => {
           if (
             !composerMountedRef.current ||
@@ -2368,7 +2373,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           return applied;
         };
         if (item.command === "fork") void props.onForkLatest?.(clearCommand);
-        else if (clearCommand()) props.onFreshSession?.();
+        else if (item.command === "allow-merge") {
+          if (canOperateThread && clearCommand()) appAtomRegistry.set(mergeArm, true);
+        } else if (clearCommand()) props.onFreshSession?.();
         return;
       }
       if (item.command === "reseed") {
@@ -2976,6 +2983,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       : expandedControlsIconOnlyBlockCount;
   const composerControls = (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
+      {canOperateThread && (props.showMergeControl || mergeAllowed) ? (
+        <Button
+          size="xs"
+          variant={mergeAllowed ? "default" : "outline"}
+          aria-pressed={mergeAllowed}
+          onClick={() => appAtomRegistry.set(mergeArm, !mergeAllowed)}
+        >
+          {mergeAllowed ? gt`Merge allowed (this turn)` : gt`Allow merge`}
+        </Button>
+      ) : null}
       <ComposerControlsBar
         environmentId={environmentId}
         workspaceCwd={gitCwd}

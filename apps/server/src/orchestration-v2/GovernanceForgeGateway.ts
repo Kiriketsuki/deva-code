@@ -22,6 +22,7 @@ export interface GovernancePullRequest {
   readonly defaultBranch: string;
   readonly isDraft: boolean;
   readonly mergeableState: string;
+  readonly reviewDecision?: string | null;
   readonly openReviewThreads: number;
   readonly additions: number;
   readonly deletions: number;
@@ -93,6 +94,7 @@ export class GovernanceForgeGateway extends Context.Service<
       repository: string,
       sha: string,
       allowedAppIds: ReadonlyArray<number>,
+      allowAnyAppId?: boolean,
     ) => Effect.Effect<GovernanceTestMetrics | null, GovernanceOperationError>;
     /** Merges only while the head is still `headSha`. */
     readonly merge: (
@@ -177,6 +179,7 @@ const ReviewThreadsJson = Schema.Struct({
   data: Schema.Struct({
     repository: Schema.Struct({
       pullRequest: Schema.Struct({
+        reviewDecision: Schema.optional(Schema.NullOr(Schema.String)),
         reviewThreads: Schema.Struct({
           pageInfo: Schema.Struct({ hasNextPage: Schema.Boolean }),
           nodes: Schema.Array(Schema.Struct({ isResolved: Schema.Boolean })),
@@ -228,7 +231,7 @@ const RevertJson = Schema.Struct({
 });
 
 const REVIEW_THREADS_QUERY =
-  "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}}}}";
+  "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}}}}";
 const REVERT_MUTATION =
   "mutation($id:ID!){revertPullRequest(input:{pullRequestId:$id}){revertPullRequest{url}}}";
 
@@ -339,6 +342,7 @@ const makeGitHubCli = Effect.gen(function* () {
       defaultBranch: pull.base.repo.default_branch,
       isDraft: pull.draft,
       mergeableState: pull.mergeable_state,
+      reviewDecision: threads.data.repository.pullRequest.reviewDecision ?? null,
       // A page past the first 100 threads may hide open ones, so it counts as one more open.
       openReviewThreads: unresolved + (reviewThreads.pageInfo.hasNextPage ? 1 : 0),
       additions: pull.additions,
@@ -464,6 +468,7 @@ const makeGitHubCli = Effect.gen(function* () {
     repository: string,
     sha: string,
     allowedAppIds: ReadonlyArray<number>,
+    allowAnyAppId?: boolean,
   ) {
     const operation = "forge.readTestMetrics";
     const runs = yield* gh(operation, [
@@ -474,7 +479,11 @@ const makeGitHubCli = Effect.gen(function* () {
     ]).pipe(Effect.flatMap(decodeLines(operation, MetricsRunJson)));
     const decodeSummary = Schema.decodeUnknownOption(Schema.fromJsonString(MetricsSummary));
     for (const run of runs) {
-      if (run.app_id === null || !allowedAppIds.includes(run.app_id)) continue;
+      if (
+        run.app_id === null ||
+        (!(allowAnyAppId && allowedAppIds.length === 0) && !allowedAppIds.includes(run.app_id))
+      )
+        continue;
       if (run.conclusion !== "success" || run.summary === null) continue;
       const summary = decodeSummary(run.summary.trim());
       if (Option.isSome(summary)) return { ...summary.value, appId: run.app_id };

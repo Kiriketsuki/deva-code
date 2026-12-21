@@ -33,7 +33,10 @@ export type HumanMessageChannel = typeof HumanMessageChannel.Type;
 export const InterThreadRelation = Schema.Literals(["parent", "child", "peer"]);
 export type InterThreadRelation = typeof InterThreadRelation.Type;
 
+export const HumanMergeOverrideScope = Schema.Literals(["turn"]);
+export type HumanMergeOverrideScope = typeof HumanMergeOverrideScope.Type;
 export const MessageEnvelopeHuman = Schema.Struct({
+  mergeOverride: Schema.optional(HumanMergeOverrideScope),
   origin: Schema.Literal("human"),
   channel: HumanMessageChannel,
 });
@@ -243,6 +246,7 @@ function formatEnvelopeLines(
   switch (envelope.origin) {
     case "human":
       lines.push(`origin: human (channel=${envelope.channel})`);
+      if (envelope.mergeOverride === "turn") lines.push("merge_override: human_turn_authorized");
       break;
     case "inter_thread": {
       const attrs = [`relation=${envelope.relation}`];

@@ -1,6 +1,7 @@
 import {
   type GovernanceActor,
   GovernanceMergeApproval,
+  MainMergeRequestDetails,
   type GovernanceOwnerDecision,
   GovernanceOwnerDecision as GovernanceOwnerDecisionSchema,
   ThreadId,
@@ -24,6 +25,10 @@ export interface ApprovalRow {
 }
 
 const OwnerDecisions = Schema.Record(ThreadId, GovernanceOwnerDecisionSchema);
+// Until a human decides, the note holds the request details for reconnecting clients.
+const requestDetails = Schema.fromJsonString(MainMergeRequestDetails);
+const decodeRequest = Schema.decodeUnknownOption(requestDetails);
+export const encodeRequest = Schema.encodeSync(requestDetails);
 const decodeApproval = Schema.decodeUnknownOption(GovernanceMergeApproval);
 const decodeIds = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(ThreadId)));
 const decodeDecisions = Schema.decodeUnknownOption(Schema.fromJsonString(OwnerDecisions));
@@ -41,7 +46,10 @@ export const approvalFromRow = (row: ApprovalRow) =>
     ownerDecisions: Option.getOrElse(decodeDecisions(row.owner_decisions_json), () => ({})),
     status: row.status,
     decidedByActor: row.decided_by_actor,
-    decisionNote: row.decision_note,
+    decisionNote: row.status === "pending" ? null : row.decision_note,
+    ...(row.status === "pending" && row.decision_note
+      ? { mainRequest: Option.getOrUndefined(decodeRequest(row.decision_note)) }
+      : {}),
     createdAt: row.created_at,
     decidedAt: row.decided_at,
   });

@@ -4,6 +4,7 @@ import {
   type GovernanceBranchProtectionCheckResult,
   type GovernanceMergeApproval,
   type MainMergeGrant,
+  type MainMergeGrantInput,
   type MainMergeGrantPreset,
   type ThreadId,
 } from "@deva/contracts";
@@ -32,15 +33,23 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Switch } from "../ui/switch";
+import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { showGovernanceMergedToast } from "./governanceMergeToast";
 
-const PRESETS: ReadonlyArray<MainMergeGrantPreset> = ["human_only", "standard", "strict"];
+const PRESETS: ReadonlyArray<MainMergeGrantPreset> = [
+  "human_only",
+  "standard",
+  "strict",
+  "autonomous",
+];
 
 const PRESET_LABELS: Readonly<Record<MainMergeGrantPreset, string | Msg>> = {
   human_only: msg({ context: "main merge preset" })`Human only`,
   standard: msg({ context: "main merge preset" })`Standard`,
+  autonomous: msg({ context: "main merge preset" })`Autonomous`,
   strict: msg({ context: "main merge preset" })`Strict`,
 };
 
@@ -48,13 +57,15 @@ const PRESET_LIMIT_STAMP = { updatedAt: "1970-01-01T00:00:00.000Z", updatedBy: "
 
 function presetSummary(preset: MainMergeGrantPreset, m: ReturnType<typeof useMessages>): string {
   if (preset === "human_only") return m(msg("Only a human merges into the default branch."));
+  if (preset === "autonomous")
+    return m(msg("The Owner can merge without asking you when the selected requirements pass."));
   const limits = buildMainMergeGrant(preset, PRESET_LIMIT_STAMP);
   return limits.requireTestsForNonDoc
     ? m(
-        msg`At most ${{ lines: String(limits.maxChangedLines) }} changed lines and ${{ merges: String(limits.maxAutoMergesPerDay) }} automatic merges a day. Non-doc diffs must change tests. All 5 invariants must pass.`,
+        msg`At most ${{ lines: String(limits.maxChangedLines) }} changed lines and ${{ merges: String(limits.maxAutoMergesPerDay) }} automatic merges a day. Code changes must include tests. CI, coverage and independent review must pass.`,
       )
     : m(
-        msg`At most ${{ lines: String(limits.maxChangedLines) }} changed lines and ${{ merges: String(limits.maxAutoMergesPerDay) }} automatic merges a day. All 5 invariants must pass.`,
+        msg`At most ${{ lines: String(limits.maxChangedLines) }} changed lines and ${{ merges: String(limits.maxAutoMergesPerDay) }} automatic merges a day. CI, coverage and independent review must pass.`,
       );
 }
 
@@ -69,7 +80,7 @@ export interface OwnerMainMergePanelProps {
   readonly grant: MainMergeGrant | null;
   readonly canEditGrant: boolean;
   readonly busy: boolean;
-  readonly onPresetChange: (preset: MainMergeGrantPreset) => void;
+  readonly onGrantChange: (grant: MainMergeGrantInput) => void;
   readonly baseRef?: string | undefined;
   readonly governanceEnvironment?: typeof threadGovernanceEnvironment | undefined;
 }
@@ -80,7 +91,7 @@ export function OwnerMainMergePanel({
   grant,
   canEditGrant,
   busy,
-  onPresetChange,
+  onGrantChange,
   baseRef = "main",
   governanceEnvironment = threadGovernanceEnvironment,
 }: OwnerMainMergePanelProps) {
@@ -218,13 +229,13 @@ export function OwnerMainMergePanel({
     if (isAtomCommandInterrupted(result)) return;
     if (result._tag === "Success" && result.value.merged) {
       setApprovals(approvals.filter((entry) => entry.id !== approval.id));
-      // The server merges an approval only into an integration branch, so it offers no Revert.
-      showGovernanceMergedToast({
-        m,
-        prUrl: approval.prUrl,
-        baseBranchClass: "integration",
-        baseRef: approval.baseRef,
-      });
+      if (approval.cappingOwnerThreadIds.length > 0)
+        showGovernanceMergedToast({
+          m,
+          prUrl: approval.prUrl,
+          baseBranchClass: "integration",
+          baseRef: approval.baseRef,
+        });
       return;
     }
     setApprovalsError(
@@ -242,12 +253,12 @@ export function OwnerMainMergePanel({
   return (
     <section
       className="flex flex-col gap-3 rounded-lg border border-border/70 p-3"
-      aria-label={gt`Main merge`}
+      aria-label={gt`Owner main-branch merge policy`}
       data-owner-main-merge-panel
     >
       <div className="flex items-center gap-1.5 font-medium text-sm text-foreground">
         <PullRequestGlyph.merged aria-hidden className="size-3.5 text-muted-foreground" />
-        <T>Main merge</T>
+        <T>Owner main-branch merge policy</T>
         <Badge size="sm" variant="outline" className="ml-auto">
           {baseRef}
         </Badge>
@@ -255,17 +266,22 @@ export function OwnerMainMergePanel({
 
       <div className="flex flex-col gap-1.5">
         <Label>
-          <T>Merge preset</T>
+          <T>Who can merge to main</T>
         </Label>
         <ToggleGroup
-          aria-label={gt`Main merge preset`}
+          aria-label={gt`Who can merge to main`}
           variant="segmented"
           value={[preset]}
           disabled={!canEditGrant || busy}
           onValueChange={(next) => {
             const value = next[0];
-            if (value === "human_only" || value === "standard" || value === "strict") {
-              if (value !== preset) onPresetChange(value);
+            if (
+              value === "human_only" ||
+              value === "standard" ||
+              value === "strict" ||
+              value === "autonomous"
+            ) {
+              if (value !== preset) onGrantChange({ preset: value });
             }
           }}
         >
@@ -280,13 +296,89 @@ export function OwnerMainMergePanel({
         </p>
       </div>
 
-      {preset !== "human_only" ? (
+      {grant?.preset === "autonomous" ? (
+        <>
+          <Alert variant="warning" size="compact">
+            <ShieldAlertIcon aria-hidden />
+            <AlertDescription>
+              <T>
+                The Owner can merge without human approval. Each merge targets the exact commit and
+                appears in the audit log.
+              </T>
+            </AlertDescription>
+          </Alert>
+          {(
+            [
+              ["requireChecksPassing", gt`CI checks passing`],
+              ["requireCleanMergeable", gt`Clean & mergeable`],
+              ["requireReviewApproval", gt`Require review approval`],
+              ["requireCoverageArtifact", gt`Require coverage report`],
+            ] as const
+          ).map(([key, label]) => (
+            <div key={key} className="flex items-center justify-between gap-2">
+              <div>
+                <Label htmlFor={key}>{label}</Label>
+                {key === "requireChecksPassing" ? (
+                  <p className="text-xs text-muted-foreground">
+                    <T>Turn off for zero-gate YOLO</T>
+                  </p>
+                ) : null}
+              </div>
+              <Switch
+                id={key}
+                disabled={!canEditGrant || busy}
+                checked={grant[key]}
+                onCheckedChange={(checked) => onGrantChange({ ...grant, [key]: checked })}
+              />
+            </div>
+          ))}
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                ["maxChangedLines", gt`Line limit`],
+                ["maxAutoMergesPerDay", gt`Daily merge limit`],
+              ] as const
+            ).map(([key, label]) => (
+              <div className="grid gap-1" key={key}>
+                <Label htmlFor={key}>{label}</Label>
+                <Input
+                  key={grant.updatedAt}
+                  id={key}
+                  disabled={!canEditGrant || busy}
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  placeholder={gt`Unlimited`}
+                  defaultValue={grant[key] ?? ""}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      event.currentTarget.blur();
+                    }
+                  }}
+                  onBlur={(event) => {
+                    const field = event.currentTarget;
+                    const value = field.value === "" ? null : Number(field.value);
+                    if (
+                      !field.checkValidity() ||
+                      (value !== null && !Number.isSafeInteger(value))
+                    ) {
+                      field.value = String(grant[key] ?? "");
+                      return;
+                    }
+                    if (value !== grant[key]) onGrantChange({ ...grant, [key]: value });
+                  }}
+                />
+              </div>
+            ))}
+          </div>
+        </>
+      ) : preset !== "human_only" ? (
         <Alert variant="info" size="compact" data-honesty-note>
           <InfoIcon aria-hidden />
           <AlertDescription>
             <T>
-              These gates verify required checks, protected paths, the test ratchet, and an
-              independent diff review. They do not prove the business logic is correct.
+              These rules also protect sensitive files and prevent test coverage from falling. They
+              do not prove the business logic is correct.
             </T>
           </AlertDescription>
         </Alert>
@@ -343,7 +435,7 @@ export function OwnerMainMergePanel({
       <div className="flex flex-col gap-1.5" data-pending-approvals>
         <div className="flex items-center justify-between gap-2">
           <Label>
-            <T>Cascade approvals</T>
+            <T>Merge requests</T>
           </Label>
           <Button
             size="xs"

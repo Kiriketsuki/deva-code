@@ -28,6 +28,7 @@ import { page } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import { ToastProvider } from "../ui/toast";
+import { GovernancePendingMergeCard } from "./GovernancePendingMergeCard";
 import { GovernanceMainMergeToasts } from "./GovernanceMainMergeToasts";
 import { ThreadConstitutionBadge } from "./ThreadConstitutionBadge";
 import { ThreadConstitutionDrawer } from "./ThreadConstitutionDrawer";
@@ -478,7 +479,7 @@ describe("Thread constitution UI", () => {
     });
     await using _screen = await renderDrawer(env);
 
-    const panel = page.getByRole("region", { name: "Main merge" });
+    const panel = page.getByRole("region", { name: "Owner main-branch merge policy" });
     await expect.element(panel.getByText("main has no GitHub branch protection")).toBeVisible();
     await expect
       .element(panel.getByText(/do not prove the business logic/))
@@ -491,6 +492,14 @@ describe("Thread constitution UI", () => {
       { threadId: THREAD_ID, mainMergeGrant: { preset: "standard" }, expectedRevision: 5 },
     ]);
 
+    await panel.getByRole("button", { name: "Autonomous" }).click();
+    const checks = panel.getByRole("switch", { name: "CI checks passing" });
+    await expect.element(checks).toBeChecked();
+    await expect
+      .element(panel.getByLabelText("Line limit"))
+      .toHaveAttribute("placeholder", "Unlimited");
+    await checks.click();
+    await expect.poll(() => updates.at(-1)?.mainMergeGrant?.requireChecksPassing).toBe(false);
     await panel.getByRole("button", { name: "Approve" }).click();
     await panel.getByRole("button", { name: "Merge", exact: true }).click();
     const notifications = page.getByRole("region", { name: "Notifications" });
@@ -504,6 +513,79 @@ describe("Thread constitution UI", () => {
     expect(calls).toEqual(["decide", "execute"]);
   });
 
+  it("approves one pending Owner merge for the displayed commit", async () => {
+    const request: GovernanceMergeApproval = {
+      id: "main-request",
+      threadId: THREAD_ID,
+      prUrl: "https://github.com/acme/web/pull/65",
+      headSha: "abcdef",
+      baseRef: "main",
+      cappingOwnerThreadIds: [],
+      ownerDecisions: {},
+      status: "pending",
+      decidedByActor: null,
+      decisionNote: null,
+      createdAt: IsoDateTime.make("2026-12-19T00:00:00.000Z"),
+      decidedAt: null,
+      mainRequest: {
+        prNumber: 65,
+        prTitle: "Fix search",
+        changedLines: 5936,
+        checksPassed: 3,
+        checksTotal: 3,
+        reasons: ["Line limit exceeded."],
+      },
+    };
+    const calls: unknown[] = [];
+    const owner = makeConstitution({ threadRole: "owner" });
+    using env = await createConstitutionHarness({
+      canEdit: true,
+      initial: owner,
+      onGet: () => Effect.succeed({ constitution: owner }),
+      governance: {
+        [WS_METHODS.governanceApprovalsList]: () =>
+          Effect.succeed({ approvals: calls.length ? [] : [request] }),
+        [WS_METHODS.governanceApprovalsDecide]: (input: never) =>
+          Effect.sync(() => {
+            calls.push(input);
+            return { approval: { ...request, status: "approved" } };
+          }),
+        [WS_METHODS.governanceMergeExecute]: (input: never) =>
+          Effect.sync(() => {
+            calls.push(input);
+            return { merged: true, mergeCommitSha: "1234" };
+          }),
+        [WS_METHODS.governanceEventsSubscribe]: (() => Stream.never) as never,
+      },
+    });
+    await using screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <GovernancePendingMergeCard
+          environmentId={ENVIRONMENT_ID}
+          threadId={THREAD_ID}
+          governance={env.governanceEnvironment}
+          constitution={env.constitutionEnvironment}
+        />
+      </RegistryContext.Provider>,
+    );
+    await expect.element(screen.getByText("Line limit exceeded.")).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Switch to Autonomous" }))
+      .toBeVisible();
+    await screen.getByRole("button", { name: "Approve once" }).click();
+    await expect.element(screen.getByText("Line limit exceeded.")).not.toBeInTheDocument();
+    await expect
+      .poll(() => calls)
+      .toEqual([
+        { approvalId: request.id, decision: "approved" },
+        {
+          threadId: THREAD_ID,
+          prUrl: request.prUrl,
+          headSha: request.headSha,
+          approvalId: request.id,
+        },
+      ]);
+  });
   it("announces a live main merge with a one-click Revert and skips integration merges", async () => {
     const calls: Array<string> = [];
     const merged = (baseBranchClass: "main" | "integration", prNumber: number) => ({

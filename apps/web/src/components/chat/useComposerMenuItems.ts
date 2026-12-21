@@ -87,6 +87,7 @@ export function useComposerMenuItems({
   sideChatAvailable,
   sideChatDisabledReason,
   freshSessionAvailable,
+  allowMergeAvailable,
   forkAvailable,
   handheldCompactionAvailable,
   compactSlashCommandAvailable,
@@ -110,6 +111,7 @@ export function useComposerMenuItems({
   readonly sideChatAvailable: boolean;
   readonly sideChatDisabledReason: string | null;
   readonly freshSessionAvailable: boolean;
+  readonly allowMergeAvailable?: boolean;
   readonly forkAvailable: boolean;
   readonly handheldCompactionAvailable?: boolean;
   readonly compactSlashCommandAvailable: boolean;
@@ -321,6 +323,17 @@ export function useComposerMenuItems({
               },
             ] as const)
           : []),
+        ...(allowMergeAvailable
+          ? ([
+              {
+                id: "slash:allow-merge",
+                type: "slash-command",
+                command: "allow-merge",
+                label: "/allow-merge",
+                description: messages(msg("Allow merges for this turn only")),
+              },
+            ] as const)
+          : []),
         ...(freshSessionAvailable
           ? ([
               {
@@ -378,6 +391,7 @@ export function useComposerMenuItems({
         (item) =>
           (item.command.name !== "compact" || compactSlashCommandAvailable) &&
           item.command.name !== "fork" &&
+          item.command.name !== "allow-merge" &&
           (item.command.name !== "clear" || !freshSessionAvailable),
       );
       const slashCommandItems = slashCommandItemsForPromptPosition(

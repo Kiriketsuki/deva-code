@@ -1,3 +1,4 @@
+import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance";
 import {
   formatTemplateTitleWithPrefix,
   resolveTemplateTitlePrefix,
@@ -9,6 +10,7 @@ import { thrownErrorMessage } from "@deva/client-runtime/errors";
 
 import {
   isClearComposerCommand,
+  parseAllowMergeCommand,
   isForkComposerCommand,
   isReseedComposerCommand,
   parseSideChatCommand,
@@ -288,6 +290,7 @@ interface ComposerSendInput {
   readonly keepFullHistory: boolean;
   /** `/clear` can arm a fresh session on this thread. */
   readonly freshSessionAvailable: boolean;
+  readonly canOperateThread?: boolean;
   readonly onForkLatest: ForkLatest | undefined;
   /** `/reseed` can start handheld pre-compaction on this thread. */
   readonly handheldCompactionAvailable?: boolean;
@@ -897,11 +900,30 @@ export function useComposerSend(input: ComposerSendInput) {
       });
     // A direct "send annotation" writes the draft and sends in the same tick; the reference
     // must be in the text now, not after the next render.
+    const mayOverride =
+      input.canOperateThread &&
+      !directAnnotation &&
+      !queuedRunEdit.isEditing &&
+      !activePendingUserInput &&
+      pendingApprovals.length === 0;
+    const mergeCommand = mayOverride ? parseAllowMergeCommand(promptAtSend) : null;
+    const mergeArm = mergeOverrideArmed(routeThreadKey);
+    if (mergeCommand === "") {
+      appAtomRegistry.set(mergeArm, true);
+      clearComposerDraftContent(composerDraftTarget);
+      if (isCurrentRouteThread()) {
+        promptRef.current = "";
+        composerRef.current?.resetCursorState();
+      }
+      return;
+    }
+    const allowMergeOverride =
+      mayOverride && (mergeCommand !== null || appAtomRegistry.get(mergeArm));
     const draftPrompt = directAnnotation
       ? ensureInlineContextReferences(promptAtSend, [
           previewAnnotationContextReference(directAnnotation.annotation),
         ])
-      : promptAtSend;
+      : (mergeCommand ?? promptAtSend);
     const replyTo =
       useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
     const promptForSend = withReplyReference(draftPrompt, replyTo);
@@ -1781,11 +1803,13 @@ export function useComposerSend(input: ComposerSendInput) {
           runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,
           dispatchMode: turnDispatchMode,
+          ...(allowMergeOverride ? { allowMergeOverride: true } : {}),
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,
         },
       });
+      if (allowMergeOverride) appAtomRegistry.set(mergeArm, false);
       const startPromise = finishProjectCheck ? launch.finally(finishProjectCheck) : launch;
       if (backgroundThreadRef) {
         try {

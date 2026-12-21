@@ -16,14 +16,17 @@ import {
   type ThreadId,
 } from "@deva/contracts";
 import * as Stream from "effect/Stream";
-import { Atom } from "effect/reactivity";
+import { Atom, type AtomRegistry } from "effect/reactivity";
 
+import type { createThreadConstitutionEnvironmentAtoms } from "./threadConstitution.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { subscribe } from "../rpc/client.ts";
 import {
   createAtomCommandScheduler,
   createEnvironmentRpcCommand,
   followStreamInEnvironment,
+  runAtomCommand,
+  squashAtomCommandFailure,
 } from "./runtime.ts";
 
 /** The settings fields that pick a role prompt. Web and mobile both pass their server settings. */
@@ -43,6 +46,7 @@ export interface SelectableRole {
   readonly authority: GovernanceAuthority;
 }
 
+export const mergeOverrideArmed = Atom.family((_threadKey: string) => Atom.make(false));
 const CUSTOM_ROLE_KEY_PREFIX = "custom:";
 
 export function selectableRoleKey(
@@ -228,6 +232,24 @@ export function createThreadGovernanceEnvironmentAtoms<R, E>(
   );
   return {
     mainMergeEvents,
+    approvalEvents: Atom.family((environmentId: EnvironmentId) =>
+      runtime
+        .atom(
+          followStreamInEnvironment(
+            environmentId,
+            subscribe(WS_METHODS.governanceEventsSubscribe, {}).pipe(
+              Stream.filter(
+                (event) =>
+                  event.type === "governance.merge.approval_requested" ||
+                  event.type === "governance.merge.approval_decided" ||
+                  event.type === "governance.merge.executed" ||
+                  event.type === "governance.grant.updated",
+              ),
+            ),
+          ),
+        )
+        .pipe(Atom.setIdleTTL(0)),
+    ),
     authorizeMerge: createEnvironmentRpcCommand(runtime, {
       label: "environment-command:governance:merge-authorize",
       tag: WS_METHODS.governanceMergeAuthorize,
@@ -251,7 +273,7 @@ export function createThreadGovernanceEnvironmentAtoms<R, E>(
       tag: WS_METHODS.governanceApprovalsList,
       scheduler,
       concurrency: {
-        mode: "singleFlight",
+        mode: "serial",
         key: ({ environmentId, input }) =>
           `${environmentId}:${input.threadId ?? "*"}:${input.status ?? "*"}`,
       },
@@ -270,7 +292,7 @@ export function createThreadGovernanceEnvironmentAtoms<R, E>(
       tag: WS_METHODS.governanceBranchProtectionCheck,
       scheduler,
       concurrency: {
-        mode: "singleFlight",
+        mode: "serial",
         key: ({ environmentId, input }) => `${environmentId}:${input.threadId}:${input.baseRef}`,
       },
     }),
@@ -281,4 +303,116 @@ export function createThreadGovernanceEnvironmentAtoms<R, E>(
       concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
     }),
   };
+}
+
+export type MainMergeAction = "approve" | "decline" | "autonomous";
+export async function actOnMainMerge(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+  approval: GovernanceMergeApproval,
+  action: MainMergeAction,
+  governance: ReturnType<typeof createThreadGovernanceEnvironmentAtoms>,
+  constitution: ReturnType<typeof createThreadConstitutionEnvironmentAtoms>,
+) {
+  const { threadId, prUrl, headSha, id: approvalId } = approval;
+  const options = { reportFailure: false };
+  if (action === "autonomous") {
+    const loaded = await runAtomCommand(
+      registry,
+      constitution.get,
+      { environmentId, input: { threadId } },
+      options,
+    );
+    if (loaded._tag !== "Success") throw squashAtomCommandFailure(loaded);
+    const owner = loaded.value.constitution;
+    if (owner.threadRole !== "owner" || owner.mainMergeGrant?.preset === "autonomous") return;
+    const updated = await runAtomCommand(
+      registry,
+      constitution.update,
+      {
+        environmentId,
+        input: {
+          threadId,
+          expectedRevision: owner.revision,
+          mainMergeGrant: { preset: "autonomous" },
+        },
+      },
+      options,
+    );
+    if (updated._tag !== "Success") throw squashAtomCommandFailure(updated);
+  } else {
+    const decision = await runAtomCommand(
+      registry,
+      governance.decideApproval,
+      {
+        environmentId,
+        input: { approvalId, decision: action === "approve" ? "approved" : "rejected" },
+      },
+      options,
+    );
+    if (decision._tag !== "Success") throw squashAtomCommandFailure(decision);
+    if (action === "decline") return;
+  }
+  const result = await runAtomCommand(
+    registry,
+    governance.executeMerge,
+    {
+      environmentId,
+      input: {
+        threadId,
+        prUrl,
+        headSha,
+        ...(action === "autonomous" ? { enforceOwnerPolicy: true } : { approvalId }),
+      },
+    },
+    options,
+  );
+  if (result._tag !== "Success") throw squashAtomCommandFailure(result);
+}
+
+export function mainMergeRequestsAtom(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  governance: ReturnType<typeof createThreadGovernanceEnvironmentAtoms>,
+  constitution: ReturnType<typeof createThreadConstitutionEnvironmentAtoms>,
+) {
+  return Atom.make<ReadonlyArray<GovernanceMergeApproval>>((get) => {
+    if (!get(governance.listApprovals.permissionAtom(environmentId))) return [];
+    const registry = get.registry;
+
+    let active = true;
+    const reload = () => {
+      void runAtomCommand(
+        registry,
+        governance.listApprovals,
+        { environmentId, input: { threadId, status: "pending" } },
+        { reportFailure: false },
+      ).then((result) => {
+        if (!active || result._tag !== "Success") return;
+        const pending = result.value.approvals.filter((item) => item.mainRequest !== undefined);
+        get.setSelf(pending);
+        if (pending.length)
+          void runAtomCommand(
+            registry,
+            constitution.get,
+            { environmentId, input: { threadId } },
+            { reportFailure: false },
+          );
+      });
+    };
+    const unsubscribe = registry.subscribe(governance.approvalEvents(environmentId), (event) => {
+      if (
+        event._tag === "Success" &&
+        (("threadId" in event.value && event.value.threadId === threadId) ||
+          event.value.type === "governance.merge.executed")
+      )
+        reload();
+    });
+    reload();
+    get.addFinalizer(() => {
+      active = false;
+      unsubscribe();
+    });
+    return [];
+  }).pipe(Atom.setIdleTTL(0));
 }
