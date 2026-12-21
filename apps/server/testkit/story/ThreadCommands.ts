@@ -102,6 +102,7 @@ const delegatedTask = (
   );
 
 interface SendOptions {
+  readonly envelope?: Extract<OrchestrationV2Command, { type: "message.dispatch" }>["envelope"];
   readonly attachments?: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
   readonly createdBy?: "user" | "agent";
@@ -132,6 +133,7 @@ const dispatchMessage = (
   messageId: ctx.nextMessageId(prefix),
   text,
   attachments: [...(options.attachments ?? [])],
+  ...(options.envelope === undefined ? {} : { envelope: options.envelope }),
   ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
   ...(options.senderThreadId === undefined ? {} : { senderThreadId: options.senderThreadId }),
   ...(options.linkedSender === undefined ? {} : { linkedSender: options.linkedSender }),

@@ -1,6 +1,13 @@
 import "~/index.css";
 
+import type { HierarchyBroadcastPreviewInput, HierarchyBroadcastSendInput } from "@deva/contracts";
+import { HierarchyPolicyEditor } from "../HierarchyPolicyEditor";
+import { HierarchyBroadcastDialog } from "../HierarchyBroadcastDialog";
+
 import {
+  HierarchyRequestError,
+  HierarchyPolicyRevisionConflict,
+  type HierarchyPolicySetInput,
   buildMainMergeGrant,
   computePromptSourceHash,
   GOVERNANCE_ROLE_DEFAULT_PROMPTS,
@@ -83,6 +90,114 @@ function renderDrawer(
 }
 
 describe("Thread constitution UI", () => {
+  it("keeps a cleared policy revision and preserves edits until a conflict is reloaded", async () => {
+    const target = { kind: "thread" as const, threadId: THREAD_ID };
+    let revision = 4;
+    const revisions: number[] = [];
+    using env = await createConstitutionHarness({
+      governance: {
+        [WS_METHODS.hierarchyPolicyRead]: () => Effect.succeed({ policy: null, revision }),
+        [WS_METHODS.hierarchyPolicySet]: (input: HierarchyPolicySetInput) => {
+          revisions.push(input.expectedRevision);
+          return Effect.fail(
+            new HierarchyPolicyRevisionConflict({
+              target,
+              expectedRevision: input.expectedRevision,
+              message: "Changed",
+            }),
+          );
+        },
+      },
+    });
+    await using screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <HierarchyPolicyEditor
+          environment={env.hierarchyEnvironment}
+          environmentId={ENVIRONMENT_ID}
+          target={target}
+        />
+      </RegistryContext.Provider>,
+    );
+    const editor = screen.getByRole("textbox", { name: "Policy for descendants" });
+    const save = screen.getByRole("button", { name: "Save policy" });
+    await editor.fill("é".repeat(301));
+    await expect.element(save).toBeDisabled();
+    await editor.fill("Check tests");
+    revision = 5;
+    await save.click();
+    await expect.element(screen.getByText(/This policy changed elsewhere/)).toBeVisible();
+    await expect.element(editor).toHaveValue("Check tests");
+    await screen.getByRole("button", { name: "Reload policy" }).click();
+    await expect.element(editor).toHaveValue("");
+    await editor.fill("Second draft");
+    await save.click();
+    await expect.poll(() => revisions).toEqual([4, 5]);
+  });
+  it("sends only after the updated preview and retries the same frozen broadcast", async () => {
+    const sent: HierarchyBroadcastSendInput[] = [];
+    const close = vi.fn();
+    using env = await createConstitutionHarness({
+      governance: {
+        [WS_METHODS.hierarchyBroadcastPreview]: (input: HierarchyBroadcastPreviewInput) =>
+          Effect.succeed({
+            recipients:
+              input.scope === "direct_children"
+                ? []
+                : [{ threadId: "leaf", title: "Leaf", status: "active" }],
+            skipped: [{ threadId: "idle", title: "Other", reason: "idle" }],
+            recipientCount: input.scope === "direct_children" ? 0 : 1,
+            skippedTotal: 401,
+            skippedCounts: { idle: 401 },
+          }),
+        [WS_METHODS.hierarchyBroadcastSend]: (input: HierarchyBroadcastSendInput) => {
+          sent.push(input);
+          return sent.length === 1
+            ? Effect.fail(new HierarchyRequestError({ message: "Disconnected" }))
+            : Effect.succeed({
+                broadcastId: input.broadcastId,
+                replayed: true,
+                skippedTotal: 1,
+                skippedCounts: { idle: 1 },
+                counts: { steered: 1, queued: 0, started: 0, skipped: 1, failed: 0 },
+                outcomes: [],
+              });
+        },
+      },
+    });
+    await using _screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <ToastProvider timeout={0}>
+          <HierarchyBroadcastDialog
+            environment={env.hierarchyEnvironment}
+            environmentId={ENVIRONMENT_ID}
+            root={{ kind: "thread", threadId: THREAD_ID }}
+            broadcastId="retry-id"
+            title="Parent"
+            close={close}
+          />
+        </ToastProvider>
+      </RegistryContext.Provider>,
+    );
+    await expect.element(page.getByText("Idle", { exact: true })).toBeVisible();
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    const message = page.getByRole("textbox", { name: "Message" });
+    await message.fill("Proceed");
+    await expect.element(send).toBeDisabled();
+    await page.getByText("All descendants").click();
+    await expect.element(page.getByText("Leaf")).toBeVisible();
+    await expect.element(page.getByText(/401 skipped/)).toBeVisible();
+    await send.click();
+    await expect.element(message).toBeDisabled();
+    await page.getByRole("button", { name: "Retry" }).click();
+    await expect.poll(() => close.mock.calls.length).toBe(1);
+    expect(sent[0]).toMatchObject({
+      broadcastId: "retry-id",
+      scope: "all_descendants",
+      text: "Proceed",
+    });
+    expect(sent[1]).toEqual(sent[0]);
+  });
+
   it("lists the 5 governance roles plus custom roles and emits the selection", async () => {
     const onPick = vi.fn();
     await using screen = await render(<StatefulRolePicker onPick={onPick} />);

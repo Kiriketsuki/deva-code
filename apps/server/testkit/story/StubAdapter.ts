@@ -21,6 +21,15 @@ import * as Stream from "effect/Stream";
 import { CodexProviderCapabilities } from "../../src/orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import type { Calls } from "./Calls.ts";
 
+// Stories assert message bodies. The original framed prompt remains available as raw.message.text.
+const messageBody = (text: string) =>
+  text
+    .replace(
+      /<deva_envelope id="([^"]+)">\n[^<]*<\/deva_envelope>\n<deva_body id="\1">\n([\s\S]*?)\n<\/deva_body>/g,
+      "$2",
+    )
+    .replace(/\n<deva_envelope id="[^"]+">\n[^<]*<\/deva_envelope>$/, "");
+
 export interface StoryProviderConfig {
   readonly driver?: string;
   readonly capabilities?: Partial<
@@ -233,7 +242,8 @@ export const make = (input: {
             threadId: turn.threadId,
             runId: turn.runId,
             messageId: turn.message.messageId,
-            text: turn.message.text,
+            text: messageBody(turn.message.text),
+            promptText: turn.message.text,
             model: turn.modelSelection.model,
             cwd: turn.runtimePolicy.cwd,
             providerThreadId: turn.providerThread.id,
@@ -260,7 +270,7 @@ export const make = (input: {
               providerThreadId: steer.providerThread.id,
               providerTurnId: steer.providerTurnId,
               messageId: steer.message.messageId,
-              text: steer.message.text,
+              text: messageBody(steer.message.text),
               raw: steer,
             })
             .pipe(Effect.asVoid),

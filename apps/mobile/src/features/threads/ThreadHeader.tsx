@@ -1,6 +1,10 @@
 import { answererAction } from "@deva/client-runtime/state/thread-constitution";
 import { threadConstitutionEnvironment } from "../../state/threadConstitution";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
+import { useNavigation } from "@react-navigation/native";
+import { environmentThreadShells } from "../../state/threads";
+import { hierarchyEnvironment } from "../../state/hierarchy";
+import { InheritedPolicyPill } from "./HierarchySheets";
 import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
@@ -12,6 +16,7 @@ import {
   threadTitleDeadline,
 } from "@deva/client-runtime/state/thread-list";
 import {
+  resolveParentThreadId,
   AuthOrchestrationOperateScope,
   DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   EnvironmentId,
@@ -82,6 +87,29 @@ export function ThreadHeader(props: {
   const snoozeKey = thread && menu?.snooze ? `${environmentId}:${thread.id}` : null;
   if (customFor !== null && customFor !== snoozeKey) setCustomFor(null);
   const titleMenu: AppBarMenuItem[] = [];
+  const navigation = useNavigation();
+  const canSend = useAtomValue(hierarchyEnvironment.send.permissionAtom(environmentId));
+  const hasChildren = useAtomValue(
+    environmentThreadShells.threadShellsAtom,
+    (threads) =>
+      thread !== undefined &&
+      threads.some(
+        (candidate) =>
+          candidate.environmentId === environmentId &&
+          resolveParentThreadId(candidate) === thread.id,
+      ),
+  );
+  if (thread && hasChildren && canSend)
+    titleMenu.push({
+      id: "broadcast",
+      title: gt`Broadcast to active children`,
+      onPress: () =>
+        navigation.navigate("HierarchyBroadcast", {
+          environmentId,
+          root: { kind: "thread", threadId: thread.id },
+          title: thread.title,
+        }),
+    });
   if (thread && menu && serverConfig) {
     const pin = menu.pin;
     titleMenu.push({
@@ -208,25 +236,30 @@ export function ThreadHeader(props: {
       : props.subtitle;
 
   const bar = (
-    <AppBar
-      title={props.title}
-      titleMenu={{ items: titleMenu, paneWidth: panes.contentPaneWidth }}
-      subtitle={headerSubtitle}
-      subtitleAccent={props.subtitleAccent}
-      onBackToList={goBack}
-      backInSplitView={
-        props.onReturnToThread
-          ? {
-              accessibilityLabel: gt`Return to chat`,
-              icon: "chevron.left",
-              onPress: props.onReturnToThread,
-            }
-          : undefined
-      }
-      actions={actions}
-      menus={menus}
-      hideBottomBorder
-    />
+    <>
+      <AppBar
+        title={props.title}
+        titleMenu={{ items: titleMenu, paneWidth: panes.contentPaneWidth }}
+        subtitle={headerSubtitle}
+        subtitleAccent={props.subtitleAccent}
+        onBackToList={goBack}
+        backInSplitView={
+          props.onReturnToThread
+            ? {
+                accessibilityLabel: gt`Return to chat`,
+                icon: "chevron.left",
+                onPress: props.onReturnToThread,
+              }
+            : undefined
+        }
+        actions={actions}
+        menus={menus}
+        hideBottomBorder
+      />
+      {props.thread && !props.draft && (
+        <InheritedPolicyPill environmentId={environmentId} threadId={props.thread.id} />
+      )}
+    </>
   );
   if (!thread || !customFor || customFor !== snoozeKey) return bar;
   return (

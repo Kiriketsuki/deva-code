@@ -15,6 +15,7 @@ import type { MessageResolver } from "../i18n/messages";
 export type ThreadActionMenuId =
   | "find"
   | "popout"
+  | "broadcast"
   | "reveal-in-graph"
   | "new-thread-on-branch"
   | "turn-into-project"
@@ -136,6 +137,7 @@ export interface ThreadActionMenuState {
   readonly groups?: ReadonlyArray<ThreadGroup>;
   /** Server supports thread hierarchy & topology actions. */
   readonly supportsTopology?: boolean;
+  readonly hasHierarchyChildren?: boolean;
   /** True when the thread currently has an explicit `hierarchyParentThreadId`. */
   readonly hasHierarchyParent?: boolean;
   /** Valid organizational parent candidates on the same environment. */
@@ -720,6 +722,9 @@ export function buildThreadActionMenuItems(
             icon: "square-arrow-out-up-right",
           },
         ]
+      : []),
+    ...(state.hasHierarchyChildren
+      ? [{ id: "broadcast" as const, label: resolve(msg("Broadcast to active children")) }]
       : []),
     {
       id: "reveal-in-graph" as const,

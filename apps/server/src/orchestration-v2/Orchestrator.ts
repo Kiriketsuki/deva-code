@@ -4192,6 +4192,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         continue;
       }
+      if (
+        message.envelope?.origin === "inter_thread" &&
+        message.envelope.relation === "parent_broadcast"
+      ) {
+        const now = yield* DateTime.now;
+        yield* writeSystemEvents([
+          {
+            type: "turn-item.updated",
+            threadId,
+            runId: run.id,
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: now,
+            payload: { ...item, status: "cancelled" as const, completedAt: now, updatedAt: now },
+          },
+        ]);
+        continue;
+      }
       // Stop drops a steer it reached; say so, as the adapter does for steers it still held.
       if (yield* projectionStore.hasRunInterruptRequest(threadId, run.id)) {
         const now = yield* DateTime.now;
@@ -8108,14 +8125,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }),
     );
 
+    if (
+      input.envelope?.origin === "inter_thread" &&
+      input.envelope.relation === "parent_broadcast" &&
+      steeringPolicy !== "active_steering"
+    ) {
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: input.command.commandId,
+        commandType: input.command.type,
+        cause: "Broadcast requires an active steering target.",
+      });
+    }
     if (steeringPolicy === "active_steering") {
       yield* refuseAboveDispatchModeLimit(
         input.command,
         input.command.threadId,
         turnStartedModes(input.projection.attempts, targetRun),
       );
-      // An agent's steer never reaches a live question the turn waits on; queued promotions still steer.
-      if (input.command.type === "message.dispatch" && input.creationSource === "mcp") {
+      // Neither agent messages nor broadcasts can answer a live question.
+      if (
+        input.command.type === "message.dispatch" &&
+        (input.creationSource === "mcp" ||
+          (input.envelope?.origin === "inter_thread" &&
+            input.envelope.relation === "parent_broadcast"))
+      ) {
         const requestIds = liveQuestionRequestIds({
           runtimeRequests: input.projection.runtimeRequests,
           providerTurns: [providerTurn],
@@ -8740,7 +8773,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         source === undefined ||
         command.dispatchMode.type !== "queue_after_active" ||
         !projection.messages.some(
-          (message) => message.id === command.messageId && message.runId === source.id,
+          (message) =>
+            message.id === command.messageId &&
+            message.runId === source.id &&
+            !(
+              message.envelope?.origin === "inter_thread" &&
+              message.envelope.relation === "parent_broadcast"
+            ),
         ) ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
@@ -9508,6 +9547,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           dispatchMode = { type: "queue_after_active" };
         }
       }
+    }
+    // A completed turn or command-like text can turn a normal steer into a new run.
+    if (
+      command.envelope?.origin === "inter_thread" &&
+      command.envelope.relation === "parent_broadcast" &&
+      command.dispatchMode.type === "steer_active" &&
+      (dispatchMode.type !== "steer_active" ||
+        dispatchMode.targetRunId !== command.dispatchMode.targetRunId)
+    ) {
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Broadcast requires an active steering target.",
+      });
     }
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
       yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
@@ -20075,6 +20128,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       messageIds: dropped,
     });
     for (const message of messages) {
+      if (
+        message.envelope?.origin === "inter_thread" &&
+        message.envelope.relation === "parent_broadcast"
+      )
+        continue;
       const senderThreadId = message.senderThreadId;
       if (senderThreadId === undefined || senderThreadId === threadId) continue;
       const sender = yield* projectionStore.getThreadShell(senderThreadId);

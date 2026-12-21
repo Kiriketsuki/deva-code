@@ -9,6 +9,7 @@ import {
   OrchestrationBusEventType,
   PositiveInt,
   ProjectId,
+  resolveParentThreadId,
   resolveMessageEnvelope,
   ThreadId,
   type EventDeliverySuppressionReason,
@@ -120,24 +121,7 @@ export class OrchestrationEventBusError extends Schema.TaggedError<Orchestration
   }
 }
 
-/**
- * Resolves the owning parent thread for hierarchy callbacks.
- * Subagents always belong to their direct lineage parent (never an inherited grandparent).
- * Top-level threads and forks prefer explicit `hierarchyParentThreadId` over lineage.
- */
-export function resolveParentThreadId(
-  thread: Pick<OrchestrationV2AppThread, "lineage"> & {
-    readonly hierarchyParentThreadId?: ThreadId | null | undefined;
-  },
-): ThreadId | null {
-  if (thread.lineage.relationshipToParent === "subagent") {
-    return thread.lineage.parentThreadId;
-  }
-  return (
-    thread.hierarchyParentThreadId ??
-    (thread.lineage.relationshipToParent !== "fork" ? thread.lineage.parentThreadId : null)
-  );
-}
+export { resolveParentThreadId };
 
 export class OrchestrationEventBus extends Context.Service<
   OrchestrationEventBus,
@@ -722,6 +706,39 @@ const make = Effect.gen(function* () {
     return false;
   });
 
+  const isBroadcastEcho = Effect.fnUntraced(function* (
+    source: ThreadId,
+    event: OrchestrationBusEvent,
+  ) {
+    if (event.type !== "thread.settled" && event.type !== "thread.failed") return false;
+    // A thread settlement normally has no run ID. Only a run already started at settlement
+    // can own it, even if a later run is queued or the bus is catching up after a restart.
+    const runId =
+      event.runId ??
+      (yield* sql<{ run_id: string }>`
+      SELECT run_id FROM orchestration_v2_projection_runs
+      WHERE thread_id=${source} AND status <> 'queued'
+        AND json_extract(payload_json, '$.startedAt') <= ${event.occurredAt}
+      ORDER BY ordinal DESC LIMIT 1
+    `)[0]?.run_id;
+    if (runId === undefined) return false;
+    // A run can finish before sendToThread returns. The opening message distinguishes
+    // a pending broadcast that started this run from a steer on an existing run.
+    const rows = yield* sql`
+      SELECT 1 FROM orchestration_v2_hierarchy_broadcast_recipients r
+      JOIN orchestration_v2_hierarchy_broadcasts b ON b.broadcast_id=r.broadcast_id
+      WHERE r.recipient_thread_id=${source}
+        AND b.delivery='queue_next_turn'
+        AND ((r.outcome IN ('started','queued') AND r.run_id=${runId})
+          OR (r.outcome='pending' AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs run
+            WHERE run.thread_id=${source} AND run.run_id=${runId}
+              AND json_extract(run.payload_json,'$.userMessageId')=r.command_id
+          )))
+      LIMIT 1`;
+    return rows.length > 0;
+  });
+
   // Enqueues all translated events for a single sequence (plus cursor update) in one SQLite transaction.
   const enqueueEventDeliveries = Effect.fnUntraced(function* (
     items: ReadonlyArray<TranslatedBusEvent>,
@@ -847,7 +864,17 @@ const make = Effect.gen(function* () {
         let status: "pending" | "suppressed" = "pending";
         let suppressionReason: EventDeliverySuppressionReason | null = null;
 
-        if (yield* exceedsPingPongThreshold(sourceThreadId, target.subscriberThreadId, nowMs)) {
+        // Explicit subscriptions are independent of automatic parent callbacks.
+        const echo =
+          target.subscriptionId === null &&
+          sourceThreadId !== null &&
+          (yield* isBroadcastEcho(sourceThreadId, event));
+        if (echo) {
+          status = "suppressed";
+          suppressionReason = "broadcast_echo";
+        } else if (
+          yield* exceedsPingPongThreshold(sourceThreadId, target.subscriberThreadId, nowMs)
+        ) {
           status = "suppressed";
           suppressionReason = "ping_pong_loop";
         } else if (chainDepth > config.maxChainDepth) {
@@ -1020,6 +1047,7 @@ const make = Effect.gen(function* () {
           occurredAt,
           projectId: event.payload.projectId,
           sourceThreadId: event.threadId,
+          ...(event.runId === undefined ? {} : { runId: event.runId }),
           title: event.payload.title,
           settledAt,
         };

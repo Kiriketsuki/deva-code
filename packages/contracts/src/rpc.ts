@@ -1,3 +1,4 @@
+import * as Hierarchy from "./hierarchyBroadcast.ts";
 import {
   DecisionRouteEvaluateInput,
   DecisionRouteAnswer,
@@ -653,6 +654,12 @@ export const WS_METHODS = {
   projectsCreateNew: "projects.createNew",
   projectsCreateFromThread: "projects.createFromThread",
   threadsMoveWorkspace: "threads.moveWorkspace",
+  hierarchyBroadcastPreview: "hierarchy.broadcast.preview",
+  hierarchyBroadcastSend: "hierarchy.broadcast.send",
+  hierarchyPolicyRead: "hierarchy.policy.read",
+  hierarchyPolicyInherited: "hierarchy.policy.inherited",
+  hierarchyPolicySet: "hierarchy.policy.set",
+  hierarchyPolicyClear: "hierarchy.policy.clear",
   threadConstitutionGet: "thread.constitution.get",
   threadConstitutionUpdate: "thread.constitution.update",
   threadAnswerer: "thread.answerer",
@@ -987,6 +994,49 @@ const WsServerProbeRpc = Rpc.make(WS_METHODS.serverProbe, {
   }),
   error: EnvironmentAuthorizationError,
 });
+
+const hierarchyError = Schema.Union([
+  Hierarchy.HierarchyRequestError,
+  Hierarchy.HierarchyPolicyRevisionConflict,
+  Hierarchy.HierarchyBroadcastConflict,
+  Hierarchy.HierarchyCapabilityDenied,
+  EnvironmentAuthorizationError,
+]);
+const HierarchyRpcs = [
+  Rpc.make(WS_METHODS.hierarchyBroadcastPreview, {
+    payload: Hierarchy.HierarchyBroadcastPreviewInput,
+    success: Hierarchy.HierarchyBroadcastPreviewResult,
+    error: hierarchyError,
+  }),
+  Rpc.make(WS_METHODS.hierarchyBroadcastSend, {
+    payload: Hierarchy.HierarchyBroadcastSendInput,
+    success: Hierarchy.HierarchyBroadcastSendResult,
+    error: hierarchyError,
+  }),
+  Rpc.make(WS_METHODS.hierarchyPolicyRead, {
+    payload: Schema.Struct({ target: Hierarchy.HierarchyPolicyTarget }),
+    success: Schema.Struct({
+      policy: Schema.NullOr(Hierarchy.HierarchyPolicy),
+      revision: NonNegativeInt,
+    }),
+    error: hierarchyError,
+  }),
+  Rpc.make(WS_METHODS.hierarchyPolicyInherited, {
+    payload: Schema.Struct({ threadId: ThreadId }),
+    success: Hierarchy.InheritedHierarchyPolicy,
+    error: hierarchyError,
+  }),
+  Rpc.make(WS_METHODS.hierarchyPolicySet, {
+    payload: Hierarchy.HierarchyPolicySetInput,
+    success: Hierarchy.HierarchyPolicy,
+    error: hierarchyError,
+  }),
+  Rpc.make(WS_METHODS.hierarchyPolicyClear, {
+    payload: Hierarchy.HierarchyPolicyClearInput,
+    success: Schema.Boolean,
+    error: hierarchyError,
+  }),
+] as const;
 
 const WsThreadConstitutionGetRpc = Rpc.make(WS_METHODS.threadConstitutionGet, {
   payload: ThreadConstitutionGetInput,
@@ -3422,6 +3472,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsCreateNewRpc,
   WsProjectsCreateFromThreadRpc,
   WsThreadsMoveWorkspaceRpc,
+  ...HierarchyRpcs,
   WsThreadConstitutionGetRpc,
   WsThreadConstitutionUpdateRpc,
   WsThreadAnswererRpc,

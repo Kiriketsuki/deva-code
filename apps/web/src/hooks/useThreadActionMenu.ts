@@ -1,3 +1,4 @@
+import { openHierarchyDialog } from "../components/HierarchyBroadcastDialog";
 import {
   joinableGroups,
   openThreadGroupDialog,
@@ -15,6 +16,7 @@ import {
 } from "@deva/client-runtime/state/runtime";
 import { canSnooze, effectiveSnoozed } from "@deva/client-runtime/state/thread-settled";
 import {
+  resolveParentThreadId,
   AuthOrchestrationOperateScope,
   DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   roleDefaultSettlePolicy,
@@ -271,6 +273,11 @@ export function useThreadActionMenu(input: {
         isGroupPinned: thread.groupPinnedAt != null,
         isInSubgroup: thread.group?.parentGroupId != null,
         supportsTopology,
+        hasHierarchyChildren: readThreadShells().some(
+          (candidate) =>
+            candidate.environmentId === thread.environmentId &&
+            resolveParentThreadId(candidate) === thread.id,
+        ),
         hasHierarchyParent: thread.hierarchyParentThreadId != null,
         parentCandidates,
         branch: thread.branch ?? null,
@@ -391,6 +398,14 @@ export function useThreadActionMenu(input: {
         return;
       }
       switch (action) {
+        case "broadcast":
+          openHierarchyDialog({
+            mode: "broadcast",
+            environmentId: thread.environmentId,
+            root: { kind: "thread", threadId: thread.id },
+            title: thread.title,
+          });
+          return;
         case "clear-parent":
           await reportFailure(m(msg("Failed to clear parent thread")), () =>
             setThreadHierarchy({

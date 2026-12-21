@@ -59,6 +59,7 @@ export * from "./threadSearch.ts";
 export * from "./threadTags.ts";
 export * from "./threadTitle.ts";
 export * from "./threadTopology.ts";
+export * from "./hierarchyBroadcast.ts";
 export * from "./t3ProjectFile.ts";
 export * from "./editor.ts";
 export * from "./project.ts";

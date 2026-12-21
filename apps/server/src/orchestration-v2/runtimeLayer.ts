@@ -33,6 +33,8 @@ import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as HumanPresenceService from "./HumanPresenceService.ts";
+import * as HierarchyPolicyService from "./HierarchyPolicyService.ts";
+import * as HierarchyBroadcastService from "./HierarchyBroadcastService.ts";
 import * as OrchestrationEventBus from "./OrchestrationEventBus.ts";
 import * as PullRequestWatchStateStore from "./PullRequestWatchStateStore.ts";
 import * as HandheldCompactionService from "./HandheldCompactionService.ts";
@@ -175,6 +177,9 @@ const layerThreadConstitutionProvided = ThreadConstitutionService.layer.pipe(
   Layer.provideMerge(GovernanceEventSink.layer),
 );
 
+const layerHierarchyPolicy = HierarchyPolicyService.layer.pipe(
+  Layer.provide(layerThreadConstitutionProvided),
+);
 const layerProviderAuthServiceProvided = ProviderAuthService.layer.pipe(
   Layer.provide(layerProviderSessionManagerProvided),
 );
@@ -203,6 +208,7 @@ const layerBackgroundCompactionsProvided = BackgroundCompactionService.layer.pip
 const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      layerHierarchyPolicy,
       DelegateLaunches.layer,
       layerBackgroundCompactionsProvided,
       layerThreadConstitutionProvided,
@@ -460,6 +466,16 @@ const layerHandheldCompactionProvided = HandheldCompactionService.layer.pipe(
  * Production provides them with `layerLeaves`; tests provide their own, so both run this graph.
  */
 export const layerCore = Layer.mergeAll(
+  layerHierarchyPolicy,
+  HierarchyBroadcastService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerThreadConstitutionProvided,
+        layerThreadManagementProvided,
+        layerCommandReceiptStoreProvided,
+      ),
+    ),
+  ),
   DelegateLaunches.layer,
   layerBackgroundCompactionsProvided,
   layerThreadConstitutionProvided,

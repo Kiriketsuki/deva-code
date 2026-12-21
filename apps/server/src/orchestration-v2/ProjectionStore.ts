@@ -3916,6 +3916,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               break;
             }
             case "turn-item.updated": {
+              const item = event.payload;
+              // Cancellation can race the send result. Commit the correction with the turn item.
+              if (
+                item.type === "user_message" &&
+                item.status === "cancelled" &&
+                (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer") &&
+                item.envelope?.origin === "inter_thread" &&
+                item.envelope.relation === "parent_broadcast" &&
+                item.envelope.broadcastId !== undefined
+              ) {
+                writes.push(sql`UPDATE orchestration_v2_hierarchy_broadcast_recipients
+                  SET outcome='skipped', skip_reason='idle', run_id=${item.runId}
+                  WHERE broadcast_id=${item.envelope.broadcastId} AND recipient_thread_id=${item.threadId}
+                    AND command_id=${item.messageId} AND outcome IN ('pending','steered','queued')`);
+              }
               const payloadJson = encoded ?? (yield* encodeTurnItemPayload(event.payload));
               const updatedAt = yield* encodePayloadTimestamp(event.payload.updatedAt);
               const payload = encoded === undefined ? payloadJson : insertedPayload;

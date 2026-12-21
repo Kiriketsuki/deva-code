@@ -100,6 +100,7 @@ import {
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
+import { HierarchyPolicyService } from "./HierarchyPolicyService.ts";
 import { restartSteerPrompt } from "./restartSteerPrompt.ts";
 import * as HumanPresenceService from "./HumanPresenceService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -540,6 +541,7 @@ export const layer: Layer.Layer<
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const backgroundCompactions = yield* BackgroundCompactionService.BackgroundCompactions;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const hierarchyPolicy = yield* Effect.serviceOption(HierarchyPolicyService);
     const humanPresenceOption = yield* Effect.serviceOption(HumanPresenceService.HumanPresence);
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
@@ -1879,18 +1881,24 @@ export const layer: Layer.Layer<
                 : item,
             );
       const restartPromptEffect = restartSteerPrompt({
+        hierarchyPolicy: Option.getOrUndefined(hierarchyPolicy),
         attempt,
         attempts: projection.attempts,
         providerMessage: promptMessage,
         manualResume,
         session,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
-      const { promptText, envelopePrefixLength, promptAttachments, carriedSteerMessageIds } =
-        yield* Option.isSome(humanPresenceOption)
-          ? restartPromptEffect.pipe(
-              Effect.provideService(HumanPresenceService.HumanPresence, humanPresenceOption.value),
-            )
-          : restartPromptEffect;
+      const {
+        promptText,
+        envelopePrefixLength,
+        promptAttachments,
+        carriedSteerMessageIds,
+        policyAccepted,
+      } = yield* Option.isSome(humanPresenceOption)
+        ? restartPromptEffect.pipe(
+            Effect.provideService(HumanPresenceService.HumanPresence, humanPresenceOption.value),
+          )
+        : restartPromptEffect;
       let commandMessageIdSet: ReadonlySet<MessageId> | undefined;
       const commandMessageIds = () =>
         (commandMessageIdSet ??= new Set(
@@ -3375,6 +3383,15 @@ export const layer: Layer.Layer<
           yield* inlineDeliveryLock.withPermits(1)(
             Effect.gen(function* () {
               if (promptDroppedOnTerminal) return;
+              if (policyAccepted !== undefined && (!turnInput.resume || prompted)) {
+                yield* policyAccepted.pipe(
+                  Effect.catchCause(() =>
+                    Effect.logWarning("Failed to record accepted hierarchy policy.", {
+                      runId: run.id,
+                    }),
+                  ),
+                );
+              }
               // After provider acceptance, failed delivery bookkeeping must not stop live ingestion.
               const nativeThreadId = targetThread.nativeThreadRef?.nativeId;
               yield* Effect.forEach(
@@ -3538,9 +3555,10 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession = carriesPendingContext
-        ? makeDeliverySession(session, startWithHandoffs)
-        : session;
+      const deliverySession =
+        carriesPendingContext || policyAccepted !== undefined
+          ? makeDeliverySession(session, startWithHandoffs)
+          : session;
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,

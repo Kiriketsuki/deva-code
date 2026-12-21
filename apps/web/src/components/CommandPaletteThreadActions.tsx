@@ -82,6 +82,7 @@ const SEARCH_TERMS: Partial<Record<ThreadActionMenuId, ReadonlyArray<string>>> =
     "mcp",
     "skills",
   ],
+  broadcast: ["broadcast", "children", "descendants", "steer"],
   "reveal-in-graph": ["topology", "graph", "dag", "hierarchy", "map", "reveal"],
   "pin-in-group": ["pin", "group", "subgroup", "sub-group", "top", "anchor"],
   "unpin-in-group": ["unpin", "group", "subgroup", "sub-group", "top"],

@@ -572,6 +572,10 @@
       "types": "./src/state/threadCheckpoints.ts",
       "default": "./src/state/threadCheckpoints.ts"
     },
+    "./state/hierarchy": {
+      "types": "./src/state/hierarchy.ts",
+      "default": "./src/state/hierarchy.ts"
+    },
     "./state/thread-constitution": {
       "types": "./src/state/threadConstitution.ts",
       "default": "./src/state/threadConstitution.ts"

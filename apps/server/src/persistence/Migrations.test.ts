@@ -311,6 +311,10 @@ describe("runMigrations", () => {
   it.effect("adds the handheld compaction sessions table at 169", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
+      assert.deepStrictEqual(
+        migrationManifest.find(([id]) => id === 169),
+        [169, "HandheldCompaction"],
+      );
       const handheldTable = sql<{ readonly name: string }>`
         SELECT name FROM sqlite_master
         WHERE name IN (
@@ -339,8 +343,10 @@ describe("runMigrations", () => {
   it.effect("adds the decision log and its indexes at 171", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 171);
-      assert.deepStrictEqual(migrationManifest.at(-1), [171, "DecisionEngine"]);
+      assert.deepStrictEqual(
+        migrationManifest.find(([id]) => id === 171),
+        [171, "DecisionEngine"],
+      );
       const objects = sql<{ readonly name: string }>`
         SELECT name FROM sqlite_master WHERE tbl_name = 'decision_engine_log'
           AND name NOT LIKE 'sqlite_%' ORDER BY name
@@ -355,6 +361,35 @@ describe("runMigrations", () => {
           "decision_engine_log_created_at_idx",
           "decision_engine_log_outcome_idx",
           "decision_engine_log_project_id_idx",
+        ],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("adds the hierarchy directive tables at 172", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 172);
+      assert.deepStrictEqual(migrationManifest.at(-1), [172, "HierarchyDirectives"]);
+      const hierarchyTables = sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master
+        WHERE type = 'table' AND name LIKE 'orchestration_v2_hierarchy_%'
+        ORDER BY name
+      `;
+      yield* runMigrations({ toMigrationInclusive: 171 });
+      assert.deepStrictEqual(yield* hierarchyTables, []);
+      yield* runMigrations();
+      assert.deepStrictEqual(
+        yield* sql`SELECT name FROM pragma_table_info('orchestration_v2_hierarchy_broadcasts') WHERE name='omitted_skips_json'`,
+        [{ name: "omitted_skips_json" }],
+      );
+      assert.deepStrictEqual(
+        (yield* hierarchyTables).map((row) => row.name),
+        [
+          "orchestration_v2_hierarchy_broadcast_recipients",
+          "orchestration_v2_hierarchy_broadcasts",
+          "orchestration_v2_hierarchy_policies",
+          "orchestration_v2_hierarchy_policy_deliveries",
         ],
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
