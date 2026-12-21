@@ -864,6 +864,11 @@
   "b36c9a25b2565d47": "Checked out in another worktree",
   "63017a5a1c6eb4e8": "Offline",
   "5d91deb6e6c5cb88": "Ready",
+  "bf637c24e34fd627": "New results",
+  "cd510d9826cff631": "Question",
+  "a400c4040bb2a105": "Approval",
+  "23f23c55a721fd00": "Action needed",
+  "6813ebf68c8294ab": ["Next result, ", ["position"], " of ", ["count"]],
   "25182e5ca205e3b4": "Reconnect now",
   "d485924edc843cf7": "Could not start without a project",
   "e899c19bd86a5f78": "The folder for threads without a project could not be created.",
@@ -13515,6 +13520,28 @@
   "391e76391af3a049": "Add a tracked repository to this thread",
   "303cd42c8d9bc7e3": "Add a worktree of a tracked repository",
   "562eeedc0de805fe": "No other repositories",
+  "9144efe4c99f110a": "Image unavailable. Try again",
+  "735d0637e208712d": "Image unavailable. Refresh the board after reconnecting.",
+  "38dd64f5bfd19fce": ["Expand screenshot from ", ["agent"], ", ", ["caption"]],
+  "8d1701f0dd700677": "No screenshots or posts yet",
+  "8c5f92512c5c6d46": "Last step failed",
+  "a6fe532ae392ab28": "Latest post",
+  "d5360caae2f93ea0": [
+    "Screenshot ",
+    ["position"],
+    " of ",
+    ["count"],
+    " from ",
+    ["agent"],
+    ", ",
+    ["caption"]
+  ],
+  "d09e10a3230d1c8b": "Previous screenshot",
+  "88422a75d37cb00a": "Next screenshot",
+  "edbadcca4a0c9770": "Screenshot",
+  "83bcc131db112a39": ["Open post #", ["number"]],
+  "c57c5d67798561bc": "Worker posts",
+  "0b74dd9747e87dc2": ["Post #", ["number"]],
   "b5e269a1b0dd0fe2": "Clear",
   "1337cc9f9c64d644": [
     "Posts from and to ",
@@ -13548,7 +13575,6 @@
   "c63f1cbdcd49439c": "Outcome threads",
   "5a42afbd6757501c": "Workers",
   "828f2304e455458f": "Show killed workers",
-  "d135cdc8b8b3ed3e": "Screenshots",
   "d09d2d49bd6b5a51": ["wakes on ", ["wakeMode"]],
   "4101f92b3ad7578c": [
     [
@@ -13561,7 +13587,6 @@
     ]
   ],
   "a1e7d8d5aa16d834": [["unread"], " unread"],
-  "bbd48061a325076b": ["Screenshot from ", ["agent"], ": ", ["caption"]],
   "58c1643ff5bad2d5": "Last step hit a quota limit",
   "cdf6a1c1da7a1052": "Last step failed",
   "8e3aa67b62bffa57": [
@@ -13575,17 +13600,6 @@
     "Last step failed: ",
     {
       "i": 1,
-      "v": "v"
-    }
-  ],
-  "8d67067e1c252b1c": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " · #",
-    {
-      "i": 2,
       "v": "v"
     }
   ],
@@ -13604,6 +13618,7 @@
   "9773176043587c82": "The look changes Home, the composer and Chrysaki accents. You can still choose a separate color theme below.",
   "28431aeebd937ade": "Start with requests and updates. This is the default.",
   "ed275a356db6926f": "Open Nexus first and follow reporting lines between threads.",
+  "2e72c9750cf89d25": "Review results and requests side by side on Home.",
   "206e7ded56e57bd0": "Saved to Photos",
   "c8e72948aaef7156": "Saved",
   "d7607321ec3bd1a8": "Save",

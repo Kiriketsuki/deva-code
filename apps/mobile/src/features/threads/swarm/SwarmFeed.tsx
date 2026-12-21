@@ -15,6 +15,7 @@ import { swarmPostTime, swarmRecipients, tokenizeSwarmMessage } from "./swarmBoa
 export function SwarmFeed(props: {
   readonly messages: ReadonlyArray<SwarmBoardMessage>;
   readonly memberFilter: string | null;
+  readonly sourceSeq: number | null;
   readonly onClearFilter: () => void;
   readonly header: ReactElement;
   readonly bottomInset: number;
@@ -33,12 +34,16 @@ export function SwarmFeed(props: {
       ListHeaderComponent={
         <View className="gap-3 pb-3">
           {props.header}
-          {props.memberFilter !== null ? (
+          {props.memberFilter !== null || props.sourceSeq !== null ? (
             <View className="mx-5 flex-row items-center justify-between gap-2">
               <Text textRole="label" numberOfLines={1} className="shrink text-foreground-muted">
-                <T>
-                  Posts from and to <Var>{props.memberFilter}</Var>
-                </T>
+                {props.sourceSeq !== null ? (
+                  gt`Post #${{ number: props.sourceSeq }}`
+                ) : (
+                  <T>
+                    Posts from and to <Var>{props.memberFilter}</Var>
+                  </T>
+                )}
               </Text>
               <Pressable
                 accessibilityRole="button"
@@ -46,7 +51,7 @@ export function SwarmFeed(props: {
                   void Haptics.selectionAsync();
                   props.onClearFilter();
                 }}
-                className="rounded-full px-2 py-1 active:opacity-70"
+                className="min-h-11 min-w-11 items-center justify-center rounded-full px-2 py-1 active:opacity-70"
               >
                 <Text textRole="label" className="font-t3-medium text-primary">
                   {gt({ context: "verb, removes the member filter" })`Clear`}

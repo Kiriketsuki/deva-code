@@ -48,6 +48,7 @@ export const CHRYSAKI_CREATE = { background: "#14664e", foreground: "#ffffff" } 
 export const CHRYSAKI_BORDER = {
   dispatch: "linear-gradient(to right, #1a8a6a, #1c3d7a, #583090)",
   atlas: `linear-gradient(to right, ${CHRYSAKI["nexus-pulse"]}, #1c3d7a, ${CHRYSAKI["nexus-core"]})`,
+  proof: `linear-gradient(to right, ${CHRYSAKI["swarm-amber"]}, ${CHRYSAKI["strong-line"]}, ${CHRYSAKI["swarm-amber"]})`,
 } as const;
 
 function palette(appearance: ThemeAppearance): ThemeColors {

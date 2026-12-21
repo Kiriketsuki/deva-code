@@ -59,7 +59,7 @@ export function SwarmMemberPills(props: {
               props.onSelect(selected ? null : member.name);
             }}
             className={cn(
-              "min-h-8 flex-row items-center gap-1.5 rounded-2xl border px-3 py-1.5 active:opacity-70",
+              "min-h-11 min-w-11 flex-row items-center gap-1.5 rounded-2xl border px-3 py-1.5 active:opacity-70",
               selected ? "border-primary bg-primary/10" : "border-border bg-grouped-card",
               member.state === "killed" && !selected && "opacity-60",
             )}

@@ -211,17 +211,14 @@ export function ComposerSurface(props: {
       </View>
     );
   }
-  const atlas = mobileLook === "atlas";
-  const radius = atlas ? 22 : 15;
+  const radius = mobileLook === "atlas" ? 22 : mobileLook === "proof" ? 10 : 15;
   return (
     <View
       className={warning ? "bg-warning-border" : "bg-border"}
       style={{
         borderRadius: radius,
         overflow: "hidden",
-        experimental_backgroundImage: warning
-          ? undefined
-          : CHRYSAKI_BORDER[atlas ? "atlas" : "dispatch"],
+        experimental_backgroundImage: warning ? undefined : CHRYSAKI_BORDER[mobileLook],
       }}
     >
       <View

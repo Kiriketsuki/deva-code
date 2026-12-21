@@ -2,6 +2,8 @@ import { Image } from "expo-image";
 import { useGT } from "gt-react-native";
 import { View } from "react-native";
 
+import { SymbolView } from "../../../../components/ui/AppSymbol";
+import { CHRYSAKI } from "../../../../lib/chrysaki";
 import { ListChoiceRow } from "../../../../components/ui/ListChoiceRow";
 import { MOBILE_LOOK_NAMES } from "../../../../lib/mobileLook";
 import { SettingsSection } from "../../components/SettingsSection";
@@ -45,6 +47,22 @@ export function WorkspaceLookSection() {
           selected={mobileLook === "atlas"}
           disabled={!isReady}
           onPress={() => setMobileLook("atlas")}
+          separated
+        />
+        <ListChoiceRow
+          label={MOBILE_LOOK_NAMES.proof}
+          leading={
+            <View
+              className="size-8 items-center justify-center rounded-lg"
+              style={{ backgroundColor: CHRYSAKI["swarm-charcoal"] }}
+            >
+              <SymbolView name="photo" size={20} tintColor={CHRYSAKI["swarm-amber"]} />
+            </View>
+          }
+          description={gt`Review results and requests side by side on Home.`}
+          selected={mobileLook === "proof"}
+          disabled={!isReady}
+          onPress={() => setMobileLook("proof")}
           separated
         />
       </View>

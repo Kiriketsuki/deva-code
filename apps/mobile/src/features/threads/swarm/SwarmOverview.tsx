@@ -1,14 +1,7 @@
-import { resolveSwarmScreenshotUrl } from "@deva/client-runtime/state/swarm-board";
-import type {
-  SwarmBoardMember,
-  SwarmBoardPlanThread,
-  SwarmBoardScreenshot,
-  SwarmBoardSnapshot,
-} from "@deva/contracts";
-import { Image } from "expo-image";
+import type { SwarmBoardMember, SwarmBoardPlanThread, SwarmBoardSnapshot } from "@deva/contracts";
 import { part, plural, T, useGT, Var } from "gt-react-native";
 import { useState } from "react";
-import { ScrollView, View } from "react-native";
+import { View } from "react-native";
 
 import { AppText as Text } from "../../../components/ui/AppText";
 import { ListToggleRow } from "../../../components/ui/ListToggleRow";
@@ -18,8 +11,6 @@ import { SwarmStateDot, useSwarmStateLabel } from "./SwarmMemberPills";
 
 const CARD_CLASS = "gap-2 border-continuous border border-border bg-grouped-card p-3";
 const CARD_STYLE = { borderRadius: LIST_SECTION_RADIUS };
-const SHOT_WIDTH = 160;
-const SHOT_HEIGHT = 100;
 
 function SectionTitle(props: { readonly children: string }) {
   return (
@@ -35,7 +26,6 @@ function SectionTitle(props: { readonly children: string }) {
 export function SwarmOverview(props: {
   readonly snapshot: SwarmBoardSnapshot;
   readonly members: ReadonlyArray<SwarmBoardMember>;
-  readonly httpBaseUrl: string | null;
 }) {
   const gt = useGT();
   const [showKilled, setShowKilled] = useState(false);
@@ -83,22 +73,6 @@ export function SwarmOverview(props: {
       {rosterMembers.map((member) => (
         <MemberCard key={member.name} member={member} />
       ))}
-
-      {snapshot.screenshots.length > 0 ? (
-        <>
-          <SectionTitle>{gt`Screenshots`}</SectionTitle>
-          <ScrollView
-            horizontal
-            nestedScrollEnabled
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ gap: 12 }}
-          >
-            {snapshot.screenshots.map((shot) => (
-              <ScreenshotThumb key={shot.id} shot={shot} httpBaseUrl={props.httpBaseUrl} />
-            ))}
-          </ScrollView>
-        </>
-      ) : null}
     </View>
   );
 }
@@ -198,40 +172,6 @@ function MemberCard(props: { readonly member: SwarmBoardMember }) {
           )}
         </Text>
       ) : null}
-    </View>
-  );
-}
-
-function ScreenshotThumb(props: {
-  readonly shot: SwarmBoardScreenshot;
-  readonly httpBaseUrl: string | null;
-}) {
-  const gt = useGT();
-  const { shot } = props;
-  const uri =
-    props.httpBaseUrl === null
-      ? null
-      : resolveSwarmScreenshotUrl(props.httpBaseUrl, shot.relativeUrl);
-  return (
-    <View className="gap-1.5" style={{ width: SHOT_WIDTH }}>
-      <View
-        accessible
-        accessibilityRole="image"
-        accessibilityLabel={gt`Screenshot from ${{ agent: shot.agent }}: ${{ caption: shot.caption }}`}
-        className="overflow-hidden rounded-xl border border-border-subtle bg-grouped-card"
-      >
-        <Image
-          source={uri === null ? null : { uri, cacheKey: shot.id }}
-          style={{ width: SHOT_WIDTH, height: SHOT_HEIGHT }}
-          contentFit="cover"
-          cachePolicy="memory-disk"
-        />
-      </View>
-      <Text textRole="caption" numberOfLines={2} className="text-foreground-muted">
-        <T>
-          <Var>{shot.caption || shot.fileName}</Var> · #<Var>{shot.seq}</Var>
-        </T>
-      </Text>
     </View>
   );
 }
