@@ -43,6 +43,19 @@ const setGroups = Effect.fn("scenario.setGroups")(
   Effect.provide(NodeCrypto.layer),
 );
 
+const settle = Effect.fn("scenario.settle")(
+  function* (origin: string, threadId: string) {
+    const client = yield* rpcClient(T3_HOME, origin);
+    yield* client["orchestration.dispatchCommand"]({
+      type: "thread.settle",
+      commandId: CommandId.make(yield* uuid),
+      threadId: ThreadId.make(threadId),
+    });
+  },
+  Effect.scoped,
+  Effect.provide(NodeCrypto.layer),
+);
+
 test(
   "Focusing another sidebar group keeps the open thread and its draft",
   WEB,
@@ -66,6 +79,19 @@ test(
     await browser.setViewport({ width: 1280, height: 800 });
     await t3.open(owner);
     const composer = browser.locator('[data-chat-composer-form="true"] [contenteditable="true"]');
+    // List motion moves rows for a moment after a view change. Captures wait for it to end.
+    const capture = async (label: string) => {
+      await expect
+        .poll(() =>
+          browser.evaluate(
+            () =>
+              document.getAnimations().filter((animation) => animation.playState === "running")
+                .length,
+          ),
+        )
+        .toBe(0);
+      await app.screenshot(label);
+    };
     // The capture waits for the replayed reply and for every seeded row to sync.
     await screen.getByText("first fixture turn complete", { exact: true }).waitFor();
     for (const title of ["Owner: Doors Closing", "Review keyframes", "Scratch: loose notes"])
@@ -74,14 +100,14 @@ test(
       .poll(() => browser.evaluate(() => document.body.innerText.includes("Syncing messages")))
       .toBe(false);
     await composer.fill("Unsent reply for AutoConnect");
-    await app.screenshot("all-groups");
+    await capture("all-groups");
 
     await screen.getByRole("button", "Focus Doors Closing", { exact: true }).tap();
     await screen.getByText("Owner: Doors Closing", { exact: true }).waitFor();
     await expect(screen.getByTestId("sidebar-return-to-thread")).toBeVisible();
     // The other group's rows fade out before the capture.
     await screen.getByText("Review keyframes", { exact: true }).waitFor({ state: "detached" });
-    await app.screenshot("focus-doors");
+    await capture("focus-doors");
     // The conversation and its draft stay open while another group shows.
     await expect(composer).toHaveText("Unsent reply for AutoConnect");
 
@@ -91,16 +117,16 @@ test(
       "true",
     );
     await screen.getByText("Owner: Doors Closing", { exact: true }).waitFor({ state: "detached" });
-    await app.screenshot("focus-autoconnect");
+    await capture("focus-autoconnect");
     await browser.emulateMedia({ colorScheme: "dark" });
-    await app.screenshot("focus-autoconnect-dark");
+    await capture("focus-autoconnect-dark");
     await browser.emulateMedia({ colorScheme: "light" });
     // Without colour, the rail width, the check and the open row's highlight still differ.
     await browser.evaluate(() => {
       document.documentElement.style.filter = "grayscale(1)";
       return null;
     });
-    await app.screenshot("focus-autoconnect-grayscale");
+    await capture("focus-autoconnect-grayscale");
     await browser.evaluate(() => {
       document.documentElement.style.filter = "";
       return null;
@@ -113,6 +139,30 @@ test(
     );
     await expect(composer).toHaveText("Unsent reply for AutoConnect");
 
+    // An unsent new-thread draft and an open Settled shelf. Focus lists the draft below the
+    // focused rows, so the rail still runs from the index into the group.
+    await runPromise(settle(app.baseUrl ?? "", doors.threadId));
+    await screen.getByRole("button", "New thread", { exact: true }).tap();
+    await browser
+      .locator('[data-chat-composer-form="true"] [contenteditable="true"]')
+      .fill("Unsent new thread draft");
+    await t3.open(owner);
+    await screen.getByText("first fixture turn complete", { exact: true }).waitFor();
+    await screen.getByTestId("sidebar-draft-row").waitFor();
+    await screen.getByText("Settled", { exact: true }).tap();
+    await screen.getByText("Doors Closing", { exact: true }).waitFor();
+    await screen.getByRole("button", "Focus", { exact: true }).tap();
+    await screen.getByText("Scratch: loose notes", { exact: true }).waitFor({ state: "detached" });
+    await capture("focus-draft-shelf");
+    // A group found only in the open Settled shelf keeps its heading there, with no index rail.
+    await browser
+      .locator('[data-testid="sidebar-group-index-item"]')
+      .filter({ hasText: "Doors Closing" })
+      .tap();
+    await screen.getByText("Review keyframes", { exact: true }).waitFor({ state: "detached" });
+    await capture("focus-shelf-only");
+    await browser.keyboard.press("Escape");
+
     // A narrow desktop sidebar, still above the phone layout.
     await browser.evaluate(() => {
       window.localStorage.setItem("chat_thread_sidebar_width", "208");
@@ -122,7 +172,38 @@ test(
     await t3.open(owner);
     await screen.getByText("first fixture turn complete", { exact: true }).waitFor();
     await screen.getByRole("button", "Focus", { exact: true }).tap();
+    await browser
+      .locator('[data-testid="sidebar-group-index-item"]')
+      .filter({ hasText: "AutoConnect" })
+      .tap();
+    await browser
+      .locator("[data-thread-item]")
+      .filter({ hasText: "Review keyframes" })
+      .first()
+      .waitFor();
     await screen.getByText("Scratch: loose notes", { exact: true }).waitFor({ state: "detached" });
-    await app.screenshot("focus-narrow");
+    // The draft starts below the group's last row, and the index rail meets the first row.
+    await expect
+      .poll(() =>
+        browser.evaluate(() => {
+          const rows = [...document.querySelectorAll<HTMLElement>("[data-thread-item]")];
+          const last = rows.find((row) => row.textContent?.includes("Review keyframes"));
+          const first = rows.find((row) => row.textContent?.includes("Owner: AutoConnect"));
+          const draft = document.querySelector<HTMLElement>('[data-testid="sidebar-draft-row"]');
+          const rails = [
+            ...document.querySelectorAll<HTMLElement>(
+              "[data-sidebar-focus-index] span[aria-hidden]",
+            ),
+          ].filter((span) => span.className.includes("border-current"));
+          if (!last || !first || !draft || rails.length === 0) return "missing";
+          const railBottom = Math.max(...rails.map((rail) => rail.getBoundingClientRect().bottom));
+          const gap = Math.round(first.getBoundingClientRect().top - railBottom);
+          const below =
+            draft.getBoundingClientRect().top >= last.getBoundingClientRect().bottom - 1;
+          return below && gap <= 2 ? "settled" : `gap ${gap}, draft below ${below}`;
+        }),
+      )
+      .toBe("settled");
+    await capture("focus-narrow");
   },
 );
