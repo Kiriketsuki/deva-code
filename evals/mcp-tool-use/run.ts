@@ -61,6 +61,10 @@ import {
   withInlineContext,
 } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
+import {
+  CoordinatorQueuesToolkit,
+  OPEN_QUESTION_GUIDANCE,
+} from "../../apps/server/src/mcp/toolkits/coordinatorQueues/tools.ts";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
 import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.ts";
@@ -503,6 +507,7 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   ThreadToolkit,
   HierarchyToolkit,
   AttachmentToolkit,
+  CoordinatorQueuesToolkit,
   ProjectToolkit,
   EnvironmentToolkit,
   ThemeToolkit,
@@ -1588,6 +1593,9 @@ const providerSubagentParent = (sample: Sample, threadId: string): string | unde
 /** Fields T3 adds to real thread and task results, applied to mocks and defaults alike. */
 const withProductFields = (name: string, value: unknown, child: boolean): unknown => {
   if (!isRecord(value)) return value;
+  if (name === "deva_needs_you" && isRecord(value.item) && value.item.status === "open") {
+    return { ...value, guidance: OPEN_QUESTION_GUIDANCE };
+  }
   // The guide is the checkout's text, so a case's mock cannot go stale.
   if (name === "deva_theme_read") {
     return { ...value, guide: `${THEME_GUIDE}\n\n${SIDEBAR_ROW_LAYOUT_GUIDE}` };

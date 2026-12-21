@@ -21,7 +21,11 @@ import { SAFE_IMAGE_FILE_EXTENSIONS } from "../../../imageMime.ts";
 import * as CoordinatorQueueService from "../../../orchestration-v2/CoordinatorQueueService.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { type Caller, loadCaller } from "../../threadAccess.ts";
-import { CoordinatorQueuesToolkit, type CoordinatorVisualArtifactInput } from "./tools.ts";
+import {
+  OPEN_QUESTION_GUIDANCE,
+  CoordinatorQueuesToolkit,
+  type CoordinatorVisualArtifactInput,
+} from "./tools.ts";
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const DEFAULT_HTML_HEIGHT = 420;
@@ -406,6 +410,11 @@ export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
             ...(input.category === undefined ? {} : { category: input.category }),
           })
           .pipe(Effect.mapError(toQueueFailure));
+        if (input.status === "open") {
+          return {
+            items: items.map(({ id, title, revision }) => ({ id, title, revision: revision ?? 1 })),
+          };
+        }
         return { items };
       }),
     ),
@@ -442,12 +451,14 @@ export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
               category,
               priority: input.priority,
               options: input.options,
+              questions: input.questions,
+              dedupeKey: input.dedupeKey,
               allowCustomAnswer: input.allowCustomAnswer,
               defaultTaken: input.defaultTaken,
               visualArtifact,
             })
             .pipe(Effect.mapError(toQueueFailure));
-          return { item };
+          return { item, guidance: OPEN_QUESTION_GUIDANCE };
         }),
     ),
   ),

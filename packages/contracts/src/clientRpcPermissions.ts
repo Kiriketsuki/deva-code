@@ -127,6 +127,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.priorityQuotaSetGroupPriority]: AuthOrchestrationOperateScope,
   [WS_METHODS.priorityQuotaApplyReroute]: AuthOrchestrationOperateScope,
   [WS_METHODS.priorityQuotaDismissReroute]: AuthOrchestrationOperateScope,
+  [WS_METHODS.coordinatorQueuesAnswerNeedsYouBatch]: AuthOrchestrationOperateScope,
   [WS_METHODS.coordinatorQueuesResolveNeedsYou]: AuthOrchestrationOperateScope,
   [WS_METHODS.coordinatorQueuesDismissNeedsYou]: AuthOrchestrationOperateScope,
   [WS_METHODS.coordinatorQueuesOverrideDecision]: AuthOrchestrationOperateScope,

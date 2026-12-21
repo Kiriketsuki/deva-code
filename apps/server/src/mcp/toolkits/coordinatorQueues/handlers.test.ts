@@ -439,12 +439,30 @@ it.effect(
       );
       assert.isFalse(ny.isFailure);
       const nyId = (ny.result as { readonly item: { readonly id: string } }).item.id;
+      const update = yield* callTool(
+        "deva_needs_you",
+        {
+          action: "add",
+          title: "Protocol",
+          summary: "Choose one",
+          category: "architecture",
+          dedupeKey: "api shape",
+          questions: [
+            { id: "protocol", prompt: "Protocol?", options: [{ id: "rpc", label: "RPC" }] },
+          ],
+        },
+        scope,
+      );
+      expect(update.result).toMatchObject({
+        item: { id: nyId, revision: 2, status: "open", questions: [{ id: "protocol" }] },
+        guidance: expect.stringMatching(/never repeat/i),
+      });
       const openItems = yield* callTool(
         "deva_needs_you",
         { action: "list", status: "open" },
         scope,
       );
-      expect(openItems.result).toMatchObject({ items: [{ id: nyId }] });
+      expect(openItems.result).toEqual({ items: [{ id: nyId, title: "Protocol", revision: 2 }] });
 
       const nyDismissed = yield* callTool(
         "deva_needs_you",

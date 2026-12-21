@@ -1,5 +1,9 @@
 import {
   WS_METHODS,
+  needsYouQuestions,
+  type CoordinatorNeedsYouItem,
+  type CoordinatorNeedsYouQuestion,
+  type CoordinatorNeedsYouAnswer,
   type CoordinatorQueueSnapshot,
   type CoordinatorQueuesQueryInput,
   type EnvironmentId,
@@ -100,6 +104,10 @@ export function createCoordinatorQueuesEnvironmentAtoms<R, E>(
   return {
     globalSnapshotAtom,
     threadSnapshotAtom,
+    answerNeedsYouBatch: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:coordinator-queues:answer-needs-you-batch",
+      tag: WS_METHODS.coordinatorQueuesAnswerNeedsYouBatch,
+    }),
     resolveNeedsYou: createEnvironmentRpcCommand(runtime, {
       label: "environment-command:coordinator-queues:resolve-needs-you",
       tag: WS_METHODS.coordinatorQueuesResolveNeedsYou,
@@ -226,5 +234,50 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
     globalSnapshotsAtom,
     globalSnapshotsWithResolvedAtom,
     globalCountsAtom,
+  };
+}
+
+export function openThreadQuestions(items: readonly CoordinatorNeedsYouItem[], threadId: ThreadId) {
+  return items
+    .filter((item) => item.threadId === threadId && item.status === "open")
+    .map((item) => ({
+      ...item,
+      revision: item.revision ?? 1,
+      questions: needsYouQuestions(item),
+    }));
+}
+
+export interface QuestionDraft {
+  readonly id: CoordinatorNeedsYouItem["id"];
+  readonly expectedRevision: number;
+  readonly answers: readonly CoordinatorNeedsYouAnswer[];
+}
+
+export function reconcileQuestionDraft(
+  item: {
+    readonly id: CoordinatorNeedsYouItem["id"];
+    readonly revision: number;
+    readonly questions: readonly CoordinatorNeedsYouQuestion[];
+  },
+  previous?: QuestionDraft,
+): QuestionDraft {
+  return {
+    id: item.id,
+    expectedRevision: item.revision,
+    answers: item.questions.map((question) => {
+      const prior =
+        previous?.id === item.id
+          ? previous.answers.find((answer) => answer.questionId === question.id)
+          : undefined;
+      const selected =
+        prior?.optionIds.filter((id) => question.options.some((option) => option.id === id)) ?? [];
+      return {
+        questionId: question.id,
+        optionIds: question.multiSelect || selected.length <= 1 ? selected : [],
+        ...(question.allowCustomAnswer !== false && prior?.customText !== undefined
+          ? { customText: prior.customText }
+          : {}),
+      };
+    }),
   };
 }
