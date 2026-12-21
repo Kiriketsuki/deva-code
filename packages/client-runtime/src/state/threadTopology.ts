@@ -1915,9 +1915,11 @@ export {
 } from "./threadDelegatedTasks.ts";
 export {
   coordinationOwnStatusThread,
+  formatCompactDescendantCount,
   hidesOwnWaitingStatus,
   resolveCoordinationBadge,
   resolveThreadCoordinationStates,
+  threadCoordinationNowAtom,
   threadCoordinationStatesEqual,
   type CoordinationBadgeKind,
   type CoordinationThreadLike,

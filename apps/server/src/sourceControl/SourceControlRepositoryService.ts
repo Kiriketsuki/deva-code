@@ -122,9 +122,7 @@ function toRepositoryInfo(
 ): SourceControlRepositoryInfo {
   return {
     provider,
-    nameWithOwner: urls.nameWithOwner,
-    url: urls.url,
-    sshUrl: urls.sshUrl,
+    ...urls,
   };
 }
 

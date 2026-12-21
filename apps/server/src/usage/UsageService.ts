@@ -782,7 +782,10 @@ export const make = Effect.gen(function* () {
       for (const instance of yield* usageInstances(driver, settings, "unasked")) {
         const paths =
           reader.kind === "transcripts"
-            ? (yield* reader.directories(instance, { awaitRefresh: false })).flatMap((entry) =>
+            ? (yield* reader.directories(instance, {
+                awaitRefresh: false,
+                stateDir: config.stateDir,
+              })).flatMap((entry) =>
                 entry.refreshing ? [] : (entry.transcriptDirs ?? [entry.dir]),
               )
             : [];
@@ -823,7 +826,7 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const directories = yield* Effect.forEach(
           yield* usageInstances(driver, settings),
-          (instance) => reader.directories(instance, { awaitRefresh }),
+          (instance) => reader.directories(instance, { awaitRefresh, stateDir: config.stateDir }),
         );
         return {
           provider: reader.provider,

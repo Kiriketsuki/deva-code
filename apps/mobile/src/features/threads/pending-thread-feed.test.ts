@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
-import { CommandId, EnvironmentId, MessageId, ProjectId, ThreadId } from "@deva/contracts";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ProviderTurnId,
+  RunId,
+  ThreadId,
+} from "@deva/contracts";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import {
   appendAcceptedThreadMessages,
   appendPendingThreadMessages,
+  compactionApproachRowIds,
   createThreadFeedGrouping,
   selectPendingAcknowledgedMessages,
 } from "./pending-thread-feed";
@@ -16,6 +25,37 @@ const pending = (id: string): QueuedThreadMessage => ({
   text: id,
   attachments: [],
   createdAt: "2026-09-06T10:00:00.000Z",
+});
+
+it("places one approach divider after the first matching feed row of each cycle", () => {
+  const createdAt = "2026-09-06T10:00:00.000Z";
+  const fold = (ordinal: number) => ({
+    type: "run-fold" as const,
+    id: `fold-${ordinal}`,
+    runId: RunId.make(String(ordinal)),
+    createdAt,
+    historyEndOrdinal: ordinal,
+    label: "Work",
+    expanded: false,
+  });
+  const rows = createThreadFeedGrouping()(
+    [
+      fold(1),
+      { type: "pending-fold", id: "pending", messageId: "pending", createdAt },
+      fold(4),
+      fold(5),
+      fold(8),
+      fold(9),
+    ],
+    {},
+  );
+  const markers = [2, 8].map((ordinal) => ({
+    turnId: ProviderTurnId.make(String(ordinal)),
+    ordinal,
+    createdAt,
+  }));
+  expect([...compactionApproachRowIds(rows, markers)]).toEqual(["fold-4", "fold-8"]);
+  expect(compactionApproachRowIds(rows, []).size).toBe(0);
 });
 
 describe("pending timeline messages", () => {

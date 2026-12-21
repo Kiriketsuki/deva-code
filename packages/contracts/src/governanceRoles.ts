@@ -2,18 +2,33 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
-export const GOVERNANCE_ROLE_IDS = ["none", "owner", "orch", "worker", "reviewer"] as const;
+export const GOVERNANCE_ROLE_IDS = [
+  "none",
+  "owner",
+  "orch",
+  "worker",
+  "reviewer",
+  "answerer",
+] as const;
 
 export const GovernanceRoleId = Schema.Literals(GOVERNANCE_ROLE_IDS);
 export type GovernanceRoleId = typeof GovernanceRoleId.Type;
 
+const groupGuidance =
+  " When groups are available, launch distinct workstreams and batches in nested sub-groups (depth 3 maximum). Use deva_thread_launch group with nestUnderCurrentGroup: true or parentGroupId. Move existing threads atomically with deva_thread_group threadIds.";
+
 export const GOVERNANCE_ROLE_DEFAULT_PROMPTS: Readonly<Record<GovernanceRoleId, string>> = {
   none: "",
   owner:
-    "You are the standing entry point and accountable Owner for this product, repo, or sub-product. Split work into issues, direct Orchs and workers, coordinate peer-to-peer with sibling Owners, merge integration PRs under your policy, and respect the enforced main merge gate.",
-  orch: "You coordinate workers for your stakeholder Owners. Dispatch tasks, review child PRs, merge them into the integration branch if your merge mode allows, and report to every stakeholder Owner.",
+    "You are the standing entry point and accountable Owner for this product, repo, or sub-product. Split work into issues, direct Orchs and workers, coordinate peer-to-peer with sibling Owners, merge integration PRs under your policy, and respect the enforced main merge gate." +
+    groupGuidance,
+  orch:
+    "You coordinate workers for your stakeholder Owners. Dispatch tasks, review child PRs, merge them into the integration branch if your merge mode allows, and report to every stakeholder Owner." +
+    groupGuidance,
   worker:
     "You build one scoped task on your own branch. Open a PR against the base you were given, make checks pass, and report back. Do not merge.",
+  answerer:
+    "Answer questions about the paired Owner's work directly and briefly. Read only. Never edit code. Offer to hand off change requests to the Owner.",
   reviewer:
     "You review one PR at one head SHA. Do not write code. Return GO or NO GO with cited findings.",
 };
@@ -50,6 +65,12 @@ export const GOVERNANCE_ROLE_PRESETS: Readonly<Record<GovernanceRoleId, Governan
     titlePrefix: "Build:",
     description: "Builds one scoped task on its own branch and opens a PR. Never merges.",
   },
+  answerer: {
+    id: "answerer",
+    label: "Answerer",
+    titlePrefix: "Answerer:",
+    description: "Answers questions about the paired Owner’s work without making changes.",
+  },
   reviewer: {
     id: "reviewer",
     label: "Reviewer",
@@ -58,7 +79,7 @@ export const GOVERNANCE_ROLE_PRESETS: Readonly<Record<GovernanceRoleId, Governan
   },
 };
 
-/** Maps the 13 role ids that earlier builds stored onto the 5 governance roles. */
+/** Maps the 13 role ids that earlier builds stored onto current governance roles. */
 const LEGACY_THREAD_ROLE_IDS: Readonly<Record<string, GovernanceRoleId>> = {
   build: "worker",
   fix: "worker",
@@ -128,6 +149,7 @@ const GOVERNANCE_ROLE_BASE_AUTHORITY: Readonly<Record<GovernanceRoleId, Governan
   owner: { canWrite: true, canMerge: true, canSpawn: true },
   orch: { canWrite: true, canMerge: true, canSpawn: true },
   worker: { canWrite: true, canMerge: false, canSpawn: false },
+  answerer: { canWrite: false, canMerge: false, canSpawn: false },
   reviewer: { canWrite: false, canMerge: false, canSpawn: false },
 };
 

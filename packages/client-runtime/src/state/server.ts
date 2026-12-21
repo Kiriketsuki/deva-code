@@ -118,6 +118,12 @@ export function hasFeatureFlag(
   return config?.featureFlags?.[flag] === true;
 }
 
+export function supportsPastedSecretReferences(
+  config: Pick<ServerConfig, "featureFlags" | "pastedSecretReferences"> | null | undefined,
+) {
+  return hasFeatureFlag(config, "secretProviders") && config?.pastedSecretReferences === true;
+}
+
 export function diagnosticsHistorySinceTimestamp(
   previous: Option.Option<{
     readonly windowMs: number;
@@ -2240,6 +2246,10 @@ export function createServerEnvironmentAtoms<R, E>(
           JSON.stringify([environmentId, input.threadId, input.turnItemId]),
       },
     }),
+    classifyPastedSecret: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:secrets:classify-pasted",
+      tag: WS_METHODS.secretsClassifyPasted,
+    }),
     storePastedSecret: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:secrets:store-pasted",
       tag: WS_METHODS.secretsStorePasted,
@@ -2286,6 +2296,22 @@ export function createServerEnvironmentAtoms<R, E>(
         mode: "singleFlight",
         key: ({ environmentId }) => environmentId,
       },
+    }),
+    decisionEngineEvaluate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:decision-engine:evaluate",
+      tag: WS_METHODS.decisionEngineEvaluate,
+    }),
+    decisionEngineRecordFeedback: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:decision-engine:record-feedback",
+      tag: WS_METHODS.decisionEngineRecordFeedback,
+    }),
+    decisionEngineTestConnection: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:decision-engine:test-connection",
+      tag: WS_METHODS.decisionEngineTestConnection,
+    }),
+    decisionEngineStatus: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:decision-engine:status",
+      tag: WS_METHODS.decisionEngineStatus,
     }),
     checkOtlpEndpoint: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:check-otlp-endpoint",

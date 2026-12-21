@@ -1,0 +1,475 @@
+import { scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environment";
+import {
+  commsReplyText,
+  threadCommsReadState,
+  formatCommsBadgeCount,
+  partitionThreadCommsTurnItems,
+  readableCommsTitle,
+  type ThreadCommsEntry,
+  type ThreadCommsWorkStep,
+  type ThreadCommsPartitionResult,
+} from "@deva/client-runtime/thread-comms";
+import { MessageId, type ScopedThreadRef, type ThreadId, type TurnItemId } from "@deva/contracts";
+import { formatDuration } from "@deva/shared/orchestrationTimingCopy";
+import { useAtomValue } from "@effect/atom-react";
+import { Plural, T, useGT, useMessages, Var } from "gt-react-native";
+import { useState, useSyncExternalStore } from "react";
+import { Pressable, View } from "react-native";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { Sheet } from "../../components/ui/Sheet";
+import { SheetScrollView } from "../../components/ui/SheetScrollView";
+import { cn } from "../../lib/cn";
+import { useQuietThreadShellSelector } from "../../state/entities";
+import { environmentThreadDetails } from "../../state/threads";
+import { useThreadHistory, useTimelineVisibleTurnItems } from "../../state/use-thread-detail";
+import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
+import { useWorkflowOpening } from "./thread-workflow-opening";
+import { useOpenLinkedThread, useOpenLinkedThreadRead } from "./useOpenLinkedThread";
+
+type Filter = "all" | ThreadCommsEntry["kind"];
+const selectTitle = (shell: { title: string } | null) => readableCommsTitle(shell?.title);
+
+export function useWorkflowOpeningMessageId(detailRef: ScopedThreadRef | null) {
+  const opening = useWorkflowOpening(detailRef);
+  return opening ? MessageId.make(opening.messageId) : null;
+}
+
+export function ThreadCommsPill({ detailRef }: { detailRef: ScopedThreadRef }) {
+  const gt = useGT();
+  const items = useTimelineVisibleTurnItems(detailRef);
+  const { hasMoreHistory } = useThreadHistory(detailRef);
+  const workflowOpeningMessageId = useWorkflowOpeningMessageId(detailRef);
+  const { counts, commsEntries } = partitionThreadCommsTurnItems(items, {
+    hasMoreHistory,
+    currentThreadId: detailRef.threadId,
+    workflowOpeningMessageId,
+  });
+  const [open, setOpen] = useState(false);
+  const latest = commsEntries.at(-1)?.messageId ?? null;
+  const readState = threadCommsReadState(scopedThreadKey(detailRef), items.length > 0, latest);
+  const seen = useSyncExternalStore(readState.subscribe, readState.getSnapshot);
+  if (!counts.total) return null;
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel={
+          counts.errors > 0
+            ? gt`Comms, total ${{ total: counts.total }}, errors ${{ errors: counts.errors }}`
+            : undefined
+        }
+        hitSlop={6}
+        className="mx-4 my-1 flex-row items-center gap-1.5 self-start rounded-full bg-subtle px-3 py-2 active:opacity-70"
+        onPress={() => {
+          readState.markSeen();
+          setOpen(true);
+        }}
+      >
+        <SymbolView
+          name="bubble.left.and.bubble.right"
+          size={14}
+          tintColorClassName="accent-foreground"
+        />
+        <Text className="text-xs font-medium text-foreground">
+          <T>Comms</T>
+        </Text>
+        <Text className="text-xs tabular-nums text-foreground-muted">
+          {formatCommsBadgeCount(counts.total)}
+        </Text>
+        {counts.errors > 0 ? (
+          <View className="size-1.5 rounded-full bg-danger" />
+        ) : (seen !== undefined && latest !== seen) || counts.running > 0 ? (
+          <View className="size-1.5 rounded-full bg-primary" />
+        ) : null}
+      </Pressable>
+      {open ? (
+        <ThreadCommsSheet
+          detailRef={detailRef}
+          counts={counts}
+          entries={commsEntries}
+          close={() => setOpen(false)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function ThreadCommsSheet({
+  detailRef,
+  counts,
+  entries,
+  close,
+}: {
+  detailRef: ScopedThreadRef;
+  counts: ThreadCommsPartitionResult["counts"];
+  entries: readonly ThreadCommsEntry[];
+  close: () => void;
+}) {
+  const gt = useGT();
+  const [filter, setFilter] = useState<Filter>("all");
+  const formatTime = useMessageTimeFormatter();
+  const openThread = useOpenLinkedThread();
+  const openLinked = useOpenLinkedThreadRead();
+  function openLocal(threadId: ThreadId) {
+    close();
+    openThread(scopeThreadRef(detailRef.environmentId, threadId));
+  }
+  return (
+    <Sheet title={gt`Comms`} onClose={close}>
+      <SheetScrollView className="flex-1" contentContainerClassName="px-4 pt-3">
+        <View className="flex-row rounded-xl bg-subtle p-1">
+          {(["all", "peer", "system"] as const).map((kind) => (
+            <Pressable
+              key={kind}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: kind === filter }}
+              className={cn("flex-1 items-center rounded-lg py-2", filter === kind && "bg-card")}
+              onPress={() => setFilter(kind)}
+            >
+              <Text className="text-sm font-medium text-foreground">
+                {kind === "all" ? <T>All</T> : kind === "peer" ? <T>Peers</T> : <T>System</T>}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+        <Text className="py-3 text-xs text-foreground-muted">
+          <T>
+            <Var>{counts.peer}</Var>{" "}
+            <Plural n={counts.peer} one="peer">
+              peers
+            </Plural>{" "}
+            · <Var>{counts.system}</Var>{" "}
+            <Plural n={counts.system} one="system event">
+              system events
+            </Plural>{" "}
+            · <Var>{counts.internalReplies}</Var>{" "}
+            <Plural n={counts.internalReplies} one="internal reply">
+              internal replies
+            </Plural>
+          </T>
+        </Text>
+        {filter !== "all" && !counts[filter] ? (
+          <Text className="py-4 text-center text-sm text-foreground-muted">
+            <T>No messages in this filter.</T>
+          </Text>
+        ) : null}
+        {entries.map((entry) =>
+          filter === "all" || filter === entry.kind ? (
+            <CommsRow
+              key={entry.messageId}
+              entry={entry}
+              detailRef={detailRef}
+              time={formatTime(entry.createdAt)}
+              openLocal={openLocal}
+              openChild={(step) => {
+                if (step.remoteChild) {
+                  close();
+                  openLinked(
+                    step.remoteChild,
+                    { viaEnvironmentId: detailRef.environmentId, label: step.remoteChild.label },
+                    step.remoteChild.title ?? step.label,
+                    { source: detailRef },
+                  );
+                } else if (step.childThreadId) openLocal(step.childThreadId);
+              }}
+              openSender={(title) => {
+                if (entry.linkedSender) {
+                  close();
+                  openLinked(
+                    entry.linkedSender,
+                    { viaEnvironmentId: detailRef.environmentId, label: title },
+                    title,
+                    { source: detailRef },
+                  );
+                } else if (entry.senderThreadId) openLocal(entry.senderThreadId);
+              }}
+            />
+          ) : null,
+        )}
+        <Text className="py-3 text-xs text-foreground-muted">
+          <T>Only human messages and replies to you appear in the main chat.</T>
+        </Text>
+      </SheetScrollView>
+    </Sheet>
+  );
+}
+
+function CommsRow({
+  entry,
+  detailRef,
+  time,
+  openLocal,
+  openSender,
+  openChild,
+}: {
+  entry: ThreadCommsEntry;
+  detailRef: ScopedThreadRef;
+  time: string;
+  openLocal: (id: ThreadId) => void;
+  openSender: (title: string) => void;
+  openChild: (step: ThreadCommsWorkStep) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const [expanded, setExpanded] = useState(false);
+  const [workOpen, setWorkOpen] = useState(false);
+  const [replyOpen, setReplyOpen] = useState(false);
+  const { senderThreadId, linkedSender } = entry;
+  const shellTitle = useQuietThreadShellSelector(
+    linkedSender ??
+      (senderThreadId ? scopeThreadRef(detailRef.environmentId, senderThreadId) : null),
+    selectTitle,
+  );
+  const peer = entry.kind === "peer";
+  const title =
+    shellTitle ??
+    readableCommsTitle(linkedSender?.title) ??
+    entry.senderTitle ??
+    (peer || senderThreadId ? gt`Child thread` : "Deva Code");
+  const hasReply = entry.internalReplyStreaming || entry.internalReplyText !== null;
+  return (
+    <View className="border-t border-border">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        onPress={() => setExpanded(!expanded)}
+        className="flex-row items-start gap-2 py-3 active:opacity-70"
+      >
+        <SymbolView
+          name={peer ? "bubble.left.and.bubble.right" : "waveform"}
+          size={15}
+          tintColorClassName="accent-foreground-muted"
+        />
+        <View className="flex-1 gap-1">
+          <View className="flex-row items-center gap-2">
+            <Text numberOfLines={1} className="flex-1 text-sm font-semibold text-foreground">
+              {title}
+            </Text>
+            <Text className="text-xs text-foreground-muted">{time}</Text>
+          </View>
+          <Text numberOfLines={1} className="text-sm text-foreground">
+            {entry.summary}
+          </Text>
+          <View className="flex-row gap-2">
+            <Text className="text-xs text-foreground-muted">
+              {peer ? <T>Peer</T> : <T>System</T>}
+            </Text>
+            {entry.isRunning || hasReply || entry.errorText ? (
+              <Text className="text-xs text-foreground-muted">
+                {entry.errorText ? (
+                  <T>Error</T>
+                ) : entry.isRunning ? (
+                  <T>Running</T>
+                ) : (
+                  <T>Internal reply</T>
+                )}
+              </Text>
+            ) : null}
+          </View>
+        </View>
+        <SymbolView
+          name={expanded ? "chevron.up" : "chevron.down"}
+          size={12}
+          tintColorClassName="accent-foreground-muted"
+        />
+      </Pressable>
+      {expanded ? (
+        <View className="gap-2 pb-3 pl-6">
+          <Text selectable className="text-sm text-foreground">
+            {entry.text}
+          </Text>
+          {senderThreadId || linkedSender ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => openSender(title)}
+              className="py-2"
+            >
+              <Text className="text-sm font-semibold text-foreground">
+                <T>Open thread</T>
+              </Text>
+            </Pressable>
+          ) : null}
+          {entry.mentionedThreadIds.map((id, index) => (
+            <MentionLink
+              key={id}
+              threadRef={scopeThreadRef(detailRef.environmentId, id)}
+              index={index + 2}
+              openLocal={openLocal}
+            />
+          ))}
+          {entry.workCount > 0 ? (
+            <View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: workOpen }}
+                onPress={() => setWorkOpen(!workOpen)}
+                className="flex-row items-center gap-2 py-2"
+              >
+                <SymbolView
+                  name={workOpen ? "chevron.up" : "chevron.down"}
+                  size={11}
+                  tintColorClassName="accent-foreground-muted"
+                />
+                <Text className="text-sm font-semibold text-foreground">
+                  <T>
+                    <Var>{entry.workCount}</Var>{" "}
+                    <Plural n={entry.workCount} one="work item">
+                      work items
+                    </Plural>
+                  </T>
+                  {entry.durationMs !== null ? <> · {formatDuration(entry.durationMs, m)}</> : null}
+                </Text>
+              </Pressable>
+              {workOpen
+                ? entry.workSteps.map((step) => (
+                    <WorkStep key={step.id} step={step} openChild={openChild} />
+                  ))
+                : null}
+            </View>
+          ) : null}
+          {entry.errorText ? (
+            <Text selectable className="text-sm text-danger-foreground">
+              {entry.errorText}
+            </Text>
+          ) : null}
+          {hasReply ? (
+            <View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: replyOpen }}
+                onPress={() => setReplyOpen(!replyOpen)}
+                className="flex-row items-center gap-2 py-2"
+              >
+                <SymbolView
+                  name={replyOpen ? "chevron.up" : "chevron.down"}
+                  size={11}
+                  tintColorClassName="accent-foreground-muted"
+                />
+                <Text className="text-sm font-semibold text-foreground">
+                  <T>Internal reply</T>
+                </Text>
+              </Pressable>
+              {replyOpen ? (
+                <Text selectable className="text-sm text-foreground">
+                  {entry.internalReplyStreaming && entry.internalReplyItemId ? (
+                    <LiveReply
+                      detailRef={detailRef}
+                      itemId={entry.internalReplyItemId}
+                      entry={entry}
+                    />
+                  ) : (
+                    entry.internalReplyText
+                  )}
+                </Text>
+              ) : null}
+            </View>
+          ) : !entry.isRunning && !entry.isSteer && !entry.errorText ? (
+            <Text className="text-xs text-foreground-muted">
+              <T>Silent turn (no reply)</T>
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function WorkStep({
+  step,
+  openChild,
+}: {
+  step: ThreadCommsWorkStep;
+  openChild: (step: ThreadCommsWorkStep) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const label = (
+    <Text className="flex-1 text-sm text-foreground">
+      <Text
+        className={step.status === "failed" ? "text-danger-foreground" : "text-foreground-muted"}
+      >
+        {step.status === "failed" ? (
+          <T>Failed</T>
+        ) : step.status === "running" ? (
+          <T>Running</T>
+        ) : (
+          <T>Completed</T>
+        )}
+      </Text>
+      {" · "}
+      {step.label}
+    </Text>
+  );
+  return (
+    <View className="border-l border-border pl-3">
+      {step.detail ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          onPress={() => setExpanded(!expanded)}
+          className="flex-row items-center gap-2 py-2"
+        >
+          <SymbolView
+            name={expanded ? "chevron.up" : "chevron.down"}
+            size={11}
+            tintColorClassName="accent-foreground-muted"
+          />
+          {label}
+        </Pressable>
+      ) : (
+        <View className="flex-row py-2">{label}</View>
+      )}
+      {expanded && step.detail ? (
+        <Text selectable className="rounded-lg bg-subtle p-2 font-mono text-xs text-foreground">
+          {step.detail}
+        </Text>
+      ) : null}
+      {step.childThreadId ? (
+        <Pressable accessibilityRole="button" onPress={() => openChild(step)} className="py-2">
+          <Text className="text-sm font-semibold text-foreground">
+            <T>Open thread</T>
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+function MentionLink({
+  threadRef,
+  index,
+  openLocal,
+}: {
+  threadRef: ScopedThreadRef;
+  index: number;
+  openLocal: (id: ThreadId) => void;
+}) {
+  const title = useQuietThreadShellSelector(threadRef, selectTitle);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => openLocal(threadRef.threadId)}
+      className="py-2"
+    >
+      <Text className="text-sm font-semibold text-foreground">
+        <T>
+          Open thread <Var>{title ?? index}</Var>
+        </T>
+      </Text>
+    </Pressable>
+  );
+}
+
+function LiveReply({
+  detailRef,
+  itemId,
+  entry,
+}: {
+  detailRef: ScopedThreadRef;
+  itemId: TurnItemId;
+  entry: ThreadCommsEntry;
+}) {
+  const live = useAtomValue(environmentThreadDetails.assistantMessageTextAtom(detailRef, itemId));
+  return commsReplyText(entry, live);
+}

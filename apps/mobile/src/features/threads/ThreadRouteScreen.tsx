@@ -73,6 +73,8 @@ import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { connectionRetryLabel } from "./floating-working-status";
 import { scopeThreadRef } from "@deva/client-runtime/environment";
+import { descendantActivityLabel } from "./descendantActivity";
+import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useQuietThreadShell } from "../../state/entities";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { connectionTone } from "../connection/connectionTone";
@@ -104,6 +106,15 @@ import {
   resolvePreferredThreadWorktreePath,
   stagePendingTerminalLaunch,
 } from "../terminal/terminalLaunchContext";
+import {
+  deriveCompactionProximity,
+  deriveCompactionApproachMarkers,
+} from "@deva/client-runtime/state/compaction-proximity";
+import {
+  deriveLatestContextWindowSnapshot,
+  keptProviderTurns,
+  latestProviderTurnTokenUsage,
+} from "@deva/client-runtime/state/context-window";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreen";
 import { ThreadScreenBinding, ThreadScreenFallback, ThreadScreenHost } from "./ThreadScreenHost";
 import { draftRouteIdentity } from "./thread-route-state";
@@ -129,7 +140,11 @@ import { resolveMergeBackTargetThreadId } from "@deva/client-runtime/state/threa
 import { resolveProjectDisplayTitle } from "@deva/client-runtime/state/project-grouping";
 import { type EnvironmentProject, SYNCING_SHOW_DELAY_MS } from "@deva/client-runtime/state/shell";
 import { resolveLatestMergeBackRun } from "@deva/client-runtime/state/thread-workflows";
-import { threadEnvironment, unconfirmedEnvironmentAtom } from "../../state/threads";
+import {
+  threadEnvironment,
+  unconfirmedEnvironmentAtom,
+  useThreadCoordination,
+} from "../../state/threads";
 import { threadErrorText, type ThreadSyncError } from "@deva/client-runtime/state/threads";
 import { workspacePreparationRetryRunIds } from "@deva/client-runtime/state/turn-item-presentation";
 import { useProjects, useSideChats } from "../../state/entities";
@@ -1554,6 +1569,9 @@ function ThreadRouteContent(
   const delayedConnectionLabel = useDelayedStatus(statusKey, connectionStatusLabel);
   const delayedSyncLabel = useDelayedStatus(statusKey, threadSyncLabel, SYNCING_SHOW_DELAY_MS);
   const threadStatusLabel = delayedConnectionLabel ?? delayedSyncLabel;
+  const coordination = useThreadCoordination(statusKey || null);
+  const descendantStatus = descendantActivityLabel(coordination, gt);
+  const openDescendant = useOpenLinkedThread();
   const syncingMessages =
     delayedConnectionLabel === null &&
     delayedSyncLabel !== null &&
@@ -1603,6 +1621,35 @@ function ThreadRouteContent(
           environmentId: selectedThread.environmentId,
           threadId: selectedThread.id,
         }),
+    });
+  }
+  if (coordination && coordination.totalActiveChildCount > 0 && !props.inspectorPresentation) {
+    const items: AppBarMenuItem[] = coordination.activeChildren.map((child) => ({
+      id: `descendant-${child.threadKey}`,
+      title: child.title,
+      icon:
+        child.status === "needs_attention"
+          ? "exclamationmark.circle.fill"
+          : child.status === "waiting"
+            ? "clock"
+            : "arrow.triangle.branch",
+      subtitle:
+        child.parentTitle === null ? gt`Direct child` : gt`via ${{ parent: child.parentTitle }}`,
+      onPress: () => openDescendant(scopeThreadRef(child.environmentId, child.threadId)),
+    }));
+    if (coordination.totalActiveChildCount > items.length) {
+      items.push({
+        id: "unloaded-descendants",
+        title: gt`Some active subagents have not loaded yet.`,
+        disabled: true,
+        onPress: () => {},
+      });
+    }
+    activityItems.push({
+      id: "thread-descendants",
+      title: gt`Active descendants`,
+      icon: "arrow.triangle.branch",
+      items,
     });
   }
   if (hasSubagents && !props.inspectorPresentation) {
@@ -1680,6 +1727,34 @@ function ThreadRouteContent(
     selectedThreadDetail.runs.findLast((run) => run.workspacePreparation !== undefined)
       ?.workspacePreparation?.type === "worktree";
   const serverConfig = routeEnvironmentRuntime?.serverConfig ?? null;
+  const providerThread = selectedThreadDetail?.providerThreads.find(
+    (thread) => thread.id === selectedThreadDetail.thread.activeProviderThreadId,
+  );
+  const compactionSettings = serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS;
+  const compactionPolicy = {
+    enabled: compactionSettings.handheldCompactionEnabled,
+    thresholdRatio: compactionSettings.handheldCompactionThresholdRatio,
+    driverKind: providerThread?.driver ?? swarmThreadDriver,
+  };
+  const contextWindow = selectedThreadDetail
+    ? deriveLatestContextWindowSnapshot(
+        selectedThreadDetail.visibleTurnItems,
+        latestProviderTurnTokenUsage(
+          keptProviderTurns(selectedThreadDetail),
+          selectedThreadDetail,
+          providerThread,
+        ),
+        providerThread,
+      )
+    : null;
+  const compactionProximity = deriveCompactionProximity(
+    contextWindow,
+    compactionPolicy,
+    handheldCompactionSession?.usage,
+  );
+  const approachMarkers = selectedThreadDetail
+    ? deriveCompactionApproachMarkers(selectedThreadDetail, compactionPolicy)
+    : [];
   return (
     <>
       {inspectorHeader}
@@ -1706,8 +1781,11 @@ function ThreadRouteContent(
               {...(selectedThreadListed ? { thread: selectedThread } : {})}
               title={selectedThread.title}
               project={selectedThreadProject}
-              statusLabel={threadStatusLabel}
-              statusAccent={syncingMessages}
+              statusLabel={threadStatusLabel ?? descendantStatus}
+              statusAccent={
+                syncingMessages ||
+                (threadStatusLabel === null && coordination?.status === "child_needs_attention")
+              }
               environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
               originLabel={headerOriginLabel}
               gitControls={threadGitControlProps}
@@ -1748,6 +1826,8 @@ function ThreadRouteContent(
             : composer.activeWorkStartedAt
         }
         isCompacting={composer.isCompacting}
+        compactionProximity={compactionProximity}
+        approachMarkers={approachMarkers}
         compactBeforeSend={composer.compactBeforeSend}
         runlessWorkActive={composer.runlessWorkActive}
         extensionStatuses={composer.extensionStatuses}

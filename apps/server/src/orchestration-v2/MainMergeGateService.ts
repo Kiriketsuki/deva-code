@@ -19,6 +19,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerSettings from "../serverSettings.ts";
 import { GateReviewRunner, type ModelFamily, modelFamilyOf } from "./GateReviewRunner.ts";
+import { sanitizeGovernanceDetail } from "./governanceDetail.ts";
 import {
   GovernanceForgeGateway,
   type GovernanceChangedFile,
@@ -83,10 +84,16 @@ const encodeFindings = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Sche
 const failAll = (reason: string): ReadonlyArray<MainMergeInvariantResult> =>
   MAIN_MERGE_INVARIANTS.map((invariant) => ({ invariant, passed: false, reason }));
 
-const describe = (error: GovernanceOperationError) =>
-  error.operation.includes("Review")
-    ? "The independent review could not finish."
-    : "Could not verify the merge requirements. Try again.";
+const describe = (error: GovernanceOperationError, message?: string) => {
+  const base =
+    message ??
+    (error.operation.includes("Review")
+      ? "The independent review could not finish."
+      : "Could not verify the merge requirements. Try again.");
+  const detail = error.detail ? sanitizeGovernanceDetail(error.detail) : "";
+  return detail ? `${base} ${detail}` : base;
+};
+
 const skipped = (
   invariant: MainMergeInvariant,
   reason = "This policy does not require this check.",
@@ -378,11 +385,14 @@ const make = Effect.gen(function* () {
       !auto || (grant.requireReviewApproval && input.pr.reviewDecision !== "APPROVED");
     const testNeeded = !auto || grant.requireCoverageArtifact || grant.requireTestsForNonDoc;
     const needFiles = reviewNeeded || testNeeded || grant.protectedPaths.length > 0;
-    const files = yield* (needFiles ? forge.listChangedFiles(input.pr) : Effect.succeed([])).pipe(
-      Effect.option,
+    const files = yield* Effect.result(
+      needFiles ? forge.listChangedFiles(input.pr) : Effect.succeed([]),
     );
-    if (files._tag === "None") {
-      const reason = "The gate cannot read the changed files, so it denies the merge.";
+    if (files._tag === "Failure") {
+      const reason = describe(
+        files.failure,
+        "The gate cannot read the changed files, so it denies the merge.",
+      );
       return {
         passed: false,
         reasons: [reason],
@@ -390,7 +400,7 @@ const make = Effect.gen(function* () {
         diffHash: null,
       };
     }
-    const diffHash = computeDiffHash(files.value);
+    const diffHash = computeDiffHash(files.success);
     const [checks, paths, ratchet, hygiene] = yield* Effect.all(
       [
         auto && !grant.requireChecksPassing
@@ -399,14 +409,14 @@ const make = Effect.gen(function* () {
         auto
           ? Effect.succeed(
               evaluateProtectedPaths({
-                files: files.value,
+                files: files.success,
                 protectedPaths: grant.protectedPaths,
                 changedScriptFiles: [],
               }),
             )
-          : pathsInvariant(input.pr, grant, files.value),
+          : pathsInvariant(input.pr, grant, files.success),
         testNeeded
-          ? ratchetInvariant(input.pr, grant, files.value)
+          ? ratchetInvariant(input.pr, grant, files.success)
           : Effect.succeed(skipped("monotonic_test_ratchet")),
         hygieneInvariant(input, grant),
       ],
@@ -419,7 +429,7 @@ const make = Effect.gen(function* () {
           grant.requireReviewApproval ? "GitHub shows an approved review." : undefined,
         )
       : checks.passed && paths.passed && ratchet.passed && hygiene.passed
-        ? yield* reviewInvariant(input, files.value, diffHash)
+        ? yield* reviewInvariant(input, files.success, diffHash)
         : failed("independent_gate_review", "The review did not run because another check failed.");
     const invariantResults = [checks, paths, ratchet, review, hygiene];
     const reasons = invariantResults.filter((result) => !result.passed).map((r) => r.reason);

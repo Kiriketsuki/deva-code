@@ -1121,6 +1121,11 @@ function TemplateEditorBody(props: {
             <Text textRole="body" className="text-foreground">
               {m(DEVA_TOOLKIT_LABELS[toolkitId])}
             </Text>
+            {toolkitId === "routing" && (
+              <Text className="text-sm text-foreground-muted">
+                <T>Suggest a thread or template for a prompt.</T>
+              </Text>
+            )}
             <SegmentedControl<DevaToolkitVisibility>
               size="compact"
               selected={draft.devaToolkits[toolkitId]}

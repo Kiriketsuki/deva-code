@@ -13,6 +13,7 @@ import { findCustomRole, type ThreadRolePromptSources } from "./threadConstituti
 
 /** `none` ranks with `worker`. The authority check catches a `worker -> none` spawn gain. */
 const ROLE_RANK: Readonly<Record<GovernanceRoleId, number>> = {
+  answerer: 0,
   reviewer: 0,
   worker: 1,
   none: 1,

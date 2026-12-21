@@ -150,9 +150,16 @@ export const DEVA_TOOLKIT_META: ReadonlyArray<DevaToolkitMeta> = [
     description: msg("Subscribe to and read thread, PR, and check events."),
     toolCount: DEVA_TOOLKIT_TOOLS.events.length,
   },
+  {
+    id: "routing",
+    label: msg("Thread routing"),
+    description: msg("Suggest a thread or template for a prompt."),
+    toolCount: DEVA_TOOLKIT_TOOLS.routing.length,
+  },
 ];
 
 const HIERARCHY_ROLE_LABELS: Readonly<Record<ThreadHierarchyRole, string | Msg>> = {
+  answerer: msg("Answerer"),
   owner: msg("Owner"),
   orch: msg("Orchestrator"),
   build: msg("Build"),
@@ -187,6 +194,7 @@ export const PROVIDER_SUPPRESSION_ORDER = [
   "claudeAgent",
   "codex",
   "pi",
+  "deepseekHarness",
   "opencode",
   "antigravity",
   "acpRegistry",

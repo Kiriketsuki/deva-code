@@ -31,7 +31,27 @@ export const ThreadGroup = Schema.Struct({
 });
 export type ThreadGroup = typeof ThreadGroup.Type;
 
+declare module "effect/Schema" {
+  namespace Annotations {
+    interface Annotations {
+      /** On an optional tool parameter: `null` means something other than omitting it, so advertise it. */
+      readonly advertiseNull?: boolean | undefined;
+      /** Advertise an object without repeating its full schema. Decoding still validates every field. */
+      readonly advertiseAsObject?: boolean | undefined;
+    }
+  }
+}
+
+export const ThreadGroupInput = Schema.Struct({
+  ...ThreadGroup.fields,
+  id: Schema.optional(ThreadGroupId),
+  parentGroupId: ThreadGroup.fields.parentGroupId.annotateKey({ advertiseNull: true }),
+  nestUnderCurrentGroup: Schema.optional(Schema.Boolean),
+});
+export type ThreadGroupInput = typeof ThreadGroupInput.Type;
+
 export const THREAD_HIERARCHY_ROLES = [
+  "answerer",
   "owner",
   "orch",
   "build",
@@ -48,6 +68,37 @@ export const THREAD_HIERARCHY_ROLES = [
 ] as const;
 export const ThreadHierarchyRole = Schema.Literals(THREAD_HIERARCHY_ROLES);
 export type ThreadHierarchyRole = typeof ThreadHierarchyRole.Type;
+
+/**
+ * How a thread settles. `immune` never auto-settles and refuses agent settles. `explicit` never
+ * auto-settles. `auto` follows the auto-settle settings. `inherit` takes the role default.
+ */
+export const THREAD_SETTLE_POLICIES = ["inherit", "immune", "explicit", "auto"] as const;
+export const ThreadSettlePolicy = Schema.Literals(THREAD_SETTLE_POLICIES);
+export type ThreadSettlePolicy = typeof ThreadSettlePolicy.Type;
+
+/** A stored override. A thread with no override inherits its role default. */
+export const ThreadSettlePolicyOverride = Schema.Literals(["immune", "explicit", "auto"]);
+export type ThreadSettlePolicyOverride = typeof ThreadSettlePolicyOverride.Type;
+
+export function roleDefaultSettlePolicy(
+  role: ThreadHierarchyRole | null | undefined,
+): ThreadSettlePolicyOverride {
+  if (role === "owner") return "immune";
+  if (role === "orch") return "explicit";
+  return "auto";
+}
+
+/** The policy in force. The legacy auto-settle opt-out reads as `explicit` when no override is set. */
+export function effectiveThreadSettlePolicy(thread: {
+  readonly settlePolicy?: ThreadSettlePolicyOverride | null | undefined;
+  readonly hierarchyRole?: ThreadHierarchyRole | null | undefined;
+  readonly autoSettleDisabledAt?: unknown;
+}): ThreadSettlePolicyOverride {
+  if (thread.settlePolicy != null) return thread.settlePolicy;
+  if (thread.autoSettleDisabledAt != null) return "explicit";
+  return roleDefaultSettlePolicy(thread.hierarchyRole);
+}
 
 const iconKey = (icon: ProjectIconOverride | undefined) =>
   icon === undefined

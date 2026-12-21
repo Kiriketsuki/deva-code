@@ -1742,6 +1742,60 @@ describe("sidebar delegated tasks", () => {
       '[data-testid="sidebar-delegated-tasks-toggle"]',
     ) ?? null;
 
+  it("opens a nested task from the parent rollup without activating the parent", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
+
+    const runtime = {
+      status: "running" as const,
+      activeRunId: RunId.make("running"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerName: "Codex",
+      lastError: null,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const direct = task(1, "server", { runtime });
+    const nested = task(2, "server", { runtime }, direct.id);
+    const idle = threadShell(activeProject.id, 3);
+    const working = { ...threadShell(activeProject.id, 4), runtime };
+    const worker = {
+      ...threadShell(activeProject.id, 5),
+      runtime,
+      hierarchyParentThreadId: working.id,
+    };
+    mountMocks([parent, direct, nested, idle, working, worker], null);
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+    const pill = (thread: EnvironmentThreadShell) =>
+      rowFor(screen.container, thread)!.querySelector<HTMLButtonElement>(
+        '[data-testid="sidebar-coordination-pill"]',
+      );
+    expect(pill(idle)).toBeNull();
+    expect(pill(working)?.dataset.coordinationStatus).toBe("working");
+    const trigger = pill(parent)!;
+    expect(trigger.dataset.coordinationStatus).toBe("waiting_on_children");
+    expect(trigger.dataset.directCount).toBe("1");
+    expect(trigger.dataset.nestedCount).toBe("1");
+    expect(trigger.textContent).toBe("1+1");
+    const initial = screen.router!.state.location.pathname;
+    await userEvent.click(trigger);
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog.getByText("Direct children · 1")).toBeVisible();
+    await expect.element(dialog.getByText("Grandchildren & deeper · 1")).toBeVisible();
+    expect(screen.router!.state.location.pathname).toBe(initial);
+    await dialog.getByText("via Task 1").click();
+    await vi.waitFor(() =>
+      expect(screen.router!.state.location.pathname).toContain(String(nested.id)),
+    );
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+
   it("keeps tasks collapsed, hides provider lookups, and expands on the toggle", async () => {
     const delegated = task(1, "server");
     const lookup = task(2, "provider");
@@ -1849,7 +1903,7 @@ describe("sidebar delegated tasks", () => {
     ).toBeNull();
   });
 
-  it("keeps the attention pill beside the task toggle when a task needs the user", async () => {
+  it("opens the subagent awaiting approval from the attention pill beside the task toggle", async () => {
     const approval = task(1, "server", { hasPendingApprovals: true });
     mountMocks([parent, approval], null);
     await using screen = await render(
@@ -1863,6 +1917,19 @@ describe("sidebar delegated tasks", () => {
       '[data-testid="sidebar-coordination-pill"]',
     );
     expect(pill?.dataset.coordinationStatus).toBe("child_needs_attention");
+    expect(pill?.textContent).toBe("1");
+    const initial = screen.router!.state.location.pathname;
+    await userEvent.click(pill!);
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog).toBeVisible();
+    expect(dialog.element().textContent).toContain(approval.title);
+    expect(dialog.element().textContent).toContain("Approval");
+    expect(screen.router!.state.location.pathname).toBe(initial);
+    await dialog.getByText(approval.title).click();
+    await vi.waitFor(() =>
+      expect(screen.router!.state.location.pathname).toContain(String(approval.id)),
+    );
+    await expect.element(dialog).not.toBeInTheDocument();
   });
 
   it("keeps task rows out of the sortable list and keeps rows still while holding Mod", async () => {

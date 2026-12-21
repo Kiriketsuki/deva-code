@@ -8,6 +8,7 @@ import { resolveProjectSettings } from "@deva/shared/projectSettings";
 import { visibleThreadPullRequests } from "@deva/shared/threadPullRequests";
 import {
   CommandId,
+  effectiveThreadSettlePolicy,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   type RunId,
@@ -233,7 +234,9 @@ export function isAutoSettlementCandidate(
   ) {
     return false;
   }
-  if (thread.pinnedAt != null || thread.autoSettleDisabledAt != null) return false;
+  if (thread.pinnedAt != null || thread.groupPinnedAt != null) return false;
+  // Owner (immune) and Orch (explicit) threads, and threads opted out, settle only by hand.
+  if (effectiveThreadSettlePolicy(thread) !== "auto") return false;
   if (thread.pendingRuntimeRequest !== null) return false;
   if (thread.activityRunStatus != null) return false;
   const pendingTasks = thread.pendingBackgroundTasks ?? [];

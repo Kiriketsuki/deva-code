@@ -112,6 +112,21 @@ export type ReviewGuideGenerationResult = Omit<
 >;
 
 export interface ProviderTextGeneration {
+  readonly generateRoute: (input: {
+    readonly cwd: string;
+    readonly prompt: string;
+    readonly modelSelection: ModelSelection;
+    readonly projectId?: ProjectId | undefined;
+  }) => Effect.Effect<
+    {
+      readonly fits_existing_thread: boolean;
+      readonly target_thread: string;
+      readonly target_role: string;
+      readonly target_template: string;
+    },
+    TextGenerationError
+  >;
+
   readonly generateCommitMessage: (
     input: CommitMessageGenerationInput,
   ) => Effect.Effect<CommitMessageGenerationResult, TextGenerationError>;

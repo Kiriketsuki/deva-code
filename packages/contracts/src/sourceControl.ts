@@ -38,15 +38,16 @@ export const ChangeRequest = Schema.Struct({
 });
 export type ChangeRequest = typeof ChangeRequest.Type;
 
+export const SourceControlRepositoryVisibility = Schema.Literals(["private", "public"]);
+export type SourceControlRepositoryVisibility = typeof SourceControlRepositoryVisibility.Type;
+
 export const SourceControlRepositoryCloneUrls = Schema.Struct({
   nameWithOwner: TrimmedNonEmptyString,
   url: TrimmedNonEmptyString,
   sshUrl: TrimmedNonEmptyString,
+  visibility: Schema.optionalKey(SourceControlRepositoryVisibility),
 });
 export type SourceControlRepositoryCloneUrls = typeof SourceControlRepositoryCloneUrls.Type;
-
-export const SourceControlRepositoryVisibility = Schema.Literals(["private", "public"]);
-export type SourceControlRepositoryVisibility = typeof SourceControlRepositoryVisibility.Type;
 
 export const SourceControlCloneProtocol = Schema.Literals(["auto", "ssh", "https"]);
 export type SourceControlCloneProtocol = typeof SourceControlCloneProtocol.Type;
@@ -56,6 +57,7 @@ export const SourceControlRepositoryInfo = Schema.Struct({
   nameWithOwner: TrimmedNonEmptyString,
   url: TrimmedNonEmptyString,
   sshUrl: TrimmedNonEmptyString,
+  visibility: Schema.optionalKey(SourceControlRepositoryVisibility),
 });
 export type SourceControlRepositoryInfo = typeof SourceControlRepositoryInfo.Type;
 

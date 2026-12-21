@@ -12,7 +12,7 @@ import {
   type AcpRegistryDistribution as AcpRegistryDistributionKind,
 } from "@deva/contracts";
 import type { AcpRegistryDistributionPreference } from "../settings.ts";
-import type { AcpRegistrySettings } from "../settings.ts";
+import { resolveLocalShim, type AcpRegistrySettings } from "../settings.ts";
 import { cliArchiveTarCommand } from "@deva/shared/cliRelease";
 import * as HostProcess from "@deva/shared/HostProcess";
 import {
@@ -2164,7 +2164,8 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
         const command = settings.commandPath.trim();
         if (!command) return { status: "unconfigured" } as const;
         const executable = yield* resolveExecutable(command, environment ?? hostEnvironment);
-        if (executable !== undefined) yield* validateLocalExecutable(executable);
+        if (executable !== undefined && !settings[resolveLocalShim])
+          yield* validateLocalExecutable(executable);
         return executable === undefined
           ? ({
               status: "missing_runner",
@@ -2387,7 +2388,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
             detail: "Local ACP executable is not available on this environment's PATH.",
           });
         }
-        yield* validateLocalExecutable(command);
+        if (!settings[resolveLocalShim]) yield* validateLocalExecutable(command);
         const root = path.parse(command).root;
         // Resolve only the base so symlink/.. segments keep filesystem semantics.
         const absoluteCommand = path.isAbsolute(command)
@@ -2400,7 +2401,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
             args: settings.commandArgs,
             cwd,
             env,
-            shell: false,
+            ...(settings[resolveLocalShim] ? {} : { shell: false as const }),
           },
         } satisfies ResolvedAcpRegistryAgent;
       }

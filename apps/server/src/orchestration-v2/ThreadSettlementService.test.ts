@@ -124,6 +124,51 @@ describe("isAutoSettlementCandidate", () => {
     ).toBe(false);
   });
 
+  it("keeps Owner and Orch threads, group pins and opted-out threads out of auto-settlement", () => {
+    const candidate = (overrides: Partial<SettlementShell>) =>
+      ThreadSettlementService.isAutoSettlementCandidate(shell(overrides), NOW_MS);
+    expect(candidate({})).toBe(true);
+    expect(candidate({ hierarchyRole: "worker" })).toBe(true);
+    expect(candidate({ hierarchyRole: "build" })).toBe(true);
+    expect(candidate({ hierarchyRole: "owner" })).toBe(false);
+    expect(candidate({ hierarchyRole: "orch" })).toBe(false);
+    expect(candidate({ groupPinnedAt: at(-DAY_MS) })).toBe(false);
+    expect(candidate({ autoSettleDisabledAt: at(-DAY_MS) })).toBe(false);
+  });
+
+  it("lets a per-thread settle policy override the role default", () => {
+    const candidate = (overrides: Partial<SettlementShell>) =>
+      ThreadSettlementService.isAutoSettlementCandidate(shell(overrides), NOW_MS);
+    expect(candidate({ hierarchyRole: "owner", settlePolicy: "auto" })).toBe(true);
+    expect(candidate({ hierarchyRole: "orch", settlePolicy: "auto" })).toBe(true);
+    expect(candidate({ hierarchyRole: "build", settlePolicy: "explicit" })).toBe(false);
+    expect(candidate({ settlePolicy: "immune" })).toBe(false);
+    // A pin still wins over an Auto override.
+    expect(candidate({ settlePolicy: "auto", groupPinnedAt: at(-DAY_MS) })).toBe(false);
+  });
+
+  it("settles a finished delegated worker but not a delegated Orch", () => {
+    const delegated = {
+      lineage: {
+        rootThreadId: ThreadId.make("parent"),
+        parentThreadId: ThreadId.make("parent"),
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    expect(
+      ThreadSettlementService.isAutoSettlementCandidate(
+        shell({ ...delegated, hierarchyRole: "worker" }),
+        NOW_MS,
+      ),
+    ).toBe(true);
+    expect(
+      ThreadSettlementService.isAutoSettlementCandidate(
+        shell({ ...delegated, hierarchyRole: "orch" }),
+        NOW_MS,
+      ),
+    ).toBe(false);
+  });
+
   it("keeps snoozed threads snoozed until a fresh failure or timer wake", () => {
     const snoozed = shell({
       snoozedUntil: at(60 * 60 * 1_000),

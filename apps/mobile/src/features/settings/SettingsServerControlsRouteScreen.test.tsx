@@ -104,6 +104,7 @@ vi.mock("./components/DatabaseStorageNotice", () => ({ DatabaseStorageNotice: ()
 vi.mock("./components/SettingsSection", () => ({ SettingsSection: Children }));
 vi.mock("../../components/ui/ListChoiceRow", () => ({ ListChoiceRow: () => null }));
 vi.mock("../../components/ui/ListActionRow", () => ({ ListActionRow: () => null }));
+vi.mock("../../components/ui/NumberField", () => ({ NumberField: () => null }));
 vi.mock("./components/SettingsSwitchRow", () => ({
   SettingsSwitchRow: ({
     label,
@@ -126,7 +127,11 @@ vi.mock("./components/SettingsSwitchRow", () => ({
     </button>
   ),
 }));
-vi.mock("./components/SettingsRow", () => ({ SettingsRow: () => null }));
+vi.mock("./components/SettingsRow", () => ({
+  SettingsRow: ({ label, target }: { label: string; target?: string }) => (
+    <span data-target={target}>{label}</span>
+  ),
+}));
 vi.mock("./components/BranchNamingSettings", () => ({
   BranchNamingSettings: (props: { onChange: (patch: ServerSettingsPatch) => void }) => {
     mocks.branchNaming.onChange = props.onChange;
@@ -194,6 +199,13 @@ afterEach(() => {
 });
 
 describe("SettingsServerControlsRouteScreen", () => {
+  it("links thread settings to the routing screen", () => {
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+    expect(container.querySelector('[data-target="SettingsRouting"]')?.textContent).toBe(
+      "Thread routing",
+    );
+  });
+
   it("sends a draft saved during a pending write once that write settles", async () => {
     const pending = Promise.withResolvers<AsyncResult.Success<void>>();
     mocks.updateSettings.mockReturnValueOnce(pending.promise);

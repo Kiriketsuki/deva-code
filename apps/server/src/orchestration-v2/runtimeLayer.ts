@@ -205,6 +205,7 @@ const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pip
     Layer.mergeAll(
       DelegateLaunches.layer,
       layerBackgroundCompactionsProvided,
+      layerThreadConstitutionProvided,
       layerContextHandoffServiceProvided,
       layerEventSink,
       IdAllocator.layer,

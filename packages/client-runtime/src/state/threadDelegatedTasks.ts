@@ -142,7 +142,8 @@ function compareItems(a: DelegatedTaskItem, b: DelegatedTaskItem): number {
 
 /**
  * Direct app-owned delegated children for each parent that is present and live. Provider-native
- * lookups, side chats, workflow steps, archived and deleted threads never appear. A child under a
+ * lookups, side chats, workflow steps, archived and deleted threads never appear. A settled task
+ * is finished work, so it leaves the nest. A child under a
  * missing parent has no row to nest under, so it is left out here and stays in the lists.
  */
 export function resolveDelegatedTasksByParent<T extends DelegatedTaskThreadLike>(
@@ -160,6 +161,7 @@ export function resolveDelegatedTasksByParent<T extends DelegatedTaskThreadLike>
     if (parentKey === null || !liveKeys.has(parentKey)) continue;
     const threadKey = threadKeyOf(thread);
     if (threadKey === parentKey || seen.has(threadKey)) continue;
+    if (thread.settledOverride === "settled") continue;
     seen.add(threadKey);
     const status = resolveOwnCoordinationRowStatus(thread, threadKey, options?.lastVisitedAtByKey);
     const item: DelegatedTaskItem<T> = {
@@ -288,12 +290,17 @@ export function delegatedTaskMapsEqual(
  * counts more children than the tasks cover, or one that needs the user, still shows.
  */
 export function delegatedTasksCoverCoordination(
-  coordination: Pick<ThreadCoordinationState, "totalActiveChildCount"> | undefined,
+  coordination:
+    | (Pick<ThreadCoordinationState, "totalActiveChildCount"> & {
+        readonly nestedActiveCount?: number | undefined;
+      })
+    | undefined,
   summary: DelegatedTaskSummary | undefined,
 ): boolean {
   return (
     summary !== undefined &&
     coordination !== undefined &&
+    (coordination.nestedActiveCount ?? 0) === 0 &&
     coordination.totalActiveChildCount <= summary.runningCount + summary.attentionCount
   );
 }

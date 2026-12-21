@@ -353,6 +353,28 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("new thread project provider reasoning effort")],
   },
   {
+    id: "decision-engine",
+    title: msg("Routing & decision engine"),
+    to: "/settings/threads",
+    scope: "environment",
+    environmentOnly: true,
+    searchTerms: [
+      msg(
+        "thread routing mode auto-route suggest cascade deKide Gemini paid tier local LLM endpoint model logprobs API key test connection",
+      ),
+    ],
+  },
+  {
+    id: "routing-safety",
+    title: msg("Routing thresholds and safety"),
+    to: "/settings/threads",
+    scope: "environment",
+    environmentOnly: true,
+    searchTerms: [
+      msg("confidence companion scope threshold timeout circuit breaker cooldown calibration"),
+    ],
+  },
+  {
     id: "fallback-model",
     title: msg("Fallback model"),
     to: "/settings/threads",
@@ -1086,6 +1108,17 @@ const SETTINGS_SEARCH_ITEMS = [
     desktopOnly: true,
   },
   {
+    id: "connect-phone",
+    title: msg("Connect my phone"),
+    to: "/settings/access",
+    environmentOnly: true,
+    searchTerms: [
+      msg(
+        "pair phone pairing scan QR code create link same Wi-Fi wifi wi fi mobile tablet iPhone iPad iOS Android",
+      ),
+    ],
+  },
+  {
     id: "mobile-app",
     title: msg("Mobile app"),
     to: "/settings/about",
@@ -1148,6 +1181,7 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Providers"),
     to: "/settings/providers",
     searchTerms: [
+      msg("DeepSeek Harness dsh"),
       msg("ChatGPT account"),
       msg(
         "agents cli codex claude cursor grok fx kiro opencode antigravity google sign in sign out install subscription instances authentication api key models configuration binary path config directory codex_home shadow home endpoint arguments environment variables display name accent color custom favorite hidden auto compact native sessions import resume",

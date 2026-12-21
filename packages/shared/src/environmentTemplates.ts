@@ -132,6 +132,7 @@ export const DEVA_TOOLKIT_TOOLS: Readonly<Record<DevaToolkitId, ReadonlyArray<st
     "deva_sirke_status",
   ],
   events: ["deva_events"],
+  routing: ["deva_route"],
 };
 
 export const DEVA_TOOL_TO_TOOLKIT: Readonly<Record<string, DevaToolkitId>> = Object.fromEntries(
@@ -167,6 +168,7 @@ const DEVA_TOOLKIT_ESTIMATED_BYTES: Readonly<Record<DevaToolkitId, number>> = {
   skills: 700,
   memory: 11_500,
   events: 1_100,
+  routing: 314,
 };
 
 const DEFERRED_TOOLKIT_STARTUP_BYTES = 180;
@@ -656,7 +658,7 @@ export function extractTitlePrefixFromPattern(pattern: string | undefined) {
 }
 
 const canonicalRolePrefix =
-  /^(?:owner|orch|build|fix|review|test|research|plan|diagnose|ops|scratch|worker|audit|aud):/i;
+  /^(?:answerer|owner|orch|build|fix|review|test|research|plan|diagnose|ops|scratch|worker|audit|aud):/i;
 
 export function hasCanonicalRolePrefix(title: string) {
   return canonicalRolePrefix.test(title.trimStart());

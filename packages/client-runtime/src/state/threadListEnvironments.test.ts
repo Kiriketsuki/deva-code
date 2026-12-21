@@ -17,7 +17,7 @@ function makeConfig(
       readonly checkedAt?: string;
     }>;
     readonly machine?: "laptop" | "desktop" | "server";
-    readonly threadAutoSettleOptOut?: boolean;
+    readonly threadSettlePolicy?: boolean;
     readonly snoozePresets?: ReadonlyArray<SnoozePresetSetting> | undefined;
   } = {},
 ): ServerConfig {
@@ -27,9 +27,9 @@ function makeConfig(
     ).map((provider) => ({ enabled: true, ...provider })),
     environment: {
       capabilities:
-        options.threadAutoSettleOptOut === undefined
+        options.threadSettlePolicy === undefined
           ? {}
-          : { threadAutoSettleOptOut: options.threadAutoSettleOptOut },
+          : { threadSettlePolicy: options.threadSettlePolicy },
       platform: { machine: options.machine ?? "laptop" },
     },
     settings:
@@ -54,7 +54,7 @@ describe("createThreadListEnvironmentsAtom", () => {
           },
         ],
         machine: index % 3 === 0 ? "desktop" : "laptop",
-        threadAutoSettleOptOut: index % 2 === 0,
+        threadSettlePolicy: index % 2 === 0,
         snoozePresets: [{ kind: "after", minutes: 60 }],
       });
 
@@ -90,7 +90,7 @@ describe("createThreadListEnvironmentsAtom", () => {
         expect(current.settlementEnvironmentIds).toBe(initial.settlementEnvironmentIds);
         expect(current.snoozeEnvironmentIds).toBe(initial.snoozeEnvironmentIds);
         expect(current.pinningEnvironmentIds).toBe(initial.pinningEnvironmentIds);
-        expect(current.autoSettleOptOutEnvironmentIds).toBe(initial.autoSettleOptOutEnvironmentIds);
+        expect(current.settlePolicyEnvironmentIds).toBe(initial.settlePolicyEnvironmentIds);
         expect(current.titleRegenerationEnvironmentIds).toBe(
           initial.titleRegenerationEnvironmentIds,
         );
@@ -124,13 +124,13 @@ describe("createThreadListEnvironmentsAtom", () => {
     const configA = makeConfig({
       providers: [{ instanceId: "codex", driver: "codex", displayName: "Work" }],
       machine: "laptop",
-      threadAutoSettleOptOut: false,
+      threadSettlePolicy: false,
       snoozePresets: undefined,
     });
     const configB = makeConfig({
       providers: [{ instanceId: "claude", driver: "claudeAgent", displayName: "Personal" }],
       machine: "server",
-      threadAutoSettleOptOut: true,
+      threadSettlePolicy: true,
       snoozePresets: [{ kind: "after", minutes: 60 }],
     });
 
@@ -158,7 +158,7 @@ describe("createThreadListEnvironmentsAtom", () => {
           },
         ],
         machine: "laptop",
-        threadAutoSettleOptOut: false,
+        threadSettlePolicy: false,
         snoozePresets: undefined,
       });
       registry.set(
@@ -178,9 +178,7 @@ describe("createThreadListEnvironmentsAtom", () => {
       );
       expect(afterProvider.machineByEnvironmentId).toBe(initial.machineByEnvironmentId);
       expect(afterProvider.settlementEnvironmentIds).toBe(initial.settlementEnvironmentIds);
-      expect(afterProvider.autoSettleOptOutEnvironmentIds).toBe(
-        initial.autoSettleOptOutEnvironmentIds,
-      );
+      expect(afterProvider.settlePolicyEnvironmentIds).toBe(initial.settlePolicyEnvironmentIds);
       expect(afterProvider.pinReorderEnvironmentIds).toBe(initial.pinReorderEnvironmentIds);
       expect(afterProvider.snoozePresetsByEnvironmentId).toBe(initial.snoozePresetsByEnvironmentId);
 
@@ -195,7 +193,7 @@ describe("createThreadListEnvironmentsAtom", () => {
           },
         ],
         machine: "desktop",
-        threadAutoSettleOptOut: false,
+        threadSettlePolicy: false,
         snoozePresets: undefined,
       });
       registry.set(
@@ -210,15 +208,15 @@ describe("createThreadListEnvironmentsAtom", () => {
       expect(afterMachine.machineByEnvironmentId.get(hostA)).toBe("desktop");
       expect(afterMachine.providersByEnvironmentId).toBe(afterProvider.providersByEnvironmentId);
       expect(afterMachine.settlementEnvironmentIds).toBe(afterProvider.settlementEnvironmentIds);
-      expect(afterMachine.autoSettleOptOutEnvironmentIds).toBe(
-        afterProvider.autoSettleOptOutEnvironmentIds,
+      expect(afterMachine.settlePolicyEnvironmentIds).toBe(
+        afterProvider.settlePolicyEnvironmentIds,
       );
       expect(afterMachine.pinReorderEnvironmentIds).toBe(afterProvider.pinReorderEnvironmentIds);
       expect(afterMachine.snoozePresetsByEnvironmentId).toBe(
         afterProvider.snoozePresetsByEnvironmentId,
       );
 
-      // 3. Capability change updates only autoSettleOptOutEnvironmentIds.
+      // 3. Capability change updates only settlePolicyEnvironmentIds.
       const configACapability = makeConfig({
         providers: [
           {
@@ -229,7 +227,7 @@ describe("createThreadListEnvironmentsAtom", () => {
           },
         ],
         machine: "desktop",
-        threadAutoSettleOptOut: true,
+        threadSettlePolicy: true,
         snoozePresets: undefined,
       });
       registry.set(
@@ -240,10 +238,10 @@ describe("createThreadListEnvironmentsAtom", () => {
         ]),
       );
       const afterCapability = registry.get(environmentsAtom);
-      expect(afterCapability.autoSettleOptOutEnvironmentIds).not.toBe(
-        afterMachine.autoSettleOptOutEnvironmentIds,
+      expect(afterCapability.settlePolicyEnvironmentIds).not.toBe(
+        afterMachine.settlePolicyEnvironmentIds,
       );
-      expect(afterCapability.autoSettleOptOutEnvironmentIds.has(hostA)).toBe(true);
+      expect(afterCapability.settlePolicyEnvironmentIds.has(hostA)).toBe(true);
       expect(afterCapability.providersByEnvironmentId).toBe(afterMachine.providersByEnvironmentId);
       expect(afterCapability.machineByEnvironmentId).toBe(afterMachine.machineByEnvironmentId);
       expect(afterCapability.settlementEnvironmentIds).toBe(afterMachine.settlementEnvironmentIds);
@@ -263,7 +261,7 @@ describe("createThreadListEnvironmentsAtom", () => {
           },
         ],
         machine: "desktop",
-        threadAutoSettleOptOut: true,
+        threadSettlePolicy: true,
         snoozePresets: [{ kind: "at", day: "tomorrow", time: "09:00" }],
       });
       registry.set(
@@ -285,8 +283,8 @@ describe("createThreadListEnvironmentsAtom", () => {
       );
       expect(afterSnooze.providersByEnvironmentId).toBe(afterCapability.providersByEnvironmentId);
       expect(afterSnooze.settlementEnvironmentIds).toBe(afterCapability.settlementEnvironmentIds);
-      expect(afterSnooze.autoSettleOptOutEnvironmentIds).toBe(
-        afterCapability.autoSettleOptOutEnvironmentIds,
+      expect(afterSnooze.settlePolicyEnvironmentIds).toBe(
+        afterCapability.settlePolicyEnvironmentIds,
       );
       expect(afterSnooze.pinReorderEnvironmentIds).toBe(afterCapability.pinReorderEnvironmentIds);
 
@@ -300,7 +298,7 @@ describe("createThreadListEnvironmentsAtom", () => {
           },
         ],
         machine: "desktop",
-        threadAutoSettleOptOut: true,
+        threadSettlePolicy: true,
         snoozePresets: [],
       });
       registry.set(
@@ -314,7 +312,7 @@ describe("createThreadListEnvironmentsAtom", () => {
       expect(afterSnoozeEmpty.snoozePresetsByEnvironmentId.get(hostA)).toEqual([]);
 
       // 5. Adding a disconnected host without auto-settle opt-out keeps opt-out and reorder sets stable.
-      const configC = makeConfig({ machine: "server", threadAutoSettleOptOut: false });
+      const configC = makeConfig({ machine: "server", threadSettlePolicy: false });
       registry.set(
         configsAtom,
         new Map([
@@ -328,9 +326,7 @@ describe("createThreadListEnvironmentsAtom", () => {
       expect(afterAdd.snoozeEnvironmentIds.has(hostC)).toBe(true);
       expect(afterAdd.pinningEnvironmentIds.has(hostC)).toBe(true);
       expect(afterAdd.titleRegenerationEnvironmentIds.has(hostC)).toBe(true);
-      expect(afterAdd.autoSettleOptOutEnvironmentIds).toBe(
-        afterSnoozeEmpty.autoSettleOptOutEnvironmentIds,
-      );
+      expect(afterAdd.settlePolicyEnvironmentIds).toBe(afterSnoozeEmpty.settlePolicyEnvironmentIds);
       expect(afterAdd.pinReorderEnvironmentIds).toBe(afterSnoozeEmpty.pinReorderEnvironmentIds);
       expect(afterAdd.activeReorderEnvironmentIds).toBe(
         afterSnoozeEmpty.activeReorderEnvironmentIds,
@@ -346,7 +342,7 @@ describe("createThreadListEnvironmentsAtom", () => {
       );
       const afterRemove = registry.get(environmentsAtom);
       expect(afterRemove.settlementEnvironmentIds.has(hostA)).toBe(false);
-      expect(afterRemove.autoSettleOptOutEnvironmentIds.has(hostA)).toBe(false);
+      expect(afterRemove.settlePolicyEnvironmentIds.has(hostA)).toBe(false);
       expect(afterRemove.pinReorderEnvironmentIds.has(hostA)).toBe(false);
       expect(afterRemove.activeReorderEnvironmentIds.has(hostA)).toBe(false);
       expect(afterRemove.providersByEnvironmentId.has(hostA)).toBe(false);

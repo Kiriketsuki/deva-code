@@ -20,6 +20,7 @@ import { makeThreadFind } from "./ThreadFind.ts";
 import { unsentManualContinuationSource } from "@deva/shared/orchestrationV2ManualContinuation";
 import { truncatedCommandNotificationPrefix } from "@deva/shared/toolActivity";
 import type {
+  RouteCandidateThread,
   OrchestrationV2ThreadLinkMetadata,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -285,7 +286,10 @@ export type ProjectionSettlementCandidate = Pick<
   | "archivedAt"
   | "settledOverride"
   | "pinnedAt"
+  | "groupPinnedAt"
   | "autoSettleDisabledAt"
+  | "hierarchyRole"
+  | "settlePolicy"
   | "snoozedUntil"
   | "snoozedAt"
   | "latestRunId"
@@ -900,6 +904,14 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<ActiveShellIndexEntry>,
     ProjectionStoreV2Error
   >;
+  readonly getRouteProjectId: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ProjectId | undefined, ProjectionStoreV2Error>;
+  readonly listRouteCandidates: (
+    projectId: ProjectId,
+    sourceThreadId?: ThreadId,
+    candidates?: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyArray<RouteCandidateThread>, ProjectionStoreV2Error>;
   /** Active threads, optionally limited to one project or to candidates for a live status. */
   readonly listActiveThreads: (
     projectId?: ProjectId,
@@ -2515,6 +2527,9 @@ export function threadShellFromProjection(
     ...(projection.thread.hierarchyRole == null
       ? {}
       : { hierarchyRole: projection.thread.hierarchyRole }),
+    ...(projection.thread.settlePolicy == null
+      ? {}
+      : { settlePolicy: projection.thread.settlePolicy }),
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
     ...(projection.thread.toolOverrides === undefined
       ? {}
@@ -2809,6 +2824,9 @@ function shellFromState(input: {
     ...(input.state.thread.hierarchyRole == null
       ? {}
       : { hierarchyRole: input.state.thread.hierarchyRole }),
+    ...(input.state.thread.settlePolicy == null
+      ? {}
+      : { settlePolicy: input.state.thread.settlePolicy }),
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),
     ...(input.state.thread.toolOverrides === undefined
       ? {}
@@ -12495,7 +12513,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 )
               )
               AND ${indexedField("$.pinnedAt")} IS NULL
+              AND json_extract(t.payload_json, '$.groupPinnedAt') IS NULL
               AND json_extract(t.payload_json, '$.autoSettleDisabledAt') IS NULL
+              -- A coordinator stays open while an organizational child it leads is still open.
+              AND t.thread_id NOT IN (
+                SELECT json_extract(child.payload_json, '$.hierarchyParentThreadId')
+                FROM orchestration_v2_projection_threads child
+                WHERE child.deleted_at IS NULL AND child.archived_at IS NULL
+                  AND json_valid(child.payload_json)
+                  AND json_extract(child.payload_json, '$.hierarchyParentThreadId') IS NOT NULL
+                  AND json_extract(child.payload_json, '$.settledOverride') IS NOT 'settled'
+              )
+              -- An open wait or Needs You card is work the thread has not finished.
+              AND NOT EXISTS (
+                SELECT 1 FROM coordinator_wait_items wait
+                WHERE wait.thread_id = t.thread_id AND wait.status = 'open'
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM coordinator_needs_you_items card
+                WHERE card.thread_id = t.thread_id AND card.status = 'open'
+              )
               AND (
                 ${indexedField("$.lineage.relationshipToParent")} IS NOT 'subagent'
                 OR NOT EXISTS (
@@ -12589,8 +12626,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 return {
                   ...thread,
                   pinnedAt: thread.pinnedAt ?? null,
-
+                  groupPinnedAt: thread.groupPinnedAt ?? null,
                   autoSettleDisabledAt: thread.autoSettleDisabledAt ?? null,
+                  hierarchyRole: thread.hierarchyRole ?? null,
+                  settlePolicy: thread.settlePolicy ?? null,
                   snoozedUntil: thread.snoozedUntil ?? null,
                   snoozedAt: thread.snoozedAt ?? null,
                   status,
@@ -13500,6 +13539,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       }));
     }, Effect.mapError(shellSnapshotReadError));
 
+    const getRouteProjectId = Effect.fn("ProjectionStore.getRouteProjectId")(function* (
+      threadId: ThreadId,
+    ) {
+      const [row] = yield* sql<{ readonly project_id: ProjectId }>`
+        SELECT project_id FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId} AND deleted_at IS NULL`;
+      return row?.project_id;
+    }, Effect.mapError(shellSnapshotReadError));
+
+    const listRouteCandidates = Effect.fn("ProjectionStore.listRouteCandidates")(function* (
+      projectId: ProjectId,
+      sourceThreadId?: ThreadId,
+      candidates?: ReadonlyArray<ThreadId>,
+    ) {
+      return yield* sql<RouteCandidateThread>`
+        SELECT thread_id AS threadId, title
+        FROM orchestration_v2_projection_threads
+        WHERE project_id = ${projectId} AND deleted_at IS NULL AND archived_at IS NULL
+          ${sourceThreadId ? sql`AND thread_id != ${sourceThreadId}` : sql``}
+          ${candidates ? sql`AND thread_id IN (SELECT value FROM json_each(${encodeIdList(candidates)}))` : sql``}
+        ORDER BY updated_at DESC, thread_id ASC
+        LIMIT 20
+      `;
+    }, Effect.mapError(shellSnapshotReadError));
+
     const listActiveThreads = Effect.fn("ProjectionStore.listActiveThreads")(function* (
       projectId?: ProjectId,
       liveCandidatesOnly?: boolean,
@@ -13713,6 +13777,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       countThreads: readOnReader(countThreads),
       findWelcomeThreadId: readOnReader(findWelcomeThreadId),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
+      getRouteProjectId: readOnReader(getRouteProjectId),
+      listRouteCandidates: readOnReader(listRouteCandidates),
       listActiveThreads: readOnReader(listActiveThreads),
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),

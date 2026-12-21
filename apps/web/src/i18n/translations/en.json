@@ -3167,6 +3167,9 @@
   "0c2ec130fcde3ee4": [["host"], " sent an incompatible server configuration."],
   "e64a058cde21bcdc": "Update the client and server to compatible versions.",
   "2682ac8c9cb59733": "Upload failed. Tap to retry.",
+  "74c77172838a6f9e": "Handheld compaction",
+  "dfa65f5c2fd8844f": "Automatic compaction",
+  "d9870cd0827549fd": "Model window",
   "e8e07f50232cd188": "0 bytes",
   "355422b3b11276a5": [["size"], " KB"],
   "afdd4f7405c2b82b": [["size"], " MB"],
@@ -7846,9 +7849,9 @@
   "5fdcddee4404cc57": "Failed to update parent thread",
   "30e63e9059859bd0": "Failed to clear parent thread",
   "d8110806b37e275e": "Could not create thread",
+  "44c6b09bc9612b1f": "Failed to update the settle policy",
   "d83ad0e030e11756": "Project created",
   "34a59f5a86403a52": "Could not turn thread into a project",
-  "47ceb9578c6420dc": "Failed to update auto-settle",
   "d496164500ab1b6d": "Path unavailable",
   "aed3c03f29d8a756": "This thread does not have a workspace path to copy.",
   "4bc62b1c19ddcfc8": ["Archive thread \"", ["title"], "\"?"],
@@ -8563,6 +8566,15 @@
   "c5fc2d75a8e09dbd": "Path",
   "e33e526a47f7ef55": "Branch",
   "ab5f392a477e78d2": "Discard draft",
+  "083b1f6fc7a2c30b": "Inherit from role",
+  "2956b75018e6465f": "Immune",
+  "3efb9ef7ebb57808": "Explicit only",
+  "5bf68a8e6a91535a": "Auto",
+  "e4cf9157bad77e58": "Stays open after merges and inactivity. Agents cannot settle it.",
+  "e42870d22630c698": "Settles only when someone settles it.",
+  "df5b4af4a0f6706b": "Follows the auto-settle settings.",
+  "2a304a174e21b6dd": "Settle policy",
+  "51f99ab2634f317e": "Pins, open child threads, open waits and Needs You cards also keep it open.",
   "4764ea56fa675e1b": "Find in thread",
   "b0ee53f27b5d15c8": ["New thread on ", ["branch"]],
   "b57c98da94af259e": "Unpin thread",
@@ -8588,9 +8600,6 @@
   "37217296b2d03faf": "Move to project…",
   "73b1134b02efda15": "Continue on another machine…",
   "be9c6f9e4e9bd781": "Turn into project",
-  "662e3aee2fab6995": "Auto-settle behavior",
-  "b342eb56e62beedd": "Follow settings",
-  "8f769eaef1b7d7e8": "Never",
   "53f81ff92ff07943": "Thread ID",
   "875235e18aff9e7e": "Archive thread",
   "22cdd22bba830acc": "Delete",
@@ -8846,7 +8855,7 @@
   "00fd39155f15d018": "This environment's server does not support settling yet. Update the server to use Settle.",
   "2fe165f267edbf80": "This environment's server does not support snoozing yet. Update the server to use Snooze.",
   "57496b93966ad0f7": "This thread is waiting on you. Respond to the pending request before snoozing it.",
-  "c773f8ffc9995bd7": "This environment's server does not support turning auto-settle off per thread yet. Update the server to use it.",
+  "be89cab450aea36e": "This environment's server does not support per-thread settle policies yet. Update the server to use them.",
   "9ade536105186bfc": "This environment's server does not support pinning yet. Update the server to use Pin.",
   "9f6d295cdaf7958b": "This environment's server does not support reordering pinned threads yet. Update the server to reorder pins.",
   "3b890173a6021412": "Update this environment's server to reorder active threads.",
@@ -9271,6 +9280,12 @@
   "984c25ffcae69300": "Add backend",
   "08570ee0982df89d": "Pairing...",
   "3bbae7c96b6cbfc3": "Open app",
+  "8d152cc8a5489b5d": "Value",
+  "34aabf4a37fed1e5": "Add a secret",
+  "cabc718fa1a5c436": "Value",
+  "706af922fb7e59d9": "This message already has a key with that name.",
+  "27418c5d14b935cf": "Use letters, digits and underscores, starting with a letter or underscore.",
+  "b2df1f5aabfaddb7": "Add to message",
   "4ece402ab42212cd": [["seconds"], "s"],
   "8e4c1631604e90ae": [["minutes"], "m ", ["seconds"], "s"],
   "bd43ef78050fc7b2": [["hours"], "h ", ["minutes"], "m"],
@@ -9392,9 +9407,9 @@
   "dda50387fe076103": "Choose a project above to start a thread",
   "94722bcbd8fb621e": "Enable a provider in Settings to send a message",
   "aa043d5d3cbc027c": "Use suggested prompt",
+  "50de56346231ae6b": "Convert to /secret chip",
+  "6613dec18998c6c2": "Send anyway",
   "e96a30ea8738372d": ["Title preview: ", ["title"]],
-  "6f4555929091e289": "Secure key",
-  "c26bcadea290b1d5": ["Secure all (", ["count"], ")"],
   "f8f53a7be3e36bb7": [
     "Switch to",
     " ",
@@ -9405,9 +9420,13 @@
   ],
   "bb5a5ea74c0d66a4": "Fast and Ultrafast are unavailable with this ChatGPT connection. Use an existing Codex CLI login for speed options your account supports.",
   "5c0eb4217bb673bd": "Using ChatGPT plan",
+  "bff656c8e7eebde5": "Sent to Owner",
+  "9f3d15cb684ba122": "Answerer action failed",
   "5ccdfad88d67abce": "Thread breadcrumb",
   "e250dd3ecc9f364a": ["Open parent thread: ", ["title"]],
   "8db02b98d4297404": ["Thread actions for ", ["title"]],
+  "f8962773eb6a6afc": "Ask",
+  "578b379d6ce23ab8": "Hand off to Owner",
   "6776c8c65bce6d94": [
     "New thread in ",
     {
@@ -9505,11 +9524,13 @@
   ],
   "a13e3bbafd7c8946": "Attach files",
   "0ebf9046d78c81e0": "Attach files or a folder",
+  "e5c66582b2bd9e12": "Attach files or a secret",
+  "6b9a9acebe42c1e4": "Attach",
   "3e04fb123bbf31b4": "Draft attachment could not be saved locally and may be lost on navigation.",
   "81709882b9996586": "Attach files",
-  "4b560e8031503fc3": "Attach files or a folder",
   "5f1018e6ac1d0b37": "Files…",
   "5170ee5a3814cc69": "Folder…",
+  "faa1b39d65f7cb62": "Secret…",
   "7f8baa751c911108": "Notice details",
   "40a8b4e2270637a2": ["Show full title: ", ["title"]],
   "2deeb2e7526036bb": "Show title details",
@@ -10048,43 +10069,18 @@
   "06eaa31e4413f4f0": "Open parent thread",
   "54667f9a590bed16": "Load earlier turns",
   "95e434270986b514": "Loading earlier turns…",
-  "c8b554791f39f200": [["title"], " ", ["before"], " → ", ["after"], " tokens"],
   "be8f34b3eb795bd9": "Couldn't load work. Click to retry.",
   "af6bc7ae73374c91": "Loading work history",
   "015a485547489ae6": "No messages yet",
   "70267e0b78c1df51": "Send a message to start the conversation.",
-  "8c2d81e40e6a8454": [
+  "97171212de2d9263": [
     {
       "i": 1,
       "v": "v"
     },
-    " ",
+    " → ",
     {
       "i": 2,
-      "v": "v"
-    },
-    {
-      "t": "ArrowRightIcon",
-      "i": 3
-    },
-    {
-      "i": 4,
-      "v": "v"
-    },
-    " tokens"
-  ],
-  "1ef62b9636671aea": [
-    "Context compacted ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    {
-      "t": "ArrowRightIcon",
-      "i": 2
-    },
-    {
-      "i": 3,
       "v": "v"
     },
     " tokens"
@@ -10671,6 +10667,9 @@
   "6db1a671fe0d556c": "Machine load",
   "a249c54a2e2de3b4": "CPU",
   "15166c1be00d83be": "Unavailable",
+  "8bbc1996c7e665b1": "Threshold",
+  "180a160f89d51b43": "Source",
+  "353f06a88a38cba6": "Compact now",
   "9086c514bf648d6b": [
     [
       "count",
@@ -11077,6 +11076,8 @@
   "562eeedc0de805fe": "No other repositories",
   "b939ffd88fd3e3c9": "None",
   "5eaa65998e9c991c": "No governance role. The thread follows workspace and user instructions only.",
+  "3ea3a24579ce74f9": "Answerer",
+  "dfec6ba7302d149e": "Answers questions about the paired Owner’s work without making changes.",
   "ccdbbfd679e1e7b8": "Owner",
   "a2a16c48dbdce846": "Accountable entry point for a product, repo, or sub-product.",
   "9a0586736abc7259": "Orch",
@@ -11312,6 +11313,7 @@
     ". Show setup progress."
   ],
   "ff6edf13509031be": "Setting up worktree…",
+  "a673940385804e02": "Compacting context...",
   "eb06160a98c4dd18": [
     "Working for ",
     {
@@ -11321,14 +11323,6 @@
   ],
   "90e4f528f3f30fc2": "Working...",
   "6f4b0e797341e214": "Background setup",
-  "e81927b01b8b505c": [
-    "Compacting for ",
-    {
-      "t": "WorkingTimer",
-      "i": 1
-    }
-  ],
-  "e9b38212eb281365": "Compacting…",
   "a78b9776c0784943": "Agent",
   "4a6f2a7f22f6edd4": "Effort",
   "2021121537d174f1": "Reasoning effort",
@@ -11458,6 +11452,9 @@
   "8b12cec191057d09": "The selected text is still saved in your citation.",
   "0114626b2f60c7b9": ["Compacts automatically at about ", ["tokens"], " tokens."],
   "6aa6204471bcf63b": "Context compacts automatically when needed.",
+  "226e6dede7d032c9": "Context usage not reported by this provider",
+  "b8995a7504d41b97": ["Context usage at ", ["percent"], "% of threshold"],
+  "a80e8d7f1b036d9c": "Tokens used",
   "599230b637e5b1a8": "Waiting for the server before file attachments can send",
   "68c7c2b2ff49a6a3": "This server does not accept file attachments right now. Remove the files to send.",
   "4de003568e8815a2": "Checking machine resources",
@@ -11618,6 +11615,7 @@
   "0eb20c05c6f7254f": "The attachment limit has been reached.",
   "ee0fa654072fd5eb": "The draft rejected this attachment (duplicate or attachment limit reached).",
   "9b9e4718603d7ee4": "Switch response model for this thread",
+  "d081e3732b61a373": "Add a key or password, kept out of chat",
   "7622fc5f36567f48": "Ask a side question in a new side chat",
   "fc03ea4f0b8998b7": "Same as /side",
   "18617c48ad63b6fb": "Fork from the last response",
@@ -15741,17 +15739,6 @@
       "v": "v"
     }
   ],
-  "71b051cc106b540c": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " scope"],
-        "other": [["count"], " scopes"]
-      }
-    ]
-  ],
-  "e7daed778fd4247a": [["label"], ": show ", ["scopes"]],
   "04f729dd1a840032": "Could not copy hosted app link",
   "6c7942597907c88b": "Could not copy pairing URL",
   "d73be50d0ec65421": "Could not copy pairing code",
@@ -15759,7 +15746,7 @@
   "66a7329b9fd2f45f": "Showing the full value instead.",
   "327d060c2cf9c51c": "Pairing link",
   "21a479a4e2ae9e93": ["Link created at ", ["time"]],
-  "9e63ae73ea8df3f1": "Pairing link scopes",
+  "ebb95c889c1a0177": "Pairing link permissions",
   "dbe183a9dbab32db": "Show link",
   "ed2bb78baf496744": "Hosted app pairing link",
   "1beaf4a85c14844b": "Pairing code",
@@ -15773,15 +15760,33 @@
   "dd89d1ad1667ec1e": ["Connected for ", ["duration"]],
   "4c036a30f07c7caf": ["Last connected at ", ["time"]],
   "3590f38baae16865": "Not connected yet.",
+  "45efeef3eeeed1b1": "Client permissions",
   "6926af8ef81aa40a": "Desktop",
   "e29138233134f2b1": "Mobile",
   "b496347fa0c25ab7": "Tablet",
   "cf351d5d12aa11e4": "Bot",
-  "3d9febf0b185622d": "Client scopes",
+  "22025713a8172c0d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " permission"],
+        "other": [["count"], " permissions"]
+      }
+    ]
+  ],
+  "a39c8a6a4917726f": [["label"], ", ", ["permissions"]],
   "c01765f188188dcf": "Failed to create pairing URL.",
   "78664316c3e044ca": "Could not create pairing URL",
+  "f0eade92cd8982d9": "Choose phone permissions",
+  "5ca7f69612fe028a": "Create pairing link",
+  "43a04db337687f59": "Phone name (optional)",
+  "9ea7dd596f5e19a0": "Client label (optional)",
+  "9e3a7658bc05f2d7": "My phone",
   "dd875ef79956ae6a": "Revoke others",
   "7a561a33e7334fdb": "e.g. Living room iPad",
+  "ccec1399e6ea7595": "Choose a preset or change individual permissions.",
+  "bdfb75051e0ccbcf": "Limit what the paired client can do.",
   "d8b7199edb364a4e": "Standard",
   "b9a29a7513949379": "Terminal commands can read or change files within the server account’s permissions.",
   "cd904b1454c70227": "This client can change who can issue pairing credentials.",
@@ -15789,7 +15794,7 @@
   "d15bc134303f23f2": "Default",
   "814f90c6276141ed": "Setup",
   "deac3ea8d60804a3": "Disable",
-  "568aae4a722512f5": "Granted scopes",
+  "7e135d3ac18cedfd": "Permission IDs",
   "95e792b0c8b0121a": "Create a new link to share from this client.",
   "c70997735272aa6c": "Copy the token and pair from another client using this backend's reachable host.",
   "13488d9b83ff07dc": "Share",
@@ -15798,12 +15803,14 @@
   "ee9a4237b04b3cf5": "No QR for this endpoint. Another device scanning a loopback link would dial itself; copy the URL for use on this machine instead.",
   "415be9664d98e332": "This device",
   "ee9249732796c1e0": "Use in another app (MCP)",
+  "ccda3b662484148d": "Review permissions",
   "fd10d26cf062a1f3": "Create link",
-  "1565dfce5dec4b82": "Create pairing link",
-  "b40e476b23c85e10": "Generate a one-time link that another device can use to pair with this backend as an authorized client.",
-  "f9688fef8cc2ff10": "Client label (optional)",
-  "f65d50129cd76fd7": "Limit what the paired client can do.",
+  "4fa31d41d0fb5b4a": "Anyone who uses this one-time link gets the permissions you select. Keep it private.",
   "4e3d361728cb9b37": "Read only",
+  "f332ad2ebdc7eeed": "Check these permissions before sharing",
+  "6445ec9c04a052a8": "Edit files on this computer.",
+  "50428a3c5ac9d767": "Run terminal commands.",
+  "f3099ad03058a019": "Give or remove access for other devices.",
   "e9b142be5c4b1e9a": "Select at least one permission.",
   "3ac47fc45cfe7327": "This client can create or revoke access for other devices.",
   "d7b3a54919b1e460": "No pairing links or client sessions.",
@@ -16357,11 +16364,25 @@
   "8eb707d9834e4ba3": ["Reachable at ", ["url"]],
   "ceb45e2895196b36": ["Exposed on all interfaces. Pairing links use ", ["host"], "."],
   "366db3049be070cc": "Exposed on all interfaces.",
-  "e296d3b314d1ec4c": "Limited to this machine.",
+  "b014471d992ac881": "Turn this on to connect devices on the same Wi-Fi. Tunnels use separate settings.",
   "792ac45bbfe850bd": "This connection cannot view or change network exposure.",
   "95fdc73f6ac30759": "Remote access is already configured. Change network exposure where the server starts.",
-  "a85d67300d52c648": "Only this machine can connect. Restart with a non-loopback host for remote pairing.",
+  "5834a8176bff436b": "Only this computer can connect. Change Network access on the computer that runs Deva Code.",
   "4014c9f0505a6337": "Network exposure information is unavailable.",
+  "0895874b57a6fa2c": "Restarting Deva Code. Wait for the computer to reconnect.",
+  "7d21be446fd8c928": "This computer is offline. Reconnect it in Environments before pairing a phone.",
+  "5553eec74537cabc": "Turn off Broadcast mode before showing a private pairing code.",
+  "167ca4c684d1b028": "Open Deva Code on the selected computer. Go to Settings, then Sharing & access, and choose Connect my phone.",
+  "a3a006fb46baaeaa": "Checking your permissions…",
+  "aacf54991d8ed004": "Could not check your permissions. Reconnect to this computer and try again.",
+  "664226c626d850b8": "Pairing here requires permission to view and manage devices. Ask someone with both permissions to create the link.",
+  "1806ccf8c112d443": "Ask someone who manages this computer to check Network access and create a pairing link.",
+  "9ea87fe14dc318cf": "Checking network access…",
+  "40d20dc7277f0d74": "Could not check Network access on this computer.",
+  "6d2cd3fa3cfcec5c": "Network access is on, but this computer has no local address yet. Check your Wi-Fi connection.",
+  "f006ef2d95775fa0": "Your phone cannot use this server address. Open a server address your phone can reach, or use Sharing & access in the desktop app.",
+  "d6d6de78fc88bc54": "Could not load links for this computer. Check the connection and try again.",
+  "812f3c3502407f0c": "Loading pairing links…",
   "49811d498a77ce28": "Primary environment",
   "7174ec78d27b54d4": "More actions for this machine",
   "32f50e2de26da758": "Version",
@@ -16373,7 +16394,7 @@
   "a353886ba6693ab7": "Authorized clients",
   "320abbac2c297ca3": "Enable network access?",
   "e3f8e8aa11137a18": "Disable network access?",
-  "807d71f220b75df3": "Let your other devices connect to Deva Code over the network. Pair devices to give them access. Deva Code will restart.",
+  "2de6e24634f12f72": "Deva Code will restart and listen on all network interfaces. Use a trusted network. New devices need permission to connect. To pair your phone, return to Settings and open Sharing & access.",
   "af5782c8e551b712": "Devices connected over your local network will disconnect. Existing tunnels, such as Deva Connect or Tailscale HTTPS, keep working. Deva Code will restart.",
   "cbe80eca0e698d0a": "Restart and enable",
   "2628614d596fcd69": "Restart and disable",
@@ -16416,7 +16437,36 @@
   "2543655df54b5176": "Active",
   "5fa281c639117f55": "Starting",
   "4d8b6c21ef2d02c6": "Error",
-  "dd2ebe5b11195240": "Network exposure changes restart the backend and must be controlled where the server process is launched.",
+  "622a159ad0eabdcb": "Running",
+  "fa64a122f5d59080": "Internal reply",
+  "703bf8c46f927201": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 2,
+      "d": {
+        "b": {
+          "one": "work item",
+          "other": "work items"
+        },
+        "t": "p"
+      }
+    }
+  ],
+  "a1c1a1679e7559ef": "Silent turn (no reply)",
+  "1168d0b54232a485": "Failed",
+  "496f4b9a48eba645": "Completed",
+  "3828ee9951f16fb5": [
+    "Open thread ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "a7f525695195f5b3": "Rename…",
   "5efa21c55ba2ac54": "This connection can create access links but cannot view authorized clients.",
   "40335d08877bc746": "Applying…",
@@ -16424,6 +16474,7 @@
   "83d5878649aa30e9": "Deva Code will restart the local backend without Tailscale Serve.",
   "336b538d6e55ed78": "Restarting…",
   "054bd9dd9e3791b5": "Apply & restart",
+  "a9f15b77e061ca09": "Change Network access where you started Deva Code. This restarts the server.",
   "cd7ad8d91a063d09": "Set up Tailscale HTTPS?",
   "d90cc5f0cdef146e": "Deva Code will restart the local backend with Tailscale Serve enabled and ask Tailscale to proxy HTTPS traffic to this backend.",
   "2a0148ea9068a814": "HTTPS port",
@@ -16494,6 +16545,13 @@
     " min. Running agents stop when it restarts."
   ],
   "c56b618d212bf018": "Restart and reclaim",
+  "5bc8af70e4e097bd": "Choose one environment to configure thread routing.",
+  "d31228d4fc7f1fb6": "Connection test failed",
+  "5c51d85be36383cc": "Connection succeeded",
+  "e8e47aa47f3ed89f": "Not configured",
+  "3e1b6f66db01c459": [["name"], " · ", ["message"], " · ", ["ms"], " ms"],
+  "540be7a5db5965d8": "deKide",
+  "c9b98458b4103db5": "Local LLM",
   "2f712bd044f73b7d": "Checking environments…",
   "6f07262f55e55748": "Connected",
   "cbc8c349c33c0b8b": "More",
@@ -17240,6 +17298,35 @@
   "d4345c90894a3220": "Open keybindings.json",
   "e56a8d51219efaa0": "No keybindings match your search.",
   "30744965b7824336": "Off",
+  "0da14d5fb3117987": "Suggest only",
+  "44b2e4c41804b1f2": "Auto-route",
+  "6f448af7b4c3c0eb": "Gemini Decision 1",
+  "c1942b6d75c582c3": "TypeSafe Jev",
+  "cb3da3e12de295da": "Confidence threshold (%)",
+  "3ed3c555116b10ab": "Companion scope threshold (%)",
+  "545b5f2f8363a3dd": "Fail-open timeout (ms)",
+  "787a4e7b67a52c16": "Circuit breaker cooldown (s)",
+  "a020c04cc28ebefb": "On the Gemini free tier, private and unverified repositories skip deKide and use the next tier. Enable only for a paid account.",
+  "a377e6b9e1fc2a43": [
+    "Decisions ",
+    ["total"],
+    " · Accepted ",
+    ["accepted"],
+    " · Overridden ",
+    ["overridden"],
+    " · Dismissed ",
+    ["dismissed"],
+    " · Undone ",
+    ["undone"],
+    " · Accept rate ",
+    ["rate"],
+    "%"
+  ],
+  "3ec5fb24a1d31358": "Clear",
+  "e2ec0643de66057e": "Routing mode",
+  "4c5051dc33dafce7": "Routing evaluates unsent prompts. Only calibrated decisions can route automatically.",
+  "f63674205b095b48": ["Cooldown ", ["seconds"], " s"],
+  "044b2cc9f591b198": "Test connection",
   "7649181bd2173f19": "Automatic",
   "9d32746c0e493ffb": "Beta",
   "305873990baf4738": "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.",
@@ -17521,7 +17608,7 @@
   ],
   "80da531fdaf52670": "This connection lacks source control write permission to sync.",
   "1bb42d428fcb6392": "Sync now",
-  "dd22489ced873a5f": "Connect your phone via QR code or direct address over LAN, Tailscale, Cloudflare Tunnel, or a self-hosted relay.",
+  "8e4efe9d058c67bd": "Use Sharing & access to create a one-time link. Scan its QR code in Add environment on your phone.",
   "d617cecc220a75ca": "Open pairing",
   "6f4d6ad9e82f2963": [
     "We do not recommend managing multiple ",
@@ -17540,6 +17627,17 @@
   "71db30cae9160c47": "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while Deva Code is open.",
   "77ed3a8ee4c895f3": ["Move ", ["name"], " up"],
   "efea9381e4240de0": ["Move ", ["name"], " down"],
+  "c3b74ba91e0e8485": "Status unavailable",
+  "7f3b9301fd8e9c3d": "deKide model",
+  "0efc6b174965dd5b": "Custom endpoint (optional)",
+  "ec52e44aed90c061": "deKide API key",
+  "b844dd1b2f13433c": "Google AI Ultra / Paid Tier",
+  "ad7a9343c7976f2d": "Local LLM (OpenAI compatible)",
+  "f5b1b8a844c0bd76": "Endpoint URL",
+  "a135458db20815f8": "Local model",
+  "0f30606fb842eea9": "Local API key (optional)",
+  "1384e290dfaae45c": "Use logprobs",
+  "d3db106532d8c2d7": "Save changes before testing.",
   "c78dc0538d1b2375": "Discard recording",
   "4da9ab93c5161448": "Pause recording",
   "69ec1271f1d3fabd": "Play recording",
@@ -17572,6 +17670,20 @@
   "dfabc4c20ab78d41": "No licenses match that search.",
   "a6f0345697704afa": "Loading open-source notices…",
   "b52370a0dcac31a2": "Replay panel animation preview",
+  "eb11d972b1634c65": "Phone pairing steps",
+  "b82ec43baf55cf6d": "Network",
+  "2d3478ae56a1a867": "Scan code",
+  "79e9b098afa2264c": "This link has expired. If your phone still needs access, review permissions and create another link.",
+  "4daf6f884357741f": "This link is no longer active. Check Authorized clients to see if your phone connected.",
+  "5a2d430edee8f13b": "Waiting for the pairing link. You can also check for it under Authorized clients.",
+  "47d5fad3450915fb": "On your phone, open Add environment in Deva Code. Tap Scan QR code if needed. Scan this code, check the address, then tap the checkmark.",
+  "3916cf05eac62501": "Network access is still off. Check the error under Network access and try again.",
+  "e857fcb7e1f31efb": "Join the same trusted Wi-Fi on both devices. Turn on Network access, then create a link. You can skip tunnels and relays.",
+  "53a4749705823a4c": "Network access is on. Join the same trusted Wi-Fi, review permissions, then select Create link. Scan the QR code in Add environment on your phone.",
+  "c991235a2d8c805f": "Your phone must be able to reach this computer. Review permissions, then select Create link. Scan the QR code in Add environment on your phone.",
+  "d8fac20f08201ead": "If you cannot scan, paste the full link in Address. Keep the link private.",
+  "1c9be6f429566930": "Refresh address",
+  "eb54fc384cf9602e": "Turn on Network access",
   "1ecf552066a9867c": ["Send ", ["signal"]],
   "7048eb1a797cac72": [
     "Send ",
@@ -17682,6 +17794,7 @@
   "6d08f0285e2bbf34": "Add folder",
   "b7820a37d8ff1918": "Repositories inside this folder are part of the project as soon as they are there. Add a folder to bring in one from somewhere else.",
   "111a44209dc6e701": "Remove",
+  "41e1630b5989e164": "Checking the pasted text for secrets.",
   "daafb41c2b3c066f": "In workspace file",
   "2c5c798252f91fdc": "Add",
   "38e690267ed6a76e": "Add manual note",
@@ -17974,6 +18087,9 @@
   "1133859d617c8eea": "CLAUDE_CONFIG_DIR path",
   "edc61db5a86061b3": "Auto-compact after",
   "7fd508716da071e1": "Compact idle threads",
+  "d7e59d2aad412087": "Path to the DeepSeek Harness binary.",
+  "a13187e54ab68a1b": "Additional arguments for dsh acp.",
+  "a797691b2ddf64fc": "DeepSeek API key. The host stores this key separately.",
   "5c23fb5b38762b09": "GCP project",
   "fddda8ab066bb6b8": "GCP location",
   "ec1c7c1a84bb3b28": "ACP source",
@@ -19015,6 +19131,7 @@
   "46fbe0afeab4769e": "Roles",
   "6d6a125cfbbad45e": "Governance",
   "2817cd8f9d90912d": "Text generation",
+  "8a9ebf7fadf3f569": "Deterministic",
   "2853fd05d87932f7": "For thread titles and other generated text. Source control has its own setting. Text generators from Providers also appear here.",
   "539e8eba01e1978b": "Reset text generation model to default",
   "05747a6c1e5a21d8": "Text generation model not saved",
@@ -20095,6 +20212,8 @@
   "55085c8aeaaf8a6b": "Subscribe to and read thread, PR, and check events.",
   "82e51b23022c7c0d": "Owner",
   "3091c49599294498": "Fix",
+  "2dff8b3d30034410": "Thread routing",
+  "1d139e56abb28af2": "Suggest a thread or template for a prompt.",
   "4b155ec368397cd9": "Implementation",
   "c88e416e195a76ea": "Research",
   "ea641c1268af4c67": "Ops",
@@ -20795,6 +20914,10 @@
   "cb8537abe04821da": "name icon emoji image checkout remove delete",
   "6a8eb002d70c2a5f": "Default model",
   "467875da50db85b7": "new thread project provider reasoning effort",
+  "bbf6c83defbcd05e": "Routing & decision engine",
+  "a099804af9b7b813": "thread routing mode auto-route suggest cascade deKide Gemini paid tier local LLM endpoint model logprobs API key test connection",
+  "2c91ba61738335ff": "Routing thresholds and safety",
+  "63fc6ec71f52f0e2": "confidence companion scope threshold timeout circuit breaker cooldown calibration",
   "7faaa0f1c83fec5b": "fallback agent provider out of usage new threads",
   "6d8e3d01a4c7a48f": "new thread default runtime mode supervised approvals auto accept edits full access",
   "07b88f0e514ec75b": "Color scheme",
@@ -20894,6 +21017,8 @@
   "44d8a71d6a8af6ff": "release channel stable latest nightly prerelease",
   "d112c744b1894e13": "deva command",
   "53950e7deed2d40e": "cli terminal shell path install command line",
+  "9ce82fb5b20c859b": "Connect my phone",
+  "5ea0d6dd5c841e8e": "pair phone pairing scan QR code create link same Wi-Fi wifi wi fi mobile tablet iPhone iPad iOS Android",
   "91b2507cf21becbe": "Mobile app",
   "70c561c15b71c5fa": "phone tablet iPhone iPad iOS Android QR pairing",
   "85f5f7c3376675f8": "Welcome page",
@@ -20903,6 +21028,7 @@
   "4a235d1b7925d25e": "OTel OTLP telemetry export endpoints logs traces metrics Grafana",
   "ed563ada609c0b4a": "logs traces processes resource history failures spans cpu memory",
   "5201b8c26ff58c79": "keyboard shortcuts hotkeys commands bindings json",
+  "1afae55198102ee2": "DeepSeek Harness dsh",
   "7d8c4fc69eb08bd8": "agents cli codex claude cursor grok fx kiro opencode antigravity google sign in sign out install subscription instances authentication api key models configuration binary path config directory codex_home shadow home endpoint arguments environment variables display name accent color custom favorite hidden auto compact native sessions import resume",
   "c7d523a8080278d1": "Usage providers",
   "5adabd515ad931c3": "usage sources CLIProxyAPI CLI proxy hub quota subscription limits management key add remove",
@@ -21219,6 +21345,92 @@
   "19b5de43dfdebc14": "Tool",
   "058a89453f42c2b1": ["Child of ", ["parent"]],
   "e9b9744cb4396133": "Child thread",
+  "a962846abd7b0dbe": "Comms",
+  "89306fac9ceb1c6e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 2,
+      "d": {
+        "b": {
+          "one": "error",
+          "other": "errors"
+        },
+        "t": "p"
+      }
+    }
+  ],
+  "a65ad03dda72be9a": "All",
+  "edb5d67f360eca44": "Peers",
+  "5ae7fd1fc9c3f5a9": "System",
+  "966725358431907a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 2,
+      "d": {
+        "b": {
+          "one": "peer",
+          "other": "peers"
+        },
+        "t": "p"
+      }
+    },
+    " ",
+    "· ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 4,
+      "d": {
+        "b": {
+          "one": "system event",
+          "other": "system events"
+        },
+        "t": "p"
+      }
+    },
+    " ",
+    "· ",
+    {
+      "i": 5,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "Plural",
+      "i": 6,
+      "d": {
+        "b": {
+          "one": "internal reply",
+          "other": "internal replies"
+        },
+        "t": "p"
+      }
+    }
+  ],
+  "3d4009790fbd4c68": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " new · Show updates"
+  ],
+  "d63629db159f95b8": "No messages in this filter.",
+  "b6095529838a8a99": "Only human messages and replies to you appear in the main chat.",
+  "1233e13d192f04fe": "Peer",
   "51ac9a87c96738cd": [
     [
       "count",
@@ -21885,6 +22097,56 @@
       }
     ]
   ],
+  "80932cf56b913e71": [
+    "via",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "· Depth ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "d367407ed383a4d2": [
+    "via",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "425271c44e1cc867": ["Direct children · ", ["count"]],
+  "624458b7b1724a12": ["Grandchildren & deeper · ", ["count"]],
+  "33695fe45807e6bf": "Some active subagents have not loaded yet.",
+  "1b8dc9e91be7bbb4": "Waiting on another thread",
+  "27acedd8154f75d6": "Child needs attention",
+  "f35624063fce2e2b": "Working here",
+  "5ac06ab38f0d5562": "Waiting on descendants",
+  "b026ee999774771a": "This thread is waiting on another thread to finish.",
+  "757cb2a8b4a9240f": [["total"], " active · ", ["direct"], " direct · ", ["nested"], " nested"],
+  "f5edfa5d0a1d27f4": [["total"], " active"],
+  "6a1359b72c5df881": ["Child needs attention · ", ["direct"], " direct · ", ["nested"], " nested"],
+  "dff3e1f76cede12d": ["Child needs attention · ", ["total"], " active"],
+  "a66d79e57e672e94": ["Working here · ", ["direct"], " direct · ", ["nested"], " nested"],
+  "4b806da91e845678": ["Working here · ", ["total"], " active"],
+  "acef00f9fa0124ca": [
+    "Waiting on descendants · ",
+    ["direct"],
+    " direct · ",
+    ["nested"],
+    " nested"
+  ],
+  "4e1c86e2ebaa4bc0": ["Waiting on descendants · ", ["total"], " active"],
+  "2557415091fd50a4": ["Working · ", ["direct"], " direct · ", ["nested"], " nested"],
+  "04640d790615ca49": ["Working · ", ["total"], " active"],
+  "8478bbdd8924770d": ["Waiting · ", ["direct"], " direct · ", ["nested"], " nested"],
+  "6ced440baf145a2a": ["Waiting · ", ["total"], " active"],
+  "6c446ae8254eb181": ["Working · ", ["compact"]],
+  "75a2bb371eabdb6a": ["Waiting · ", ["compact"]],
   "05067e246fb1c71e": [["title"], " (", ["status"], ")"],
   "7bf80b0f25115d02": "Task",
   "60e714ac123f91fd": ["Child needs you · ", ["count"]],
@@ -23326,6 +23588,8 @@
   "e49e4b1059a2797c": "scroll position anchor jump bottom end last message reply start reading",
   "f2e105ed82b1ed6f": "Loading skipped items…",
   "6b499328e2821246": "Load skipped items",
+  "8b82cff740d95294": "Approaching compaction",
+  "7748c2ceb28c823d": "Compacting context...",
   "8e13d7c081a05ceb": "Edit group",
   "6e2bc642c17e5d14": "Remove icon",
   "69d1141bccec3edb": "Edit group",

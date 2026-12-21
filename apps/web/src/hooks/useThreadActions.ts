@@ -19,6 +19,7 @@ import {
   EnvironmentId,
   type ScopedThreadRef,
   ThreadId,
+  type ThreadSettlePolicy,
   sessionGrantsScope,
 } from "@deva/contracts";
 import { resolveWorktreeCleanup } from "@deva/shared/projectSettings";
@@ -52,7 +53,7 @@ import { readLocalApi } from "../localApi";
 import {
   readDelegatedUnderParent,
   readEnvironmentServerConfigLoaded,
-  readEnvironmentSupportsAutoSettleOptOut,
+  readEnvironmentSupportsSettlePolicy,
   readEnvironmentThreadRefs,
   readProject,
   readProjects,
@@ -160,8 +161,8 @@ function topOfPinnedRunOrderKey(): string | undefined {
   return pinOrderKeyBetween(null, firstKey) ?? undefined;
 }
 
-export class ThreadAutoSettleOptOutUnsupportedError extends Schema.TaggedError<ThreadAutoSettleOptOutUnsupportedError>()(
-  "ThreadAutoSettleOptOutUnsupportedError",
+export class ThreadSettlePolicyUnsupportedError extends Schema.TaggedError<ThreadSettlePolicyUnsupportedError>()(
+  "ThreadSettlePolicyUnsupportedError",
   {
     environmentId: EnvironmentId,
     threadId: ThreadId,
@@ -174,7 +175,7 @@ export class ThreadAutoSettleOptOutUnsupportedError extends Schema.TaggedError<T
   get i18nMessage(): MarkedText {
     return [
       msg(
-        "This environment's server does not support turning auto-settle off per thread yet. Update the server to use it.",
+        "This environment's server does not support per-thread settle policies yet. Update the server to use them.",
       ),
     ];
   }
@@ -370,7 +371,7 @@ export function useThreadActions() {
   const unpinThreadMutation = useOrchestrationCommand(threadEnvironment.unpin, {
     reportFailure: false,
   });
-  const setThreadAutoSettleMutation = useOrchestrationCommand(threadEnvironment.setAutoSettle, {
+  const setThreadSettlePolicyMutation = useOrchestrationCommand(threadEnvironment.setSettlePolicy, {
     reportFailure: false,
   });
   const reorderPinnedThreadMutation = useOrchestrationCommand(threadEnvironment.reorderPin, {
@@ -922,20 +923,23 @@ export function useThreadActions() {
     });
   };
 
-  const setThreadAutoSettle = async (target: ScopedThreadRef, enabled: boolean) => {
-    if (!readEnvironmentSupportsAutoSettleOptOut(target.environmentId)) {
+  const setThreadSettlePolicy = async (
+    target: ScopedThreadRef,
+    settlePolicy: ThreadSettlePolicy,
+  ) => {
+    if (!readEnvironmentSupportsSettlePolicy(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
-          new ThreadAutoSettleOptOutUnsupportedError({
+          new ThreadSettlePolicyUnsupportedError({
             environmentId: target.environmentId,
             threadId: target.threadId,
           }),
         ),
       );
     }
-    return setThreadAutoSettleMutation({
+    return setThreadSettlePolicyMutation({
       environmentId: target.environmentId,
-      input: { threadId: target.threadId, enabled },
+      input: { threadId: target.threadId, settlePolicy },
     });
   };
 
@@ -1260,7 +1264,7 @@ export function useThreadActions() {
     reorderPinnedThread,
     reorderActiveThread,
     markThreadUnread,
-    setThreadAutoSettle,
+    setThreadSettlePolicy,
     turnThreadIntoProject: (target: ScopedThreadRef) =>
       createProjectFromThread({
         environmentId: target.environmentId,

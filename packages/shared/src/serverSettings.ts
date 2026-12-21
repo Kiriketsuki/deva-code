@@ -63,6 +63,7 @@ const TEXT_GENERATION_FALLBACK_DRIVERS = [
   "cursor",
   "muse",
   "pi",
+  "deepseekHarness",
   "opencode",
   "antigravity",
 ].map((driver) => ProviderDriverKind.make(driver));
@@ -420,6 +421,7 @@ export function applyServerSettingsPatch(
     worktreeCleanup: worktreeCleanupPatch,
     // Merged per entry below; its `null` removals must not reach deepMerge.
     usageLimitSources: usageLimitSourcesPatch,
+    decisionEngine,
     textGenerators: textGeneratorsPatch,
     secretProviders: secretProvidersPatch,
     sourceControlHosts: sourceControlHostsPatch,
@@ -666,6 +668,9 @@ export function applyServerSettingsPatch(
           ),
         }
       : {}),
+    ...(decisionEngine === undefined
+      ? {}
+      : { decisionEngine: { ...current.decisionEngine, ...decisionEngine } }),
     ...(textGeneratorsPatch !== undefined
       ? {
           textGenerators: mergeSettingsEntries(

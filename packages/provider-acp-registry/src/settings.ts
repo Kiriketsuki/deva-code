@@ -67,4 +67,8 @@ export const AcpRegistrySettings = makeProviderSettingsSchema(
     order: ["source", "agentId", "commandPath", "authMethodId"],
   },
 );
-export type AcpRegistrySettings = typeof AcpRegistrySettings.Type;
+// Only built-in drivers can opt into escaped Windows shim resolution. JSON settings cannot enable it.
+export const resolveLocalShim = Symbol("resolveLocalShim");
+export type AcpRegistrySettings = typeof AcpRegistrySettings.Type & {
+  readonly [resolveLocalShim]?: true;
+};

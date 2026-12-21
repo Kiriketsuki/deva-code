@@ -1,3 +1,5 @@
+import * as RouteRepository from "../decision/RouteRepository.ts";
+import * as DecisionEngineService from "../decision/DecisionEngineService.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -306,6 +308,7 @@ const layerPeersAndHandoff = Layer.mergeAll(
 
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(DecisionEngineService.layer.pipe(Layer.provide(RouteRepository.layerUnknown))),
   Layer.provide(PullRequestSyncReactor.layer),
   Layer.provide(layerPeersAndHandoff),
 );
@@ -338,6 +341,15 @@ const codexAdditionalContext = () =>
     .join("");
 
 it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
+  it.effect("offers deva_route only for the calling thread's project", () =>
+    Effect.gen(function* () {
+      const mcp = yield* McpServer.McpServer;
+      const route = mcp.tools.find(({ tool }) => tool.name === "deva_route")?.tool;
+      expect(route?.inputSchema.properties).not.toHaveProperty("projectId");
+      expect(route?.description).toContain("calling thread's project");
+    }),
+  );
+
   // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
   it.effect(
     "only deva_background_wait, request_secret, and send_to_user ask Claude Code to load them up front",

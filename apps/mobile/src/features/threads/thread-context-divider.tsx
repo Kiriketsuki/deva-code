@@ -1,15 +1,16 @@
-import { useGT } from "gt-react-native";
+import { compactionPresentation } from "./compactionPresentation";
+import type { OrchestrationV2TurnItem } from "@deva/contracts";
+import { useState } from "react";
+import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { Pressable, View, type ColorValue } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
-import { ShimmeringWorkContent } from "./thread-work-log";
 
 export function ThreadContextDivider(props: {
   label: string;
   icon?: AppSymbolName;
   iconColor: ColorValue;
-  active?: boolean;
   failed?: boolean;
   children?: ReactNode;
 }) {
@@ -22,31 +23,77 @@ export function ThreadContextDivider(props: {
           {props.icon ? (
             <SymbolView name={props.icon} size={12} tintColor={props.iconColor} type="monochrome" />
           ) : null}
-          {props.active ? (
-            <ShimmeringWorkContent
-              className="flex-none"
-              textClassName="font-t3-medium"
-              compact
-              icon="brain"
-              iconSubtleColor={props.iconColor}
-              label={props.label}
-              showIcon={false}
-            />
-          ) : (
-            <Text
-              className={
-                props.failed
-                  ? "shrink font-t3-medium text-xs text-danger-foreground"
-                  : "shrink font-t3-medium text-xs text-foreground-muted"
-              }
-            >
-              {props.label}
-            </Text>
-          )}
+          <Text
+            className={
+              props.failed
+                ? "shrink font-t3-medium text-xs text-danger-foreground"
+                : "shrink font-t3-medium text-xs text-foreground-muted"
+            }
+          >
+            {props.label}
+          </Text>
         </View>
         {props.children}
       </View>
       <View className="h-px min-w-4 flex-1 bg-separator" />
+    </View>
+  );
+}
+
+export function CompactionDivider(props: {
+  item: Extract<OrchestrationV2TurnItem, { type: "compaction" }>;
+  label: string;
+  title: string | undefined;
+  compacting: string | undefined;
+  active: boolean;
+  iconColor: ColorValue;
+  locale: string;
+}) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  const { label, failed, summary, tokens, expandable } = compactionPresentation(
+    props,
+    useMessages(),
+  );
+  const divider = (
+    <ThreadContextDivider
+      label={label}
+      icon={failed ? "exclamationmark.circle" : "arrow.down.right.and.arrow.up.left"}
+      iconColor={props.iconColor}
+      failed={failed}
+    >
+      {expandable ? (
+        <SymbolView
+          name={expanded ? "chevron.down" : "chevron.right"}
+          size={10}
+          tintColor={props.iconColor}
+        />
+      ) : null}
+    </ThreadContextDivider>
+  );
+  if (!expandable) return divider;
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityState={{ expanded }}
+        onPress={() => setExpanded(!expanded)}
+      >
+        {divider}
+      </Pressable>
+      {expanded ? (
+        <View className="mb-3 gap-2 px-4">
+          {tokens ? (
+            <Text className="text-center text-xs text-foreground-muted">{gt`${{ before: tokens.before }} → ${{ after: tokens.after }} tokens`}</Text>
+          ) : null}
+          {summary ? (
+            <Text selectable className="text-sm text-foreground">
+              {summary}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }

@@ -41,6 +41,11 @@ export const PROVIDER_PRESENTATION = {
     color: "#8c7bd1",
     driverKind: ProviderDriverKind.make("antigravity"),
   },
+  deepseekHarness: {
+    label: PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("deepseekHarness")]!,
+    color: "#4d6bfe",
+    driverKind: ProviderDriverKind.make("deepseekHarness"),
+  },
   pi: {
     label: "Pi",
     color: "#4d9f8a",

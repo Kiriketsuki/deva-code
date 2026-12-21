@@ -2,6 +2,7 @@ import type { ExpoConfig } from "expo/config";
 
 import { BRAND_ASSET_PATHS } from "../../scripts/lib/brand-assets.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
+import { APP_SCHEMES } from "./src/lib/appSchemes.ts";
 
 type AppVariant = "development" | "preview" | "production";
 
@@ -80,21 +81,18 @@ const RELEASE_ASSETS = {
 const VARIANT_CONFIG = {
   development: {
     appName: "Deva Code Dev",
-    scheme: "t3code-dev",
     iosBundleIdentifier: "dev.kiriketsuki.devacode.dev",
     androidPackage: "dev.kiriketsuki.devacode.dev",
     assets: DEVELOPMENT_ASSETS,
   },
   preview: {
     appName: "Deva Code Preview",
-    scheme: "t3code-preview",
     iosBundleIdentifier: "dev.kiriketsuki.devacode.preview",
     androidPackage: "dev.kiriketsuki.devacode.preview",
     assets: PREVIEW_ASSETS,
   },
   production: {
     appName: "Deva Code",
-    scheme: "t3code",
     iosBundleIdentifier: "dev.kiriketsuki.devacode",
     androidPackage: "dev.kiriketsuki.devacode",
     assets: RELEASE_ASSETS,
@@ -268,7 +266,7 @@ const config: ExpoConfig = {
   name: variant.appName,
   slug: "deva-code",
   platforms: ["ios", "android"],
-  scheme: variant.scheme,
+  scheme: [...APP_SCHEMES[APP_VARIANT]],
   version: repoEnv.DEVA_MOBILE_VERSION ?? "0.2.7-b",
   runtimeVersion: {
     // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.

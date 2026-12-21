@@ -1,3 +1,7 @@
+import {
+  compactionMarkersByRow,
+  type CompactionApproachMarker,
+} from "@deva/client-runtime/state/compaction-proximity";
 import * as DateTime from "effect/DateTime";
 import { type M, mSource, msg, plural, part } from "gt-react";
 import {
@@ -592,7 +596,40 @@ function timelineEntryHistoryOrdinal(entry: TimelineEntry | undefined): number |
   return entry?.historyOrdinal;
 }
 
+export function compactionAwaitingRow(rows: readonly MessagesTimelineRow[], isCompacting: boolean) {
+  return (
+    isCompacting &&
+    !rows.some(
+      (row) =>
+        (row.kind === "context-compaction" && row.active) ||
+        (row.kind === "working" && row.compactingLabel !== undefined),
+    )
+  );
+}
+
+export function insertCompactionApproachRows(
+  rows: MessagesTimelineRow[],
+  markers?: readonly CompactionApproachMarker[],
+) {
+  if (!markers?.length) return rows;
+  const anchors = compactionMarkersByRow(rows, markers, timelineRowHistoryEndOrdinal);
+  if (!anchors.size) return rows;
+  const result: MessagesTimelineRow[] = [];
+  for (const [index, row] of rows.entries()) {
+    result.push(row);
+    const marker = anchors.get(index);
+    if (marker)
+      result.push({
+        kind: "approaching-compaction",
+        id: `approaching-compaction:${marker.turnId}`,
+        createdAt: marker.createdAt,
+      });
+  }
+  return result;
+}
+
 type MessagesTimelineRowContent =
+  | { kind: "approaching-compaction"; id: string; createdAt: string }
   | {
       kind: "worktree-setup";
       id: string;
@@ -625,7 +662,7 @@ type MessagesTimelineRowContent =
       id: string;
       createdAt: string | null;
       /** A running compaction owns the working row, so its divider appears only once it ends. */
-      compacting?: true;
+      compactingLabel?: string;
     }
   | {
       kind: "thinking";
@@ -684,6 +721,7 @@ type MessagesTimelineRowContent =
       id: string;
       createdAt: string;
       label: string;
+      summary?: string;
       tokenCounts: ReturnType<typeof contextCompactionTokenCounts>;
       active: boolean;
       /** Replaces "Context compacted" when T3 Code compacted without being asked. */
@@ -2283,6 +2321,8 @@ export function deriveMessagesTimelineRows(
     const age = resumeCompactionAgeByEntryId.get(entryId);
     return age ? resolve(msg`Context compacted after ${{ age }} idle`) : undefined;
   };
+  const compactingLabel = (reason: OrchestrationV2IdleCompaction | undefined) =>
+    resolve(reason ? IDLE_COMPACTING_LABELS[reason] : msg("Compacting context..."));
   const activeCompactionEntry = timelineEntries.find(
     (entry): entry is Extract<TimelineEntry, { kind: "work" }> =>
       timelineEntryIsCompaction(entry) &&
@@ -2339,7 +2379,9 @@ export function deriveMessagesTimelineRows(
         (compactsOnReturn ? undefined : resumeCompactionEntry?.entry.createdAt) ??
         input.activeTurnStartedAt ??
         null,
-      ...(activeCompactionRunId !== null ? { compacting: true as const } : {}),
+      ...(activeCompactionRunId !== null
+        ? { compactingLabel: compactingLabel(compactionRuns.get(activeCompactionRunId)) }
+        : {}),
     });
   };
   let hasActivityRow = false;
@@ -2487,11 +2529,11 @@ export function deriveMessagesTimelineRows(
         historyEndOrdinal: timelineEntryHistoryOrdinal(timelineEntry),
         ...(title ? { title } : {}),
         ...(compacted ? { compacted: true } : {}),
+        ...(compacted && compaction.summary?.trim() ? { summary: compaction.summary.trim() } : {}),
         ...(failed ? { failed: true } : {}),
         ...(failure ? { failure } : {}),
         createdAt: timelineEntry.createdAt,
-        label:
-          active && reason ? resolve(IDLE_COMPACTING_LABELS[reason]) : timelineEntry.entry.label,
+        label: active ? compactingLabel(reason) : timelineEntry.entry.label,
         tokenCounts:
           compaction?.type === "compaction"
             ? contextCompactionTokenCounts(compaction, input.locale)
@@ -2778,11 +2820,7 @@ export function deriveMessagesTimelineRows(
           id: `compaction:${compactionRunId}`,
           historyEndOrdinal: timelineEntryHistoryOrdinal(timelineEntry),
           createdAt: timelineEntry.createdAt,
-          label: pending
-            ? reason
-              ? resolve(IDLE_COMPACTING_LABELS[reason])
-              : resolve(msg("Compacting context"))
-            : resolve(msg("Context compaction")),
+          label: pending ? compactingLabel(reason) : resolve(msg("Context compaction")),
           tokenCounts: null,
           active: pending,
         });
@@ -3294,7 +3332,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
     case "working":
       return (
         a.createdAt === (b as typeof a).createdAt &&
-        a.compacting === (b as typeof a).compacting &&
+        a.compactingLabel === (b as typeof a).compactingLabel &&
         shallow(a.agents, (b as typeof a).agents)
       );
     case "thinking": {
@@ -3337,11 +3375,17 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       );
     }
 
+    case "approaching-compaction":
+      return a.createdAt === b.createdAt;
     case "context-compaction": {
       const bc = b as typeof a;
       return (
         a.createdAt === bc.createdAt &&
         a.label === bc.label &&
+        a.summary === bc.summary &&
+        a.compacted === bc.compacted &&
+        a.tokenCounts?.before === bc.tokenCounts?.before &&
+        a.tokenCounts?.after === bc.tokenCounts?.after &&
         a.active === bc.active &&
         a.title === bc.title &&
         a.failed === bc.failed &&

@@ -22,18 +22,13 @@ interface Project {
   readonly files: ReadonlyArray<readonly [string, ReadonlyArray<string>]>;
 }
 
-// Each tsconfig needs its own program. The programs share parsed and bound
-// files (Effect's and Node's declarations) through one registry, as the
-// language service does. Without it, building 17 programs took about 13 s.
-const registry = ts.createDocumentRegistry();
-
 // Repo-relative with "/" on every platform.
 const repoPath = (cwd: string, file: string) =>
   NodePath.relative(cwd, NodePath.resolve(cwd, file)).split(NodePath.sep).join("/");
 
 // Returns each file with those of its names that are Effect schemas, and every
 // file outside node_modules that the type check loaded to decide it.
-function findSchemas({ cwd, configPath, files }: Project) {
+function findSchemas({ cwd, configPath, files }: Project, registry: ts.DocumentRegistry) {
   const config = configPath
     ? ts.getParsedCommandLineOfConfigFile(
         configPath,
@@ -60,8 +55,13 @@ function findSchemas({ cwd, configPath, files }: Project) {
     noEmit: true,
   };
   const host = ts.createCompilerHost(options);
+  const load = host.getSourceFile;
   const key = registry.getKeyForCompilationSettings(options);
   host.getSourceFile = (fileName, languageVersionOrOptions) => {
+    // Share library declarations only. Project ASTs and the checker die with this call.
+    if (!fileName.includes("/node_modules/") || !/\.d\.[cm]?ts$/.test(fileName)) {
+      return load(fileName, languageVersionOrOptions);
+    }
     const text = host.readFile(fileName);
     if (text === undefined) return undefined;
     return registry.acquireDocumentWithKey(
@@ -115,15 +115,19 @@ function findSchemas({ cwd, configPath, files }: Project) {
   return { sources, files: checked };
 }
 
-// The preprocessor loads this file again as each worker.
-if (!NodeWorkerThreads.isMainThread) {
-  const projects: ReadonlyArray<Project> = NodeWorkerThreads.workerData;
-  NodeWorkerThreads.parentPort?.postMessage(projects.map(findSchemas));
+function checkBatch(projects: ReadonlyArray<Project>) {
+  const registry = ts.createDocumentRegistry();
+  return projects.map((project) => findSchemas(project, registry));
 }
 
-// Three workers measured fastest. Each one parses Effect again, so more
-// workers cost more than they save.
-const WORKERS = Math.min(3, NodeOS.availableParallelism());
+if (!NodeWorkerThreads.isMainThread && NodeWorkerThreads.workerData?.knipProjects) {
+  NodeWorkerThreads.parentPort?.postMessage(checkBatch(NodeWorkerThreads.workerData.knipProjects));
+}
+
+export function knipWorkerCount(value: string | undefined, cores = NodeOS.availableParallelism()) {
+  const count = Number(value);
+  return Number.isSafeInteger(count) && count > 0 ? Math.min(count, cores) : 1;
+}
 
 // knip-check.ts passes these; plain `knip` passes none and runs uncached.
 const PreprocessorOptions = Schema.Struct({
@@ -158,24 +162,27 @@ const EXPORT_CATEGORIES = [
   "duplicates",
 ] as const;
 
-const checkProjects = (
+const checkProjects = async (
   cwd: string,
   projects: Map<string | undefined, Map<string, Set<string>>>,
 ) => {
   // Deal the projects out largest first so the workers get similar shares.
-  const shares = Array.from({ length: WORKERS }, (): Array<Project> => []);
+  const count = Math.min(projects.size, knipWorkerCount(process.env.DEVA_KNIP_WORKERS));
+  const shares = Array.from({ length: count }, (): Array<Project> => []);
   [...projects]
     .sort(([, a], [, b]) => b.size - a.size)
     .forEach(([configPath, files], index) => {
-      shares[index % WORKERS]!.push({
+      shares[index % count]!.push({
         cwd,
         configPath,
         files: [...files].map(([file, names]) => [file, [...names]]),
       });
     });
-  const workers = shares
-    .filter((share) => share.length > 0)
-    .map((share) => new NodeWorkerThreads.Worker(new URL(import.meta.url), { workerData: share }));
+  if (count === 1) return checkBatch(shares[0]!);
+  const workers = shares.map(
+    (knipProjects) =>
+      new NodeWorkerThreads.Worker(new URL(import.meta.url), { workerData: { knipProjects } }),
+  );
   return Promise.all(
     workers.map(
       (worker) =>

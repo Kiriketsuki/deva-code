@@ -27,6 +27,7 @@ import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
 import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
+import { DecisionEngineSettings, DecisionEngineSettingsPatch } from "./decisionEngine.ts";
 import { containsSecretReference, SettingsSecretValue } from "./settingsSecretValue.ts";
 import {
   EnvironmentMachineKind,
@@ -1626,6 +1627,7 @@ export const ServerSettings = Schema.Struct({
   usageLimitSources: Schema.Record(UsageLimitSourceId, UsageLimitSourceConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  decisionEngine: DecisionEngineSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   textGenerators: Schema.Record(ProviderInstanceId, TextGeneratorConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -1713,6 +1715,7 @@ const ENCODED_DEFAULT_SERVER_SETTINGS = encodeServerSettingsJson(
 ) as Readonly<Record<string, unknown>>;
 
 const SPARSE_NESTED_SETTINGS_KEYS: ReadonlySet<string> = new Set([
+  "decisionEngine",
   "storageCleanup",
   "observability",
   "sourceControlWritingStyle",
@@ -1947,8 +1950,8 @@ export const providerInstanceConfigEnabledFlag = (config: unknown): boolean | un
 
 // Must match each driver's enabled decoding default.
 const DEFAULT_DISABLED_PROVIDER_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set(
-  ["cursor", "fx", "kiro", "muse", "pi", "opencode", "antigravity"].map((driver) =>
-    ProviderDriverKind.make(driver),
+  ["cursor", "fx", "kiro", "muse", "pi", "deepseekHarness", "opencode", "antigravity"].map(
+    (driver) => ProviderDriverKind.make(driver),
   ),
 );
 
@@ -2364,6 +2367,7 @@ export const ServerSettingsPatch = Schema.Struct({
   usageLimitSources: Schema.optionalKey(
     Schema.Record(UsageLimitSourceId, Schema.NullOr(UsageLimitSourceConfig)),
   ),
+  decisionEngine: Schema.optionalKey(DecisionEngineSettingsPatch),
   // Merge per entry like usageLimitSources; null removes an entry.
   textGenerators: Schema.optionalKey(
     Schema.Record(
@@ -2441,7 +2445,25 @@ export function requiredScopesForServerSettingsPatch(
   let changesAccess = false;
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue;
-    if (key === "requireConnectDeviceApproval" || key === "enablePreviewTunnel") {
+    if (key === "decisionEngine") {
+      for (const [field, change] of Object.entries(patch.decisionEngine ?? {})) {
+        if (change === undefined) continue;
+        if (
+          [
+            "mode",
+            "confidenceThreshold",
+            "scopeThreshold",
+            "timeoutMs",
+            "cooldownSeconds",
+            "deterministicRules",
+          ].includes(field)
+        ) {
+          changesSettings = true;
+        } else {
+          changesProviders = true;
+        }
+      }
+    } else if (key === "requireConnectDeviceApproval" || key === "enablePreviewTunnel") {
       changesAccess = true;
     } else if (
       key === "providers" ||

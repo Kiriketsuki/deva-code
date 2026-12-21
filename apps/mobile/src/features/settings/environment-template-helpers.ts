@@ -37,12 +37,14 @@ export const PROVIDER_SUPPRESSION_ORDER = [
   "claudeAgent",
   "codex",
   "pi",
+  "deepseekHarness",
   "opencode",
   "antigravity",
   "acpRegistry",
 ] as const satisfies ReadonlyArray<keyof typeof PROVIDER_TEMPLATE_SUPPRESSION_MATRIX>;
 
 export const HIERARCHY_ROLE_LABELS: Readonly<Record<ThreadHierarchyRole, string | Msg>> = {
+  answerer: msg("Answerer"),
   owner: msg("Owner"),
   orch: msg("Orchestrator"),
   build: msg("Build"),
@@ -94,6 +96,7 @@ export const DEVA_TOOLKIT_LABELS: Readonly<Record<DevaToolkitId, string | Msg>> 
   message: msg({ context: "Deva toolkit name" })`User message`,
   skills: msg({ context: "Deva toolkit name" })`Skills`,
   memory: msg({ context: "Deva toolkit name" })`Kioku memory`,
+  routing: msg({ context: "Deva toolkit name" })`Thread routing`,
   events: msg({ context: "Deva toolkit name" })`Event bus`,
 };
 

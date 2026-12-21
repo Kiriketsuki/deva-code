@@ -509,11 +509,12 @@ export class GovernanceOperationError extends Schema.TaggedError<GovernanceOpera
   "GovernanceOperationError",
   {
     operation: Schema.String,
+    detail: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
-    return `The governance operation ${this.operation} failed.`;
+    return `The governance operation ${this.operation} failed.${this.detail ? ` ${this.detail}` : ""}`;
   }
 }
 

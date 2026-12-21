@@ -211,6 +211,7 @@ import { pendingThreadCreationMessage } from "../../state/pending-thread-creatio
 import {
   useQuietThreadStructure,
   useQuietVisibleTurnItems,
+  useThreadHistory,
   useTimelineVisibleTurnItems,
 } from "../../state/use-thread-detail";
 import {
@@ -250,7 +251,7 @@ import {
 } from "./ThreadComposer";
 import { GovernanceMergeApprovalCard } from "./GovernanceMergeApprovalCard";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
-import { ThreadFeed, type ThreadFeedHistoryControls } from "./ThreadFeed";
+import { ThreadFeed, type ThreadFeedProps, type ThreadFeedHistoryControls } from "./ThreadFeed";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
 import { useThreadHasSubagents, useThreadTurnSubagents } from "./ThreadAgentsSheet";
 import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
@@ -259,6 +260,8 @@ import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
+import { partitionThreadCommsTurnItems } from "@deva/client-runtime/thread-comms";
+import { ThreadCommsPill, useWorkflowOpeningMessageId } from "./ThreadCommsSheet";
 import type { OrchestrationV2ProviderSession, ThreadToolOverrides } from "@deva/contracts";
 import { threadOpens } from "../../state/threadOpens";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
@@ -305,6 +308,8 @@ export interface ThreadDetailScreenProps {
   readonly extensionStatuses?: NonNullable<OrchestrationV2ProviderSession["extensionStatuses"]>;
   readonly isCompacting: boolean;
   /** Set while the next send compacts the thread first. */
+  readonly approachMarkers?: ThreadFeedProps["approachMarkers"];
+  readonly compactionProximity?: ThreadComposerProps["compactionProximity"];
   readonly compactBeforeSend?: ThreadComposerProps["compactBeforeSend"];
   readonly creationState:
     | {
@@ -501,7 +506,14 @@ function ThreadTimelineFeed(
     !projectedMessages?.some((message) => message.id === pendingCreationMessage.messageId)
       ? [pendingThreadCreationMessage(pendingCreationMessage)]
       : [];
-  const baseFeed = buildThreadFeed(timelineVisibleTurnItems, {
+  const workflowOpeningMessageId = useWorkflowOpeningMessageId(feedProps.detailRef);
+  const { hasMoreHistory } = useThreadHistory(feedProps.detailRef);
+  const { conversationItems } = partitionThreadCommsTurnItems(timelineVisibleTurnItems, {
+    hasMoreHistory,
+    currentThreadId: feedProps.threadId,
+    workflowOpeningMessageId,
+  });
+  const baseFeed = buildThreadFeed(conversationItems, {
     anchoredMessages: pendingCreation,
     attempts: structure?.projection.attempts,
     nodes: structure?.projection.nodes,
@@ -1122,10 +1134,10 @@ function ThreadDetailBody(
     if (!target) Dialog.alert(messages(FORK_UNAVAILABLE));
     else if (consumeCommand()) fork(target);
   };
-  const freshSessionAvailable =
-    canRunThreadCommand &&
+  const supportsFreshSession =
     props.selectedThread.latestRun != null &&
     props.serverConfig?.environment.capabilities.freshContext === true;
+  const freshSessionAvailable = canRunThreadCommand && supportsFreshSession;
   const hasCompactableConversation =
     (selectedThreadFeed !== undefined
       ? selectedThreadFeed.some(
@@ -1158,6 +1170,12 @@ function ThreadDetailBody(
     props.selectedThread.environmentId,
     props.selectedThread.id,
   );
+  const canCompactNow =
+    canRunThreadCommand &&
+    supportsFreshSession &&
+    hasCompactableConversation &&
+    handheldCompactionSession === null &&
+    !props.isCompacting;
   const handheldCompactionHiddenComposer =
     handheldCompactionClosesComposer(handheldCompactionSession);
   const composerSlotHidden =
@@ -1742,6 +1760,7 @@ function ThreadDetailBody(
   };
 
   const feedProps = {
+    approachMarkers: props.approachMarkers,
     toolCallVisibility,
     windowsHost: props.serverConfig?.environment.platform.os === "windows",
     environmentId: props.environmentId,
@@ -2157,6 +2176,12 @@ function ThreadDetailBody(
                 </View>
 
                 <View style={composerSlotHidden ? { display: "none" } : undefined}>
+                  {props.selectedThreadDetailRef ? (
+                    <ThreadCommsPill
+                      key={selectedThreadKey}
+                      detailRef={props.selectedThreadDetailRef}
+                    />
+                  ) : null}
                   {isProviderSubagent ? (
                     <View
                       className="self-center px-3 pt-1.5"
@@ -2235,6 +2260,8 @@ function ThreadDetailBody(
                         threadToolOverrides={props.threadToolOverrides}
                         onPinDraftSkill={props.draftMode?.onPinSkill}
                         disableKeepJitSkill={!props.draftMode && props.creationState !== null}
+                        compactionProximity={props.compactionProximity}
+                        canCompactNow={canCompactNow}
                         compactBeforeSend={props.compactBeforeSend ?? null}
                         hasCompactableConversation={
                           hasCompactableConversation && !props.isCompacting

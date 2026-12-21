@@ -657,6 +657,7 @@ describe("GitHubSourceControlProvider writes", () => {
               ? restResponse({ login: "me" })
               : restResponse({
                   full_name: "me/notes",
+                  visibility: "public",
                   html_url: `https://${input.host}/me/notes`,
                   ssh_url: `git@${input.host}:me/notes.git`,
                 });
@@ -671,6 +672,7 @@ describe("GitHubSourceControlProvider writes", () => {
 
       assert.deepStrictEqual(urls, {
         nameWithOwner: "me/notes",
+        visibility: "public",
         url: "https://code.example.test/me/notes",
         sshUrl: "git@code.example.test:me/notes.git",
       });

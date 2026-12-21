@@ -311,8 +311,6 @@ describe("runMigrations", () => {
   it.effect("adds the handheld compaction sessions table at 169", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 169);
-      assert.deepStrictEqual(migrationManifest.at(-1), [169, "HandheldCompaction"]);
       const handheldTable = sql<{ readonly name: string }>`
         SELECT name FROM sqlite_master
         WHERE name IN (
@@ -323,7 +321,7 @@ describe("runMigrations", () => {
       `;
       yield* runMigrations({ toMigrationInclusive: 168 });
       assert.deepStrictEqual(yield* handheldTable, []);
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 169 });
       assert.deepStrictEqual(
         (yield* handheldTable).map((row) => row.name),
         ["handheld_compaction_sessions", "idx_handheld_compaction_sessions_paused_updated"],
@@ -334,6 +332,30 @@ describe("runMigrations", () => {
       assert.deepStrictEqual(
         columns.map((row) => row.name),
         ["thread_id", "status", "paused", "updated_at", "payload_json"],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("adds the decision log and its indexes at 171", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 171);
+      assert.deepStrictEqual(migrationManifest.at(-1), [171, "DecisionEngine"]);
+      const objects = sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE tbl_name = 'decision_engine_log'
+          AND name NOT LIKE 'sqlite_%' ORDER BY name
+      `;
+      yield* runMigrations({ toMigrationInclusive: 169 });
+      assert.deepStrictEqual(yield* objects, []);
+      yield* runMigrations();
+      assert.deepStrictEqual(
+        (yield* objects).map((row) => row.name),
+        [
+          "decision_engine_log",
+          "decision_engine_log_created_at_idx",
+          "decision_engine_log_outcome_idx",
+          "decision_engine_log_project_id_idx",
+        ],
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

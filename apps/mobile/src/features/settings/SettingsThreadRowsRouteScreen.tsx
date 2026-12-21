@@ -89,12 +89,12 @@ function useSampleChipContent(): ThreadRowItemContent {
     title,
     titleClassName: "text-base font-t3-medium text-foreground",
     project: {
-      title: "t3code",
-      projectIcon: { kind: "monogram", text: "T3", color: "blue" },
+      title: "deva-code",
+      projectIcon: { kind: "monogram", text: "DC", color: "blue" },
       workspaceRoot: null,
       faviconPath: null,
     },
-    branch: "t3/mobile-workflows",
+    branch: "deva/mobile-workflows",
     isWorktree: true,
     issues: [{ displayKey: "#41" }, { displayKey: "#42" }],
     pr: presentThreadPr(
@@ -413,12 +413,12 @@ export function SettingsThreadRowsRouteScreen() {
                   onArchiveThread={noop}
                   onPinThread={noop}
                   onUnpinThread={noop}
-                  onSetThreadAutoSettle={noop}
+                  onSetThreadSettlePolicy={noop}
                   settlementSupported={false}
                   snoozeSupported={false}
                   snoozePresets={undefined}
                   pinningSupported={false}
-                  autoSettleOptOutSupported={false}
+                  settlePolicySupported={false}
                   titleRegenerationSupported={false}
                   canOperateThread={false}
                   triageOnly={false}

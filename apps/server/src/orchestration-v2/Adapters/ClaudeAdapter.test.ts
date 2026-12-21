@@ -2218,6 +2218,77 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("enforces Answerer tools in canUseTool and the all-tool PreToolUse hook", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "claude-answerer-" });
+      const cwd = NodePath.join(root, "work");
+      yield* fs.makeDirectory(cwd);
+      yield* fs.writeFileString(NodePath.join(cwd, "inside"), "local");
+      const sibling = NodePath.join(root, "sibling");
+      yield* fs.makeDirectory(sibling);
+      yield* fs.writeFileString(NodePath.join(sibling, "outside"), "private");
+      const link = NodePath.join(cwd, "link");
+      yield* Effect.promise(() => NodeFS.promises.symlink(sibling, link, "junction"));
+      const h = yield* makeClaudeHarness({
+        runtimePolicy: {
+          cwd,
+          governanceReadOnly: true,
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+          sandboxPolicy: { type: "readOnly", networkAccess: false },
+          approvalPolicy: "never",
+        },
+      });
+      yield* h.startTurn("Inspect the worktree.");
+      const matcher = h.claude.latestOptions()?.hooks?.PreToolUse?.[0];
+      assert.equal(matcher?.matcher, ".*");
+      const hook = matcher?.hooks[0];
+      assert.isDefined(hook);
+      for (const [toolName, toolInput, expected] of [
+        ["Bash", { command: "git status" }, "allow"],
+        ["Bash", { command: "git diff ^--output=x" }, "deny"],
+        ["Agent", {}, "deny"],
+        ["Task", {}, "deny"],
+        ["mcp__deva-code__deva_thread_read", {}, "allow"],
+        ["mcp__deva-code__deva_thread_send", {}, "allow"],
+        ["mcp__other-server__x", {}, "deny"],
+        ["Write", {}, "deny"],
+        ["Edit", {}, "deny"],
+        ["Read", { file_path: "inside" }, "allow"],
+        ["Read", { file_path: "../sibling/outside" }, "deny"],
+        ["Read", { file_path: "missing" }, "deny"],
+        ["Read", { file_path: "link/outside" }, "deny"],
+        ["Glob", { pattern: "**/*" }, "allow"],
+        ["Glob", { path: root, pattern: "*" }, "deny"],
+        ["Grep", { path: cwd, pattern: "local" }, "allow"],
+        ["Grep", { path: "link", pattern: "private" }, "deny"],
+      ] as const) {
+        const result = yield* h.claude.requestToolPermission({ toolName, toolInput });
+        assert.equal(result?.behavior, expected, toolName);
+        const output = yield* Effect.promise((signal) =>
+          hook(
+            {
+              hook_event_name: "PreToolUse",
+              session_id: NATIVE_SESSION,
+              transcript_path: "/tmp/transcript.jsonl",
+              cwd: root,
+              tool_name: toolName,
+              tool_input: toolInput,
+              tool_use_id: "test-tool",
+            },
+            undefined,
+            { signal },
+          ),
+        );
+        const details = "hookSpecificOutput" in output ? output.hookSpecificOutput : undefined;
+        const decision =
+          details?.hookEventName === "PreToolUse" ? details.permissionDecision : undefined;
+        assert.equal(decision, expected === "deny" ? "deny" : undefined, toolName);
+      }
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect(
     "returns approval feedback to requesting tool (incl. subagent) without sending a parent prompt",
     () =>
