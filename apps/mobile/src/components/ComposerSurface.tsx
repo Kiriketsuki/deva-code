@@ -29,6 +29,7 @@ import { MOBILE_TYPOGRAPHY } from "../lib/typography";
 import { useUniwindTheme } from "../lib/useUniwindTheme";
 import { DEFAULT_MOBILE_THEME_ID } from "../lib/mobileTheme";
 import { CHRYSAKI_BORDER } from "../lib/chrysaki";
+import { GlassSurface } from "./ui/GlassSurface";
 
 // A long model name truncates before it can squeeze the one-line draft.
 export const INLINE_EDITOR_MIN_WIDTH = "40%";
@@ -169,31 +170,66 @@ export const COMPOSER_TRANSITION_DURATION_MS = 220;
 
 export function ComposerSurface(props: {
   readonly children: ReactNode;
-  readonly paddingVertical: number;
+  readonly chrome: Pick<
+    ReturnType<typeof useComposerChrome>,
+    "paddingVertical" | "usesLargeControls"
+  >;
   readonly tone?: "warning";
 }) {
-  const { themeId, mobileLook } = useAppearancePreferences();
+  const { themeId, themeVariables, mobileLook } = useAppearancePreferences();
+  const { paddingVertical, usesLargeControls } = props.chrome;
+  const warning = props.tone === "warning";
+  if (themeId !== DEFAULT_MOBILE_THEME_ID) {
+    const borderRadius = usesLargeControls ? 31 : 27;
+    return (
+      <View
+        className={
+          Platform.OS === "android"
+            ? undefined
+            : "shadow-[0_6px_28px] shadow-adaptive-black-a15-a35"
+        }
+        style={{ borderRadius, borderCurve: "circular", overflow: "hidden" }}
+      >
+        <GlassSurface
+          chrome="none"
+          fallbackColor={themeVariables["--color-composer-surface"]}
+          fallbackClassName="border border-composer-border"
+          glassEffectStyle="regular"
+          pointerEvents="none"
+          tintColor="transparent"
+          style={{ position: "absolute", inset: 0, borderRadius, borderCurve: "circular" }}
+        >
+          {null}
+        </GlassSurface>
+        <View
+          collapsable={false}
+          className={warning ? "bg-warning" : undefined}
+          style={{ borderRadius, borderCurve: "circular", overflow: "hidden", paddingVertical }}
+        >
+          {props.children}
+        </View>
+      </View>
+    );
+  }
   const atlas = mobileLook === "atlas";
   const radius = atlas ? 22 : 15;
-  const warning = props.tone === "warning";
-  const rim = !warning && themeId === DEFAULT_MOBILE_THEME_ID;
   return (
     <View
       className={warning ? "bg-warning-border" : "bg-border"}
       style={{
         borderRadius: radius,
         overflow: "hidden",
-        experimental_backgroundImage: rim
-          ? CHRYSAKI_BORDER[atlas ? "atlas" : "dispatch"]
-          : undefined,
+        experimental_backgroundImage: warning
+          ? undefined
+          : CHRYSAKI_BORDER[atlas ? "atlas" : "dispatch"],
       }}
     >
       <View
-        className={warning ? "bg-warning" : rim ? "bg-card" : "bg-grouped-card"}
+        className={warning ? "bg-warning" : "bg-card"}
         style={{
           borderRadius: radius - 1,
           margin: 1,
-          paddingVertical: props.paddingVertical,
+          paddingVertical,
           overflow: "hidden",
         }}
       >

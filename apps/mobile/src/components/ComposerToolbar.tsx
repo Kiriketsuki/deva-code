@@ -18,6 +18,7 @@ import Svg, { Path } from "react-native-svg";
 
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { cn } from "../lib/cn";
+import { DEFAULT_MOBILE_THEME_ID } from "../lib/mobileTheme";
 import { AppText as Text } from "./ui/AppText";
 import { SymbolView } from "./ui/AppSymbol";
 import { useAndroidControlSizing } from "./ui/useAndroidControlSizing";
@@ -298,8 +299,9 @@ export function ComposerActionButton(props: {
   readonly onTouchStart?: PressableProps["onTouchStart"];
 }) {
   const { scale, smallIconSize } = useAndroidControlSizing();
-  const { themeVariables } = useAppearancePreferences();
-  const send = props.variant === "primary" && !props.disabled;
+  const { themeId, themeVariables } = useAppearancePreferences();
+  const send =
+    themeId === DEFAULT_MOBILE_THEME_ID && props.variant === "primary" && !props.disabled;
   const circleSize = Math.round((props.size === "large" ? 44 : send ? 36 : 30) * scale);
   const fadeIcon = props.disabled === true && props.variant !== "danger";
   return (

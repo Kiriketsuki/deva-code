@@ -186,7 +186,7 @@ export function IssueCommentComposer(props: {
       />
       <View className="w-full self-center" style={{ maxWidth: props.contentMaxWidth }}>
         <ComposerSurface
-          paddingVertical={chrome.paddingVertical}
+          chrome={chrome}
           tone={props.audiences && audience === "internal" ? "warning" : undefined}
         >
           {props.blocked !== null ? (
