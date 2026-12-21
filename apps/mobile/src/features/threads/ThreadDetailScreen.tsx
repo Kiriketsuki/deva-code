@@ -1124,10 +1124,10 @@ function ThreadDetailBody(
     if (!target) Dialog.alert(messages(FORK_UNAVAILABLE));
     else if (consumeCommand()) fork(target);
   };
-  const freshSessionAvailable =
-    canRunThreadCommand &&
+  const supportsFreshSession =
     props.selectedThread.latestRun != null &&
     props.serverConfig?.environment.capabilities.freshContext === true;
+  const freshSessionAvailable = canRunThreadCommand && supportsFreshSession;
   const hasCompactableConversation =
     (selectedThreadFeed !== undefined
       ? selectedThreadFeed.some(
@@ -1160,6 +1160,12 @@ function ThreadDetailBody(
     props.selectedThread.environmentId,
     props.selectedThread.id,
   );
+  const canCompactNow =
+    canRunThreadCommand &&
+    supportsFreshSession &&
+    hasCompactableConversation &&
+    handheldCompactionSession === null &&
+    !props.isCompacting;
   const handheldCompactionHiddenComposer =
     handheldCompactionClosesComposer(handheldCompactionSession);
   const composerSlotHidden =
@@ -2239,11 +2245,7 @@ function ThreadDetailBody(
                         onPinDraftSkill={props.draftMode?.onPinSkill}
                         disableKeepJitSkill={!props.draftMode && props.creationState !== null}
                         compactionProximity={props.compactionProximity}
-                        canCompactNow={
-                          freshSessionAvailable &&
-                          handheldCompactionSession === null &&
-                          !props.isCompacting
-                        }
+                        canCompactNow={canCompactNow}
                         compactBeforeSend={props.compactBeforeSend ?? null}
                         hasCompactableConversation={
                           hasCompactableConversation && !props.isCompacting

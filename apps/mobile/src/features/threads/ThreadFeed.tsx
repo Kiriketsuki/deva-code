@@ -1,7 +1,4 @@
-import {
-  compactionMarkersByRow,
-  type CompactionApproachMarker,
-} from "@deva/client-runtime/state/compaction-proximity";
+import type { CompactionApproachMarker } from "@deva/client-runtime/state/compaction-proximity";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
@@ -68,6 +65,7 @@ import { scopeThreadRef } from "@deva/client-runtime/environment";
 import type { HandoffEndpoints } from "@deva/client-runtime/handoff";
 import {
   fileQuotePreview,
+  IDLE_COMPACTING_LABELS,
   resolveUserMessageFileCards,
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
@@ -84,6 +82,7 @@ import {
   type ChatFileAttachment,
   type ChatImageAttachment,
   type EnvironmentId,
+  idleCompactionOf,
   isThreadMoveMessage,
   MessageId,
   type OrchestrationV2ProjectedTurnItem,
@@ -314,6 +313,7 @@ import {
 import { ThreadSubagentGroup } from "./thread-subagent-group";
 import {
   appendPendingThreadMessages,
+  compactionApproachRowIds,
   createPendingTurnAppender,
   createThreadFeedGrouping,
   isCompactionCommandFeedEntry,
@@ -2479,6 +2479,7 @@ function renderFeedEntry(
         key={entry.id}
         label={label}
         title={labels?.title}
+        compacting={labels?.compacting}
         active={active}
         item={item}
         iconColor={iconSubtleColor}
@@ -2535,10 +2536,15 @@ function renderFeedEntry(
     if (isCompactionCommandFeedEntry(entry)) {
       // Stands in for the compaction item until the provider reports it.
       const active = props.unsettledTurnId !== null && message.runId === props.unsettledTurnId;
+      const reason = idleCompactionOf(message);
 
       return (
         <ThreadContextDivider
-          label={!active ? m(msg("Context compaction")) : m(msg("Compacting context..."))}
+          label={
+            !active
+              ? m(msg("Context compaction"))
+              : m(reason ? IDLE_COMPACTING_LABELS[reason] : msg("Compacting context..."))
+          }
           icon="arrow.down.right.and.arrow.up.left"
           iconColor={iconSubtleColor}
         />
@@ -4367,10 +4373,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     workflowOpeningMessageId: workflowOpening?.messageId,
     setupAnchorIndex: props.worktreeSetup || props.preparingWorktree ? setupAnchorIndex : undefined,
   });
-  const approachRows = compactionMarkersByRow(groupedFeed, props.approachMarkers, (row) =>
-    row.type === "pending-fold" ? undefined : feedEntryHistoryEndOrdinal(row),
-  );
-  const approachIds = new Set([...approachRows.keys()].map((index) => groupedFeed[index]!.id));
+  const approachIds = compactionApproachRowIds(groupedFeed, props.approachMarkers);
   const gapSeamsByRow = historyGapSeamsByRow(
     props.historyControls?.gaps,
     groupedFeed,

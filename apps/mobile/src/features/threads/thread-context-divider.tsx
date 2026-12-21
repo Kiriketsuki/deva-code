@@ -44,6 +44,7 @@ export function CompactionDivider(props: {
   item: Extract<OrchestrationV2TurnItem, { type: "compaction" }>;
   label: string;
   title: string | undefined;
+  compacting: string | undefined;
   active: boolean;
   iconColor: ColorValue;
   locale: string;

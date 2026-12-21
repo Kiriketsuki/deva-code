@@ -1,5 +1,10 @@
 import { isCompactionCommandMessage } from "@deva/contracts";
 import {
+  compactionMarkersByRow,
+  type CompactionApproachMarker,
+} from "@deva/client-runtime/state/compaction-proximity";
+import {
+  feedEntryHistoryEndOrdinal,
   LIVE_ACTIVITY_ROW_ID,
   type ThreadFeedEntry,
 } from "@deva/client-runtime/work-log/thread-feed";
@@ -54,6 +59,16 @@ export interface PendingFoldFeedEntry {
 
 /** A row of the thread feed's list. */
 export type ThreadFeedRow = PendingThreadFeedEntry | PendingFoldFeedEntry;
+
+export function compactionApproachRowIds(
+  rows: readonly ThreadFeedRow[],
+  markers: readonly CompactionApproachMarker[] | undefined,
+) {
+  const anchors = compactionMarkersByRow(rows, markers, (row) =>
+    row.type === "pending-fold" ? undefined : feedEntryHistoryEndOrdinal(row),
+  );
+  return new Set([...anchors.keys()].map((index) => rows[index]!.id));
+}
 
 export type GroupedThreadFeedRow = ThreadFeedRow & {
   readonly userMessageGrouping: ReturnType<typeof resolveUserMessageGrouping>;

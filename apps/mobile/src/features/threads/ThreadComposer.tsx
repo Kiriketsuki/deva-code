@@ -182,7 +182,7 @@ export interface ThreadComposerProps {
   readonly compactionProximity?:
     | import("@deva/client-runtime/state/compaction-proximity").CompactionProximity
     | undefined;
-  readonly canCompactNow?: boolean;
+  readonly canCompactNow: boolean;
   readonly hasCompactableConversation: boolean;
   /** Set while the next send compacts the thread first. */
   readonly compactBeforeSend?: {
@@ -1323,7 +1323,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       proximity={props.compactionProximity}
                       environmentId={props.environmentId}
                       threadId={props.selectedThread.id}
-                      canStart={props.canCompactNow === true && props.hasCompactableConversation}
+                      canStart={props.canCompactNow}
                     />
                   ) : null}
                   {modelControl}

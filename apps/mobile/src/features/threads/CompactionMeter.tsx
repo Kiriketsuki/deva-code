@@ -22,6 +22,7 @@ import {
   useCanRunHandheldCompaction,
 } from "../../state/handheldCompaction";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { compactionMeterPresentation } from "./compactionPresentation";
 
 export function CompactionMeter({
   proximity,
@@ -52,18 +53,10 @@ export function CompactionMeter({
       failure instanceof Error ? failure.message : m(msg("Try again.")),
     );
   };
-  const percent = proximity.status === "ok" ? proximity.percentOfThreshold : null;
-  const label =
-    percent === null
-      ? m(msg("Context usage not reported by this provider"))
-      : m(msg`Context usage at ${{ percent }}% of threshold`);
-  const level = proximity.status === "ok" ? proximity.level : "neutral";
-  const color =
-    level === "warning"
-      ? "text-warning-foreground"
-      : level === "urgent"
-        ? "text-danger-foreground"
-        : "text-foreground-muted";
+  const { value, label, color, actionLabel } = compactionMeterPresentation(
+    { proximity, canStart, permitted },
+    m,
+  );
   return (
     <>
       <Pressable
@@ -75,7 +68,7 @@ export function CompactionMeter({
         <Text
           className={`rounded-full bg-separator/30 px-1.5 py-1 font-t3-medium text-xs tabular-nums ${color}`}
         >
-          {percent === null ? "?" : `${percent}%`}
+          {value}
         </Text>
       </Pressable>
       {open ? (
@@ -98,12 +91,8 @@ export function CompactionMeter({
                     <Text className="shrink text-right text-sm text-foreground">{value}</Text>
                   </View>
                 ))}
-                {canStart && permitted ? (
-                  <Button
-                    label={m(msg("Compact now"))}
-                    disabled={pending}
-                    onPress={() => void compact()}
-                  />
+                {actionLabel ? (
+                  <Button label={actionLabel} disabled={pending} onPress={() => void compact()} />
                 ) : null}
               </>
             ) : null}
