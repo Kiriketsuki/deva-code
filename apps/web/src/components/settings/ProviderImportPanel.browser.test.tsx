@@ -10,8 +10,8 @@ const preview: ProviderImportPreview = {
   candidates: [
     {
       kind: "providerInstance",
-      id: "claude_kliproxy",
-      label: "Claude (KLIProxy)",
+      id: "claude_proxy",
+      label: "Claude (Proxy)",
       driver: "claudeAgent",
       status: "new",
       secretsFound: ["ANTHROPIC_BASE_URL"],
@@ -70,8 +70,8 @@ const applied: ProviderImportApplyResult = {
   results: [
     {
       kind: "providerInstance",
-      id: "claude_kliproxy",
-      label: "Claude (KLIProxy)",
+      id: "claude_proxy",
+      label: "Claude (Proxy)",
       outcome: "imported",
       status: "new",
       secretsMissing: [],
@@ -119,7 +119,7 @@ it("selects only importable candidates and shows each apply result", async () =>
   await expect.element(screen.getByText("Driver not kept")).toBeVisible();
 
   const box = (label: string) => screen.getByRole("checkbox", { name: `Import ${label}` });
-  for (const label of ["Claude (KLIProxy)", "Codex work", "Hub"]) {
+  for (const label of ["Claude (Proxy)", "Codex work", "Hub"]) {
     await expect.element(box(label)).toBeChecked();
     await expect.element(box(label)).toBeEnabled();
   }
@@ -132,7 +132,7 @@ it("selects only importable candidates and shows each apply result", async () =>
   await expect.element(box("Codex work")).not.toBeChecked();
   await screen.getByRole("button", { name: "Import 2" }).click();
   expect(onApply).toHaveBeenCalledWith({
-    providerInstanceIds: ["claude_kliproxy"],
+    providerInstanceIds: ["claude_proxy"],
     usageLimitSourceIds: ["hub"],
   });
 
