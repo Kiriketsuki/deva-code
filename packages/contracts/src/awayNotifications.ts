@@ -37,20 +37,7 @@ export type AwayDigestThread = typeof AwayDigestThread.Type;
 export const AwayDigestGroup = Schema.Struct({
   key: Schema.String,
   name: Schema.String,
-  needsYou: Schema.Array(
-    CoordinatorNeedsYouItem.mapFields(
-      ({ id, threadId, title, summary, priority, options, allowCustomAnswer, createdAt }) => ({
-        id,
-        threadId,
-        title,
-        summary,
-        priority,
-        options,
-        allowCustomAnswer,
-        createdAt,
-      }),
-    ),
-  ),
+  needsYou: Schema.Array(CoordinatorNeedsYouItem),
   decisions: Schema.Array(
     CoordinatorDecisionItem.mapFields(
       ({ id, threadId, title, chosenOption, rationale, version, reversible, createdAt }) => ({

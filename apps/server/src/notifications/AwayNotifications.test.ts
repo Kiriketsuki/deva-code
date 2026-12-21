@@ -185,6 +185,44 @@ const makeSetup = Effect.fnUntraced(function* (failStreams = false) {
 
 const setup = makeSetup();
 
+it.effect("alerts once and retains the full revised question card across an away window", () =>
+  Effect.gen(function* () {
+    const { start, queues, presence, batches } = yield* setup;
+    yield* presence.setPresence({ mode: "present" });
+    const request = {
+      threadId,
+      title: "Choose",
+      summary: "Strategy",
+      priority: "urgent",
+      category: "architecture",
+      dedupeKey: "strategy",
+      questions: [{ id: "plan", prompt: "Which plan?", options: [] }],
+    } as const;
+    yield* queues.addNeedsYou(request);
+    yield* TestClock.adjust(1000);
+    yield* start;
+    yield* Effect.gen(function* () {
+      const { next } = yield* watch;
+      yield* presence.setPresence({ mode: "away" });
+      yield* TestClock.adjust(300000);
+      const change = { ...request, title: "Updated plan" };
+      const revised = yield* queues.addNeedsYou(change);
+      yield* TestClock.adjust(6000);
+      yield* queues.addNeedsYou(change);
+      yield* TestClock.adjust(6000);
+      yield* presence.setPresence({ mode: "present" });
+      assert.deepStrictEqual(
+        (yield* next).digest?.groups.flatMap((g) => g.needsYou),
+        [revised],
+      );
+      assert.deepStrictEqual(
+        batches.flatMap((b) => b.items.map((i) => [i.title, i.body])),
+        [["Updated plan", "Which plan?"]],
+      );
+    }).pipe(Effect.provide(Digest.layer), Effect.scoped);
+  }).pipe(Effect.provide(harness)),
+);
+
 it.effect("resumes card and run subscriptions after stream errors", () =>
   Effect.gen(function* () {
     const { start, fail, batches } = yield* makeSetup(true);

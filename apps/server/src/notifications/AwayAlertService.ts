@@ -70,7 +70,7 @@ const make = Effect.gen(function* () {
   let watermark = initial.lastHumanInteractionAt ?? initial.statusChangedAt;
   let afterSequence = yield* events.latestSequence();
   const open = () => queues.listNeedsYou({ status: "open" });
-  let seen = new Set((yield* open()).map((card) => card.id));
+  let seen = new Map((yield* open()).map((card) => [card.id, card.revision ?? 1]));
   const publish = (threadId: ThreadId) =>
     Option.isSome(relay) ? relay.value.publishThread(threadId) : Effect.void;
   let pending: AwayAlertItem[] | undefined;
@@ -107,7 +107,10 @@ const make = Effect.gen(function* () {
       return false;
     const short = { ...item, title: item.title.slice(0, 120), body: item.body.slice(0, 240) };
     if (pending) {
-      pending.push(short);
+      const id = item.deepLink.needsYouId;
+      const index = id ? pending.findIndex((entry) => entry.deepLink.needsYouId === id) : -1;
+      if (index < 0) pending.push(short);
+      else pending[index] = short;
       return true;
     }
     pending = [short];
@@ -123,7 +126,7 @@ const make = Effect.gen(function* () {
     if (snapshot.status === "present" && snapshot.mode === "auto") return;
     const cards = yield* open();
     const previous = seen;
-    seen = new Set(cards.map((card) => card.id));
+    seen = new Map(cards.map((card) => [card.id, card.revision ?? 1]));
     for (const [id, entry] of overlays) {
       if (entry.needsYouId && !seen.has(entry.needsYouId)) {
         overlays.delete(id);
@@ -131,15 +134,15 @@ const make = Effect.gen(function* () {
       }
     }
     for (const card of cards) {
-      if (previous.has(card.id)) continue;
+      if (previous.get(card.id) === (card.revision ?? 1)) continue;
       yield* enqueue({
         kind: "needs-you",
         threadId: card.threadId,
         title: card.title,
-        body: card.summary,
+        body: card.questions?.[0]?.prompt ?? card.summary,
         urgency: card.priority,
         deepLink: { threadId: card.threadId, needsYouId: card.id },
-        createdAt: card.createdAt,
+        createdAt: (card.revision ?? 1) > 1 ? card.updatedAt : card.createdAt,
       });
     }
   });

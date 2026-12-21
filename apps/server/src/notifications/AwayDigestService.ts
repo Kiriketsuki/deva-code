@@ -114,7 +114,7 @@ const make = Effect.gen(function* () {
       return result;
     }
     const needsYou = (yield* queues.listNeedsYou({ status: "open" })).filter((card) =>
-      within(card.createdAt),
+      within((card.revision ?? 1) > 1 ? card.updatedAt : card.createdAt),
     );
     const decisions = (yield* queues.listDecisions({ status: "active" })).filter(
       (d) => d.actor === "agent" && within(d.createdAt),
