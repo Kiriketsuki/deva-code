@@ -205,6 +205,40 @@ describe("mobile themes", () => {
     }
   });
 
+  it.each(["atlas"] as const)(
+    "keeps %s accents readable without replacing a custom palette",
+    (look) => {
+      for (const appearance of ["light", "dark"] as const) {
+        for (const platform of ["ios", "android"]) {
+          expect(getMobileThemeRuntimeVariables("iris", appearance, platform, look)).toEqual(
+            getMobileThemeRuntimeVariables("iris", appearance, platform),
+          );
+          const variables = getMobileThemeRuntimeVariables(
+            DEFAULT_MOBILE_THEME_ID,
+            appearance,
+            platform,
+            look,
+          );
+          for (const [foreground, surface] of [
+            ["--color-header-foreground", "--color-header"],
+            ["--color-foreground-muted", "--color-header"],
+            ["--color-prominent-action-foreground", "--color-prominent-action"],
+            ["--color-primary-foreground", "--color-primary"],
+            ["--color-primary-text", "--color-grouped-card"],
+            ["--color-thread-selected-foreground-muted", "--color-thread-selected"],
+            ["--color-user-bubble-foreground", "--color-user-bubble"],
+            ["--color-md-link", "--color-screen"],
+          ] as const) {
+            expect(
+              contrastRatio(variables[foreground], variables[surface]),
+              `${platform} ${appearance} ${foreground} on ${surface}`,
+            ).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
+    },
+  );
+
   it("restores a look independently of migrated light and dark palettes", () => {
     expect(resolveMobileLook(undefined)).toBe("dispatch");
     expect(resolveMobileLook("grove")).toBe("dispatch");

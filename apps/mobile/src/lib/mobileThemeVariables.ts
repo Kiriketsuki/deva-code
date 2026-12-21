@@ -1,4 +1,6 @@
 import defaultThemeVariables from "../../generated-uniwind-default-theme-variables.json";
+import { CHRYSAKI } from "./chrysaki";
+import type { MobileLook } from "./mobileLook";
 import {
   DEFAULT_MOBILE_THEME_ID,
   flattenThemeColor,
@@ -46,8 +48,38 @@ export function getMobileThemeRuntimeVariables(
   themeId: MobileThemeId,
   appearance: MobileThemeAppearance,
   platform: string,
+  look: MobileLook = "dispatch",
 ): MobileThemeVariables {
-  return withVisibleSelection(platformThemeVariables(themeId, appearance, platform));
+  const variables = platformThemeVariables(themeId, appearance, platform);
+  return withVisibleSelection(
+    themeId === DEFAULT_MOBILE_THEME_ID
+      ? workspaceVariables(variables, appearance, look)
+      : variables,
+  );
+}
+
+function workspaceVariables(
+  variables: MobileThemeVariables,
+  appearance: MobileThemeAppearance,
+  look: MobileLook,
+): MobileThemeVariables {
+  if (look !== "atlas") return variables;
+  const dark = appearance === "dark";
+  const action = dark ? CHRYSAKI["nexus-pulse"] : CHRYSAKI["action-light"];
+  const tint = dark ? CHRYSAKI.tint : CHRYSAKI["tint-light"];
+  return {
+    ...variables,
+    "--color-header": dark ? CHRYSAKI["nexus-plate"] : tint,
+    "--color-header-border": dark ? CHRYSAKI["nexus-core"] : CHRYSAKI["line-light"],
+    "--color-thread-selected": tint,
+    "--color-user-bubble": dark ? CHRYSAKI.soft : CHRYSAKI["soft-light"],
+    "--color-focus": action,
+    "--color-primary": action,
+    "--color-primary-text": dark ? action : variables["--color-primary-text"],
+    "--color-prominent-action": dark ? CHRYSAKI["nexus-core"] : action,
+    "--color-prominent-action-foreground": variables["--color-primary-foreground"],
+    "--color-md-link": action,
+  };
 }
 
 function platformThemeVariables(

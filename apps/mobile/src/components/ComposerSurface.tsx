@@ -176,7 +176,7 @@ export function ComposerSurface(props: {
   >;
   readonly tone?: "warning";
 }) {
-  const { themeId, themeVariables } = useAppearancePreferences();
+  const { themeId, themeVariables, mobileLook } = useAppearancePreferences();
   const { paddingVertical, usesLargeControls } = props.chrome;
   const warning = props.tone === "warning";
   if (themeId !== DEFAULT_MOBILE_THEME_ID) {
@@ -211,19 +211,23 @@ export function ComposerSurface(props: {
       </View>
     );
   }
+  const atlas = mobileLook === "atlas";
+  const radius = atlas ? 22 : 15;
   return (
     <View
       className={warning ? "bg-warning-border" : "bg-border"}
       style={{
-        borderRadius: 15,
+        borderRadius: radius,
         overflow: "hidden",
-        experimental_backgroundImage: warning ? undefined : CHRYSAKI_BORDER,
+        experimental_backgroundImage: warning
+          ? undefined
+          : CHRYSAKI_BORDER[atlas ? "atlas" : "dispatch"],
       }}
     >
       <View
         className={warning ? "bg-warning" : "bg-card"}
         style={{
-          borderRadius: 14,
+          borderRadius: radius - 1,
           margin: 1,
           paddingVertical,
           overflow: "hidden",
