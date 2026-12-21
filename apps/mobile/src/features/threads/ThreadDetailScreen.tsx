@@ -251,6 +251,7 @@ import {
   type ThreadComposerProps,
 } from "./ThreadComposer";
 import { GovernanceMergeApprovalCard } from "./GovernanceMergeApprovalCard";
+import { ThreadQuestionsCard } from "./ThreadQuestionsCard";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
 import { ThreadFeed, type ThreadFeedProps, type ThreadFeedHistoryControls } from "./ThreadFeed";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
@@ -2237,6 +2238,26 @@ function ThreadDetailBody(
                           environmentId={props.environmentId}
                           threadId={props.selectedThread.id}
                         />
+                      ) : null}
+                      {!props.draftMode &&
+                      !composerSlotHidden &&
+                      !props.activePendingApproval &&
+                      !usageLimitsOpen ? (
+                        <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
+                          <ThreadQuestionsCard
+                            environmentId={props.environmentId}
+                            threadId={props.selectedThread.id}
+                            working={props.activeThreadBusy}
+                            maxHeight={Math.max(
+                              164,
+                              Math.min(
+                                screenAreaHeight * 0.44,
+                                draftViewportHeight - composerOverlapHeight - 56,
+                              ),
+                            )}
+                            onInputFocusChange={handleOwnedInputFocusChange}
+                          />
+                        </View>
                       ) : null}
                       <ThreadComposer
                         isDraft={Boolean(props.draftMode)}

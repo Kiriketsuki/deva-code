@@ -1,0 +1,226 @@
+import {
+  CoordinatorNeedsYouId,
+  CoordinatorQueueConflictError,
+  EnvironmentId,
+  ThreadId,
+} from "@deva/contracts";
+import { RegistryContext } from "@effect/atom-react";
+import * as Effect from "effect/Effect";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vite-plus/test";
+
+const commands = vi.hoisted(() => ({ send: vi.fn(), retry: vi.fn(), dismiss: vi.fn() }));
+type Children = { children: ReactNode };
+/* oxlint-disable deva/no-mock-soup-in-tests -- jsdom needs substitutes for native views and the device connection. The registry and command runner are real. */
+vi.mock("react-native", () => ({
+  View: ({ children }: Children) => <div>{children}</div>,
+  ScrollView: ({ children }: Children) => <div>{children}</div>,
+  Pressable: ({
+    children,
+    disabled,
+    onPress,
+  }: Children & { disabled?: boolean; onPress: () => void }) => (
+    <button type="button" disabled={disabled} onClick={onPress}>
+      {children}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: Children) => <span>{children}</span>,
+  AppTextInput: ({
+    value,
+    onChangeText,
+  }: {
+    value: string;
+    onChangeText: (text: string) => void;
+  }) => <input value={value} onInput={(e) => onChangeText(e.currentTarget.value)} />,
+}));
+vi.mock("../../state/coordinatorQueues", () => ({
+  coordinatorQueuesEnvironment: {
+    globalSnapshotAtom: () => snapshot,
+    answerNeedsYouBatch: { run: commands.send, permissionAtom: () => permission },
+    retrySteer: { run: commands.retry, permissionAtom: () => permission },
+    dismissNeedsYou: { run: commands.dismiss, permissionAtom: () => permission },
+  },
+}));
+
+/* oxlint-enable deva/no-mock-soup-in-tests */
+import { ThreadQuestionsCard } from "./ThreadQuestionsCard";
+
+const permission = Atom.make(true);
+const threadId = ThreadId.make("thread");
+const environmentId = EnvironmentId.make("env");
+const legacy = {
+  id: CoordinatorNeedsYouId.make("legacy"),
+  threadId,
+  status: "open",
+  title: "Colour?",
+  options: [{ id: "red", label: "Red", recommended: true }],
+  allowCustomAnswer: false,
+};
+const multi = {
+  ...legacy,
+  id: CoordinatorNeedsYouId.make("multi"),
+  revision: 1,
+  questions: [
+    {
+      id: "clients",
+      prompt: "Where?",
+      multiSelect: true,
+      options: [
+        { id: "web", label: "Web" },
+        { id: "mobile", label: "Mobile" },
+      ],
+    },
+  ],
+};
+const snapshot = Atom.make(
+  AsyncResult.success<{ needsYou: (typeof legacy | typeof multi)[] }>({
+    needsYou: [legacy, multi],
+  }),
+);
+
+function setup() {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const registry = AtomRegistry.make();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const button = (label: string) =>
+    [...container.querySelectorAll("button")].find((el) => el.textContent?.startsWith(label));
+  const publish = (needsYou: (typeof legacy | typeof multi)[]) =>
+    registry.set(snapshot, AsyncResult.success({ needsYou }));
+  for (const command of Object.values(commands)) command.mockReset();
+  return {
+    registry,
+    container,
+    button,
+    publish,
+    render: (visible = true) =>
+      act(async () =>
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            {visible ? (
+              <ThreadQuestionsCard
+                environmentId={environmentId}
+                threadId={threadId}
+                working
+                maxHeight={290}
+                onInputFocusChange={vi.fn()}
+              />
+            ) : null}
+          </RegistryContext.Provider>,
+        ),
+      ),
+    press: (label: string) => act(async () => button(label)!.click()),
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      registry.dispose();
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+it("keeps unsent drafts through collapse, navigation and a batch conflict, then retries delivery once for the batch", async () => {
+  using screen = setup();
+  const failed = { ...legacy, status: "resolved", steerStatus: "failed" };
+  commands.send
+    .mockReturnValueOnce(
+      Effect.fail(
+        new CoordinatorQueueConflictError({
+          entity: "needs_you",
+          id: multi.id,
+          reason: "Revision changed",
+        }),
+      ),
+    )
+    .mockReturnValueOnce(
+      Effect.sync(() => {
+        screen.publish([]);
+        return { items: [failed, { ...multi, steerStatus: "failed" }], decisions: [] };
+      }),
+    );
+  commands.retry.mockReturnValue(
+    Effect.succeed({
+      targetKind: "needs_you",
+      item: { ...failed, steerStatus: "sent", steerDelivery: "steered" },
+    }),
+  );
+  await screen.render();
+  expect(screen.container.textContent).toContain("Recommended");
+  await screen.press("Next");
+  expect(screen.button("Send answers")?.disabled).toBe(true);
+  await screen.press("Back");
+  await screen.press("Red");
+  await screen.press("Next");
+  await screen.press("Web");
+  await screen.press("Mobile");
+  act(() => {
+    const input = screen.container.querySelector("input")!;
+    input.value = "Tablet";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await screen.press("Questions");
+  expect(screen.container.querySelector("input")).toBeNull();
+  await screen.press("Questions");
+  expect(screen.container.querySelector("input")?.value).toBe("Tablet");
+  await screen.render(false);
+  await screen.render();
+  await screen.press("Next");
+  expect(commands.send).not.toHaveBeenCalled();
+  await screen.press("Send answers");
+  expect(screen.container.textContent).toContain("Revision changed");
+  await act(async () => screen.publish([legacy, { ...multi, revision: 2 }]));
+  expect(screen.container.textContent).toContain("Updated");
+  await screen.press("Send answers");
+  expect(commands.send).toHaveBeenCalledTimes(2);
+  expect(commands.send.mock.calls[1]?.[1]).toEqual({
+    environmentId,
+    input: {
+      threadId,
+      items: [
+        {
+          id: legacy.id,
+          expectedRevision: 1,
+          answers: [{ questionId: legacy.id, optionIds: ["red"] }],
+        },
+        {
+          id: multi.id,
+          expectedRevision: 2,
+          answers: [{ questionId: "clients", optionIds: ["web", "mobile"], customText: "Tablet" }],
+        },
+      ],
+    },
+  });
+  expect(screen.button("Questions")).toBeUndefined();
+  await screen.press("Retry");
+  expect(commands.retry).toHaveBeenCalledExactlyOnceWith(screen.registry, {
+    environmentId,
+    input: { targetKind: "needs_you", id: legacy.id },
+  });
+  expect(screen.container.textContent).toContain("Agent kept working");
+});
+
+it("gates mutations and dismisses only the current item without sending answers", async () => {
+  using screen = setup();
+  screen.registry.set(permission, false);
+  commands.dismiss.mockReturnValue(
+    Effect.sync(() => {
+      screen.publish([multi]);
+      return { item: legacy };
+    }),
+  );
+  await screen.render();
+  expect(screen.button("Red")?.disabled).toBe(true);
+  expect(screen.button("Dismiss")?.disabled).toBe(true);
+  await act(async () => screen.registry.set(permission, true));
+  await screen.press("Dismiss");
+  expect(commands.dismiss).toHaveBeenCalledExactlyOnceWith(screen.registry, {
+    environmentId,
+    input: { id: legacy.id },
+  });
+  expect(screen.container.textContent).toContain("Where?");
+  expect(commands.send).not.toHaveBeenCalled();
+});

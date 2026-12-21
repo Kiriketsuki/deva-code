@@ -3567,6 +3567,22 @@
       }
     ]
   ],
+  "1ba73c78066f8f9d": "Other",
+  "18b380a07af9da70": [["current"], " of ", ["count"]],
+  "cf89c8609f7d9be1": "Questions",
+  "b2731907e49cd6f2": "Agent still working",
+  "88a61e6bc6d19590": "Agent idle",
+  "d57bbb20672d06bf": "Choose any",
+  "4beca993956cc147": "Updated",
+  "b04636a77e7686a9": "Recommended",
+  "32a0adeb7a2e63cf": "Send answers",
+  "393e8eb1fc53c2bb": "Answers saved. Delivery failed.",
+  "1e8db4056deb556c": "Answers saved. Delivery pending.",
+  "a8ddb3044bec79fc": "Answers saved without delivery.",
+  "d3952217f59256d3": "Answers sent. Agent kept working.",
+  "fa0a085a82ef60d2": "Answers queued.",
+  "0a8e0f70061e9c49": "Answers sent. Agent resumed.",
+  "fcc0747d3174a484": "Answers sent.",
   "62c7726581979402": [
     [
       "term",
@@ -13143,6 +13159,7 @@
   "436a67f9af336f99": "Waiting on PR",
   "f6d86e60d4084b09": [["direct"], " direct · ", ["nested"], " nested"],
   "670aeac26ee3750d": [["direct"], " direct"],
+  "70adbcda44286953": ["Needs you · ", ["count"]],
   "fdd6a5f1e20d56d1": [
     [
       "count",

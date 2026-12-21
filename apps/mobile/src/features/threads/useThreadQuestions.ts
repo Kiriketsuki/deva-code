@@ -1,0 +1,129 @@
+import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queues";
+import { atomCommandFailureMessage } from "@deva/client-runtime/state/runtime";
+import type {
+  CoordinatorNeedsYouAnswer,
+  CoordinatorNeedsYouItem,
+  ScopedThreadRef,
+} from "@deva/contracts";
+import { useAtom, useAtomValue } from "@effect/atom-react";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { useMessages } from "gt-react-native";
+import { useEffect, useState } from "react";
+
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
+import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  completedItems,
+  editAnswer,
+  reconcileDrafts,
+  type QuestionDrafts,
+} from "./threadQuestions";
+
+type Receipt = Pick<CoordinatorNeedsYouItem, "id" | "steerStatus" | "steerDelivery">;
+
+function deliveryReceipt({ id, steerStatus, steerDelivery }: Receipt): Receipt {
+  return { id, steerStatus, steerDelivery };
+}
+
+const draftsByThread = Atom.family((_key: string) =>
+  Atom.make<QuestionDrafts>(new Map()).pipe(Atom.keepAlive),
+);
+const deliveriesByThread = Atom.family((_key: string) =>
+  Atom.make<readonly Receipt[]>([]).pipe(Atom.keepAlive),
+);
+
+export function useThreadQuestions({ environmentId, threadId }: ScopedThreadRef) {
+  const m = useMessages();
+  const key = scopedThreadKey(environmentId, threadId);
+  const snapshot = useAtomValue(queues.globalSnapshotAtom(environmentId));
+  const items = AsyncResult.isSuccess(snapshot)
+    ? openThreadQuestions(snapshot.value.needsYou, threadId)
+    : null;
+  const [previous, setDrafts] = useAtom(draftsByThread(key));
+  const drafts = items ? reconcileDrafts(items, previous) : previous;
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Commit server revisions and prune closed items, preserving drafts while the subscription reconnects.
+  useEffect(() => {
+    if (items) setDrafts((current) => reconcileDrafts(items, current));
+  }, [items, setDrafts]);
+
+  const [deliveries, setDeliveries] = useAtom(deliveriesByThread(key));
+  const receipt = deliveries[0];
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Keep failed deliveries available for retry after the server removes the open items.
+  useEffect(() => {
+    if (!receipt || receipt.steerStatus === "failed") return;
+    const timer = setTimeout(() => setDeliveries((all) => all.filter((r) => r !== receipt)), 4500);
+    return () => clearTimeout(timer);
+  }, [receipt, setDeliveries]);
+
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const pages = (items ?? []).flatMap((item) =>
+    item.questions.map((question, i) => ({
+      key: JSON.stringify([item.id, question.id]),
+      item,
+      question,
+      answer: drafts.get(item.id)!.answers[i]!,
+      updated: drafts.get(item.id)!.updated,
+    })),
+  );
+  const position = pages.findIndex((page) => page.key === cursor);
+  const index = position < 0 ? 0 : position;
+  const page = pages[index];
+  const ready = completedItems(drafts);
+  const canSend = useAtomValue(queues.answerNeedsYouBatch.permissionAtom(environmentId));
+  const canDismiss = useAtomValue(queues.dismissNeedsYou.permissionAtom(environmentId));
+  const canRetry = useAtomValue(queues.retrySteer.permissionAtom(environmentId));
+  const send = useAtomCommand(queues.answerNeedsYouBatch);
+  const dismiss = useAtomCommand(queues.dismissNeedsYou);
+  const retry = useAtomCommand(queues.retrySteer);
+
+  const submit = async (action: "send" | "dismiss" | "retry") => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    if (action === "dismiss" && page && canDismiss) {
+      const result = await dismiss({ environmentId, input: { id: page.item.id } });
+      if (result._tag === "Failure") setError(atomCommandFailureMessage(result, m));
+    } else if (action === "send" && ready.length && canSend) {
+      const result = await send({ environmentId, input: { threadId, items: ready } });
+      if (result._tag === "Failure") {
+        setError(atomCommandFailureMessage(result, m));
+      } else {
+        // One steer delivers the whole batch. Retrying any one item retries all of them.
+        const first = result.value.items[0];
+        if (first) setDeliveries((all) => [...all, deliveryReceipt(first)]);
+      }
+    } else if (action === "retry" && receipt && canRetry) {
+      const result = await retry({
+        environmentId,
+        input: { targetKind: "needs_you", id: receipt.id },
+      });
+      if (result._tag === "Failure") {
+        setError(atomCommandFailureMessage(result, m));
+      } else if (result.value.targetKind === "needs_you") {
+        const { item } = result.value;
+        setDeliveries((all) => all.map((r) => (r === receipt ? deliveryReceipt(item) : r)));
+      }
+    }
+    setBusy(false);
+  };
+
+  return {
+    page,
+    index,
+    count: pages.length,
+    go: (to: number) => setCursor(pages[to]?.key ?? null),
+    change: (answer: CoordinatorNeedsYouAnswer) => {
+      if (page) setDrafts(editAnswer(drafts, page.item.id, answer));
+    },
+    submit,
+    error,
+    receipt,
+    editable: canSend && !busy,
+    canSend: canSend && !busy && ready.length > 0 && items !== null,
+    canDismiss: canDismiss && !busy,
+    canRetry: canRetry && !busy,
+  };
+}
