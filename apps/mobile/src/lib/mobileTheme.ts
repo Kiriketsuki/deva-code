@@ -10,6 +10,7 @@ import {
   type MobileThemeVariables,
 } from "@deva/shared/mobileTheme";
 import type { MobileThemeId as PaletteId } from "@deva/shared/themePalettes";
+// The theme generator imports this file directly in Node, which needs the .ts extension.
 import { CHRYSAKI_CREATE, CHRYSAKI_NAME, CHRYSAKI_PALETTES } from "./chrysaki.ts";
 
 export * from "@deva/shared/mobileTheme";
