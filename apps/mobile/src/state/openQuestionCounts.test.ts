@@ -6,9 +6,10 @@ import {
   type CoordinatorNeedsYouItem,
   type CoordinatorWaitItem,
 } from "@deva/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { Atom, AtomRegistry } from "effect/reactivity";
+import { describe, expect, it, vi } from "vite-plus/test";
 
-import { countOpenQuestionsByThread } from "./openQuestionCounts";
+import { countOpenQuestionsByThread, makeOpenQuestionCountsAtom } from "./openQuestionCounts";
 
 const ENV = EnvironmentId.make("env-a");
 const PARENT = ThreadId.make("parent");
@@ -50,7 +51,7 @@ describe("countOpenQuestionsByThread", () => {
   it("gives a thread with waits only no Needs You count, on the row or its parent", () => {
     const counts = countOpenQuestionsByThread(
       snapshot({ waits: [wait(CHILD), wait(PARENT)] }),
-      HIERARCHY,
+      () => HIERARCHY,
     );
     expect(counts.size).toBe(0);
   });
@@ -58,7 +59,7 @@ describe("countOpenQuestionsByThread", () => {
   it("counts Needs You items on the row and rolls them up to the parent", () => {
     const counts = countOpenQuestionsByThread(
       snapshot({ needsYou: [needsYou(CHILD), needsYou(CHILD, "resolved")] }),
-      HIERARCHY,
+      () => HIERARCHY,
     );
     expect(counts.get(`${ENV}:${CHILD}`)).toBe(1);
     expect(counts.get(`${ENV}:${PARENT}`)).toBe(1);
@@ -67,13 +68,30 @@ describe("countOpenQuestionsByThread", () => {
   it("counts only the Needs You items when waits are open too", () => {
     const counts = countOpenQuestionsByThread(
       snapshot({ needsYou: [needsYou(CHILD)], waits: [wait(CHILD), wait(CHILD)] }),
-      HIERARCHY,
+      () => HIERARCHY,
     );
     expect(counts.get(`${ENV}:${CHILD}`)).toBe(1);
     expect(counts.get(`${ENV}:${PARENT}`)).toBe(1);
   });
 
   it("returns no counts when nothing is open", () => {
-    expect(countOpenQuestionsByThread([], HIERARCHY).size).toBe(0);
+    expect(countOpenQuestionsByThread([], () => HIERARCHY).size).toBe(0);
+  });
+
+  it("does not build the hierarchy until a question is open", () => {
+    const buildHierarchy = vi.fn(() => HIERARCHY);
+    const snapshots = Atom.make(
+      snapshot({ needsYou: [needsYou(CHILD, "resolved")], waits: [wait(CHILD)] }),
+    );
+    const countsAtom = makeOpenQuestionCountsAtom(snapshots, Atom.make(buildHierarchy));
+    const registry = AtomRegistry.make();
+    using _registry = { [Symbol.dispose]: () => registry.dispose() };
+
+    expect(registry.get(countsAtom).size).toBe(0);
+    expect(buildHierarchy).not.toHaveBeenCalled();
+
+    registry.set(snapshots, snapshot({ needsYou: [needsYou(CHILD)] }));
+    expect(registry.get(countsAtom).get(`${ENV}:${PARENT}`)).toBe(1);
+    expect(buildHierarchy).toHaveBeenCalledOnce();
   });
 });

@@ -255,14 +255,12 @@ describe("coordinator queues tab", () => {
   const renderQueues = (
     status: RightPanelTabsProps["coordinatorQueuesStatus"],
     openNeedsYou: number,
-    openWaits: number,
   ) =>
     render(
       panel(QUEUES, [QUEUES, DIFF_SURFACE], {
         coordinatorQueuesAvailable: true,
         coordinatorQueuesStatus: status,
         coordinatorQueuesNeedsYouCount: openNeedsYou,
-        coordinatorQueuesWaitCount: openWaits,
       }),
     );
   const dotOf = (tabButton: Element) =>
@@ -270,13 +268,11 @@ describe("coordinator queues tab", () => {
       .closest("[data-active-tab]")
       ?.querySelector("span.absolute.rounded-full:not([data-slot])") ?? null;
 
-  it("shows waits only as a muted clock count with no red signal", async () => {
-    await using screen = await renderQueues("waiting", 0, 2);
-    const tab = screen.getByRole("button", { name: "Queues, 2 waits" });
+  it("leaves waits out of the tab title and gives them only a muted dot", async () => {
+    await using screen = await renderQueues("waiting", 0);
+    const tab = screen.getByRole("button", { name: "Queues", exact: true });
     await expect.element(tab).toBeVisible();
-    expect(tab.element().textContent).toBe("Queues2");
-    const waits = tab.element().querySelector('[data-slot="coordinator-queues-tab-waits"]');
-    expect(waits?.className).toContain("text-muted-foreground");
+    expect(tab.element().textContent).toBe("Queues");
     const dot = dotOf(tab.element());
     expect(dot?.className).toContain("bg-muted-foreground");
     expect(dot?.className).not.toContain("bg-destructive");
@@ -284,22 +280,15 @@ describe("coordinator queues tab", () => {
   });
 
   it("counts Needs You items only in the title and keeps the red dot", async () => {
-    await using screen = await renderQueues("needs_you", 3, 0);
+    await using screen = await renderQueues("needs_you", 3);
     const tab = screen.getByRole("button", { name: "Queues, 3 items need you" });
     await expect.element(tab).toBeVisible();
     expect(tab.element().textContent).toBe("Queues (3)");
     expect(dotOf(tab.element())?.className).toContain("bg-destructive");
   });
 
-  it("shows the two counts apart when both are open", async () => {
-    await using screen = await renderQueues("needs_you", 1, 4);
-    const tab = screen.getByRole("button", { name: "Queues, 1 item needs you, 4 waits" });
-    await expect.element(tab).toBeVisible();
-    expect(tab.element().textContent).toBe("Queues (1)4");
-  });
-
   it("shows no count and no dot when nothing is open", async () => {
-    await using screen = await renderQueues(null, 0, 0);
+    await using screen = await renderQueues(null, 0);
     const tab = screen.getByRole("button", { name: "Queues", exact: true });
     await expect.element(tab).toBeVisible();
     expect(tab.element().textContent).toBe("Queues");

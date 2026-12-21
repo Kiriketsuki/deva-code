@@ -19,6 +19,7 @@ import {
 import { render } from "../../../test/render";
 import { AwayDigestDialog } from "./AwayNotificationsHost";
 import { CoordinatorQueuesPanel } from "./CoordinatorQueuesPanel";
+import { setCoordinatorQueuesSection } from "./coordinatorQueuesSectionStore";
 
 describe("CoordinatorQueuesPanel", () => {
   it("renders 3 tabs with live badge counts and handles explicit batch submission with in-flight disable", async () => {
@@ -192,16 +193,17 @@ describe("CoordinatorQueuesPanel", () => {
     });
   });
 
-  it("opens on Waiting For when the clock control asks for it, with a muted wait badge", async () => {
+  it("opens on the section the section store holds, with a muted wait badge", async () => {
     const envId = EnvironmentId.make("env-panel-initial-waits");
     const threadId = ThreadId.make("thread-panel-initial-waits");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
     using harness = createPanelTestHarness({ environmentId: envId, threadId, canOperate: true });
+    setCoordinatorQueuesSection(threadRef, "waiting-for");
 
     await using screen = await render(
       <RegistryContext value={harness.registry}>
         <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
-          <CoordinatorQueuesPanel threadRef={threadRef} initialTab="waiting-for" />
+          <CoordinatorQueuesPanel threadRef={threadRef} />
         </CoordinatorQueuesRuntimeContext>
       </RegistryContext>,
     );

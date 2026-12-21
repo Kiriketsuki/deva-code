@@ -50,7 +50,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Clock,
   FileDiff,
   Files,
   Globe2,
@@ -126,7 +125,7 @@ import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { preventThumbButtonFocus, takeThumbButtonNavigation } from "./preview/thumbButtons";
 import { PierreEntryIcon } from "./chat/PierreEntryIcon";
 import {
-  coordinatorQueueBadges,
+  formatQueueBadgeCount,
   threadQueueTabDotTone,
   type CoordinatorQueuesTabStatus,
 } from "./queues/coordinatorQueues.logic";
@@ -206,7 +205,6 @@ export interface RightPanelTabsProps {
   coordinatorQueuesAvailable?: boolean;
   coordinatorQueuesStatus?: CoordinatorQueuesTabStatus | undefined;
   coordinatorQueuesNeedsYouCount?: number | undefined;
-  coordinatorQueuesWaitCount?: number | undefined;
   swarmAvailable?: boolean;
   swarmWorkingCount?: number;
   sideChatAvailable?: boolean;
@@ -1140,7 +1138,6 @@ function RightPanelTab(
     subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
     coordinatorQueuesStatus?: CoordinatorQueuesTabStatus | undefined;
     coordinatorQueuesNeedsYouCount?: number | undefined;
-    coordinatorQueuesWaitCount?: number | undefined;
     swarmWorkingCount?: number | undefined;
     ownsDesktopTitleBar: boolean;
   },
@@ -1183,50 +1180,23 @@ function RightPanelTab(
         )
       : NO_THREAD_SHELL;
   const sideChatTitle = useAtomValue(sideChatShellAtom, selectSideChatTabTitle);
+  // The tab counts Needs You items only. The header wait pill names open waits (issue 152).
   const queueNeedsYouCount =
     surface.kind === "coordinator-queues" ? (props.coordinatorQueuesNeedsYouCount ?? 0) : 0;
-  const queueWaitCount =
-    surface.kind === "coordinator-queues" ? (props.coordinatorQueuesWaitCount ?? 0) : 0;
-  const queueBadges = coordinatorQueueBadges({
-    openNeedsYou: queueNeedsYouCount,
-    openWaits: queueWaitCount,
-  });
+  const queueBadge = formatQueueBadgeCount(queueNeedsYouCount);
   const title =
-    sideChatTitle ??
-    (queueBadges.needsYou !== null ? `${props.title} (${queueBadges.needsYou})` : props.title);
+    sideChatTitle ?? (queueBadge !== null ? `${props.title} (${queueBadge})` : props.title);
   const queueTitle = props.title;
   const queueAccessibleLabel =
-    queueNeedsYouCount > 0 && queueWaitCount > 0
+    queueNeedsYouCount > 0
       ? gt`${{ title: queueTitle }}, ${plural(
           { count: queueNeedsYouCount },
           {
             one: part`${{ count: queueNeedsYouCount }} item needs you`,
             other: part`${{ count: queueNeedsYouCount }} items need you`,
           },
-        )}, ${plural(
-          { waits: queueWaitCount },
-          {
-            one: part`${{ waits: queueWaitCount }} wait`,
-            other: part`${{ waits: queueWaitCount }} waits`,
-          },
         )}`
-      : queueNeedsYouCount > 0
-        ? gt`${{ title: queueTitle }}, ${plural(
-            { count: queueNeedsYouCount },
-            {
-              one: part`${{ count: queueNeedsYouCount }} item needs you`,
-              other: part`${{ count: queueNeedsYouCount }} items need you`,
-            },
-          )}`
-        : queueWaitCount > 0
-          ? gt`${{ title: queueTitle }}, ${plural(
-              { count: queueWaitCount },
-              {
-                one: part`${{ count: queueWaitCount }} wait`,
-                other: part`${{ count: queueWaitCount }} waits`,
-              },
-            )}`
-          : null;
+      : null;
   const sideChatState = useAtomValue(sideChatShellAtom, sideChatTabState);
   const subagentsTabState =
     surface.kind !== "subagents" ||
@@ -1311,16 +1281,6 @@ function RightPanelTab(
             >
               {title}
             </span>
-            {queueBadges.waits !== null ? (
-              <span
-                aria-hidden
-                data-slot="coordinator-queues-tab-waits"
-                className="ml-1 inline-flex shrink-0 items-center gap-0.5 text-muted-foreground tabular-nums"
-              >
-                <Clock className="size-2.5" />
-                {queueBadges.waits}
-              </span>
-            ) : null}
           </button>
         }
         label={sideChatTitle === null ? title : <div dir={textDirection(title)}>{title}</div>}
@@ -1895,7 +1855,6 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       subagentsStatus={props.subagentsStatus}
                       coordinatorQueuesStatus={props.coordinatorQueuesStatus}
                       coordinatorQueuesNeedsYouCount={props.coordinatorQueuesNeedsYouCount}
-                      coordinatorQueuesWaitCount={props.coordinatorQueuesWaitCount}
                       swarmWorkingCount={props.swarmWorkingCount}
                       ownsDesktopTitleBar={ownsDesktopTitleBar}
                       onActivate={onActivateTab}

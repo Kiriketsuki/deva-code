@@ -13,8 +13,7 @@ export function SidebarUtilityItem({
   onClick: () => void;
 }) {
   return (
-    // Items shrink together when the row is full, so a new control never pushes one out.
-    <SidebarMenuItem className="min-w-6 shrink">
+    <SidebarMenuItem className="shrink-0">
       <SharedTooltipTrigger
         render={
           <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">

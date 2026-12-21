@@ -7719,27 +7719,6 @@
   "d619870e078d6648": "running",
   "b89d7e6572690055": "Open a surface",
   "2793dc72905c1a3f": "Open browser in a profile",
-  "ad9846dc9807eb50": [
-    ["title"],
-    ", ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " item needs you"],
-        "other": [["count"], " items need you"]
-      }
-    ],
-    ", ",
-    [
-      "waits",
-      "plural",
-      {
-        "one": [["waits"], " wait"],
-        "other": [["waits"], " waits"]
-      }
-    ]
-  ],
   "02ce646bb1be5443": [
     ["title"],
     ", ",
@@ -7749,18 +7728,6 @@
       {
         "one": [["count"], " item needs you"],
         "other": [["count"], " items need you"]
-      }
-    ]
-  ],
-  "a90de0ad547a6e35": [
-    ["title"],
-    ", ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " wait"],
-        "other": [["count"], " waits"]
       }
     ]
   ],

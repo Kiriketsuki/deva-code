@@ -110,12 +110,11 @@ export function needsYouPriorityVariant(
   }
 }
 
-export function waitStatusVariant(
-  status: CoordinatorWaitStatus,
-): "warning" | "success" | "secondary" {
+// An open wait is passive, so it never takes the warning or destructive colour (issue 152).
+export function waitStatusVariant(status: CoordinatorWaitStatus): "success" | "secondary" {
   switch (status) {
     case "open":
-      return "warning";
+      return "secondary";
     case "resolved":
       return "success";
     case "cancelled":

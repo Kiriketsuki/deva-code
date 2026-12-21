@@ -3030,6 +3030,7 @@ export default function ChatView(props: ChatViewProps) {
     addPullRequestsSurfaceStable,
     addSubagentsSurfaceStable,
     addCoordinatorQueuesSurfaceStable,
+    openCoordinatorQueuesWaitsStable,
     addSwarmSurfaceStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
@@ -4431,6 +4432,8 @@ export default function ChatView(props: ChatViewProps) {
               }
               questionsCount={questionCount(openQuestions)}
               onOpenQuestions={expandQuestions}
+              waitsCount={coordinatorQueuesWaitCount}
+              onOpenWaits={openCoordinatorQueuesWaitsStable}
               activeThreadEnvironmentId={activeThread.environmentId}
               activeThreadId={activeThread.id}
               isServerThread={isServerThread}
@@ -5260,7 +5263,6 @@ export default function ChatView(props: ChatViewProps) {
           coordinatorQueuesAvailable={isServerThread}
           coordinatorQueuesStatus={coordinatorQueuesTabStatus}
           coordinatorQueuesNeedsYouCount={coordinatorQueuesNeedsYouCount}
-          coordinatorQueuesWaitCount={coordinatorQueuesWaitCount}
           swarmAvailable={swarmSurfaceAvailable}
           swarmWorkingCount={swarmWorkingCount}
           sideChatAvailable={sideChat.available}

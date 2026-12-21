@@ -33,18 +33,25 @@ vi.mock(import("~/hooks/useThreadActionMenu"), () => ({
   useThreadActionMenu: () => ({ openMenu, closeMenu: () => {}, readMenu: () => null }),
 }));
 
+import { createPanelTestHarness } from "../../../test/coordinatorQueuesHarness";
 import { render } from "../../../test/render";
+import { selectActiveRightPanel, useRightPanelStore } from "../../rightPanelStore";
+import { CoordinatorQueuesRuntimeContext } from "../../state/coordinatorQueues";
 import { environmentThreadShells } from "../../state/threads";
+import { CoordinatorQueuesPanel } from "../queues/CoordinatorQueuesPanel";
+import { openThreadCoordinatorQueues } from "../queues/coordinatorQueuesSectionStore";
 import { ChatHeader } from "./ChatHeader";
 
 function header(
   title: string,
   coordination?: ThreadCoordinationState,
   onOpenDescendantThread?: (ref: ScopedThreadRef) => void,
+  waits?: { readonly count: number; readonly onOpen: () => void },
 ) {
   return (
     <>
       <ChatHeader
+        {...(waits === undefined ? {} : { waitsCount: waits.count, onOpenWaits: waits.onOpen })}
         activeThreadEnvironmentId={EnvironmentId.make("environment")}
         activeThreadId={ThreadId.make("thread")}
         activeThreadTitle={title}
@@ -191,4 +198,56 @@ it("distinguishes self work, waiting and attention, and opens a remote grandchil
   await dialog.getByText("via Coordinator").click();
   expect(select).toHaveBeenCalledWith({ environmentId: remote.environmentId, threadId: remote.id });
   await expect.element(dialog).not.toBeInTheDocument();
+});
+
+// Mounts the thread queue panel the way the right panel does: only while it is the open surface.
+function QueuesPanelHost({ threadRef }: { threadRef: ScopedThreadRef }) {
+  const active = useRightPanelStore((state) =>
+    selectActiveRightPanel(state.byThreadKey, threadRef),
+  );
+  return active === "coordinator-queues" ? <CoordinatorQueuesPanel threadRef={threadRef} /> : null;
+}
+
+it("opens the queue panel on Waiting For from the quiet header wait pill", async () => {
+  const threadRef = {
+    environmentId: EnvironmentId.make("environment"),
+    threadId: ThreadId.make("thread"),
+  };
+  using harness = createPanelTestHarness({ ...threadRef, canOperate: true });
+  const view = (count: number) => (
+    <RegistryContext value={harness.registry}>
+      <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+        {header("Owner", undefined, undefined, {
+          count,
+          onOpen: () => openThreadCoordinatorQueues(threadRef, "waiting-for"),
+        })}
+        <QueuesPanelHost threadRef={threadRef} />
+      </CoordinatorQueuesRuntimeContext>
+    </RegistryContext>
+  );
+  await using screen = await render(view(2));
+  const pill = screen.getByRole("button", { name: "Waiting For, 2 waits" });
+  await expect.element(pill).toBeVisible();
+  expect(pill.element().parentElement?.closest("button")).toBeNull();
+  expect(pill.element().outerHTML).not.toMatch(/destructive|warning/);
+  const waitingFor = screen.getByRole("button", { name: /^Waiting For\s*2$/ });
+  const needsYou = screen.getByRole("button", { name: /^Needs You\s*1$/ });
+  await expect.element(waitingFor).not.toBeInTheDocument();
+
+  // The panel is closed: a keyboard press opens it on Waiting For.
+  (pill.element() as HTMLElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(waitingFor).toHaveAttribute("aria-pressed", "true");
+  await expect.element(screen.getByText("Wait for PR #29 checks")).toBeVisible();
+
+  // The panel is open on Needs You: a press moves it to Waiting For.
+  await needsYou.click();
+  await expect.element(needsYou).toHaveAttribute("aria-pressed", "true");
+  await pill.click();
+  await expect.element(waitingFor).toHaveAttribute("aria-pressed", "true");
+
+  await screen.rerender(view(0));
+  await expect
+    .element(screen.getByRole("button", { name: /^Waiting For, / }))
+    .not.toBeInTheDocument();
 });

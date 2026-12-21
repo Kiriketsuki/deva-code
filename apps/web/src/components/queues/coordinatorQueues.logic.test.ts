@@ -25,6 +25,7 @@ import {
   steerStatusPresentation,
   threadQueueTabDotTone,
   threadQueueTabStatus,
+  waitStatusVariant,
 } from "./coordinatorQueues.logic";
 
 const ENV_A = EnvironmentId.make("env-a");
@@ -322,6 +323,7 @@ describe("coordinatorQueues.logic", () => {
         waits: "4",
       });
       expect(threadQueueTabDotTone("waiting")).toBe("muted");
+      expect(waitStatusVariant("open")).not.toMatch(/warning|destructive|error/);
     });
 
     it("gives Needs You items only the red badge", () => {

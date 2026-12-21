@@ -7,7 +7,7 @@ import { Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
-import { countOpenQuestionsByThread } from "./openQuestionCounts";
+import { makeOpenQuestionCountsAtom } from "./openQuestionCounts";
 import { serverEnvironment } from "./server";
 import { environmentThreadShells } from "./threads";
 
@@ -25,6 +25,7 @@ const hierarchyAtom = Atom.make(
   (get) => resolveThreadHierarchy(get(environmentThreadShells.quietThreadShellsAtom)).nodesByKey,
 );
 
-export const openQuestionCountsAtom = Atom.make((get) =>
-  countOpenQuestionsByThread(get(globalSnapshotsAtom), get(hierarchyAtom)),
+export const openQuestionCountsAtom = makeOpenQuestionCountsAtom(
+  globalSnapshotsAtom,
+  hierarchyAtom,
 ).pipe(Atom.withLabel("mobile-open-question-counts"));
