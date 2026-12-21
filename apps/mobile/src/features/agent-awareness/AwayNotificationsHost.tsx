@@ -1,8 +1,4 @@
-import {
-  createAwayNotificationsEnvironmentAtoms,
-  isAwayDigestEmpty,
-  awayDigestCount,
-} from "@deva/client-runtime/state/away-notifications";
+import { awayDigestCount } from "@deva/client-runtime/state/away-notifications";
 import {
   CoordinatorNeedsYouId,
   EnvironmentId,
@@ -23,7 +19,7 @@ import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
-import { connectionAtomRuntime } from "../../connection/runtime";
+import { away, selectedDigestAtom, pendingDigestsAtom } from "../../state/awayNotifications";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
@@ -37,7 +33,6 @@ import { encodeThreadDeepLink } from "./notificationPayload";
 import { isAgentThreadOnScreen } from "./notificationNavigation";
 import { ensureAgentAlertChannel } from "./notificationPermissions";
 
-const away = createAwayNotificationsEnvironmentAtoms(connectionAtomRuntime);
 const CardTarget = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
@@ -83,28 +78,11 @@ function AlertSubscription({ environmentId }: { environmentId: EnvironmentId }) 
   return null;
 }
 
-const laterAtom = Atom.make<ReadonlyMap<EnvironmentId, string>>(new Map()).pipe(Atom.keepAlive);
-const nextDigestAtom = Atom.make((get) => {
-  const later = get(laterAtom);
-  let next: { environmentId: EnvironmentId; digest: AwayDigest } | null = null;
-  for (const environmentId of get(connectedEnvironmentIdsAtom)) {
-    const result = get(away.digestAtom(environmentId));
-    const digest = result._tag === "Success" ? result.value.digest : null;
-    if (
-      !next &&
-      digest &&
-      !isAwayDigestEmpty(digest) &&
-      later.get(environmentId) !== digest.digestId
-    )
-      next = { environmentId, digest };
-  }
-  return next;
-});
-
 export function AwayNotificationsHost({ navigate }: { navigate: (href: string) => void }) {
   const ids = useAtomValue(connectedEnvironmentIdsAtom);
   const [card, setCard] = useAtom(cardAtom);
-  const next = useAtomValue(nextDigestAtom);
+  const selected = useAtomValue(selectedDigestAtom);
+  const next = useAtomValue(pendingDigestsAtom).find((entry) => entry.key === selected);
   return (
     <>
       {ids.map((environmentId) => (
@@ -114,8 +92,9 @@ export function AwayNotificationsHost({ navigate }: { navigate: (href: string) =
         <CardSheet key={card.needsYouId} target={card} close={() => setCard(null)} />
       ) : next ? (
         <DigestSheet
-          key={next.environmentId + ":" + next.digest.digestId}
-          {...next}
+          key={next.key}
+          environmentId={next.environmentId}
+          digest={next.digest}
           navigate={navigate}
         />
       ) : null}
@@ -144,7 +123,7 @@ function CardSheet({ target, close }: { target: typeof CardTarget.Type; close: (
           />
         ) : (
           <Text className="text-foreground-muted">
-            {result._tag === "Initial" ? gt`Loadingâ€¦` : gt`This request is unavailable.`}
+            {result._tag === "Initial" ? gt`Loading…` : gt`This request is unavailable.`}
           </Text>
         )}
       </SheetScrollView>
@@ -167,10 +146,7 @@ function DigestSheet({
   const allowed = useAtomValue(away.ack.permissionAtom(environmentId));
   const ack = useAtomCommand(away.ack);
   const [pending, setPending] = useState(false);
-  const later = () =>
-    appAtomRegistry.update(laterAtom, (current) =>
-      new Map(current).set(environmentId, digest.digestId),
-    );
+  const later = () => appAtomRegistry.set(selectedDigestAtom, null);
   const openThread = (threadId: ThreadId) => {
     const href = encodeThreadDeepLink({ environmentId, threadId });
     if (href) {
@@ -201,7 +177,7 @@ function DigestSheet({
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, gap: 18 }}
       >
-        <Text className="text-foreground-muted">{gt`Away for ${{ duration }} Â· ${plural({ count }, { one: part`${{ count }} update`, other: part`${{ count }} updates` })}`}</Text>
+        <Text className="text-foreground-muted">{gt`Away for ${{ duration }} · ${plural({ count }, { one: part`${{ count }} update`, other: part`${{ count }} updates` })}`}</Text>
         {digest.groups.map((group) => (
           <View key={group.key} className="gap-3">
             <Text className="font-t3-medium text-lg text-foreground">{group.name}</Text>

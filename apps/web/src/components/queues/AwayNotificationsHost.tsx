@@ -103,7 +103,7 @@ function AwayCardDialog({ target, onClose }: { target: CardTarget; onClose: () =
           {card ? (
             <DecisionCard key={card.id} environmentId={target.environmentId} item={card} />
           ) : result._tag === "Initial" ? (
-            <T>Loadingâ€¦</T>
+            <T>Loading…</T>
           ) : (
             <T>This request is unavailable.</T>
           )}

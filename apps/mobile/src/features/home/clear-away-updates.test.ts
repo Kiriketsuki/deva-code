@@ -63,6 +63,21 @@ afterEach(() => {
 });
 
 describe("clearAwayUpdates", () => {
+  it("acknowledges only permitted server digests even without unread threads", async () => {
+    const { commands, requests } = makeCommands();
+    const ack = vi.fn(async () => AsyncResult.success({}));
+    await clearAwayUpdates(
+      { ...commands, ack },
+      [],
+      [
+        { environmentId, digestId: "review", canAck: true },
+        { environmentId: EnvironmentId.make("restricted"), digestId: "private", canAck: false },
+      ],
+    );
+    expect(ack.mock.calls).toEqual([[{ environmentId, input: { digestId: "review" } }]]);
+    expect(requests).toEqual([]);
+  });
+
   it("visits every listed thread in parallel and offers an undo", async () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));

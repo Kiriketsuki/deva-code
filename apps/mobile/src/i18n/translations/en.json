@@ -472,7 +472,6 @@
     ]
   ],
   "d8d416744d30522c": ["While you were away, ", ["label"]],
-  "bf3e82e7e40e6f96": "While you were away",
   "153dca26049e2574": "Finished",
   "7bbe1621e610886a": "First updates",
   "6357d6c1062772ec": "More updates",
@@ -10914,7 +10913,6 @@
   "a1a79b14515e8dba": "Could not load this video. Check the connection and try again.",
   "df9802dc2391f80d": "Could not open video",
   "1f38fd1449f594cc": "This video couldn't be loaded or played. Check the connection, or touch and hold the video to save or share the original.",
-  "4b4347a583a51a97": "Needs you",
   "a99d41aaf1fc906b": "Sirke escalation",
   "72dba8a6224b38cf": "Run failed",
   "a9149613012e2982": [["count"], " updates while you were away"],

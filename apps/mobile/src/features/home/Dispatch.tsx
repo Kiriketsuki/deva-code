@@ -1,4 +1,5 @@
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
+import { useAtomValue, useAtomSet } from "@effect/atom-react";
 import { Image } from "expo-image";
 import { part, plural, useGT } from "gt-react-native";
 import { useState } from "react";
@@ -7,6 +8,7 @@ import { Pressable, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { pendingDigestsAtom, selectedDigestAtom } from "../../state/awayNotifications";
 import { useClearAwayUpdates } from "./useClearAwayUpdates";
 import type { WorkspaceDecision, WorkspaceSummary } from "./workspaceOverview.logic";
 
@@ -107,7 +109,7 @@ function Decision(props: {
 
 const PAGE_SIZE = 3;
 
-function UpdateDigest(props: {
+export function UpdateDigest(props: {
   readonly updates: ReadonlyArray<EnvironmentThreadShell>;
   readonly onOpen: OpenThread;
 }) {
@@ -116,8 +118,12 @@ function UpdateDigest(props: {
   const [expanded, setExpanded] = useState(false);
   const [page, setPage] = useState(0);
   const [clearing, setClearing] = useState(false);
-  const count = props.updates.length;
-  const pages = Math.ceil(count / PAGE_SIZE);
+  const digests = useAtomValue(pendingDigestsAtom);
+  const select = useAtomSet(selectedDigestAtom);
+  const count = props.updates.length + digests.reduce((sum, entry) => sum + entry.count, 0);
+  if (!count) return null;
+  const disabled = clearing || (!props.updates.length && !digests.some((entry) => entry.canAck));
+  const pages = Math.max(1, Math.ceil(props.updates.length / PAGE_SIZE));
   const current = Math.min(page, pages - 1);
   const label = gt`${plural({ count }, { one: part`${{ count }} update`, other: part`${{ count }} updates` })}`;
   return (
@@ -163,6 +169,19 @@ function UpdateDigest(props: {
       </Pressable>
       {expanded ? (
         <View className="px-4">
+          {digests.map((entry) => (
+            <Pressable
+              key={entry.key}
+              accessibilityRole="button"
+              className="min-h-14 flex-row items-center gap-2 border-t border-border py-2 active:opacity-70"
+              onPress={() => select(entry.key)}
+            >
+              <Text textRole="footnote" className="flex-1 font-t3-medium">
+                {gt`Ready for review`} · {entry.count}
+              </Text>
+              <SymbolView name="chevron.right" size={14} tintColorClassName="accent-icon-muted" />
+            </Pressable>
+          ))}
           {props.updates.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE).map((thread) => (
             <Pressable
               key={scopedThreadKey(thread.environmentId, thread.id)}
@@ -211,9 +230,13 @@ function UpdateDigest(props: {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={gt`Clear all, ${{ label }}`}
-          accessibilityHint={gt`Marks every thread in this list as read.`}
-          accessibilityState={{ disabled: clearing, busy: clearing }}
-          disabled={clearing}
+          accessibilityHint={
+            digests.some((entry) => entry.canAck)
+              ? gt`Mark all reviewed`
+              : gt`Marks every thread in this list as read.`
+          }
+          accessibilityState={{ disabled, busy: clearing }}
+          disabled={disabled}
           className="min-h-11 flex-row items-center gap-1.5 active:opacity-70"
           onPress={() => {
             setClearing(true);
@@ -244,9 +267,7 @@ export function Dispatch(props: {
           onOpen={props.onOpen}
         />
       ) : null}
-      {props.summary.updates.length > 0 ? (
-        <UpdateDigest updates={props.summary.updates} onOpen={props.onOpen} />
-      ) : null}
+      <UpdateDigest updates={props.summary.updates} onOpen={props.onOpen} />
     </>
   );
 }

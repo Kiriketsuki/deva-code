@@ -14,6 +14,9 @@ type ThreadRequest<Input> = {
 };
 
 export interface ClearAwayUpdatesCommands {
+  readonly ack?: (
+    request: ThreadRequest<{ digestId: string }>,
+  ) => Promise<AtomCommandResult<unknown, unknown>>;
   readonly visit: (
     request: ThreadRequest<{
       readonly threadId: EnvironmentThreadShell["id"];
@@ -114,7 +117,17 @@ async function restoreAwayUpdates(
 export async function clearAwayUpdates(
   commands: ClearAwayUpdatesCommands,
   inputThreads: ReadonlyArray<EnvironmentThreadShell>,
+  digests: readonly {
+    environmentId: EnvironmentThreadShell["environmentId"];
+    digestId: string;
+    canAck: boolean;
+  }[] = [],
 ) {
+  await Promise.all(
+    digests.map(async ({ environmentId, digestId, canAck }) => {
+      if (canAck) await commands.ack?.({ environmentId, input: { digestId } });
+    }),
+  );
   const threads = uniqueThreads(inputThreads);
   if (threads.length === 0) return 0;
   const { m } = commands;

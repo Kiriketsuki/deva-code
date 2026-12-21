@@ -1,4 +1,5 @@
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
+import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react-native";
 import { useMemo, useState } from "react";
 import { Pressable, View } from "react-native";
@@ -6,8 +7,9 @@ import { Pressable, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import type { MobileLook } from "../../lib/mobileLook";
+import { pendingDigestsAtom } from "../../state/awayNotifications";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { Dispatch } from "./Dispatch";
+import { Dispatch, UpdateDigest } from "./Dispatch";
 import { Nexus } from "./Nexus";
 import { Proof } from "./Proof";
 import { summarizeWorkspace, type WorkspaceSections } from "./workspaceOverview.logic";
@@ -28,9 +30,14 @@ function WorkspaceViews(props: WorkspaceOverviewProps & { readonly look: MobileL
   const gt = useGT();
   const [map, setMap] = useState(props.look === "atlas");
   const summary = useMemo(() => summarizeWorkspace(props.sections), [props.sections]);
-  if (summary.count === 0) return null;
+  const digests = useAtomValue(pendingDigestsAtom);
+  if (summary.count === 0)
+    return digests.length ? <UpdateDigest updates={[]} onOpen={props.onOpen} /> : null;
   return (
     <View className={props.compact ? "px-3" : "px-5"}>
+      {(map || props.look === "proof") && digests.length ? (
+        <UpdateDigest updates={[]} onOpen={props.onOpen} />
+      ) : null}
       {!map ? (
         props.look === "proof" ? (
           <Proof summary={summary} onOpen={props.onOpen} compact={props.compact} />
