@@ -63,8 +63,27 @@ function workspaceVariables(
   appearance: MobileThemeAppearance,
   look: MobileLook,
 ): MobileThemeVariables {
-  if (look !== "atlas") return variables;
+  if (look === "dispatch") return variables;
   const dark = appearance === "dark";
+  if (look === "proof") {
+    const action = dark ? CHRYSAKI["swarm-amber"] : CHRYSAKI["warn-light"];
+    const ink = dark ? CHRYSAKI["swarm-charcoal"] : CHRYSAKI["action-ink-light"];
+    const tint = themeColorWithAlpha(action, dark ? 0.16 : 0.12);
+    return {
+      ...variables,
+      "--color-header": dark ? CHRYSAKI["swarm-charcoal"] : CHRYSAKI["surface-light"],
+      "--color-header-border": flattenThemeColor(tint, variables["--color-card"]),
+      "--color-thread-selected": tint,
+      "--color-user-bubble": flattenThemeColor(tint, variables["--color-card"]),
+      "--color-focus": action,
+      "--color-primary": action,
+      "--color-primary-foreground": ink,
+      "--color-primary-text": action,
+      "--color-prominent-action": action,
+      "--color-prominent-action-foreground": ink,
+      "--color-md-link": action,
+    };
+  }
   const action = dark ? CHRYSAKI["nexus-pulse"] : CHRYSAKI["action-light"];
   const tint = dark ? CHRYSAKI.tint : CHRYSAKI["tint-light"];
   return {

@@ -26,6 +26,8 @@ import {
   useSwarmBoardEnabled,
 } from "../../state/swarmBoard";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { ProofEvidence } from "./swarm/ProofEvidence";
+import type { BoardSource, EvidenceSelection } from "./swarm/proof.logic";
 import { SwarmFeed } from "./swarm/SwarmFeed";
 import { SwarmMemberPills } from "./swarm/SwarmMemberPills";
 import { SwarmOverview } from "./swarm/SwarmOverview";
@@ -60,10 +62,17 @@ export function ThreadSwarmBoardSheet(props: ThreadSwarmBoardSheetProps) {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshed, setRefreshed] = useState<RefreshedSwarmSnapshot | null>(null);
   const [tab, setTab] = useState<SwarmBoardTab>("overview");
-  const [memberFilter, setMemberFilter] = useState<string | null>(null);
+  const [selection, setSelection] = useState<EvidenceSelection | null>(null);
+  const [filter, setFilter] = useState<{ swarmId: string; source: BoardSource } | null>(null);
 
   const snapshot = resolveShownSnapshot(live, refreshed);
   const members = snapshot === null ? [] : sortSwarmMembers(snapshot.members);
+  const source = filter && snapshot && filter.swarmId === snapshot.swarmId ? filter.source : null;
+  const focusedPost =
+    source && "seq" in source && snapshot
+      ? snapshot.messages.find((post) => post.seq === source.seq)
+      : undefined;
+  const memberFilter = source && "agent" in source ? source.agent : null;
   // A filter on a member that left the board shows every post again.
   const activeFilter = members.some((member) => member.name === memberFilter) ? memberFilter : null;
   const summary = summarizeSwarmBoard(snapshot);
@@ -81,9 +90,9 @@ export function ThreadSwarmBoardSheet(props: ThreadSwarmBoardSheetProps) {
     if (outcome._tag === "Success") setRefreshed({ baseEtag, snapshot: outcome.value.snapshot });
   };
 
-  const selectMember = (name: string | null) => {
-    setMemberFilter(name);
-    if (name !== null) setTab("board");
+  const showSource = (source: BoardSource | null) => {
+    setFilter(source && snapshot ? { swarmId: snapshot.swarmId, source } : null);
+    if (source !== null) setTab("board");
   };
 
   const title = snapshot?.title || gt`Swarm Board`;
@@ -103,7 +112,11 @@ export function ThreadSwarmBoardSheet(props: ThreadSwarmBoardSheetProps) {
 
   const controls = (
     <View className="gap-3">
-      <SwarmMemberPills members={members} selected={activeFilter} onSelect={selectMember} />
+      <SwarmMemberPills
+        members={members}
+        selected={activeFilter}
+        onSelect={(name) => showSource(name === null ? null : { agent: name })}
+      />
       <View className="px-5">
         <SegmentedControl
           size="compact"
@@ -113,7 +126,10 @@ export function ThreadSwarmBoardSheet(props: ThreadSwarmBoardSheetProps) {
             { value: "board", label: gt({ context: "swarm board tab" })`Board` },
           ]}
           selected={tab}
-          onSelect={setTab}
+          onSelect={(value) => {
+            if (value === "overview" && focusedPost) setFilter(null);
+            setTab(value);
+          }}
         />
       </View>
     </View>
@@ -147,9 +163,14 @@ export function ThreadSwarmBoardSheet(props: ThreadSwarmBoardSheetProps) {
       </NativeScrollView>
     ) : tab === "board" ? (
       <SwarmFeed
-        messages={filterSwarmMessages(snapshot.messages, { agent: activeFilter })}
+        messages={
+          focusedPost
+            ? [focusedPost]
+            : filterSwarmMessages(snapshot.messages, { agent: activeFilter })
+        }
+        sourceSeq={focusedPost?.seq ?? null}
         memberFilter={activeFilter}
-        onClearFilter={() => setMemberFilter(null)}
+        onClearFilter={() => setFilter(null)}
         header={controls}
         bottomInset={bottomInset}
       />
@@ -161,8 +182,16 @@ export function ThreadSwarmBoardSheet(props: ThreadSwarmBoardSheetProps) {
       >
         <View className="gap-3">
           {controls}
-          <View className="px-5">
-            <SwarmOverview snapshot={snapshot} members={members} httpBaseUrl={httpBaseUrl} />
+          <View className="gap-3 px-5">
+            <ProofEvidence
+              key={snapshot.swarmId}
+              snapshot={snapshot}
+              selection={selection}
+              onSelect={setSelection}
+              onShowSource={showSource}
+              httpBaseUrl={httpBaseUrl}
+            />
+            <SwarmOverview snapshot={snapshot} members={members} />
           </View>
         </View>
       </NativeScrollView>

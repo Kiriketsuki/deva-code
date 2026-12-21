@@ -205,7 +205,7 @@ describe("mobile themes", () => {
     }
   });
 
-  it.each(["atlas"] as const)(
+  it.each(["atlas", "proof"] as const)(
     "keeps %s accents readable without replacing a custom palette",
     (look) => {
       for (const appearance of ["light", "dark"] as const) {

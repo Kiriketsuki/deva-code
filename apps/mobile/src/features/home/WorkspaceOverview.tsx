@@ -5,9 +5,11 @@ import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import type { MobileLook } from "../../lib/mobileLook";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { Dispatch } from "./Dispatch";
 import { Nexus } from "./Nexus";
+import { Proof } from "./Proof";
 import { summarizeWorkspace, type WorkspaceSections } from "./workspaceOverview.logic";
 
 interface WorkspaceOverviewProps {
@@ -19,17 +21,23 @@ interface WorkspaceOverviewProps {
 
 export function WorkspaceOverview(props: WorkspaceOverviewProps) {
   const { mobileLook } = useAppearancePreferences();
-  return <WorkspaceViews key={mobileLook} {...props} atlas={mobileLook === "atlas"} />;
+  return <WorkspaceViews key={mobileLook} {...props} look={mobileLook} />;
 }
 
-function WorkspaceViews(props: WorkspaceOverviewProps & { readonly atlas: boolean }) {
+function WorkspaceViews(props: WorkspaceOverviewProps & { readonly look: MobileLook }) {
   const gt = useGT();
-  const [map, setMap] = useState(props.atlas);
+  const [map, setMap] = useState(props.look === "atlas");
   const summary = useMemo(() => summarizeWorkspace(props.sections), [props.sections]);
   if (summary.count === 0) return null;
   return (
     <View className={props.compact ? "px-3" : "px-5"}>
-      {!map ? <Dispatch summary={summary} onOpen={props.onOpen} compact={props.compact} /> : null}
+      {!map ? (
+        props.look === "proof" ? (
+          <Proof summary={summary} onOpen={props.onOpen} compact={props.compact} />
+        ) : (
+          <Dispatch summary={summary} onOpen={props.onOpen} compact={props.compact} />
+        )
+      ) : null}
       <View className="min-h-14 flex-row flex-wrap items-center justify-between gap-2">
         <View accessibilityRole="tablist" className="flex-row items-center gap-1">
           <Pressable
