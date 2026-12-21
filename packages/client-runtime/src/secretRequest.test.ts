@@ -5,11 +5,12 @@ import {
   ThreadId,
   TurnItemId,
 } from "@deva/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   detectPastedSecret,
   detectPastedSecrets,
+  isSuspiciousPaste,
   pastedSecretsInEdit,
   secretRequestAnswerInput,
   secretRequestDisplay,
@@ -19,6 +20,25 @@ import {
   secretRequestReasonParts,
   configuredSecretSources,
 } from "./secretRequest.ts";
+
+// This build ships the provider interface with an empty driver registry.
+vi.mock("@deva/secret-provider-definitions/registry", async () => {
+  const Schema = await import("effect/Schema");
+  const vault = {
+    kind: "one_password",
+    label: "Test vault",
+    configSchema: Schema.Struct({ account: Schema.String }),
+    isReference: (text: string) => text.startsWith("op://"),
+    referencePlaceholder: "op://vault/item/field",
+    invalidReferenceMessage: "Expected a vault reference.",
+  };
+  return {
+    builtInSecretProviderDefinitions: {
+      definitions: [vault],
+      find: (kind: string) => kind === vault.kind ? vault : undefined,
+    },
+  };
+});
 
 describe("secretRequestDisplay", () => {
   it("never offers the form for a request inherited from another thread", () => {
@@ -289,6 +309,60 @@ describe("detectPastedSecret", () => {
     }
   });
 
+  it("matches common token families, headers and high entropy pastes", () => {
+    for (const [prefix, name] of [
+      ["sk-", "OPENAI_API_KEY"],
+      ["sk-ant-", "ANTHROPIC_API_KEY"],
+      ["ghp_", "GITHUB_TOKEN"],
+      ["gho_", "GITHUB_TOKEN"],
+      ["ghs_", "GITHUB_TOKEN"],
+      ["github_pat_", "GITHUB_TOKEN"],
+      ["AIza", "GOOGLE_API_KEY"],
+      ["xoxb-", "SLACK_TOKEN"],
+      ["xoxp-", "SLACK_TOKEN"],
+      ["", "SECRET"],
+    ]) {
+      const value = prefix + base62(48);
+      expect(detectPastedSecret(value)).toEqual({ name, value });
+    }
+    expect(detectPastedSecret("AKIA1234ABCDE5678XYZ")?.name).toBe("AWS_ACCESS_KEY_ID");
+    expect(detectPastedSecret("eyJhYmMiOiJiIn0.eyJleHAiOjF9.abcde")?.name).toBe("JWT");
+    expect(detectPastedSecret("Authorization: Bearer custom.abc123")).toEqual({
+      name: "BEARER_TOKEN",
+      value: "custom.abc123",
+    });
+  });
+
+  it("extracts whole private key blocks and secret assignments without dropping other lines", () => {
+    const pem = "-----BEGIN RSA PRIVATE KEY-----\nabcDEF123\n-----END RSA PRIVATE KEY-----";
+    const pasted = pastedSecretsInEdit(
+      "",
+      "before\n" + pem + "\nexport DB_PASS='strong!123'\nafter",
+    );
+    expect(pasted?.text).toBe("before\nafter");
+    expect(pasted?.secrets).toMatchObject([
+      { name: "PRIVATE_KEY", value: pem },
+      { name: "DB_PASS", value: "strong!123" },
+    ]);
+    for (const name of ["TOKEN", "SECRET", "KEY", "PASSWORD", "PASS", "CREDENTIAL", "API"]) {
+      expect(detectPastedSecret(name + "=custom-value")?.value).toBe("custom-value");
+    }
+  });
+
+  it("gates local classification on snippets and private assignments", () => {
+    for (const text of ["custom!123", "SERVICE=custom!123\nPORT=3000"])
+      expect(isSuspiciousPaste(text)).toBe(true);
+    for (const text of [
+      "normal sentence",
+      "ordinary",
+      "VITE_KEY=custom!123",
+      "a1".repeat(2100),
+      "https://example.com/ab012345",
+      hex(40),
+    ])
+      expect(isSuspiciousPaste(text)).toBe(false);
+  });
+
   it("leaves prose, hashes, ids, links, code and unknown shapes alone", () => {
     for (const text of [
       "a7f3c9e1b2d4f6a8c0e2b4d6f8a0c2e4b6d8f0a2",
@@ -304,7 +378,13 @@ describe("detectPastedSecret", () => {
       "hf_DownloadPretrainedWeightsV2Local12",
       `ghp_${"a".repeat(36)}`,
       `API_KEY=${hex(40)}`,
-      base62(48),
+      "a-mostly-ordinary-file-name-2026.md",
+      "https://example.org/" + base62(48),
+      "/Users/test/" + base62(48),
+      "C:\\work\\" + base62(48),
+      "SECRET=short",
+      "KEY=changeme",
+      "indistinguishablyordinaryletters",
     ]) {
       expect(detectPastedSecret(text), text).toBeNull();
     }

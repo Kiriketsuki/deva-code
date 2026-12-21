@@ -43,6 +43,19 @@ export const SecretStorePastedInput = Schema.Union([
 ]);
 export type SecretStorePastedInput = typeof SecretStorePastedInput.Type;
 
+export const SecretClassifyPastedInput = Schema.Struct({
+  text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+});
+export const SecretClassifyPastedResult = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("unavailable") }),
+  Schema.Struct({
+    status: Schema.Literal("classified"),
+    secret: Schema.Boolean,
+    name: Schema.optionalKey(Schema.String),
+  }),
+]);
+export type SecretClassifyPastedResult = typeof SecretClassifyPastedResult.Type;
+
 export const SecretStorePastedResult = Schema.Struct({ file: Schema.String });
 export type SecretStorePastedResult = typeof SecretStorePastedResult.Type;
 

@@ -2240,6 +2240,10 @@ export function createServerEnvironmentAtoms<R, E>(
           JSON.stringify([environmentId, input.threadId, input.turnItemId]),
       },
     }),
+    classifyPastedSecret: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:secrets:classify-pasted",
+      tag: WS_METHODS.secretsClassifyPasted,
+    }),
     storePastedSecret: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:secrets:store-pasted",
       tag: WS_METHODS.secretsStorePasted,

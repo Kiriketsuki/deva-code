@@ -35,6 +35,13 @@ The packaged desktop app and CLI server default to port `3783`. Set `DEVA_PORT` 
 - **Resource monitor:** On first start, Cargo builds `native/resource-monitor` if missing. Without Rust, the dev server runs without process telemetry.
 - **Sharing:** `vp run dev --share` exposes the web port over Tailscale and prints a pairing URL. Add `--built` to serve `apps/web/dist` via `vp build --watch`. Never set `VITE_HTTP_URL` or `VITE_WS_URL` in dev. Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known` through one origin.
 
+### Optional local secret detection
+
+Set `DEVA_DEKIDE_URL=http://127.0.0.1:8080` on the server to enable classification by a local llama.cpp server.
+The clients send suspicious pasted tokens and environment assignments to the connected Deva Code server after the built-in detector finds no match.
+The server calls `/v1/chat/completions` on its own loopback interface. It refuses redirects and bypasses proxies.
+Use a local model with request logging disabled. Unset the variable to use only the client detector.
+
 ### Replay Provider
 
 `vp run dev` registers `Replay (dev)` ([dev-replay-agent.ts](../apps/server/scripts/dev-replay-agent.ts)), a local ACP agent that streams recorded transcripts without calling a paid model.
