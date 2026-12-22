@@ -18,6 +18,8 @@ export function Chip(props: {
   readonly icon?: AppSymbolName;
   readonly trailingIcon?: AppSymbolName;
   readonly size?: "small" | "default";
+  /** Sets a small chip apart from a card surface and gives it the weight of a PillAction. */
+  readonly strong?: boolean;
   readonly glass?: boolean;
   readonly colorScheme?: "light" | "dark";
   readonly onPress?: () => void;
@@ -28,6 +30,7 @@ export function Chip(props: {
   const layout = cn(
     "flex-row items-center gap-1.5 rounded-2xl px-3",
     small ? "py-1" : "min-h-8 py-1.5",
+    props.strong && "px-2.5",
   );
   const iconColor = props.selected ? "accent-primary-foreground" : "accent-icon-muted";
   const content = (
@@ -41,7 +44,7 @@ export function Chip(props: {
         className={cn(
           "shrink",
           !small && "max-w-[180px]",
-          !small && "font-t3-medium",
+          props.strong ? "font-t3-semibold" : !small && "font-t3-medium",
           props.selected ? "text-primary-foreground" : "text-foreground-muted",
         )}
       >
@@ -66,7 +69,7 @@ export function Chip(props: {
       <View
         className={cn(
           layout,
-          props.selected ? "bg-primary" : small ? "bg-grouped-card" : "bg-subtle",
+          props.selected ? "bg-primary" : small && !props.strong ? "bg-grouped-card" : "bg-subtle",
         )}
       >
         {content}
