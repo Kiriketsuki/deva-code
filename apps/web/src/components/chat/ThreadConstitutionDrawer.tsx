@@ -29,6 +29,7 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,
+  InfoIcon,
   LockIcon,
   RefreshCwIcon,
   RotateCcwIcon,
@@ -44,6 +45,8 @@ import {
 } from "react";
 
 import { useMediaQuery } from "~/hooks/useMediaQuery";
+import { OwnerWindowContext } from "~/lib/ownerWindow";
+import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
 import { serverEnvironment } from "~/state/server";
 import { threadConstitutionEnvironment } from "~/state/threadConstitution";
 import { threadGovernanceEnvironment } from "~/state/threadGovernance";
@@ -55,7 +58,7 @@ import { Button } from "../ui/button";
 import { Label } from "../ui/label";
 import { ScrollArea } from "../ui/scroll-area";
 import { Separator } from "../ui/separator";
-import { Sheet, SheetDescription, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
+import { Sheet, SheetDescription, SheetPopup, SheetTitle } from "../ui/sheet";
 import { Spinner } from "../ui/spinner";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { OwnerMainMergePanel } from "./OwnerMainMergePanel";
@@ -109,6 +112,11 @@ export function ThreadConstitutionDrawer({
 }: ThreadConstitutionDrawerProps) {
   const gt = useGT();
   const narrow = useMediaQuery("max-sm");
+  // The popup starts below the native window controls, so they never cover Close or the header.
+  const view = useContext(OwnerWindowContext);
+  const nativeTitlebarHeight = useNativeTitlebarHeight(view ?? undefined);
+  // A very short window keeps only the title in the header. The status strip scrolls with the body.
+  const cramped = useMediaQuery("(max-height: 20rem)");
   const m = useMessages();
   const registry = useContext(RegistryContext);
   const threadRef = scopeThreadRef(environmentId, threadId);
@@ -359,54 +367,60 @@ export function ThreadConstitutionDrawer({
     : rendered.overSoftLimit
       ? ("warning" as const)
       : ("outline" as const);
+  const statusStrip = (
+    <div className="flex flex-wrap items-center gap-1.5" data-constitution-status-strip>
+      <Badge size="sm" variant="secondary">
+        {gt`rev ${{ revision: String(serverRevision) }}`}
+      </Badge>
+      <Badge size="sm" variant={isDirty ? "warning" : "outline"}>
+        {isDirty ? <T>Unsaved changes</T> : <T context="state, no unsaved edits">Saved</T>}
+      </Badge>
+      <Badge size="sm" variant={budgetVariant} data-constitution-byte-meter>
+        {gt`${{ bytes: String(rendered.byteLength) }} / ${{ max: String(THREAD_CONSTITUTION_HARD_MAX_BYTES) }} B`}
+      </Badge>
+      {rendered.sections.length > 1 ? (
+        <Badge size="sm" variant="outline">
+          {gt`${{ count: String(rendered.sections.length) }} sections`}
+        </Badge>
+      ) : null}
+    </div>
+  );
   const governanceFieldsKey = `${threadKey}:${draft.threadRole}:${syncedSeedKey ?? "none"}`;
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetPopup side="right" size="lg" onKeyDown={handleKeyDown}>
-        <SheetHeader>
+      <SheetPopup
+        side="right"
+        size="lg"
+        onKeyDown={handleKeyDown}
+        className="[@media(max-width:22rem)]:w-full"
+        style={nativeTitlebarHeight > 0 ? { marginTop: nativeTitlebarHeight } : undefined}
+      >
+        {/* A plain header keeps SheetHeader's spacing but shrinks it in short or narrow windows. */}
+        <div
+          className="flex flex-col gap-2 p-6 max-sm:pb-4 [@media(max-height:30rem)]:py-3 [@media(max-height:20rem)]:py-2 [@media(max-width:22rem)]:ps-3 [@media(max-width:22rem)]:pe-12"
+          data-constitution-header
+        >
           <SheetTitle>
-            <T>Constitution</T>
+            <span className="block truncate">
+              <T>Constitution</T>
+            </span>
           </SheetTitle>
-          <SheetDescription>
+          <SheetDescription className="[@media(max-height:30rem)]:sr-only">
             <T>
               The saved role, Instructions (THREAD.md) and rules for this thread. Saved updates
               apply on the next turn.
             </T>
           </SheetDescription>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5" data-constitution-status-strip>
-            <Badge size="sm" variant="secondary">
-              {gt`rev ${{ revision: String(serverRevision) }}`}
-            </Badge>
-            <Badge size="sm" variant={isDirty ? "warning" : "outline"}>
-              {isDirty ? <T>Unsaved changes</T> : <T context="state, no unsaved edits">Saved</T>}
-            </Badge>
-            <Badge size="sm" variant={budgetVariant} data-constitution-byte-meter>
-              {gt`${{ bytes: String(rendered.byteLength) }} / ${{ max: String(THREAD_CONSTITUTION_HARD_MAX_BYTES) }} B`}
-            </Badge>
-            {rendered.sections.length > 1 ? (
-              <Badge size="sm" variant="outline">
-                {gt`${{ count: String(rendered.sections.length) }} sections`}
-              </Badge>
-            ) : null}
-          </div>
-        </SheetHeader>
+          {cramped ? null : <div className="mt-1">{statusStrip}</div>}
+        </div>
 
         <Separator />
 
         <div className="min-h-0 flex-1 overflow-hidden">
           <ScrollArea focusRing={false}>
-            <div className="flex flex-col gap-4 p-6">
-              {open && (
-                <>
-                  <InheritedPolicyBanner environmentId={environmentId} threadId={threadId} />
-                  <HierarchyPolicyEditor
-                    key={threadKey}
-                    environmentId={environmentId}
-                    target={{ kind: "thread", threadId }}
-                  />
-                </>
-              )}
+            <div className="flex flex-col gap-4 p-6 [@media(max-height:30rem)]:py-3 [@media(max-width:22rem)]:px-3">
+              {cramped ? statusStrip : null}
               {!canEdit ? (
                 <Alert variant="info" size="compact">
                   <LockIcon aria-hidden />
@@ -539,17 +553,79 @@ export function ThreadConstitutionDrawer({
                       size="sm"
                     />
                     <p className="text-xs text-muted-foreground">{selectedRoleDescription}</p>
-                    <ThreadGovernanceFields
-                      key={governanceFieldsKey}
-                      threadRole={draft.threadRole}
-                      ownerScope={draft.ownerScope}
-                      stakeholders={draft.stakeholders}
-                      disabled={!canEdit || saving}
-                      onOwnerScopeChange={(ownerScope) => setDraft({ ...draft, ownerScope })}
-                      onStakeholdersChange={(stakeholders) => setDraft({ ...draft, stakeholders })}
-                    />
+                    {roleChanging ? (
+                      <Alert variant="info" size="compact" data-role-prompt-replacement>
+                        <InfoIcon aria-hidden />
+                        <AlertDescription>
+                          <T>
+                            Saving the new role replaces the Role prompt with the role&apos;s
+                            default prompt.
+                          </T>
+                        </AlertDescription>
+                      </Alert>
+                    ) : null}
                   </section>
+                  <section className="flex flex-col gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Label htmlFor="thread-constitution-doc">
+                        <T>Instructions (THREAD.md)</T>
+                      </Label>
+                      <ToggleGroup
+                        aria-label={gt`Instructions (THREAD.md) view mode`}
+                        variant="segmented"
+                        value={[editorMode]}
+                        onValueChange={(next) => {
+                          const mode = next[0];
+                          if (mode === "write" || mode === "preview") setEditorMode(mode);
+                        }}
+                      >
+                        <Toggle value="write">
+                          <T context="verb, markdown editor mode">Edit</T>
+                        </Toggle>
+                        <Toggle value="preview">
+                          <T context="markdown editor mode">Preview</T>
+                        </Toggle>
+                      </ToggleGroup>
+                    </div>
 
+                    {editorMode === "write" ? (
+                      <textarea
+                        id="thread-constitution-doc"
+                        aria-label={gt`Instructions (THREAD.md)`}
+                        rows={12}
+                        value={draft.threadDoc}
+                        disabled={!canEdit || saving}
+                        placeholder={gt`Write Markdown instructions, constraints, or conventions for this thread…`}
+                        className="min-h-56 w-full resize-y [@media(max-height:30rem)]:h-40 [@media(max-height:30rem)]:min-h-32 rounded-lg border border-input bg-background px-3 py-2 font-mono text-sm leading-relaxed text-foreground outline-none placeholder:text-placeholder focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-64 dark:bg-input/32"
+                        onChange={(event) => setDraft({ ...draft, threadDoc: event.target.value })}
+                      />
+                    ) : (
+                      <div
+                        data-constitution-preview="true"
+                        className="min-h-56 rounded-lg border border-border/70 bg-muted/20 p-3.5 [@media(max-height:30rem)]:min-h-32"
+                      >
+                        {draft.threadDoc.trim().length === 0 ? (
+                          <p className="text-xs text-muted-foreground">
+                            <T>No Instructions (THREAD.md) yet.</T>
+                          </p>
+                        ) : (
+                          <ChatMarkdown
+                            text={draft.threadDoc}
+                            cwd={workspaceCwd}
+                            environmentId={environmentId}
+                            threadRef={threadRef}
+                          />
+                        )}
+                      </div>
+                    )}
+                  </section>
+                </>
+              )}
+
+              {open && <InheritedPolicyBanner environmentId={environmentId} threadId={threadId} />}
+
+              {!loading && (
+                <>
                   <Separator />
 
                   <section className="flex flex-col gap-2">
@@ -606,6 +682,16 @@ export function ThreadConstitutionDrawer({
                     stakeholders={draft.stakeholders}
                   />
 
+                  <ThreadGovernanceFields
+                    key={governanceFieldsKey}
+                    threadRole={draft.threadRole}
+                    ownerScope={draft.ownerScope}
+                    stakeholders={draft.stakeholders}
+                    disabled={!canEdit || saving}
+                    onOwnerScopeChange={(ownerScope) => setDraft({ ...draft, ownerScope })}
+                    onStakeholdersChange={(stakeholders) => setDraft({ ...draft, stakeholders })}
+                  />
+
                   {cachedConstitution !== null && cachedConstitution.threadRole === "owner" ? (
                     <OwnerMainMergePanel
                       environmentId={environmentId}
@@ -633,63 +719,20 @@ export function ThreadConstitutionDrawer({
                     busy={saving}
                     onSync={handleSyncDefault}
                   />
+                </>
+              )}
 
+              {open && (
+                <>
                   <Separator />
-
-                  <section className="flex flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <Label htmlFor="thread-constitution-doc">
-                        <T>Instructions (THREAD.md)</T>
-                      </Label>
-                      <ToggleGroup
-                        aria-label={gt`Instructions (THREAD.md) view mode`}
-                        variant="segmented"
-                        value={[editorMode]}
-                        onValueChange={(next) => {
-                          const mode = next[0];
-                          if (mode === "write" || mode === "preview") setEditorMode(mode);
-                        }}
-                      >
-                        <Toggle value="write">
-                          <T context="verb, markdown editor mode">Edit</T>
-                        </Toggle>
-                        <Toggle value="preview">
-                          <T context="markdown editor mode">Preview</T>
-                        </Toggle>
-                      </ToggleGroup>
-                    </div>
-
-                    {editorMode === "write" ? (
-                      <textarea
-                        id="thread-constitution-doc"
-                        aria-label={gt`Instructions (THREAD.md)`}
-                        rows={12}
-                        value={draft.threadDoc}
-                        disabled={!canEdit || saving}
-                        placeholder={gt`Write Markdown instructions, constraints, or conventions for this thread…`}
-                        className="min-h-56 w-full resize-y rounded-lg border border-input bg-background px-3 py-2 font-mono text-sm leading-relaxed text-foreground outline-none placeholder:text-placeholder focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-64 dark:bg-input/32"
-                        onChange={(event) => setDraft({ ...draft, threadDoc: event.target.value })}
-                      />
-                    ) : (
-                      <div
-                        data-constitution-preview="true"
-                        className="min-h-56 rounded-lg border border-border/70 bg-muted/20 p-3.5"
-                      >
-                        {draft.threadDoc.trim().length === 0 ? (
-                          <p className="text-xs text-muted-foreground">
-                            <T>No Instructions (THREAD.md) yet.</T>
-                          </p>
-                        ) : (
-                          <ChatMarkdown
-                            text={draft.threadDoc}
-                            cwd={workspaceCwd}
-                            environmentId={environmentId}
-                            threadRef={threadRef}
-                          />
-                        )}
-                      </div>
-                    )}
-                  </section>
+                  {/* At minimum width a single child action needs both gutters. */}
+                  <div className="min-w-0 [&_.justify-end]:flex-wrap [@media(max-width:14rem)]:[&_.justify-end]:-mx-3">
+                    <HierarchyPolicyEditor
+                      key={threadKey}
+                      environmentId={environmentId}
+                      target={{ kind: "thread", threadId }}
+                    />
+                  </div>
                 </>
               )}
             </div>
@@ -698,7 +741,10 @@ export function ThreadConstitutionDrawer({
 
         <Separator />
 
-        <div data-slot="sheet-footer" className="flex items-center justify-between gap-2 px-6 py-4">
+        <div
+          data-slot="sheet-footer"
+          className="flex flex-wrap items-center justify-between gap-2 px-6 py-4 [@media(max-height:30rem)]:py-2 [@media(max-width:22rem)]:px-3"
+        >
           <Button
             size="sm"
             variant="ghost-muted"
@@ -706,9 +752,11 @@ export function ThreadConstitutionDrawer({
             onClick={() => void handleReloadLatest()}
           >
             <RefreshCwIcon aria-hidden />
-            <T>Reload</T>
+            <span className="[@media(max-width:22rem)]:sr-only">
+              <T>Reload</T>
+            </span>
           </Button>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
               variant="outline"
@@ -716,7 +764,9 @@ export function ThreadConstitutionDrawer({
               onClick={handleRevert}
             >
               <RotateCcwIcon aria-hidden />
-              <T>Revert</T>
+              <span className="[@media(max-width:22rem)]:sr-only">
+                <T>Revert</T>
+              </span>
             </Button>
             <Button
               size="sm"

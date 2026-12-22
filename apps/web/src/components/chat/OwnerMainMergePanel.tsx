@@ -28,16 +28,19 @@ import { useContext, useEffect, useState } from "react";
 
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 
+import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { threadGovernanceEnvironment } from "~/state/threadGovernance";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Collapsible, CollapsiblePanel } from "../ui/collapsible";
 import { Switch } from "../ui/switch";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { showGovernanceMergedToast } from "./governanceMergeToast";
+import { ConstitutionDisclosureTrigger } from "./ThreadConstitutionAuthoritySection";
 
 const PRESETS: ReadonlyArray<MainMergeGrantPreset> = [
   "human_only",
@@ -97,6 +100,7 @@ export function OwnerMainMergePanel({
 }: OwnerMainMergePanelProps) {
   const gt = useGT();
   const m = useMessages();
+  const narrow = useMediaQuery("max-sm");
   const registry = useContext(RegistryContext);
   const preset = grant?.preset ?? "human_only";
 
@@ -248,6 +252,8 @@ export function OwnerMainMergePanel({
   const ownerApprovals = approvalsForOwner(approvals, ownerThreadId).filter(
     (approval) => approval.status === "pending" || approval.status === "approved",
   );
+  const pendingCount = ownerApprovals.filter((approval) => approval.status === "pending").length;
+  const approvedCount = ownerApprovals.length - pendingCount;
   const unprotected = protection !== null && !protection.protected;
 
   return (
@@ -271,6 +277,7 @@ export function OwnerMainMergePanel({
         <ToggleGroup
           aria-label={gt`Main merges preset`}
           variant="segmented"
+          orientation={narrow ? "vertical" : "horizontal"}
           value={[preset]}
           disabled={!canEditGrant || busy}
           onValueChange={(next) => {
@@ -432,84 +439,113 @@ export function OwnerMainMergePanel({
         <p className="text-xs text-destructive-foreground">{protectionError}</p>
       ) : null}
 
-      <div className="flex flex-col gap-1.5" data-pending-approvals>
-        <div className="flex items-center justify-between gap-2">
-          <Label>
-            <T>Merge requests</T>
-          </Label>
-          <Button
-            size="xs"
-            variant="ghost-muted"
-            disabled={!canList}
-            onClick={() => void reloadApprovals()}
-          >
-            <RefreshCwIcon aria-hidden />
-            <T>Refresh</T>
-          </Button>
-        </div>
-        {approvalsError !== null ? (
-          <p className="text-xs text-destructive-foreground">{approvalsError}</p>
-        ) : null}
-        {ownerApprovals.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            <T>No merge waits on this Owner.</T>
-          </p>
-        ) : (
-          ownerApprovals.map((approval) => (
-            <div
-              key={approval.id}
-              data-approval-id={approval.id}
-              className="flex flex-col gap-1 rounded-md border border-border/70 p-2"
+      <Collapsible>
+        <div className="flex flex-col gap-1.5" data-pending-approvals>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {ownerApprovals.length === 0 ? (
+              <Label>
+                <T>Merge requests</T>
+              </Label>
+            ) : (
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <ConstitutionDisclosureTrigger>
+                  <T>Merge requests</T>
+                </ConstitutionDisclosureTrigger>
+                {pendingCount > 0 ? (
+                  <Badge size="sm" variant="warning">
+                    {gt`${{ count: String(pendingCount) }} pending`}
+                  </Badge>
+                ) : null}
+                {approvedCount > 0 ? (
+                  <Badge size="sm" variant="success">
+                    {gt`${{ count: String(approvedCount) }} approved`}
+                  </Badge>
+                ) : null}
+              </div>
+            )}
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              disabled={!canList}
+              onClick={() => void reloadApprovals()}
             >
-              <div className="flex items-center gap-1.5">
-                <span className="min-w-0 flex-1 truncate font-mono text-xs">{approval.prUrl}</span>
-                <Badge size="sm" variant={approval.status === "approved" ? "success" : "warning"}>
-                  {approval.status === "approved"
-                    ? gt({ context: "approval state" })`Approved`
-                    : gt({ context: "approval state" })`Pending`}
-                </Badge>
-              </div>
-              <span className="font-mono text-2xs text-muted-foreground">
-                {approval.headSha.slice(0, 12)} → {approval.baseRef}
-              </span>
-              <div className="flex items-center gap-1.5">
-                {approval.status === "pending" ? (
-                  <>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={!canDecide || pendingApprovalId === approval.id}
-                      onClick={() => void decide(approval.id, "approved")}
-                    >
-                      <CheckIcon aria-hidden />
-                      <T context="verb">Approve</T>
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="ghost-destructive"
-                      disabled={!canDecide || pendingApprovalId === approval.id}
-                      onClick={() => void decide(approval.id, "rejected")}
-                    >
-                      <XIcon aria-hidden />
-                      <T context="verb">Reject</T>
-                    </Button>
-                  </>
-                ) : (
-                  <Button
-                    size="xs"
-                    variant="default"
-                    disabled={!canExecute || pendingApprovalId === approval.id}
-                    onClick={() => void merge(approval)}
+              <RefreshCwIcon aria-hidden />
+              <T>Refresh</T>
+            </Button>
+          </div>
+          {approvalsError !== null ? (
+            <p className="text-xs text-destructive-foreground">{approvalsError}</p>
+          ) : null}
+          {ownerApprovals.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              <T>No merge waits on this Owner.</T>
+            </p>
+          ) : (
+            <CollapsiblePanel>
+              <div className="flex flex-col gap-1.5">
+                {ownerApprovals.map((approval) => (
+                  <div
+                    key={approval.id}
+                    data-approval-id={approval.id}
+                    className="flex flex-col gap-1 rounded-md border border-border/70 p-2"
                   >
-                    <PullRequestGlyph.merged aria-hidden />
-                    <T context="verb, merges a pull request">Merge</T>
-                  </Button>
-                )}
+                    <div className="flex items-center gap-1.5">
+                      <span className="min-w-0 flex-1 truncate font-mono text-xs">
+                        {approval.prUrl}
+                      </span>
+                      <Badge
+                        size="sm"
+                        variant={approval.status === "approved" ? "success" : "warning"}
+                      >
+                        {approval.status === "approved"
+                          ? gt({ context: "approval state" })`Approved`
+                          : gt({ context: "approval state" })`Pending`}
+                      </Badge>
+                    </div>
+                    <span className="wrap-anywhere font-mono text-2xs text-muted-foreground">
+                      {approval.headSha.slice(0, 12)} → {approval.baseRef}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {approval.status === "pending" ? (
+                        <>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={!canDecide || pendingApprovalId === approval.id}
+                            onClick={() => void decide(approval.id, "approved")}
+                          >
+                            <CheckIcon aria-hidden />
+                            <T context="verb">Approve</T>
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="ghost-destructive"
+                            disabled={!canDecide || pendingApprovalId === approval.id}
+                            onClick={() => void decide(approval.id, "rejected")}
+                          >
+                            <XIcon aria-hidden />
+                            <T context="verb">Reject</T>
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          size="xs"
+                          variant="default"
+                          disabled={!canExecute || pendingApprovalId === approval.id}
+                          onClick={() => void merge(approval)}
+                        >
+                          <PullRequestGlyph.merged aria-hidden />
+                          <T context="verb, merges a pull request">Merge</T>
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
-            </div>
-          ))
-        )}
-      </div>
+            </CollapsiblePanel>
+          )}
+        </div>
+      </Collapsible>
     </section>
   );
 }

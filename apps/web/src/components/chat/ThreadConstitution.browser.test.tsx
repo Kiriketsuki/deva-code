@@ -218,6 +218,46 @@ describe("Thread constitution UI", () => {
     await screen.getByRole("button", { name: "Clear child instructions" }).click();
     await expect.poll(() => cleared).toEqual([{ target: group, expectedRevision: 3 }]);
   });
+
+  it("keeps a child draft and inherited retry available while the Constitution loads", async () => {
+    const load = Promise.withResolvers<void>();
+    using env = await createConstitutionHarness({
+      onGet: () =>
+        Effect.promise(async () => {
+          await load.promise;
+          return { constitution: makeConstitution() };
+        }),
+      governance: {
+        [WS_METHODS.hierarchyPolicyRead]: () => Effect.succeed({ policy: null, revision: 0 }),
+        [WS_METHODS.hierarchyPolicyInherited]: () =>
+          Effect.fail(new HierarchyRequestError({ message: "Disconnected" })),
+      },
+    });
+    using _inherited = vi
+      .spyOn(hierarchyEnvironment, "inherited")
+      .mockImplementation(env.hierarchyEnvironment.inherited);
+    using _read = vi
+      .spyOn(hierarchyEnvironment, "read")
+      .mockImplementation(env.hierarchyEnvironment.read);
+    using _permission = vi
+      .spyOn(hierarchyEnvironment.set, "permissionAtom")
+      .mockImplementation(env.hierarchyEnvironment.set.permissionAtom);
+    await using _screen = await renderDrawer(env);
+
+    await expect.element(page.getByText("Loading Constitution…")).toBeVisible();
+    const retry = page.getByRole("button", { name: /Could not load inherited instructions/ });
+    await expect.element(retry).toBeVisible();
+    const child = page.getByRole("textbox", { name: "Child instructions for this thread" });
+    await expect.element(child).toBeEnabled();
+    await child.fill("Check the release notes.");
+    load.resolve();
+    await expect
+      .element(page.getByRole("textbox", { name: "Instructions (THREAD.md)" }))
+      .toHaveValue("Write tests first.");
+    await expect.element(child).toHaveValue("Check the release notes.");
+    await expect.element(retry).toBeVisible();
+  });
+
   it("sends only after the updated preview and retries the same frozen broadcast", async () => {
     const sent: HierarchyBroadcastSendInput[] = [];
     const close = vi.fn();
@@ -568,17 +608,44 @@ describe("Thread constitution UI", () => {
 
     await using _screen = await renderDrawer(env);
 
-    // The unchanged role shows its stored snapshot, not the current default.
+    // The thread's copy of the role prompt starts behind a disclosure.
     await expect
       .element(page.getByRole("textbox", { name: "Role prompt", exact: true }))
-      .toHaveValue(storedPrompt);
+      .not.toBeInTheDocument();
+    const promptToggle = page.getByRole("button", { name: "Role prompt", exact: true });
+    await expect.element(promptToggle).toHaveAttribute("aria-expanded", "false");
+    await promptToggle.click();
+    // The unchanged role shows its stored snapshot, not the current default.
+    const promptEditor = page.getByRole("textbox", { name: "Role prompt", exact: true });
+    await expect.element(promptEditor).toHaveValue(storedPrompt);
+    // An edit survives closing and opening the disclosure.
+    await promptEditor.fill("Edited role copy.");
+    await promptToggle.click();
+    await expect.element(promptEditor).not.toBeInTheDocument();
+    await expect.element(page.getByText("Unsaved changes")).toBeVisible();
+    await promptToggle.click();
+    await expect.element(promptEditor).toHaveValue("Edited role copy.");
+    await promptEditor.fill(storedPrompt);
     await expect.element(page.getByText("Role prompt", { exact: true })).toBeVisible();
+    await promptToggle.click();
 
-    // A role switch previews the new role's default prompt and drops the old snapshot.
+    // A role switch warns beside Role, even with the role copy collapsed.
     const rolePicker = page.getByRole("combobox", { name: "Role", exact: true });
     await rolePicker.click();
     await page.getByRole("option", { name: /Reviewer/ }).click();
+    await expect
+      .element(
+        page.getByText(
+          "Saving the new role replaces the Role prompt with the role's default prompt.",
+        ),
+      )
+      .toBeVisible();
+    await expect
+      .element(page.getByText(GOVERNANCE_ROLE_DEFAULT_PROMPTS.reviewer))
+      .not.toBeInTheDocument();
 
+    // The open panel previews the new role's default prompt and drops the old snapshot.
+    await promptToggle.click();
     await expect
       .element(page.getByRole("textbox", { name: "Role prompt", exact: true }))
       .not.toBeInTheDocument();
@@ -618,6 +685,8 @@ describe("Thread constitution UI", () => {
     await using _screen = await renderDrawer(env, { threadCustomRoles: [RELEASE_ORCH] });
 
     const header = page.getByText(/## Effective Authority \(enforced\)/);
+    await expect.element(header).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Effective permissions", exact: true }).click();
     await expect.element(header).toBeVisible();
     await expect
       .poll(() => document.querySelector("[data-constitution-authority-header]")?.textContent)
@@ -681,6 +750,7 @@ describe("Thread constitution UI", () => {
     await using _screen = await renderDrawer(env);
 
     await expect.element(page.getByText("Default changed")).toBeVisible();
+    await page.getByRole("button", { name: "Role prompt", exact: true }).click();
     await page.getByRole("button", { name: "Sync from default" }).click();
 
     const dialog = page.getByRole("alertdialog");
@@ -786,7 +856,14 @@ describe("Thread constitution UI", () => {
       .toHaveAttribute("placeholder", "Unlimited");
     await checks.click();
     await expect.poll(() => updates.at(-1)?.mainMergeGrant?.requireChecksPassing).toBe(false);
+    // The request list starts collapsed, but its count stays in view.
+    await expect.element(panel.getByText("1 pending", { exact: true })).toBeVisible();
+    await expect.element(panel.getByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+    await panel.getByRole("button", { name: "Merge requests", exact: true }).click();
     await panel.getByRole("button", { name: "Approve" }).click();
+    // The counts follow the request states.
+    await expect.element(panel.getByText("1 approved", { exact: true })).toBeVisible();
+    await expect.element(panel.getByText("1 pending", { exact: true })).not.toBeInTheDocument();
     await panel.getByRole("button", { name: "Merge", exact: true }).click();
     const notifications = page.getByRole("region", { name: "Notifications" });
     // An approval merges into an integration branch, so the toast names it and offers no Revert.
