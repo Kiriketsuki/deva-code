@@ -459,7 +459,7 @@ function CleanupSection() {
       environmentId,
       allowed: permissions[index]!,
       report: query._tag === "Success" ? query.value : null,
-      loading: query.waiting,
+      loading: query._tag === "Initial",
       failed: query._tag === "Failure",
     };
   });
