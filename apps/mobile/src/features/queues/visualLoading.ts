@@ -8,8 +8,7 @@ import { awaySheetOpenAtom } from "../agent-awareness/awaySheet";
 
 /**
  * When a card may load its visual. A list keeps cards mounted beyond the screen, so it says
- * "hidden" for those. A sheet that mounts many cards at once passes an atom that names the one
- * visual the user asked for.
+ * "hidden" for those. A sheet passes an atom that names the one visual the user opened.
  */
 export type VisualLoading = "visible" | "hidden" | Atom.Writable<string | null>;
 
@@ -39,18 +38,20 @@ function useInFront(): boolean {
   return sheetOpen && (screen === undefined || (focused && !awaySheetOpen));
 }
 
-export function useVisualLoading() {
+/** False while the visual must stop its work. */
+export function useVisualVisible(): boolean {
+  const loading = use(VisualLoadingContext);
+  return useInFront() && loading !== "hidden";
+}
+
+/** Null outside a sheet, where a visual always shows. */
+export function useVisualFold() {
   const loading = use(VisualLoadingContext);
   const id = useId();
   const choiceAtom = typeof loading === "string" ? NO_CHOICE : loading;
-  const chosen = useAtomValue(choiceAtom) === id;
+  const open = useAtomValue(choiceAtom) === id;
   const choose = useAtomSet(choiceAtom);
-  const inFront = useInFront();
-  const onTap = typeof loading !== "string";
-  return {
-    visible: inFront && (onTap ? chosen : loading === "visible"),
-    load: onTap && !chosen ? () => choose(id) : null,
-  };
+  return typeof loading === "string" ? null : { open, toggle: () => choose(open ? null : id) };
 }
 
 /** Keeps the last value from while the visual was on the screen, so a hidden card keeps its height. */

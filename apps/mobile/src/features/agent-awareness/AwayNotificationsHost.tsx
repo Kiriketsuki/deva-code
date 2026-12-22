@@ -37,6 +37,8 @@ import { encodeThreadDeepLink } from "./notificationPayload";
 import { isAgentThreadOnScreen } from "./notificationNavigation";
 import { ensureAgentAlertChannel } from "./notificationPermissions";
 
+/** The one visual that a sheet shows. Each visual starts folded, so the question comes first. */
+const makeOpenVisualAtom = () => Atom.make<string | null>(null);
 const isCardTarget = Schema.is(AwayCardTarget);
 export function openAwayCard(data: Record<string, unknown>) {
   if (isCardTarget(data)) appAtomRegistry.set(awayCardAtom, data);
@@ -103,6 +105,7 @@ export function AwayNotificationsHost({ navigate }: { navigate: (href: string) =
 
 function CardSheet({ target, close }: { target: typeof AwayCardTarget.Type; close: () => void }) {
   const gt = useGT();
+  const [openVisualAtom] = useState(makeOpenVisualAtom);
   const result = useAtomValue(
     queues.threadSnapshotAtom(target.environmentId, target.threadId, { includeResolved: true }),
   );
@@ -114,12 +117,14 @@ function CardSheet({ target, close }: { target: typeof AwayCardTarget.Type; clos
     <Sheet title={gt`Needs you`} onClose={close}>
       <SheetScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 20 }}>
         {item ? (
-          <RequestCard
-            item={item}
-            environmentId={target.environmentId}
-            openThread={close}
-            closed={item.status !== "open"}
-          />
+          <VisualLoadingContext value={openVisualAtom}>
+            <RequestCard
+              item={item}
+              environmentId={target.environmentId}
+              openThread={close}
+              closed={item.status !== "open"}
+            />
+          </VisualLoadingContext>
         ) : (
           <Text className="text-foreground-muted">
             {result._tag === "Initial" ? gt`Loading…` : gt`This request is unavailable.`}
@@ -145,8 +150,7 @@ function DigestSheet({
   const allowed = useAtomValue(away.ack.permissionAtom(environmentId));
   const ack = useAtomCommand(away.ack);
   const [pending, setPending] = useState(false);
-  // This sheet mounts every card at once, so it loads one visual at a time, on request.
-  const [shownVisualAtom] = useState(() => Atom.make<string | null>(null));
+  const [openVisualAtom] = useState(makeOpenVisualAtom);
   const later = () => appAtomRegistry.set(selectedDigestAtom, null);
   const openThread = (threadId: ThreadId) => {
     const href = encodeThreadDeepLink({ environmentId, threadId });
@@ -188,7 +192,7 @@ function DigestSheet({
                   <Text className="font-t3-medium text-foreground-muted">{labels[section]}</Text>
                   {section === "needsYou"
                     ? group.needsYou.map((item) => (
-                        <VisualLoadingContext key={item.id} value={shownVisualAtom}>
+                        <VisualLoadingContext key={item.id} value={openVisualAtom}>
                           <RequestCard
                             environmentId={environmentId}
                             item={item}

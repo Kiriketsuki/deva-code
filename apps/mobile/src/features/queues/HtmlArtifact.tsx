@@ -9,7 +9,7 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { PillAction } from "../../components/ui/PillAction";
 import { StaticHtmlView, useStaticHtml } from "./StaticHtmlPreview";
-import { useVisualLoading } from "./visualLoading";
+import { useVisualVisible } from "./visualLoading";
 import { VisualUnavailable } from "./VisualUnavailable";
 
 const HTML_FOLDED_HEIGHT = 320;
@@ -62,7 +62,7 @@ export function HtmlArtifact(props: {
   const gt = useGT();
   // An away sheet has no screen. It can open from a notification, so it offers no live page.
   const screen = use(NavigationContext);
-  const { visible, load } = useVisualLoading();
+  const visible = useVisualVisible();
   const [width, setWidth] = useState(0);
   const [folded, setFolded] = useState(true);
   const height = htmlRenderFrameHeight(artifact, width);
@@ -77,11 +77,7 @@ export function HtmlArtifact(props: {
         // scroll. The unavailable message can need more than the height of a short page.
         style={{ minHeight: visibleHeight, maxHeight: Math.max(visibleHeight, HTML_FOLDED_HEIGHT) }}
       >
-        {load ? (
-          <View className="flex-row justify-center p-3">
-            <PillAction label={gt`Show ${{ name: artifact.title }}`} onPress={load} />
-          </View>
-        ) : width > 0 && visible ? (
+        {width > 0 && visible ? (
           <LiveHtml
             environmentId={props.environmentId}
             artifact={artifact}
@@ -93,9 +89,9 @@ export function HtmlArtifact(props: {
       <Text textRole="footnote" className="text-foreground-secondary">
         {gt`Static preview. Scripts, links and remote files are off.`}
       </Text>
-      {screen || (long && !load) ? (
+      {screen || long ? (
         <View className="flex-row flex-wrap gap-2">
-          {long && !load ? (
+          {long ? (
             <PillAction
               label={folded ? gt`Show full height` : gt`Show less`}
               onPress={() => setFolded(!folded)}

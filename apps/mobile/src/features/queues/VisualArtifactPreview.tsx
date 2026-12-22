@@ -16,7 +16,7 @@ import type {
 } from "@deva/contracts";
 import { Image } from "expo-image";
 import { useGT } from "gt-react-native";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -29,7 +29,7 @@ import { useImageAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import { changeTone } from "../review/reviewDiffRendering";
 import { CardImageViewer } from "./CardImageViewer";
 import { HtmlArtifact } from "./HtmlArtifact";
-import { useLastVisible, useVisualLoading } from "./visualLoading";
+import { useLastVisible, useVisualFold, useVisualVisible } from "./visualLoading";
 import { VisualUnavailable } from "./VisualUnavailable";
 
 const IMAGE_MAX_HEIGHT = 240;
@@ -37,21 +37,12 @@ const IMAGE_MAX_HEIGHT = 240;
 const UNKNOWN_IMAGE_HEIGHT = 200;
 /** Past this ratio one side of the box would shrink to almost nothing on a phone. */
 const IMAGE_MAX_RATIO = 16;
-const FILE_NAME_MAX_CHARS = 80;
+const NAME_MAX_CHARS = 80;
 const DIFF_FOLDED = { rows: 12, chars: 600 };
 /** Bounds the mounted text. A diff can hold tens of thousands of short lines, or one long line. */
 const DIFF_PAGE = { rows: 150, chars: 6_000 };
 
-function Frame(props: { readonly minHeight?: number; readonly children: ReactNode }) {
-  return (
-    <View
-      className="justify-center overflow-hidden rounded-xl bg-subtle"
-      style={{ minHeight: props.minHeight }}
-    >
-      {props.children}
-    </View>
-  );
-}
+const shortName = (name: string) => Array.from(name).slice(0, NAME_MAX_CHARS).join("");
 
 /** One box for the loading and the loaded image. It is never larger than the image itself. */
 function imageBox({ width, height }: CoordinatorVisualImageArtifact) {
@@ -72,7 +63,7 @@ function ImageArtifact(props: {
   const { artifact, environmentId } = props;
   const gt = useGT();
   const sourceIdentifier = useId();
-  const { visible, load } = useVisualLoading();
+  const visible = useVisualVisible();
   const label = visualImageName(artifact) ?? gt`Visual decision artifact`;
   const resource: AssetResource = {
     _tag: "attachment",
@@ -104,18 +95,10 @@ function ImageArtifact(props: {
 
   return (
     <View className="gap-1.5">
-      {load ? (
-        <Frame
-          minHeight={knownBox ? Math.min(artifact.height!, IMAGE_MAX_HEIGHT) : UNKNOWN_IMAGE_HEIGHT}
-        >
-          <View className="flex-row justify-center p-3">
-            <PillAction label={gt`Show picture`} onPress={load} />
-          </View>
-        </Frame>
-      ) : failed ? (
-        <Frame>
+      {failed ? (
+        <View className="overflow-hidden rounded-xl bg-subtle">
           <VisualUnavailable message={gt`Could not load the picture.`} onRetry={retry} />
-        </Frame>
+        </View>
       ) : url === null ? (
         <View className="min-h-[44px] justify-center">
           <View
@@ -169,7 +152,7 @@ function ImageArtifact(props: {
         <CardImageViewer
           environmentId={environmentId}
           resource={resource}
-          name={Array.from(label).slice(0, FILE_NAME_MAX_CHARS).join("")}
+          name={shortName(label)}
           mimeType={artifact.mimeType}
           sourceIdentifier={sourceIdentifier}
           onClose={() => setViewerOpen(false)}
@@ -254,23 +237,51 @@ function DiffArtifact({ artifact }: { readonly artifact: CoordinatorVisualDiffAr
   );
 }
 
-/** The visual that an agent attached to a decision. `environmentId` is the machine that has it. */
-export function VisualArtifactPreview(props: {
+interface VisualProps {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly artifact: CoordinatorVisualArtifact;
-}) {
-  const { artifact, environmentId } = props;
-  if (artifact.kind === "diff") return <DiffArtifact key={artifact.diff} artifact={artifact} />;
-  const key = JSON.stringify([environmentId, artifact.attachmentId]);
+}
+
+function OpenVisual({ artifact, environmentId, threadId }: VisualProps) {
+  if (artifact.kind === "diff") return <DiffArtifact artifact={artifact} />;
   return artifact.kind === "image" ? (
-    <ImageArtifact key={key} environmentId={environmentId} artifact={artifact} />
+    <ImageArtifact environmentId={environmentId} artifact={artifact} />
   ) : (
-    <HtmlArtifact
-      key={key}
-      environmentId={environmentId}
-      threadId={props.threadId}
-      artifact={artifact}
-    />
+    <HtmlArtifact environmentId={environmentId} threadId={threadId} artifact={artifact} />
   );
+}
+
+/** In a sheet the visual starts folded, so the question and its options show first. */
+function FoldableVisual(props: VisualProps) {
+  const { artifact } = props;
+  const gt = useGT();
+  const fold = useVisualFold();
+  if (fold === null) return <OpenVisual {...props} />;
+  const name = shortName(
+    artifact.kind === "image"
+      ? (visualImageName(artifact) ?? gt`picture`)
+      : artifact.kind === "html"
+        ? artifact.title
+        : (visualDiffTitle(artifact) ?? gt`changes`),
+  );
+  return (
+    <View className="gap-1.5">
+      <View className="flex-row">
+        <PillAction
+          label={fold.open ? gt`Hide ${{ name }}` : gt`Show ${{ name }}`}
+          expanded={fold.open}
+          onPress={fold.toggle}
+        />
+      </View>
+      {fold.open ? <OpenVisual {...props} /> : null}
+    </View>
+  );
+}
+
+/** The visual that an agent attached to a decision. `environmentId` is the machine that has it. */
+export function VisualArtifactPreview(props: VisualProps) {
+  const { artifact, environmentId } = props;
+  const source = artifact.kind === "diff" ? artifact.diff : artifact.attachmentId;
+  return <FoldableVisual key={JSON.stringify([environmentId, source])} {...props} />;
 }

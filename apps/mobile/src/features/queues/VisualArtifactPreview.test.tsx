@@ -50,7 +50,7 @@ vi.mock("react-native", async () => {
       pointerEvents?: string;
       accessibilityLabel?: string;
       importantForAccessibility?: string;
-      style?: { width?: number; height?: number };
+      style?: { width?: number; height?: number; minHeight?: number };
     },
   ) => {
     useEffect(() => props.onLayout?.({ nativeEvent: { layout: { width: 320 } } }), []);
@@ -58,6 +58,7 @@ vi.mock("react-native", async () => {
       <div
         data-width={props.style?.width}
         data-height={props.style?.height}
+        data-min-height={props.style?.minHeight}
         data-accessible={props.accessible}
         data-touches={props.pointerEvents}
         data-readers={props.importantForAccessibility}
@@ -73,8 +74,20 @@ vi.mock("react-native", async () => {
     Keyboard: { dismiss: () => {} },
     View,
     ScrollView: View,
-    Pressable: (props: Children & { accessibilityLabel?: string; onPress: () => void }) => (
-      <button type="button" aria-label={props.accessibilityLabel} onClick={props.onPress}>
+    Pressable: (
+      props: Children & {
+        accessibilityLabel?: string;
+        accessibilityState?: { checked?: boolean; expanded?: boolean };
+        onPress: () => void;
+      },
+    ) => (
+      <button
+        type="button"
+        aria-label={props.accessibilityLabel}
+        aria-checked={props.accessibilityState?.checked}
+        aria-expanded={props.accessibilityState?.expanded}
+        onClick={props.onPress}
+      >
         {props.children}
       </button>
     ),
@@ -137,7 +150,9 @@ vi.mock("../../components/ui/AppText", () => ({
   AppText: (props: Children & { className?: string }) => (
     <span className={props.className}>{props.children}</span>
   ),
-  AppTextInput: () => <input />,
+  AppTextInput: (props: { value: string; onChangeText: (text: string) => void }) => (
+    <input value={props.value} onInput={(event) => props.onChangeText(event.currentTarget.value)} />
+  ),
 }));
 vi.mock("../../components/ui/Button", () => ({
   Button: (props: { label: string }) => <button type="button">{props.label}</button>,
@@ -215,6 +230,7 @@ vi.mock("../../state/assets", async () => {
 /* oxlint-enable deva/no-mock-soup-in-tests */
 
 import { AwayNotificationsHost, openAwayCard } from "../agent-awareness/AwayNotificationsHost";
+import { ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
 import { STATIC_HTML_MAX_BYTES, staticHtmlLoadFilter } from "./StaticHtmlPreview";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
 
@@ -314,14 +330,16 @@ const awayItem = (visualArtifact: CoordinatorVisualArtifact, id = "card") =>
     visualArtifact,
   }) as unknown as CoordinatorNeedsYouItem;
 
-/** The sheet of a push notification. It opens outside the navigator. */
+/** The sheet of a push notification. It opens outside the navigator, with its visual folded. */
 async function openAwaySheet(
   screen: ReturnType<typeof setup>,
   visualArtifact: CoordinatorVisualArtifact,
+  show: string | null,
 ) {
   registry.set(snapshot, AsyncResult.success({ needsYou: [awayItem(visualArtifact)] }));
   openAwayCard({ environmentId, threadId, needsYouId: "card" });
   await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+  if (show) await screen.press(show);
 }
 
 /** A screen of the navigator that another screen can cover. */
@@ -354,7 +372,7 @@ const card = (artifact: CoordinatorVisualArtifact) => (
 
 it("shows a picture at its own size and opens it large from a local file", async () => {
   using screen = setup();
-  await openAwaySheet(screen, picture);
+  await openAwaySheet(screen, picture, "Show Picture A");
   expect(screen.text()).toContain("The new layout");
   expect(harness.requests).toHaveBeenCalledWith(
     environmentId,
@@ -444,7 +462,7 @@ const expectLocked = () => {
 
 it("shows a mock without scripts and offers no live page in a sheet", async () => {
   using screen = setup();
-  await openAwaySheet(screen, mock);
+  await openAwaySheet(screen, mock, "Show Layout");
   expectLocked();
   expect(webView().source.html).toContain("--background:#123456");
   expect(webView().scrollEnabled).toBe(false);
@@ -583,7 +601,7 @@ it("loads a failed mock again from a fresh URL and logs nothing", async () => {
   using warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   using error = vi.spyOn(console, "error").mockImplementation(() => {});
   harness.fetch.mockRejectedValueOnce(new Error("Failed: https://host/first"));
-  await openAwaySheet(screen, mock);
+  await openAwaySheet(screen, mock, "Show Layout");
   expect(screen.text()).toContain("Could not load the page.");
   await screen.press("Retry");
   expect(harness.fetch).toHaveBeenLastCalledWith("https://host/fresh", expect.anything());
@@ -619,13 +637,15 @@ it("runs one mock when a push opens its sheet over the thread of the card", asyn
   );
   expect(screen.container.querySelectorAll("section iframe")).toHaveLength(1);
   await act(async () => openAwayCard({ environmentId, threadId, needsYouId: "card" }));
+  expect(screen.container.querySelectorAll("iframe")).toHaveLength(0);
+  await screen.press("Show Layout");
   expect(screen.container.querySelectorAll("section iframe")).toHaveLength(0);
   expect(screen.container.querySelectorAll("iframe")).toHaveLength(1);
 });
 
 it("shows a diff with the labels of both sides", async () => {
   using screen = setup();
-  await openAwaySheet(screen, diff);
+  await openAwaySheet(screen, diff, "Show Config");
   for (const text of ["Config", "Today → Proposed", "-old", "+new"])
     expect(screen.text()).toContain(text);
   expect(screen.button("Show full diff")).toBeUndefined();
@@ -655,6 +675,78 @@ it("folds one very long line and never mounts all of it", async () => {
   await screen.press("Later lines");
   expect(screen.text().length).toBeLessThan(7_000);
 });
+
+it.each([
+  ["Picture A", picture],
+  ["Layout", mock],
+  ["Config", diff],
+])("starts %s in the sheet of a push as one button above the question", async (name, artifact) => {
+  using screen = setup();
+  await openAwaySheet(screen, artifact, null);
+  expect(screen.button(`Show ${name}`)?.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.container.querySelector("img, iframe, .font-mono")).toBeNull();
+  expect(harness.requests).not.toHaveBeenCalled();
+  expect(harness.fetch).not.toHaveBeenCalled();
+  // Nothing keeps the place of the visual, so the question follows the button.
+  expect(screen.container.querySelector("[data-height], [data-min-height]")).toBeNull();
+  expect(screen.text()).toContain(`Show ${name}Which one?`);
+  await screen.press(`Show ${name}`);
+  expect(screen.button(`Hide ${name}`)?.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.container.querySelector("img, iframe, .font-mono")).not.toBeNull();
+  await screen.press(`Hide ${name}`);
+  expect(screen.container.querySelector("img, iframe, .font-mono")).toBeNull();
+  expect(screen.text()).toContain(`Show ${name}Which one?`);
+});
+
+it("keeps the option, the text and the step while the user opens and folds a visual", async () => {
+  using screen = setup();
+  const second = { id: "q2", prompt: "Which size?", options: [{ id: "b", label: "B" }] };
+  const item = awayItem(picture, "steps");
+  const needsYou = [{ ...item, questions: [...item.questions!, second] }];
+  registry.set(snapshot, AsyncResult.success({ needsYou }));
+  openAwayCard({ environmentId, threadId, needsYouId: "steps" });
+  await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+  await screen.press("Next");
+  await screen.press("B");
+  act(() => {
+    const input = screen.container.querySelector("input")!;
+    input.value = "Larger";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const field = screen.container.querySelector("input");
+  for (const label of ["Show Picture A", "Hide Picture A", "Show Picture A"]) {
+    await screen.press(label);
+    expect(screen.text()).toContain("Which size?");
+    expect(screen.button("B")?.getAttribute("aria-checked")).toBe("true");
+    expect(screen.container.querySelector("input")).toBe(field);
+    expect(field?.value).toBe("Larger");
+  }
+});
+
+it.each([picture, mock, diff])(
+  "shows the $kind at once in the list and in a thread, with no button to open it",
+  async (artifact) => {
+    using screen = setup();
+    const item = awayItem(artifact);
+    registry.set(snapshot, AsyncResult.success({ needsYou: [item] }));
+    for (const listItem of [{ item }, { maxHeight: 290 }]) {
+      await screen.render(
+        <NavigationContext value={createScreen().navigation}>
+          <ThreadQuestionsCard
+            key={Object.keys(listItem)[0]}
+            environmentId={environmentId}
+            threadId={threadId}
+            onInputFocusChange={() => {}}
+            {...listItem}
+          />
+        </NavigationContext>,
+      );
+      expect(screen.container.querySelector("img, iframe, .font-mono")).not.toBeNull();
+      expect(screen.container.querySelector("[aria-expanded=false]")).toBeNull();
+      expect(screen.text()).not.toMatch(/(Show|Hide) (Picture A|Layout|Config)/);
+    }
+  },
+);
 
 it("loads nothing in the digest sheet until the user asks for it", async () => {
   using screen = setup();
@@ -691,7 +783,7 @@ it("loads nothing in the digest sheet until the user asks for it", async () => {
   expect(screen.container.querySelector("iframe")).toBeNull();
   await screen.press("Show Layout");
   expect(screen.container.querySelectorAll("iframe")).toHaveLength(1);
-  await screen.press("Show picture");
+  await screen.press("Show Picture A");
   expect(screen.container.querySelectorAll("iframe")).toHaveLength(0);
   expect(screen.container.querySelectorAll("img")).toHaveLength(1);
 });

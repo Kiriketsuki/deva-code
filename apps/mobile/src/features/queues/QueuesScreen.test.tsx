@@ -192,14 +192,14 @@ vi.mock("../agent-awareness/awaySheet", () => ({
   },
 }));
 vi.mock("./VisualArtifactPreview", async () => {
-  const { useVisualLoading } = await import("./visualLoading");
+  const { useVisualVisible } = await import("./visualLoading");
   return {
     VisualArtifactPreview: (props: {
       environmentId: string;
       artifact: { attachmentId: string };
     }) => (
       <figure>
-        {useVisualLoading().visible
+        {useVisualVisible()
           ? `${props.environmentId}/${props.artifact.attachmentId}`
           : "not loaded"}
       </figure>
