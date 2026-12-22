@@ -19,7 +19,8 @@ export function backgroundAlertsPlan(input: Conditions & { readonly running: boo
   readonly status: BackgroundAlertsStatus;
 } {
   if (!input.android) return { action: "none", status: "off" };
-  const action = input.running ? "stop" : "none";
+  // A stop also cancels an in-flight start that Android has not acknowledged.
+  const action = "stop";
   if (input.enabled === false) return { action, status: "off" };
   if (!input.granted) return { action, status: "permission" };
   if (!input.hasMachine) return { action, status: "machine" };
@@ -32,7 +33,7 @@ export function backgroundAlertsPlan(input: Conditions & { readonly running: boo
 interface BackgroundAlertsService {
   running(): boolean;
   start(): Promise<boolean>;
-  stop(): void;
+  stop(): Promise<void> | undefined;
 }
 
 export async function syncBackgroundAlerts(
@@ -40,7 +41,7 @@ export async function syncBackgroundAlerts(
   service: BackgroundAlertsService,
 ): Promise<BackgroundAlertsStatus> {
   const plan = backgroundAlertsPlan({ ...input, running: input.android && service.running() });
-  if (plan.action === "stop") service.stop();
+  if (plan.action === "stop") await service.stop();
   if (plan.action === "start") return (await service.start()) ? "running" : "refused";
   return plan.status;
 }

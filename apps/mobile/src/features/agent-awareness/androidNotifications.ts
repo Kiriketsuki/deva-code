@@ -3,6 +3,9 @@ import { requireOptionalNativeModule } from "expo";
 import { Linking, Platform } from "react-native";
 
 interface AndroidAgentNotifications {
+  startBackgroundAlerts?(channel: string, title: string): Promise<boolean>;
+  stopBackgroundAlerts?(): Promise<void>;
+  backgroundAlertsRunning?(): boolean;
   configure(deviceId: string, userId: string, scheme: string, ongoingEnabled: boolean): void;
   clear(): void;
   setThreadOnScreen?(path: string | null): void;
@@ -15,6 +18,14 @@ const native =
   Platform.OS === "android"
     ? requireOptionalNativeModule<AndroidAgentNotifications>("T3AgentNotifications")
     : null;
+
+export function androidBackgroundAlerts(channel: string, title: string) {
+  return {
+    running: () => native?.backgroundAlertsRunning?.() ?? false,
+    start: async () => (await native?.startBackgroundAlerts?.(channel, title)) ?? false,
+    stop: () => native?.stopBackgroundAlerts?.(),
+  };
+}
 
 export function supportsAndroidAgentNotifications(): boolean {
   return typeof native?.configure === "function" && typeof native?.clear === "function";

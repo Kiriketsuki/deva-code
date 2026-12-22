@@ -6,6 +6,7 @@ import * as SplashScreen from "expo-splash-screen";
 import { requireNativeModule } from "expo";
 import { useLocale } from "gt-react-native";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { BackgroundAlertsHost } from "./features/agent-awareness/BackgroundAlertsHost";
 import { AppState, Platform, StatusBar } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -403,6 +404,7 @@ function AppContent() {
               />
               <Dialog.Host />
               <ThreadArrangementHost />
+              {Platform.OS === "android" ? <BackgroundAlertsHost /> : null}
               <AwayNotificationsHost navigate={linkToAppPath} />
               <AccountSheetHost />
               <ProjectChipIconRasterizer />

@@ -29,13 +29,19 @@ describe("background alerts", () => {
       action: "stop",
       status,
     });
-    expect(backgroundAlertsPlan({ ...ready, ...change }).action).toBe("none");
+    expect(backgroundAlertsPlan({ ...ready, ...change }).action).toBe("stop");
   });
 
   it("does not touch the native module on iOS", async () => {
     const native = { start: vi.fn(), stop: vi.fn(), running: vi.fn() };
     expect(await syncBackgroundAlerts({ ...ready, android: false }, native)).toBe("off");
     for (const fn of Object.values(native)) expect(fn).not.toHaveBeenCalled();
+  });
+
+  it("cancels an outstanding start even before the service reports running", async () => {
+    const native = { start: vi.fn(), stop: vi.fn(), running: () => false };
+    expect(await syncBackgroundAlerts({ ...ready, enabled: false }, native)).toBe("off");
+    expect(native.stop).toHaveBeenCalledOnce();
   });
 
   it("reports the real outcome of a start request", async () => {

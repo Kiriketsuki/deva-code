@@ -9,7 +9,6 @@ import { serverEnvironment } from "../../state/server";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useAuth } from "@clerk/expo";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
-import * as Notifications from "expo-notifications";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -52,7 +51,8 @@ import {
 } from "../cloud/linkEnvironment";
 import { refreshManagedRelayEnvironments } from "../cloud/managedRelayState";
 import { hasCloudPublicConfig, resolveRelayClerkTokenOptions } from "../cloud/publicConfig";
-import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
+import { notificationStatusAtom } from "../agent-awareness/notificationStatus";
+import { backgroundAlertsStatusAtom } from "../agent-awareness/BackgroundAlertsHost";
 import { runtime } from "../../lib/runtime";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -135,22 +135,7 @@ function canManageConnect(
   );
 }
 
-type NotificationStatus = "checking" | "enabled" | "disabled" | "unsupported";
 type LiveActivityStatus = "checking" | "enabled" | "disabled" | "signed-out" | "linking";
-
-const notificationStatusAtom = makePermissionStatusAtom<NotificationStatus>({
-  label: "mobile:notification-permission",
-  initial: "checking",
-  read: async () => {
-    if (Platform.OS !== "ios" && Platform.OS !== "android") return "unsupported";
-    const result = await settlePromise(() => Notifications.getPermissionsAsync());
-    if (result._tag === "Failure") {
-      reportAtomCommandResult(result, { label: "notification permission refresh" });
-      return "disabled";
-    }
-    return result.value.granted ? "enabled" : "disabled";
-  },
-});
 
 type LiveActivityBasis = {
   readonly isLoaded: boolean;
@@ -217,6 +202,7 @@ export function SettingsNotificationsRouteScreen() {
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
         {hasCloudPublicConfig() ? <AgentActivitySettings /> : null}
+        {Platform.OS === "android" ? <BackgroundAlertsSettings /> : null}
         {permission === "disabled" ? (
           <SettingsSection>
             <SettingsRow
@@ -229,6 +215,37 @@ export function SettingsNotificationsRouteScreen() {
         <AwayAlertSettings />
       </ScrollView>
     </SettingsScreen>
+  );
+}
+
+function BackgroundAlertsSettings() {
+  const gt = useGT();
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const save = useAtomCommand(saveMobilePreferences);
+  const status = useAtomValue(backgroundAlertsStatusAtom);
+  const ready = AsyncResult.isSuccess(preferences);
+  const enabled = ready && preferences.value.backgroundAlertsEnabled !== false;
+  const descriptions = {
+    starting: gt`Checking background alerts…`,
+    running: gt`Background alerts are on.`,
+    off: gt`While it is off, alerts do not show when the app is in the background.`,
+    permission: gt`Allow notifications to receive background alerts.`,
+    machine: gt`Add a machine to receive background alerts.`,
+    refused: gt`Background alerts could not start. Turn this setting off and on to retry.`,
+  };
+  return (
+    <SettingsSection
+      footer={gt`Background alerts use more battery and show a permanent notification. Removing the app from Recents stops them until you reopen it.`}
+    >
+      <SettingsSwitchRow
+        icon="bell.badge"
+        label={gt`Background alerts`}
+        subtitle={descriptions[status]}
+        disabled={!ready}
+        value={enabled}
+        onValueChange={(value) => void save({ backgroundAlertsEnabled: value })}
+      />
+    </SettingsSection>
   );
 }
 
