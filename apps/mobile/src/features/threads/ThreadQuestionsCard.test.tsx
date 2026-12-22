@@ -12,6 +12,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 const commands = vi.hoisted(() => ({ send: vi.fn(), retry: vi.fn(), dismiss: vi.fn() }));
+const visualMounts = vi.hoisted(() => vi.fn());
 type Children = { children: ReactNode };
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom needs substitutes for native views and the device connection. The registry and command runner are real. */
 vi.mock("react-native", () => ({
@@ -38,6 +39,15 @@ vi.mock("../../components/ui/AppText", () => ({
     onChangeText: (text: string) => void;
   }) => <input value={value} onInput={(e) => onChangeText(e.currentTarget.value)} />,
 }));
+vi.mock("../queues/VisualArtifactPreview", async () => {
+  const { useState } = await import("react");
+  return {
+    VisualArtifactPreview: (props: { artifact: { attachmentId: string } }) => {
+      useState(() => visualMounts());
+      return <figure>{props.artifact.attachmentId}</figure>;
+    },
+  };
+});
 vi.mock("../../state/coordinatorQueues", () => ({
   coordinatorQueuesEnvironment: {
     globalSnapshotAtom: () => snapshot,
@@ -224,6 +234,26 @@ it("keeps unsent drafts through collapse, navigation and a batch conflict, then 
     input: { targetKind: "needs_you", id: legacy.id },
   });
   expect(screen.container.textContent).toContain("Agent kept working");
+});
+
+it("keeps one mounted visual above each question of its card, and none on another card", async () => {
+  using screen = setup();
+  visualMounts.mockReset();
+  const pictured = {
+    ...multi,
+    questions: [...multi.questions, { id: "when", prompt: "When?", options: [] }],
+    visualArtifact: { kind: "image", attachmentId: "picture", mimeType: "image/png" },
+  };
+  screen.publish([pictured, legacy]);
+  await screen.render();
+  const order = () => screen.container.textContent!.replace(/.*picture/, "picture");
+  expect(order()).toMatch(/^pictureWhere\?/);
+  await screen.press("Next");
+  expect(order()).toMatch(/^pictureWhen\?/);
+  expect(visualMounts).toHaveBeenCalledTimes(1);
+  await screen.press("Next");
+  expect(screen.container.textContent).toContain("Colour?");
+  expect(screen.container.querySelector("figure")).toBeNull();
 });
 
 it("gates mutations and dismisses only the current item without sending answers", async () => {

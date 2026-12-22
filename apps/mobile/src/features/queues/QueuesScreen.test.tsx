@@ -69,6 +69,7 @@ vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ b
 vi.mock("@legendapp/list/react-native", () => ({
   LegendList: (props: {
     data: readonly unknown[];
+    onViewableItemsChanged: (info: { viewableItems: { item: unknown }[] }) => void;
     keyExtractor: (item: never) => string;
     renderItem: (row: { item: unknown }) => ReactElement;
     ListHeaderComponent: ReactNode;
@@ -76,6 +77,15 @@ vi.mock("@legendapp/list/react-native", () => ({
     renderScrollComponent: ComponentType<Children>;
   }) => (
     <props.renderScrollComponent>
+      <button
+        type="button"
+        aria-label="Scroll to the last card"
+        onClick={() =>
+          props.onViewableItemsChanged({
+            viewableItems: props.data.slice(-1).map((item) => ({ item })),
+          })
+        }
+      />
       {props.ListHeaderComponent}
       {props.data.length === 0
         ? props.ListEmptyComponent
@@ -175,6 +185,21 @@ vi.mock("../../components/ui/AppText", () => ({
     />
   ),
 }));
+vi.mock("./VisualArtifactPreview", async () => {
+  const { useVisualLoading } = await import("./visualLoading");
+  return {
+    VisualArtifactPreview: (props: {
+      environmentId: string;
+      artifact: { attachmentId: string };
+    }) => (
+      <figure>
+        {useVisualLoading().visible
+          ? `${props.environmentId}/${props.artifact.attachmentId}`
+          : "not loaded"}
+      </figure>
+    ),
+  };
+});
 vi.mock("../../state/entities", () => ({
   useQuietThreadShell: (ref: { threadId: string }) => ({ title: `Title ${ref.threadId}` }),
   readThreadShell: () => ({ projectId: "project" }),
@@ -848,6 +873,35 @@ it("keeps items with the same id on two hosts apart", async () => {
   await press("Apply override & steer");
   expect(mocks.override.mock.calls[0]?.[1].environmentId).toBe(otherEnvironmentId);
 });
+
+it("loads the visual of a card on the screen only, from the machine of that card", async () => {
+  const visualArtifact = { kind: "image", attachmentId: "same", mimeType: "image/png" } as const;
+  using screen = setup({ needsYou: [{ ...question, visualArtifact }] });
+  screen.registry.set(hosts, [environmentId, otherEnvironmentId]);
+  screen.publish({ needsYou: [{ ...question, visualArtifact }] }, otherEnvironmentId);
+  const visuals = () =>
+    [...screen.container.querySelectorAll("figure")].map((element) => element.textContent);
+  await screen.render(screenFor("needs-you"));
+  expect(visuals()).toEqual(["not loaded", "not loaded"]);
+  await screen.press("Scroll to the last card");
+  expect(visuals()).toEqual(["not loaded", "other/same"]);
+});
+
+it.each(["needs-you", "made-decisions"] as const)(
+  "shows the visual of a closed card in %s",
+  async (section) => {
+    const visualArtifact = { kind: "image", attachmentId: "same", mimeType: "image/png" } as const;
+    using screen = setup({});
+    screen.set("all", {
+      needsYou: [{ ...question, status: "resolved", visualArtifact }],
+      decisions: [{ ...decision, visualArtifact }],
+    });
+    await screen.render(screenFor(section));
+    await screen.press("Show resolved");
+    await screen.press("Scroll to the last card");
+    expect(screen.container.querySelector("figure")?.textContent).toBe("env/same");
+  },
+);
 
 it("announces the real count of a section", async () => {
   using screen = setup({

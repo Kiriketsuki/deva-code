@@ -1,5 +1,5 @@
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
-import { useNavigation } from "@react-navigation/native";
+import { NavigationContext, useNavigation } from "@react-navigation/native";
 import type { EnvironmentId, ThreadId } from "@deva/contracts";
 import {
   HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT,
@@ -12,7 +12,7 @@ import {
   type HtmlRenderTheme,
 } from "@deva/shared/htmlRender";
 import { T, useGT } from "gt-react-native";
-import { useEffect, useRef, useState } from "react";
+import { use, useEffect, useRef, useState, type ComponentType } from "react";
 import { Platform, Pressable, View, type ColorValue } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 
@@ -98,6 +98,8 @@ export function HtmlRenderWebView(props: {
   readonly uri: string;
   readonly title: string;
   readonly nested: boolean;
+  /** Set in a list of cards: a vertical drag always scrolls the list, never the page. */
+  readonly yieldsVerticalDrags?: boolean;
   readonly onLoadError?: () => void;
 }) {
   const theme = useHtmlRenderTheme();
@@ -128,7 +130,9 @@ export function HtmlRenderWebView(props: {
     setOverflow(NO_OVERFLOW);
     setGeneration((value) => value + 1);
   };
-  const scrollable = !props.nested || overflow.x || overflow.y;
+  const yieldsVerticalDrags = props.yieldsVerticalDrags === true;
+  const scrollable =
+    !props.nested || (yieldsVerticalDrags ? overflow.x && !overflow.y : overflow.x || overflow.y);
   return (
     <View
       style={
@@ -156,7 +160,7 @@ export function HtmlRenderWebView(props: {
         decelerationRate={webViewDecelerationRate}
         // Android's patched WebView always keeps horizontal drags. Only pages
         // with vertical overflow hold vertical drags until they reach an edge.
-        nestedScrollEnabled={props.nested && overflow.y}
+        nestedScrollEnabled={props.nested && overflow.y && !yieldsVerticalDrags}
         overScrollMode={props.nested ? "never" : "always"}
         onShouldStartLoadWithRequest={(request) =>
           request.isTopFrame === false ||
@@ -206,10 +210,18 @@ export function ThreadHtmlRender(props: {
   readonly threadId: ThreadId;
   readonly render: HtmlRenderReference;
   readonly frameWidth: number;
-  readonly iconColor: ColorValue;
+  readonly iconColor?: ColorValue;
+  /** Set where the page is one part of a card. */
+  readonly card?: {
+    /** Cuts a taller page at this height. */
+    readonly visibleHeight: number;
+    readonly Unavailable: ComponentType<{ readonly onRetry: () => void }>;
+  };
 }) {
   const gt = useGT();
   const navigation = useNavigation();
+  // Outside a screen the full page would open behind the surface that shows this one.
+  const canOpen = use(NavigationContext) !== undefined;
   const { attachmentId, title } = props.render;
   const height = htmlRenderFrameHeight(props.render, props.frameWidth);
   const fileName = htmlRenderFileName(title);
@@ -226,6 +238,7 @@ export function ThreadHtmlRender(props: {
   const [uri, setUri] = useState<string | null>(null);
   if (uri === null && asset._tag === "Success") setUri(asset.url);
   const [failed, setFailed] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const retried = useRef(false);
   const handleLoadError = () => {
@@ -241,10 +254,26 @@ export function ThreadHtmlRender(props: {
     });
   };
 
+  const retry = () => {
+    retried.current = false;
+    setRetrying(true);
+    void refresh()
+      .then((next) => {
+        if (next === null) return;
+        setUri(next);
+        setAttempt((value) => value + 1);
+        setFailed(false);
+      })
+      .finally(() => setRetrying(false));
+  };
+  const visibleHeight = Math.min(height, props.card?.visibleHeight ?? height);
+  const loadable = uri !== null && !failed && !retrying;
+  const unavailable = !loadable && !retrying && (failed || asset._tag === "Failure");
+
   return (
     <View style={{ marginBottom: ROW_BOTTOM_MARGIN }}>
       <View style={{ height: ACTION_ROW_HEIGHT }} className="flex-row items-start justify-end">
-        {uri !== null && !failed ? (
+        {loadable && canOpen ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={gt`Open ${{ title }}`}
@@ -265,31 +294,40 @@ export function ThreadHtmlRender(props: {
             <SymbolView
               name="arrow.up.left.and.arrow.down.right"
               size={12}
-              tintColor={props.iconColor}
+              {...(props.iconColor === undefined
+                ? { tintColorClassName: "accent-icon-subtle" }
+                : { tintColor: props.iconColor })}
               type="monochrome"
             />
           </Pressable>
         ) : null}
       </View>
-      <View style={{ height }}>
-        {uri !== null && !failed ? (
-          <HtmlRenderWebView
-            key={`${uri}:${attempt}`}
-            uri={uri}
-            title={title}
-            nested
-            onLoadError={handleLoadError}
-          />
-        ) : failed || asset._tag === "Failure" ? (
+      <View
+        style={
+          unavailable && props.card
+            ? { minHeight: visibleHeight }
+            : { height: visibleHeight, overflow: "hidden" }
+        }
+      >
+        {loadable ? (
+          <View style={{ height }}>
+            <HtmlRenderWebView
+              key={`${uri}:${attempt}`}
+              uri={uri}
+              title={title}
+              nested
+              yieldsVerticalDrags={props.card !== undefined}
+              onLoadError={handleLoadError}
+            />
+          </View>
+        ) : unavailable && props.card ? (
+          <props.card.Unavailable onRetry={retry} />
+        ) : unavailable ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={gt`Reload ${{ title }}`}
             className="flex-1 items-center justify-center"
-            onPress={() => {
-              retried.current = false;
-              setFailed(false);
-              if (uri === null) void refresh().then((next) => next !== null && setUri(next));
-            }}
+            onPress={retry}
           >
             <Text className="text-sm text-foreground-muted">
               <T>Page unavailable</T>

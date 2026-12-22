@@ -1,3 +1,8 @@
+import {
+  normalizeVisualDiffPatch,
+  visualDiffTitle,
+  visualImageName,
+} from "@deva/client-runtime/state/visual-artifacts";
 import type {
   CoordinatorVisualArtifact,
   CoordinatorVisualDiffArtifact,
@@ -20,21 +25,6 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { useRenderedAppearance } from "~/hooks/useTheme";
 import { buildFileDiffEntries, getRenderablePatch, useDiffThemeName } from "~/lib/diffRendering";
 
-function normalizeDiffPatch(artifact: CoordinatorVisualDiffArtifact): string {
-  const trimmed = artifact.diff.trim();
-  if (
-    trimmed.startsWith("diff --git ") ||
-    (trimmed.includes("\n--- ") && trimmed.includes("\n+++ ")) ||
-    (trimmed.startsWith("--- ") && trimmed.includes("\n+++ "))
-  ) {
-    return artifact.diff;
-  }
-  const path = artifact.filePath ?? artifact.title ?? "changes.diff";
-  const before = artifact.beforeLabel ?? `a/${path}`;
-  const after = artifact.afterLabel ?? `b/${path}`;
-  return `diff --git a/${path} b/${path}\n--- ${before}\n+++ ${after}\n${artifact.diff}`;
-}
-
 function ImageArtifactPreview({
   environmentId,
   artifact,
@@ -45,7 +35,7 @@ function ImageArtifactPreview({
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
-  const imageName = artifact.alt ?? artifact.caption ?? gt`Visual decision artifact`;
+  const imageName = visualImageName(artifact) ?? gt`Visual decision artifact`;
   const assetUrl = useLongLivedAssetUrl(environmentId, {
     _tag: "attachment",
     attachmentId: artifact.attachmentId,
@@ -129,15 +119,14 @@ function ImageArtifactPreview({
 function DiffArtifactPreview({ artifact }: { readonly artifact: CoordinatorVisualDiffArtifact }) {
   const appearance = useRenderedAppearance();
   const theme = useDiffThemeName(appearance);
-  const parsed = getRenderablePatch(normalizeDiffPatch(artifact), "coordinator-queue-diff");
+  const title = visualDiffTitle(artifact);
+  const parsed = getRenderablePatch(normalizeVisualDiffPatch(artifact), "coordinator-queue-diff");
 
   return (
     <div className="flex flex-col gap-1.5">
-      {artifact.title || artifact.filePath ? (
+      {title ? (
         <div className="flex items-center justify-between gap-2 text-xs">
-          <span className="truncate font-medium text-foreground">
-            {artifact.title ?? artifact.filePath}
-          </span>
+          <span className="truncate font-medium text-foreground">{title}</span>
           {artifact.beforeLabel || artifact.afterLabel ? (
             <span className="shrink-0 text-muted-foreground">
               {artifact.beforeLabel && artifact.afterLabel ? (

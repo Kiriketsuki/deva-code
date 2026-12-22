@@ -6,12 +6,13 @@ import type {
   ScopedThreadRef,
 } from "@deva/contracts";
 import { useGT } from "gt-react-native";
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, type ScrollViewInstance, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { PillAction } from "../../components/ui/PillAction";
 import { cn } from "../../lib/cn";
+import { VisualArtifactPreview } from "../queues/VisualArtifactPreview";
 import { customAnswer, toggleOption } from "./threadQuestions";
 import { useThreadQuestions } from "./useThreadQuestions";
 
@@ -29,8 +30,41 @@ export function answerDeliveryLabel(
   return gt`Answers sent.`;
 }
 
+function OtherAnswer(props: {
+  editable: boolean;
+  value: string;
+  onChange: (text: string) => void;
+  onFocusChange: (focused: boolean) => void;
+}) {
+  const gt = useGT();
+  const focused = useRef(false);
+  const setFocused = (next: boolean) => {
+    focused.current = next;
+    props.onFocusChange(next);
+  };
+  const release = useEffectEvent(() => {
+    if (focused.current) setFocused(false);
+  });
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- An unmounted native input does not report blur to the keyboard owner.
+  useEffect(() => () => release(), []);
+  return (
+    <AppTextInput
+      accessibilityLabel={gt`Other`}
+      placeholder={gt`Other`}
+      value={props.value}
+      editable={props.editable}
+      className="min-h-[44px] rounded-xl px-3 py-2"
+      onChangeText={props.onChange}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+    />
+  );
+}
+
 function QuestionBody({
   children,
+  visual,
+  pageKey,
   scrolls,
   onInputFocusChange,
   editable,
@@ -38,6 +72,9 @@ function QuestionBody({
   onChange,
 }: {
   children: ReactNode;
+  /** Stays mounted while the user steps through the questions of one card. */
+  visual: ReactNode;
+  pageKey: string;
   /** A nested scroll view would hide the input from the list that keeps it above the keyboard. */
   scrolls: boolean;
   onInputFocusChange: (focused: boolean) => void;
@@ -45,39 +82,29 @@ function QuestionBody({
   value: string | undefined;
   onChange: (text: string) => void;
 }) {
-  const gt = useGT();
   const scroll = useRef<ScrollViewInstance>(null);
   const focused = useRef(false);
   const revealInput = () => {
     if (focused.current) scroll.current?.scrollToEnd({ animated: false });
   };
-  const release = useEffectEvent(() => {
-    if (focused.current) onInputFocusChange(false);
-  });
-  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- An unmounted native input does not report blur to the keyboard owner.
-  useEffect(() => () => release(), []);
   const content = (
     <>
-      {children}
-      {value !== undefined ? (
-        <AppTextInput
-          accessibilityLabel={gt`Other`}
-          placeholder={gt`Other`}
-          value={value}
-          editable={editable}
-          className="min-h-[44px] rounded-xl px-3 py-2"
-          onChangeText={onChange}
-          onFocus={() => {
-            focused.current = true;
-            onInputFocusChange(true);
-            revealInput();
-          }}
-          onBlur={() => {
-            focused.current = false;
-            onInputFocusChange(false);
-          }}
-        />
-      ) : null}
+      {visual}
+      <Fragment key={pageKey}>
+        {children}
+        {value !== undefined ? (
+          <OtherAnswer
+            value={value}
+            editable={editable}
+            onChange={onChange}
+            onFocusChange={(next) => {
+              focused.current = next;
+              onInputFocusChange(next);
+              revealInput();
+            }}
+          />
+        ) : null}
+      </Fragment>
     </>
   );
   if (!scrolls) return <View className="gap-2 py-2">{content}</View>;
@@ -183,7 +210,17 @@ export function ThreadQuestionsCard(
       {page && !collapsed ? (
         <>
           <QuestionBody
-            key={page.key}
+            key={page.item.visualArtifact ? page.item.id : page.key}
+            pageKey={page.key}
+            visual={
+              page.item.visualArtifact ? (
+                <VisualArtifactPreview
+                  environmentId={props.environmentId}
+                  threadId={page.item.threadId}
+                  artifact={page.item.visualArtifact}
+                />
+              ) : null
+            }
             scrolls={props.maxHeight !== undefined}
             onInputFocusChange={props.onInputFocusChange}
             editable={editable}

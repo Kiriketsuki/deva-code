@@ -14,6 +14,7 @@ import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQ
 import { useAtomCommand } from "../../state/use-atom-command";
 import { QueueBadge, QueueCard, QueueSteerStatus, type OpenQueueThread } from "./QueueCard";
 import { useQueueCommand } from "./useQueueCommand";
+import { VisualArtifactPreview } from "./VisualArtifactPreview";
 
 export interface OverrideDraft {
   /** Edits keep it. A completed override may only touch the draft that it sent. */
@@ -141,6 +142,13 @@ export function MadeDecisionCard(props: {
         <Text textRole="footnote" className="text-foreground-muted">
           {gt`Alternatives: ${{ alternatives: item.alternatives.join(", ") }}`}
         </Text>
+      ) : null}
+      {item.visualArtifact ? (
+        <VisualArtifactPreview
+          environmentId={environmentId}
+          threadId={item.threadId}
+          artifact={item.visualArtifact}
+        />
       ) : null}
       {item.overrideChoice !== null ? (
         <View className="rounded-xl bg-subtle px-3 py-2">

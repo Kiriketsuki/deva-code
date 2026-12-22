@@ -48,6 +48,7 @@ const reactTests = [
   "src/features/threads/ThreadListGroupHeader.test.tsx",
   "src/features/home/HomeEmpty.test.tsx",
   "src/features/queues/QueuesScreen.test.tsx",
+  "src/features/queues/VisualArtifactPreview.test.tsx",
   "src/features/threads/ThreadPersistentPrompt.test.tsx",
   "src/features/threads/NewTaskDraftRouteScreen.test.tsx",
   "src/native/NativeHeaderToolbar.test.tsx",

@@ -752,6 +752,10 @@
       "types": "./src/state/coordinatorQueueItems.ts",
       "default": "./src/state/coordinatorQueueItems.ts"
     },
+    "./state/visual-artifacts": {
+      "types": "./src/state/visualArtifacts.ts",
+      "default": "./src/state/visualArtifacts.ts"
+    },
     "./state/group-queues": {
       "types": "./src/state/groupQueues.ts",
       "default": "./src/state/groupQueues.ts"
