@@ -240,19 +240,28 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
     () => writingCaller,
   );
 
-export const writesThreads = <P, A, E, R>(
-  threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
+type WriteTargets = ReadonlyArray<ThreadId | undefined>;
+
+export const writesThreads = <P, A, E, R, TargetsR = never>(
+  threads: (
+    params: P,
+  ) => WriteTargets | { readonly owner: Effect.Effect<ThreadId, OrchestratorMcpFailure, TargetsR> },
   handle: (params: P) => Effect.Effect<A, E, R>,
 ) =>
   declare(
     (params: P) =>
       Effect.gen(function* () {
         const caller = yield* writingCaller;
-        for (const threadId of threads(params)) {
+        const targets = threads(params);
+        const resolved = "owner" in targets ? [yield* targets.owner] : targets;
+        for (const threadId of resolved) {
           if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
           const target = yield* caller.threads
             .getThreadShell(threadId)
             .pipe(Effect.mapError(unavailable));
+          if ("owner" in targets && (target === null || target.deletedAt !== null)) {
+            return yield* unavailable();
+          }
           if (target !== null && target.deletedAt === null) {
             yield* assertTargetWithinLimits(caller.limits, target, caller.scope.client);
             yield* assertSameLink(caller, target);

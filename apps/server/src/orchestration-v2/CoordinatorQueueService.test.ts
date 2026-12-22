@@ -325,6 +325,7 @@ it.effect(
         [
           Effect.exit(
             service.overrideDecision({
+              maker: { kind: "user" },
               id: decision.id,
               expectedVersion: 1,
               overrideChoice: "Postgres",
@@ -333,6 +334,7 @@ it.effect(
           ),
           Effect.exit(
             service.overrideDecision({
+              maker: { kind: "user" },
               id: decision.id,
               expectedVersion: 1,
               overrideChoice: "DynamoDB",
@@ -354,6 +356,7 @@ it.effect(
 
       const stale = yield* service
         .overrideDecision({
+          maker: { kind: "user" },
           id: decision.id,
           expectedVersion: 1,
           overrideChoice: "Stale",
@@ -369,6 +372,8 @@ it.effect(
 
       const sent = yield* recorder.getCalls;
       assert.strictEqual(sent.length, 2);
+      assert.strictEqual(sent[0]?.createdBy, "user");
+      assert.strictEqual(sent[1]?.createdBy, "system");
       assert.strictEqual(
         sent[0]?.commandId,
         CommandId.make(`coord:decision-override:${decision.id}:v2`),
