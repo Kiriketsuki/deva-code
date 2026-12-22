@@ -844,6 +844,18 @@
       "types": "./src/providerClients.ts",
       "default": "./src/providerClients.ts"
     },
+    "./provider-environment": {
+      "types": "./src/providerEnvironment.ts",
+      "default": "./src/providerEnvironment.ts"
+    },
+    "./managed-instance-locks": {
+      "types": "./src/managedInstanceLocks.ts",
+      "default": "./src/managedInstanceLocks.ts"
+    },
+    "./rows-draft": {
+      "types": "./src/rowsDraft.ts",
+      "default": "./src/rowsDraft.ts"
+    },
     "./provider-instance-ids": {
       "types": "./src/providerInstanceIds.ts",
       "default": "./src/providerInstanceIds.ts"

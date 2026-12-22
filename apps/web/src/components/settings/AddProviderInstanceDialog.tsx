@@ -1,3 +1,4 @@
+import { managedInstanceLocks } from "@deva/client-runtime/managed-instance-locks";
 import { thrownErrorMessage } from "@deva/client-runtime/errors";
 
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -31,7 +32,7 @@ import {
 
 import { cn } from "../../lib/utils";
 import { normalizeProviderAccentColor } from "../../providerInstances";
-import { managedInstanceLocks, useManagedPolicy } from "../../state/managedPolicy";
+import { useManagedPolicy } from "../../state/managedPolicy";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";

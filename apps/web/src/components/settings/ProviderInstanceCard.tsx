@@ -1,4 +1,16 @@
 import { thrownErrorMessage } from "@deva/client-runtime/errors";
+import { managedInstanceLocks } from "@deva/client-runtime/managed-instance-locks";
+import {
+  type EnvironmentDraftRow,
+  environmentRowBlocksPublish,
+  environmentRowSensitiveToggle,
+  newEnvironmentDraftRow,
+  patchEnvironmentDraftRow,
+  publishedEnvironment,
+  reconcileEnvironmentRowsDraft,
+  seedEnvironmentRowsDraft,
+  withProviderEnvironment,
+} from "@deva/client-runtime/provider-environment";
 import { Spinner } from "~/components/ui/spinner";
 
 import {
@@ -50,19 +62,14 @@ import { SecretSourceInput, type SecretSource } from "./SecretSourceInput";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Switch } from "../ui/switch";
 import { ManagedControl, ManagedNotice } from "../ManagedPolicy";
-import { managedInstanceLocks, useManagedPolicy } from "../../state/managedPolicy";
+import { useManagedPolicy } from "../../state/managedPolicy";
 import { disallowedProviderMessage, isManagedDriverAllowed } from "@deva/contracts";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import type {
   ProviderClientDefinition,
   ProviderEnvironmentField,
 } from "@deva/provider-core/client";
-import {
-  deriveProviderSettingsFields,
-  ProviderSettingsForm,
-  reconcileRowsDraft,
-  seedRowsDraft,
-} from "./ProviderSettingsForm";
+import { deriveProviderSettingsFields, ProviderSettingsForm } from "./ProviderSettingsForm";
 import { ProviderModelsSection } from "./ProviderModelsSection";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
@@ -91,8 +98,6 @@ import {
 } from "./providerStatus";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
-const ENVIRONMENT_VARIABLE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
-
 function ProviderStatusDiagnostic({
   detail,
   children,
@@ -105,87 +110,6 @@ function ProviderStatusDiagnostic({
 }
 
 const ENVIRONMENT_VARIABLE_NAME_PLACEHOLDER = "VARIABLE_NAME";
-
-let environmentVariableDraftId = 0;
-const DRAFT_ROW_ID_PREFIX = "provider-env-";
-const nextEnvironmentVariableDraftId = () =>
-  `${DRAFT_ROW_ID_PREFIX}${environmentVariableDraftId++}`;
-
-type EnvironmentDraftRow = {
-  readonly id: string;
-  readonly name: string;
-  readonly value: ProviderInstanceEnvironmentVariable["value"];
-  readonly sensitive: boolean;
-  readonly valueRedacted?: boolean;
-};
-
-let savedEnvironmentVariableRowId = 0;
-
-function makeEnvironmentDraftRow(
-  variable: ProviderInstanceEnvironmentVariable,
-  id: string,
-): EnvironmentDraftRow {
-  return {
-    id,
-    name: variable.name,
-    value: variable.value,
-    sensitive: variable.sensitive,
-    ...(variable.valueRedacted !== undefined ? { valueRedacted: variable.valueRedacted } : {}),
-  };
-}
-
-// A blank row is skipped; any other row with a bad name, or a saved secret with no name, holds back every edit.
-function environmentRowBlocksPublish(row: EnvironmentDraftRow): boolean {
-  const name = row.name.trim();
-  if (ENVIRONMENT_VARIABLE_NAME_PATTERN.test(name)) return false;
-  return (
-    name.length > 0 || row.value !== "" || row.sensitive !== true || row.valueRedacted === true
-  );
-}
-
-// A reseed gives each variable the id of the next unclaimed row with its current name, so another
-// tab's edit neither remounts a row mid-typing nor hands its typed value to another variable.
-function toEnvironmentDraftRows(
-  environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
-  previousRows: ReadonlyArray<EnvironmentDraftRow> = [],
-) {
-  const unclaimed = [...previousRows];
-  return environment.map((variable) => {
-    const match = unclaimed.findIndex((row) => row.name === variable.name);
-    const [previous] = match < 0 ? [] : unclaimed.splice(match, 1);
-    return makeEnvironmentDraftRow(
-      variable,
-      previous?.id ?? `saved-env-${savedEnvironmentVariableRowId++}`,
-    );
-  });
-}
-
-function environmentValuesEqual(
-  left: ProviderInstanceEnvironmentVariable["value"],
-  right: ProviderInstanceEnvironmentVariable["value"],
-): boolean {
-  if (typeof left === "string" || typeof right === "string") return left === right;
-  return left.provider === right.provider && left.reference === right.reference;
-}
-
-function providerEnvironmentsEqual(
-  left: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
-  right: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every((variable, index) => {
-      const other = right[index];
-      return (
-        other !== undefined &&
-        variable.name === other.name &&
-        environmentValuesEqual(variable.value, other.value) &&
-        variable.sensitive === other.sensitive &&
-        variable.valueRedacted === other.valueRedacted
-      );
-    })
-  );
-}
 
 function readConfigString(config: unknown, key: string): string | null {
   if (config === null || typeof config !== "object") return null;
@@ -437,40 +361,16 @@ export function ProviderEnvironmentSection(props: {
   readonly environmentId?: EnvironmentId | undefined;
 }) {
   const gt = useGT();
-  const [storedDraft, setDraft] = useState(() =>
-    seedRowsDraft(props.environment, toEnvironmentDraftRows),
-  );
-  let draft = reconcileRowsDraft(
-    storedDraft,
-    props.environment,
-    providerEnvironmentsEqual,
-    (environment) => toEnvironmentDraftRows(environment, storedDraft.rows),
-  );
-  if (draft.rows !== storedDraft.rows) {
-    // Keep rows the server never acknowledged, even across an external reseed.
-    const acknowledged = new Set(storedDraft.seen.map((variable) => variable.name));
-    const unpublished = storedDraft.rows.filter(
-      (row) =>
-        row.id.startsWith(DRAFT_ROW_ID_PREFIX) &&
-        !acknowledged.has(row.name) &&
-        !draft.rows.some((incoming) => incoming.name === row.name),
-    );
-    if (unpublished.length > 0) draft = { ...draft, rows: [...draft.rows, ...unpublished] };
-  }
+  const [storedDraft, setDraft] = useState(() => seedEnvironmentRowsDraft(props.environment));
+  const draft = reconcileEnvironmentRowsDraft(storedDraft, props.environment);
   if (draft !== storedDraft) setDraft(draft);
   const rows = draft.rows;
   const setRows = (nextRows: ReadonlyArray<EnvironmentDraftRow>) =>
     setDraft({ ...draft, rows: nextRows });
 
   const publishRows = (nextRows: ReadonlyArray<EnvironmentDraftRow>) => {
-    const published: ProviderInstanceEnvironmentVariable[] = [];
-    for (const row of nextRows) {
-      if (environmentRowBlocksPublish(row)) return;
-      const name = row.name.trim();
-      if (!ENVIRONMENT_VARIABLE_NAME_PATTERN.test(name)) continue;
-      const { id: _id, ...rest } = row;
-      published.push({ ...rest, name });
-    }
+    const published = publishedEnvironment(nextRows);
+    if (published === undefined) return;
     setDraft({ rows: nextRows, seen: draft.seen, lastPublished: published });
     props.onChange(published);
   };
@@ -479,13 +379,7 @@ export function ProviderEnvironmentSection(props: {
     // A row named like a pinned variable renders as the policy's, with no way to edit or remove it.
     if (patch.name !== undefined && props.managed?.names.has(patch.name)) return;
     const nextRows = rows.map((row) =>
-      row.id === id
-        ? {
-            ...row,
-            ...patch,
-            ...(patch.value !== undefined ? { valueRedacted: false } : {}),
-          }
-        : row,
+      row.id === id ? patchEnvironmentDraftRow(row, patch) : row,
     );
     setRows(nextRows);
     publishRows(nextRows);
@@ -507,16 +401,7 @@ export function ProviderEnvironmentSection(props: {
     publishRows(nextRows);
   };
 
-  const addVariable = () =>
-    setRows([
-      ...rows,
-      {
-        id: nextEnvironmentVariableDraftId(),
-        name: "",
-        value: "",
-        sensitive: true,
-      },
-    ]);
+  const addVariable = () => setRows([...rows, newEnvironmentDraftRow()]);
 
   return (
     <SettingsRow
@@ -579,15 +464,9 @@ export function ProviderEnvironmentSection(props: {
                       size="icon-micro"
                       variant="ghost-muted"
                       disabled={variable.valueRedacted === true}
-                      onClick={() => {
-                        const sensitive = !variable.sensitive;
-                        updateVariable(variable.id, {
-                          sensitive,
-                          ...(sensitive && variable.valueRedacted === undefined
-                            ? {}
-                            : { valueRedacted: sensitive ? variable.valueRedacted : false }),
-                        });
-                      }}
+                      onClick={() =>
+                        updateVariable(variable.id, environmentRowSensitiveToggle(variable))
+                      }
                       aria-pressed={variable.sensitive}
                       aria-label={gt`Mark environment variable ${{ name: variable.name || index + 1 }} as sensitive`}
                     >
@@ -1029,13 +908,7 @@ export function ProviderInstanceCard({
   };
 
   const updateEnvironment = (environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>) => {
-    const cleaned = environment.filter((variable) => variable.name.trim().length > 0);
-    const { environment: _omit, ...rest } = instance;
-    onUpdate(
-      cleaned.length > 0
-        ? ({ ...rest, environment: cleaned } as ProviderInstanceConfig)
-        : (rest as ProviderInstanceConfig),
-    );
+    onUpdate(withProviderEnvironment(instance, environment));
   };
   const environmentFields = driverOption?.environmentFields ?? [];
   const environmentFieldNames = new Set(environmentFields.map((field) => field.name));

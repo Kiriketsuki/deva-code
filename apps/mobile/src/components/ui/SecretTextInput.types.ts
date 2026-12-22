@@ -12,6 +12,8 @@ export interface SecretTextInputProps {
   readonly editable: boolean;
   /** False shows the text with no eye toggle, for a value such as an email. Defaults to true. */
   readonly secret?: boolean;
+  /** False leaves out the eye toggle, so nothing can show the typed secret. Defaults to true. */
+  readonly revealable?: boolean;
   /** "next" keeps the keyboard open for the following field. */
   readonly returnKeyType?: "next" | "done";
   readonly onMount?: (handle: SecretTextInputHandle | null) => void;

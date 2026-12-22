@@ -217,6 +217,7 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`unarchive`,
   ],
   SettingsProviderAccounts: [
+    msg({ context: "settings search keyword" })`environment variables`,
     msg({ context: "settings search keyword" })`provider accounts`,
     "codex",
     "claude",
