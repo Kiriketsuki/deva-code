@@ -7,6 +7,8 @@ import {
   NodeId,
   PositiveInt,
   ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -50,9 +52,17 @@ const baseTime = DateTime.makeUnsafe("2026-12-19T12:00:00.000Z");
 const makeRecordingOrchestrator = (pendingContinuations: ReadonlySet<string> = new Set()) => {
   const dispatched: Array<DispatchedMessageCommand> = [];
   const seenCommandIds = new Set<string>();
+  // Runs once, inside the bus drain read, so a test can add work after that read.
+  const hooks: { onContinuationCheck: Effect.Effect<void> | null } = {
+    onContinuationCheck: null,
+  };
   const service = {
     restartContinuationPending: (run: { readonly id: string }) =>
-      Effect.succeed(pendingContinuations.has(run.id)),
+      Effect.suspend(() => {
+        const hook = hooks.onContinuationCheck;
+        hooks.onContinuationCheck = null;
+        return (hook ?? Effect.void).pipe(Effect.as(pendingContinuations.has(run.id)));
+      }),
     dispatch: (command: OrchestrationV2Command) =>
       Effect.sync(() => {
         if (seenCommandIds.has(command.commandId)) {
@@ -88,6 +98,7 @@ const makeRecordingOrchestrator = (pendingContinuations: ReadonlySet<string> = n
 
   return {
     dispatched,
+    hooks,
     layer: Layer.succeed(Orchestrator.OrchestratorV2, service),
   };
 };
@@ -1609,6 +1620,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
       ) => Effect.Effect<void>;
       readonly waits: Effect.Effect<ReadonlyArray<Record<string, unknown>>>;
       readonly bus: OrchestrationEventBus.OrchestrationEventBus["Service"];
+      readonly afterDrainRead: (effect: Effect.Effect<void>) => void;
     }) => Effect.Effect<A, E, EventSink.EventSinkV2 | SqlClient.SqlClient>,
     pendingContinuations: ReadonlySet<string> = new Set(),
   ) => {
@@ -1642,6 +1654,9 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         write,
         flush,
         bus,
+        afterDrainRead: (effect) => {
+          recorder.hooks.onContinuationCheck = effect;
+        },
         wakes: (threadId) =>
           recorder.dispatched
             .filter((command) => command.threadId === threadId)
@@ -1896,5 +1911,172 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         ]);
       }),
     ),
+  );
+  const subagentItem = (
+    runId: RunId,
+    seconds: number,
+    status: "running" | "completed",
+  ): OrchestrationV2TurnItem => ({
+    id: TurnItemId.make("item-subagent"),
+    threadId: childId,
+    runId,
+    nodeId: NodeId.make("node-subagent"),
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status,
+    title: "Background review",
+    startedAt: at(3),
+    completedAt: status === "completed" ? at(seconds) : null,
+    updatedAt: at(seconds),
+    type: "subagent",
+    subagentId: NodeId.make("node-subagent"),
+    origin: "provider_native",
+    driver: ProviderDriverKind.make("claudeAgent"),
+    providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+    childThreadId: null,
+    prompt: "Review in the background",
+    result: status === "completed" ? "done" : null,
+  });
+
+  it.effect("resolves a wait once when background work drains after the run ended", () =>
+    withBus(({ write, flush, wakes, addWait, waits }) =>
+      Effect.gen(function* () {
+        yield* write(ended(launchRun, 2));
+        yield* flush;
+        yield* addWait(ownerId, "wait-owner", true);
+        const work = running("r2", 2, 3);
+        yield* write(message("m-r2", work.id, 3), started(work));
+        yield* write(
+          turnItemUpdatedEvent("subagent:running", subagentItem(work.id, 3, "running")),
+          ended(work, 4),
+        );
+        yield* flush;
+        // The background subagent holds completion, so the run end leaves the wait open.
+        assert.lengthOf(wakes(ownerId), 0);
+        assert.deepStrictEqual(
+          (yield* waits).map((row) => row.status),
+          ["open"],
+        );
+
+        yield* write(
+          turnItemUpdatedEvent("subagent:completed", subagentItem(work.id, 5, "completed")),
+        );
+        yield* flush;
+        assert.lengthOf(wakes(ownerId), 1);
+        assert.include(wakes(ownerId)[0], "wait-owner");
+        assert.deepStrictEqual(yield* waits, [
+          { item_id: "wait-owner", status: "resolved", wake_status: "sent" },
+        ]);
+
+        // A later update of the same item resolves nothing new.
+        yield* write(
+          turnItemUpdatedEvent("subagent:completed-again", subagentItem(work.id, 6, "completed")),
+        );
+        yield* flush;
+        assert.lengthOf(wakes(ownerId), 1);
+      }),
+    ),
+  );
+
+  it.effect("keeps a wait open when unheld queued work arrives after the drain read", () =>
+    withBus(({ write, flush, wakes, addWait, waits, afterDrainRead }) =>
+      Effect.gen(function* () {
+        yield* write(ended(launchRun, 2));
+        yield* flush;
+        yield* addWait(ownerId, "wait-owner", true);
+        const work = running("r2", 2, 3);
+        const queued = running("r3", 3, 4, { status: "queued", startedAt: null });
+        yield* write(message("m-r2", work.id, 3), started(work));
+        // The drain read passes. Then the queued run lands before the resolving transaction.
+        afterDrainRead(write(message("m-r3", queued.id, 4), started(queued)));
+        yield* write(ended(work, 4));
+        yield* flush;
+        assert.lengthOf(wakes(ownerId), 0);
+        assert.deepStrictEqual(
+          (yield* waits).map((row) => row.status),
+          ["open"],
+        );
+
+        yield* write(
+          runEvent("r3:running", "run.updated", { ...queued, status: "running", startedAt: at(5) }),
+        );
+        yield* write(ended({ ...queued, startedAt: at(5) }, 6));
+        yield* flush;
+        assert.lengthOf(wakes(ownerId), 1);
+        assert.deepStrictEqual(yield* waits, [
+          { item_id: "wait-owner", status: "resolved", wake_status: "sent" },
+        ]);
+      }),
+    ),
+  );
+
+  it.effect("resolves a drained target's open wait once across restarts", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+      const sink = yield* EventSink.EventSinkV2;
+      const sql = yield* SqlClient.SqlClient;
+      const recorder = makeRecordingOrchestrator();
+      const lifecycle = <A, E, R>(body: Effect.Effect<A, E, R>) =>
+        body.pipe(
+          Effect.scoped,
+          Effect.provide(OrchestrationEventBus.layer.pipe(Layer.provide(recorder.layer))),
+        );
+      const waitRows = sql<Record<string, unknown>>`
+        SELECT item_id, status, wake_status FROM coordinator_wait_items ORDER BY item_id
+      `;
+      const work = running("r2", 2, 3);
+      yield* lifecycle(
+        Effect.gen(function* () {
+          const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+          yield* bus.start();
+          yield* sink.write({
+            events: [
+              threadCreatedEvent("notice-child", makeThread(childId, baseTime)),
+              threadCreatedEvent("notice-owner", makeThread(ownerId, baseTime)),
+              message("m-r1", launchRun.id, 1),
+              started(launchRun),
+              ended(launchRun, 2),
+              message("m-r2", work.id, 3),
+              started(work),
+              ended(work, 4),
+            ],
+          });
+          yield* bus.drain;
+        }),
+      );
+      // The bus cursor is past the run end, so no stored event can resolve this wait.
+      const iso = DateTime.formatIso(baseTime);
+      yield* sql`
+        INSERT INTO coordinator_wait_items (
+          item_id, thread_id, project_id, label, kind, target_key, target_thread_id,
+          target_url, summary, status, wake_on_resolve, resolution_summary,
+          resolved_by_event_id, wake_status, wake_error, created_at, updated_at, resolved_at
+        ) VALUES (
+          'wait-owner', ${ownerId}, NULL, 'child', 'thread', ${childId}, ${childId},
+          NULL, NULL, 'open', 1, NULL, NULL, 'none', NULL, ${iso}, ${iso}, NULL
+        )
+      `;
+      for (const round of [1, 2]) {
+        yield* lifecycle(
+          Effect.gen(function* () {
+            const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+            yield* bus.start();
+            yield* TestClock.adjust(Duration.millis(300));
+            yield* bus.drain;
+            const ownerWakes = recorder.dispatched.filter(
+              (command) => command.threadId === ownerId,
+            );
+            assert.lengthOf(ownerWakes, 1, `after restart ${round}`);
+            assert.include(ownerWakes[0]!.text, "wait-owner");
+            assert.deepStrictEqual(yield* waitRows, [
+              { item_id: "wait-owner", status: "resolved", wake_status: "sent" },
+            ]);
+          }),
+        );
+      }
+    }).pipe(Effect.provide(makeBaseInfra())),
   );
 });

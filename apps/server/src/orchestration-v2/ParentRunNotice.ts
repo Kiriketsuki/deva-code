@@ -1,13 +1,18 @@
 import {
+  isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
-  type IsoDateTime,
+  IsoDateTime,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type RunId,
   ThreadId,
 } from "@deva/contracts";
-import { backgroundWorkHoldsCompletion } from "@deva/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  turnItemUpdateCanEndBackgroundWork,
+} from "@deva/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -43,6 +48,44 @@ const parentSendSender = (
   }
   return message.senderThreadId;
 };
+
+/**
+ * A stored event after which background work on its thread can have ended. A thread wait that a
+ * run end could not resolve gets another check then. It mirrors the settlement sweep triggers.
+ */
+export const storedEventCanEndBackgroundWork = (event: OrchestrationV2DomainEvent): boolean => {
+  switch (event.type) {
+    case "turn-item.updated":
+      return turnItemUpdateCanEndBackgroundWork(event.payload);
+    case "subagent.updated":
+      return !isOrchestrationV2WorkActive(event.payload.status);
+    case "provider-thread.updated":
+      return !backgroundWorkHoldsCompletion(event.payload.pendingBackgroundTasks ?? []);
+    case "run.background-work-cancelled":
+      return true;
+    default:
+      return false;
+  }
+};
+
+/**
+ * SQL that is true while the target has a run that started and has not ended, or a queued run
+ * that no person holds. The wait UPDATE runs it in its own transaction, so a run that arrives
+ * after the drain read keeps the wait open.
+ */
+export const targetHasRunWork = (sql: SqlClient.SqlClient, threadId: ThreadId) => sql`
+  EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_runs
+    WHERE thread_id = ${threadId}
+      AND (status IN ('preparing', 'starting', 'running')
+        OR (status = 'queued' AND COALESCE(json_extract(payload_json, '$.queueHeld'), 0) = 0))
+  )
+`;
+
+export interface DrainedWaitTarget {
+  readonly threadId: ThreadId;
+  readonly lastRunEndedAt: IsoDateTime;
+}
 
 export interface DrainedThreadWait {
   readonly waitId: string;
@@ -181,5 +224,34 @@ export const make = Effect.gen(function* () {
     }));
   });
 
-  return { noticeParents, drainedThreadWaits } as const;
+  /**
+   * The targets of open thread waits, each with the end of its last run. A restart checks them
+   * again, because the bus cursor can already be past the event that drained the target.
+   */
+  const openWaitTargets = Effect.fn("ParentRunNotice.openWaitTargets")(function* () {
+    const rows = yield* sql<{ readonly threadId: string; readonly endedAt: string | null }>`
+      SELECT target.thread_id AS "threadId", (
+        SELECT MAX(run.completed_at) FROM orchestration_v2_projection_runs run
+        WHERE run.thread_id = target.thread_id AND run.completed_at IS NOT NULL
+      ) AS "endedAt"
+      FROM (
+        SELECT DISTINCT COALESCE(target_thread_id, target_key) AS thread_id
+        FROM coordinator_wait_items
+        WHERE kind = 'thread' AND status = 'open'
+      ) target
+      ORDER BY target.thread_id ASC
+    `;
+    return rows.flatMap((row): ReadonlyArray<DrainedWaitTarget> =>
+      row.endedAt === null
+        ? []
+        : [
+            {
+              threadId: ThreadId.make(row.threadId),
+              lastRunEndedAt: IsoDateTime.make(row.endedAt),
+            },
+          ],
+    );
+  });
+
+  return { noticeParents, drainedThreadWaits, openWaitTargets } as const;
 });
