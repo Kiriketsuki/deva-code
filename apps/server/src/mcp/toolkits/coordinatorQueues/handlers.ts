@@ -339,6 +339,18 @@ const ingestVisualArtifact = Effect.fn("CoordinatorQueuesToolkit.ingestVisualArt
   });
 });
 
+const itemTarget = (
+  entity: "decision" | "needs_you" | "wait",
+  id: string | undefined,
+  action: string,
+) => ({
+  owner: Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const itemId = yield* required(id, "id", action);
+    return yield* service.itemOwner(entity, itemId).pipe(Effect.mapError(toQueueFailure));
+  }),
+});
+
 export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
   deva_wait: McpToolAccess.either(
     (input) => input.action === "list",
@@ -355,7 +367,8 @@ export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
       }),
     ),
     McpToolAccess.writesThreads(
-      (input) => (input.action === "add" ? [input.threadId] : []),
+      (input) =>
+        input.action === "add" ? [input.threadId] : itemTarget("wait", input.id, input.action),
       (input) =>
         Effect.gen(function* () {
           const service = yield* CoordinatorQueueService.CoordinatorQueueService;
@@ -422,7 +435,8 @@ export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
       }),
     ),
     McpToolAccess.writesThreads(
-      (input) => (input.action === "add" ? [input.threadId] : []),
+      (input) =>
+        input.action === "add" ? [input.threadId] : itemTarget("needs_you", input.id, input.action),
       (input) =>
         Effect.gen(function* () {
           const service = yield* CoordinatorQueueService.CoordinatorQueueService;
@@ -481,7 +495,8 @@ export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
       }),
     ),
     McpToolAccess.writesThreads(
-      (input) => (input.action === "log" ? [input.threadId] : []),
+      (input) =>
+        input.action === "log" ? [input.threadId] : itemTarget("decision", input.id, input.action),
       (input) =>
         Effect.gen(function* () {
           const service = yield* CoordinatorQueueService.CoordinatorQueueService;
@@ -494,6 +509,10 @@ export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
             );
             return yield* service
               .overrideDecision({
+                maker: {
+                  kind: "agent",
+                  threadId: (yield* McpInvocationContext.McpInvocationContext).thread?.threadId,
+                },
                 id,
                 ...(input.expectedVersion === undefined
                   ? {}
@@ -517,7 +536,7 @@ export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
           const decision = yield* service
             .recordDecision({
               threadId,
-              actor: input.actor,
+              actor: "agent",
               category: input.category,
               title,
               chosenOption,
