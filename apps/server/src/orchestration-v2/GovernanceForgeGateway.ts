@@ -135,6 +135,14 @@ const decodeFailure = Schema.decodeUnknownOption(
   ),
 );
 
+/** The top-level keys of a JSON object body, to reject a body with fields beyond GitHub's three. */
+const decodeBodyKeys = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+
+/** The only keys that an authority verdict accepts in GitHub's error body. */
+const VERDICT_BODY_KEYS: ReadonlySet<string> = new Set(["message", "documentation_url", "status"]);
+
 interface GhFailure {
   /** The first status seen. Use it for display only. */
   readonly status: string | undefined;
@@ -142,6 +150,8 @@ interface GhFailure {
   readonly statuses: ReadonlyArray<string>;
   /** The top-level message of the JSON body. It never comes from `errors`. */
   readonly bodyMessage: string | undefined;
+  /** True only when the body is a JSON object with no key outside `VERDICT_BODY_KEYS`. */
+  readonly bodyHasOnlyVerdictKeys: boolean;
   /** Each stderr line with a "gh: " prefix and one trailing "(HTTP nnn)" removed, if not empty. */
   readonly diagnostics: ReadonlyArray<string>;
   /** The best text for a person to read. Do not use it for an authority verdict. */
@@ -157,6 +167,9 @@ const stripDiagnostic = (line: string) =>
 /** The status and message of a failed `gh api` call, from GitHub's JSON body or gh's stderr. */
 function parseGhFailure(stdout: string, stderr: string): GhFailure {
   const body = Option.getOrUndefined(decodeFailure(stdout));
+  const bodyKeys = Option.getOrUndefined(Option.map(decodeBodyKeys(stdout), Object.keys));
+  const bodyHasOnlyVerdictKeys =
+    bodyKeys !== undefined && bodyKeys.every((key) => VERDICT_BODY_KEYS.has(key));
   const stderrStatuses = Array.from(stderr.matchAll(/\bHTTP\s+(\d{3})\b/gi), (match) => match[1]!);
   const bodyStatus = body?.status === undefined ? undefined : String(body.status).trim();
   const statuses = bodyStatus === undefined ? stderrStatuses : [...stderrStatuses, bodyStatus];
@@ -171,13 +184,21 @@ function parseGhFailure(stdout: string, stderr: string): GhFailure {
     body?.errors?.[0]?.message ||
     diagnostic?.replace(/\s*\(HTTP \d{3}\).*$/i, "") ||
     undefined;
-  return { status, statuses, bodyMessage: body?.message, diagnostics, message };
+  return {
+    status,
+    statuses,
+    bodyMessage: body?.message,
+    bodyHasOnlyVerdictKeys,
+    diagnostics,
+    message,
+  };
 }
 
 /**
  * True only when every piece of evidence agrees. Every seen status is `status`, the body message
- * passes `matches`, and each stderr line repeats that body message. A conflict or extra text
- * fails, so an authority verdict never rests on mixed evidence.
+ * passes `matches`, and each stderr line repeats that body message. The body has no `errors` and
+ * no other extra field. A conflict or extra text fails, so an authority verdict never rests on
+ * mixed evidence.
  */
 function isConsistentFailure(
   failure: GhFailure,
@@ -187,6 +208,7 @@ function isConsistentFailure(
   const message = failure.bodyMessage;
   return (
     message !== undefined &&
+    failure.bodyHasOnlyVerdictKeys &&
     matches(message) &&
     failure.statuses.length > 0 &&
     failure.statuses.every((seen) => seen === status) &&
@@ -195,16 +217,19 @@ function isConsistentFailure(
 }
 
 /**
- * GitHub's 403 message when the plan has no branch protection API, as for a private repository
- * on GitHub Free. Rulesets share that plan gate and give the same 403. Only this exact wording
- * matches, so a change of the text fails closed. Seen on 2026-12-22 for both endpoints.
+ * GitHub's 403 messages when the plan has no branch protection API, as for a private repository
+ * on GitHub Free. Rulesets share that plan gate and give the same 403. Only these exact strings
+ * match, so a change of the text fails closed. The Pro text was seen on 2026-12-22 for both
+ * endpoints. The Team text is the same reply for an organization.
  */
-const PLAN_LIMIT_MESSAGE =
-  /^Upgrade to GitHub [A-Za-z ]{1,40} or make this repository public to enable this feature\.?$/;
+const PLAN_LIMIT_MESSAGES: ReadonlySet<string> = new Set([
+  "Upgrade to GitHub Pro or make this repository public to enable this feature.",
+  "Upgrade to GitHub Team or make this repository public to enable this feature.",
+]);
 
 /** Matches the plan text alone. A plan verdict also needs `isPlanLimitFailure`. */
 export function isPlanLimitResponse(status: string | undefined, message: string | undefined) {
-  return status === "403" && message !== undefined && PLAN_LIMIT_MESSAGE.test(message);
+  return status === "403" && message !== undefined && PLAN_LIMIT_MESSAGES.has(message);
 }
 
 /** The one place that recognizes the plan limit: only 403s, the plan body, no other text. */

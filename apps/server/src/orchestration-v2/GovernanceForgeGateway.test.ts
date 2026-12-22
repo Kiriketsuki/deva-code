@@ -355,6 +355,10 @@ it("recognizes the plan limit only by its status and GitHub's exact message", ()
   expect(Forge.isPlanLimitResponse("403", "Upgrade to GitHub Pro to enable this feature.")).toBe(
     false,
   );
+  expect(
+    Forge.isPlanLimitResponse("403", planText.replace("Pro", "Pro for advanced security")),
+  ).toBe(false);
+  expect(Forge.isPlanLimitResponse("403", planText.replace("Pro", ""))).toBe(false);
   expect(Forge.isPlanLimitResponse("403", undefined)).toBe(false);
 });
 
@@ -417,6 +421,37 @@ it("gives no authority verdict on mixed or extra evidence", () => {
       "gh: Branch not protected (HTTP 403)",
     ),
   ).toBeNull();
+  // A body with an errors field or any other extra key fails, even when the message matches.
+  const detail = [{ message: "Resource not accessible by integration" }];
+  expect(
+    classify(
+      body({ message: planText, status: "403", errors: detail }),
+      `gh: ${planText} (HTTP 403)`,
+    ),
+  ).toBeNull();
+  expect(
+    classify(body({ message: planText, status: "403", errors: [] }), `gh: ${planText} (HTTP 403)`),
+  ).toBeNull();
+  expect(
+    classify(body({ message: planText, status: "403", scope: "x" }), `gh: ${planText} (HTTP 403)`),
+  ).toBeNull();
+  expect(
+    classify(
+      body({ message: "Branch not protected", status: "404", errors: detail }),
+      "gh: Branch not protected (HTTP 404)",
+    ),
+  ).toBe("unknown");
+  // Only the two exact plan strings match. A longer or blank plan name fails.
+  for (const message of [
+    "Upgrade to GitHub Pro for advanced security or make this repository public to enable this feature.",
+    "Upgrade to GitHub  or make this repository public to enable this feature.",
+    "Upgrade to GitHub Enterprise or make this repository public to enable this feature.",
+    planText.slice(0, -1),
+  ]) {
+    expect(classify(body({ message, status: "403" }), `gh: ${message} (HTTP 403)`)).toBeNull();
+  }
+  const team = ghFailure(planText.replace("Pro", "Team"), 403);
+  expect(classify(team.stdout, team.stderr)).toBe("plan_unavailable");
   // (e) The real replies still classify.
   expect(
     classify(
