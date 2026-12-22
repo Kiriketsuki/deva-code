@@ -7,7 +7,7 @@ function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(document.createElement("div"));
   const service = {
-    running: () => false,
+    running: vi.fn(() => false),
     start: vi.fn(async () => true),
     stop: vi.fn(async () => {}),
   };
@@ -57,3 +57,28 @@ it.each(["unmount", "off"])(
     expect(screen.status).toHaveBeenLastCalledWith("running");
   },
 );
+
+it.each(["unmount", "off"])("queues a new start behind a pending stop after %s", async (reason) => {
+  await using screen = setup();
+  let running = true;
+  const stopped = Promise.withResolvers<void>();
+  screen.running.mockImplementation(() => running);
+  screen.stop.mockImplementation(() =>
+    stopped.promise.then(() => {
+      running = false;
+    }),
+  );
+  screen.start.mockImplementation(async () => {
+    if (screen.stop.mock.calls.length) await stopped.promise;
+    running = true;
+    return true;
+  });
+  await screen.render(true);
+  if (reason === "off") await screen.render(false);
+  else await screen.hide();
+  expect(screen.stop).toHaveBeenCalledOnce();
+  await screen.render(true);
+  await act(async () => stopped.resolve());
+  expect(running).toBe(true);
+  expect(screen.status).toHaveBeenLastCalledWith("running");
+});

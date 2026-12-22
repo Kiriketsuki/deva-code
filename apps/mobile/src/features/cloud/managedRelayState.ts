@@ -13,6 +13,7 @@ import {
 import type { EnvironmentId } from "@deva/contracts";
 import type { RelayClientEnvironmentRecord, RelayHostRequest } from "@deva/contracts/relay";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { useState } from "react";
 
 import { useScreenPollingEnabled } from "../../lib/appState";
 import * as Runtime from "../../lib/runtime";
@@ -94,7 +95,14 @@ export function useManagedRelayHostRequests() {
     active && accountId
       ? managedRelayQueryManager.hostRequestsAtom(accountId)
       : EMPTY_HOST_REQUESTS_ATOM;
-  const snapshot = readManagedRelaySnapshotState(useAtomValue(atom));
+  const result = useAtomValue(atom);
+  const [last, setLast] = useState({ accountId, result });
+  if (last.accountId !== accountId || (active && last.result !== result)) {
+    setLast({ accountId, result });
+  }
+  const snapshot = readManagedRelaySnapshotState(
+    !active && last.accountId === accountId ? last.result : result,
+  );
   const refresh = () => {
     if (accountId) managedRelayQueryManager.refreshHostRequests(appAtomRegistry, accountId);
   };

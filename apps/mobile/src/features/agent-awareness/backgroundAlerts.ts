@@ -29,10 +29,9 @@ export function backgroundAlertsPlan(input: Conditions & { readonly running: boo
   if (!input.granted) return { action, status: "permission" };
   if (input.channel === "blocked") return { action, status: "channel" };
   if (!input.hasMachine) return { action, status: "machine" };
-  if (input.running) return { action: "none", status: "running" };
-  return input.active
-    ? { action: "start", status: "starting" }
-    : { action: "none", status: "refused" };
+  // A previous stop may still be queued. Start on that same queue even if the service looks live.
+  if (input.active) return { action: "start", status: "starting" };
+  return { action: "none", status: input.running ? "running" : "refused" };
 }
 
 interface BackgroundAlertsService {
@@ -45,7 +44,10 @@ export async function syncBackgroundAlerts(
   input: Conditions,
   service: BackgroundAlertsService,
 ): Promise<BackgroundAlertsStatus> {
-  const plan = backgroundAlertsPlan({ ...input, running: input.android && service.running() });
+  const plan = backgroundAlertsPlan({
+    ...input,
+    running: input.android && !input.active && service.running(),
+  });
   if (plan.action === "stop") await service.stop();
   if (plan.action === "start") return (await service.start()) ? "running" : "refused";
   return plan.status;
