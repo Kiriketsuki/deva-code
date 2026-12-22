@@ -3,6 +3,8 @@ import { Pressable, ScrollView } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Chip } from "../../components/ui/Chip";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
+import { QueueControls } from "../queues/QueueControls";
+import { useOpenQueues } from "../queues/useOpenQueues";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import type { EnvironmentId } from "@deva/contracts";
 import type {
@@ -23,6 +25,7 @@ export function ThreadListFilters(props: {
   readonly gutter: number;
 }) {
   const gt = useGT();
+  const openQueues = useOpenQueues();
   const { themeAppearance } = useAppearancePreferences();
   const selectedEnvironment = props.environments.find(
     (environment) => environment.environmentId === props.selectedEnvironmentId,
@@ -35,8 +38,15 @@ export function ThreadListFilters(props: {
       horizontal
       showsHorizontalScrollIndicator={false}
       style={{ marginHorizontal: -props.gutter, overflow: "visible" }}
-      contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 2, paddingBottom: 10, gap: 8 }}
+      contentContainerStyle={{
+        paddingHorizontal: 20,
+        paddingTop: 2,
+        paddingBottom: 10,
+        gap: 8,
+        alignItems: "center",
+      }}
     >
+      <QueueControls onOpen={openQueues} />
       <ListFilterMenu
         label={selectedEnvironment?.label ?? gt`All environments`}
         selectionIcon={selectedEnvironment?.icon}

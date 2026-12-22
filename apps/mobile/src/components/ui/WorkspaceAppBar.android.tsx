@@ -138,6 +138,9 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
   const { colors } = useControlTheme();
   const tint = colors["--color-header-foreground"];
   const { height, paddingTop, paddingBottom } = useToolbarLayout();
+  // The first layout runs before Compose reports the slot width, and the content keeps that
+  // unbounded width. Without an explicit width a long status pushes the controls out of the bar.
+  const [titleWidth, setTitleWidth] = useState<number>();
   const filterMenu = filter ? (
     <AndroidAnchoredMenu
       actions={filter.actions}
@@ -195,12 +198,19 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
                   collapsable={false}
                   className="justify-center"
                   style={{ height: ACTION_SIZE }}
+                  onLayout={(event) => setTitleWidth(event.nativeEvent.layout.width)}
                 >
-                  {props.titleContent ?? (
-                    <AppText textRole="title" numberOfLines={1} className="text-header-foreground">
-                      {props.title}
-                    </AppText>
-                  )}
+                  <View style={{ width: titleWidth }}>
+                    {props.titleContent ?? (
+                      <AppText
+                        textRole="title"
+                        numberOfLines={1}
+                        className="text-header-foreground"
+                      >
+                        {props.title}
+                      </AppText>
+                    )}
+                  </View>
                 </View>
               </RNHostView>
             }

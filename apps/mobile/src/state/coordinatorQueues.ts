@@ -8,13 +8,14 @@ import { Atom } from "effect/reactivity";
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { makeOpenQuestionCountsAtom } from "./openQuestionCounts";
+import { createQueueViewAtom } from "./queueView";
 import { serverEnvironment } from "./server";
 import { environmentThreadShells } from "./threads";
 
 export const coordinatorQueuesEnvironment =
   createCoordinatorQueuesEnvironmentAtoms(connectionAtomRuntime);
 
-const { globalSnapshotsAtom } = createCoordinatorQueuesGlobalAtoms({
+export const coordinatorQueuesGlobal = createCoordinatorQueuesGlobalAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   connectionStateAtom: environmentCatalog.stateAtom,
   serverConfigValueAtom: serverEnvironment.configValueAtom,
@@ -26,6 +27,12 @@ const hierarchyAtom = Atom.make(
 );
 
 export const openQuestionCountsAtom = makeOpenQuestionCountsAtom(
-  globalSnapshotsAtom,
+  coordinatorQueuesGlobal.globalSnapshotsAtom,
   hierarchyAtom,
 ).pipe(Atom.withLabel("mobile-open-question-counts"));
+
+export const queueViewAtom = createQueueViewAtom({
+  listedEnvironmentIdsAtom: coordinatorQueuesGlobal.listedEnvironmentIdsAtom,
+  globalSnapshotAtom: coordinatorQueuesEnvironment.globalSnapshotAtom,
+  threadSnapshotAtom: coordinatorQueuesEnvironment.threadSnapshotAtom,
+});

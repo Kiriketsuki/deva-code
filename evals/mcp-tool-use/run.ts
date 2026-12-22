@@ -34,6 +34,11 @@ import * as McpSchema from "effect/ai/McpSchema";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import { remoteQuestionNotice } from "../../apps/server/src/peer/remoteQuestion.ts";
+import {
+  NEEDS_YOU_GATE_TEXT,
+  needsYouGateEnvelope,
+  needsYouGateMessageId,
+} from "../../apps/server/src/orchestration-v2/NeedsYouGate.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
@@ -340,6 +345,8 @@ export const McpToolUseCase = Schema.Struct({
   privacy: Schema.optional(Schema.Literals(["commit-safe", "private"])),
   setup: Schema.Struct({
     coordinatorRole: Schema.optional(Schema.Literals(["owner", "orch"])),
+    /** The prompt is a server message: the Needs You gate's check, framed as the model sees it. */
+    serverPrompt: Schema.optional(Schema.Literal("needs-you-gate")),
     role: Schema.Literals(["top", "delegated-child", "native-subagent"]),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
@@ -552,6 +559,15 @@ const alwaysLoaded = new Set(
     .map((tool) => `${T3_PREFIX}${tool.name}`),
 );
 type CoordinatorRole = "owner" | "orch";
+/** The gate's check as a provider reads it: its text inside a server-event envelope. */
+export const needsYouGatePrompt = () => {
+  const runId = Contracts.RunId.make("run-eval");
+  return Contracts.formatTurnMessageWithEnvelope({
+    text: NEEDS_YOU_GATE_TEXT,
+    envelope: needsYouGateEnvelope(runId),
+    messageId: needsYouGateMessageId(Contracts.ThreadId.make("thread-eval"), runId),
+  });
+};
 /** The server lists an Owner's or Orch's queue tools up front, and Claude Code then loads them. */
 const roleEagerFor = (role: CoordinatorRole | undefined) => {
   const toolkits = roleEagerDevaToolkits(role);
@@ -2991,14 +3007,16 @@ const main = Effect.gen(function* () {
       return {
         ...testCase,
         prompt:
-          question === undefined
-            ? testCase.prompt
-            : remoteQuestionNotice(
-                question.taskId,
-                question.environmentId,
-                question.threadId,
-                question.requestId,
-              ),
+          testCase.setup.serverPrompt === "needs-you-gate"
+            ? needsYouGatePrompt()
+            : question === undefined
+              ? testCase.prompt
+              : remoteQuestionNotice(
+                  question.taskId,
+                  question.environmentId,
+                  question.threadId,
+                  question.requestId,
+                ),
         expect: flags.arm === "raw" ? (testCase.expectRaw ?? testCase.expect) : testCase.expect,
         setup: {
           ...testCase.setup,

@@ -1,0 +1,949 @@
+import {
+  CoordinatorQueueConflictError,
+  CoordinatorQueuePersistenceError,
+  EnvironmentId,
+  ThreadId,
+  type CoordinatorDecisionItem,
+  type CoordinatorNeedsYouItem,
+  type CoordinatorQueueSnapshot,
+  type CoordinatorWaitItem,
+  type ServerConfig,
+} from "@deva/contracts";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  type SupervisorConnectionState,
+} from "@deva/client-runtime/connection";
+import type { EnvironmentCatalogState } from "@deva/client-runtime/state/connections";
+import { RegistryContext } from "@effect/atom-react";
+import * as Effect from "effect/Effect";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { act, type ComponentType, type ReactElement, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vite-plus/test";
+
+const mocks = vi.hoisted(() => ({
+  send: vi.fn(),
+  retry: vi.fn(),
+  dismiss: vi.fn(),
+  resolveWait: vi.fn(),
+  override: vi.fn(),
+  confirm: vi.fn(),
+  navigate: vi.fn(),
+  dispatch: vi.fn(),
+  goBack: vi.fn(),
+  selectDetail: vi.fn(),
+  openPullRequest: vi.fn(),
+  projectSubscription: vi.fn(),
+  openUrl: vi.fn(),
+}));
+type Children = { children?: ReactNode };
+/* oxlint-disable deva/no-mock-soup-in-tests -- jsdom needs substitutes for native views, navigation and the device connection. The registry and command runner are real. */
+vi.mock("react-native", () => ({
+  Platform: { OS: "android" },
+  View: ({ children }: Children) => <div>{children}</div>,
+  ScrollView: (props: Children & { keyboardShouldPersistTaps?: string }) => (
+    <div data-scroll-view data-persist-taps={props.keyboardShouldPersistTaps}>
+      {props.children}
+    </div>
+  ),
+  Pressable: (
+    props: Children & { disabled?: boolean; accessibilityLabel?: string; onPress: () => void },
+  ) => (
+    <button
+      type="button"
+      disabled={props.disabled}
+      aria-label={props.accessibilityLabel}
+      onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  ),
+}));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardAwareScrollView: (props: Children & { bottomOffset: number }) => (
+    <div data-keyboard-clearance={props.bottomOffset}>{props.children}</div>
+  ),
+}));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: (props: {
+    data: readonly unknown[];
+    keyExtractor: (item: never) => string;
+    renderItem: (row: { item: unknown }) => ReactElement;
+    ListHeaderComponent: ReactNode;
+    ListEmptyComponent: ReactNode;
+    renderScrollComponent: ComponentType<Children>;
+  }) => (
+    <props.renderScrollComponent>
+      {props.ListHeaderComponent}
+      {props.data.length === 0
+        ? props.ListEmptyComponent
+        : props.data.map((item) => (
+            <section key={props.keyExtractor(item as never)}>{props.renderItem({ item })}</section>
+          ))}
+    </props.renderScrollComponent>
+  ),
+}));
+vi.mock("@react-navigation/native", () => ({
+  StackActions: { replace: (name: string, params: object) => ({ type: "REPLACE", name, params }) },
+  useNavigation: () => mocks,
+}));
+vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
+  useSelectWorkspaceDetail: () => mocks.selectDetail,
+}));
+vi.mock("../../native/NativeScrollViewMarker", () => ({
+  NativeScrollViewMarker: ({ children }: Children) => <div>{children}</div>,
+}));
+vi.mock("../../native/useOpenPullRequest", () => ({
+  useNavigateToPullRequest: () => {
+    mocks.projectSubscription();
+    return mocks.openPullRequest;
+  },
+}));
+vi.mock("../../lib/openExternalUrl", () => ({ tryOpenExternalUrl: mocks.openUrl }));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({
+  AppActivityIndicator: () => <i>spinner</i>,
+}));
+vi.mock("../../components/ui/ScreenContent", () => ({
+  ScreenContent: ({ children }: Children) => <div>{children}</div>,
+}));
+vi.mock("../../components/ui/SheetHeader", () => ({
+  SheetHeader: (props: { actions: { accessibilityLabel: string; onPress: () => void }[] }) =>
+    props.actions.map((action) => (
+      <button key="action" type="button" onClick={action.onPress}>
+        {action.accessibilityLabel}
+      </button>
+    )),
+}));
+vi.mock("../../components/ui/Notice", () => ({
+  Notice: ({ message }: { message: string }) => <p>{message}</p>,
+}));
+vi.mock("../../components/ui/EmptyState", () => ({
+  EmptyState: ({ title }: { title: string }) => <h2>{title}</h2>,
+}));
+vi.mock("../../components/ui/Toast", () => ({
+  Toast: (props: {
+    message: string;
+    description?: string;
+    action?: { label: string; onPress: () => void };
+  }) => (
+    <output>
+      {props.message}
+      {props.description}
+      {props.action ? (
+        <button type="button" onClick={props.action.onPress}>
+          {props.action.label}
+        </button>
+      ) : null}
+    </output>
+  ),
+}));
+vi.mock("../../components/ui/Dialog", () => ({ confirm: mocks.confirm }));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: Children) => <span>{children}</span>,
+  AppTextInput: (props: {
+    value: string;
+    accessibilityLabel: string;
+    editable?: boolean;
+    onChangeText: (text: string) => void;
+  }) => (
+    <input
+      disabled={props.editable === false}
+      aria-label={props.accessibilityLabel}
+      value={props.value}
+      onInput={(event) => props.onChangeText(event.currentTarget.value)}
+    />
+  ),
+}));
+vi.mock("../../state/entities", () => ({
+  useQuietThreadShell: (ref: { threadId: string }) => ({ title: `Title ${ref.threadId}` }),
+  readThreadShell: () => ({ projectId: "project" }),
+}));
+vi.mock("../../state/workspace", async () => {
+  const { useAtomValue } = await import("@effect/atom-react");
+  return { useWorkspaceEnvironments: () => useAtomValue(environments) };
+});
+vi.mock("../../state/coordinatorQueues", async () => {
+  const { createCoordinatorQueuesGlobalAtoms } =
+    await import("@deva/client-runtime/state/coordinator-queues");
+  const { createQueueViewAtom } = await import("../../state/queueView");
+  const command = (run: unknown) => ({ run, permissionAtom: () => permission });
+  type Options = { readonly includeResolved?: boolean };
+  const globalSnapshotAtom = (id: EnvironmentId, options?: Options) =>
+    query(id, options?.includeResolved ? "all" : "open");
+  const threadSnapshotAtom = (id: EnvironmentId, _thread: ThreadId, options?: Options) =>
+    query(id, options?.includeResolved ? "thread-all" : "thread-open");
+  const coordinatorQueuesGlobal = createCoordinatorQueuesGlobalAtoms({
+    catalogValueAtom: Atom.make((get) => get(catalog)),
+    connectionStateAtom: (id) => connection(id),
+    serverConfigValueAtom: () =>
+      Atom.make({ environment: { alwaysOn: false } } as unknown as ServerConfig),
+    globalSnapshotAtom,
+  });
+  return {
+    coordinatorQueuesGlobal,
+    queueViewAtom: createQueueViewAtom({
+      listedEnvironmentIdsAtom: coordinatorQueuesGlobal.listedEnvironmentIdsAtom,
+      globalSnapshotAtom,
+      threadSnapshotAtom,
+    }),
+    coordinatorQueuesEnvironment: {
+      globalSnapshotAtom,
+      threadSnapshotAtom,
+      answerNeedsYouBatch: command(mocks.send),
+      retrySteer: command(mocks.retry),
+      dismissNeedsYou: command(mocks.dismiss),
+      resolveWait: command(mocks.resolveWait),
+      overrideDecision: command(mocks.override),
+    },
+  };
+});
+
+/* oxlint-enable deva/no-mock-soup-in-tests */
+import { QueueControls } from "./QueueControls";
+import { QueuesScreen } from "./QueuesScreen";
+import { ThreadWaitsPill } from "./ThreadWaitsPill";
+
+const environmentId = EnvironmentId.make("env");
+const threadId = ThreadId.make("thread");
+const otherEnvironmentId = EnvironmentId.make("other");
+const hosts = Atom.make<ReadonlyArray<EnvironmentId>>([environmentId]);
+const catalog = Atom.make(
+  (get) =>
+    ({
+      isReady: true,
+      entries: new Map(get(hosts).map((id) => [id, { enabled: true }])),
+    }) as unknown as EnvironmentCatalogState,
+);
+const phase = Atom.family((_id: EnvironmentId) =>
+  Atom.make<"connected" | "reconnecting">("connected").pipe(Atom.keepAlive),
+);
+const connection = Atom.family((id: EnvironmentId) =>
+  Atom.make((get) =>
+    AsyncResult.success<SupervisorConnectionState>({
+      ...AVAILABLE_CONNECTION_STATE,
+      phase: get(phase(id)) === "connected" ? "connected" : "backoff",
+    }),
+  ),
+);
+const environments = Atom.make((get) =>
+  get(hosts).map((id) => ({
+    environmentId: id,
+    environmentLabel: id === environmentId ? "Desk" : "Laptop",
+    isEnabled: true,
+    connectionState: get(phase(id)),
+  })),
+);
+type Query = "open" | "all" | "thread-open" | "thread-all";
+type QueryResult = AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>;
+// Every query has its own atom, so a surface that reads the wrong one fails its test.
+const queries = Atom.family((_key: string) =>
+  Atom.make<QueryResult>(AsyncResult.initial()).pipe(Atom.keepAlive),
+);
+const query = (id: EnvironmentId, name: Query) => queries(`${id}:${name}`);
+const permission = Atom.make(true);
+const updatedAt = "2026-12-18T10:00:00.000Z";
+const question = {
+  id: "question",
+  threadId,
+  title: "Colour?",
+  summary: "",
+  category: "ui",
+  priority: "urgent",
+  options: [{ id: "red", label: "Red" }],
+  allowCustomAnswer: false,
+  defaultTaken: null,
+  status: "open",
+  chosenOptionId: null,
+  humanNote: null,
+  steerStatus: "none",
+  steerError: null,
+  updatedAt,
+} as unknown as CoordinatorNeedsYouItem;
+const wait = {
+  id: "wait",
+  threadId,
+  projectId: null,
+  label: "CI on the branch",
+  kind: "pr",
+  targetThreadId: "target",
+  targetUrl: "https://github.com/o/r/pull/1",
+  summary: null,
+  status: "open",
+  wakeOnResolve: true,
+  resolutionSummary: null,
+  wakeStatus: "none",
+  wakeError: null,
+  updatedAt,
+} as unknown as CoordinatorWaitItem;
+const decision = {
+  id: "decision",
+  threadId,
+  actor: "agent",
+  category: "risk",
+  title: "Storage",
+  chosenOption: "SQLite",
+  rationale: "",
+  alternatives: ["Postgres"],
+  reversible: false,
+  status: "active",
+  version: 3,
+  overrideChoice: null,
+  overrideNote: null,
+  steerStatus: "none",
+  steerError: null,
+  updatedAt,
+} as unknown as CoordinatorDecisionItem;
+
+type Items = {
+  needsYou?: CoordinatorNeedsYouItem[];
+  waits?: CoordinatorWaitItem[];
+  decisions?: CoordinatorDecisionItem[];
+};
+const snapshot = ({
+  needsYou = [],
+  waits = [],
+  decisions = [],
+}: Items): CoordinatorQueueSnapshot => ({
+  sequence: 1,
+  counts: {
+    openNeedsYou: needsYou.filter((item) => item.status === "open").length,
+    openWaits: waits.filter((item) => item.status === "open").length,
+    activeDecisions: decisions.filter((item) => item.status === "active").length,
+  },
+  needsYou,
+  waits,
+  decisions,
+});
+/** What the server sends for a query without resolved items. */
+const openItems = ({ needsYou = [], waits = [], decisions = [] }: Items): Items => ({
+  needsYou: needsYou.filter((item) => item.status === "open"),
+  waits: waits.filter((item) => item.status === "open"),
+  decisions: decisions.filter((item) => item.status === "active"),
+});
+
+function setup(items: Items | null) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  for (const mock of Object.values(mocks)) mock.mockReset();
+  const registry = AtomRegistry.make();
+  const set = (name: Query, value: Items | Error, id = environmentId) =>
+    registry.set(
+      query(id, name),
+      value instanceof Error ? AsyncResult.fail(value) : AsyncResult.success(snapshot(value)),
+    );
+  const publish = (next: Items, id = environmentId) => {
+    set("open", openItems(next), id);
+    set("thread-open", openItems(next), id);
+    set("all", next, id);
+    set("thread-all", next, id);
+  };
+  if (items) publish(items);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const button = (label: string) =>
+    [...container.querySelectorAll("button")].find(
+      (element) => (element.getAttribute("aria-label") ?? element.textContent) === label,
+    );
+  return {
+    registry,
+    container,
+    publish,
+    set,
+    button,
+    text: () => container.textContent ?? "",
+    render: (element: ReactNode) =>
+      act(async () =>
+        root.render(
+          <RegistryContext.Provider value={registry}>{element}</RegistryContext.Provider>,
+        ),
+      ),
+    press: (label: string) => act(async () => button(label)!.click()),
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      registry.dispose();
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+const screenFor = (
+  section: "needs-you" | "waiting-for" | "made-decisions",
+  thread?: { environmentId: EnvironmentId; threadId: ThreadId },
+) => <QueuesScreen route={{ params: { section, ...thread } } as never} />;
+
+it("keeps the two counts apart and opens the matching section", async () => {
+  using screen = setup(null);
+  const onOpen = vi.fn();
+  screen.publish({
+    needsYou: [question],
+    waits: Array.from({ length: 120 }, (_, index) => ({ ...wait, id: `wait-${index}` }) as never),
+  });
+  await screen.render(<QueueControls onOpen={onOpen} />);
+  expect(screen.button("Needs You, 1 item needs you")?.textContent).toBe("1");
+  expect(screen.button("Waiting For, 120 waits")?.textContent).toBe("99+");
+  await screen.press("Needs You, 1 item needs you");
+  await screen.press("Waiting For, 120 waits");
+  expect(onOpen.mock.calls).toEqual([["needs-you"], ["waiting-for"]]);
+});
+
+it("keeps both controls reachable without a badge when nothing is open", async () => {
+  using screen = setup(null);
+  await screen.render(<QueueControls onOpen={vi.fn()} />);
+  expect(screen.button("Needs You")?.textContent).toBe("");
+  expect(screen.button("Waiting For")?.textContent).toBe("");
+});
+
+it("dismisses an item and opens its thread", async () => {
+  using screen = setup({ needsYou: [question] });
+  mocks.dismiss.mockReturnValue(Effect.succeed({ item: question }));
+  await screen.render(screenFor("needs-you"));
+  await screen.press("Dismiss");
+  expect(mocks.dismiss.mock.calls[0]?.[1]).toEqual({ environmentId, input: { id: "question" } });
+  await screen.press("Open thread, Title thread");
+  expect(mocks.selectDetail).toHaveBeenCalledWith({
+    name: "Thread",
+    params: { environmentId, threadId },
+  });
+});
+
+it("resolves a wait, opens its pull request and reports a conflict", async () => {
+  using screen = setup({ waits: [wait] });
+  mocks.resolveWait
+    .mockReturnValueOnce(
+      Effect.fail(
+        new CoordinatorQueueConflictError({ entity: "wait", id: wait.id, reason: "Resolved" }),
+      ),
+    )
+    .mockReturnValueOnce(Effect.succeed({ wait }));
+  await screen.render(screenFor("waiting-for"));
+  await screen.press("Open pull request");
+  expect(mocks.openPullRequest).toHaveBeenCalledWith(wait.targetUrl, {
+    environmentId,
+    projectId: "project",
+  });
+  await screen.press("Resolve");
+  expect(screen.text()).toContain("Already updated");
+  await screen.press("Resolve");
+  expect(mocks.resolveWait.mock.calls[1]?.[1]).toEqual({
+    environmentId,
+    input: { id: "wait", status: "resolved", wakeOwner: true },
+  });
+  expect(screen.text()).toContain("Wait marked as resolved");
+});
+
+it("asks before it overrides an irreversible decision", async () => {
+  using screen = setup({ decisions: [decision] });
+  mocks.override.mockReturnValue(Effect.succeed({ decision }));
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await screen.press("Apply override & steer");
+  expect(mocks.override).not.toHaveBeenCalled();
+  await act(async () => mocks.confirm.mock.calls[0]![0].onConfirm());
+  expect(mocks.override.mock.calls[0]?.[1]).toEqual({
+    environmentId,
+    input: {
+      id: "decision",
+      expectedVersion: 3,
+      overrideChoice: "Postgres",
+      steerThread: true,
+    },
+  });
+  expect(screen.text()).toContain("Decision overridden and steered");
+});
+
+it("disables every action without permission", async () => {
+  using screen = setup({ needsYou: [question], waits: [wait], decisions: [decision] });
+  screen.registry.set(permission, false);
+  await screen.render(screenFor("needs-you"));
+  expect(screen.button("Dismiss")?.disabled).toBe(true);
+  expect(screen.button("Send answers")?.disabled).toBe(true);
+  await screen.press("Waiting For, 1");
+  expect(screen.button("Resolve")?.disabled).toBe(true);
+  await screen.press("Made Decisions, 1");
+  expect(screen.button("Override & steer")?.disabled).toBe(true);
+});
+
+it("shows resolved items on request", async () => {
+  using screen = setup({});
+  screen.set("all", {
+    needsYou: [{ ...question, status: "resolved", chosenOptionId: "red" as never }],
+  });
+  await screen.render(screenFor("needs-you"));
+  expect(screen.text()).toContain("All clear");
+  await screen.press("Show resolved");
+  expect(screen.text()).toContain("Chosen: Red");
+  expect(screen.button("Send answers")).toBeUndefined();
+});
+
+it("opens the waits of one thread and returns there from the target", async () => {
+  using screen = setup({ waits: [wait] });
+  await screen.render(<ThreadWaitsPill environmentId={environmentId} threadId={threadId} />);
+  await screen.press("Waiting For, 1 wait");
+  expect(mocks.navigate).toHaveBeenCalledWith("CoordinatorQueues", {
+    section: "waiting-for",
+    environmentId,
+    threadId,
+  });
+  await screen.render(screenFor("waiting-for", { environmentId, threadId }));
+  expect(screen.button("Open thread, Title thread")).toBeUndefined();
+  await screen.press("Open target thread");
+  expect(mocks.dispatch).toHaveBeenCalledWith({
+    type: "REPLACE",
+    name: "Thread",
+    params: { environmentId, threadId: "target" },
+  });
+  await act(async () => screen.publish({}));
+  await screen.render(<ThreadWaitsPill environmentId={environmentId} threadId={threadId} />);
+  expect(screen.text()).toBe("");
+});
+
+it("keeps the section tabs and the card buttons usable while the keyboard is open", async () => {
+  using screen = setup({ decisions: [decision] });
+  await screen.render(screenFor("made-decisions"));
+  const list = screen.button("Override & steer")!.closest("[data-keyboard-clearance]");
+  expect(Number(list?.getAttribute("data-keyboard-clearance"))).toBeGreaterThanOrEqual(120);
+  const tabs = screen.button("Needs You")!.closest("[data-persist-taps]");
+  expect(tabs?.getAttribute("data-persist-taps")).toBe("handled");
+});
+
+it("leaves the answer field to the keyboard-aware list, without a nested scroll view", async () => {
+  using screen = setup({ needsYou: [{ ...question, allowCustomAnswer: true }] });
+  await screen.render(screenFor("needs-you"));
+  const field = screen.container.querySelector('input[aria-label="Other"]')!;
+  expect(field.closest("[data-keyboard-clearance]")).not.toBeNull();
+  expect(field.closest("[data-scroll-view]")).toBeNull();
+});
+
+const UNDELIVERED = "Saved, but the agent did not get it";
+const typeInto = (screen: ReturnType<typeof setup>, label: string, value: string) =>
+  act(async () => {
+    const input = screen.container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+const field = (screen: ReturnType<typeof setup>, label: string) =>
+  screen.container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)?.value;
+const pressAnswer = (screen: ReturnType<typeof setup>, text: string) =>
+  act(async () =>
+    [...screen.container.querySelectorAll("button")]
+      .find((element) => element.textContent === text)!
+      .click(),
+  );
+const overridden = (patch: Partial<CoordinatorDecisionItem> = {}) =>
+  ({
+    ...decision,
+    reversible: true,
+    status: "overridden",
+    version: 4,
+    overrideChoice: "MySQL",
+    steerStatus: "sent",
+    ...patch,
+  }) as CoordinatorDecisionItem;
+const reversible = { ...decision, reversible: true };
+
+it("keeps an override draft on the version the user read when the decision changes", async () => {
+  using screen = setup({ decisions: [reversible] });
+  mocks.override.mockReturnValue(Effect.succeed({ decision: overridden({ version: 5 }) }));
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await typeInto(screen, "New decision choice", "MariaDB");
+  // Another client overrides the decision, so it leaves the list of open items.
+  await act(async () => screen.publish({ decisions: [overridden()] }));
+  expect(field(screen, "New decision choice")).toBe("MariaDB");
+  expect(screen.text()).toContain("This decision changed while you edited. It is now: MySQL");
+  expect(screen.button("Apply override & steer")?.disabled).toBe(true);
+  await screen.press("Continue on the new decision");
+  expect(field(screen, "New decision choice")).toBe("MariaDB");
+  await screen.press("Apply override & steer");
+  expect(mocks.override).toHaveBeenCalledOnce();
+  expect(mocks.override.mock.calls[0]?.[1].input).toMatchObject({
+    expectedVersion: 4,
+    overrideChoice: "MariaDB",
+  });
+});
+
+it("confirms an irreversible override with the version the user read", async () => {
+  using screen = setup({ decisions: [decision] });
+  mocks.override.mockReturnValue(
+    Effect.fail(
+      new CoordinatorQueueConflictError({ entity: "decision", id: decision.id, reason: "Changed" }),
+    ),
+  );
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await screen.press("Apply override & steer");
+  await act(async () =>
+    screen.publish({ decisions: [overridden({ reversible: false, status: "active" })] }),
+  );
+  await act(async () => mocks.confirm.mock.calls[0]![0].onConfirm());
+  expect(mocks.override.mock.calls[0]?.[1].input.expectedVersion).toBe(3);
+  expect(field(screen, "New decision choice")).toBe("Postgres");
+});
+
+it("reports an undelivered override and keeps its card with a live Retry", async () => {
+  using screen = setup({ decisions: [reversible] });
+  const failed = overridden({ overrideChoice: "Postgres", steerStatus: "failed" });
+  mocks.override.mockReturnValue(
+    Effect.sync(() => {
+      screen.publish({ decisions: [failed] });
+      return { decision: failed };
+    }),
+  );
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await screen.press("Apply override & steer");
+  expect(screen.container.querySelector("output")?.textContent).toBe(`${UNDELIVERED}Storage`);
+  expect(screen.text()).not.toContain("Decision overridden and steered");
+  expect(screen.text()).toContain("Overridden to: Postgres");
+  expect(screen.button("Retry steer")?.disabled).toBe(false);
+});
+
+it("leaves resolved items hidden after a delivered override", async () => {
+  using screen = setup({ decisions: [reversible] });
+  let finish = (_: unknown) => {};
+  mocks.override.mockReturnValue(
+    Effect.promise(() => new Promise((resolve) => (finish = resolve))),
+  );
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await act(async () => {
+    screen.button("Apply override & steer")!.click();
+    screen.button("Apply override & steer")!.click();
+  });
+  expect(mocks.override).toHaveBeenCalledOnce();
+  // The server publishes the change before the command returns.
+  await act(async () => screen.publish({ decisions: [overridden()] }));
+  await act(async () => finish({ decision: overridden() }));
+  expect(screen.text()).toContain("Decision overridden and steered");
+  expect(screen.button("Show resolved")).toBeDefined();
+  expect(screen.text()).toContain("No decisions recorded");
+});
+
+it("reports a wait whose owner did not wake and keeps its card with a live Retry", async () => {
+  using screen = setup({ waits: [wait] });
+  const failed = { ...wait, status: "resolved", wakeStatus: "failed" } as const;
+  mocks.resolveWait.mockReturnValue(
+    Effect.sync(() => {
+      screen.publish({ waits: [failed] });
+      return { wait: failed };
+    }),
+  );
+  await screen.render(screenFor("waiting-for"));
+  await screen.press("Resolve");
+  expect(screen.container.querySelector("output")?.textContent).toBe(
+    `${UNDELIVERED}CI on the branch`,
+  );
+  expect(screen.button("Retry steer")).toBeDefined();
+});
+
+it("reports an undelivered answer, keeps its card, and retries from the live row", async () => {
+  using screen = setup({ needsYou: [question] });
+  const answered = { ...question, status: "resolved", steerStatus: "failed" } as const;
+  mocks.send.mockReturnValue(
+    Effect.sync(() => {
+      screen.publish({ needsYou: [answered] });
+      return { items: [answered], decisions: [] };
+    }),
+  );
+  mocks.retry.mockReturnValue(
+    Effect.sync(() => {
+      const item = { ...answered, steerStatus: "sent" } as const;
+      screen.publish({ needsYou: [item] });
+      return { targetKind: "needs_you", item };
+    }),
+  );
+  await screen.render(screenFor("needs-you"));
+  expect(screen.text().split("Colour?")).toHaveLength(2);
+  await pressAnswer(screen, "Red");
+  await screen.press("Send answers");
+  expect(mocks.send.mock.calls[0]?.[1]).toMatchObject({
+    environmentId,
+    input: { threadId, items: [{ id: "question" }] },
+  });
+  expect(screen.container.querySelector("output")?.textContent).toBe(`${UNDELIVERED}Colour?`);
+  await screen.press("Retry steer");
+  expect(mocks.retry.mock.calls[0]?.[1]).toEqual({
+    environmentId,
+    input: { targetKind: "needs_you", id: "question" },
+  });
+  expect(screen.text()).toContain("Steer retried");
+  expect(screen.button("Retry steer")).toBeUndefined();
+});
+
+it("runs one command of a card at a time and expires its notice", async () => {
+  vi.useFakeTimers();
+  try {
+    using screen = setup({ decisions: [overridden({ steerStatus: "failed" })] });
+    screen.set("open", { decisions: [overridden({ steerStatus: "failed" })] });
+    let finish = (_: unknown) => {};
+    mocks.retry.mockReturnValue(Effect.promise(() => new Promise((resolve) => (finish = resolve))));
+    await screen.render(screenFor("made-decisions"));
+    await screen.press("Override & steer");
+    await act(async () => {
+      screen.button("Retry steer")!.click();
+      screen.button("Retry steer")!.click();
+      screen.button("Apply override & steer")!.click();
+    });
+    expect(mocks.retry).toHaveBeenCalledOnce();
+    expect(mocks.override).not.toHaveBeenCalled();
+    expect(screen.button("Apply override & steer")?.disabled).toBe(true);
+    await act(async () => {
+      finish({ targetKind: "decision", decision: overridden({ steerStatus: "failed" }) });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const notice = () => screen.container.querySelector("output");
+    expect(notice()?.textContent).toBe(`${UNDELIVERED}Storage`);
+    expect(notice()?.querySelector("button")).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(notice()).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("offers Retry only with the permission", async () => {
+  using screen = setup({});
+  screen.set("open", { decisions: [overridden({ steerStatus: "failed" })] });
+  await screen.render(screenFor("made-decisions"));
+  expect(screen.button("Retry steer")).toBeDefined();
+  await act(async () => screen.registry.set(permission, false));
+  expect(screen.button("Retry steer")).toBeUndefined();
+});
+
+it("sends one answer for a double tap", async () => {
+  using screen = setup({ needsYou: [question] });
+  mocks.send.mockReturnValue(Effect.never);
+  await screen.render(screenFor("needs-you"));
+  await pressAnswer(screen, "Red");
+  await act(async () => {
+    screen.button("Send answers")!.click();
+    screen.button("Send answers")!.click();
+  });
+  expect(mocks.send).toHaveBeenCalledOnce();
+});
+
+it("reports a failure of the query on screen, not of another query", async () => {
+  using screen = setup(null);
+  await screen.render(screenFor("needs-you"));
+  expect(screen.text()).toContain("spinner");
+  await act(async () => screen.set("open", {}));
+  expect(screen.text()).toContain("All clear");
+  await screen.press("Show resolved");
+  expect(screen.text()).toContain("spinner");
+  await act(async () => screen.set("all", new Error("Down")));
+  expect(screen.text()).toContain("Could not load the queues");
+});
+
+it("keeps the open cards and their text until the resolved items arrive", async () => {
+  using screen = setup(null);
+  screen.set("open", { decisions: [reversible] });
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await typeInto(screen, "Optional override note", "Because");
+  await screen.press("Show resolved");
+  expect(field(screen, "Optional override note")).toBe("Because");
+  await act(async () => screen.set("all", new Error("Down")));
+  expect(field(screen, "Optional override note")).toBe("Because");
+  expect(screen.text()).toContain("Could not load every item from Desk.");
+});
+
+it("drops the waits of a disconnected host from the pill, the thread and the global list", async () => {
+  using screen = setup({ waits: [wait] });
+  const thread = { environmentId, threadId };
+  const surfaces = (
+    <>
+      <ThreadWaitsPill {...thread} />
+      {screenFor("waiting-for", thread)}
+      {screenFor("waiting-for")}
+    </>
+  );
+  await screen.render(surfaces);
+  expect(screen.button("Waiting For, 1 wait")).toBeDefined();
+  expect(screen.text().split("CI on the branch")).toHaveLength(3);
+  await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
+  expect(screen.button("Waiting For, 1 wait")).toBeUndefined();
+  expect(screen.text()).not.toContain("CI on the branch");
+  expect(screen.text().split("Not connected")).toHaveLength(3);
+});
+
+it("reads a thread from its own query", async () => {
+  using screen = setup(null);
+  screen.set("open", new Error("Down"));
+  screen.set("thread-open", { needsYou: [question] });
+  await screen.render(screenFor("needs-you", { environmentId, threadId }));
+  expect(screen.text()).toContain("Colour?");
+  expect(screen.button("Send answers")).toBeDefined();
+});
+
+it("opens pull requests through one hook for the whole screen", async () => {
+  using screen = setup({
+    waits: ["a", "b", "c"].map((id) => ({ ...wait, id }) as unknown as CoordinatorWaitItem),
+  });
+  await screen.render(screenFor("needs-you"));
+  mocks.projectSubscription.mockClear();
+  await screen.press("Waiting For, 3");
+  expect(mocks.projectSubscription).toHaveBeenCalledOnce();
+});
+
+it("keeps items with the same id on two hosts apart", async () => {
+  using screen = setup({ decisions: [reversible] });
+  screen.registry.set(hosts, [environmentId, otherEnvironmentId]);
+  screen.publish({ decisions: [{ ...reversible, title: "Laptop storage" }] }, otherEnvironmentId);
+  mocks.override.mockReturnValue(Effect.never);
+  await screen.render(screenFor("made-decisions"));
+  const card = [...screen.container.querySelectorAll("section")].find((element) =>
+    element.textContent?.includes("Laptop storage"),
+  )!;
+  const press = (label: string) =>
+    act(async () =>
+      [...card.querySelectorAll("button")]
+        .find((element) => element.textContent === label)!
+        .click(),
+    );
+  await press("Override & steer");
+  expect(screen.container.querySelectorAll('input[aria-label="New decision choice"]')).toHaveLength(
+    1,
+  );
+  await press("Apply override & steer");
+  expect(mocks.override.mock.calls[0]?.[1].environmentId).toBe(otherEnvironmentId);
+});
+
+it("announces the real count of a section", async () => {
+  using screen = setup({
+    waits: Array.from({ length: 120 }, (_, index) => ({ ...wait, id: `wait-${index}` }) as never),
+  });
+  await screen.render(screenFor("needs-you"));
+  expect(screen.button("Waiting For, 120")?.textContent).toContain("99+");
+});
+
+it("closes the draft of an overridden decision when the user hides resolved items", async () => {
+  using screen = setup({ decisions: [reversible] });
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await act(async () => screen.publish({ decisions: [overridden()] }));
+  await screen.press("Hide resolved");
+  expect(screen.text()).toContain("No decisions recorded");
+  await screen.press("Show resolved");
+  expect(field(screen, "New decision choice")).toBeUndefined();
+});
+
+const down = new CoordinatorQueuePersistenceError({ operation: "test" });
+/** A command whose reply the test sends. */
+function hold(mock: { mockReturnValue: (value: unknown) => unknown }) {
+  let settle = (_: Effect.Effect<unknown, CoordinatorQueuePersistenceError>) => {};
+  mock.mockReturnValue(
+    Effect.promise(
+      () =>
+        new Promise<Effect.Effect<unknown, CoordinatorQueuePersistenceError>>(
+          (resolve) => (settle = resolve),
+        ),
+    ).pipe(Effect.flatten),
+  );
+  return (reply: Effect.Effect<unknown, CoordinatorQueuePersistenceError>) =>
+    act(async () => settle(reply));
+}
+const undelivered = overridden({ steerStatus: "failed" });
+const remounts: Record<string, (screen: ReturnType<typeof setup>) => Promise<void>> = {
+  "a section change": async (screen) => {
+    await screen.press("Waiting For");
+    await screen.press("Made Decisions");
+  },
+  "Hide and Show resolved": async (screen) => {
+    await screen.press("Hide resolved");
+    await screen.press("Show resolved");
+  },
+  "close and reopen": async (screen) => {
+    await screen.render(null);
+    await screen.render(screenFor("made-decisions"));
+    await screen.press("Show resolved");
+  },
+};
+
+it.each(Object.keys(remounts))("keeps a retry exclusive through %s", async (name) => {
+  using screen = setup({ decisions: [undelivered] });
+  const reply = hold(mocks.retry);
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Show resolved");
+  await screen.press("Retry steer");
+  await remounts[name]!(screen);
+  expect(screen.button("Retry steer")?.disabled).toBe(true);
+  expect(screen.button("Override & steer")?.disabled).toBe(true);
+  await screen.press("Retry steer");
+  await screen.press("Override & steer");
+  expect(mocks.retry).toHaveBeenCalledOnce();
+  expect(field(screen, "New decision choice")).toBeUndefined();
+  await reply(Effect.succeed({ targetKind: "decision", decision: undelivered }));
+  expect(screen.button("Retry steer")?.disabled).toBe(false);
+  expect(screen.button("Override & steer")?.disabled).toBe(false);
+});
+
+it.each(["a section change", "nothing"])(
+  "locks an override whose new version arrives before its reply, through %s",
+  async (name) => {
+    using screen = setup({ decisions: [reversible] });
+    const reply = hold(mocks.override);
+    await screen.render(screenFor("made-decisions"));
+    await screen.press("Show resolved");
+    await screen.press("Override & steer");
+    await typeInto(screen, "Optional override note", "Because");
+    await screen.press("Apply override & steer");
+    await act(async () => screen.publish({ decisions: [overridden({ steerStatus: "pending" })] }));
+    await remounts[name]?.(screen);
+    expect([...screen.container.querySelectorAll("input")].map((input) => input.disabled)).toEqual([
+      true,
+      true,
+    ]);
+    expect(screen.button("Cancel")?.disabled).toBe(true);
+    expect(screen.button("Apply override & steer")?.disabled).toBe(true);
+    await reply(Effect.fail(down));
+    expect(field(screen, "Optional override note")).toBe("Because");
+    expect(screen.button("Cancel")?.disabled).toBe(false);
+  },
+);
+
+it("does not bring back a draft that the user closed while its override ran", async () => {
+  using screen = setup({ decisions: [reversible] });
+  const reply = hold(mocks.override);
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Show resolved");
+  await screen.press("Override & steer");
+  await screen.press("Apply override & steer");
+  await act(async () => screen.publish({ decisions: [overridden()] }));
+  await screen.press("Hide resolved");
+  await reply(Effect.fail(down));
+  expect(screen.button("Show resolved")).toBeDefined();
+  await screen.press("Show resolved");
+  expect(field(screen, "New decision choice")).toBeUndefined();
+});
+
+it("frees an item after a failure and after an interrupt", async () => {
+  using screen = setup({ decisions: [undelivered] });
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Show resolved");
+  for (const reply of [Effect.fail(down), Effect.interrupt]) {
+    mocks.retry.mockReturnValue(reply);
+    await screen.press("Retry steer");
+    expect(screen.button("Retry steer")?.disabled).toBe(false);
+  }
+  expect(mocks.retry).toHaveBeenCalledTimes(2);
+});
+
+it("keeps an answer and a resolved wait exclusive through close and reopen", async () => {
+  using screen = setup({ needsYou: [question], waits: [wait] });
+  const replyToAnswer = hold(mocks.send);
+  hold(mocks.resolveWait);
+  await screen.render(screenFor("needs-you"));
+  await pressAnswer(screen, "Red");
+  await screen.press("Send answers");
+  await screen.press("Waiting For, 1");
+  await screen.press("Resolve");
+  await screen.render(null);
+  await screen.render(screenFor("waiting-for"));
+  expect(screen.button("Resolve")?.disabled).toBe(true);
+  await screen.press("Needs You, 1");
+  expect(screen.button("Send answers")?.disabled).toBe(true);
+  expect(screen.button("Dismiss")?.disabled).toBe(true);
+  await replyToAnswer(Effect.fail(down));
+  expect(screen.button("Send answers")?.disabled).toBe(false);
+});

@@ -44,6 +44,8 @@ const reactTests = [
   "src/components/ui/FilePreviewSession.test.tsx",
   "src/features/threads/UsageLimitRecoveryCard.test.tsx",
   "src/features/threads/ThreadQuestionsCard.test.tsx",
+  "src/features/home/HomeEmpty.test.tsx",
+  "src/features/queues/QueuesScreen.test.tsx",
   "src/features/threads/ThreadPersistentPrompt.test.tsx",
   "src/features/threads/NewTaskDraftRouteScreen.test.tsx",
   "src/native/NativeHeaderToolbar.test.tsx",

@@ -1,5 +1,6 @@
 import type {
   CoordinatorNeedsYouId,
+  CoordinatorNeedsYouItem,
   CoordinatorSteerDelivery,
   CoordinatorSteerStatus,
   ScopedThreadRef,
@@ -9,11 +10,12 @@ import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "rea
 import { Pressable, ScrollView, type ScrollViewInstance, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { PillAction } from "../../components/ui/PillAction";
 import { cn } from "../../lib/cn";
 import { customAnswer, toggleOption } from "./threadQuestions";
 import { useThreadQuestions } from "./useThreadQuestions";
 
-function deliveryLabel(
+export function answerDeliveryLabel(
   gt: ReturnType<typeof useGT>,
   status: CoordinatorSteerStatus,
   delivery: CoordinatorSteerDelivery | null,
@@ -27,45 +29,17 @@ function deliveryLabel(
   return gt`Answers sent.`;
 }
 
-function Action(props: {
-  label: string;
-  disabled?: boolean;
-  primary?: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      disabled={props.disabled}
-      accessibilityState={{ disabled: !!props.disabled }}
-      className={cn(
-        "min-h-[44px] min-w-[44px] shrink items-center justify-center rounded-full px-3 active:opacity-70",
-        props.primary ? "bg-primary" : "bg-secondary",
-        props.disabled && "opacity-50",
-      )}
-      onPress={props.onPress}
-    >
-      <Text
-        textRole="footnote"
-        className={cn(
-          "text-center font-t3-semibold",
-          props.primary ? "text-primary-foreground" : "text-secondary-foreground",
-        )}
-      >
-        {props.label}
-      </Text>
-    </Pressable>
-  );
-}
-
 function QuestionBody({
   children,
+  scrolls,
   onInputFocusChange,
   editable,
   value,
   onChange,
 }: {
   children: ReactNode;
+  /** A nested scroll view would hide the input from the list that keeps it above the keyboard. */
+  scrolls: boolean;
   onInputFocusChange: (focused: boolean) => void;
   editable: boolean;
   value: string | undefined;
@@ -82,15 +56,8 @@ function QuestionBody({
   });
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- An unmounted native input does not report blur to the keyboard owner.
   useEffect(() => () => release(), []);
-  return (
-    <ScrollView
-      ref={scroll}
-      className="min-h-0 shrink"
-      contentContainerClassName="gap-2 py-2"
-      keyboardShouldPersistTaps="handled"
-      nestedScrollEnabled
-      onLayout={revealInput}
-    >
+  const content = (
+    <>
       {children}
       {value !== undefined ? (
         <AppTextInput
@@ -111,6 +78,19 @@ function QuestionBody({
           }}
         />
       ) : null}
+    </>
+  );
+  if (!scrolls) return <View className="gap-2 py-2">{content}</View>;
+  return (
+    <ScrollView
+      ref={scroll}
+      className="min-h-0 shrink"
+      contentContainerClassName="gap-2 py-2"
+      keyboardShouldPersistTaps="handled"
+      nestedScrollEnabled
+      onLayout={revealInput}
+    >
+      {content}
     </ScrollView>
   );
 }
@@ -118,8 +98,13 @@ function QuestionBody({
 export function ThreadQuestionsCard(
   props: ScopedThreadRef & {
     requestId?: CoordinatorNeedsYouId;
+    /** The one item to show, from a list that already holds it. Replaces `requestId`. */
+    item?: CoordinatorNeedsYouItem;
+    /** Takes the delivery receipt, for a list that drops the card once its item is answered. */
+    onAnswered?: (item: CoordinatorNeedsYouItem) => void;
     working?: boolean;
-    maxHeight: number;
+    /** Omit it inside a scrolling list. There the list scrolls the whole card. */
+    maxHeight?: number;
     onInputFocusChange: (focused: boolean) => void;
   },
 ) {
@@ -146,10 +131,14 @@ export function ThreadQuestionsCard(
       {receipt ? (
         <View className="min-h-[44px] flex-row items-center gap-2">
           <Text accessibilityLiveRegion="polite" textRole="footnote" className="flex-1">
-            {deliveryLabel(gt, receipt.steerStatus, receipt.steerDelivery)}
+            {answerDeliveryLabel(gt, receipt.steerStatus, receipt.steerDelivery)}
           </Text>
           {receipt.steerStatus === "failed" ? (
-            <Action label={gt`Retry`} disabled={!canRetry} onPress={() => void submit("retry")} />
+            <PillAction
+              label={gt`Retry`}
+              disabled={!canRetry}
+              onPress={() => void submit("retry")}
+            />
           ) : null}
         </View>
       ) : null}
@@ -195,6 +184,7 @@ export function ThreadQuestionsCard(
         <>
           <QuestionBody
             key={page.key}
+            scrolls={props.maxHeight !== undefined}
             onInputFocusChange={props.onInputFocusChange}
             editable={editable}
             value={
@@ -274,16 +264,16 @@ export function ThreadQuestionsCard(
             </View>
           </QuestionBody>
           <View className="flex-row items-center justify-between gap-1.5 pb-2">
-            <Action
+            <PillAction
               label={gt`Dismiss`}
               disabled={!canDismiss}
               onPress={() => void submit("dismiss")}
             />
-            {index > 0 ? <Action label={gt`Back`} onPress={() => go(index - 1)} /> : null}
+            {index > 0 ? <PillAction label={gt`Back`} onPress={() => go(index - 1)} /> : null}
             {index + 1 < count ? (
-              <Action primary label={gt`Next`} onPress={() => go(index + 1)} />
+              <PillAction primary label={gt`Next`} onPress={() => go(index + 1)} />
             ) : (
-              <Action
+              <PillAction
                 primary
                 label={gt`Send answers`}
                 disabled={!canSend}

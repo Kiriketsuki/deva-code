@@ -12,6 +12,7 @@ import { useEffect, useState } from "react";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
+import { queueItemKey, useExclusiveCommand } from "../../state/queueItemsInFlight";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   completedItems,
@@ -33,19 +34,33 @@ const deliveriesByThread = Atom.family((_key: string) =>
   Atom.make<readonly Receipt[]>([]).pipe(Atom.keepAlive),
 );
 
+let lastFormId = 0;
+const nextFormKey = () => `question-form:${++lastFormId}`;
+const NO_QUERY = Atom.make(AsyncResult.initial<never>());
+
 export function useThreadQuestions({
   environmentId,
   threadId,
-  requestId,
-}: ScopedThreadRef & { requestId?: CoordinatorNeedsYouItem["id"] }) {
+  requestId: request,
+  item: given,
+  onAnswered,
+}: ScopedThreadRef & {
+  requestId?: CoordinatorNeedsYouItem["id"];
+  item?: CoordinatorNeedsYouItem;
+  onAnswered?: (item: CoordinatorNeedsYouItem) => void;
+}) {
   const m = useMessages();
+  const requestId = given?.id ?? request;
   const threadKey = scopedThreadKey(environmentId, threadId);
   const key = requestId ? JSON.stringify([threadKey, requestId]) : threadKey;
-  const snapshot = useAtomValue(queues.globalSnapshotAtom(environmentId));
-  const items = AsyncResult.isSuccess(snapshot)
-    ? openThreadQuestions(snapshot.value.needsYou, threadId).filter(
-        (item) => !requestId || item.id === requestId,
-      )
+  const snapshot = useAtomValue(given ? NO_QUERY : queues.globalSnapshotAtom(environmentId));
+  const needsYou = given
+    ? [given]
+    : AsyncResult.isSuccess(snapshot)
+      ? snapshot.value.needsYou
+      : null;
+  const items = needsYou
+    ? openThreadQuestions(needsYou, threadId).filter((item) => !requestId || item.id === requestId)
     : null;
   const [previous, setDrafts] = useAtom(draftsByThread(key));
   const drafts = items ? reconcileDrafts(items, previous) : previous;
@@ -63,7 +78,11 @@ export function useThreadQuestions({
     return () => clearTimeout(timer);
   }, [receipt, setDeliveries]);
 
-  const [busy, setBusy] = useState(false);
+  // A queue card shares the guard of its item. Every other form guards only itself.
+  const [formKey] = useState(nextFormKey);
+  const { pending: busy, exclusive } = useExclusiveCommand(
+    given ? queueItemKey(environmentId, { targetKind: "needs_you", id: given.id }) : formKey,
+  );
   const [error, setError] = useState<string | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const pages = (items ?? []).flatMap((item) =>
@@ -86,9 +105,7 @@ export function useThreadQuestions({
   const dismiss = useAtomCommand(queues.dismissNeedsYou);
   const retry = useAtomCommand(queues.retrySteer);
 
-  const submit = async (action: "send" | "dismiss" | "retry") => {
-    if (busy) return;
-    setBusy(true);
+  const perform = async (action: "send" | "dismiss" | "retry") => {
     setError(null);
     if (action === "dismiss" && page && canDismiss) {
       const result = await dismiss({ environmentId, input: { id: page.item.id } });
@@ -100,7 +117,8 @@ export function useThreadQuestions({
       } else {
         // One steer delivers the whole batch. Retrying any one item retries all of them.
         const first = result.value.items[0];
-        if (first) setDeliveries((all) => [...all, deliveryReceipt(first)]);
+        if (first && onAnswered) onAnswered(first);
+        else if (first) setDeliveries((all) => [...all, deliveryReceipt(first)]);
       }
     } else if (action === "retry" && receipt && canRetry) {
       const result = await retry({
@@ -114,8 +132,8 @@ export function useThreadQuestions({
         setDeliveries((all) => all.map((r) => (r === receipt ? deliveryReceipt(item) : r)));
       }
     }
-    setBusy(false);
   };
+  const submit = (action: Parameters<typeof perform>[0]) => exclusive(() => perform(action));
 
   return {
     page,
