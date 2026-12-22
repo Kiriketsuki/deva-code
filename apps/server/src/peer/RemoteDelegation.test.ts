@@ -2238,69 +2238,29 @@ it.effect("a follow-up sent after the parent's own run ended is still a task", (
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-/** The notice this side queues to the parent when the run a forwarded send started ends there. */
-const runNotice = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>, messageId: string) =>
-  laptopEnv.orchestrator
-    .streamStoredEventsFrom({
-      threadId: parentThreadId,
-      afterSequence: 0,
-      eventType: "message.updated",
-    })
-    .pipe(
-      Stream.filter(
-        (stored) =>
-          stored.event.type === "message.updated" && stored.event.payload.id === messageId,
-      ),
-      Stream.runHead,
-      Effect.map((stored) =>
-        Option.isSome(stored) && stored.value.event.type === "message.updated"
-          ? stored.value.event.payload
-          : undefined,
-      ),
-    );
-
-it.effect("a forwarded send with no task wakes its caller once when that run ends there", () =>
+it.effect("a forwarded send with no task arms no notice and reports none", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const { thread, a } = yield* setupDelegation({ startRemote: true });
       // The task there has no result yet, so a send to its thread starts no new task.
       const delegated = yield* delegateToBox(a);
       const remoteThreadId = delegated.remoteChild.threadId;
-      const send = (scope?: McpInvocationContext.McpInvocationScope) =>
-        a
-          .call(
-            "deva_thread_send",
-            { environmentId: box.environmentId, threadId: remoteThreadId, message: "Also lint." },
-            scope,
-          )
-          .pipe(
-            Effect.map((sent) => {
-              expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
-              return sent.structuredContent as { taskId?: NodeId; completionNotice?: string };
-            }),
-          );
-      const sent = yield* send();
-      expect(sent.taskId).toBeUndefined();
-      expect(sent.completionNotice).toBe("event");
+      const sent = yield* a.call("deva_thread_send", {
+        environmentId: box.environmentId,
+        threadId: remoteThreadId,
+        message: "Also lint.",
+      });
+      expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+      const result = sent.structuredContent as { taskId?: NodeId; completionNotice?: string };
+      expect(result.taskId).toBeUndefined();
+      // This side keeps no record that the caller launched the thread there, so a peer's
+      // message there never wakes the sender here.
+      expect(result.completionNotice).toBe("none");
       yield* Deferred.succeed(thread.laterFinished, undefined);
-      const key = `${box.environmentId}:${remoteThreadId}:${boxLaterRunId}`;
-      const notice = yield* runNotice(a, `message:launch-notice:${key}`);
-      expect(notice?.text).toContain(`run ${boxLaterRunId}, ended: completed`);
-      expect(notice?.text).not.toContain("launched");
       const notices = (yield* a.orchestrator.getThreadProjection(parentThreadId)).messages.filter(
         (message) => message.id.startsWith("message:launch-notice:"),
       );
-      expect(notices).toHaveLength(1);
-
-      // A client with no caller thread has no thread to wake.
-      const anonymous = yield* send({
-        ...parentScope,
-        requestNamespace: "client:outside",
-        thread: undefined,
-        client: { sessionId: "outside", label: "Outside", access: "full-access" },
-      });
-      expect(anonymous.taskId).toBeUndefined();
-      expect(anonymous.completionNotice).toBe("none");
+      expect(notices).toHaveLength(0);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
