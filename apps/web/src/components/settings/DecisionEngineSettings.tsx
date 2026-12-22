@@ -243,7 +243,9 @@ function RoutingForm({ environmentId }: { environmentId: EnvironmentId }) {
                         size="xs"
                         variant="outline"
                         aria-label={
-                          offset === -1 ? gt`Move ${{ name }} up` : gt`Move ${{ name }} down`
+                          offset === -1
+                            ? gt`Move ${{ name }} up in cascade order`
+                            : gt`Move ${{ name }} down in cascade order`
                         }
                         disabled={!canManage || !order[i + offset]}
                         onClick={() => patch({ cascadeOrder: moveRoutingTier(order, i, offset) })}
@@ -263,7 +265,7 @@ function RoutingForm({ environmentId }: { environmentId: EnvironmentId }) {
         </SettingsSection>
         <SettingsSection title={tiers.dekide}>
           <SettingsRow
-            title={gt`Provider`}
+            title={gt`Routing provider`}
             control={
               <div className="flex flex-wrap gap-1">
                 {DekideProviderKind.literals.map((dekideProvider) => (

@@ -157,6 +157,14 @@ it("renders central roots, loaded skills with source and override badges, and re
   await expect.element(screen.getByText("Overrides Central, Native")).toBeVisible();
   await expect.element(screen.getByText("Project deployment guide")).toBeVisible();
   await expect.element(screen.getByText("Central issue triage")).toBeVisible();
+  await expect.element(screen.getByText("Loaded skills", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByRole("switch", { name: "Enable skill root /team/skills" }))
+    .toBeChecked();
+  await expect
+    .element(screen.getByRole("button", { name: "Remove skill root /team/skills" }))
+    .toBeVisible();
+  await expect.element(screen.getByRole("switch", { name: "Enable deploy" })).toBeChecked();
 
   await userEvent.click(screen.getByRole("button", { name: "Reload" }));
   expect(env.reloadSpy).toHaveBeenCalledWith(expect.anything(), {

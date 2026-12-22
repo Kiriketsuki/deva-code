@@ -880,7 +880,7 @@ export function SidebarThreadGroup(props: {
                     {label && <MenuItemDetail>{label}</MenuItemDetail>}
                   </MenuItem>
                   <MenuItem onClick={() => openHierarchyDialog({ ...target, mode: "policy" })}>
-                    <T>Policy for descendants</T>
+                    <T>Child instructions</T>
                     {label && <MenuItemDetail>{label}</MenuItemDetail>}
                   </MenuItem>
                 </Fragment>

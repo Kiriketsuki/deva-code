@@ -684,7 +684,7 @@ function SkillRootRow({
         root.builtIn ? undefined : (
           <div className="flex items-center gap-2">
             <Switch
-              aria-label={gt`Enable root ${{ path: root.path }}`}
+              aria-label={gt`Enable skill root ${{ path: root.path }}`}
               checked={root.enabled}
               disabled={!canUpdateRoots || isSavingRoots}
               onCheckedChange={(checked) => void onToggle(root.path, checked)}
@@ -692,7 +692,7 @@ function SkillRootRow({
             <Button
               size="icon-sm"
               variant="ghost-destructive"
-              aria-label={gt`Remove root ${{ path: root.path }}`}
+              aria-label={gt`Remove skill root ${{ path: root.path }}`}
               disabled={!canUpdateRoots || isSavingRoots}
               onClick={() => void onRemove(root.path)}
             >

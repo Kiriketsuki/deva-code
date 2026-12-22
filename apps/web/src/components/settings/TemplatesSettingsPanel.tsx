@@ -137,7 +137,7 @@ function TemplatesSections({ environmentId }: { readonly environmentId: Environm
         }
       >
         <SettingsRow
-          title={gt`Default environment template`}
+          title={gt`Default template`}
           description={
             <T>
               Applies to new threads in this scope. Projects can override the environment default.
@@ -168,7 +168,7 @@ function TemplatesSections({ environmentId }: { readonly environmentId: Environm
                 }
               }}
             >
-              <SelectTrigger size="sm" aria-label={gt`Default environment template`}>
+              <SelectTrigger size="sm" aria-label={gt`Default template`}>
                 <SelectValue>
                   {defaultTemplateMixed
                     ? gt`Mixed`
