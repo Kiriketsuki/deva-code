@@ -1050,6 +1050,7 @@ describe("HandheldCompactionService", () => {
 
             const started = yield* service.start({ threadId: THREAD_ID });
             const reseeding = yield* service.confirmReseed({
+              maker: { kind: "user" },
               threadId: THREAD_ID,
               pauseId: started.id,
               followUpPrompt: "Continue implementing tests",
@@ -1154,7 +1155,11 @@ describe("HandheldCompactionService", () => {
             // 1) Dispatch error rolls back cleanly.
             yield* Ref.set(harness.failNextDispatchRef, true);
             const dispatchFail = yield* Effect.exit(
-              service.confirmReseed({ threadId: THREAD_ID, pauseId: started.id }),
+              service.confirmReseed({
+                maker: { kind: "user" },
+                threadId: THREAD_ID,
+                pauseId: started.id,
+              }),
             );
             expect(Exit.isFailure(dispatchFail)).toBe(true);
 
@@ -1166,6 +1171,7 @@ describe("HandheldCompactionService", () => {
 
             // 2) Dispatched run that fails mid-flight rolls back AND strips failed compaction draft summary.
             const reseeding = yield* service.confirmReseed({
+              maker: { kind: "user" },
               threadId: THREAD_ID,
               pauseId: started.id,
             });
@@ -1465,7 +1471,11 @@ describe("HandheldCompactionService", () => {
 
           // Rejects cleanly without transitioning to reseeding or dispatching.
           const exit = yield* Effect.exit(
-            service.confirmReseed({ threadId: THREAD_ID, pauseId: started.id }),
+            service.confirmReseed({
+              maker: { kind: "user" },
+              threadId: THREAD_ID,
+              pauseId: started.id,
+            }),
           );
           expect(Exit.isFailure(exit)).toBe(true);
           if (Exit.isFailure(exit)) {
@@ -1763,9 +1773,9 @@ describe("HandheldCompactionService", () => {
       }),
   );
 
-  it.effect(
-    "F5: atomically applies userNotes in confirmReseed before content validation, prompt compilation, and rollback",
-    () =>
+  it.effect.each(["user", "agent"] as const)(
+    "F5: %s atomically applies userNotes in confirmReseed before content validation, prompt compilation, and rollback",
+    (kind) =>
       Effect.gen(function* () {
         const harness = yield* makeHarness();
 
@@ -1784,7 +1794,11 @@ describe("HandheldCompactionService", () => {
 
           // Rejects confirmReseed when nothing is selected and no notes/followUp are provided.
           const emptyExit = yield* Effect.exit(
-            service.confirmReseed({ threadId: THREAD_ID, pauseId: started.id }),
+            service.confirmReseed({
+              maker: { kind: "user" },
+              threadId: THREAD_ID,
+              pauseId: started.id,
+            }),
           );
           expect(Exit.isFailure(emptyExit)).toBe(true);
           if (Exit.isFailure(emptyExit)) {
@@ -1797,6 +1811,7 @@ describe("HandheldCompactionService", () => {
           yield* Ref.set(harness.failNextDispatchRef, true);
           const failedExit = yield* Effect.exit(
             service.confirmReseed({
+              maker: { kind: "user" },
               threadId: THREAD_ID,
               pauseId: started.id,
               userNotes: "Atomic notes preserved on rollback",
@@ -1809,6 +1824,8 @@ describe("HandheldCompactionService", () => {
 
           // Now confirmReseed succeeds and compiles the freshly supplied atomic userNotes into the prompt.
           const reseeding = yield* service.confirmReseed({
+            maker:
+              kind === "user" ? { kind } : { kind, threadId: ThreadId.make("thread:confirmer") },
             threadId: THREAD_ID,
             pauseId: started.id,
             userNotes: "Final atomic handoff notes",
@@ -1821,6 +1838,8 @@ describe("HandheldCompactionService", () => {
           const lastDispatch = commands.findLast((cmd) => cmd.type === "message.dispatch");
           expect(lastDispatch?.type).toBe("message.dispatch");
           if (lastDispatch?.type === "message.dispatch") {
+            expect(lastDispatch.createdBy).toBe(kind === "user" ? "user" : "system");
+            if (kind === "agent") expect(lastDispatch.text).toContain("thread:confirmer");
             expect(lastDispatch.text).toContain("Final atomic handoff notes");
           }
         }).pipe(Effect.provide(harness.layer));

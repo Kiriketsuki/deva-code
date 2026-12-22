@@ -4342,15 +4342,21 @@ const layerWsRpc = (
           [WS_METHODS.coordinatorQueuesGet]: (input) => coordinatorQueues.getSnapshot(input),
           [WS_METHODS.coordinatorQueuesAnswerNeedsYouBatch]: (input) =>
             Effect.annotateCurrentSpan({ "thread.id": input.threadId }).pipe(
-              Effect.andThen(coordinatorQueues.answerNeedsYouBatch(input)),
+              Effect.andThen(
+                coordinatorQueues.answerNeedsYouBatch({ ...input, maker: sessionActor }),
+              ),
             ),
           [WS_METHODS.coordinatorQueuesResolveNeedsYou]: (input) =>
             Effect.annotateCurrentSpan({ "coordinator_needs_you.id": input.id }).pipe(
-              Effect.andThen(coordinatorQueues.resolveNeedsYou(input)),
+              Effect.andThen(coordinatorQueues.resolveNeedsYou({ ...input, maker: sessionActor })),
             ),
           [WS_METHODS.coordinatorQueuesDismissNeedsYou]: (input) =>
             Effect.annotateCurrentSpan({ "coordinator_needs_you.id": input.id }).pipe(
-              Effect.andThen(coordinatorQueues.dismissNeedsYou(input)),
+              Effect.andThen(
+                coordinatorQueues.dismissNeedsYou(
+                  sessionActor.kind === "user" ? input : { id: input.id },
+                ),
+              ),
             ),
           [WS_METHODS.coordinatorQueuesOverrideDecision]: (input) =>
             Effect.annotateCurrentSpan({ "coordinator_decision.id": input.id }).pipe(
@@ -4364,7 +4370,9 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({
               "coordinator_retry.kind": input.targetKind,
               "coordinator_retry.id": input.id,
-            }).pipe(Effect.andThen(coordinatorQueues.retrySteer(input))),
+            }).pipe(
+              Effect.andThen(coordinatorQueues.retrySteer({ ...input, maker: sessionActor })),
+            ),
           [WS_METHODS.swarmBoardGet]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(swarmBoard.getSnapshot(input)),
@@ -4518,7 +4526,7 @@ const layerWsRpc = (
             ),
           [WS_METHODS.handheldCompactionConfirmReseed]: (input) =>
             Effect.annotateCurrentSpan({ "thread.id": input.threadId }).pipe(
-              Effect.andThen(handheldCompaction.confirmReseed(input)),
+              Effect.andThen(handheldCompaction.confirmReseed({ ...input, maker: sessionActor })),
             ),
           [WS_METHODS.handheldCompactionCancel]: (input) =>
             Effect.annotateCurrentSpan({ "thread.id": input.threadId }).pipe(

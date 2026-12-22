@@ -932,9 +932,9 @@ it.effect.each(
   ),
 );
 
-it.effect(
-  "records approval feedback and targets only its runtime request without dispatching a parent turn",
-  () =>
+it.effect.each(["agent", "user"] as const)(
+  "records %s approval feedback and targets only its runtime request without dispatching a parent turn",
+  (createdBy) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -1062,6 +1062,7 @@ it.effect(
         threadId,
         requestId: RuntimeRequestId.make("child"),
         decision: "decline",
+        createdBy,
         feedback,
       });
       const projection = yield* projections.getThreadProjection(threadId);
@@ -1074,6 +1075,7 @@ it.effect(
         "pending",
       );
       assert.equal(projection.messages.at(-1)?.text, feedback);
+      assert.equal(projection.messages.at(-1)?.createdBy, createdBy);
       const feedbackMessageId = MessageId.make("approval-feedback:child");
       assert.ok(
         projection.visibleTurnItems.some(

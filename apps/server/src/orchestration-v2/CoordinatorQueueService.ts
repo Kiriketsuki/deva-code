@@ -143,7 +143,7 @@ export interface ResolveWaitsByTargetInput {
   readonly wakeOwners?: boolean | undefined;
 }
 
-type OverrideMaker =
+type QueueMaker =
   | { readonly kind: "user" }
   | { readonly kind: "agent"; readonly threadId?: ThreadId | undefined };
 type QueueEntity = "decision" | "needs_you" | "wait";
@@ -182,10 +182,10 @@ export class CoordinatorQueueService extends Context.Service<
       input: AddNeedsYouInput,
     ) => Effect.Effect<CoordinatorNeedsYouItem, CoordinatorQueueError>;
     readonly answerNeedsYouBatch: (
-      input: CoordinatorQueuesAnswerNeedsYouBatchInput,
+      input: CoordinatorQueuesAnswerNeedsYouBatchInput & { readonly maker: QueueMaker },
     ) => Effect.Effect<CoordinatorQueuesAnswerNeedsYouBatchResult, CoordinatorQueueError>;
     readonly resolveNeedsYou: (
-      input: CoordinatorQueuesResolveNeedsYouInput,
+      input: CoordinatorQueuesResolveNeedsYouInput & { readonly maker: QueueMaker },
     ) => Effect.Effect<CoordinatorQueuesResolveNeedsYouResult, CoordinatorQueueError>;
     readonly dismissNeedsYou: (
       input: CoordinatorQueuesDismissNeedsYouInput,
@@ -198,14 +198,14 @@ export class CoordinatorQueueService extends Context.Service<
       input: RecordDecisionInput,
     ) => Effect.Effect<CoordinatorDecisionItem, CoordinatorQueueError>;
     readonly overrideDecision: (
-      input: CoordinatorQueuesOverrideDecisionInput & { readonly maker: OverrideMaker },
+      input: CoordinatorQueuesOverrideDecisionInput & { readonly maker: QueueMaker },
     ) => Effect.Effect<CoordinatorQueuesOverrideDecisionResult, CoordinatorQueueError>;
     readonly listDecisions: (
       input?: ListDecisionsInput,
     ) => Effect.Effect<ReadonlyArray<CoordinatorDecisionItem>, CoordinatorQueueError>;
 
     readonly retrySteer: (
-      input: CoordinatorQueuesRetrySteerInput,
+      input: CoordinatorQueuesRetrySteerInput & { readonly maker: QueueMaker },
     ) => Effect.Effect<CoordinatorQueuesRetrySteerResult, CoordinatorQueueError>;
 
     readonly resolveWaitsByTarget: (
@@ -1262,6 +1262,8 @@ const make = Effect.gen(function* () {
   // Untraced: post-commit steer delivery shared by resolveNeedsYou and retrySteer.
   const deliverNeedsYouSteer = Effect.fnUntraced(function* (
     items: readonly CoordinatorNeedsYouItem[],
+    maker: QueueMaker,
+    retry = false,
   ) {
     const item = items[0];
     if (!item) return yield* invalid("items", "Provide at least one answer.");
@@ -1270,8 +1272,12 @@ const make = Effect.gen(function* () {
       projectId: item.projectId,
       commandId: needsYouCommandId(item.id),
       messageId: needsYouMessageId(item.id),
-      text: formatNeedsYouSteerText(items),
-      createdBy: "user",
+      text:
+        maker.kind === "agent"
+          ? `${retry ? "Delivery retried" : "Answer submitted"} by an automated client.\n${formatNeedsYouSteerText(items)}`
+          : formatNeedsYouSteerText(items),
+      // Legacy answers have no reliable author. A retry authenticates only the retry request.
+      createdBy: !retry && maker.kind === "user" ? "user" : "system",
     });
     const now = DateTime.formatIso(yield* DateTime.now);
     const steerStatus: CoordinatorSteerStatus = delivered.ok ? "sent" : "failed";
@@ -1303,6 +1309,7 @@ const make = Effect.gen(function* () {
 
   const resolveBatch = Effect.fnUntraced(function* (
     batch: Omit<CoordinatorQueuesAnswerNeedsYouBatchInput, "threadId"> & {
+      readonly maker: QueueMaker;
       readonly threadId?: ThreadId;
     },
   ) {
@@ -1388,7 +1395,9 @@ const make = Effect.gen(function* () {
             chosenOptionId ??
             (humanNote ?? "Custom answer").slice(0, 200));
         const rationale =
-          humanNote ?? matchedOption?.description ?? "Resolved by user from Needs-You queue.";
+          humanNote ??
+          matchedOption?.description ??
+          `Resolved by ${batch.maker.kind} from Needs-You queue.`;
         const alternatives = existing.options
           .filter((option) => option.id !== chosenOptionId)
           .map((option) => option.label);
@@ -1408,7 +1417,7 @@ const make = Effect.gen(function* () {
           )
           VALUES (
             ${decisionId}, ${resolvedItem.threadId}, ${resolvedItem.projectId}, ${resolvedItem.id},
-            'user', ${resolvedItem.category}, ${resolvedItem.title}, ${chosenOptionLabel},
+            ${batch.maker.kind}, ${resolvedItem.category}, ${resolvedItem.title}, ${chosenOptionLabel},
             ${rationale}, ${alternativesJson}, 1, ${visualArtifactJson},
             'active', 1, NULL, NULL, NULL,
             'none', NULL, NULL, NULL,
@@ -1432,7 +1441,7 @@ const make = Effect.gen(function* () {
     );
     const items = committed.map((entry) => entry.item);
     return {
-      items: shouldSteer ? yield* deliverNeedsYouSteer(items) : items,
+      items: shouldSteer ? yield* deliverNeedsYouSteer(items, batch.maker) : items,
       decisions: committed.map((entry) => entry.decision),
     };
   }, Effect.uninterruptible);
@@ -1445,8 +1454,8 @@ const make = Effect.gen(function* () {
 
   const resolveNeedsYou: CoordinatorQueueService["Service"]["resolveNeedsYou"] = Effect.fn(
     "CoordinatorQueueService.resolveNeedsYou",
-  )(function* ({ steerThread, ...item }) {
-    const result = yield* resolveBatch({ items: [item], steerThread: steerThread ?? true });
+  )(function* ({ maker, steerThread, ...item }) {
+    const result = yield* resolveBatch({ maker, items: [item], steerThread: steerThread ?? true });
     return { item: result.items[0]!, decision: result.decisions[0]! };
   });
 
@@ -1582,7 +1591,7 @@ const make = Effect.gen(function* () {
   // Untraced: post-commit steer delivery shared by overrideDecision and retrySteer.
   const deliverDecisionOverrideSteer = Effect.fnUntraced(function* (
     decision: CoordinatorDecisionItem,
-    maker: OverrideMaker | { readonly kind: "retry" },
+    maker: QueueMaker | { readonly kind: "retry" },
   ) {
     const delivered = yield* deliverSteer({
       threadId: decision.threadId,
@@ -1732,7 +1741,7 @@ const make = Effect.gen(function* () {
         const items = yield* sql
           .withTransaction(claim)
           .pipe(mapPersistenceError("retrySteer.needsYou"));
-        const delivered = yield* deliverNeedsYouSteer(items);
+        const delivered = yield* deliverNeedsYouSteer(items, input.maker, true);
         return {
           targetKind: "needs_you" as const,
           item: delivered.find((item) => item.id === input.id)!,

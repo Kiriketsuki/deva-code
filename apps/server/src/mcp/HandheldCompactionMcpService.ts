@@ -165,7 +165,9 @@ const make = Effect.gen(function* () {
       ...(input.pauseId === undefined ? {} : { pauseId: input.pauseId }),
       ...(input.followUpPrompt === undefined ? {} : { followUpPrompt: input.followUpPrompt }),
     };
-    const session = yield* compaction.confirmReseed(request).pipe(Effect.mapError(mapServiceError));
+    const session = yield* compaction
+      .confirmReseed({ ...request, maker: { kind: "agent", threadId: scope.thread?.threadId } })
+      .pipe(Effect.mapError(mapServiceError));
     return { session };
   });
 

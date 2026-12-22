@@ -88,6 +88,7 @@ import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
+import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { ROLLBACK_FAILED_MESSAGE } from "./CheckpointRollbackService.ts";
 import * as EffectWorker from "./EffectWorker.ts";
@@ -2345,11 +2346,20 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const command = {
         type: "runtime-request.respond" as const,
         commandId: CommandId.make("runtime-async-question-answer"),
+        createdBy: "agent" as const,
+        creationSource: "mcp" as const,
         threadId,
         requestId,
         answers: { color: "  Blue  ", sizes: [], note: "" },
       };
-      const accepted = yield* orchestrator.dispatch(command);
+      const limits = {
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        callerThreadId: ThreadId.make("thread:answerer"),
+      };
+      const accepted = yield* orchestrator
+        .dispatch(command)
+        .pipe(Effect.provideService(DispatchModeLimit, limits));
       const repeated = yield* orchestrator.dispatch(command);
       assert.equal(repeated.sequence, accepted.sequence);
       const answered = yield* orchestrator.getThreadProjection(threadId);
@@ -2372,7 +2382,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         });
       }
       assert.equal(answered.messages.length, 1);
-      assert.equal(answered.messages[0]?.text, "Which color?\nBlue\n\nWhich sizes?\nNone selected");
+      assert.equal(answered.messages[0]?.createdBy, "system");
+      assert.equal(
+        answered.messages[0]?.text,
+        "Answer by agent thread thread:answerer.\nWhich color?\nBlue\n\nWhich sizes?\nNone selected",
+      );
       assert.equal(answered.messages[0]?.role, "user");
       assert.equal(answered.runs.length, 1);
       assert.deepEqual(
@@ -2481,6 +2495,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       yield* orchestrator.dispatch({
         type: "runtime-request.respond",
         commandId: CommandId.make("runtime-async-question-files-answer"),
+        createdBy: "user",
+        creationSource: "web",
         modelSelection: selection,
         threadId,
         requestId,
@@ -2489,6 +2505,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       });
       const answered = yield* orchestrator.getThreadProjection(threadId);
       assert.deepEqual(answered.runs[0]?.modelSelection, selection);
+      assert.equal(answered.messages[0]?.createdBy, "user");
       assert.equal(answered.messages.length, 1);
       assert.equal(answered.messages[0]?.text, "Which color?\n\nWhich sizes?\nSmall");
       assert.deepEqual(answered.messages[0]?.attachments, [screenshot]);

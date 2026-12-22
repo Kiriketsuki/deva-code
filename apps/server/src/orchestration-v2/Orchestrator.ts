@@ -13944,7 +13944,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {
               messageId: MessageId.make(`approval-feedback:${command.requestId}`),
               text: command.feedback,
-              createdBy: "user" as const,
+              createdBy: command.createdBy ?? ("system" as const),
               creationSource: "server" as const,
             }
           : runtimeRequest.responseCapability.type === "live" &&
@@ -14125,14 +14125,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             dispatchMode = { type: "steer_active", targetRunId: activeRun.id };
           }
         }
+        const caller = (yield* DispatchModeLimit)?.callerThreadId;
+        const human = command.createdBy === "user";
+        const text = replies.join("\n\n");
         const answer = {
           type: "message.dispatch" as const,
           commandId: command.commandId,
           threadId: command.threadId,
           messageId: MessageId.make(`async-answer:${command.requestId}`),
-          text: replies.join("\n\n"),
+          text: human
+            ? text
+            : `Answer by ${caller === undefined ? "an automated client" : `agent thread ${caller}`}.\n${text}`,
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
-          createdBy: "user" as const,
+          createdBy: human ? ("user" as const) : ("system" as const),
           creationSource: "server" as const,
           ...(answerModel === undefined ? {} : { modelSelection: answerModel }),
           dispatchMode,

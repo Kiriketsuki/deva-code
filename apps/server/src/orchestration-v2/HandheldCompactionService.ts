@@ -95,6 +95,12 @@ export class HandheldCompactionExtractor extends Context.Service<
   }
 >()("deva/orchestration-v2/HandheldCompactionService/HandheldCompactionExtractor") {}
 
+type ReseedInput = HandheldCompactionConfirmReseedInput & {
+  readonly maker:
+    | { readonly kind: "user" }
+    | { readonly kind: "agent"; readonly threadId?: ThreadId | undefined };
+};
+
 export class HandheldCompactionService extends Context.Service<
   HandheldCompactionService,
   {
@@ -114,7 +120,7 @@ export class HandheldCompactionService extends Context.Service<
       input: HandheldCompactionMutateInput,
     ) => Effect.Effect<HandheldCompactionSession, HandheldCompactionError>;
     readonly confirmReseed: (
-      input: HandheldCompactionConfirmReseedInput,
+      input: ReseedInput,
     ) => Effect.Effect<HandheldCompactionSession, HandheldCompactionError>;
     readonly cancel: (
       input: HandheldCompactionCancelInput,
@@ -1086,7 +1092,7 @@ const make = Effect.gen(function* () {
   });
 
   const confirmReseed = Effect.fn("HandheldCompactionService.confirmReseed")(function* (
-    input: HandheldCompactionConfirmReseedInput,
+    input: ReseedInput,
   ) {
     return yield* threadLocks.withLock(
       input.threadId,
@@ -1196,9 +1202,12 @@ const make = Effect.gen(function* () {
             commandId,
             threadId: input.threadId,
             messageId,
-            text: compiledPrompt,
+            text:
+              input.maker.kind === "user"
+                ? compiledPrompt
+                : `Reseed by ${input.maker.threadId === undefined ? "an automated client" : `agent thread ${input.maker.threadId}`}.\n${compiledPrompt}`,
             attachments: [],
-            createdBy: "user",
+            createdBy: input.maker.kind === "user" ? "user" : "system",
             creationSource: "server",
             freshContext: true,
             bypassCompactionPause: true,
