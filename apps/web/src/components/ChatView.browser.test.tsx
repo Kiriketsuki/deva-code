@@ -199,6 +199,144 @@ it("a first New worktree send reaches launch while Git status is pending", async
   await expect.element(editor).toHaveTextContent("Start without waiting for status");
 });
 
+/**
+ * Opens a new draft whose launch is held, after `prepare` edits it through the draft store.
+ * Disposing it unmounts the app, then ends the held launch and the fake environment.
+ */
+async function openHeldLaunchDraft(
+  slug: string,
+  options?: {
+    readonly settings?: Record<string, unknown>;
+    readonly prepare?: (draftId: DraftId) => void;
+  },
+) {
+  await using stack = new AsyncDisposableStack();
+  stack.use(
+    installFakeEnvironment([], options?.settings ? { settings: options.settings } : undefined),
+  );
+  const launch = stack.use(
+    holdRpc<OrchestrationV2ThreadLaunchInput>(
+      ORCHESTRATION_V2_WS_METHODS.launchThread,
+      Effect.fail(new LaunchRefused()),
+    ),
+  );
+  stack.defer(launch.release);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draftId = DraftId.make(`draft-${slug}`);
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId: ThreadId.make(`thread-${slug}`),
+    });
+  options?.prepare?.(draftId);
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  // AppRoot brings its own router.
+  stack.use(await render(<AppRoot router={router} />, { router: false }));
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  // The send needs the project, which arrives with the shell snapshot.
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  const owned = stack.move();
+  return { launch, [Symbol.asyncDispose]: () => owned.disposeAsync() };
+}
+
+/** Sends the open draft and returns the constitution of the launch request it makes. */
+async function sendAndReadLaunchConstitution(launch: {
+  readonly calls: ReadonlyArray<OrchestrationV2ThreadLaunchInput>;
+}) {
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await insertText("Start the thread");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
+  return launch.calls[0]?.constitution;
+}
+
+const ownerA = ThreadId.make("owner-synthetic-a");
+const ownerB = ThreadId.make("owner-synthetic-b");
+
+// These fields have no draft control, so the test edits them through the draft store.
+it.each([
+  ["standingAuthority", { threadRole: "owner" }, { standingAuthority: "act-and-log" }],
+  ["pairedOwnerThreadId", { threadRole: "answerer" }, { pairedOwnerThreadId: ownerA }],
+  [
+    "mainMergeGrant",
+    {
+      threadRole: "owner",
+      mainMergeGrant: { preset: "standard", maxChangedLines: 200, requireReviewApproval: false },
+    },
+    {
+      mainMergeGrant: { preset: "standard", maxChangedLines: 200, requireReviewApproval: true },
+    },
+  ],
+] as const)("a new thread launch carries a draft edit of only %s", async (field, start, edit) => {
+  await using draft = await openHeldLaunchDraft(`constitution-${field}`, {
+    prepare: (draftId) => {
+      const store = useComposerDraftStore.getState();
+      store.setDraftThreadContext(draftId, { constitution: start });
+      store.setDraftThreadContext(draftId, { constitution: { ...start, ...edit } });
+    },
+  });
+  expect(await sendAndReadLaunchConstitution(draft.launch)).toEqual({ ...start, ...edit });
+});
+
+it.each(["kept", "cleared"] as const)(
+  "a new Owner thread launch carries the Owner scope the draft form %s",
+  async (kind) => {
+    await using draft = await openHeldLaunchDraft(`owner-scope-${kind}`);
+    await page.getByRole("combobox", { name: "Role", exact: true }).click();
+    await page.getByRole("option", { name: /^Owner/ }).click();
+    await page.getByRole("button", { name: "Owner scope", exact: true }).click();
+    const target = page.getByRole("textbox", { name: "Owner scope target" });
+    await target.fill("acme/web");
+    await page.getByRole("textbox", { name: "Owner scope paths" }).fill("apps/web, docs");
+    if (kind === "cleared") await target.clear();
+    await userEvent.keyboard("{Escape}");
+
+    expect(await sendAndReadLaunchConstitution(draft.launch)).toEqual({
+      threadRole: "owner",
+      ownerScope:
+        kind === "kept" ? { kind: "repo", target: "acme/web", paths: ["apps/web", "docs"] } : null,
+    });
+  },
+);
+
+it("a new custom Orch thread launch carries its role and the stakeholders the draft form keeps", async () => {
+  await using draft = await openHeldLaunchDraft("custom-orch-stakeholders", {
+    settings: {
+      threadCustomRoles: [
+        { id: "synthetic-orch", name: "Synthetic Orch", baseRole: "orch", deny: [], prompt: "" },
+      ],
+    },
+  });
+  await page.getByRole("combobox", { name: "Role", exact: true }).click();
+  await page.getByRole("option", { name: /^Synthetic Orch/ }).click();
+  await page.getByRole("button", { name: "Stakeholder Owners", exact: true }).click();
+  const add = page.getByRole("button", { name: "Add Stakeholder Owner" });
+  const ownerIds = page.getByRole("textbox", { name: "Owner thread id" });
+  await add.click();
+  await ownerIds.nth(0).fill(ownerA);
+  await add.click();
+  await ownerIds.nth(1).fill(ownerB);
+  await add.click();
+  await ownerIds.nth(2).fill("owner-synthetic-c");
+  await page.getByRole("button", { name: "Remove Stakeholder Owner" }).nth(2).click();
+  await page.getByRole("combobox", { name: "Integration merges" }).nth(0).click();
+  await page.getByRole("option", { name: "Merge directly" }).click();
+  await userEvent.keyboard("{Escape}");
+
+  expect(await sendAndReadLaunchConstitution(draft.launch)).toEqual({
+    threadRole: "orch",
+    customRoleId: "synthetic-orch",
+    stakeholders: [
+      { ownerThreadId: ownerA, orchMergeMode: "autonomous" },
+      { ownerThreadId: ownerB, orchMergeMode: "report_to_owner" },
+    ],
+  });
+});
+
 it.each(["image only", "text with an image"] as const)(
   "a failed first send (%s) keeps the new draft and lets the user copy any failed message text",
   async (kind) => {

@@ -30,6 +30,7 @@ import {
   ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   RunId,
+  ThreadConstitutionInput,
   ThreadId,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ShellSnapshot,
@@ -2243,5 +2244,103 @@ describe("composerDraftStore constitution", () => {
 
     store.setDraftThreadContext(draftId, { constitution: null });
     expect(useComposerDraftStore.getState().getDraftSession(draftId)?.constitution).toBeUndefined();
+  });
+
+  const ownerA = ThreadId.make("owner-synthetic-a");
+  const ownerB = ThreadId.make("owner-synthetic-b");
+  // Each row is [start, edit]. A nested edit changes one nested value only.
+  const fieldEdits = {
+    standingAuthority: ["ask-first", "act-and-log"],
+    threadRole: ["owner", "orch"],
+    pairedOwnerThreadId: [ownerA, ownerB],
+    customRoleId: ["synthetic-role-a", "synthetic-role-b"],
+    ownerScope: [
+      { kind: "repo", target: "acme/web", paths: ["apps/web"] },
+      { kind: "repo", target: "acme/web", paths: ["apps/web", "docs"] },
+    ],
+    stakeholders: [
+      [{ ownerThreadId: ownerA, orchMergeMode: "report_to_owner" }],
+      [{ ownerThreadId: ownerA, orchMergeMode: "autonomous" }],
+    ],
+    mainMergeGrant: [
+      { preset: "standard", maxChangedLines: 200, requireReviewApproval: false },
+      { preset: "standard", maxChangedLines: 300, requireReviewApproval: false },
+    ],
+    promptSnapshot: ["Synthetic prompt A", "Synthetic prompt B"],
+    threadDoc: ["Synthetic doc A", "Synthetic doc B"],
+  } satisfies {
+    readonly [K in keyof ThreadConstitutionInput]-?: readonly [
+      NonNullable<ThreadConstitutionInput[K]>,
+      NonNullable<ThreadConstitutionInput[K]>,
+    ];
+  };
+  const fullInput = Object.fromEntries(
+    Object.entries(fieldEdits).map(([field, [start]]) => [field, start]),
+  ) as ThreadConstitutionInput;
+  const constitutionOf = () =>
+    useComposerDraftStore.getState().getDraftSession(draftId)?.constitution;
+
+  it("has an edit row for every ThreadConstitutionInput field", () => {
+    expect(Object.keys(fieldEdits).toSorted()).toEqual(
+      Object.keys(ThreadConstitutionInput.fields).toSorted(),
+    );
+  });
+
+  it.each<readonly [string, ThreadConstitutionInput]>([
+    ...Object.entries(fieldEdits).map(
+      ([field, [, edit]]) => [field, { ...fullInput, [field]: edit }] as const,
+    ),
+    ["a cleared ownerScope", { ...fullInput, ownerScope: null }],
+    ["a cleared mainMergeGrant", { ...fullInput, mainMergeGrant: null }],
+  ])("keeps a draft edit of only %s", (_name, edit) => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store.setDraftThreadContext(draftId, { constitution: fullInput });
+    store.setDraftThreadContext(draftId, { constitution: edit });
+    expect(constitutionOf()).toEqual(edit);
+  });
+
+  it("ignores a structural copy, keeps an omitted option, drops an omitted field and clears on null", () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store.setDraftThreadContext(draftId, { constitution: fullInput });
+    const before = useComposerDraftStore.getState();
+    store.setDraftThreadContext(draftId, { constitution: structuredClone(fullInput) });
+    expect(useComposerDraftStore.getState()).toBe(before);
+
+    store.setDraftThreadContext(draftId, { branch: "feature/other" });
+    expect(constitutionOf()).toEqual(fullInput);
+
+    const { ownerScope: _omitted, ...withoutScope } = fullInput;
+    store.setDraftThreadContext(draftId, { constitution: withoutScope });
+    expect(constitutionOf()).toEqual(withoutScope);
+
+    store.setDraftThreadContext(draftId, { constitution: null });
+    expect(constitutionOf()).toBeUndefined();
+  });
+
+  it("keeps an isolated edit through the logical project draft update and after a reload", () => {
+    const store = useComposerDraftStore.getState();
+    const setConstitution = (constitution: ThreadConstitutionInput) =>
+      store.setLogicalProjectDraftThreadId("logical-constitution", projectRef, draftId, {
+        threadId,
+        constitution,
+      });
+    setConstitution(fullInput);
+    const before = useComposerDraftStore.getState();
+    setConstitution(structuredClone(fullInput));
+    expect(useComposerDraftStore.getState()).toBe(before);
+
+    const edit = { ...fullInput, stakeholders: fieldEdits.stakeholders[1] };
+    setConstitution(edit);
+    expect(constitutionOf()).toEqual(edit);
+    const merge = useComposerDraftStore.persist.getOptions().merge!;
+    const reloaded = merge(
+      JSON.parse(
+        JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+      ),
+      useComposerDraftStore.getInitialState(),
+    );
+    expect(reloaded.draftThreadsByThreadKey[draftId]?.constitution).toEqual(edit);
   });
 });
