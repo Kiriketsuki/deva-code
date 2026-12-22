@@ -5,11 +5,16 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-type ViewProps = { children?: ReactNode; accessibilityLabel?: string; onPress?: () => void };
+type ViewProps = {
+  children?: ReactNode;
+  className?: string;
+  accessibilityLabel?: string;
+  onPress?: () => void;
+};
 
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views. Keep the real chip, action and switch atom. */
 vi.mock("react-native", () => ({
-  View: ({ children }: ViewProps) => <div>{children}</div>,
+  View: ({ children, className }: ViewProps) => <div className={className}>{children}</div>,
   Pressable: ({ children, accessibilityLabel, onPress }: ViewProps) => (
     <button type="button" aria-label={accessibilityLabel} onClick={onPress}>
       {children}
@@ -21,7 +26,7 @@ vi.mock("uniwind", () => ({ withUniwind: (component: unknown) => component }));
 vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: false }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: ViewProps) => <span>{children}</span>,
+  AppText: ({ children, className }: ViewProps) => <span className={className}>{children}</span>,
 }));
 /* oxlint-enable deva/no-mock-soup-in-tests */
 
@@ -45,6 +50,14 @@ it("shows only while the thread's switch is on, and turns it off", async () => {
   expect(container.textContent).toBe("");
   await act(async () => registry.set(mergeOverrideArmed("env:owner"), true));
   expect(container.textContent).toBe("Merge allowed for this turnTurn off");
+  const texts = [...container.querySelectorAll("span")];
+  expect(texts.map((text) => text.className.match(/font-t3-\w+/)?.[0])).toEqual([
+    "font-t3-semibold",
+    "font-t3-semibold",
+  ]);
+  // The composer surface is white in light mode, so a card background does not show on it.
+  expect(texts[0]?.parentElement?.className).toContain("bg-subtle");
+  expect(texts[0]?.parentElement?.className).not.toContain("bg-grouped-card");
 
   await show("env:other");
   expect(container.textContent).toBe("");

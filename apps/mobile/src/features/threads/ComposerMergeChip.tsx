@@ -26,7 +26,12 @@ export function ComposerMergeChip(props: {
       accessibilityLiveRegion="polite"
       className="flex-row flex-wrap items-center gap-x-1.5 px-2 pt-1.5"
     >
-      <Chip size="small" icon={PullRequestGlyph.merged} label={m(MERGE_OVERRIDE_COPY.armed)} />
+      <Chip
+        strong
+        size="small"
+        icon={PullRequestGlyph.merged}
+        label={m(MERGE_OVERRIDE_COPY.armed)}
+      />
       {props.editedMessage === null ? (
         <PillAction
           label={m(MERGE_OVERRIDE_COPY.turnOff)}
