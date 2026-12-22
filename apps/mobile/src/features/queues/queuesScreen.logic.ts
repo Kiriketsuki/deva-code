@@ -37,6 +37,22 @@ export function emptyQueueState(
   return loaded.size === 0 ? "offline" : "clear";
 }
 
+/**
+ * What an empty section of one group may claim. A null name means that no thread in the client
+ * has the group. The tag filter or the group setting can hide a group too, so this never says that
+ * the group is gone. Either claim needs an answer from every listed host.
+ */
+export function emptyGroupQueueState(input: {
+  readonly state: EmptyQueueState;
+  readonly listed: ReadonlyArray<EnvironmentId>;
+  readonly loaded: ReadonlySet<EnvironmentId>;
+  readonly groupName: string | null;
+}): EmptyQueueState | "not-listed" {
+  if (input.state !== "clear") return input.state;
+  if (input.listed.some((environmentId) => !input.loaded.has(environmentId))) return "offline";
+  return input.groupName === null ? "not-listed" : "clear";
+}
+
 /** Connected environments that did not return their items. */
 export function failedQueueLabels(
   environments: ReadonlyArray<QueueEnvironment>,

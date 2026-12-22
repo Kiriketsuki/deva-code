@@ -120,20 +120,28 @@ export function movedThreadCopyKeys(
   return new Set(departed.flatMap((copy) => (listed.has(copy.continuesAs) ? [copy.key] : [])));
 }
 
+type ListedAncestorThread = Pick<
+  EnvironmentThreadShell,
+  "id" | "environmentId" | "lineage" | "delegatedFrom" | "archivedAt"
+>;
+type ListedAncestorLookup = (ref: ScopedThreadRef) => ListedAncestorThread | undefined;
+
 // Subagents, side chats and tasks delegated from a listed parent have no list row,
 // so an open one is represented by its nearest listed ancestor. A broken chain
 // (missing or archived parent, cycle) resolves to the thread itself, which then matches no row.
+// A caller that resolves many threads passes a lookup instead of the list.
 export function resolveListedAncestorThreadRef(
   ref: ScopedThreadRef,
-  threads: readonly Pick<
-    EnvironmentThreadShell,
-    "id" | "environmentId" | "lineage" | "delegatedFrom" | "archivedAt"
-  >[],
+  threads: readonly ListedAncestorThread[] | ListedAncestorLookup,
 ): ScopedThreadRef {
-  const findThread = (target: ScopedThreadRef) =>
-    threads.find(
-      (thread) => thread.id === target.threadId && thread.environmentId === target.environmentId,
-    );
+  const findThread: ListedAncestorLookup =
+    typeof threads === "function"
+      ? threads
+      : (target) =>
+          threads.find(
+            (thread) =>
+              thread.id === target.threadId && thread.environmentId === target.environmentId,
+          );
   const visited = new Set<string>();
   let current = ref;
   let thread = findThread(current);

@@ -1,11 +1,10 @@
 import { descendantActivityLabel } from "./descendantActivity";
-import { environmentServerConfigsAtom } from "../../state/server";
 import {
   priorityChoices,
   priorityLabel,
   priorityFromAction,
 } from "@deva/client-runtime/state/priority-quota";
-import { ThreadPriorityBadge, useChangePriority, useGroupPriorityMenu } from "./PriorityQuota";
+import { ThreadPriorityBadge, useChangePriority } from "./PriorityQuota";
 import type { ThreadGroupRow } from "@deva/client-runtime/state/thread-groups";
 import {
   coordinationOwnStatusThread,
@@ -48,7 +47,6 @@ import {
   workingDurationShownMs,
 } from "@deva/client-runtime/state/models";
 import {
-  THREAD_GROUP_MAX_DEPTH,
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ThreadGroup,
@@ -98,7 +96,7 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
-import { ThreadGroupIcon, ThreadGroupTint } from "./ThreadGroupEditSheet";
+import { ThreadGroupTint } from "./ThreadGroupEditSheet";
 import {
   buildSettlePolicyMenuAction,
   selectedThreadSettlePolicy,
@@ -108,7 +106,6 @@ import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { groupIconFallbacks } from "@deva/client-runtime/state/project-grouping";
 import type {
   ProjectFolderDot,
-  ThreadListGroupHeading,
   ThreadListProjectFolderListItem,
   ThreadListProjectFolderMoreListItem,
   ThreadListVariant,
@@ -124,7 +121,6 @@ import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { copyThreadReference } from "../../lib/copyThreadReference";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
-import { flattenThemeColor, themeColorWithAlpha } from "../../lib/mobileTheme";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import {
@@ -149,8 +145,6 @@ import {
   joinThreadGroup,
   removeThreadFromGroup,
   setThreadGroupPinned,
-  toggleSubgroupPin,
-  ungroupThreadGroup,
 } from "./threadGroupActions";
 import {
   resolveThreadListSwipeActions,
@@ -594,7 +588,7 @@ export const ThreadListSettledShelfHeader = memo(function ThreadListSettledShelf
   return <ThreadListShelfHeader {...props} kind="settled" />;
 });
 
-const FOLDER_DOT_CLASS_NAME: Record<ProjectFolderDot, string> = {
+export const FOLDER_DOT_CLASS_NAME: Record<ProjectFolderDot, string> = {
   attention: "bg-warning-foreground",
   failed: "bg-danger-foreground",
   unread: "bg-adaptive-emerald-600-400",
@@ -759,229 +753,6 @@ function ThreadGroupRail(props: {
     </View>
   );
 }
-
-const GROUP_MENU_ACTION_IDS = {
-  broadcast: "group:broadcast",
-  pinSubgroup: "group:toggle-pin",
-  edit: "group:edit",
-  ungroup: "group:ungroup",
-} as const;
-
-/** A long press or ⋯ opens the group actions. */
-export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: {
-  readonly heading: ThreadListGroupHeading;
-  readonly sharedWakeLabelText: string | undefined;
-  /** Every machine under the heading lets this connection change its threads. */
-  readonly canEdit: boolean;
-  readonly pane?: "screen" | "sidebar";
-  readonly onToggle: (heading: ThreadListGroupHeading) => void;
-}) {
-  const gt = useGT();
-  const m = useMessages();
-  const { heading } = props;
-  const navigation = useNavigation();
-  const { projectIconSize } = useThreadRowMetrics();
-  const sidebarPane = props.pane === "sidebar";
-  const mutedText = sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-muted";
-  const mutedTint = sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted";
-  const theme = useUniwindTheme();
-  const inactiveNameColor = flattenThemeColor(
-    themeColorWithAlpha(
-      theme[sidebarPane ? "--color-drawer-foreground" : "--color-foreground"],
-      0.25,
-    ),
-    theme[sidebarPane ? "--color-drawer-foreground-muted" : "--color-foreground-muted"],
-  );
-  const countLabel = `${heading.count}${heading.partial ? "+" : ""}`;
-  const pullRequestLabel = `${heading.pullRequestCount}${heading.partial ? "+" : ""}`;
-  const priorityMenu = useGroupPriorityMenu(heading.group, heading.environmentIds);
-  const menuActions: MenuAction[] = [
-    ...(heading.depth > 0
-      ? [
-          {
-            id: GROUP_MENU_ACTION_IDS.pinSubgroup,
-            title:
-              heading.group.pinned === true
-                ? gt`Unpin sub-group from top`
-                : gt`Pin sub-group to top`,
-            image: heading.group.pinned === true ? "pin.slash" : "pin",
-            attributes: { disabled: !props.canEdit },
-          } satisfies MenuAction,
-        ]
-      : []),
-    ...priorityMenu.actions,
-    {
-      id: GROUP_MENU_ACTION_IDS.broadcast,
-      title: gt`Broadcast to active children`,
-      image: "megaphone",
-      attributes: { disabled: !props.canEdit },
-    },
-    {
-      id: GROUP_MENU_ACTION_IDS.edit,
-      title: gt`Edit group`,
-      image: "pencil",
-      attributes: { disabled: !props.canEdit },
-    },
-    {
-      id: GROUP_MENU_ACTION_IDS.ungroup,
-      title: gt`Ungroup threads`,
-      image: "list.bullet.indent",
-      attributes: { disabled: !props.canEdit, destructive: true },
-    },
-  ];
-  const onMenuAction = ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
-    if (nativeEvent.event === GROUP_MENU_ACTION_IDS.broadcast) {
-      const open = (environmentId: EnvironmentId) =>
-        navigation.navigate("HierarchyBroadcast", {
-          environmentId,
-          root: { kind: "group", groupId: heading.group.id },
-          title: heading.group.name,
-        });
-      const [first, ...others] = heading.environmentIds;
-      if (first && others.length === 0) open(first);
-      else {
-        const configs = appAtomRegistry.get(environmentServerConfigsAtom);
-        void Dialog.choose(
-          gt`Choose a machine`,
-          heading.environmentIds.map((id) => ({
-            text: configs.get(id)?.environment.label ?? id,
-            onPress: () => open(id),
-          })),
-        );
-      }
-      return;
-    }
-    if (nativeEvent.event === GROUP_MENU_ACTION_IDS.pinSubgroup) {
-      toggleSubgroupPin(heading.group, m);
-    }
-    if (nativeEvent.event.startsWith("group-priority:"))
-      return void priorityMenu.run(nativeEvent.event);
-    if (nativeEvent.event === GROUP_MENU_ACTION_IDS.edit)
-      navigation.navigate("ThreadGroupEdit", heading.group);
-    if (nativeEvent.event === GROUP_MENU_ACTION_IDS.ungroup) ungroupThreadGroup(heading.group, m);
-  };
-  const accessibilityLabel = [
-    heading.group.name,
-    gt`${plural(
-      { count: heading.count },
-      {
-        one: part`${{ shown: countLabel }} thread`,
-        other: part`${{ shown: countLabel }} threads`,
-      },
-    )}`,
-    ...(props.sharedWakeLabelText ? [props.sharedWakeLabelText] : []),
-    ...(heading.pullRequestCount > 0 ? [gt`Pull requests: ${{ count: pullRequestLabel }}`] : []),
-  ].join(", ");
-  const depthIndent = Math.min(heading.depth, THREAD_GROUP_MAX_DEPTH - 1) * 14;
-  return (
-    <View
-      className={cn(
-        "mt-1 flex-row items-center pr-1",
-        !sidebarPane && THREAD_LIST_GROUP_INSETS.headingClassName,
-      )}
-      style={{
-        marginLeft: THREAD_LIST_GROUP_INSETS.marginLeft + depthIndent,
-        ...(sidebarPane ? { paddingLeft: THREAD_LIST_SIDEBAR_ROW_STYLE.paddingHorizontal } : {}),
-      }}
-    >
-      {heading.group.icon && heading.group.icon.kind !== "emoji" ? (
-        <ThreadGroupTint
-          color={heading.group.icon.color}
-          heading
-          end={heading.collapsed && !heading.active}
-        />
-      ) : null}
-      <Menu
-        accessibilityLabel={accessibilityLabel}
-        actions={menuActions}
-        style={{ minWidth: 0, flex: 1 }}
-        onPressAction={onMenuAction}
-        shouldOpenOnLongPress
-      >
-        <Pressable
-          accessibilityHint={
-            heading.collapsed ? gt`Shows the group's threads.` : gt`Hides the group's threads.`
-          }
-          accessibilityLabel={accessibilityLabel}
-          accessibilityRole="button"
-          accessibilityState={{ expanded: !heading.collapsed }}
-          className="min-h-[44px] flex-row items-center gap-2 pr-1 android:min-h-[48px]"
-          onPress={() => props.onToggle(heading)}
-          style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
-        >
-          {/* As wide as a row's project icon, so the name starts where row titles do. */}
-          <View style={{ width: projectIconSize, alignItems: "flex-start" }}>
-            <SymbolView
-              name="chevron.down"
-              size={12}
-              tintColorClassName={mutedTint}
-              type="monochrome"
-              style={{ transform: [{ rotate: heading.collapsed ? "-90deg" : "0deg" }] }}
-            />
-          </View>
-          {heading.group.icon ? <ThreadGroupIcon icon={heading.group.icon} size={18} /> : null}
-          <Text
-            className={cn(
-              "min-w-0 flex-1 text-sm font-t3-medium",
-              heading.active && (sidebarPane ? "text-drawer-foreground" : "text-foreground"),
-            )}
-            style={heading.active ? undefined : { color: inactiveNameColor }}
-            numberOfLines={1}
-          >
-            {heading.group.name}
-          </Text>
-          {heading.depth > 0 && heading.group.pinned === true ? (
-            <SymbolView name="pin" size={11} tintColorClassName={mutedTint} type="monochrome" />
-          ) : null}
-          {heading.dot ? (
-            <View className={cn("h-1.5 w-1.5 rounded-full", FOLDER_DOT_CLASS_NAME[heading.dot])} />
-          ) : null}
-          {props.sharedWakeLabelText ? (
-            <View className="shrink-0 flex-row items-center gap-1">
-              <SymbolView
-                name="clock"
-                size={11}
-                tintColorClassName="accent-adaptive-sky-600-400"
-                type="monochrome"
-              />
-              <Text className="text-xs text-adaptive-sky-600-400" numberOfLines={1}>
-                {props.sharedWakeLabelText}
-              </Text>
-            </View>
-          ) : null}
-          {heading.pullRequestCount > 0 ? (
-            <View className="shrink-0 flex-row items-center gap-0.5">
-              <SymbolView
-                name={PullRequestGlyph.pullRequest}
-                size={11}
-                tintColorClassName={mutedTint}
-              />
-              <Text className={cn("text-xs tabular-nums", mutedText)}>{pullRequestLabel}</Text>
-            </View>
-          ) : null}
-          <Text className={cn("min-w-3 text-center text-xs tabular-nums", mutedText)}>
-            {countLabel}
-          </Text>
-        </Pressable>
-      </Menu>
-      <Menu
-        accessible
-        accessibilityLabel={gt`Group actions for ${{ name: heading.group.name }}`}
-        accessibilityRole="button"
-        actions={menuActions}
-        onPressAction={onMenuAction}
-      >
-        <View
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-          className="size-[44px] items-center justify-center android:size-[48px]"
-        >
-          <SymbolView name="ellipsis" size={14} tintColorClassName={mutedTint} type="monochrome" />
-        </View>
-      </Menu>
-    </View>
-  );
-});
 
 const ThreadListProjectFolderMoreRow = memo(function ThreadListProjectFolderMoreRow(props: {
   readonly folderKey: string;

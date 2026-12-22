@@ -752,6 +752,10 @@
       "types": "./src/state/coordinatorQueueItems.ts",
       "default": "./src/state/coordinatorQueueItems.ts"
     },
+    "./state/group-queues": {
+      "types": "./src/state/groupQueues.ts",
+      "default": "./src/state/groupQueues.ts"
+    },
     "./state/externalThreadImport": {
       "types": "./src/state/externalThreadImport.ts",
       "default": "./src/state/externalThreadImport.ts"
