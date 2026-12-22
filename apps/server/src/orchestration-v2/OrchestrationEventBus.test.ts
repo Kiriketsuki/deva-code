@@ -1707,14 +1707,41 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
     );
   };
 
-  it.effect.each(["peer", "parent", "user", "after prompt", "repeat", "archived"] as const)(
+  it.effect("leaves a refused launch to its existing failure callback", () =>
+    withBus(({ write, flush, wakes }) =>
+      Effect.gen(function* () {
+        yield* write(
+          turnItemUpdatedEvent("launch-error", {
+            ...runItem(launchRun, 2),
+            id: promptRefusalItemId(launchRun.id),
+            type: "error",
+            status: "failed",
+            title: "Provider error",
+            completedAt: at(2),
+            failure: makeProviderFailure({ message: "Launch refusal" }),
+          }),
+          ended(launchRun, 2, "failed"),
+        );
+        yield* flush;
+        assert.lengthOf(wakes(parentId), 1);
+        assert.notInclude(wakes(parentId)[0], "Launch refusal");
+      }),
+    ),
+  );
+
+  it.effect.each(["peer", "parent", "user", "after prompt", "repeat", "archived", "task"] as const)(
     "routes a refused prompt for %s",
     (scenario) =>
       withBus(({ write, flush, wakes }) =>
         Effect.gen(function* () {
           yield* write(ended(launchRun, 2));
           yield* flush;
-          const run = running("r2", 2, 3);
+          const run = running(
+            "r2",
+            2,
+            3,
+            scenario === "task" ? { delegatedTaskId: NodeId.make("task") } : {},
+          );
           const sender =
             scenario === "parent" ? fromParent : ({ sender: peerId, relation: "peer" } as const);
           const before = wakes(sender.sender).length;
@@ -1750,7 +1777,12 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
             yield* flush;
           }
           const notices = wakes(sender.sender).slice(before);
-          if (scenario === "user" || scenario === "after prompt" || scenario === "archived") {
+          if (
+            scenario === "user" ||
+            scenario === "after prompt" ||
+            scenario === "archived" ||
+            scenario === "task"
+          ) {
             assert.deepEqual(notices, []);
           } else {
             assert.lengthOf(notices, 1);

@@ -192,7 +192,16 @@ export const make = Effect.gen(function* () {
     const item = yield* projections.getTurnItem({ threadId, itemId: promptRefusalItemId(runId) });
     if (item?.type !== "error" || item.runId !== runId) return;
     const run = yield* projections.getRun(threadId, runId);
-    if (run?.userMessageId == null) return;
+    // As in sendCompletionNotice, launches and delegated tasks own their notifications.
+    if (run?.userMessageId == null || run.ordinal === 1 || run.delegatedTaskId !== undefined)
+      return;
+    const source = yield* projections.findThread(threadId);
+    if (
+      source === null ||
+      isProviderNativeSubagentThread(source) ||
+      (yield* continuationPending(run))
+    )
+      return;
     const message = (yield* projections.getMessagesById(threadId, [run.userMessageId])).get(
       run.userMessageId,
     );
