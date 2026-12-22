@@ -144,6 +144,7 @@ type McpTool = {
   readonly inputSchema?: Record<string, unknown>;
   readonly annotations?: { readonly readOnlyHint?: boolean };
   readonly outputSchema?: Record<string, unknown>;
+  readonly _meta?: Record<string, unknown>;
 };
 
 function env(name: string): string | undefined {
@@ -734,7 +735,10 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   const directTools = new Set(["orchestrator_capabilities", "delegate_task", "task_status"]);
   const ALIAS_PREFIX = "mcp__deva_code__";
   let deferOptionalTools = supportsExposure;
-  const isDeferred = (name: string) => deferOptionalTools && !directTools.has(name);
+  // The server marks the tools the thread's stored role lists up front, such as an Owner's queue tools.
+  const roleEager = new Set<string>();
+  const isDeferred = (name: string) =>
+    deferOptionalTools && !directTools.has(name) && !roleEager.has(name);
   // An alias follows its public tool: gone when --exclude-tools removed it,
   // off while a direct one is off.
   const followsPublicTool = (
@@ -812,6 +816,10 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       const signal = AbortSignal.timeout(10_000);
       await client.connect(signal);
       catalog = await client.listTools(signal);
+      roleEager.clear();
+      for (const tool of catalog) {
+        if (tool._meta?.["deva/roleEager"] === true) roleEager.add(tool.name);
+      }
       registerTools();
     })();
     started = attempt;
@@ -838,9 +846,12 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     // restores, while retaining deferred exposure for Pi's allowlist rules.
     // Pi still applies --tools/--exclude-tools to this active loadout.
     const eagerSchemas = ctx?.model?.api === "openai-completions";
+    // A restored tree may drop the role-eager tools, and search cannot find a direct tool.
     const required = [
       ...(hasToolSearch ? ["tool_search"] : []),
-      ...(eagerSchemas ? catalog.map((tool) => "mcp__deva-code__" + tool.name) : []),
+      ...(eagerSchemas
+        ? catalog.map((tool) => "mcp__deva-code__" + tool.name)
+        : [...roleEager].map((name) => "mcp__deva-code__" + name)),
     ];
     const current = pi.getActiveTools();
     const missing = required.filter((name) => !current.includes(name));

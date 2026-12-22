@@ -28,6 +28,8 @@ import {
   resolveEffectiveEnvironmentTemplate,
   resolveEffectiveEnvironmentTemplateId,
   resolveTemplateToolkitVisibility,
+  ROLE_EAGER_DEVA_TOOL_NAMES,
+  roleEagerDevaToolkits,
   suggestCustomTemplateId,
   toolkitForDevaTool,
 } from "./environmentTemplates.ts";
@@ -61,6 +63,16 @@ describe("environmentTemplates shared helpers", () => {
     expect(toolkitForDevaTool("html_preview")).toBe("html");
     expect(toolkitForDevaTool("send_to_user")).toBe("message");
     expect(toolkitForDevaTool("nonexistent_tool")).toBeUndefined();
+  });
+
+  it("lists the coordinator queue tools eagerly for owner and orch roles only", () => {
+    expect(roleEagerDevaToolkits("owner")).toEqual(["coordinatorQueues"]);
+    expect(roleEagerDevaToolkits("orch")).toEqual(["coordinatorQueues"]);
+    for (const role of ["none", "worker", "reviewer", "answerer"] as const) {
+      expect(roleEagerDevaToolkits(role)).toEqual([]);
+    }
+    expect(roleEagerDevaToolkits(undefined)).toEqual([]);
+    expect(ROLE_EAGER_DEVA_TOOL_NAMES).toEqual(["deva_wait", "deva_needs_you", "deva_decision"]);
   });
 
   it("resolves effective template ID precedence: thread -> project -> server -> default", () => {

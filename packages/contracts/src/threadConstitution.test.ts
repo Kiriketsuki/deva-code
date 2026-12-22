@@ -2,6 +2,7 @@ import { describe, it, expect } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import {
+  COORDINATOR_USER_QUEUE_RULE,
   GOVERNANCE_ROLE_DEFAULT_PROMPTS,
   GOVERNANCE_ROLE_IDS,
   OrchestrationV2AppThread,
@@ -271,6 +272,37 @@ describe("thread constitution rendering", () => {
     expect(rendered.authorityHeader).toContain("Merge: denied");
     expect(rendered.text).toContain(GOVERNANCE_ROLE_DEFAULT_PROMPTS.worker);
     expect(rendered.text).toContain("Stay on the branch you were given.");
+  });
+
+  it("renders the user queue rule in Role Instructions for owner and orch only", () => {
+    for (const threadRole of ["owner", "orch"] as const) {
+      for (const promptSnapshot of ["", GOVERNANCE_ROLE_DEFAULT_PROMPTS[threadRole], "Custom."]) {
+        const rendered = renderThreadConstitutionPrompt(content({ threadRole, promptSnapshot }));
+        const instructions = rendered.text.slice(rendered.text.indexOf("## Role Instructions"));
+        expect(
+          instructions.startsWith(`## Role Instructions\n\n${COORDINATOR_USER_QUEUE_RULE}`),
+        ).toBe(true);
+        expect(instructions).toContain(promptSnapshot);
+      }
+    }
+    expect(COORDINATOR_USER_QUEUE_RULE).toMatch(/deva_needs_you, never in plain text/);
+    expect(COORDINATOR_USER_QUEUE_RULE).toMatch(/open wait with deva_wait/);
+    expect(COORDINATOR_USER_QUEUE_RULE).toMatch(/each decision with deva_decision/);
+    expect(COORDINATOR_USER_QUEUE_RULE).toMatch(/no status footer/);
+    for (const threadRole of ["worker", "reviewer", "answerer"] as const) {
+      const rendered = renderThreadConstitutionPrompt(
+        content({ threadRole, promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS[threadRole] }),
+      );
+      expect(rendered.text).not.toContain(COORDINATOR_USER_QUEUE_RULE);
+    }
+  });
+
+  it("keeps the user queue rule when a long THREAD.md is truncated", () => {
+    const rendered = renderThreadConstitutionPrompt(
+      content({ threadRole: "owner", threadDoc: "Rule line.\n".repeat(3_000) }),
+    );
+    expect(rendered.truncated).toBe(true);
+    expect(rendered.text).toContain(COORDINATOR_USER_QUEUE_RULE);
   });
 
   it("names custom roles and applies their deny list in the header", () => {

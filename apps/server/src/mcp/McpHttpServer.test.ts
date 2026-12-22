@@ -10,7 +10,9 @@ import {
   ProviderInstanceId,
   ProviderInteractionMode,
   RuntimeMode,
+  ThreadConstitution,
   ThreadId,
+  type GovernanceRoleId,
 } from "@deva/contracts";
 import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
 import * as SourceControlRateLimit from "@deva/source-control-core/server/SourceControlRateLimit";
@@ -37,6 +39,7 @@ import * as GitManager from "../git/GitManager.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as ServerHttp from "../http.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ThreadConstitutionService from "../orchestration-v2/ThreadConstitutionService.ts";
 import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
@@ -71,6 +74,8 @@ const layerEnvironment = Layer.succeed(ServerEnvironment.ServerEnvironment, {
   getEnvironmentId: Effect.succeed(environmentDescriptor.environmentId),
   getDescriptor: Effect.succeed(environmentDescriptor),
 });
+const decodeThreadConstitution = Schema.decodeSync(ThreadConstitution);
+
 const layerSessionRegistry = McpSessionRegistry.layer.pipe(
   Layer.provide(layerEnvironment),
   Layer.provide(NodeCrypto.layer),
@@ -1632,6 +1637,191 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         "oversized_budget_tool",
         "small_budget_tool",
       ]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("lists the coordinator queue tools up front to owner and orch threads only", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const registryContext = yield* Layer.build(layerSessionRegistry);
+      const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
+      const roles: Record<string, GovernanceRoleId> = {
+        "thread-owner": "owner",
+        "thread-orch": "orch",
+        "thread-worker": "worker",
+      };
+      const constitutionOf = (threadId: ThreadId) =>
+        decodeThreadConstitution({
+          threadId,
+          threadRole: roles[threadId] ?? "none",
+          stakeholders: [],
+          mainMergeGrant: null,
+          promptSnapshot: "",
+          promptRevision: 0,
+          promptSourceHash: "",
+          threadDoc: "",
+          revision: 0,
+          updatedAt: "2026-12-22T00:00:00.000Z",
+        });
+      const layerConstitutions = Layer.succeed(
+        ThreadConstitutionService.ThreadConstitutionService,
+        ThreadConstitutionService.ThreadConstitutionService.of({
+          get: (threadId: ThreadId) => Effect.succeed(constitutionOf(threadId)),
+        } as unknown as ThreadConstitutionService.ThreadConstitutionService["Service"]),
+      );
+      const tokenOf = (threadId: string) =>
+        registry
+          .issue({
+            threadId: ThreadId.make(threadId),
+            providerInstanceId: ProviderInstanceId.make("copilot"),
+            capabilities: new Set(["orchestration"]),
+          })
+          .pipe(Effect.map((issued) => issued.config.authorizationHeader.slice("Bearer ".length)));
+      const tool = (name: string) =>
+        Tool.make(name, {
+          description: `${name} tool.`,
+          success: Schema.Struct({ ok: Schema.Boolean }),
+          failure: OrchestratorMcpFailure,
+          failureMode: "return",
+        });
+      const QueueToolkit = Toolkit.make(
+        tool("delegate_task"),
+        tool("deva_thread_wait"),
+        tool("deva_needs_you"),
+        tool("deva_wait"),
+        tool("deva_decision"),
+        tool("deva_schedule"),
+      );
+      const reads = McpToolAccess.reads(() => Effect.succeed({ ok: true }));
+      const supportContext = yield* Layer.build(makeLayerMcpSupport("t3-mcp-role-eager-test-"));
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        Layer.mergeAll(
+          McpHttpServer.toolkitRegistration(
+            QueueToolkit,
+            McpToolAccess.toLayer(QueueToolkit, {
+              delegate_task: reads,
+              deva_thread_wait: reads,
+              deva_needs_you: reads,
+              deva_wait: reads,
+              deva_decision: reads,
+              deva_schedule: reads,
+            }),
+          ),
+          McpHttpServer.layerToolSearch,
+        ),
+      ).pipe(
+        Layer.provide(layerLiveThreadShell),
+        // Outranks the support context's own constitution service.
+        Layer.provide(layerConstitutions),
+        Layer.provide(Layer.succeedContext(supportContext)),
+        Layer.provide(Layer.succeedContext(registryContext)),
+        Layer.provide(McpProviderSessions.layer),
+      );
+      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      type Listed = { readonly name: string; readonly _meta?: Record<string, unknown> };
+      /** The tools one session lists, with their `_meta`, for a thread and its client headers. */
+      const listFor = (threadId: string, extraHeaders: Record<string, string> = {}) =>
+        Effect.gen(function* () {
+          const headers = {
+            accept: "application/json, text/event-stream",
+            authorization: `Bearer ${yield* tokenOf(threadId)}`,
+            ...extraHeaders,
+          };
+          const initialize = yield* httpClient.post("/mcp", {
+            headers,
+            body: HttpBody.text(
+              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+              "application/json",
+            ),
+          });
+          const listed = (yield* httpClient
+            .post("/mcp", {
+              headers: {
+                ...headers,
+                "mcp-session-id": initialize.headers["mcp-session-id"]!,
+                "mcp-protocol-version": "2025-06-18",
+              },
+              body: HttpBody.text(
+                `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
+                "application/json",
+              ),
+            })
+            .pipe(Effect.flatMap((response) => response.json))) as {
+            readonly result: { readonly tools: ReadonlyArray<Listed> };
+          };
+          return listed.result.tools.toSorted((a, b) => a.name.localeCompare(b.name));
+        });
+      const names = (tools: ReadonlyArray<Listed>) => tools.map((listed) => listed.name);
+      const eager = (tools: ReadonlyArray<Listed>) =>
+        tools
+          .filter((listed) => listed._meta?.["anthropic/alwaysLoad"] === true)
+          .map((listed) => listed.name);
+      const queues = ["deva_decision", "deva_needs_you", "deva_wait"];
+
+      for (const thread of ["thread-owner", "thread-orch"]) {
+        // Claude Code and other clients that list everything: the queue tools load up front.
+        const plain = yield* listFor(thread);
+        expect(eager(plain)).toEqual(queues);
+        expect(
+          plain.find((listed) => listed.name === "deva_needs_you")?._meta?.["deva/roleEager"],
+        ).toBe(true);
+        // Server-side deferring clients (Copilot, Antigravity) list them before a search.
+        expect(names(yield* listFor(thread, { "t3-tool-exposure": "deferred" }))).toEqual([
+          "delegate_task",
+          ...queues,
+          "tool_search",
+        ]);
+        expect(names(yield* listFor(thread, { "t3-tool-exposure": "deferred-proxy" }))).toEqual([
+          "delegate_task",
+          ...queues,
+          "tool_call",
+          "tool_search",
+        ]);
+        // Codex's direct-only registration carries them next to its direct pair.
+        expect(names(yield* listFor(thread, { "t3-direct-tools": "1" }))).toEqual([
+          "delegate_task",
+          "deva_decision",
+          "deva_needs_you",
+          "deva_thread_wait",
+          "deva_wait",
+        ]);
+      }
+
+      // Every role finds the queue tools by search, so the search text names them.
+      const search = (yield* listFor("thread-worker", { "t3-tool-exposure": "deferred" })).find(
+        (listed) => listed.name === "tool_search",
+      ) as { readonly description?: string } | undefined;
+      for (const name of queues) expect(search?.description).toContain(name);
+
+      for (const thread of ["thread-worker", "thread-none"]) {
+        const plain = yield* listFor(thread);
+        expect(eager(plain)).toEqual([]);
+        expect(names(plain)).toEqual([
+          "delegate_task",
+          "deva_decision",
+          "deva_needs_you",
+          "deva_schedule",
+          "deva_thread_wait",
+          "deva_wait",
+        ]);
+        expect(names(yield* listFor(thread, { "t3-tool-exposure": "deferred" }))).toEqual([
+          "delegate_task",
+          "tool_search",
+        ]);
+        expect(names(yield* listFor(thread, { "t3-tool-exposure": "deferred-proxy" }))).toEqual([
+          "delegate_task",
+          "tool_call",
+          "tool_search",
+        ]);
+        expect(names(yield* listFor(thread, { "t3-direct-tools": "1" }))).toEqual([
+          "delegate_task",
+          "deva_thread_wait",
+        ]);
+      }
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

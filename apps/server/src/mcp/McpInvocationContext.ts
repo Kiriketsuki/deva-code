@@ -204,6 +204,8 @@ export interface McpInvocationScope {
   readonly templateId?: EnvironmentTemplateId | undefined;
   /** Resolved Deva MCP toolkit visibility for the calling thread session. */
   readonly toolkitVisibility?: Readonly<Record<DevaToolkitId, DevaToolkitVisibility>> | undefined;
+  /** On a `tools/list` request: toolkits the thread lists before any search, from its stored role. */
+  readonly roleEagerToolkits?: ReadonlySet<DevaToolkitId> | undefined;
 }
 
 /**

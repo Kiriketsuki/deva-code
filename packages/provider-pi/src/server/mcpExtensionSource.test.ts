@@ -352,6 +352,41 @@ describe("Pi MCP tool exposure", () => {
     assert.equal(bridge.requests.at(-1)?.method, "tools/call");
   });
 
+  it("keeps the tools the server marks role-eager direct", async () => {
+    const bridge = await loadMcpBridge({
+      modern: true,
+      toolSearchAvailable: true,
+      activatesOnRegistration: true,
+      extraTools: [
+        {
+          name: "deva_needs_you",
+          description: "Ask the user.",
+          _meta: { "anthropic/alwaysLoad": true, "deva/roleEager": true },
+        },
+        // Claude Code's own up-front marker alone does not change Pi's loadout.
+        {
+          name: "send_to_user",
+          description: "Show a message.",
+          _meta: { "anthropic/alwaysLoad": true },
+        },
+      ],
+    });
+    await bridge.handlers.get("session_start")!({ systemPrompt: "" }, discoveryContext);
+    const exposureOf = (name: string) =>
+      bridge.tools.find((tool) => tool.name === `mcp__deva-code__${name}`)?.exposure;
+    assert.equal(exposureOf("deva_needs_you"), "direct");
+    assert.equal(exposureOf("send_to_user"), "deferred");
+    assert.equal(exposureOf("preview_snapshot"), "deferred");
+    // Search cannot find a direct tool, so a restored tree gets it back.
+    bridge.restoreActiveTools(["read"]);
+    await bridge.handlers.get("session_tree")!({ systemPrompt: "" }, discoveryContext);
+    assert.includeMembers(bridge.getActiveTools(), [
+      "tool_search",
+      "mcp__deva-code__deva_needs_you",
+    ]);
+    assert.notInclude(bridge.getActiveTools(), "mcp__deva-code__send_to_user");
+  });
+
   it("restores gateway declarations after model switches and older tree loadouts without excluded tools", async () => {
     const bridge = await loadMcpBridge({
       modern: true,

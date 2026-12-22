@@ -279,6 +279,31 @@ const childCase: McpToolUseCase = {
 
 const decodeCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
 
+it("loads an Owner's or Orch's queue tools up front and keeps them deferred for others", () => {
+  const queues = [
+    "mcp__deva-code__deva_needs_you",
+    "mcp__deva-code__deva_wait",
+    "mcp__deva-code__deva_decision",
+  ];
+  const deferredOf = (base: ReturnType<typeof buildBase>) =>
+    String(base.system[2]?.text).split("Load them first:\n")[1]?.split("\n\n")[0]?.split("\n") ??
+    [];
+  const plain = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+  assert.includeMembers(deferredOf(plain), queues);
+  for (const coordinatorRole of ["owner", "orch"] as const) {
+    const coordinator = buildBase(template, {
+      model: "claude-sonnet-5-5",
+      keepUserInstructions: false,
+      coordinatorRole,
+    });
+    for (const name of queues) assert.notInclude(deferredOf(coordinator), name);
+    assert.includeMembers(
+      coordinator.nativeTools.map((tool) => tool.name),
+      queues,
+    );
+  }
+});
+
 it("rebuilds the template from this checkout and sends a child T3's task prompt", () => {
   const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
   const system = base.system.map((block) => String(block.text));

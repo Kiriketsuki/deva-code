@@ -1,4 +1,5 @@
 import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
+import { ROLE_EAGER_DEVA_TOOL_NAMES } from "@deva/shared/environmentTemplates";
 import {
   recordCodexSteers,
   type CodexSteerState,
@@ -1854,6 +1855,8 @@ const CODEX_T3_MCP_SERVERS: ReadonlySet<string> = new Set([
   CODEX_T3_DIRECT_MCP_SERVER,
 ]);
 const CODEX_DIRECT_ONLY_T3_TOOLS = [...McpProviderSession.CODEX_DIRECT_ONLY_T3_TOOLS];
+// The server lists these on the direct registration only to a thread whose stored role is Owner or Orch.
+const CODEX_DIRECT_T3_TOOLS = [...CODEX_DIRECT_ONLY_T3_TOOLS, ...ROLE_EAGER_DEVA_TOOL_NAMES];
 
 interface CodexMcpServerNames {
   /** The stdio servers, the ones Codex starts per thread. */
@@ -1943,7 +1946,7 @@ export function codexThreadRuntimeParams(input: {
               ...t3Server.http_headers,
               [McpProviderSession.MCP_DIRECT_TOOLS_HEADER]: "1",
             },
-            enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+            enabled_tools: CODEX_DIRECT_T3_TOOLS,
             omit_tools_from: ["code_mode", "deferred"],
           },
         };
