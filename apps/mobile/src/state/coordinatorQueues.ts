@@ -2,6 +2,7 @@ import {
   createCoordinatorQueuesEnvironmentAtoms,
   createCoordinatorQueuesGlobalAtoms,
 } from "@deva/client-runtime/state/coordinator-queues";
+import { createGroupQueueAtoms } from "@deva/client-runtime/state/group-queues";
 import { resolveThreadHierarchy } from "@deva/client-runtime/state/thread-topology";
 import { Atom } from "effect/reactivity";
 
@@ -31,7 +32,14 @@ export const openQuestionCountsAtom = makeOpenQuestionCountsAtom(
   hierarchyAtom,
 ).pipe(Atom.withLabel("mobile-open-question-counts"));
 
+const groupQueues = createGroupQueueAtoms({
+  threadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
+  snapshotsAtom: coordinatorQueuesGlobal.globalSnapshotsAtom,
+});
+export const groupQueueCountsAtom = groupQueues.countsAtom;
+
 export const queueViewAtom = createQueueViewAtom({
+  groupMembershipAtom: groupQueues.membershipAtom,
   listedEnvironmentIdsAtom: coordinatorQueuesGlobal.listedEnvironmentIdsAtom,
   globalSnapshotAtom: coordinatorQueuesEnvironment.globalSnapshotAtom,
   threadSnapshotAtom: coordinatorQueuesEnvironment.threadSnapshotAtom,

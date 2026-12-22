@@ -6,7 +6,7 @@ import {
   type ScopedCoordinatorNeedsYouItem,
   type ScopedCoordinatorWaitItem,
 } from "@deva/client-runtime/state/coordinator-queue-items";
-import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@deva/contracts";
+import type { EnvironmentId, ScopedThreadRef, ThreadGroup, ThreadId } from "@deva/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { LegendList } from "@legendapp/list/react-native";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -49,6 +49,8 @@ type QueuesRouteParams = {
   /** Both set for the queues of one thread, else every thread. */
   readonly environmentId?: EnvironmentId;
   readonly threadId?: ThreadId;
+  /** Set for the queues of one thread group and its subgroups. */
+  readonly group?: Pick<ThreadGroup, "id" | "name">;
 };
 
 type QueueRow =
@@ -79,15 +81,16 @@ function QueueScrollView(props: ComponentProps<typeof KeyboardAwareScrollView>) 
 }
 
 export function QueuesScreen({ route }: StaticScreenProps<QueuesRouteParams>) {
-  const { section, environmentId, threadId } = route.params;
+  const { section, environmentId, threadId, group } = route.params;
   const thread = environmentId && threadId ? { environmentId, threadId } : null;
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <QueueNoticeProvider>
         <Queues
-          key={JSON.stringify([section, environmentId, threadId])}
+          key={JSON.stringify([section, environmentId, threadId, group?.id])}
           initialSection={section}
           thread={thread}
+          group={group ?? null}
         />
       </QueueNoticeProvider>
     </View>
@@ -199,8 +202,9 @@ function EmptyQueue(props: {
 function Queues(props: {
   readonly initialSection: CoordinatorQueuesTab;
   readonly thread: ScopedThreadRef | null;
+  readonly group: Pick<ThreadGroup, "id" | "name"> | null;
 }) {
-  const { thread } = props;
+  const { thread, group } = props;
   const gt = useGT();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
@@ -209,7 +213,9 @@ function Queues(props: {
   const [section, setSection] = useState(props.initialSection);
   const [showResolved, setShowResolved] = useState(false);
   const [drafts, setDrafts] = useState<DecisionDrafts>(() => new Map());
-  const { snapshots, loaded, failed } = useAtomValue(queueViewAtom(thread, showResolved));
+  const { snapshots, loaded, failed } = useAtomValue(
+    queueViewAtom(thread, showResolved, group?.id ?? null),
+  );
   const environments = useWorkspaceEnvironments().filter(
     (environment) => thread === null || environment.environmentId === thread.environmentId,
   );
@@ -343,7 +349,12 @@ function Queues(props: {
 
   return (
     <>
-      <SheetHeader title={gt`Coordinator queues`} actions={actions} onClose={onClose} />
+      <SheetHeader
+        title={gt`Coordinator queues`}
+        {...(group ? { subtitle: group.name } : {})}
+        actions={actions}
+        onClose={onClose}
+      />
       <ScreenContent>
         <LegendList
           key={section}

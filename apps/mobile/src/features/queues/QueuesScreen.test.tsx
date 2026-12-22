@@ -14,6 +14,7 @@ import {
   type SupervisorConnectionState,
 } from "@deva/client-runtime/connection";
 import type { EnvironmentCatalogState } from "@deva/client-runtime/state/connections";
+import type { ThreadGroupMembership } from "@deva/client-runtime/state/group-queues";
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -109,12 +110,19 @@ vi.mock("../../components/ui/ScreenContent", () => ({
   ScreenContent: ({ children }: Children) => <div>{children}</div>,
 }));
 vi.mock("../../components/ui/SheetHeader", () => ({
-  SheetHeader: (props: { actions: { accessibilityLabel: string; onPress: () => void }[] }) =>
-    props.actions.map((action) => (
-      <button key="action" type="button" onClick={action.onPress}>
-        {action.accessibilityLabel}
-      </button>
-    )),
+  SheetHeader: (props: {
+    subtitle?: string;
+    actions: { accessibilityLabel: string; onPress: () => void }[];
+  }) => (
+    <>
+      {props.subtitle ? <h1>{props.subtitle}</h1> : null}
+      {props.actions.map((action) => (
+        <button key="action" type="button" onClick={action.onPress}>
+          {action.accessibilityLabel}
+        </button>
+      ))}
+    </>
+  ),
 }));
 vi.mock("../../components/ui/Notice", () => ({
   Notice: ({ message }: { message: string }) => <p>{message}</p>,
@@ -185,6 +193,7 @@ vi.mock("../../state/coordinatorQueues", async () => {
     coordinatorQueuesGlobal,
     queueViewAtom: createQueueViewAtom({
       listedEnvironmentIdsAtom: coordinatorQueuesGlobal.listedEnvironmentIdsAtom,
+      groupMembershipAtom: Atom.make((get) => get(groupMembership)),
       globalSnapshotAtom,
       threadSnapshotAtom,
     }),
@@ -243,6 +252,7 @@ const queries = Atom.family((_key: string) =>
 );
 const query = (id: EnvironmentId, name: Query) => queries(`${id}:${name}`);
 const permission = Atom.make(true);
+const groupMembership = Atom.make<ThreadGroupMembership>(new Map());
 const updatedAt = "2026-12-18T10:00:00.000Z";
 const question = {
   id: "question",
@@ -946,4 +956,33 @@ it("keeps an answer and a resolved wait exclusive through close and reopen", asy
   expect(screen.button("Dismiss")?.disabled).toBe(true);
   await replyToAnswer(Effect.fail(down));
   expect(screen.button("Send answers")?.disabled).toBe(false);
+});
+
+it("lists only the items of one group, with and without resolved items", async () => {
+  const inGroup = { ...question, title: "In the group" };
+  const outside = {
+    ...question,
+    id: "outside",
+    threadId: ThreadId.make("outside"),
+    title: "Outside",
+  } as CoordinatorNeedsYouItem;
+  const resolved = { ...inGroup, id: "resolved", title: "Answered", status: "resolved" };
+  using screen = setup({
+    needsYou: [inGroup, outside, resolved as CoordinatorNeedsYouItem],
+    waits: [wait, { ...wait, id: "other-wait", threadId: outside.threadId } as CoordinatorWaitItem],
+  });
+  screen.registry.set(groupMembership, new Map([["env:thread", ["parent", "child"]]]));
+  await screen.render(
+    <QueuesScreen
+      route={{ params: { section: "needs-you", group: { id: "parent", name: "Mobile" } } } as never}
+    />,
+  );
+  expect(screen.container.querySelector("h1")?.textContent).toBe("Mobile");
+  expect(screen.button("Needs You, 1")).toBeDefined();
+  expect(screen.button("Waiting For, 1")).toBeDefined();
+  expect(screen.text()).toContain("In the group");
+  expect(screen.text()).not.toContain("Outside");
+  await screen.press("Show resolved");
+  expect(screen.text()).toContain("Answered");
+  expect(screen.text()).not.toContain("Outside");
 });

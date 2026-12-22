@@ -1,4 +1,8 @@
 import type { CoordinatorQueuesEnvironmentSnapshot } from "@deva/client-runtime/state/coordinator-queues";
+import {
+  groupQueueSnapshots,
+  type ThreadGroupMembership,
+} from "@deva/client-runtime/state/group-queues";
 import type {
   CoordinatorQueueSnapshot,
   EnvironmentId,
@@ -18,9 +22,10 @@ export interface QueueView {
 type SnapshotAtom = Atom.Atom<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, unknown>>;
 type SnapshotOptions = { readonly includeResolved?: boolean };
 
-/** The queues of every listed host, or of one thread, for one setting of Show resolved. */
+/** The queues of every listed host, of one thread or of one group, for one setting of Show resolved. */
 export function createQueueViewAtom(input: {
   readonly listedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
+  readonly groupMembershipAtom: Atom.Atom<ThreadGroupMembership>;
   readonly globalSnapshotAtom: (
     environmentId: EnvironmentId,
     options?: SnapshotOptions,
@@ -32,8 +37,9 @@ export function createQueueViewAtom(input: {
   ) => SnapshotAtom;
 }) {
   const family = Atom.family((key: string) => {
-    const { thread, includeResolved } = JSON.parse(key) as {
+    const { thread, groupId, includeResolved } = JSON.parse(key) as {
       readonly thread: ScopedThreadRef | null;
+      readonly groupId: string | null;
       readonly includeResolved: boolean;
     };
     const query = (environmentId: EnvironmentId, resolved: boolean) => {
@@ -58,13 +64,25 @@ export function createQueueViewAtom(input: {
         }
         if (snapshot !== null) snapshots.push({ environmentId, snapshot });
       }
-      return { snapshots, loaded, failed };
+      return {
+        snapshots:
+          groupId === null
+            ? snapshots
+            : groupQueueSnapshots(snapshots, get(input.groupMembershipAtom), groupId),
+        loaded,
+        failed,
+      };
     }).pipe(Atom.withLabel(`mobile-queue-view:${key}`));
   });
-  return (thread: ScopedThreadRef | null, includeResolved: boolean) =>
+  return (
+    thread: ScopedThreadRef | null,
+    includeResolved: boolean,
+    groupId: string | null = null,
+  ) =>
     family(
       JSON.stringify({
         thread: thread && { environmentId: thread.environmentId, threadId: thread.threadId },
+        groupId,
         includeResolved,
       }),
     );
