@@ -19,11 +19,15 @@ const native =
     ? requireOptionalNativeModule<AndroidAgentNotifications>("T3AgentNotifications")
     : null;
 
+function stopBackgroundAlerts() {
+  return native?.stopBackgroundAlerts?.();
+}
+
 export function androidBackgroundAlerts(channel: string, title: string) {
   return {
     running: () => native?.backgroundAlertsRunning?.() ?? false,
     start: async () => (await native?.startBackgroundAlerts?.(channel, title)) ?? false,
-    stop: () => native?.stopBackgroundAlerts?.(),
+    stop: stopBackgroundAlerts,
   };
 }
 

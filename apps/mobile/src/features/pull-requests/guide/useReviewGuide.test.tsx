@@ -9,6 +9,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({
+  active: true,
   enabled: true,
   generate: vi.fn(),
   query: {
@@ -24,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
+vi.mock("../../../lib/appState", () => ({ useScreenPollingEnabled: () => mocks.active }));
 vi.mock("@react-navigation/native", async () => {
   const { createRequire } = await import("node:module");
   const { realpathSync } = await import("node:fs");
@@ -90,6 +92,7 @@ function createNavigation() {
 
 function setup() {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  mocks.active = true;
   mocks.enabled = true;
   mocks.generate = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
   mocks.query = { data: null, isPending: false, error: null, refresh: vi.fn() };
@@ -137,6 +140,21 @@ function setup() {
     },
   };
 }
+
+it("stops refreshing a running guide while the app is in the background", () => {
+  vi.useFakeTimers();
+  using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
+  using screen = setup();
+  mocks.query.data = { run: { _tag: "Running" } };
+  screen.render();
+  mocks.active = false;
+  screen.render();
+  act(() => vi.advanceTimersByTime(10_000));
+  expect(mocks.query.refresh).toHaveBeenCalledTimes(1);
+  mocks.active = true;
+  screen.render();
+  expect(mocks.query.refresh).toHaveBeenCalledTimes(2);
+});
 
 it("preserves the polling deadline across rerenders and stops polling on blur or completion", () => {
   vi.useFakeTimers();

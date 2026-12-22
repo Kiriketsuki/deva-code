@@ -18,7 +18,7 @@ class T3AgentNotificationsModule : Module() {
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("stopBackgroundAlerts") {
-      BackgroundAlertsService.stop(appContext.reactContext)
+      BackgroundAlertsService.stop()
     }.runOnQueue(Queues.MAIN)
 
     Function("backgroundAlertsRunning") { BackgroundAlertsService.running }

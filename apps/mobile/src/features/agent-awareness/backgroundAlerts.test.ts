@@ -5,6 +5,7 @@ const ready = {
   android: true,
   enabled: undefined,
   granted: true,
+  channel: null,
   hasMachine: true,
   active: true,
   running: false,
@@ -23,6 +24,7 @@ describe("background alerts", () => {
   it.each([
     [{ enabled: false }, "off"],
     [{ granted: false }, "permission"],
+    [{ channel: "blocked" }, "channel"],
     [{ hasMachine: false }, "machine"],
   ] as const)("stops when a condition ends in the background %o", (change, status) => {
     expect(backgroundAlertsPlan({ ...ready, ...change, running: true, active: false })).toEqual({
@@ -30,6 +32,15 @@ describe("background alerts", () => {
       status,
     });
     expect(backgroundAlertsPlan({ ...ready, ...change }).action).toBe("stop");
+  });
+
+  it("allows an absent channel and resumes after Android restores a blocked one", async () => {
+    const native = { start: vi.fn(async () => true), stop: vi.fn(), running: () => false };
+    expect(await syncBackgroundAlerts(ready, native)).toBe("running");
+    expect(await syncBackgroundAlerts({ ...ready, channel: "blocked" }, native)).toBe("channel");
+    expect(native.stop).toHaveBeenCalledOnce();
+    expect(await syncBackgroundAlerts({ ...ready, channel: "enabled" }, native)).toBe("running");
+    expect(native.start).toHaveBeenCalledTimes(2);
   });
 
   it("does not touch the native module on iOS", async () => {

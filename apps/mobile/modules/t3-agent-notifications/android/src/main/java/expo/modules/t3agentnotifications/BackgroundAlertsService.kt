@@ -82,10 +82,17 @@ class BackgroundAlertsService : Service() {
   }
 
   override fun onDestroy() {
-    if (instance === this) instance = null
+    if (instance === this) {
+      instance = null
+      detach()
+    }
+    finishTask()
+    super.onDestroy()
+  }
+
+  private fun finishTask() {
     task?.let { (tasks, id) -> tasks.finishTask(id) }
     task = null
-    super.onDestroy()
   }
 
   companion object {
@@ -93,6 +100,8 @@ class BackgroundAlertsService : Service() {
     private const val CHANNEL = "background-alerts"
 
     @Volatile private var instance: BackgroundAlertsService? = null
+    private var owner: ReactApplication? = null
+    private val beforeDestroy: () -> Unit = { stop() }
     private var request = 0
     private val pending = mutableListOf<Promise>()
 
@@ -101,13 +110,18 @@ class BackgroundAlertsService : Service() {
     // Serialize starts with stop on the main queue. A queued intent from before an off/on
     // switch must not own the next request or leave a task alive.
     fun start(context: Context?, channel: String, title: String, promise: Promise) {
-      val react = context as? ReactContext
-      if (react == null || react.lifecycleState != LifecycleState.RESUMED) {
-        promise.resolve(false)
+      val react = (context as? ReactContext)?.takeIf { it.lifecycleState == LifecycleState.RESUMED }
+      val app = react?.applicationContext as? ReactApplication
+      val host = app?.reactHost?.takeIf { it.currentReactContext === react }
+      if (running || react == null || host == null) {
+        promise.resolve(running)
         return
       }
       pending.add(promise)
       if (pending.size > 1) return
+      // Both reload and shutdown invoke this listener on the UI thread before ReactContext.destroy.
+      owner = app
+      host.addBeforeDestroyListener(beforeDestroy)
       val intent = Intent(react, BackgroundAlertsService::class.java)
         .putExtra("request", ++request)
         .putExtra("channel", channel)
@@ -122,15 +136,22 @@ class BackgroundAlertsService : Service() {
       }
     }
 
-    fun stop(context: Context?) {
-      if (!running && pending.isEmpty()) return
+    fun stop() {
+      val context = instance ?: (owner as? Context) ?: return
       request++
-      complete(false)
+      instance?.finishTask()
       instance = null
-      context?.stopService(Intent(context, BackgroundAlertsService::class.java))
+      complete(false)
+      context.stopService(Intent(context, BackgroundAlertsService::class.java))
+    }
+
+    private fun detach() {
+      owner?.reactHost?.removeBeforeDestroyListener(beforeDestroy)
+      owner = null
     }
 
     private fun complete(started: Boolean) {
+      if (!started) detach()
       pending.forEach { it.resolve(started) }
       pending.clear()
     }

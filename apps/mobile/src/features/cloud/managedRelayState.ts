@@ -14,6 +14,7 @@ import type { EnvironmentId } from "@deva/contracts";
 import type { RelayClientEnvironmentRecord, RelayHostRequest } from "@deva/contracts/relay";
 import { AsyncResult, Atom } from "effect/reactivity";
 
+import { useScreenPollingEnabled } from "../../lib/appState";
 import * as Runtime from "../../lib/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { relayEnvironmentDiscovery } from "../../state/relay";
@@ -88,9 +89,11 @@ const EMPTY_HOST_REQUESTS_ATOM = Atom.make(
 /** Pending and approved machine requests. Polls while a component reads it. */
 export function useManagedRelayHostRequests() {
   const accountId = useAtomValue(managedRelaySessionAtom)?.accountId ?? null;
-  const atom = accountId
-    ? managedRelayQueryManager.hostRequestsAtom(accountId)
-    : EMPTY_HOST_REQUESTS_ATOM;
+  const active = useScreenPollingEnabled();
+  const atom =
+    active && accountId
+      ? managedRelayQueryManager.hostRequestsAtom(accountId)
+      : EMPTY_HOST_REQUESTS_ATOM;
   const snapshot = readManagedRelaySnapshotState(useAtomValue(atom));
   const refresh = () => {
     if (accountId) managedRelayQueryManager.refreshHostRequests(appAtomRegistry, accountId);

@@ -4,6 +4,7 @@ import {
   resolvePullRequestDetailChecks,
 } from "@deva/client-runtime/pull-request-checks";
 import type { PullRequestDetail } from "@deva/contracts";
+import { useScreenPollingEnabled } from "../../lib/appState";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { composerPullRequests } from "../../state/pull-requests";
 import { useEnvironmentQuery } from "../../state/query";
@@ -18,6 +19,7 @@ export function usePullRequestLiveChecks(
   params: PullRequestParams,
   detail: PullRequestDetail | null,
 ): PullRequestDetail | null {
+  const active = useScreenPollingEnabled();
   const target = pullRequestTarget(params);
   const connected = usePullRequestConnected(target.environmentId);
   const supported =
@@ -34,7 +36,7 @@ export function usePullRequestLiveChecks(
   const intervalMs = pullRequestChecksRefreshIntervalMs(live?.checks ?? []);
   const { refresh } = checks;
   useFocusEffect(() => {
-    if (!enabled) return;
+    if (!active || !enabled) return;
     const timer = setInterval(refresh, intervalMs);
     return () => clearInterval(timer);
   });

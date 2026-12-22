@@ -6,6 +6,7 @@ import { AsyncResult } from "effect/reactivity";
 import { useMessages, msg } from "gt-react-native";
 import { useRef, useState } from "react";
 import { usePullRequestConnected } from "../usePullRequestConnected";
+import { useScreenPollingEnabled } from "../../../lib/appState";
 import { appAtomRegistry } from "../../../state/atom-registry";
 import { composerPullRequests } from "../../../state/pull-requests";
 import { useEnvironmentQuery } from "../../../state/query";
@@ -21,6 +22,7 @@ export function useReviewGuidesEnabled(params: PullRequestParams) {
 }
 
 export function useReviewGuide(params: PullRequestParams, visible = true) {
+  const active = useScreenPollingEnabled();
   const m = useMessages();
   const target = pullRequestTarget(params);
   const enabled = useReviewGuidesEnabled(params);
@@ -41,7 +43,7 @@ export function useReviewGuide(params: PullRequestParams, visible = true) {
   const running = starting || (!query.error && query.data?.run?._tag === "Running");
   const refresh = query.refresh;
   useFocusEffect(() => {
-    if (!guideAtom || !visible) return;
+    if (!active || !guideAtom || !visible) return;
     refresh();
     if (!running) return;
     const timer = setInterval(() => {

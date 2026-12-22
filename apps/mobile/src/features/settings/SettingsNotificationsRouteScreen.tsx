@@ -228,14 +228,15 @@ function BackgroundAlertsSettings() {
   const descriptions = {
     starting: gt`Checking background alerts…`,
     running: gt`Background alerts are on.`,
-    off: gt`While it is off, alerts do not show when the app is in the background.`,
+    off: gt`The app no longer keeps the connection open in the background.`,
     permission: gt`Allow notifications to receive background alerts.`,
+    channel: gt`In Android settings, open App notifications for Deva Code and turn on Agent alerts.`,
     machine: gt`Add a machine to receive background alerts.`,
     refused: gt`Background alerts could not start. Turn this setting off and on to retry.`,
   };
   return (
     <SettingsSection
-      footer={gt`Background alerts use more battery and show a permanent notification. Removing the app from Recents stops them until you reopen it.`}
+      footer={gt`Background alerts use more battery and show a permanent notification. Turning this off or removing the app from Recents ends the background connection.`}
     >
       <SettingsSwitchRow
         icon="bell.badge"
