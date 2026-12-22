@@ -960,6 +960,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
           : { hierarchyRole: bootstrap.hierarchyRole }),
         toolOverrides: bootstrap.toolOverrides,
         ...(bootstrap.group === undefined ? {} : { group: bootstrap.group }),
+        ...(bootstrap.constitution === undefined ? {} : { constitution: bootstrap.constitution }),
       });
       yield* resend ? resendAfterSocketLoss(createEffect, maxResends) : createEffect;
     }
