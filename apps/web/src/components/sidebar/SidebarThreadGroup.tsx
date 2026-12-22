@@ -442,33 +442,37 @@ export function SidebarThreadGroup(props: {
   const coordination = headingShowsUrgentStatus
     ? null
     : summarizeGroupCoordination(members, props.coordinationByThreadKey);
-  // A shown count already says that the group needs the user or waits, so the matching indicator
-  // steps back until it clears. Activity of another kind keeps its indicator.
-  const groupCoordination =
-    (coordination?.status === "child_needs_attention" && queueCounts.openNeedsYou > 0) ||
-    (coordination?.status === "waiting_on_children" && queueCounts.openWaits > 0)
-      ? null
-      : coordination;
   const groupCoordinationTooltipHeading =
-    groupCoordination?.status === "child_needs_attention"
+    coordination?.status === "child_needs_attention"
       ? gt`${plural(
-          { count: Math.max(1, groupCoordination.count) },
+          { count: Math.max(1, coordination.count) },
           {
             "=1": "Child needs you",
-            other: part`${{ count: Math.max(1, groupCoordination.count) }} children need you`,
+            other: part`${{ count: Math.max(1, coordination.count) }} children need you`,
           },
         )}`
-      : groupCoordination?.status === "waiting_on_children"
-        ? groupCoordination.count > 0
+      : coordination?.status === "waiting_on_children"
+        ? coordination.count > 0
           ? gt`${plural(
-              { count: groupCoordination.count },
+              { count: coordination.count },
               {
-                one: part`Waiting on ${{ count: groupCoordination.count }} active child`,
-                other: part`Waiting on ${{ count: groupCoordination.count }} active children`,
+                one: part`Waiting on ${{ count: coordination.count }} active child`,
+                other: part`Waiting on ${{ count: coordination.count }} active children`,
               },
             )}`
           : gt`Waiting on child threads`
         : null;
+  // A shown count already says that the group needs the user or waits, so the matching indicator
+  // steps back until it clears and its details move onto that count. The details list every
+  // active child, so a child that only works stays in reach. Activity of another kind keeps its
+  // indicator.
+  const coordinationCount =
+    coordination?.status === "child_needs_attention" && queueCounts.openNeedsYou > 0
+      ? "needs-you"
+      : coordination?.status === "waiting_on_children" && queueCounts.openWaits > 0
+        ? "waiting-for"
+        : null;
+  const groupCoordination = coordinationCount === null ? coordination : null;
   const { listeners, node, setNodeRef, transform, transition, isDragging } = useSortable({
     id,
     disabled: props.draggable ? SIDEBAR_SORTABLE_DRAG_ENABLED : SIDEBAR_SORTABLE_DRAG_DISABLED,
@@ -741,6 +745,12 @@ export function SidebarThreadGroup(props: {
               !indexEntry &&
                 "not-any-pointer-coarse:group-has-[[data-sidebar-action-for]:focus-visible]/thread-group:opacity-0 not-any-pointer-coarse:group-any-hover/thread-group:opacity-0",
               !indexEntry && menuOpen && "not-any-pointer-coarse:opacity-0",
+              // A touch screen shows the menu button beside the count at all times. A narrow
+              // heading with counts gives the room of the plain count to the name.
+              !indexEntry &&
+                !status &&
+                optionalPart &&
+                "any-pointer-coarse:@max-[14.5rem]/group-heading:sr-only",
             )}
           >
             {status ? (
@@ -975,23 +985,38 @@ export function SidebarThreadGroup(props: {
         groupName={group.name}
         counts={queueCounts}
         onOpen={props.onOpenQueues}
+        details={
+          coordination !== null && coordinationCount !== null && groupCoordinationTooltipHeading
+            ? {
+                queue: coordinationCount,
+                label: (
+                  <CoordinationTooltipContent
+                    heading={groupCoordinationTooltipHeading}
+                    activeChildren={coordination.activeChildren}
+                  />
+                ),
+              }
+            : undefined
+        }
       />
       {props.onFocusGroup ? (
-        <SharedTooltipTrigger
-          render={
-            <Button
-              data-testid="sidebar-group-focus-button"
-              size="icon-xs"
-              variant="ghost-muted"
-              className="me-0.5 shrink-0 sm:me-1"
-              aria-label={gt`Focus ${{ name: group.name }}`}
-              onClick={props.onFocusGroup}
-            />
-          }
-          label={<T>Focus this group</T>}
-        >
-          <LocateFixedIcon aria-hidden />
-        </SharedTooltipTrigger>
+        // The clip keeps the button's wider touch target off the counts beside it.
+        <span className="me-0.5 flex shrink-0 overflow-x-clip sm:me-1">
+          <SharedTooltipTrigger
+            render={
+              <Button
+                data-testid="sidebar-group-focus-button"
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={gt`Focus ${{ name: group.name }}`}
+                onClick={props.onFocusGroup}
+              />
+            }
+            label={<T>Focus this group</T>}
+          >
+            <LocateFixedIcon aria-hidden />
+          </SharedTooltipTrigger>
+        </span>
       ) : null}
     </li>
   );

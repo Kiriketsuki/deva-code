@@ -32,7 +32,7 @@ import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { isMacPlatform } from "@deva/shared/keybindings";
 import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { useState } from "react";
 
 import { createFixtureSnapshot, createPanelTestHarness } from "../../test/coordinatorQueuesHarness";
@@ -2884,8 +2884,16 @@ describe("sidebar thread group queues", () => {
     readonly snapshot: CoordinatorQueueSnapshot;
     readonly width?: number;
     readonly desktop?: boolean;
+    readonly touch?: boolean;
   }) {
     await using stack = new AsyncDisposableStack();
+    if (options.touch) {
+      const touch = async (enabled: boolean) => {
+        await cdp().send("Emulation.setTouchEmulationEnabled", { enabled, maxTouchPoints: 1 });
+      };
+      await touch(true);
+      stack.defer(() => touch(false));
+    }
     const style = document.createElement("style");
     style.textContent = appCss;
     document.head.append(style);
@@ -2952,14 +2960,16 @@ describe("sidebar thread group queues", () => {
       await render(
         <RegistryContext value={harness.registry}>
           <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
-            <SidebarProvider>
-              <div
-                className="flex min-w-0 flex-col overflow-hidden"
-                style={{ height: 560, width: options.width ?? 256 }}
-              >
-                <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
-              </div>
-            </SidebarProvider>
+            <SharedTooltipProvider>
+              <SidebarProvider>
+                <div
+                  className="flex min-w-0 flex-col overflow-hidden"
+                  style={{ height: 560, width: options.width ?? 256 }}
+                >
+                  <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+                </div>
+              </SidebarProvider>
+            </SharedTooltipProvider>
           </CoordinatorQueuesRuntimeContext>
         </RegistryContext>,
       ),
@@ -3185,5 +3195,100 @@ describe("sidebar thread group queues", () => {
       .poll(() => indicator(WAITING.id)?.dataset.coordinationStatus)
       .toBe("waiting_on_children");
     expect(count(WAITING.id, "waiting-for")).toBeNull();
+  });
+  it("moves the coordination details onto the count that replaces the indicator", async () => {
+    const LEADS = { id: "coord-leads", name: "Leads group" };
+    const running = {
+      runtime: {
+        status: "running" as const,
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    };
+    const threads = [
+      shell("lead", LEADS),
+      // The review also waits for an approval, a request apart from its card.
+      shell("review", LEADS, {
+        hierarchyParentThreadId: ThreadId.make("lead"),
+        hasPendingApprovals: true,
+      }),
+      shell("builder", LEADS),
+      shell("build", LEADS, { hierarchyParentThreadId: ThreadId.make("builder"), ...running }),
+    ];
+    const items = (sequence: number, answered: boolean) =>
+      queueSnapshot({
+        sequence,
+        needsYou: [
+          question("ny-review", "review", "Review question", answered ? "resolved" : "open"),
+        ],
+      });
+    const { harness, count, indicator, stack } = await renderQueueSidebar({
+      threads,
+      snapshot: items(1, false),
+    });
+    await using _stack = stack;
+
+    await expect.poll(() => count(LEADS.id, "needs-you")?.textContent).toBe("1");
+    expect(indicator(LEADS.id)).toBeNull();
+    expect(count(LEADS.id, "waiting-for")).toBeNull();
+    // The running build is not a card, so the hover over the count still names it and its status.
+    await userEvent.hover(count(LEADS.id, "needs-you")!);
+    const tooltip = () => document.querySelector('[data-slot="tooltip-popup"]')?.textContent ?? "";
+    await expect.poll(tooltip).toContain("Child needs you");
+    await expect.poll(tooltip).toContain("build");
+    await expect.poll(tooltip).toContain("Working");
+    await expect.poll(tooltip).toContain("review");
+    await userEvent.unhover(count(LEADS.id, "needs-you")!);
+    await expect.poll(tooltip).toBe("");
+    await userEvent.keyboard("{Tab}");
+    count(LEADS.id, "needs-you")!.focus();
+    await expect.poll(tooltip).toContain("build");
+
+    await act(() => harness.publish(items(2, true)));
+    // The answered card leaves the approval open, so the indicator comes back with both children.
+    await expect.poll(() => count(LEADS.id, "needs-you")).toBeNull();
+    await expect
+      .poll(() => indicator(LEADS.id)?.dataset.coordinationStatus)
+      .toBe("child_needs_attention");
+    await userEvent.hover(indicator(LEADS.id)!);
+    await expect.poll(tooltip).toContain("build");
+  });
+
+  it("lets a touch reach the edge of the menu, each count and Focus", async () => {
+    const { toggle, count, stack } = await renderQueueSidebar({
+      threads: groupThreads,
+      snapshot: groupItems(1),
+      width: 208,
+      desktop: true,
+      touch: true,
+    });
+    await using _stack = stack;
+    await expect.poll(() => count(ROOT.id, "waiting-for")?.textContent).toBe("1");
+    expect(window.matchMedia("(pointer: coarse)").matches).toBe(true);
+    const heading = toggle(ROOT.id)!.closest("li")!;
+    const targets = [
+      heading.querySelector<HTMLElement>("[data-sidebar-action-for]")!,
+      count(ROOT.id, "needs-you")!,
+      count(ROOT.id, "waiting-for")!,
+      heading.querySelector<HTMLElement>('[data-testid="sidebar-group-focus-button"]')!,
+    ];
+    for (const target of targets) {
+      const box = target.getBoundingClientRect();
+      const middle = box.top + box.height / 2;
+      for (const x of [box.left + 2, box.right - 2]) {
+        const hit = document.elementFromPoint(x, middle)?.closest("button");
+        expect(hit, `${target.getAttribute("aria-label")} at ${x}`).toBe(target);
+      }
+    }
+    const red = count(ROOT.id, "needs-you")!.getBoundingClientRect();
+    const point = { x: red.right - 2, y: red.top + red.height / 2 };
+    await cdp().send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+    await cdp().send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect
+      .element(page.getByRole("dialog").getByRole("button", { name: /^Needs You/ }))
+      .toHaveAttribute("aria-pressed", "true");
   });
 });

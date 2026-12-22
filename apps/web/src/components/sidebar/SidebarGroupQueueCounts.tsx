@@ -8,6 +8,7 @@ import {
   type CoordinatorQueuesTab,
 } from "../queues/coordinatorQueues.logic";
 import { Badge } from "../ui/badge";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 /** What a screen reader hears for each open count of a group. Null for a count of zero. */
 export function useGroupQueueCountLabels(counts: GroupQueueCounts) {
@@ -42,9 +43,11 @@ function GroupQueueCount(props: {
   readonly urgent: boolean;
   readonly label: string;
   readonly onOpen: (queue: CoordinatorQueuesTab) => void;
+  /** The details of a coordination indicator that this count replaces. */
+  readonly details: ReactNode | undefined;
   readonly children: ReactNode;
 }) {
-  return (
+  const badge = (
     <Badge
       size="sm"
       variant={props.urgent ? "destructive" : "secondary"}
@@ -56,9 +59,21 @@ function GroupQueueCount(props: {
       // A press anywhere else on the heading starts a drag of the group.
       onPointerDown={(event) => event.stopPropagation()}
       onClick={() => props.onOpen(props.queue)}
-    >
-      {props.children}
-    </Badge>
+    />
+  );
+  return (
+    // The clip keeps the badge's wider touch target off its neighbours, so a tap opens the
+    // count it lands on. The target keeps its full height.
+    <span className="flex overflow-x-clip">
+      <SharedTooltipTrigger
+        render={badge}
+        side="top"
+        label={props.details}
+        disabled={props.details === undefined}
+      >
+        {props.children}
+      </SharedTooltipTrigger>
+    </span>
   );
 }
 
@@ -70,6 +85,10 @@ export function SidebarGroupQueueCounts(props: {
   readonly groupName: string;
   readonly counts: GroupQueueCounts;
   readonly onOpen: (queue: CoordinatorQueuesTab) => void;
+  /** Coordination details for the count of the same kind, when that count replaces the indicator. */
+  readonly details?:
+    | { readonly queue: CoordinatorQueuesTab; readonly label: ReactNode }
+    | undefined;
 }) {
   const labels = useGroupQueueCountLabels(props.counts);
   const badges = coordinatorQueueBadges(props.counts);
@@ -82,6 +101,7 @@ export function SidebarGroupQueueCounts(props: {
           urgent
           label={`${props.groupName}, ${labels.needsYou}`}
           onOpen={props.onOpen}
+          details={props.details?.queue === "needs-you" ? props.details.label : undefined}
         >
           {/* The red fill marks Needs You, so a narrow heading drops the glyph. Waits keep the clock. */}
           <InboxIcon aria-hidden className="@max-[14.5rem]/group-heading:hidden" />
@@ -94,6 +114,7 @@ export function SidebarGroupQueueCounts(props: {
           urgent={false}
           label={`${props.groupName}, ${labels.waits}`}
           onOpen={props.onOpen}
+          details={props.details?.queue === "waiting-for" ? props.details.label : undefined}
         >
           <ClockIcon aria-hidden />
           {badges.waits}
