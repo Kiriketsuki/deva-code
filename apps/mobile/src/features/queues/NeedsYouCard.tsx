@@ -12,6 +12,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { answerDeliveryLabel, ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
 import { QueueBadge, QueueCard, QueueSteerStatus, type OpenQueueThread } from "./QueueCard";
 import { useDeliveryNotice, useQueueCommand } from "./useQueueCommand";
+import { VisualArtifactPreview } from "./VisualArtifactPreview";
 
 function ClosedAnswers({ item }: { readonly item: CoordinatorNeedsYouItem }) {
   const gt = useGT();
@@ -121,6 +122,13 @@ export function NeedsYouCard(props: {
             <Text textRole="footnote" className="text-foreground-secondary">
               {item.summary}
             </Text>
+          ) : null}
+          {item.visualArtifact ? (
+            <VisualArtifactPreview
+              environmentId={environmentId}
+              threadId={item.threadId}
+              artifact={item.visualArtifact}
+            />
           ) : null}
           <ClosedAnswers item={item} />
         </>

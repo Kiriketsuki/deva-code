@@ -11,6 +11,8 @@ export function PillAction(props: {
   readonly icon?: AppSymbolName;
   readonly disabled?: boolean;
   readonly primary?: boolean;
+  /** Set on a button that opens and folds content. */
+  readonly expanded?: boolean;
   readonly onPress: () => void;
 }) {
   return (
@@ -18,7 +20,7 @@ export function PillAction(props: {
       accessibilityRole="button"
       accessibilityLabel={props.accessibilityLabel}
       disabled={props.disabled}
-      accessibilityState={{ disabled: !!props.disabled }}
+      accessibilityState={{ disabled: !!props.disabled, expanded: props.expanded }}
       className={cn(
         "min-h-[44px] min-w-[44px] shrink flex-row items-center justify-center gap-1.5 rounded-full px-3 active:opacity-70",
         props.primary ? "bg-primary" : "bg-secondary",

@@ -1,13 +1,13 @@
 import { awayDigestCount } from "@deva/client-runtime/state/away-notifications";
 import {
-  CoordinatorNeedsYouId,
-  EnvironmentId,
-  ThreadId,
+  type EnvironmentId,
+  type ThreadId,
   type AwayDigest,
   type AwayDigestGroup,
 } from "@deva/contracts";
 import { formatDuration } from "@deva/shared/orchestrationTimingCopy";
 import { useAtom, useAtomSubscribe, useAtomValue } from "@effect/atom-react";
+import { NavigationContainerRefContext } from "@react-navigation/native";
 import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import * as Notifications from "expo-notifications";
@@ -24,8 +24,12 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { rootNavigationRef } from "../../lib/rootNavigation";
+import { VisualArtifactPreview } from "../queues/VisualArtifactPreview";
+import { VisualLoadingContext } from "../queues/visualLoading";
 import { ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
 import { claimAndroidAwayAlert } from "./androidNotifications";
+import { awayCardAtom, AwayCardTarget } from "./awaySheet";
 import { alertKey, awayNotificationContent, recentIosRelayKeys } from "./awayAlerts";
 import { agentAwarenessNotificationsReady } from "./remoteRegistration";
 import { acceptAlert } from "./foregroundNotificationBehavior";
@@ -33,15 +37,11 @@ import { encodeThreadDeepLink } from "./notificationPayload";
 import { isAgentThreadOnScreen } from "./notificationNavigation";
 import { ensureAgentAlertChannel } from "./notificationPermissions";
 
-const CardTarget = Schema.Struct({
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  needsYouId: CoordinatorNeedsYouId,
-});
-const cardAtom = Atom.make<typeof CardTarget.Type | null>(null).pipe(Atom.keepAlive);
-const isCardTarget = Schema.is(CardTarget);
+/** The one visual that a sheet shows. Each visual starts folded, so the question comes first. */
+const makeOpenVisualAtom = () => Atom.make<string | null>(null);
+const isCardTarget = Schema.is(AwayCardTarget);
 export function openAwayCard(data: Record<string, unknown>) {
-  if (isCardTarget(data)) appAtomRegistry.set(cardAtom, data);
+  if (isCardTarget(data)) appAtomRegistry.set(awayCardAtom, data);
 }
 
 function AlertSubscription({ environmentId }: { environmentId: EnvironmentId }) {
@@ -80,11 +80,12 @@ function AlertSubscription({ environmentId }: { environmentId: EnvironmentId }) 
 
 export function AwayNotificationsHost({ navigate }: { navigate: (href: string) => void }) {
   const ids = useAtomValue(connectedEnvironmentIdsAtom);
-  const [card, setCard] = useAtom(cardAtom);
+  const [card, setCard] = useAtom(awayCardAtom);
   const selected = useAtomValue(selectedDigestAtom);
   const next = useAtomValue(pendingDigestsAtom).find((entry) => entry.key === selected);
   return (
-    <>
+    // This host is outside the navigator, and the media viewers in its cards read navigation.
+    <NavigationContainerRefContext value={rootNavigationRef}>
       {ids.map((environmentId) => (
         <AlertSubscription key={environmentId} environmentId={environmentId} />
       ))}
@@ -98,12 +99,13 @@ export function AwayNotificationsHost({ navigate }: { navigate: (href: string) =
           navigate={navigate}
         />
       ) : null}
-    </>
+    </NavigationContainerRefContext>
   );
 }
 
-function CardSheet({ target, close }: { target: typeof CardTarget.Type; close: () => void }) {
+function CardSheet({ target, close }: { target: typeof AwayCardTarget.Type; close: () => void }) {
   const gt = useGT();
+  const [openVisualAtom] = useState(makeOpenVisualAtom);
   const result = useAtomValue(
     queues.threadSnapshotAtom(target.environmentId, target.threadId, { includeResolved: true }),
   );
@@ -115,12 +117,14 @@ function CardSheet({ target, close }: { target: typeof CardTarget.Type; close: (
     <Sheet title={gt`Needs you`} onClose={close}>
       <SheetScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 20 }}>
         {item ? (
-          <RequestCard
-            item={item}
-            environmentId={target.environmentId}
-            openThread={close}
-            closed={item.status !== "open"}
-          />
+          <VisualLoadingContext value={openVisualAtom}>
+            <RequestCard
+              item={item}
+              environmentId={target.environmentId}
+              openThread={close}
+              closed={item.status !== "open"}
+            />
+          </VisualLoadingContext>
         ) : (
           <Text className="text-foreground-muted">
             {result._tag === "Initial" ? gt`Loading…` : gt`This request is unavailable.`}
@@ -146,6 +150,7 @@ function DigestSheet({
   const allowed = useAtomValue(away.ack.permissionAtom(environmentId));
   const ack = useAtomCommand(away.ack);
   const [pending, setPending] = useState(false);
+  const [openVisualAtom] = useState(makeOpenVisualAtom);
   const later = () => appAtomRegistry.set(selectedDigestAtom, null);
   const openThread = (threadId: ThreadId) => {
     const href = encodeThreadDeepLink({ environmentId, threadId });
@@ -187,12 +192,13 @@ function DigestSheet({
                   <Text className="font-t3-medium text-foreground-muted">{labels[section]}</Text>
                   {section === "needsYou"
                     ? group.needsYou.map((item) => (
-                        <RequestCard
-                          key={item.id}
-                          environmentId={environmentId}
-                          item={item}
-                          openThread={() => openThread(item.threadId)}
-                        />
+                        <VisualLoadingContext key={item.id} value={openVisualAtom}>
+                          <RequestCard
+                            environmentId={environmentId}
+                            item={item}
+                            openThread={() => openThread(item.threadId)}
+                          />
+                        </VisualLoadingContext>
                       ))
                     : section === "decisions"
                       ? group.decisions.map((item) => (
@@ -271,10 +277,18 @@ function RequestCard({
     if (result._tag === "Failure") Dialog.alert(gt`Could not send your answer.`);
   };
   const disabled = !allowed || state === "pending";
+  const answerable = !closed && state !== "answered";
   return (
     <View className="gap-2 rounded-2xl bg-grouped-card p-4">
       <Text className="font-t3-medium text-foreground">{item.title}</Text>
       <Text className="text-foreground-muted">{item.summary}</Text>
+      {item.visualArtifact && !(answerable && item.questions?.length) ? (
+        <VisualArtifactPreview
+          environmentId={environmentId}
+          threadId={item.threadId}
+          artifact={item.visualArtifact}
+        />
+      ) : null}
       {closed || state === "answered" ? (
         <Text className="text-foreground">
           {state === "answered" ? gt`Answered` : gt`This request is closed.`}

@@ -7,8 +7,8 @@ import {
   type ScopedCoordinatorWaitItem,
 } from "@deva/client-runtime/state/coordinator-queue-items";
 import type { EnvironmentId, ScopedThreadRef, ThreadGroup, ThreadId } from "@deva/contracts";
-import { useAtomValue } from "@effect/atom-react";
-import { LegendList } from "@legendapp/list/react-native";
+import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { LegendList, type OnViewableItemsChangedInfo } from "@legendapp/list/react-native";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
@@ -44,6 +44,7 @@ import {
   type DecisionDrafts,
   type EmptyQueueState,
 } from "./queuesScreen.logic";
+import { VisualLoadingContext } from "./visualLoading";
 import { WaitCard } from "./WaitCard";
 
 type QueuesRouteParams = {
@@ -81,6 +82,22 @@ function QueueScrollView(props: ComponentProps<typeof KeyboardAwareScrollView>) 
     <NativeScrollViewMarker style={{ flex: 1 }}>{scrollView}</NativeScrollViewMarker>
   ) : (
     scrollView
+  );
+}
+
+type RowKeysAtom = Atom.Writable<ReadonlyArray<string>>;
+
+/** The list keeps the cards near the screen mounted. Only a card on the screen loads its visual. */
+function QueueRowVisuals(props: {
+  readonly rowKey: string;
+  readonly onScreenAtom: RowKeysAtom;
+  readonly children: ReactNode;
+}) {
+  const onScreen = useAtomValue(props.onScreenAtom, (keys) => keys.includes(props.rowKey));
+  return (
+    <VisualLoadingContext value={onScreen ? "visible" : "hidden"}>
+      {props.children}
+    </VisualLoadingContext>
   );
 }
 
@@ -231,6 +248,8 @@ function Queues(props: {
   const [section, setSection] = useState(props.initialSection);
   const [showResolved, setShowResolved] = useState(false);
   const [drafts, setDrafts] = useState<DecisionDrafts>(() => new Map());
+  const [onScreenAtom] = useState<RowKeysAtom>(() => Atom.make<ReadonlyArray<string>>([]));
+  const setOnScreen = useAtomSet(onScreenAtom);
   const { snapshots, unfilteredSnapshots, listed, loaded, failed } = useAtomValue(
     queueViewAtom(thread, showResolved, group?.id ?? null),
   );
@@ -391,6 +410,9 @@ function Queues(props: {
           estimatedItemSize={240}
           className="flex-1"
           contentInsetAdjustmentBehavior="automatic"
+          onViewableItemsChanged={({ viewableItems }: OnViewableItemsChangedInfo<QueueRow>) =>
+            setOnScreen(viewableItems.map(({ item }) => rowKey(item)))
+          }
           keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
@@ -400,34 +422,38 @@ function Queues(props: {
             paddingBottom: Math.max(insets.bottom, 16) + 72,
           }}
           ListHeaderComponent={header}
-          renderItem={({ item: row }) =>
-            row.kind === "needs-you" ? (
-              <NeedsYouCard
-                entry={row.entry}
-                onOpenThread={onOpenThread}
-                onUndelivered={onUndelivered}
-              />
-            ) : row.kind === "waiting-for" ? (
-              <WaitCard
-                entry={row.entry}
-                onOpenThread={onOpenThread}
-                onOpenTarget={onOpenTarget}
-                openPullRequest={openPullRequest}
-                onUndelivered={onUndelivered}
-              />
-            ) : (
-              <MadeDecisionCard
-                entry={row.entry}
-                onOpenThread={onOpenThread}
-                draft={row.draft}
-                onDraftChange={(draft) => setDraft(row.entry, draft)}
-                onDraftSettled={(sent, saved) =>
-                  setDrafts((current) => settleDraft(current, decisionKey(row.entry), sent, saved))
-                }
-                onUndelivered={onUndelivered}
-              />
-            )
-          }
+          renderItem={({ item: row }) => (
+            <QueueRowVisuals rowKey={rowKey(row)} onScreenAtom={onScreenAtom}>
+              {row.kind === "needs-you" ? (
+                <NeedsYouCard
+                  entry={row.entry}
+                  onOpenThread={onOpenThread}
+                  onUndelivered={onUndelivered}
+                />
+              ) : row.kind === "waiting-for" ? (
+                <WaitCard
+                  entry={row.entry}
+                  onOpenThread={onOpenThread}
+                  onOpenTarget={onOpenTarget}
+                  openPullRequest={openPullRequest}
+                  onUndelivered={onUndelivered}
+                />
+              ) : (
+                <MadeDecisionCard
+                  entry={row.entry}
+                  onOpenThread={onOpenThread}
+                  draft={row.draft}
+                  onDraftChange={(draft) => setDraft(row.entry, draft)}
+                  onDraftSettled={(sent, saved) =>
+                    setDrafts((current) =>
+                      settleDraft(current, decisionKey(row.entry), sent, saved),
+                    )
+                  }
+                  onUndelivered={onUndelivered}
+                />
+              )}
+            </QueueRowVisuals>
+          )}
           ListEmptyComponent={
             <EmptyQueue
               state={emptyState}
