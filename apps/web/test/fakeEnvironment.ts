@@ -689,6 +689,19 @@ export async function rejectPendingCommand(message: string): Promise<void> {
   );
 }
 
+/** Replaces a thread on the server and sends its new state to the open subscription. */
+export function publishThread(thread: FakeThread): void {
+  threads = threads.map((candidate) => (candidate.id === thread.id ? thread : candidate));
+  const queue = threadSubscribers.get(thread.id);
+  if (!queue) throw new Error(`No subscription for ${thread.id}`);
+  sequence += 1;
+  Queue.offerUnsafe(queue, {
+    kind: "snapshot",
+    snapshotSequence: sequence,
+    projection: projectionOf(thread),
+  });
+}
+
 /** Commands the app dispatched to the environment, oldest first. */
 export function dispatchedCommands(): ReadonlyArray<OrchestrationV2Command> {
   return dispatched;

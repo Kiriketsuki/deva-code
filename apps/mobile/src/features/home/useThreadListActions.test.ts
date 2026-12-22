@@ -207,6 +207,7 @@ vi.mock("../../state/threads", () => ({
   },
 }));
 
+import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { composerDraftsAtom } from "../../state/use-composer-drafts";
 import { dismissThreadUndoNotice, readThreadUndoNotice } from "./thread-undo-notice";
@@ -225,6 +226,11 @@ function makeThread(input: Partial<EnvironmentThreadShell> = {}): EnvironmentThr
     ...input,
   });
 }
+
+function armMerge(...threadKeys: string[]) {
+  for (const key of threadKeys) appAtomRegistry.set(mergeOverrideArmed(key), true);
+}
+const mergeArmed = (threadKey: string) => appAtomRegistry.get(mergeOverrideArmed(threadKey));
 
 const mutationCases = [
   ["archiveThread", "archive"],
@@ -280,6 +286,7 @@ describe("thread list operation permissions", () => {
   it("rechecks permission after a retained delete confirmation, then clears the draft", async () => {
     const draft = { text: "unsent", attachments: [] };
     appAtomRegistry.set(composerDraftsAtom, { "primary:thread": draft, "primary:other": draft });
+    armMerge("primary:thread", "primary:other");
     useThreadListActions().confirmDeleteThread(makeThread());
     const confirm = state.dialogs[0]?.onConfirm;
     expect(confirm).toBeTypeOf("function");
@@ -289,6 +296,7 @@ describe("thread list operation permissions", () => {
 
     expect(state.requests).toEqual([]);
     expect(Object.keys(appAtomRegistry.get(composerDraftsAtom))).toContain("primary:thread");
+    expect(mergeArmed("primary:thread")).toBe(true);
 
     state.scopes.get(primaryEnvironmentId)!.add(AuthOrchestrationOperateScope);
     const deleted = new Promise<void>((resolve) => (state.onArchivedRefresh = resolve));
@@ -297,6 +305,23 @@ describe("thread list operation permissions", () => {
 
     expect(state.requests).toEqual([expect.objectContaining({ action: "delete" })]);
     expect(Object.keys(appAtomRegistry.get(composerDraftsAtom))).toEqual(["primary:other"]);
+    expect(mergeArmed("primary:thread")).toBe(false);
+    expect(mergeArmed("primary:other")).toBe(true);
+  });
+
+  it("an archive turns off the merge switch of each archived thread", async () => {
+    armMerge("primary:thread", "primary:a-1", "primary:a-2", "primary:other");
+    state.failedAction = "archive";
+    const actions = useThreadListActions();
+    expect(await actions.archiveThread(makeThread())).toBe(false);
+    expect(mergeArmed("primary:thread")).toBe(true);
+    state.failedAction = null;
+    expect(await actions.archiveThread(makeThread())).toBe(true);
+    const threads = ["a-1", "a-2"].map((id) => makeThread({ id: ThreadId.make(id) }));
+    expect(await actions.archiveThreads(threads)).toBe(2);
+    expect(
+      ["primary:thread", "primary:a-1", "primary:a-2", "primary:other"].map(mergeArmed),
+    ).toEqual([false, false, false, true]);
   });
 });
 
@@ -581,6 +606,8 @@ describe("bulk thread actions", () => {
       "primary:keep": draft,
     });
 
+    // The refused d-2 keeps its switch.
+    armMerge("primary:d-1", "other:d-2");
     // Grant both environments when the dialog opens, then revoke one before confirming once.
     state.scopes.get(otherEnvironmentId)!.add(AuthOrchestrationOperateScope);
     let resolvePartialSettled: ((keys: ReadonlySet<string>) => void) | undefined;
@@ -605,6 +632,8 @@ describe("bulk thread actions", () => {
       "delete:d-1",
     ]);
     expect([...firstDeletedKeys]).toEqual(["primary:d-1"]);
+    expect(mergeArmed("primary:d-1")).toBe(false);
+    expect(mergeArmed("other:d-2")).toBe(true);
     expect([...(partialDeleted ?? [])]).toEqual(["primary:d-1"]);
     expect(Object.keys(appAtomRegistry.get(composerDraftsAtom)).toSorted()).toEqual([
       "other:d-2",

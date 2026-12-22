@@ -309,6 +309,11 @@ describe("composerDraftStore merge switch", () => {
     const edit = queuedRunEditDraftId(threadRef, "run:edit");
     store.setAllowMergeOverride(threadRef, true);
     store.setPrompt(edit, "Edited text");
+    // A draft read back from storage has no switch of its own.
+    useComposerDraftStore.setState((state) => {
+      const { allowMergeOverride: _switch, ...saved } = state.draftsByThreadKey[edit]!;
+      return { draftsByThreadKey: { ...state.draftsByThreadKey, [edit]: saved } };
+    });
     store.moveComposerContent(edit, threadRef);
     expect(store.getComposerDraft(threadRef)?.prompt).toBe("Edited text");
     expect(armed()).toBe(false);

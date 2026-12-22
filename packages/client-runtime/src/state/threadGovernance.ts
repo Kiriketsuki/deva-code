@@ -48,10 +48,32 @@ export interface SelectableRole {
   readonly authority: GovernanceAuthority;
 }
 
-/** Kept alive so that a thread switch does not lose the state. */
-export const mergeOverrideArmed = Atom.family((_threadKey: string) =>
-  Atom.make(false).pipe(Atom.keepAlive),
+// Kept alive so that a thread switch keeps the state. The owner of a key clears it with the thread.
+const armedMergeThreadKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("merge-override-armed-threads"),
 );
+
+export const mergeOverrideArmed = Atom.family((threadKey: string) =>
+  Atom.writable(
+    (get) => get(armedMergeThreadKeysAtom).has(threadKey),
+    (ctx, armed: boolean) => {
+      const others = [...ctx.get(armedMergeThreadKeysAtom)].filter((key) => key !== threadKey);
+      ctx.set(armedMergeThreadKeysAtom, new Set(armed ? [...others, threadKey] : others));
+    },
+  ),
+);
+
+export function clearMergeOverridesForEnvironment(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+): void {
+  const keys = registry.get(armedMergeThreadKeysAtom);
+  registry.set(
+    armedMergeThreadKeysAtom,
+    new Set([...keys].filter((key) => !key.startsWith(`${environmentId}:`))),
+  );
+}
 
 export const MERGE_OVERRIDE_COPY = {
   command: msg("Allow merge for this turn"),

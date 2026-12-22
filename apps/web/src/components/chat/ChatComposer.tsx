@@ -5097,7 +5097,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               </div>
             ) : null}
             {isEditingQueuedMessage ? (
-              props.editedMessageAllowsMerge && <ComposerMergeChip />
+              queuedEditOwnsComposer && props.editedMessageAllowsMerge && <ComposerMergeChip />
             ) : mergeAllowed ? (
               <ComposerMergeChip onTurnOff={turnOffMerge} />
             ) : null}

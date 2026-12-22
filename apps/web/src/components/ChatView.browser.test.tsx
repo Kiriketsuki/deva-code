@@ -1,9 +1,12 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environment";
 import {
+  NodeId,
   NonNegativeInt,
   ORCHESTRATION_V2_WS_METHODS,
+  RuntimeRequestId,
   ThreadId,
+  TurnItemId,
   WS_METHODS,
   type OrchestrationV2ThreadLaunchInput,
 } from "@deva/contracts";
@@ -32,6 +35,7 @@ import {
   answerRpc,
   dispatchedCommands,
   installFakeEnvironment,
+  publishThread,
   rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
@@ -98,25 +102,6 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   ]);
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
-
-function touchOnlyPointer(): Disposable {
-  const realMatchMedia = window.matchMedia.bind(window);
-  return vi.spyOn(window, "matchMedia").mockImplementation((query) => {
-    if (query === "(any-pointer: fine)" || query === "(pointer: coarse)") {
-      return {
-        matches: query === "(pointer: coarse)",
-        media: query,
-        onchange: null,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        addListener: () => {},
-        removeListener: () => {},
-        dispatchEvent: () => false,
-      } as MediaQueryList;
-    }
-    return realMatchMedia(query);
-  });
-}
 
 // Null runs the real compression; a test sets it to hold an image in preparation.
 const compression = vi.hoisted(() => ({ gate: null as Promise<void> | null }));
@@ -669,39 +654,65 @@ it.each([false, true])(
     if (granted) await expect.element(chip).toBeVisible();
     else await expect.element(chip).not.toBeInTheDocument();
 
+    // A question takes the composer, and its answer does not carry the message's permission.
+    const requestId = RuntimeRequestId.make("question");
+    publishThread({
+      ...thread,
+      runtimeRequests: [
+        {
+          id: requestId,
+          nodeId: NodeId.make("question"),
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: queued.requestedAt,
+          resolvedAt: null,
+        },
+      ],
+      items: [
+        ...thread.items,
+        {
+          id: TurnItemId.make("question"),
+          threadId: thread.id,
+          runId: null,
+          nodeId: NodeId.make("question"),
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 9,
+          status: "completed",
+          title: null,
+          startedAt: queued.requestedAt,
+          completedAt: queued.requestedAt,
+          updatedAt: queued.requestedAt,
+          type: "user_input_request",
+          requestId,
+          questions: [
+            {
+              id: "language",
+              header: "Language",
+              question: "Which language?",
+              options: [{ label: "TypeScript", description: "Use the existing code" }],
+              multiSelect: false,
+            },
+          ],
+        },
+      ],
+    });
+    await expect.element(page.getByText("Which language?").first()).toBeVisible();
+    await expect.element(chip).not.toBeInTheDocument();
+    publishThread(thread);
+    await expect.element(page.getByText("Which language?")).not.toBeInTheDocument();
+    if (granted) await expect.element(chip).toBeVisible();
+    await expect.element(turnOff).not.toBeInTheDocument();
+
     await page.getByRole("button", { name: "Cancel editing queued message" }).click();
     await expect.element(turnOff).toBeVisible();
   },
 );
-
-it("turning off a merge from the collapsed phone composer keeps the focus on its prompt", async () => {
-  const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await using _viewport = {
-    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
-  };
-  await page.viewport(390, 844);
-  using _touchOnly = touchOnlyPointer();
-  const thread = threadWithHistory("merge-collapsed", 1);
-  using _environment = installFakeEnvironment([thread]);
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
-  );
-  await router.load();
-  await using _app = await render(<AppRoot router={router} />, { router: false });
-  useComposerDraftStore
-    .getState()
-    .setAllowMergeOverride(scopeThreadRef(ENVIRONMENT_ID, thread.id), true);
-  const prompt = page.getByRole("button", { name: "Expand composer" });
-  await expect.element(prompt).toBeVisible();
-  const turnOff = page.getByRole("button", { name: "Turn off: Allow merge for this turn" });
-  await turnOff.click();
-  await expect.element(turnOff).not.toBeInTheDocument();
-  await expect.element(prompt).toHaveFocus();
-});
 
 it("a rejected send leaves the timeline when a new draft was typed meanwhile", async () => {
   const thread = threadWithHistory("rejected-send", 1);
@@ -1079,7 +1090,22 @@ it("shows and accepts a suggested prompt on touch-only iPad and collapsed phone 
       Stream.concat(Stream.never),
     ),
   );
-  using _touchOnly = touchOnlyPointer();
+  const realMatchMedia = window.matchMedia.bind(window);
+  using _touchOnly = vi.spyOn(window, "matchMedia").mockImplementation((query) => {
+    if (query === "(any-pointer: fine)" || query === "(pointer: coarse)") {
+      return {
+        matches: query === "(pointer: coarse)",
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      } as MediaQueryList;
+    }
+    return realMatchMedia(query);
+  });
   await page.viewport(390, 844);
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -1099,6 +1125,14 @@ it("shows and accepts a suggested prompt on touch-only iPad and collapsed phone 
   await expect
     .element(page.getByRole("button", { name: "Expand composer" }))
     .toHaveTextContent("Check the touch composer tests");
+  // Turning off a merge removes the pressed button, so the collapsed prompt takes the focus.
+  useComposerDraftStore
+    .getState()
+    .setAllowMergeOverride(scopeThreadRef(ENVIRONMENT_ID, thread.id), true);
+  const turnOff = page.getByRole("button", { name: "Turn off: Allow merge for this turn" });
+  await turnOff.click();
+  await expect.element(turnOff).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Expand composer" })).toHaveFocus();
   await page.getByRole("button", { name: "Expand composer" }).click();
   await page.getByRole("button", { name: "Use suggested prompt" }).click();
   const editor = page.getByTestId("composer-editor");

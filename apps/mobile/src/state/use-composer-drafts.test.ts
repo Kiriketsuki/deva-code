@@ -178,6 +178,7 @@ vi.mock("../features/sharing/incoming-share-storage", () => ({
 
 import type { DraftComposerAttachment } from "../lib/composerImages";
 import { formatComposerContextReference } from "@deva/shared/composerContextReferences";
+import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance";
 import { appAtomRegistry } from "./atom-registry";
 import { moveQuestionAttachmentsToThread } from "./question-attachment-preparation";
 import { threadOutboxManager } from "./thread-outbox";
@@ -1897,4 +1898,17 @@ describe("mobile composer drafts", () => {
       }),
     ).toEqual({});
   });
+});
+
+it("removing an environment turns off its merge switches, also with no draft", async () => {
+  const removed = EnvironmentId.make("env-removed");
+  const armed = mergeOverrideArmed("env-removed:thread");
+  const other = mergeOverrideArmed("env-removed-not:thread");
+  appAtomRegistry.set(armed, true);
+  appAtomRegistry.set(other, true);
+  expect(getComposerDraftSnapshot("env-removed:thread").text).toBe("");
+  await clearComposerDraftsEnvironment(removed);
+  expect(appAtomRegistry.get(armed)).toBe(false);
+  expect(appAtomRegistry.get(other)).toBe(true);
+  appAtomRegistry.set(other, false);
 });

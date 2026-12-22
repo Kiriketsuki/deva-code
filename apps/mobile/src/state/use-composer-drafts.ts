@@ -31,6 +31,7 @@ import * as Schema from "effect/Schema";
 import { useEffect, useState } from "react";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import * as Option from "effect/Option";
+import { clearMergeOverridesForEnvironment } from "@deva/client-runtime/state/thread-governance";
 import { lazyScopedThreadKeySet, parseScopedThreadKey } from "@deva/client-runtime/environment";
 import type {
   EnvironmentShellState,
@@ -2262,6 +2263,7 @@ export function findNewTaskDraftKeys(
 }
 
 export async function clearComposerDraftsEnvironment(environmentId: EnvironmentId): Promise<void> {
+  clearMergeOverridesForEnvironment(appAtomRegistry, environmentId);
   ensureComposerDraftsLoaded();
   if (loadPromise !== null) {
     await loadPromise;
