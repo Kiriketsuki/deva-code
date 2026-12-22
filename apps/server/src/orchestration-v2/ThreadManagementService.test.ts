@@ -1,3 +1,4 @@
+import { promptRefusalItemId } from "./PromptRefusal.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
@@ -391,6 +392,26 @@ it.effect("retains a policy clear notice after a refused turn until the provider
           );
         // The terminal event schedules checkpoint capture before the next turn can start.
         yield* worker.drain();
+        if (terminal === "failed") {
+          const error = yield* threads
+            .streamStoredEventsFrom({
+              threadId: child,
+              afterSequence: 0,
+              eventType: "turn-item.updated",
+            })
+            .pipe(
+              Stream.filterMap(({ event }) =>
+                event.type === "turn-item.updated" &&
+                event.payload.runId === run.id &&
+                event.payload.type === "error"
+                  ? Result.succeed(event.payload)
+                  : Result.fail(undefined),
+              ),
+              Stream.runHead,
+              Effect.map(Option.getOrThrow),
+            );
+          expect(error.id).toBe(promptRefusalItemId(run.id));
+        }
         return terminal;
       });
       const target = { kind: "thread", threadId: parent } as const;
