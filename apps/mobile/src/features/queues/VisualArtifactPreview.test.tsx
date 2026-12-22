@@ -889,6 +889,33 @@ function selectDigest(needsYou: CoordinatorNeedsYouItem[]) {
   ]);
 }
 
+it.each(["New context", ""])(
+  "uses the live summary %j until the question leaves the digest snapshot",
+  async (summary) => {
+    using screen = setup();
+    const item = { ...awayItem(picture), summary: "Old context" };
+    selectDigest([item]);
+    registry.set(snapshot, AsyncResult.success({ needsYou: [{ ...item, summary }] }));
+    await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+    const expectLive = () => {
+      expect(screen.text()).not.toContain(item.summary);
+      expect(screen.text().split("New context")).toHaveLength(summary ? 2 : 1);
+    };
+    expectLive();
+    const toggle = [...screen.container.querySelectorAll("button")].find((button) =>
+      button.textContent?.startsWith("Questions"),
+    );
+    await act(async () => toggle!.click());
+    expect(screen.button("A")).toBeUndefined();
+    expectLive();
+    await act(async () => {
+      registry.set(snapshot, AsyncResult.success({ needsYou: [] }));
+    });
+    expect(screen.text().split(item.summary)).toHaveLength(2);
+    expect(screen.text()).not.toContain("New context");
+  },
+);
+
 it.each(["missing", "loading", "answered elsewhere", "folded", "sent", "same prompt"])(
   "shows the digest summary once when %s",
   async (state) => {

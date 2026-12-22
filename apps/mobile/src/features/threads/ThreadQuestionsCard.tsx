@@ -186,7 +186,9 @@ export function ThreadQuestionsCard(
     canDismiss,
     canRetry,
   } = useThreadQuestions(props);
-  const sheetSummary = props.sheetSummary ? <SheetSummary summary={props.sheetSummary} /> : null;
+  const summary = page ? page.item.summary : props.sheetSummary;
+  const sheetSummary =
+    props.sheetSummary !== undefined && summary ? <SheetSummary summary={summary} /> : null;
   if (!page && !receipt) return sheetSummary;
   const progress = gt`${{ current: index + 1 }} of ${{ count }}`;
   const feedback = (
@@ -280,7 +282,7 @@ export function ThreadQuestionsCard(
               ) : null}
             </View>
             {props.sheetSummary !== undefined ? (
-              props.sheetSummary !== page.question.prompt ? (
+              summary !== page.question.prompt ? (
                 sheetSummary
               ) : null
             ) : page.item.summary && page.item.summary !== page.question.prompt ? (
