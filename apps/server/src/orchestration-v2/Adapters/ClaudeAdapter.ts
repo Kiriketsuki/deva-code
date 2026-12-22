@@ -15632,7 +15632,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? existing.queryPolicyKey
               : openedQueryPolicyKey;
           let replaceStaleProcess = false;
-          let missedTranscriptMessages = false;
+          let missedTranscriptMessages: boolean | undefined;
           if (
             !turnInput.resume &&
             existing !== null &&
@@ -15761,7 +15761,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 canApplyClaudeSelectionLive(existing.selection, compiledSelection) &&
                 (existing.selection.apiModelId === compiledSelection.apiModelId ||
                   existing.openedPermissionMode === queryPolicy.permissionMode),
-              missedTranscriptMessages,
+              transcriptChecked: missedTranscriptMessages !== undefined,
+              missedTranscriptMessages: missedTranscriptMessages === true,
               backgroundWork,
             };
             if (refuse) {
