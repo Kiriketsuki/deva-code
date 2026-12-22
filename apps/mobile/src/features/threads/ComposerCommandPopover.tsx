@@ -15,7 +15,14 @@ import type { ComposerTriggerKind } from "@deva/shared/composerTrigger";
 import { formatProviderSkillDisplayName } from "@deva/shared/inlineSkills";
 import { type M, type Msg, msg, useMessages } from "gt-react-native";
 import { memo } from "react";
-import { Pressable, ScrollView, StyleSheet, View, type ViewStyle } from "react-native";
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+  type ViewStyle,
+} from "react-native";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -212,6 +219,34 @@ const CommandRow = memo(function CommandRow(props: {
   const m = useMessages();
   const iconName = itemIcon(props.item, m);
   const switchState = props.item.type === "slash-command" ? props.item.isOn : undefined;
+  // Matches ListRowLayout: large text stacks the description instead of squeezing it.
+  const stacked = useWindowDimensions().fontScale >= 1.5 && switchState !== undefined;
+  const label = (
+    <Text
+      className={cn(
+        "shrink-0 text-base font-t3-medium text-foreground",
+        props.item.type === "thread" && "max-w-[45%]",
+      )}
+      numberOfLines={stacked ? undefined : 1}
+    >
+      {props.isSlashSkill && props.item.type === "skill" ? (
+        <>
+          <Text className="text-foreground-muted">skill:</Text>
+          {formatProviderSkillDisplayName(props.item.skill)}
+        </>
+      ) : (
+        props.item.label
+      )}
+    </Text>
+  );
+  const description = props.item.description ? (
+    <Text
+      className={cn("text-xs text-foreground-muted", !stacked && "min-w-0 flex-1")}
+      numberOfLines={stacked ? undefined : switchState === undefined ? 1 : 2}
+    >
+      {props.item.description}
+    </Text>
+  ) : null;
 
   return (
     <Pressable
@@ -240,30 +275,17 @@ const CommandRow = memo(function CommandRow(props: {
           type="monochrome"
         />
       ) : null}
-      <Text
-        className={cn(
-          "shrink-0 text-base font-t3-medium text-foreground",
-          props.item.type === "thread" && "max-w-[45%]",
-        )}
-        numberOfLines={1}
-      >
-        {props.isSlashSkill && props.item.type === "skill" ? (
-          <>
-            <Text className="text-foreground-muted">skill:</Text>
-            {formatProviderSkillDisplayName(props.item.skill)}
-          </>
-        ) : (
-          props.item.label
-        )}
-      </Text>
-      {props.item.description ? (
-        <Text
-          className="min-w-0 flex-1 text-xs text-foreground-muted"
-          numberOfLines={switchState === undefined ? 1 : 2}
-        >
-          {props.item.description}
-        </Text>
-      ) : null}
+      {stacked ? (
+        <View className="min-w-0 flex-1 gap-0.5">
+          {label}
+          {description}
+        </View>
+      ) : (
+        <>
+          {label}
+          {description}
+        </>
+      )}
       {switchState === undefined ? null : (
         <View className="ms-auto rounded-sm bg-secondary px-1.5 py-0.5">
           <Text className="text-xs font-t3-medium text-secondary-foreground">

@@ -3,10 +3,10 @@ import * as Schema from "effect/Schema";
 import { GovernanceRoleId } from "./governanceRoles.ts";
 import { IsoDateTime, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
-const OWNER_SCOPE_TARGET_MAX_LENGTH = 200;
-const OWNER_SCOPE_PATHS_MAX_ITEMS = 50;
-const OWNER_SCOPE_PATH_MAX_LENGTH = 300;
-const THREAD_STAKEHOLDERS_MAX_ITEMS = 16;
+export const OWNER_SCOPE_TARGET_MAX_LENGTH = 200;
+export const OWNER_SCOPE_PATHS_MAX_ITEMS = 50;
+export const OWNER_SCOPE_PATH_MAX_LENGTH = 300;
+export const THREAD_STAKEHOLDERS_MAX_ITEMS = 16;
 
 export const OwnerScopeKind = Schema.Literals(["product", "repo", "subproduct"]);
 export type OwnerScopeKind = typeof OwnerScopeKind.Type;

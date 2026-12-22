@@ -10983,6 +10983,9 @@
   "1a2d776d8a6ee7ad": "Sub-product",
   "30556b5e98b035a1": "Merge directly",
   "b45c4af1edc9c5b3": "Ask an Owner",
+  "73429d8ad8eae9de": ["The target can have at most ", ["max"], " characters."],
+  "f82798ec99f1d949": ["Owner scope can have at most ", ["max"], " paths."],
+  "aeba0ee4027aca93": ["Each path can have at most ", ["max"], " characters."],
   "03e2ff92356f6009": "Owner scope kind",
   "ad85257b7ad082cf": "Owner scope target",
   "6b34953edb51f2bd": "acme/web",
@@ -10994,6 +10997,14 @@
   "05eb4e37f287c381": "Remove Stakeholder Owner",
   "f232e7a91fcad0fb": "No Stakeholder Owner. The Orch cannot merge directly into an integration branch.",
   "ba0de8cf580c97dc": "Add Stakeholder Owner",
+  "e3f08fd350df4716": [
+    "An Orch can have at most ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " Stakeholder Owners."
+  ],
   "05dcf86906aa7cd0": "Stakeholder Owners",
   "de15a761c845d969": "Previous match",
   "0a64b8e3c2f85eed": "Next match",

@@ -317,6 +317,7 @@ export function DraftHeroHeadline({
                     threadRole={draftRole}
                     ownerScope={draftConstitution?.ownerScope}
                     stakeholders={draftConstitution?.stakeholders ?? EMPTY_STAKEHOLDERS}
+                    enforceLimits
                     onOwnerScopeChange={(ownerScope) =>
                       useComposerDraftStore.getState().setDraftThreadContext(draftId, {
                         constitution: { ...draftConstitution, threadRole: draftRole, ownerScope },

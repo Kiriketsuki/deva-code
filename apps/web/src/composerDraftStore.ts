@@ -1902,7 +1902,9 @@ function createDraftThreadState(
       ? existingThread?.skillOverrides
       : normalizeDraftSkillOverrides(options.skillOverrides);
   const constitution =
-    options?.constitution === undefined ? existingThread?.constitution : options.constitution;
+    options?.constitution === undefined || !isDraftConstitutionUpdate(options.constitution)
+      ? existingThread?.constitution
+      : options.constitution;
   return {
     threadId,
     environmentId: projectRef.environmentId,
@@ -2007,20 +2009,6 @@ function isDraftThreadPromoting(draftThread: DraftThreadState | null | undefined
   return draftThread?.promotedTo !== null && draftThread?.promotedTo !== undefined;
 }
 
-function sameThreadConstitutionInput(
-  left: ThreadConstitutionInput | undefined,
-  right: ThreadConstitutionInput | undefined,
-): boolean {
-  if (left === right) return true;
-  if (left === undefined || right === undefined) return false;
-  return (
-    left.threadRole === right.threadRole &&
-    left.threadDoc === right.threadDoc &&
-    left.promptSnapshot === right.promptSnapshot &&
-    left.customRoleId === right.customRoleId
-  );
-}
-
 function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThreadState): boolean {
   return (
     !!left &&
@@ -2043,7 +2031,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     sameThreadGroup(left.group, right.group) &&
     left.templateId === right.templateId &&
     draftSkillOverridesEqual(left.skillOverrides, right.skillOverrides) &&
-    sameThreadConstitutionInput(left.constitution, right.constitution) &&
+    Equal.equals(left.constitution, right.constitution) &&
     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
   );
 }
@@ -2324,6 +2312,11 @@ function normalizePersistedDraftThreads(
 
 const isThreadGroup = Schema.is(ThreadGroup);
 const isThreadConstitutionInput = Schema.is(ThreadConstitutionInput);
+
+/** A restore drops a constitution the schema rejects, so a draft keeps its last valid one. */
+function isDraftConstitutionUpdate(constitution: ThreadConstitutionInput | null): boolean {
+  return constitution === null || isThreadConstitutionInput(constitution);
+}
 const decodePersistedModelSelection = Schema.decodeUnknownOption(ModelSelection);
 
 /** Storage v3-v5 wrote `provider` and object-shaped options; the schema upgrades both. */
@@ -3402,7 +3395,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 ? existing.skillOverrides
                 : normalizeDraftSkillOverrides(options.skillOverrides);
             const nextConstitution =
-              options.constitution === undefined
+              options.constitution === undefined || !isDraftConstitutionUpdate(options.constitution)
                 ? existing.constitution
                 : (options.constitution ?? undefined);
             const nextDraftThread: DraftThreadState = {
@@ -3463,7 +3456,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ) &&
               nextDraftThread.templateId === existing.templateId &&
               draftSkillOverridesEqual(nextDraftThread.skillOverrides, existing.skillOverrides) &&
-              sameThreadConstitutionInput(nextDraftThread.constitution, existing.constitution) &&
+              Equal.equals(nextDraftThread.constitution, existing.constitution) &&
               scopedThreadRefsEqual(nextDraftThread.promotedTo, existing.promotedTo);
             if (isUnchanged) {
               return state;

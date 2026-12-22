@@ -11,6 +11,7 @@ import {
 } from "@deva/contracts";
 import {
   backgroundWorkHoldsCompletion,
+  monitorHoldsWakeCompletion,
   turnItemUpdateCanEndBackgroundWork,
 } from "@deva/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
@@ -187,6 +188,7 @@ export const make = Effect.gen(function* () {
       .getThreadShell(threadId)
       .pipe(Effect.orElseSucceed(() => null));
     if (shell === null || shell.activeRunId !== null) return false;
+    if (monitorHoldsWakeCompletion(shell)) return false;
     if (backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])) return false;
     // A queue held after Stop waits for a person, so it does not hold the wait open.
     const queued = yield* sql`
