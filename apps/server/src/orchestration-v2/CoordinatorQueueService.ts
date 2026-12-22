@@ -143,6 +143,11 @@ export interface ResolveWaitsByTargetInput {
   readonly wakeOwners?: boolean | undefined;
 }
 
+type OverrideMaker =
+  | { readonly kind: "user" }
+  | { readonly kind: "agent"; readonly threadId?: ThreadId | undefined };
+type QueueEntity = "decision" | "needs_you" | "wait";
+
 export class CoordinatorQueueService extends Context.Service<
   CoordinatorQueueService,
   {
@@ -165,6 +170,10 @@ export class CoordinatorQueueService extends Context.Service<
         readonly resolvedByThreadId?: ThreadId | undefined;
       },
     ) => Effect.Effect<CoordinatorQueuesResolveWaitResult, CoordinatorQueueError>;
+    readonly itemOwner: (
+      entity: QueueEntity,
+      id: string,
+    ) => Effect.Effect<ThreadId, CoordinatorQueueError>;
     readonly listWaits: (
       input?: ListWaitsInput,
     ) => Effect.Effect<ReadonlyArray<CoordinatorWaitItem>, CoordinatorQueueError>;
@@ -189,7 +198,7 @@ export class CoordinatorQueueService extends Context.Service<
       input: RecordDecisionInput,
     ) => Effect.Effect<CoordinatorDecisionItem, CoordinatorQueueError>;
     readonly overrideDecision: (
-      input: CoordinatorQueuesOverrideDecisionInput,
+      input: CoordinatorQueuesOverrideDecisionInput & { readonly maker: OverrideMaker },
     ) => Effect.Effect<CoordinatorQueuesOverrideDecisionResult, CoordinatorQueueError>;
     readonly listDecisions: (
       input?: ListDecisionsInput,
@@ -742,6 +751,27 @@ const make = Effect.gen(function* () {
       ok: false as const,
       error: formatErrorSummary(sent.failure),
     };
+  });
+
+  const itemOwner = Effect.fn("CoordinatorQueueService.itemOwner")(function* (
+    entity: QueueEntity,
+    id: string,
+  ) {
+    const query =
+      entity === "decision"
+        ? sql<{
+            threadId: ThreadId;
+          }>`SELECT thread_id AS "threadId" FROM coordinator_decisions WHERE decision_id = ${id}`
+        : entity === "needs_you"
+          ? sql<{
+              threadId: ThreadId;
+            }>`SELECT thread_id AS "threadId" FROM coordinator_needs_you_items WHERE item_id = ${id}`
+          : sql<{
+              threadId: ThreadId;
+            }>`SELECT thread_id AS "threadId" FROM coordinator_wait_items WHERE item_id = ${id}`;
+    const [row] = yield* query.pipe(NodeSqliteClient.readOnly, mapPersistenceError("itemOwner"));
+    if (row === undefined) return yield* new CoordinatorQueueNotFoundError({ entity, id });
+    return row.threadId;
   });
 
   const listWaits: CoordinatorQueueService["Service"]["listWaits"] = Effect.fn(
@@ -1552,14 +1582,18 @@ const make = Effect.gen(function* () {
   // Untraced: post-commit steer delivery shared by overrideDecision and retrySteer.
   const deliverDecisionOverrideSteer = Effect.fnUntraced(function* (
     decision: CoordinatorDecisionItem,
+    maker: OverrideMaker | { readonly kind: "retry" },
   ) {
     const delivered = yield* deliverSteer({
       threadId: decision.threadId,
       projectId: decision.projectId,
       commandId: decisionOverrideCommandId(decision.id, decision.version),
       messageId: decisionOverrideMessageId(decision.id, decision.version),
-      text: formatDecisionOverrideSteerText(decision),
-      createdBy: "user",
+      text:
+        maker.kind === "agent"
+          ? `Override by ${maker.threadId === undefined ? "an automated client" : `agent thread ${maker.threadId}`}.\n${formatDecisionOverrideSteerText(decision)}`
+          : formatDecisionOverrideSteerText(decision),
+      createdBy: maker.kind === "user" ? "user" : "system",
     });
     const now = DateTime.formatIso(yield* DateTime.now);
     const steerStatus: CoordinatorSteerStatus = delivered.ok ? "sent" : "failed";
@@ -1656,7 +1690,7 @@ const make = Effect.gen(function* () {
     if (!shouldSteer) {
       return { decision: committed };
     }
-    const steered = yield* deliverDecisionOverrideSteer(committed);
+    const steered = yield* deliverDecisionOverrideSteer(committed, input.maker);
     return { decision: steered };
   });
 
@@ -1725,7 +1759,8 @@ const make = Effect.gen(function* () {
           reason: "Cannot retry steer on a decision that has not been overridden.",
         });
       }
-      const retried = yield* deliverDecisionOverrideSteer(decision);
+      // The stored actor made the initial decision. It cannot prove who overrode it.
+      const retried = yield* deliverDecisionOverrideSteer(decision, { kind: "retry" });
       return { targetKind: "decision" as const, decision: retried };
     }
 
@@ -1863,6 +1898,7 @@ const make = Effect.gen(function* () {
     notifyWaitsChanged: notifyChanged,
     addWait,
     resolveWait,
+    itemOwner,
     listWaits,
     addNeedsYou,
     answerNeedsYouBatch,
