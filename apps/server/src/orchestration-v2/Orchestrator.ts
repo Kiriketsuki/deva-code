@@ -1044,6 +1044,20 @@ function threadCreateInitialMessage(
   };
 }
 
+// These server-assigned message IDs identify explicit work even when its author is unknown.
+// A client-supplied ID alone must never change how the server handles a send.
+function isServerFollowup(
+  command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+): boolean {
+  return (
+    command.creationSource === "server" &&
+    (command.messageId.startsWith("async-answer:") ||
+      command.messageId.startsWith("coord:needs-you:") ||
+      command.messageId.startsWith("coord:decision-override:") ||
+      command.messageId.startsWith("handheld-reseed:"))
+  );
+}
+
 // Provider wakes can start follow-up work; monitor updates only report progress.
 // Dispatch takes the parent's lock for follow-ups because intake writes the parent.
 function mayStartSubagentFollowup(
@@ -1059,6 +1073,7 @@ function mayStartSubagentFollowup(
   return (
     command.createdBy === "user" ||
     command.creationSource === "mcp" ||
+    isServerFollowup(command) ||
     command.usageLimitContinuationOfRunId !== undefined
   );
 }
@@ -9671,6 +9686,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.steerFollowUpOfRunId !== undefined ||
         command.scheduledTaskId !== undefined ||
         (command.createdBy !== "user" &&
+          !isServerFollowup(command) &&
           (command.creationSource === "server" || command.creationSource === "provider")));
     const sentByUserFromClient =
       command.steerFollowUpOfRunId === undefined && isClientUserMessage(command);
@@ -13944,7 +13960,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {
               messageId: MessageId.make(`approval-feedback:${command.requestId}`),
               text: command.feedback,
-              createdBy: "user" as const,
+              createdBy: command.createdBy ?? ("system" as const),
               creationSource: "server" as const,
             }
           : runtimeRequest.responseCapability.type === "live" &&
@@ -14125,14 +14141,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             dispatchMode = { type: "steer_active", targetRunId: activeRun.id };
           }
         }
+        const caller = (yield* DispatchModeLimit)?.callerThreadId;
+        const human = command.createdBy === "user";
+        const text = replies.join("\n\n");
         const answer = {
           type: "message.dispatch" as const,
           commandId: command.commandId,
           threadId: command.threadId,
           messageId: MessageId.make(`async-answer:${command.requestId}`),
-          text: replies.join("\n\n"),
+          text: human
+            ? text
+            : `Answer by ${caller === undefined ? "an automated client" : `agent thread ${caller}`}.\n${text}`,
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
-          createdBy: "user" as const,
+          createdBy: human ? ("user" as const) : ("system" as const),
           creationSource: "server" as const,
           ...(answerModel === undefined ? {} : { modelSelection: answerModel }),
           dispatchMode,

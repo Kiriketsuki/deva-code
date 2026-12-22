@@ -166,6 +166,17 @@ it.effect.each([
         summary: "Task finished",
       } as const;
       if (kind === "event bus batch wake") {
+        const answerDenied = yield* Effect.flip(
+          engine.dispatch({
+            ...batch,
+            envelope: undefined,
+            commandId: CommandId.make("answer"),
+            messageId: MessageId.make("async-answer:question"),
+            createdBy: "system",
+            text: "Answer by agent thread parent.\nBlue",
+          }),
+        );
+        assert.deepInclude(answerDenied, { budget: MoneyTest.exhausted });
         yield* engine.dispatch(batch);
       } else if (kind === "provider prompt") {
         yield* engine.dispatch({ ...batch, envelope: undefined, notification: notice });
@@ -932,9 +943,9 @@ it.effect.each(
   ),
 );
 
-it.effect(
-  "records approval feedback and targets only its runtime request without dispatching a parent turn",
-  () =>
+it.effect.each(["agent", "user"] as const)(
+  "records %s approval feedback and targets only its runtime request without dispatching a parent turn",
+  (createdBy) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -1062,6 +1073,7 @@ it.effect(
         threadId,
         requestId: RuntimeRequestId.make("child"),
         decision: "decline",
+        createdBy,
         feedback,
       });
       const projection = yield* projections.getThreadProjection(threadId);
@@ -1074,6 +1086,7 @@ it.effect(
         "pending",
       );
       assert.equal(projection.messages.at(-1)?.text, feedback);
+      assert.equal(projection.messages.at(-1)?.createdBy, createdBy);
       const feedbackMessageId = MessageId.make("approval-feedback:child");
       assert.ok(
         projection.visibleTurnItems.some(

@@ -20,6 +20,7 @@ export interface DispatchModeRefusal extends DispatchModes {
 
 /** Recheck target modes under the command lock; the user can raise them after preflight. */
 export interface DispatchModeLimitValue extends DispatchModes {
+  readonly callerThreadId?: ThreadId | undefined;
   readonly refused?: Ref.Ref<DispatchModeRefusal | undefined>;
 }
 

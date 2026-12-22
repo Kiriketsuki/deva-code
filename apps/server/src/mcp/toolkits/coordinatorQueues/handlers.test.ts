@@ -243,14 +243,28 @@ it.effect.each([
   }).pipe(Effect.provide(makeTestLayer(sent)));
 });
 
-it.effect("records an MCP decision as agent even with a user actor", () =>
+it.effect("rejects a user actor and logs MCP decisions as agent", () =>
   Effect.gen(function* () {
     const result = yield* callTool(
       "deva_decision",
-      { action: "log", actor: "user", title: "Pick", chosenOption: "A", rationale: "Default" },
+      {
+        action: "log",
+        actor: "user" as never,
+        title: "Pick",
+        chosenOption: "A",
+        rationale: "Default",
+      },
       threadScope(autoModeThreadId),
     );
-    expect(result.result).toMatchObject({ decision: { actor: "agent" } });
+    assert.isTrue(result.isFailure);
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    assert.deepStrictEqual(yield* service.listDecisions(), []);
+    const logged = yield* callTool(
+      "deva_decision",
+      { action: "log", title: "Pick", chosenOption: "A", rationale: "Default" },
+      threadScope(autoModeThreadId),
+    );
+    expect(logged.result).toMatchObject({ decision: { actor: "agent" } });
   }).pipe(Effect.provide(makeTestLayer())),
 );
 
@@ -551,7 +565,9 @@ it.effect(
         scope,
       );
       assert.isFalse(nyDismissed.isFailure);
-      expect(nyDismissed.result).toMatchObject({ item: { id: nyId, status: "dismissed" } });
+      expect(nyDismissed.result).toMatchObject({
+        item: { id: nyId, status: "dismissed", humanNote: null },
+      });
 
       const nyList = yield* callTool("deva_needs_you", { action: "list", status: "open" }, scope);
       expect(nyList.result).toEqual({ items: [] });

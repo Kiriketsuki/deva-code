@@ -1,5 +1,4 @@
 import {
-  CoordinatorDecisionActor,
   CoordinatorDecisionId,
   CoordinatorDecisionItem,
   CoordinatorDecisionStatus,
@@ -156,7 +155,7 @@ const DecisionTool = Tool.make("deva_decision", {
     action: Schema.Literals(["log", "override", "list"]),
     threadId: Schema.optionalKey(ThreadId),
     id: Schema.optionalKey(CoordinatorDecisionId),
-    actor: Schema.optionalKey(CoordinatorDecisionActor),
+    actor: Schema.optionalKey(Schema.Literal("agent")),
     category: Schema.optionalKey(CoordinatorNeedsYouCategory),
     title: Schema.optionalKey(TrimmedNonEmptyString),
     chosenOption: Schema.optionalKey(TrimmedNonEmptyString),

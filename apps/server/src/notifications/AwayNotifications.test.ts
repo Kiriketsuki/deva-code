@@ -304,7 +304,12 @@ it.effect(
       const second = yield* card("Check scope");
       yield* TestClock.adjust(5000);
       assert.strictEqual(published.at(-1)?.detail, "Needs your input");
-      yield* queues.resolveNeedsYou({ id: second.id, chosenOptionId: "one", steerThread: false });
+      yield* queues.resolveNeedsYou({
+        maker: { kind: "user" },
+        id: second.id,
+        chosenOptionId: "one",
+        steerThread: false,
+      });
       yield* TestClock.adjust(1);
       assert.strictEqual(published.at(-1)?.phase, "running");
       yield* escalate();
