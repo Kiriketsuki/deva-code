@@ -1,5 +1,6 @@
 import type { EnvironmentId } from "@deva/contracts";
 import { useGT } from "gt-react-native";
+import { useState } from "react";
 import { View } from "react-native";
 
 import { EmptyState } from "../../components/ui/EmptyState";
@@ -19,6 +20,39 @@ export function nativeViewerKind(kind: ReturnType<typeof useAttachmentDocument>[
   if (kind === "pdf") return "pdf" as const;
   if (kind === "video" || kind === "unsupported") return "document" as const;
   return null;
+}
+
+function HtmlRenderPage(props: {
+  readonly uri: string;
+  readonly name: string;
+  readonly onRetry: () => void;
+}) {
+  const gt = useGT();
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <View className="flex-1 items-center justify-center bg-sheet px-6">
+        <EmptyState
+          title={gt`File unavailable`}
+          detail={gt`Could not load the page.`}
+          actionLabel={gt`Try again`}
+          onAction={() => {
+            setFailed(false);
+            props.onRetry();
+          }}
+        />
+      </View>
+    );
+  }
+  return (
+    <HtmlRenderWebView
+      uri={props.uri}
+      title={props.name}
+      nested={false}
+      // Without a handler the library logs the error with the signed URL.
+      onLoadError={() => setFailed(true)}
+    />
+  );
 }
 
 export function AttachmentDocumentBody(props: {
@@ -97,7 +131,12 @@ export function AttachmentDocumentBody(props: {
   }
   if (document.kind === "html") {
     return props.htmlRender ? (
-      <HtmlRenderWebView key={document.uri} uri={document.uri} title={props.name} nested={false} />
+      <HtmlRenderPage
+        key={document.uri}
+        uri={document.uri}
+        name={props.name}
+        onRetry={document.retry}
+      />
     ) : (
       <WorkspaceFileWebPreview uri={document.uri} />
     );

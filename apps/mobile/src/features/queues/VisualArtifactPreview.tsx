@@ -1,9 +1,13 @@
 import {
-  visualDiffLines,
+  trimVisualDiff,
+  VISUAL_DIFF_START,
+  visualDiffPage,
   visualDiffTitle,
   visualImageName,
+  type VisualDiffCursor,
 } from "@deva/client-runtime/state/visual-artifacts";
 import type {
+  AssetResource,
   CoordinatorVisualArtifact,
   CoordinatorVisualDiffArtifact,
   CoordinatorVisualHtmlArtifact,
@@ -11,36 +15,35 @@ import type {
   EnvironmentId,
   ThreadId,
 } from "@deva/contracts";
-import { htmlRenderFrameHeight } from "@deva/shared/htmlRender";
+import { htmlRenderFileName, htmlRenderFrameHeight } from "@deva/shared/htmlRender";
+import { NavigationContext } from "@react-navigation/native";
 import { Image } from "expo-image";
 import { useGT } from "gt-react-native";
-import { useState, type ReactNode } from "react";
+import { use, useId, useState, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
-import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { PresentationSource } from "../../components/ui/NativePresentation";
 import { PillAction } from "../../components/ui/PillAction";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { cn } from "../../lib/cn";
-import {
-  filePreviewSourceIdentifier,
-  remoteAttachmentImageSource,
-} from "../../lib/filePreviewGallery";
 import { useImageAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import { changeTone } from "../review/reviewDiffRendering";
-import { htmlRenderRowHeight, ThreadHtmlRender } from "../threads/HtmlRenderWebView";
-import { useVisualLoading } from "./visualLoading";
+import { CardImageViewer } from "./CardImageViewer";
+import { StaticHtmlView, useStaticHtml } from "./StaticHtmlPreview";
+import { useLastVisible, useVisualLoading } from "./visualLoading";
 
 const IMAGE_MAX_HEIGHT = 240;
 /** Fixed for an image of unknown size, so the card keeps its height when the image arrives. */
 const UNKNOWN_IMAGE_HEIGHT = 200;
+/** Past this ratio one side of the box would shrink to almost nothing on a phone. */
+const IMAGE_MAX_RATIO = 16;
+const FILE_NAME_MAX_CHARS = 80;
 const HTML_FOLDED_HEIGHT = 320;
-const DIFF_FOLDED_LINES = 12;
-const DIFF_FOLDED_CHARS = 1_500;
-/** Bounds the mounted rows. A diff can hold tens of thousands of short lines. */
-const DIFF_PAGE_LINES = 150;
+const DIFF_FOLDED = { rows: 12, chars: 600 };
+/** Bounds the mounted text. A diff can hold tens of thousands of short lines, or one long line. */
+const DIFF_PAGE = { rows: 150, chars: 6_000 };
 
 function Unavailable(props: { readonly message: string; readonly onRetry: () => void }) {
   const gt = useGT();
@@ -58,19 +61,13 @@ function Unavailable(props: { readonly message: string; readonly onRetry: () => 
   );
 }
 
-function PageUnavailable(props: { readonly onRetry: () => void }) {
-  const gt = useGT();
-  return <Unavailable message={gt`Could not load the page.`} onRetry={props.onRetry} />;
-}
-
-function Frame(props: { readonly children: ReactNode }) {
-  return <View className="overflow-hidden rounded-xl bg-subtle">{props.children}</View>;
-}
-
-function LoadButton(props: { readonly label: string; readonly onPress: () => void }) {
+function Frame(props: { readonly minHeight?: number; readonly children: ReactNode }) {
   return (
-    <View className="flex-row justify-center p-3">
-      <PillAction label={props.label} onPress={props.onPress} />
+    <View
+      className="justify-center overflow-hidden rounded-xl bg-subtle"
+      style={{ minHeight: props.minHeight }}
+    >
+      {props.children}
     </View>
   );
 }
@@ -78,10 +75,11 @@ function LoadButton(props: { readonly label: string; readonly onPress: () => voi
 /** One box for the loading and the loaded image. It is never larger than the image itself. */
 function imageBox({ width, height }: CoordinatorVisualImageArtifact) {
   if (width === undefined || height === undefined) return null;
-  const shownHeight = Math.min(height, IMAGE_MAX_HEIGHT);
+  const aspectRatio = width / height;
+  if (aspectRatio > IMAGE_MAX_RATIO || aspectRatio < 1 / IMAGE_MAX_RATIO) return null;
   return {
-    width: (shownHeight * width) / height,
-    aspectRatio: width / height,
+    width: Math.min(height, IMAGE_MAX_HEIGHT) * aspectRatio,
+    aspectRatio,
     maxWidth: "100%",
   } as const;
 }
@@ -92,21 +90,25 @@ function ImageArtifact(props: {
 }) {
   const { artifact, environmentId } = props;
   const gt = useGT();
-  const { seen, load } = useVisualLoading();
-  const name = visualImageName(artifact) ?? gt`Visual decision artifact`;
-  const source = remoteAttachmentImageSource(environmentId, artifact.attachmentId, {
-    name,
+  const sourceIdentifier = useId();
+  const { visible, load } = useVisualLoading();
+  const label = visualImageName(artifact) ?? gt`Visual decision artifact`;
+  const resource: AssetResource = {
+    _tag: "attachment",
+    attachmentId: artifact.attachmentId,
     mimeType: artifact.mimeType,
-  });
-  const sourceIdentifier = filePreviewSourceIdentifier(source);
-  const asset = useImageAssetUrlState(environmentId, seen ? source.resource : null);
-  const refresh = useRefreshAssetUrl(environmentId, source.resource);
-  const [preview, setPreview] = useState<FilePreviewSource | null>(null);
-  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+  };
+  const asset = useImageAssetUrlState(environmentId, visible ? resource : null);
+  const refresh = useRefreshAssetUrl(environmentId, resource);
+  const [viewerOpen, setViewerOpen] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
-  const url = asset._tag === "Success" ? asset.url : null;
-  const failed = !retrying && (asset._tag === "Failure" || (url !== null && url === failedUrl));
+  const url = visible && !retrying && asset._tag === "Success" ? asset.url : null;
+  const failed = useLastVisible(
+    visible,
+    !retrying && (asset._tag === "Failure" || (url !== null && url === failedUrl)),
+  );
   const knownBox = imageBox(artifact);
   const box = knownBox ?? { height: UNKNOWN_IMAGE_HEIGHT };
   const retry = () => {
@@ -120,46 +122,53 @@ function ImageArtifact(props: {
   return (
     <View className="gap-1.5">
       {load ? (
-        <Frame>
-          <LoadButton label={gt`Show picture`} onPress={load} />
+        <Frame
+          minHeight={knownBox ? Math.min(artifact.height!, IMAGE_MAX_HEIGHT) : UNKNOWN_IMAGE_HEIGHT}
+        >
+          <View className="flex-row justify-center p-3">
+            <PillAction label={gt`Show picture`} onPress={load} />
+          </View>
         </Frame>
       ) : failed ? (
         <Frame>
           <Unavailable message={gt`Could not load the picture.`} onRetry={retry} />
         </Frame>
-      ) : url === null || retrying ? (
+      ) : url === null ? (
         <View className="min-h-[44px] justify-center">
           <View
             className="items-center justify-center overflow-hidden rounded-xl bg-subtle"
             style={box}
           >
-            <AppActivityIndicator />
+            {visible ? <AppActivityIndicator /> : null}
           </View>
         </View>
       ) : (
         <PresentationSource identifier={sourceIdentifier}>
           <Pressable
             accessibilityRole="imagebutton"
-            accessibilityLabel={gt`Open ${{ name }}`}
+            accessibilityLabel={gt`Open ${{ name: label }}`}
             className="min-h-[44px] justify-center active:opacity-70"
-            onPress={() => setPreview({ ...source, sourceIdentifier })}
+            onPress={() => setViewerOpen(true)}
           >
             <View className="overflow-hidden rounded-xl" style={box}>
               <Image
-                source={assetImageSource(environmentId, source.resource, url)}
+                source={assetImageSource(environmentId, resource, url)}
                 cachePolicy="memory-disk"
                 accessible={false}
                 // "contain" would enlarge a small image whose size the card does not know.
                 contentFit={knownBox ? "contain" : "scale-down"}
                 contentPosition="left"
                 style={{ width: "100%", height: "100%" }}
-                onLoad={() => setLoadedUrl(url)}
+                onLoad={() => setLoaded(true)}
                 onError={() => setFailedUrl(url)}
               />
-              {loadedUrl === null ? (
+              {!loaded || viewerOpen ? (
                 <View
                   pointerEvents="none"
-                  className="absolute inset-0 items-center justify-center bg-subtle"
+                  className={cn(
+                    "absolute inset-0 items-center justify-center",
+                    !loaded && "bg-subtle",
+                  )}
                 >
                   <AppActivityIndicator />
                 </View>
@@ -168,14 +177,47 @@ function ImageArtifact(props: {
           </Pressable>
         </PresentationSource>
       )}
-      {artifact.caption ? (
+      {artifact.caption?.trim() ? (
         <Text textRole="footnote" className="text-foreground-secondary">
           {artifact.caption}
         </Text>
       ) : null}
-      {preview ? (
-        <FilePreviewModal source={preview} onRequestClose={() => setPreview(null)} />
+      {viewerOpen ? (
+        <CardImageViewer
+          environmentId={environmentId}
+          resource={resource}
+          name={Array.from(label).slice(0, FILE_NAME_MAX_CHARS).join("")}
+          mimeType={artifact.mimeType}
+          sourceIdentifier={sourceIdentifier}
+          onClose={() => setViewerOpen(false)}
+        />
       ) : null}
+    </View>
+  );
+}
+
+/** Mounted only while the card is on the screen, so the page and its web view go with it. */
+function LiveHtml(props: {
+  readonly environmentId: EnvironmentId;
+  readonly artifact: CoordinatorVisualHtmlArtifact;
+  readonly height: number;
+}) {
+  const gt = useGT();
+  const { attachmentId, title } = props.artifact;
+  const page = useStaticHtml(props.environmentId, attachmentId);
+  if (page.failed) {
+    return <Unavailable message={gt`Could not load the page.`} onRetry={page.retry} />;
+  }
+  if (page.html === null) {
+    return (
+      <View className="grow justify-center">
+        <AppActivityIndicator />
+      </View>
+    );
+  }
+  return (
+    <View style={{ height: props.height }}>
+      <StaticHtmlView html={page.html} title={title} onError={page.fail} />
     </View>
   );
 }
@@ -187,6 +229,8 @@ function HtmlArtifact(props: {
 }) {
   const { artifact } = props;
   const gt = useGT();
+  // An away sheet has no screen. It can open from a notification, so it offers no live page.
+  const screen = use(NavigationContext);
   const { visible, load } = useVisualLoading();
   const [width, setWidth] = useState(0);
   const [folded, setFolded] = useState(true);
@@ -195,31 +239,49 @@ function HtmlArtifact(props: {
   const visibleHeight = folded ? Math.min(height, HTML_FOLDED_HEIGHT) : height;
 
   return (
-    <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
-      {load ? (
-        <Frame>
-          <LoadButton label={gt`Show ${{ name: artifact.title }}`} onPress={load} />
-        </Frame>
-      ) : width > 0 && visible ? (
-        <ThreadHtmlRender
-          environmentId={props.environmentId}
-          threadId={props.threadId}
-          render={artifact}
-          frameWidth={width}
-          card={{
-            visibleHeight,
-            Unavailable: PageUnavailable,
-          }}
-        />
-      ) : (
-        <View style={{ height: htmlRenderRowHeight(visibleHeight) }} />
-      )}
-      {long && !load ? (
-        <View className="flex-row">
-          <PillAction
-            label={folded ? gt`Show full height` : gt`Show less`}
-            onPress={() => setFolded(!folded)}
-          />
+    <View className="gap-1.5" onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
+      <View
+        className="overflow-hidden rounded-xl border border-border"
+        // A tall page keeps its full height behind the cut, so the page itself has no vertical
+        // scroll. The unavailable message can need more than the height of a short page.
+        style={{ minHeight: visibleHeight, maxHeight: Math.max(visibleHeight, HTML_FOLDED_HEIGHT) }}
+      >
+        {load ? (
+          <View className="flex-row justify-center p-3">
+            <PillAction label={gt`Show ${{ name: artifact.title }}`} onPress={load} />
+          </View>
+        ) : width > 0 && visible ? (
+          <LiveHtml environmentId={props.environmentId} artifact={artifact} height={height} />
+        ) : null}
+      </View>
+      <Text textRole="footnote" className="text-foreground-secondary">
+        {gt`Static preview. Scripts and links are off.`}
+      </Text>
+      {screen || (long && !load) ? (
+        <View className="flex-row flex-wrap gap-2">
+          {long && !load ? (
+            <PillAction
+              label={folded ? gt`Show full height` : gt`Show less`}
+              onPress={() => setFolded(!folded)}
+            />
+          ) : null}
+          {screen ? (
+            <PillAction
+              label={gt({ context: "verb, opens a file" })`Open`}
+              accessibilityLabel={gt`Open ${{ name: artifact.title }}`}
+              onPress={() =>
+                screen.navigate("ThreadAttachment", {
+                  environmentId: String(props.environmentId),
+                  threadId: String(props.threadId),
+                  attachmentId: artifact.attachmentId,
+                  name: htmlRenderFileName(artifact.title),
+                  mimeType: "text/html",
+                  sizeBytes: "0",
+                  htmlRender: "1",
+                })
+              }
+            />
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -228,19 +290,18 @@ function HtmlArtifact(props: {
 
 function DiffArtifact({ artifact }: { readonly artifact: CoordinatorVisualDiffArtifact }) {
   const gt = useGT();
-  /** Null while the diff is folded. */
-  const [page, setPage] = useState<number | null>(null);
+  /** The start of each page up to the shown one. Empty while the diff is folded. */
+  const [starts, setStarts] = useState<ReadonlyArray<VisualDiffCursor>>([]);
   const { beforeLabel: before, afterLabel: after } = artifact;
   const title = visualDiffTitle(artifact);
-  const lines = visualDiffLines(artifact.diff);
-  const total = lines.length;
-  const long = total > DIFF_FOLDED_LINES || artifact.diff.length > DIFF_FOLDED_CHARS;
-  const folded = long && page === null;
-  const start = (page ?? 0) * DIFF_PAGE_LINES;
-  const end = Math.min(total, folded ? DIFF_FOLDED_LINES : start + DIFF_PAGE_LINES);
-  const rows = lines
-    .slice(start, end)
-    .map((line, index) => ({ ...line, number: start + index + 1 }));
+  const { text, lines: total } = trimVisualDiff(artifact.diff);
+  const start = starts.at(-1) ?? null;
+  const folded = start === null;
+  const { rows, next } = visualDiffPage(
+    text,
+    start ?? VISUAL_DIFF_START,
+    folded ? DIFF_FOLDED : DIFF_PAGE,
+  );
 
   return (
     <View className="gap-1.5">
@@ -257,8 +318,7 @@ function DiffArtifact({ artifact }: { readonly artifact: CoordinatorVisualDiffAr
       <View className="overflow-hidden rounded-xl border border-border py-1">
         {rows.map((row) => (
           <Text
-            key={row.number}
-            numberOfLines={folded ? 3 : undefined}
+            key={row.offset}
             className={cn(
               "px-2 font-mono text-xs",
               row.tone === "meta" ? "text-foreground-muted" : changeTone(row.tone),
@@ -268,35 +328,37 @@ function DiffArtifact({ artifact }: { readonly artifact: CoordinatorVisualDiffAr
           </Text>
         ))}
       </View>
-      {long ? (
+      {folded && next === null ? null : (
         <View className="flex-row flex-wrap items-center gap-2">
           <PillAction
             label={folded ? gt`Show full diff` : gt`Show less`}
-            onPress={() => setPage(folded ? 0 : null)}
+            onPress={() => setStarts(folded ? [VISUAL_DIFF_START] : [])}
           />
-          {page !== null && total > DIFF_PAGE_LINES ? (
+          {!folded && (starts.length > 1 || next !== null) ? (
             <>
               <PillAction
                 label={gt`Earlier lines`}
-                disabled={page === 0}
-                onPress={() => setPage(page - 1)}
+                disabled={starts.length === 1}
+                onPress={() => setStarts(starts.slice(0, -1))}
               />
               <PillAction
                 label={gt`Later lines`}
-                disabled={end === total}
-                onPress={() => setPage(page + 1)}
+                disabled={next === null}
+                onPress={() => {
+                  if (next) setStarts([...starts, next]);
+                }}
               />
               <Text
                 accessibilityLiveRegion="polite"
                 textRole="footnote"
                 className="text-foreground-secondary"
               >
-                {gt`Lines ${{ first: start + 1 }} to ${{ last: end }} of ${{ total }}`}
+                {gt`Lines ${{ first: rows[0]?.line ?? 1 }} to ${{ last: rows.at(-1)?.line ?? 1 }} of ${{ total }}`}
               </Text>
             </>
           ) : null}
         </View>
-      ) : null}
+      )}
     </View>
   );
 }

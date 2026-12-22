@@ -95,7 +95,8 @@ vi.mock("@legendapp/list/react-native", () => ({
     </props.renderScrollComponent>
   ),
 }));
-vi.mock("@react-navigation/native", () => ({
+vi.mock("@react-navigation/native", async () => ({
+  NavigationContext: (await import("react")).createContext(undefined),
   StackActions: { replace: (name: string, params: object) => ({ type: "REPLACE", name, params }) },
   useNavigation: () => mocks,
 }));
@@ -184,6 +185,11 @@ vi.mock("../../components/ui/AppText", () => ({
       onInput={(event) => props.onChangeText(event.currentTarget.value)}
     />
   ),
+}));
+vi.mock("../agent-awareness/awaySheet", () => ({
+  get awaySheetOpenAtom() {
+    return awaySheetOpen;
+  },
 }));
 vi.mock("./VisualArtifactPreview", async () => {
   const { useVisualLoading } = await import("./visualLoading");
@@ -294,6 +300,7 @@ const queries = Atom.family((_key: string) =>
 );
 const query = (id: EnvironmentId, name: Query) => queries(`${id}:${name}`);
 const permission = Atom.make(true);
+const awaySheetOpen = Atom.make(false);
 const alwaysOn = Atom.make(false).pipe(Atom.keepAlive);
 const groupThreads = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([]).pipe(Atom.keepAlive);
 const groupThread = (id: string, group: { id: string; name: string } | null) =>

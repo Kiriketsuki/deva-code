@@ -9,17 +9,16 @@ import {
 } from "@deva/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { act, type ReactNode } from "react";
+import { NavigationContext } from "@react-navigation/native";
+import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 type Children = { children?: ReactNode };
-type WebViewProps = {
-  source: { uri: string };
-  nestedScrollEnabled: boolean;
-  onHttpError: () => void;
-  onMessage: (event: object) => void;
-  onOpenWindow: (event: object) => void;
+type WebViewProps = Record<string, unknown> & {
+  source: { html: string; baseUrl: string };
+  onError: (event: object) => void;
+  onLoadStart: (event: { nativeEvent: { url: string } }) => void;
   onShouldStartLoadWithRequest: (request: object) => boolean;
 };
 const harness = vi.hoisted(() => ({
@@ -28,7 +27,9 @@ const harness = vi.hoisted(() => ({
   viewer: vi.fn(),
   requests: vi.fn(),
   refresh: vi.fn(),
-  openWebLink: vi.fn(),
+  fetch: vi.fn(),
+  download: vi.fn(),
+  disposeFile: vi.fn(),
 }));
 const webView = () => harness.webView as WebViewProps;
 const image = () =>
@@ -43,10 +44,17 @@ const image = () =>
 vi.mock("react-native", async () => {
   const { useEffect } = await import("react");
   const View = (
-    props: Children & { onLayout?: (event: object) => void; style?: { width?: number } },
+    props: Children & {
+      onLayout?: (event: object) => void;
+      style?: { width?: number; height?: number };
+    },
   ) => {
     useEffect(() => props.onLayout?.({ nativeEvent: { layout: { width: 320 } } }), []);
-    return <div data-width={props.style?.width}>{props.children}</div>;
+    return (
+      <div data-width={props.style?.width} data-height={props.style?.height}>
+        {props.children}
+      </div>
+    );
   };
   return {
     Platform: { OS: "android" },
@@ -73,6 +81,10 @@ vi.mock("expo-image", () => ({
     return <img alt="" />;
   },
 }));
+vi.mock("expo/fetch", () => ({ fetch: harness.fetch }));
+vi.mock("../../lib/attachmentDownload", () => ({
+  downloadAttachmentForPreview: harness.download,
+}));
 vi.mock("expo-notifications", () => ({}));
 // The same rule as the library: a hook throws where neither a screen nor a container provides it.
 vi.mock("@react-navigation/native", async () => {
@@ -96,10 +108,10 @@ vi.mock("@react-navigation/native", async () => {
 vi.mock("../../components/ui/FilePreviewModal", async () => {
   const { usePreviewPresentation } = await import("../../lib/previewPresentation");
   return {
-    FilePreviewModal: (props: { source: object | null; onRequestClose: () => void }) => {
-      usePreviewPresentation(props.source && "open", props.onRequestClose);
-      if (props.source) harness.viewer(props.source);
-      return null;
+    FilePreviewModal: (props: { source: object; onRequestClose: () => void }) => {
+      usePreviewPresentation("open", props.onRequestClose);
+      harness.viewer(props.source);
+      return <button type="button" aria-label="Close picture" onClick={props.onRequestClose} />;
     },
   };
 });
@@ -131,21 +143,10 @@ vi.mock("../../components/ui/Sheet", () => ({
 vi.mock("../../components/ui/SheetScrollView", () => ({
   SheetScrollView: ({ children }: Children) => <div>{children}</div>,
 }));
-vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
-  useAppearancePreferences: () => ({ themeId: "default", themeAppearance: "light" }),
-}));
-vi.mock("../../lib/htmlRenderTheme", () => {
-  const theme = { appearance: "light", variables: {} };
-  return { mobileHtmlRenderTheme: () => theme };
+vi.mock("../threads/HtmlRenderWebView", () => {
+  const theme = { appearance: "dark", variables: { "--background": "#123456" } };
+  return { useHtmlRenderTheme: () => theme };
 });
-vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: harness.openWebLink }));
-vi.mock("../../lib/pullRequestNavigation", () => ({}));
-vi.mock("../../state/entities", () => ({ useProjects: () => [], useThreadShell: () => null }));
-vi.mock("../../state/server", () => ({}));
-vi.mock("../../state/issueTrackers", () => ({ issueTrackerEnvironment: {} }));
-vi.mock("../../state/pull-requests", () => ({ composerPullRequests: {} }));
-vi.mock("../../state/use-atom-query-runner", () => ({ useAtomQueryRunner: () => vi.fn() }));
-vi.mock("../../state/use-thread-pr", () => ({}));
 vi.mock("../agent-awareness/androidNotifications", () => ({}));
 vi.mock("../agent-awareness/awayAlerts", () => ({}));
 vi.mock("../agent-awareness/remoteRegistration", () => ({}));
@@ -197,6 +198,7 @@ vi.mock("../../state/assets", async () => {
     useAssetUrlState: useUrl,
     useImageAssetUrlState: useUrl,
     useRefreshAssetUrl: () => harness.refresh,
+    refreshAssetUrl: () => harness.refresh(),
   };
 });
 /* oxlint-enable deva/no-mock-soup-in-tests */
@@ -214,6 +216,8 @@ const snapshot = Atom.make(
   AsyncResult.success<{ needsYou: ReadonlyArray<CoordinatorNeedsYouItem> }>({ needsYou: [] }),
 ).pipe(Atom.keepAlive);
 
+const PAGE =
+  '<!doctype html><head><style id="t3-theme">:root{--background:#fff}</style></head><p>Row</p>';
 const environmentId = EnvironmentId.make("env");
 const threadId = ThreadId.make("thread");
 const picture = {
@@ -241,8 +245,20 @@ const diff = {
 
 function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  for (const spy of [harness.viewer, harness.requests, harness.refresh, harness.openWebLink])
+  for (const spy of [
+    harness.viewer,
+    harness.requests,
+    harness.refresh,
+    harness.fetch,
+    harness.download,
+    harness.disposeFile,
+  ])
     spy.mockReset();
+  harness.fetch.mockImplementation(async () => new Response(PAGE));
+  harness.download.mockImplementation(async () => ({
+    uri: "file:///cache/picture.png",
+    dispose: harness.disposeFile,
+  }));
   registry.set(assetUrl, "https://host/first");
   registry.set(selectedDigest, null);
   // The server signs a new URL for each request.
@@ -296,7 +312,35 @@ async function openAwaySheet(
   await screen.render(<AwayNotificationsHost navigate={() => {}} />);
 }
 
-it("shows a picture at its own size and opens it large in the sheet of a push", async () => {
+/** A screen of the navigator that another screen can cover. */
+function createScreen() {
+  const listeners = new Set<() => void>();
+  let focused = true;
+  const navigate = vi.fn();
+  const navigation = {
+    navigate,
+    isFocused: () => focused,
+    addListener: (_event: string, listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  return {
+    navigate,
+    navigation: navigation as unknown as ComponentProps<typeof NavigationContext>["value"],
+    setFocused: (next: boolean) =>
+      act(async () => {
+        focused = next;
+        for (const listener of listeners) listener();
+      }),
+  };
+}
+
+const card = (artifact: CoordinatorVisualArtifact) => (
+  <VisualArtifactPreview environmentId={environmentId} threadId={threadId} artifact={artifact} />
+);
+
+it("shows a picture at its own size and opens it large from a local file", async () => {
   using screen = setup();
   await openAwaySheet(screen, picture);
   expect(screen.text()).toContain("The new layout");
@@ -306,21 +350,56 @@ it("shows a picture at its own size and opens it large in the sheet of a push", 
   );
   expect(screen.container.querySelector("[data-width]")?.getAttribute("data-width")).toBe("100");
   await screen.press("Open Picture A");
+  // The Android viewer keeps each URI after it closes, so the signed URL must not reach it.
   expect(harness.viewer).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      kind: "image",
-      name: "Picture A",
-      environmentId,
-      resource: expect.objectContaining({ attachmentId: "picture" }),
-    }),
+    expect.objectContaining({ uri: "file:///cache/picture.png", name: "Picture A" }),
   );
+  expect(JSON.stringify(harness.viewer.mock.calls)).not.toContain("https://host");
+  expect(harness.disposeFile).not.toHaveBeenCalled();
+  await screen.press("Close picture");
+  expect(harness.disposeFile).toHaveBeenCalledTimes(1);
+});
+
+it("deletes a picture that arrives after the card is gone", async () => {
+  using screen = setup();
+  let finish = (_file: object) => {};
+  harness.download.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+  await screen.render(card(picture));
+  await screen.press("Open Picture A");
+  await screen.render(null);
+  await act(async () => finish({ uri: "file:///late", dispose: harness.disposeFile }));
+  expect(harness.disposeFile).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["an empty text", { alt: "", caption: "The new layout" }, "The new layout"],
+  ["a long text", { alt: "A".repeat(5_000) }, "A".repeat(5_000)],
+])("asks for a picture with %s and keeps the full name", async (_name, text, label) => {
+  using screen = setup();
+  await screen.render(
+    <NavigationContext value={createScreen().navigation}>
+      {card({ kind: "image", attachmentId: "p", mimeType: "image/png", ...text })}
+    </NavigationContext>,
+  );
+  const resource = harness.requests.mock.calls[0]![1] as Extract<
+    AssetResource,
+    { _tag: "attachment" }
+  >;
+  expect(resource.fileName).toBeUndefined();
+  await screen.press(`Open ${label}`);
+  expect(harness.viewer.mock.lastCall![0].name.length).toBeLessThanOrEqual(80);
+});
+
+it("uses the box of an unknown size for a collapsed one", async () => {
+  using screen = setup();
+  await screen.render(card({ ...picture, width: 100_000, height: 1 }));
+  expect(screen.container.querySelector('[data-height="200"]')).not.toBeNull();
+  expect(image().contentFit).toBe("scale-down");
 });
 
 it("loads a failed picture again from a fresh URL", async () => {
   using screen = setup();
-  await screen.render(
-    <VisualArtifactPreview environmentId={environmentId} threadId={threadId} artifact={picture} />,
-  );
+  await screen.render(card(picture));
   await act(async () => image().onError());
   expect(screen.text()).toContain("Could not load the picture.");
   expect(screen.button("Open Picture A")).toBeUndefined();
@@ -329,32 +408,130 @@ it("loads a failed picture again from a fresh URL", async () => {
   expect(screen.button("Open Picture A")).toBeDefined();
 });
 
-it("keeps a mock locked in the sheet of a push, and its links leave the card", async () => {
+const expectLocked = () => {
+  const props = webView();
+  expect(props).toMatchObject({
+    javaScriptEnabled: false,
+    javaScriptCanOpenWindowsAutomatically: false,
+    setSupportMultipleWindows: false,
+    domStorageEnabled: false,
+    thirdPartyCookiesEnabled: false,
+    allowFileAccess: false,
+    allowFileAccessFromFileURLs: false,
+    allowUniversalAccessFromFileURLs: false,
+    originWhitelist: ["*"],
+    onError: expect.any(Function),
+  });
+  for (const name of ["onMessage", "injectedJavaScript", "injectedJavaScriptBeforeContentLoaded"])
+    expect(props).not.toHaveProperty(name);
+  // The page never learns its signed URL, and the library cannot log it.
+  expect(JSON.stringify(props)).not.toContain("https://host");
+  expect(props.source.baseUrl).toBe("about:blank");
+  for (const rule of ["script-src 'none'", "form-action 'none'", "frame-src 'none'"])
+    expect(props.source.html.split("<body>")[0]).toContain(rule);
+};
+
+it("shows a mock without scripts and offers no live page in a sheet", async () => {
   using screen = setup();
   await openAwaySheet(screen, mock);
-  expect(webView().source.uri).toContain("https://host/first");
-  const start = webView().onShouldStartLoadWithRequest;
-  expect(start({ isTopFrame: true, url: "https://elsewhere.test/" })).toBe(false);
-  await act(async () =>
-    webView().onMessage({
-      nativeEvent: { data: JSON.stringify({ type: "t3-html-render-overflow", x: false, y: true }) },
-    }),
-  );
+  expectLocked();
+  expect(webView().source.html).toContain("--background:#123456");
   expect(webView().nestedScrollEnabled).toBe(false);
-  webView().onOpenWindow({ nativeEvent: { targetUrl: "https://example.test/" } });
-  expect(harness.openWebLink).toHaveBeenCalledWith("https://example.test/", "pull-request");
-  // The full page would open behind the sheet.
+  expect(screen.text()).toContain("Static preview. Scripts and links are off.");
   expect(screen.button("Open Layout")).toBeUndefined();
 });
 
-it("loads a failed mock again from a fresh URL", async () => {
+it("opens the live page of a mock from a screen only after a tap", async () => {
   using screen = setup();
-  registry.set(assetUrl, null);
+  const thread = createScreen();
+  await screen.render(
+    <NavigationContext value={thread.navigation}>{card(mock)}</NavigationContext>,
+  );
+  expectLocked();
+  expect(thread.navigate).not.toHaveBeenCalled();
+  await screen.press("Open Layout");
+  expect(thread.navigate).toHaveBeenCalledExactlyOnceWith(
+    "ThreadAttachment",
+    expect.objectContaining({ environmentId, threadId, attachmentId: "mock", htmlRender: "1" }),
+  );
+});
+
+it.each([
+  "https://elsewhere.test/",
+  "http://10.0.2.2/",
+  "intent://scan/#Intent;scheme=zxing;end",
+  "tel:123",
+  "mailto:a@example.test",
+  "file:///data/secret",
+  "about:blank",
+])("refuses the navigation of a mock to %s", async (url) => {
+  using screen = setup();
+  await screen.render(card(mock));
+  expect(webView().onShouldStartLoadWithRequest({ isTopFrame: true, url })).toBe(false);
+  expect(webView().onShouldStartLoadWithRequest({ isTopFrame: false, url })).toBe(false);
+});
+
+it("allows only the first document load on iOS", async () => {
+  using screen = setup();
+  await screen.render(card(mock));
+  const start = webView().onShouldStartLoadWithRequest;
+  const first = { url: "about:blank", navigationType: "other" };
+  expect(start(first)).toBe(true);
+  expect(start(first)).toBe(false);
+});
+
+it("closes a mock that navigates before the filter can answer", async () => {
+  using screen = setup();
+  await screen.render(card(mock));
+  await act(async () => webView().onLoadStart({ nativeEvent: { url: "about:blank" } }));
+  expect(screen.container.querySelector("iframe")).not.toBeNull();
+  await act(async () => webView().onLoadStart({ nativeEvent: { url: "https://elsewhere.test/" } }));
+  expect(screen.container.querySelector("iframe")).toBeNull();
+});
+
+it("loads a failed mock again from a fresh URL and logs nothing", async () => {
+  using screen = setup();
+  using warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  using error = vi.spyOn(console, "error").mockImplementation(() => {});
+  harness.fetch.mockRejectedValueOnce(new Error("Failed: https://host/first"));
   await openAwaySheet(screen, mock);
   expect(screen.text()).toContain("Could not load the page.");
   await screen.press("Retry");
-  expect(webView().source.uri).toContain("https://host/fresh");
-  expect(screen.text()).not.toContain("Could not load the page.");
+  expect(harness.fetch).toHaveBeenLastCalledWith("https://host/fresh", expect.anything());
+  expect(screen.container.querySelector("iframe")).not.toBeNull();
+  expect(JSON.stringify([warn.mock.calls, error.mock.calls])).not.toContain("https://host");
+});
+
+it.each([picture, mock])("stops the $kind of a covered screen", async (artifact) => {
+  using screen = setup();
+  const thread = createScreen();
+  await thread.setFocused(false);
+  const element = <NavigationContext value={thread.navigation}>{card(artifact)}</NavigationContext>;
+  const live = () => screen.container.querySelectorAll("img, iframe").length;
+  await screen.render(element);
+  expect(harness.requests).not.toHaveBeenCalled();
+  await thread.setFocused(true);
+  expect(live()).toBe(1);
+  await thread.setFocused(false);
+  expect(live()).toBe(0);
+});
+
+it("runs one mock when a push opens its sheet over the thread of the card", async () => {
+  using screen = setup();
+  const thread = createScreen();
+  registry.set(snapshot, AsyncResult.success({ needsYou: [awayItem(mock)] }));
+  await screen.render(
+    <>
+      <NavigationContext value={thread.navigation}>
+        <section>{card(mock)}</section>
+      </NavigationContext>
+      <AwayNotificationsHost navigate={() => {}} />
+    </>,
+  );
+  expect(screen.container.querySelectorAll("section iframe")).toHaveLength(1);
+  await act(async () => openAwayCard({ environmentId, threadId, needsYouId: "card" }));
+  expect(screen.container.querySelectorAll("section iframe")).toHaveLength(0);
+  expect(screen.container.querySelectorAll("iframe")).toHaveLength(1);
 });
 
 it("shows a diff with the labels of both sides", async () => {
@@ -369,13 +546,7 @@ it("shows a diff with the labels of both sides", async () => {
 it("mounts a bounded number of rows for the largest diff", async () => {
   using screen = setup();
   const rows = () => screen.container.querySelectorAll(".font-mono").length;
-  await screen.render(
-    <VisualArtifactPreview
-      environmentId={environmentId}
-      threadId={threadId}
-      artifact={{ kind: "diff", diff: "+\n".repeat(32_768) }}
-    />,
-  );
+  await screen.render(card({ kind: "diff", diff: "+\n".repeat(32_768) }));
   expect(rows()).toBe(12);
   await screen.press("Show full diff");
   expect(rows()).toBe(150);
@@ -384,6 +555,16 @@ it("mounts a bounded number of rows for the largest diff", async () => {
   expect(screen.text()).toContain("Lines 151 to 300 of 32768");
   await screen.press("Show less");
   expect(rows()).toBe(12);
+});
+
+it("folds one very long line and never mounts all of it", async () => {
+  using screen = setup();
+  await screen.render(card({ kind: "diff", diff: `+${"x".repeat(65_535)}` }));
+  expect(screen.text().length).toBeLessThan(1_000);
+  await screen.press("Show full diff");
+  expect(screen.text().length).toBeLessThan(7_000);
+  await screen.press("Later lines");
+  expect(screen.text().length).toBeLessThan(7_000);
 });
 
 it("loads nothing in the digest sheet until the user asks for it", async () => {
@@ -421,5 +602,7 @@ it("loads nothing in the digest sheet until the user asks for it", async () => {
   expect(screen.container.querySelector("iframe")).toBeNull();
   await screen.press("Show Layout");
   expect(screen.container.querySelectorAll("iframe")).toHaveLength(1);
-  expect(screen.button("Show picture")).toBeDefined();
+  await screen.press("Show picture");
+  expect(screen.container.querySelectorAll("iframe")).toHaveLength(0);
+  expect(screen.container.querySelectorAll("img")).toHaveLength(1);
 });

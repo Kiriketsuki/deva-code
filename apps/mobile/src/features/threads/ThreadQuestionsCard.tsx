@@ -87,6 +87,11 @@ function QuestionBody({
   const revealInput = () => {
     if (focused.current) scroll.current?.scrollToEnd({ animated: false });
   };
+  const showStart = useEffectEvent((_page: string) => {
+    if (!visual) scroll.current?.scrollTo({ y: 0, animated: false });
+  });
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- moves the native scroll view to the start of the next question
+  useEffect(() => showStart(pageKey), [pageKey]);
   const content = (
     <>
       {visual}
@@ -116,6 +121,8 @@ function QuestionBody({
       keyboardShouldPersistTaps="handled"
       nestedScrollEnabled
       onLayout={revealInput}
+      // A visual can arrive above the field while the user types in it.
+      onContentSizeChange={revealInput}
     >
       {content}
     </ScrollView>
@@ -210,7 +217,7 @@ export function ThreadQuestionsCard(
       {page && !collapsed ? (
         <>
           <QuestionBody
-            key={page.item.visualArtifact ? page.item.id : page.key}
+            key={page.item.id}
             pageKey={page.key}
             visual={
               page.item.visualArtifact ? (

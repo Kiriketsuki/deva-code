@@ -1,8 +1,7 @@
 import { awayDigestCount } from "@deva/client-runtime/state/away-notifications";
 import {
-  CoordinatorNeedsYouId,
-  EnvironmentId,
-  ThreadId,
+  type EnvironmentId,
+  type ThreadId,
   type AwayDigest,
   type AwayDigestGroup,
 } from "@deva/contracts";
@@ -30,6 +29,7 @@ import { VisualArtifactPreview } from "../queues/VisualArtifactPreview";
 import { VisualLoadingContext } from "../queues/visualLoading";
 import { ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
 import { claimAndroidAwayAlert } from "./androidNotifications";
+import { awayCardAtom, AwayCardTarget } from "./awaySheet";
 import { alertKey, awayNotificationContent, recentIosRelayKeys } from "./awayAlerts";
 import { agentAwarenessNotificationsReady } from "./remoteRegistration";
 import { acceptAlert } from "./foregroundNotificationBehavior";
@@ -37,15 +37,9 @@ import { encodeThreadDeepLink } from "./notificationPayload";
 import { isAgentThreadOnScreen } from "./notificationNavigation";
 import { ensureAgentAlertChannel } from "./notificationPermissions";
 
-const CardTarget = Schema.Struct({
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  needsYouId: CoordinatorNeedsYouId,
-});
-const cardAtom = Atom.make<typeof CardTarget.Type | null>(null).pipe(Atom.keepAlive);
-const isCardTarget = Schema.is(CardTarget);
+const isCardTarget = Schema.is(AwayCardTarget);
 export function openAwayCard(data: Record<string, unknown>) {
-  if (isCardTarget(data)) appAtomRegistry.set(cardAtom, data);
+  if (isCardTarget(data)) appAtomRegistry.set(awayCardAtom, data);
 }
 
 function AlertSubscription({ environmentId }: { environmentId: EnvironmentId }) {
@@ -84,7 +78,7 @@ function AlertSubscription({ environmentId }: { environmentId: EnvironmentId }) 
 
 export function AwayNotificationsHost({ navigate }: { navigate: (href: string) => void }) {
   const ids = useAtomValue(connectedEnvironmentIdsAtom);
-  const [card, setCard] = useAtom(cardAtom);
+  const [card, setCard] = useAtom(awayCardAtom);
   const selected = useAtomValue(selectedDigestAtom);
   const next = useAtomValue(pendingDigestsAtom).find((entry) => entry.key === selected);
   return (
@@ -107,7 +101,7 @@ export function AwayNotificationsHost({ navigate }: { navigate: (href: string) =
   );
 }
 
-function CardSheet({ target, close }: { target: typeof CardTarget.Type; close: () => void }) {
+function CardSheet({ target, close }: { target: typeof AwayCardTarget.Type; close: () => void }) {
   const gt = useGT();
   const result = useAtomValue(
     queues.threadSnapshotAtom(target.environmentId, target.threadId, { includeResolved: true }),
@@ -151,6 +145,8 @@ function DigestSheet({
   const allowed = useAtomValue(away.ack.permissionAtom(environmentId));
   const ack = useAtomCommand(away.ack);
   const [pending, setPending] = useState(false);
+  // This sheet mounts every card at once, so it loads one visual at a time, on request.
+  const [shownVisualAtom] = useState(() => Atom.make<string | null>(null));
   const later = () => appAtomRegistry.set(selectedDigestAtom, null);
   const openThread = (threadId: ThreadId) => {
     const href = encodeThreadDeepLink({ environmentId, threadId });
@@ -192,8 +188,7 @@ function DigestSheet({
                   <Text className="font-t3-medium text-foreground-muted">{labels[section]}</Text>
                   {section === "needsYou"
                     ? group.needsYou.map((item) => (
-                        // This sheet mounts every card at once.
-                        <VisualLoadingContext key={item.id} value="onTap">
+                        <VisualLoadingContext key={item.id} value={shownVisualAtom}>
                           <RequestCard
                             environmentId={environmentId}
                             item={item}

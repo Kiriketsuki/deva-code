@@ -13,6 +13,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 const commands = vi.hoisted(() => ({ send: vi.fn(), retry: vi.fn(), dismiss: vi.fn() }));
 const visualMounts = vi.hoisted(() => vi.fn());
+const inputFocus = vi.fn();
 type Children = { children: ReactNode };
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom needs substitutes for native views and the device connection. The registry and command runner are real. */
 vi.mock("react-native", () => ({
@@ -34,10 +35,14 @@ vi.mock("../../components/ui/AppText", () => ({
   AppTextInput: ({
     value,
     onChangeText,
+    onFocus,
   }: {
     value: string;
     onChangeText: (text: string) => void;
-  }) => <input value={value} onInput={(e) => onChangeText(e.currentTarget.value)} />,
+    onFocus: () => void;
+  }) => (
+    <input value={value} onFocus={onFocus} onInput={(e) => onChangeText(e.currentTarget.value)} />
+  ),
 }));
 vi.mock("../queues/VisualArtifactPreview", async () => {
   const { useState } = await import("react");
@@ -119,7 +124,7 @@ function setup(requestId?: CoordinatorNeedsYouId) {
                 {...(requestId ? { requestId } : {})}
                 working
                 maxHeight={290}
-                onInputFocusChange={vi.fn()}
+                onInputFocusChange={inputFocus}
               />
             ) : null}
           </RegistryContext.Provider>,
@@ -254,6 +259,27 @@ it("keeps one mounted visual above each question of its card, and none on anothe
   await screen.press("Next");
   expect(screen.container.textContent).toContain("Colour?");
   expect(screen.container.querySelector("figure")).toBeNull();
+});
+
+it("keeps the focused field while a visual arrives and leaves", async () => {
+  using screen = setup(multi.id);
+  inputFocus.mockReset();
+  document.body.append(screen.container);
+  await screen.render();
+  const field = screen.container.querySelector("input")!;
+  act(() => field.focus());
+  expect(inputFocus).toHaveBeenLastCalledWith(true);
+  const visualArtifact = { kind: "image", attachmentId: "picture", mimeType: "image/png" };
+  await act(async () =>
+    screen.publish([{ ...multi, revision: 2, visualArtifact } as typeof multi]),
+  );
+  expect(screen.container.querySelector("figure")).not.toBeNull();
+  await act(async () => screen.publish([{ ...multi, revision: 3 }]));
+  expect(screen.container.querySelector("figure")).toBeNull();
+  expect(screen.container.querySelector("input")).toBe(field);
+  expect(document.activeElement).toBe(field);
+  expect(inputFocus).toHaveBeenCalledTimes(1);
+  screen.container.remove();
 });
 
 it("gates mutations and dismisses only the current item without sending answers", async () => {

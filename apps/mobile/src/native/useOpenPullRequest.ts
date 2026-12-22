@@ -1,4 +1,4 @@
-import { NavigationRouteContext, useNavigation, StackActions } from "@react-navigation/native";
+import { useNavigation, useRoute, StackActions } from "@react-navigation/native";
 import { isStandaloneIssueLink, resolveIssueLinkTarget } from "@deva/client-runtime/issue-links";
 import {
   nativePullRequestDestination,
@@ -14,7 +14,6 @@ import { issueTrackerEnvironment } from "../state/issueTrackers";
 import { composerPullRequests } from "../state/pull-requests";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { withKnownPullRequestSummary } from "../state/use-thread-pr";
-import { use } from "react";
 
 let linkNavigationId = 0;
 const nextLinkNavigationId = () => ++linkNavigationId;
@@ -116,9 +115,8 @@ export function useOpenPullRequest(options?: {
   readonly replace?: boolean;
   readonly context?: PullRequestContext;
 }) {
-  // An app-level sheet has no route. A screen that opens there would stay behind the sheet.
-  const route = use(NavigationRouteContext);
-  const routeContext = route?.params as
+  const route = useRoute();
+  const routeContext = route.params as
     | {
         environmentId?: string | string[];
         projectId?: string | string[];
@@ -140,12 +138,10 @@ export function useOpenPullRequest(options?: {
     options?.context?.projectId ?? first(routeContext?.projectId) ?? thread?.projectId;
   const navigateToPullRequest = useNavigateToPullRequest({ replace: options?.replace });
   return (url: string) =>
-    route === undefined
-      ? tryOpenWebLink(url, "pull-request")
-      : navigateToPullRequest(
-          url,
-          environmentId && projectId
-            ? { environmentId: String(environmentId), projectId: String(projectId) }
-            : null,
-        );
+    navigateToPullRequest(
+      url,
+      environmentId && projectId
+        ? { environmentId: String(environmentId), projectId: String(projectId) }
+        : null,
+    );
 }
