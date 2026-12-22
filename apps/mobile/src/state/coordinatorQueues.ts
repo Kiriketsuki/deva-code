@@ -3,15 +3,14 @@ import {
   createCoordinatorQueuesGlobalAtoms,
 } from "@deva/client-runtime/state/coordinator-queues";
 import { resolveThreadHierarchy } from "@deva/client-runtime/state/thread-topology";
-import type { EnvironmentId } from "@deva/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { makeOpenQuestionCountsAtom } from "./openQuestionCounts";
+import { createQueueViewAtom } from "./queueView";
 import { serverEnvironment } from "./server";
 import { environmentThreadShells } from "./threads";
-import { workspaceConnections } from "./workspace";
 
 export const coordinatorQueuesEnvironment =
   createCoordinatorQueuesEnvironmentAtoms(connectionAtomRuntime);
@@ -32,19 +31,8 @@ export const openQuestionCountsAtom = makeOpenQuestionCountsAtom(
   hierarchyAtom,
 ).pipe(Atom.withLabel("mobile-open-question-counts"));
 
-// Reads connected environments only, so this never dials a host that is not always on.
-export const failedQueueEnvironmentIdsAtom = Atom.make(
-  (get): ReadonlySet<EnvironmentId> =>
-    new Set(
-      get(workspaceConnections.environmentsAtom)
-        .filter(
-          ({ environmentId, isEnabled, connectionState }) =>
-            isEnabled &&
-            connectionState === "connected" &&
-            AsyncResult.isFailure(
-              get(coordinatorQueuesEnvironment.globalSnapshotAtom(environmentId)),
-            ),
-        )
-        .map(({ environmentId }) => environmentId),
-    ),
-).pipe(Atom.withLabel("mobile-failed-queue-environment-ids"));
+export const queueViewAtom = createQueueViewAtom({
+  listedEnvironmentIdsAtom: coordinatorQueuesGlobal.listedEnvironmentIdsAtom,
+  globalSnapshotAtom: coordinatorQueuesEnvironment.globalSnapshotAtom,
+  threadSnapshotAtom: coordinatorQueuesEnvironment.threadSnapshotAtom,
+});

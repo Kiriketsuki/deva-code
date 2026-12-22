@@ -1740,6 +1740,8 @@
   "33a4e631ba9adc82": "Override & steer",
   "e22cdce51c5ad5c2": "New decision choice",
   "f4fd3cb52a6f8608": "Optional override note",
+  "b8a294bbd7981cc7": ["This decision changed while you edited. It is now: ", ["choice"]],
+  "c606e5fd391b93e2": "Continue on the new decision",
   "2263d9174fc07d1d": "Resolved",
   "58d2f89f470f1f63": "Dismissed",
   "8a6363ad04a07d4a": ["Default already taken: ", ["choice"]],
@@ -3725,6 +3727,8 @@
     ["environments"],
     ". Some items can be missing or out of date."
   ],
+  "a872f5560f921b55": ["Could not load every item from ", ["environments"], "."],
+  "e2b3347023429f96": "Saved, but the agent did not get it",
   "d3159f9a2ab17497": "Wake retried",
   "239b807a8316e880": "Steer retried",
   "889077a219b6aaf5": "Unable to retry wake",

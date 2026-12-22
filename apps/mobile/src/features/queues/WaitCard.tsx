@@ -13,28 +13,33 @@ import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { PillAction } from "../../components/ui/PillAction";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
-import { useNavigateToPullRequest } from "../../native/useOpenPullRequest";
+import type { useNavigateToPullRequest } from "../../native/useOpenPullRequest";
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
 import { readThreadShell } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { QueueBadge, QueueCard, QueueSteerStatus, type OpenQueueThread } from "./QueueCard";
-import { useQueueCommand, useQueueSteerRetry } from "./useQueueCommand";
+import { useQueueCommand } from "./useQueueCommand";
 
 export function WaitCard(props: {
   readonly entry: ScopedCoordinatorWaitItem;
   /** Null where every item is in one thread. The target thread can still open. */
   readonly onOpenThread: OpenQueueThread | null;
   readonly onOpenTarget: OpenQueueThread;
+  /** From the screen, because the hook subscribes to every project. */
+  readonly openPullRequest: ReturnType<typeof useNavigateToPullRequest>;
+  readonly onUndelivered: () => void;
 }) {
   const { environmentId, item } = props.entry;
   const gt = useGT();
   const m = useMessages();
-  const openPullRequest = useNavigateToPullRequest({ replace: true });
   const canResolve = useAtomValue(queues.resolveWait.permissionAtom(environmentId));
   const resolveWait = useAtomCommand(queues.resolveWait, { reportFailure: false });
-  const { pending, run } = useQueueCommand();
-  const { canRetry, retry } = useQueueSteerRetry(environmentId);
+  const { pending, run, allowRetry, retry } = useQueueCommand({
+    environmentId,
+    name: item.label,
+    onUndelivered: props.onUndelivered,
+  });
   const owner: ScopedThreadRef = scopeThreadRef(environmentId, item.threadId);
   const { targetThreadId } = item;
   const targetUrl =
@@ -50,6 +55,7 @@ export function WaitCard(props: {
       {
         done: gt`Wait marked as resolved`,
         failed: gt`Unable to resolve wait`,
+        delivery: ({ wait }) => wait.wakeStatus,
         conflict: {
           message: gt`Already updated`,
           description: gt`This wait was already resolved elsewhere.`,
@@ -62,7 +68,7 @@ export function WaitCard(props: {
       return;
     }
     const projectId = item.projectId ?? readThreadShell(owner)?.projectId;
-    void openPullRequest(
+    void props.openPullRequest(
       url,
       projectId ? { environmentId: String(environmentId), projectId: String(projectId) } : null,
     );
@@ -122,7 +128,8 @@ export function WaitCard(props: {
       <QueueSteerStatus
         status={item.wakeStatus}
         error={item.wakeError}
-        canRetry={canRetry}
+        allowRetry={allowRetry}
+        pending={pending}
         onRetry={() => void retry({ targetKind: "wait", id: item.id })}
       />
     </QueueCard>

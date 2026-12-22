@@ -5,7 +5,6 @@ import {
 } from "@deva/client-runtime/state/coordinator-queue-items";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
 import { View } from "react-native";
 
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
@@ -14,56 +13,74 @@ import { PillAction } from "../../components/ui/PillAction";
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { QueueBadge, QueueCard, QueueSteerStatus, type OpenQueueThread } from "./QueueCard";
-import { useQueueCommand, useQueueSteerRetry } from "./useQueueCommand";
+import { useQueueCommand } from "./useQueueCommand";
 
-interface OverrideDraft {
+export interface OverrideDraft {
   readonly choice: string;
   readonly note: string;
+  /** The version the user read. The server rejects the override when another one is live. */
+  readonly version: number;
+  /** The server can publish the new decision before the command returns. */
+  readonly applying?: boolean;
 }
 
 export function MadeDecisionCard(props: {
   readonly entry: ScopedCoordinatorDecisionItem;
   readonly onOpenThread: OpenQueueThread | null;
+  /** The screen owns the draft, so the text survives when the card leaves the list. */
+  readonly draft: OverrideDraft | null;
+  readonly onDraftChange: (draft: OverrideDraft | null) => void;
+  readonly onUndelivered: () => void;
 }) {
   const { environmentId, item } = props.entry;
+  const { draft, onDraftChange } = props;
   const gt = useGT();
   const m = useMessages();
   const canOverride = useAtomValue(queues.overrideDecision.permissionAtom(environmentId));
   const overrideDecision = useAtomCommand(queues.overrideDecision, { reportFailure: false });
-  const { pending, run } = useQueueCommand();
-  const { canRetry, retry } = useQueueSteerRetry(environmentId);
-  const [draft, setDraft] = useState<OverrideDraft | null>(null);
+  const { pending, run, allowRetry, retry } = useQueueCommand({
+    environmentId,
+    name: item.title,
+    onUndelivered: props.onUndelivered,
+  });
   const choice = draft?.choice.trim() ?? "";
   const editable = canOverride && !pending;
+  const changed = draft !== null && draft.version !== item.version && !pending && !draft.applying;
 
-  const apply = async () => {
-    const note = draft?.note.trim();
-    const result = await run(
-      () =>
-        overrideDecision({
+  const apply = async (read: OverrideDraft) => {
+    const note = read.note.trim();
+    // The guard can refuse a second tap. That tap must not touch the draft of the first one.
+    let started = false;
+    const saved = await run(
+      () => {
+        started = true;
+        onDraftChange({ ...read, applying: true });
+        return overrideDecision({
           environmentId,
           input: {
             id: item.id,
-            expectedVersion: item.version,
-            overrideChoice: choice,
+            expectedVersion: read.version,
+            overrideChoice: read.choice.trim(),
             ...(note ? { overrideNote: note } : {}),
             steerThread: true,
           },
-        }),
+        });
+      },
       {
         done: gt`Decision overridden and steered`,
         failed: gt`Unable to override decision`,
+        delivery: ({ decision }) => decision.steerStatus,
         conflict: {
           message: gt`Decision changed`,
           description: gt`This decision was modified elsewhere. Review the latest version and retry.`,
         },
       },
     );
-    if (result !== null) setDraft(null);
+    if (started) onDraftChange(saved ? null : read);
   };
-  const requestApply = () => {
+  const requestApply = (read: OverrideDraft) => {
     if (item.reversible) {
-      void apply();
+      void apply(read);
       return;
     }
     void Dialog.confirm({
@@ -71,7 +88,7 @@ export function MadeDecisionCard(props: {
       message: gt`This decision is marked as irreversible. Overriding it to ${{ choice }} will steer the thread to handle the change.`,
       confirmText: gt`Confirm override`,
       destructive: true,
-      onConfirm: () => void apply(),
+      onConfirm: () => void apply(read),
     });
   };
 
@@ -128,7 +145,13 @@ export function MadeDecisionCard(props: {
           <PillAction
             label={gt`Override & steer`}
             disabled={!editable}
-            onPress={() => setDraft({ choice: item.alternatives[0] ?? "", note: "" })}
+            onPress={() =>
+              onDraftChange({
+                choice: item.alternatives[0] ?? "",
+                note: "",
+                version: item.version,
+              })
+            }
           />
         </View>
       ) : (
@@ -140,7 +163,7 @@ export function MadeDecisionCard(props: {
                 label={alternative}
                 primary={draft.choice === alternative}
                 disabled={!editable}
-                onPress={() => setDraft({ ...draft, choice: alternative })}
+                onPress={() => onDraftChange({ ...draft, choice: alternative })}
               />
             ))}
           </View>
@@ -149,7 +172,7 @@ export function MadeDecisionCard(props: {
             placeholder={gt`New decision choice`}
             editable={editable}
             value={draft.choice}
-            onChangeText={(text) => setDraft({ ...draft, choice: text })}
+            onChangeText={(text) => onDraftChange({ ...draft, choice: text })}
           />
           <AppTextInput
             accessibilityLabel={gt`Optional override note`}
@@ -157,15 +180,32 @@ export function MadeDecisionCard(props: {
             editable={editable}
             multiline
             value={draft.note}
-            onChangeText={(text) => setDraft({ ...draft, note: text })}
+            onChangeText={(text) => onDraftChange({ ...draft, note: text })}
           />
+          {changed ? (
+            <View className="gap-2 rounded-xl bg-warning px-3 py-2">
+              <Text
+                accessibilityLiveRegion="polite"
+                textRole="footnote"
+                className="text-warning-foreground"
+              >
+                {gt`This decision changed while you edited. It is now: ${{ choice: item.overrideChoice ?? item.chosenOption }}`}
+              </Text>
+              <View className="flex-row">
+                <PillAction
+                  label={gt`Continue on the new decision`}
+                  onPress={() => onDraftChange({ ...draft, version: item.version })}
+                />
+              </View>
+            </View>
+          ) : null}
           <View className="flex-row flex-wrap gap-2">
-            <PillAction label={gt`Cancel`} disabled={pending} onPress={() => setDraft(null)} />
+            <PillAction label={gt`Cancel`} disabled={pending} onPress={() => onDraftChange(null)} />
             <PillAction
               primary
               label={gt`Apply override & steer`}
-              disabled={!editable || choice.length === 0}
-              onPress={requestApply}
+              disabled={!editable || changed || choice.length === 0}
+              onPress={() => requestApply(draft)}
             />
           </View>
         </View>
@@ -173,7 +213,8 @@ export function MadeDecisionCard(props: {
       <QueueSteerStatus
         status={item.steerStatus}
         error={item.steerError}
-        canRetry={canRetry}
+        allowRetry={allowRetry}
+        pending={pending}
         onRetry={() => void retry({ targetKind: "decision", id: item.id })}
       />
     </QueueCard>

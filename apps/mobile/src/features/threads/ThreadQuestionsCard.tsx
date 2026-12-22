@@ -98,6 +98,8 @@ function QuestionBody({
 export function ThreadQuestionsCard(
   props: ScopedThreadRef & {
     requestId?: CoordinatorNeedsYouId;
+    /** The one item to show, from a list that already holds it. Replaces `requestId`. */
+    item?: CoordinatorNeedsYouItem;
     /** Takes the delivery receipt, for a list that drops the card once its item is answered. */
     onAnswered?: (item: CoordinatorNeedsYouItem) => void;
     working?: boolean;

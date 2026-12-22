@@ -49,6 +49,8 @@ describe("emptyQueueState", () => {
 
   it("reports a failed read instead of an endless load", () => {
     expect(emptyQueueState([environment(A, "connected")], NONE, new Set([A]))).toBe("failed");
+    // A host that then disconnects is offline. Its old failure says nothing.
+    expect(emptyQueueState([environment(A, "reconnecting")], NONE, new Set([A]))).toBe("offline");
   });
 
   it("ignores a disabled environment", () => {

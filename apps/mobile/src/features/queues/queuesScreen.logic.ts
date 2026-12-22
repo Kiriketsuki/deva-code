@@ -29,11 +29,26 @@ export function emptyQueueState(
   const missing = environments.filter(
     (environment) => environment.isEnabled && !loaded.has(environment.environmentId),
   );
-  if (missing.some((environment) => failed.has(environment.environmentId))) return "failed";
+  if (failedQueueLabels(missing, failed).length > 0) return "failed";
   if (missing.some((environment) => RESPONDING_PHASES.has(environment.connectionState))) {
     return "loading";
   }
   return loaded.size === 0 ? "offline" : "clear";
+}
+
+/** Connected environments that did not return their items. */
+export function failedQueueLabels(
+  environments: ReadonlyArray<QueueEnvironment>,
+  failed: ReadonlySet<EnvironmentId>,
+): ReadonlyArray<string> {
+  return environments
+    .filter(
+      (environment) =>
+        environment.isEnabled &&
+        environment.connectionState === "connected" &&
+        failed.has(environment.environmentId),
+    )
+    .map((environment) => environment.environmentLabel);
 }
 
 /** Enabled environments whose items are missing or can be out of date. */

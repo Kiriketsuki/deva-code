@@ -6,14 +6,12 @@ import {
 } from "@deva/client-runtime/state/coordinator-queue-items";
 import { needsYouQuestions, type CoordinatorNeedsYouItem } from "@deva/contracts";
 import { useGT, useMessages } from "gt-react-native";
-import { use } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { answerDeliveryLabel, ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
 import { QueueBadge, QueueCard, QueueSteerStatus, type OpenQueueThread } from "./QueueCard";
-import { QueueNoticeContext } from "./queueNotice";
-import { useQueueSteerRetry } from "./useQueueCommand";
+import { useDeliveryNotice, useQueueCommand } from "./useQueueCommand";
 
 function ClosedAnswers({ item }: { readonly item: CoordinatorNeedsYouItem }) {
   const gt = useGT();
@@ -60,14 +58,14 @@ function ClosedAnswers({ item }: { readonly item: CoordinatorNeedsYouItem }) {
 export function NeedsYouCard(props: {
   readonly entry: ScopedCoordinatorNeedsYouItem;
   readonly onOpenThread: OpenQueueThread | null;
+  readonly onUndelivered: () => void;
 }) {
   const { environmentId, item } = props.entry;
   const gt = useGT();
   const m = useMessages();
-  const notify = use(QueueNoticeContext);
-  const { canRetry, retry } = useQueueSteerRetry(environmentId);
-  const retrySteer = (id: CoordinatorNeedsYouItem["id"]) =>
-    void retry({ targetKind: "needs_you", id });
+  const identity = { environmentId, name: item.title, onUndelivered: props.onUndelivered };
+  const announce = useDeliveryNotice(identity);
+  const { pending, allowRetry, retry } = useQueueCommand(identity);
   const open = item.status === "open";
   const titleIsPrompt = needsYouQuestions(item)[0]?.prompt === item.title;
   const urgent = item.priority === "urgent" || item.priority === "high";
@@ -102,19 +100,13 @@ export function NeedsYouCard(props: {
           <ThreadQuestionsCard
             environmentId={environmentId}
             threadId={item.threadId}
-            requestId={item.id}
+            item={item}
             onInputFocusChange={() => {}}
             onAnswered={(answered) =>
-              notify({
-                message: answerDeliveryLabel(gt, answered.steerStatus, answered.steerDelivery),
-                ...(answered.steerStatus === "failed"
-                  ? {
-                      tone: "danger" as const,
-                      description: answered.steerError ?? undefined,
-                      onRetry: () => retrySteer(answered.id),
-                    }
-                  : {}),
-              })
+              announce(
+                answered.steerStatus,
+                answerDeliveryLabel(gt, answered.steerStatus, answered.steerDelivery),
+              )
             }
           />
         </View>
@@ -131,8 +123,9 @@ export function NeedsYouCard(props: {
       <QueueSteerStatus
         status={item.steerStatus}
         error={item.steerError}
-        canRetry={canRetry}
-        onRetry={() => retrySteer(item.id)}
+        allowRetry={allowRetry}
+        pending={pending}
+        onRetry={() => void retry({ targetKind: "needs_you", id: item.id })}
       />
     </QueueCard>
   );

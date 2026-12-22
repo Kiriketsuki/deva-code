@@ -8,7 +8,7 @@ import type {
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useMessages } from "gt-react-native";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
@@ -33,23 +33,31 @@ const deliveriesByThread = Atom.family((_key: string) =>
   Atom.make<readonly Receipt[]>([]).pipe(Atom.keepAlive),
 );
 
+const NO_QUERY = Atom.make(AsyncResult.initial<never>());
+
 export function useThreadQuestions({
   environmentId,
   threadId,
-  requestId,
+  requestId: request,
+  item: given,
   onAnswered,
 }: ScopedThreadRef & {
   requestId?: CoordinatorNeedsYouItem["id"];
+  item?: CoordinatorNeedsYouItem;
   onAnswered?: (item: CoordinatorNeedsYouItem) => void;
 }) {
   const m = useMessages();
+  const requestId = given?.id ?? request;
   const threadKey = scopedThreadKey(environmentId, threadId);
   const key = requestId ? JSON.stringify([threadKey, requestId]) : threadKey;
-  const snapshot = useAtomValue(queues.globalSnapshotAtom(environmentId));
-  const items = AsyncResult.isSuccess(snapshot)
-    ? openThreadQuestions(snapshot.value.needsYou, threadId).filter(
-        (item) => !requestId || item.id === requestId,
-      )
+  const snapshot = useAtomValue(given ? NO_QUERY : queues.globalSnapshotAtom(environmentId));
+  const needsYou = given
+    ? [given]
+    : AsyncResult.isSuccess(snapshot)
+      ? snapshot.value.needsYou
+      : null;
+  const items = needsYou
+    ? openThreadQuestions(needsYou, threadId).filter((item) => !requestId || item.id === requestId)
     : null;
   const [previous, setDrafts] = useAtom(draftsByThread(key));
   const drafts = items ? reconcileDrafts(items, previous) : previous;
@@ -68,6 +76,8 @@ export function useThreadQuestions({
   }, [receipt, setDeliveries]);
 
   const [busy, setBusy] = useState(false);
+  // A second tap can arrive before React renders the busy state.
+  const inFlight = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const pages = (items ?? []).flatMap((item) =>
@@ -91,7 +101,8 @@ export function useThreadQuestions({
   const retry = useAtomCommand(queues.retrySteer);
 
   const submit = async (action: "send" | "dismiss" | "retry") => {
-    if (busy) return;
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setError(null);
     if (action === "dismiss" && page && canDismiss) {
@@ -119,6 +130,7 @@ export function useThreadQuestions({
         setDeliveries((all) => all.map((r) => (r === receipt ? deliveryReceipt(item) : r)));
       }
     }
+    inFlight.current = false;
     setBusy(false);
   };
 

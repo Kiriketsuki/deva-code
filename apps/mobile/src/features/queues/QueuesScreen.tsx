@@ -1,4 +1,3 @@
-import type { CoordinatorQueuesEnvironmentSnapshot } from "@deva/client-runtime/state/coordinator-queues";
 import {
   formatQueueBadgeCount,
   mergeScopedSnapshots,
@@ -11,7 +10,6 @@ import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@deva/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { LegendList } from "@legendapp/list/react-native";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react-native";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
@@ -27,14 +25,11 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { cn } from "../../lib/cn";
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
-import {
-  coordinatorQueuesEnvironment,
-  coordinatorQueuesGlobal,
-  failedQueueEnvironmentIdsAtom,
-} from "../../state/coordinatorQueues";
+import { useNavigateToPullRequest } from "../../native/useOpenPullRequest";
+import { queueViewAtom } from "../../state/coordinatorQueues";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
-import { MadeDecisionCard } from "./MadeDecisionCard";
+import { MadeDecisionCard, type OverrideDraft } from "./MadeDecisionCard";
 import { NeedsYouCard } from "./NeedsYouCard";
 import type { OpenQueueThread } from "./QueueCard";
 import { QueueCountBadge } from "./QueueControls";
@@ -42,8 +37,8 @@ import { QueueNoticeProvider } from "./queueNotice";
 import {
   disconnectedQueueLabels,
   emptyQueueState,
+  failedQueueLabels,
   type EmptyQueueState,
-  type QueueEnvironment,
 } from "./queuesScreen.logic";
 import { WaitCard } from "./WaitCard";
 
@@ -57,10 +52,22 @@ type QueuesRouteParams = {
 type QueueRow =
   | { readonly kind: "needs-you"; readonly entry: ScopedCoordinatorNeedsYouItem }
   | { readonly kind: "waiting-for"; readonly entry: ScopedCoordinatorWaitItem }
-  | { readonly kind: "made-decisions"; readonly entry: ScopedCoordinatorDecisionItem };
+  | {
+      readonly kind: "made-decisions";
+      readonly entry: ScopedCoordinatorDecisionItem;
+      readonly draft: OverrideDraft | null;
+    };
 
 const rowKey = ({ kind, entry }: QueueRow) =>
   JSON.stringify([kind, entry.environmentId, entry.item.id]);
+
+type DecisionDrafts = ReadonlyMap<
+  string,
+  { readonly environmentId: EnvironmentId; readonly draft: OverrideDraft }
+>;
+
+const decisionKey = ({ environmentId, item }: ScopedCoordinatorDecisionItem) =>
+  JSON.stringify([environmentId, item.id]);
 
 // Keeps the buttons under a focused card field above the keyboard.
 const KEYBOARD_FIELD_CLEARANCE = 120;
@@ -80,95 +87,13 @@ export function QueuesScreen({ route }: StaticScreenProps<QueuesRouteParams>) {
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <QueueNoticeProvider>
-        {thread ? (
-          <ThreadQueues
-            key={JSON.stringify([section, environmentId, threadId])}
-            section={section}
-            thread={thread}
-          />
-        ) : (
-          <GlobalQueues key={section} section={section} />
-        )}
+        <Queues
+          key={JSON.stringify([section, environmentId, threadId])}
+          initialSection={section}
+          thread={thread}
+        />
       </QueueNoticeProvider>
     </View>
-  );
-}
-
-function GlobalQueues(props: { readonly section: CoordinatorQueuesTab }) {
-  const [showResolved, setShowResolved] = useState(false);
-  const snapshots = useAtomValue(
-    showResolved
-      ? coordinatorQueuesGlobal.globalSnapshotsWithResolvedAtom
-      : coordinatorQueuesGlobal.globalSnapshotsAtom,
-  );
-  const failed = useAtomValue(failedQueueEnvironmentIdsAtom);
-  const environments = useWorkspaceEnvironments();
-  const navigation = useNavigation();
-  const selectDetail = useSelectWorkspaceDetail();
-  // Selecting a detail also closes this sheet.
-  const openThread: OpenQueueThread = (target) =>
-    selectDetail({
-      name: "Thread",
-      params: {
-        environmentId: String(target.environmentId),
-        threadId: String(target.threadId),
-      },
-    });
-  return (
-    <Queues
-      initialSection={props.section}
-      snapshots={snapshots}
-      environments={environments}
-      failed={failed}
-      showResolved={showResolved}
-      onToggleResolved={() => setShowResolved(!showResolved)}
-      onOpenThread={openThread}
-      onOpenTarget={openThread}
-      onClose={() => navigation.goBack()}
-    />
-  );
-}
-
-function ThreadQueues(props: {
-  readonly section: CoordinatorQueuesTab;
-  readonly thread: ScopedThreadRef;
-}) {
-  const { environmentId, threadId } = props.thread;
-  const [showResolved, setShowResolved] = useState(false);
-  const result = useAtomValue(
-    coordinatorQueuesEnvironment.threadSnapshotAtom(
-      environmentId,
-      threadId,
-      showResolved ? { includeResolved: true } : undefined,
-    ),
-  );
-  const snapshot = AsyncResult.getOrElse(result, () => null);
-  const environments = useWorkspaceEnvironments().filter(
-    (environment) => environment.environmentId === environmentId,
-  );
-  const navigation = useNavigation();
-  return (
-    <Queues
-      initialSection={props.section}
-      snapshots={snapshot === null ? [] : [{ environmentId, snapshot }]}
-      environments={environments}
-      failed={new Set(AsyncResult.isFailure(result) ? [environmentId] : [])}
-      showResolved={showResolved}
-      onToggleResolved={() => setShowResolved(!showResolved)}
-      onOpenThread={null}
-      // Back from the target returns to the thread under this sheet.
-      onOpenTarget={(target) =>
-        target.threadId === threadId
-          ? navigation.goBack()
-          : navigation.dispatch(
-              StackActions.replace("Thread", {
-                environmentId: String(target.environmentId),
-                threadId: String(target.threadId),
-              }),
-            )
-      }
-      onClose={() => navigation.goBack()}
-    />
   );
 }
 
@@ -183,7 +108,7 @@ function SectionTab(props: {
   return (
     <Pressable
       accessibilityRole="tab"
-      accessibilityLabel={badge === null ? props.label : `${props.label}, ${badge}`}
+      accessibilityLabel={badge === null ? props.label : `${props.label}, ${props.count}`}
       accessibilityState={{ selected: props.selected }}
       className={cn(
         "min-h-[44px] flex-row items-center gap-1.5 rounded-full px-3 active:opacity-70",
@@ -276,20 +201,80 @@ function EmptyQueue(props: {
 
 function Queues(props: {
   readonly initialSection: CoordinatorQueuesTab;
-  readonly snapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>;
-  readonly environments: ReadonlyArray<QueueEnvironment>;
-  readonly failed: ReadonlySet<EnvironmentId>;
-  readonly showResolved: boolean;
-  readonly onToggleResolved: () => void;
-  readonly onOpenThread: OpenQueueThread | null;
-  readonly onOpenTarget: OpenQueueThread;
-  readonly onClose: () => void;
+  readonly thread: ScopedThreadRef | null;
 }) {
+  const { thread } = props;
   const gt = useGT();
   const insets = useSafeAreaInsets();
-  const { showResolved, onOpenThread, onOpenTarget } = props;
+  const navigation = useNavigation();
+  const selectDetail = useSelectWorkspaceDetail();
+  const openPullRequest = useNavigateToPullRequest({ replace: true });
   const [section, setSection] = useState(props.initialSection);
-  const { counts, needsYou, waits, decisions } = mergeScopedSnapshots(props.snapshots);
+  const [showResolved, setShowResolved] = useState(false);
+  const [drafts, setDrafts] = useState<DecisionDrafts>(() => new Map());
+  const { snapshots, loaded, failed } = useAtomValue(queueViewAtom(thread, showResolved));
+  const environments = useWorkspaceEnvironments().filter(
+    (environment) => thread === null || environment.environmentId === thread.environmentId,
+  );
+  const { counts, needsYou, waits, decisions } = mergeScopedSnapshots(snapshots);
+  const decisionKeys = new Set(decisions.map(decisionKey));
+
+  // An override from elsewhere moves the decision out of the open list. The user still edits it,
+  // so show it with its new choice.
+  if (
+    !showResolved &&
+    section === "made-decisions" &&
+    [...drafts].some(
+      ([key, { environmentId, draft }]) =>
+        !draft.applying && loaded.has(environmentId) && !decisionKeys.has(key),
+    )
+  ) {
+    setShowResolved(true);
+  }
+
+  const setDraft = (entry: ScopedCoordinatorDecisionItem, draft: OverrideDraft | null) =>
+    setDrafts((current) => {
+      const next = new Map(current);
+      if (draft) next.set(decisionKey(entry), { environmentId: entry.environmentId, draft });
+      else next.delete(decisionKey(entry));
+      return next;
+    });
+  const toggleResolved = () => {
+    if (showResolved) {
+      // Hiding an overridden decision also closes its draft. Otherwise the draft shows it again.
+      const active = new Set(
+        decisions.filter(({ item }) => item.status === "active").map(decisionKey),
+      );
+      setDrafts((current) => new Map([...current].filter(([key]) => active.has(key))));
+    }
+    setShowResolved(!showResolved);
+  };
+  const onUndelivered = () => setShowResolved(true);
+  const onClose = () => navigation.goBack();
+  // Selecting a detail also closes this sheet.
+  const selectThread: OpenQueueThread = (target) =>
+    selectDetail({
+      name: "Thread",
+      params: {
+        environmentId: String(target.environmentId),
+        threadId: String(target.threadId),
+      },
+    });
+  // In one thread every item is from that thread, so only a target thread can open.
+  const onOpenThread = thread ? null : selectThread;
+  const onOpenTarget: OpenQueueThread = (target) => {
+    if (!thread) selectThread(target);
+    else if (target.threadId === thread.threadId) navigation.goBack();
+    // Back from the target returns to the thread under this sheet.
+    else
+      navigation.dispatch(
+        StackActions.replace("Thread", {
+          environmentId: String(target.environmentId),
+          threadId: String(target.threadId),
+        }),
+      );
+  };
+
   const shown = (status: string) => showResolved || status === "open";
   const rows: QueueRow[] =
     section === "needs-you"
@@ -300,21 +285,22 @@ function Queues(props: {
         ? waits
             .filter((entry) => shown(entry.item.status))
             .map((entry) => ({ kind: "waiting-for", entry }))
-        : decisions.map((entry) => ({ kind: "made-decisions", entry }));
-  const loaded = new Set(props.snapshots.map((entry) => entry.environmentId));
-  const disconnected = disconnectedQueueLabels(props.environments);
+        : decisions.map((entry) => ({
+            kind: "made-decisions",
+            entry,
+            draft: drafts.get(decisionKey(entry))?.draft ?? null,
+          }));
+  const disconnected = disconnectedQueueLabels(environments);
+  const unread = failedQueueLabels(environments, failed);
 
-  const actions: ReadonlyArray<AppBarAction> =
-    section === "made-decisions"
-      ? []
-      : [
-          {
-            accessibilityLabel: showResolved ? gt`Hide resolved` : gt`Show resolved`,
-            icon: showResolved ? "eye.slash" : "eye",
-            selected: showResolved,
-            onPress: props.onToggleResolved,
-          },
-        ];
+  const actions: ReadonlyArray<AppBarAction> = [
+    {
+      accessibilityLabel: showResolved ? gt`Hide resolved` : gt`Show resolved`,
+      icon: showResolved ? "eye.slash" : "eye",
+      selected: showResolved,
+      onPress: toggleResolved,
+    },
+  ];
   const header: ReactNode = (
     <View className="gap-3 pb-3">
       <ScrollView
@@ -343,10 +329,16 @@ function Queues(props: {
           onPress={() => setSection("made-decisions")}
         />
       </ScrollView>
-      {disconnected.length > 0 && loaded.size > 0 ? (
+      {disconnected.length > 0 && snapshots.length > 0 ? (
         <Notice
           icon="wifi.slash"
           message={gt`Not connected to ${{ environments: disconnected.join(", ") }}. Some items can be missing or out of date.`}
+        />
+      ) : null}
+      {unread.length > 0 && rows.length > 0 ? (
+        <Notice
+          icon="exclamationmark.triangle"
+          message={gt`Could not load every item from ${{ environments: unread.join(", ") }}.`}
         />
       ) : null}
     </View>
@@ -354,7 +346,7 @@ function Queues(props: {
 
   return (
     <>
-      <SheetHeader title={gt`Coordinator queues`} actions={actions} onClose={props.onClose} />
+      <SheetHeader title={gt`Coordinator queues`} actions={actions} onClose={onClose} />
       <ScreenContent>
         <LegendList
           key={section}
@@ -375,16 +367,32 @@ function Queues(props: {
           ListHeaderComponent={header}
           renderItem={({ item: row }) =>
             row.kind === "needs-you" ? (
-              <NeedsYouCard entry={row.entry} onOpenThread={onOpenThread} />
+              <NeedsYouCard
+                entry={row.entry}
+                onOpenThread={onOpenThread}
+                onUndelivered={onUndelivered}
+              />
             ) : row.kind === "waiting-for" ? (
-              <WaitCard entry={row.entry} onOpenThread={onOpenThread} onOpenTarget={onOpenTarget} />
+              <WaitCard
+                entry={row.entry}
+                onOpenThread={onOpenThread}
+                onOpenTarget={onOpenTarget}
+                openPullRequest={openPullRequest}
+                onUndelivered={onUndelivered}
+              />
             ) : (
-              <MadeDecisionCard entry={row.entry} onOpenThread={onOpenThread} />
+              <MadeDecisionCard
+                entry={row.entry}
+                onOpenThread={onOpenThread}
+                draft={row.draft}
+                onDraftChange={(draft) => setDraft(row.entry, draft)}
+                onUndelivered={onUndelivered}
+              />
             )
           }
           ListEmptyComponent={
             <EmptyQueue
-              state={emptyQueueState(props.environments, loaded, props.failed)}
+              state={emptyQueueState(environments, loaded, failed)}
               section={section}
               showResolved={showResolved}
             />

@@ -82,7 +82,8 @@ export function QueueCard(props: {
 export function QueueSteerStatus(props: {
   readonly status: CoordinatorSteerStatus;
   readonly error: string | null;
-  readonly canRetry: boolean;
+  readonly allowRetry: boolean;
+  readonly pending: boolean;
   readonly onRetry: () => void;
 }) {
   const gt = useGT();
@@ -103,11 +104,11 @@ export function QueueSteerStatus(props: {
           {props.error}
         </Text>
       ) : null}
-      {presentation.canRetry ? (
+      {presentation.canRetry && props.allowRetry ? (
         <PillAction
           icon="arrow.clockwise"
           label={gt`Retry steer`}
-          disabled={!props.canRetry}
+          disabled={props.pending}
           onPress={props.onRetry}
         />
       ) : null}

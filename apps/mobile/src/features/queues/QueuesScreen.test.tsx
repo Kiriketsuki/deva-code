@@ -4,9 +4,15 @@ import {
   ThreadId,
   type CoordinatorDecisionItem,
   type CoordinatorNeedsYouItem,
+  type CoordinatorQueueSnapshot,
   type CoordinatorWaitItem,
+  type ServerConfig,
 } from "@deva/contracts";
-import type { CoordinatorQueuesEnvironmentSnapshot } from "@deva/client-runtime/state/coordinator-queues";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  type SupervisorConnectionState,
+} from "@deva/client-runtime/connection";
+import type { EnvironmentCatalogState } from "@deva/client-runtime/state/connections";
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -26,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   goBack: vi.fn(),
   selectDetail: vi.fn(),
   openPullRequest: vi.fn(),
+  projectSubscription: vi.fn(),
   openUrl: vi.fn(),
 }));
 type Children = { children?: ReactNode };
@@ -87,7 +94,10 @@ vi.mock("../../native/NativeScrollViewMarker", () => ({
   NativeScrollViewMarker: ({ children }: Children) => <div>{children}</div>,
 }));
 vi.mock("../../native/useOpenPullRequest", () => ({
-  useNavigateToPullRequest: () => mocks.openPullRequest,
+  useNavigateToPullRequest: () => {
+    mocks.projectSubscription();
+    return mocks.openPullRequest;
+  },
 }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenExternalUrl: mocks.openUrl }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
@@ -112,9 +122,14 @@ vi.mock("../../components/ui/EmptyState", () => ({
   EmptyState: ({ title }: { title: string }) => <h2>{title}</h2>,
 }));
 vi.mock("../../components/ui/Toast", () => ({
-  Toast: (props: { message: string; action?: { label: string; onPress: () => void } }) => (
+  Toast: (props: {
+    message: string;
+    description?: string;
+    action?: { label: string; onPress: () => void };
+  }) => (
     <output>
       {props.message}
+      {props.description}
       {props.action ? (
         <button type="button" onClick={props.action.onPress}>
           {props.action.label}
@@ -142,23 +157,37 @@ vi.mock("../../state/entities", () => ({
   useQuietThreadShell: (ref: { threadId: string }) => ({ title: `Title ${ref.threadId}` }),
   readThreadShell: () => ({ projectId: "project" }),
 }));
-vi.mock("../../state/workspace", () => ({ useWorkspaceEnvironments: () => environments }));
-vi.mock("../../state/coordinatorQueues", () => {
+vi.mock("../../state/workspace", async () => {
+  const { useAtomValue } = await import("@effect/atom-react");
+  return { useWorkspaceEnvironments: () => useAtomValue(environments) };
+});
+vi.mock("../../state/coordinatorQueues", async () => {
+  const { createCoordinatorQueuesGlobalAtoms } =
+    await import("@deva/client-runtime/state/coordinator-queues");
+  const { createQueueViewAtom } = await import("../../state/queueView");
   const command = (run: unknown) => ({ run, permissionAtom: () => permission });
+  type Options = { readonly includeResolved?: boolean };
+  const globalSnapshotAtom = (id: EnvironmentId, options?: Options) =>
+    query(id, options?.includeResolved ? "all" : "open");
+  const threadSnapshotAtom = (id: EnvironmentId, _thread: ThreadId, options?: Options) =>
+    query(id, options?.includeResolved ? "thread-all" : "thread-open");
+  const coordinatorQueuesGlobal = createCoordinatorQueuesGlobalAtoms({
+    catalogValueAtom: Atom.make((get) => get(catalog)),
+    connectionStateAtom: (id) => connection(id),
+    serverConfigValueAtom: () =>
+      Atom.make({ environment: { alwaysOn: false } } as unknown as ServerConfig),
+    globalSnapshotAtom,
+  });
   return {
-    get coordinatorQueuesGlobal() {
-      return {
-        globalSnapshotsAtom: snapshots,
-        globalSnapshotsWithResolvedAtom: resolvedSnapshots,
-        globalCountsAtom: counts,
-      };
-    },
-    get failedQueueEnvironmentIdsAtom() {
-      return failed;
-    },
+    coordinatorQueuesGlobal,
+    queueViewAtom: createQueueViewAtom({
+      listedEnvironmentIdsAtom: coordinatorQueuesGlobal.listedEnvironmentIdsAtom,
+      globalSnapshotAtom,
+      threadSnapshotAtom,
+    }),
     coordinatorQueuesEnvironment: {
-      globalSnapshotAtom: () => environmentSnapshot,
-      threadSnapshotAtom: () => environmentSnapshot,
+      globalSnapshotAtom,
+      threadSnapshotAtom,
       answerNeedsYouBatch: command(mocks.send),
       retrySteer: command(mocks.retry),
       dismissNeedsYou: command(mocks.dismiss),
@@ -175,11 +204,42 @@ import { ThreadWaitsPill } from "./ThreadWaitsPill";
 
 const environmentId = EnvironmentId.make("env");
 const threadId = ThreadId.make("thread");
-const environments = [
-  { environmentId, environmentLabel: "Desk", isEnabled: true, connectionState: "connected" },
-];
+const otherEnvironmentId = EnvironmentId.make("other");
+const hosts = Atom.make<ReadonlyArray<EnvironmentId>>([environmentId]);
+const catalog = Atom.make(
+  (get) =>
+    ({
+      isReady: true,
+      entries: new Map(get(hosts).map((id) => [id, { enabled: true }])),
+    }) as unknown as EnvironmentCatalogState,
+);
+const phase = Atom.family((_id: EnvironmentId) =>
+  Atom.make<"connected" | "reconnecting">("connected").pipe(Atom.keepAlive),
+);
+const connection = Atom.family((id: EnvironmentId) =>
+  Atom.make((get) =>
+    AsyncResult.success<SupervisorConnectionState>({
+      ...AVAILABLE_CONNECTION_STATE,
+      phase: get(phase(id)) === "connected" ? "connected" : "backoff",
+    }),
+  ),
+);
+const environments = Atom.make((get) =>
+  get(hosts).map((id) => ({
+    environmentId: id,
+    environmentLabel: id === environmentId ? "Desk" : "Laptop",
+    isEnabled: true,
+    connectionState: get(phase(id)),
+  })),
+);
+type Query = "open" | "all" | "thread-open" | "thread-all";
+type QueryResult = AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>;
+// Every query has its own atom, so a surface that reads the wrong one fails its test.
+const queries = Atom.family((_key: string) =>
+  Atom.make<QueryResult>(AsyncResult.initial()).pipe(Atom.keepAlive),
+);
+const query = (id: EnvironmentId, name: Query) => queries(`${id}:${name}`);
 const permission = Atom.make(true);
-const failed = Atom.make<ReadonlySet<EnvironmentId>>(new Set<EnvironmentId>());
 const updatedAt = "2026-12-18T10:00:00.000Z";
 const question = {
   id: "question",
@@ -238,34 +298,42 @@ type Items = {
   waits?: CoordinatorWaitItem[];
   decisions?: CoordinatorDecisionItem[];
 };
-const snapshot = ({ needsYou = [], waits = [], decisions = [] }: Items) => ({
+const snapshot = ({
+  needsYou = [],
+  waits = [],
+  decisions = [],
+}: Items): CoordinatorQueueSnapshot => ({
   sequence: 1,
   counts: {
     openNeedsYou: needsYou.filter((item) => item.status === "open").length,
     openWaits: waits.filter((item) => item.status === "open").length,
-    activeDecisions: decisions.length,
+    activeDecisions: decisions.filter((item) => item.status === "active").length,
   },
   needsYou,
   waits,
   decisions,
 });
-const snapshots = Atom.make<readonly CoordinatorQueuesEnvironmentSnapshot[]>([]);
-const resolvedSnapshots = Atom.make<readonly CoordinatorQueuesEnvironmentSnapshot[]>([]);
-const environmentSnapshot = Atom.make(AsyncResult.success(snapshot({})));
-const counts = Atom.make({ openNeedsYou: 0, openWaits: 0, activeDecisions: 0 });
+/** What the server sends for a query without resolved items. */
+const openItems = ({ needsYou = [], waits = [], decisions = [] }: Items): Items => ({
+  needsYou: needsYou.filter((item) => item.status === "open"),
+  waits: waits.filter((item) => item.status === "open"),
+  decisions: decisions.filter((item) => item.status === "active"),
+});
 
 function setup(items: Items | null) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   for (const mock of Object.values(mocks)) mock.mockReset();
   const registry = AtomRegistry.make();
-  registry.mount(snapshots);
-  registry.mount(resolvedSnapshots);
-  registry.mount(environmentSnapshot);
-  registry.mount(counts);
-  const publish = (next: Items) => {
-    const value = snapshot(next);
-    registry.set(snapshots, [{ environmentId, snapshot: value }]);
-    registry.set(environmentSnapshot, AsyncResult.success(value));
+  const set = (name: Query, value: Items | Error, id = environmentId) =>
+    registry.set(
+      query(id, name),
+      value instanceof Error ? AsyncResult.fail(value) : AsyncResult.success(snapshot(value)),
+    );
+  const publish = (next: Items, id = environmentId) => {
+    set("open", openItems(next), id);
+    set("thread-open", openItems(next), id);
+    set("all", next, id);
+    set("thread-all", next, id);
   };
   if (items) publish(items);
   const container = document.createElement("div");
@@ -278,6 +346,7 @@ function setup(items: Items | null) {
     registry,
     container,
     publish,
+    set,
     button,
     text: () => container.textContent ?? "",
     render: (element: ReactNode) =>
@@ -303,7 +372,10 @@ const screenFor = (
 it("keeps the two counts apart and opens the matching section", async () => {
   using screen = setup(null);
   const onOpen = vi.fn();
-  screen.registry.set(counts, { openNeedsYou: 1, openWaits: 120, activeDecisions: 4 });
+  screen.publish({
+    needsYou: [question],
+    waits: Array.from({ length: 120 }, (_, index) => ({ ...wait, id: `wait-${index}` }) as never),
+  });
   await screen.render(<QueueControls onOpen={onOpen} />);
   expect(screen.button("Needs You, 1 item needs you")?.textContent).toBe("1");
   expect(screen.button("Waiting For, 120 waits")?.textContent).toBe("99+");
@@ -317,43 +389,6 @@ it("keeps both controls reachable without a badge when nothing is open", async (
   await screen.render(<QueueControls onOpen={vi.fn()} />);
   expect(screen.button("Needs You")?.textContent).toBe("");
   expect(screen.button("Waiting For")?.textContent).toBe("");
-});
-
-it("answers an item and keeps a failed delivery retryable after the item leaves the list", async () => {
-  using screen = setup({ needsYou: [question] });
-  mocks.send.mockReturnValue(
-    Effect.sync(() => {
-      screen.publish({});
-      return {
-        items: [{ ...question, status: "resolved", steerStatus: "failed", steerError: "Down" }],
-        decisions: [],
-      };
-    }),
-  );
-  mocks.retry.mockReturnValue(
-    Effect.succeed({ targetKind: "needs_you", item: { ...question, steerStatus: "sent" } }),
-  );
-  await screen.render(screenFor("needs-you"));
-  expect(screen.text()).toContain("Urgent");
-  expect(screen.text().split("Colour?")).toHaveLength(2);
-  await act(async () =>
-    [...screen.container.querySelectorAll("button")]
-      .find((element) => element.textContent === "Red")!
-      .click(),
-  );
-  await screen.press("Send answers");
-  expect(mocks.send.mock.calls[0]?.[1]).toMatchObject({
-    environmentId,
-    input: { threadId, items: [{ id: "question" }] },
-  });
-  expect(screen.text()).toContain("All clear");
-  expect(screen.text()).toContain("Answers saved. Delivery failed.");
-  await screen.press("Retry");
-  expect(mocks.retry.mock.calls[0]?.[1]).toEqual({
-    environmentId,
-    input: { targetKind: "needs_you", id: "question" },
-  });
-  expect(screen.text()).toContain("Steer retried");
 });
 
 it("dismisses an item and opens its thread", async () => {
@@ -428,23 +463,14 @@ it("disables every action without permission", async () => {
 
 it("shows resolved items on request", async () => {
   using screen = setup({});
-  const resolved = { ...question, status: "resolved", chosenOptionId: "red" } as const;
-  screen.registry.set(resolvedSnapshots, [
-    { environmentId, snapshot: snapshot({ needsYou: [resolved] }) },
-  ]);
+  screen.set("all", {
+    needsYou: [{ ...question, status: "resolved", chosenOptionId: "red" as never }],
+  });
   await screen.render(screenFor("needs-you"));
   expect(screen.text()).toContain("All clear");
   await screen.press("Show resolved");
   expect(screen.text()).toContain("Chosen: Red");
   expect(screen.button("Send answers")).toBeUndefined();
-});
-
-it("loads until the first snapshot and reports a failed read", async () => {
-  using screen = setup(null);
-  await screen.render(screenFor("needs-you"));
-  expect(screen.text()).toContain("spinner");
-  await act(async () => screen.registry.set(failed, new Set([environmentId])));
-  expect(screen.text()).toContain("Could not load the queues");
 });
 
 it("opens the waits of one thread and returns there from the target", async () => {
@@ -484,4 +510,317 @@ it("leaves the answer field to the keyboard-aware list, without a nested scroll 
   const field = screen.container.querySelector('input[aria-label="Other"]')!;
   expect(field.closest("[data-keyboard-clearance]")).not.toBeNull();
   expect(field.closest("[data-scroll-view]")).toBeNull();
+});
+
+const UNDELIVERED = "Saved, but the agent did not get it";
+const typeInto = (screen: ReturnType<typeof setup>, label: string, value: string) =>
+  act(async () => {
+    const input = screen.container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+const field = (screen: ReturnType<typeof setup>, label: string) =>
+  screen.container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)?.value;
+const pressAnswer = (screen: ReturnType<typeof setup>, text: string) =>
+  act(async () =>
+    [...screen.container.querySelectorAll("button")]
+      .find((element) => element.textContent === text)!
+      .click(),
+  );
+const overridden = (patch: Partial<CoordinatorDecisionItem> = {}) =>
+  ({
+    ...decision,
+    reversible: true,
+    status: "overridden",
+    version: 4,
+    overrideChoice: "MySQL",
+    steerStatus: "sent",
+    ...patch,
+  }) as CoordinatorDecisionItem;
+const reversible = { ...decision, reversible: true };
+
+it("keeps an override draft on the version the user read when the decision changes", async () => {
+  using screen = setup({ decisions: [reversible] });
+  mocks.override.mockReturnValue(Effect.succeed({ decision: overridden({ version: 5 }) }));
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await typeInto(screen, "New decision choice", "MariaDB");
+  // Another client overrides the decision, so it leaves the list of open items.
+  await act(async () => screen.publish({ decisions: [overridden()] }));
+  expect(field(screen, "New decision choice")).toBe("MariaDB");
+  expect(screen.text()).toContain("This decision changed while you edited. It is now: MySQL");
+  expect(screen.button("Apply override & steer")?.disabled).toBe(true);
+  await screen.press("Continue on the new decision");
+  expect(field(screen, "New decision choice")).toBe("MariaDB");
+  await screen.press("Apply override & steer");
+  expect(mocks.override).toHaveBeenCalledOnce();
+  expect(mocks.override.mock.calls[0]?.[1].input).toMatchObject({
+    expectedVersion: 4,
+    overrideChoice: "MariaDB",
+  });
+});
+
+it("confirms an irreversible override with the version the user read", async () => {
+  using screen = setup({ decisions: [decision] });
+  mocks.override.mockReturnValue(
+    Effect.fail(
+      new CoordinatorQueueConflictError({ entity: "decision", id: decision.id, reason: "Changed" }),
+    ),
+  );
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await screen.press("Apply override & steer");
+  await act(async () =>
+    screen.publish({ decisions: [overridden({ reversible: false, status: "active" })] }),
+  );
+  await act(async () => mocks.confirm.mock.calls[0]![0].onConfirm());
+  expect(mocks.override.mock.calls[0]?.[1].input.expectedVersion).toBe(3);
+  expect(field(screen, "New decision choice")).toBe("Postgres");
+});
+
+it("reports an undelivered override and keeps its card with a live Retry", async () => {
+  using screen = setup({ decisions: [reversible] });
+  const failed = overridden({ overrideChoice: "Postgres", steerStatus: "failed" });
+  mocks.override.mockReturnValue(
+    Effect.sync(() => {
+      screen.publish({ decisions: [failed] });
+      return { decision: failed };
+    }),
+  );
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await screen.press("Apply override & steer");
+  expect(screen.container.querySelector("output")?.textContent).toBe(`${UNDELIVERED}Storage`);
+  expect(screen.text()).not.toContain("Decision overridden and steered");
+  expect(screen.text()).toContain("Overridden to: Postgres");
+  expect(screen.button("Retry steer")?.disabled).toBe(false);
+});
+
+it("leaves resolved items hidden after a delivered override", async () => {
+  using screen = setup({ decisions: [reversible] });
+  let finish = (_: unknown) => {};
+  mocks.override.mockReturnValue(
+    Effect.promise(() => new Promise((resolve) => (finish = resolve))),
+  );
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await act(async () => {
+    screen.button("Apply override & steer")!.click();
+    screen.button("Apply override & steer")!.click();
+  });
+  expect(mocks.override).toHaveBeenCalledOnce();
+  // The server publishes the change before the command returns.
+  await act(async () => screen.publish({ decisions: [overridden()] }));
+  await act(async () => finish({ decision: overridden() }));
+  expect(screen.text()).toContain("Decision overridden and steered");
+  expect(screen.button("Show resolved")).toBeDefined();
+  expect(screen.text()).toContain("No decisions recorded");
+});
+
+it("reports a wait whose owner did not wake and keeps its card with a live Retry", async () => {
+  using screen = setup({ waits: [wait] });
+  const failed = { ...wait, status: "resolved", wakeStatus: "failed" } as const;
+  mocks.resolveWait.mockReturnValue(
+    Effect.sync(() => {
+      screen.publish({ waits: [failed] });
+      return { wait: failed };
+    }),
+  );
+  await screen.render(screenFor("waiting-for"));
+  await screen.press("Resolve");
+  expect(screen.container.querySelector("output")?.textContent).toBe(
+    `${UNDELIVERED}CI on the branch`,
+  );
+  expect(screen.button("Retry steer")).toBeDefined();
+});
+
+it("reports an undelivered answer, keeps its card, and retries from the live row", async () => {
+  using screen = setup({ needsYou: [question] });
+  const answered = { ...question, status: "resolved", steerStatus: "failed" } as const;
+  mocks.send.mockReturnValue(
+    Effect.sync(() => {
+      screen.publish({ needsYou: [answered] });
+      return { items: [answered], decisions: [] };
+    }),
+  );
+  mocks.retry.mockReturnValue(
+    Effect.sync(() => {
+      const item = { ...answered, steerStatus: "sent" } as const;
+      screen.publish({ needsYou: [item] });
+      return { targetKind: "needs_you", item };
+    }),
+  );
+  await screen.render(screenFor("needs-you"));
+  expect(screen.text().split("Colour?")).toHaveLength(2);
+  await pressAnswer(screen, "Red");
+  await screen.press("Send answers");
+  expect(mocks.send.mock.calls[0]?.[1]).toMatchObject({
+    environmentId,
+    input: { threadId, items: [{ id: "question" }] },
+  });
+  expect(screen.container.querySelector("output")?.textContent).toBe(`${UNDELIVERED}Colour?`);
+  await screen.press("Retry steer");
+  expect(mocks.retry.mock.calls[0]?.[1]).toEqual({
+    environmentId,
+    input: { targetKind: "needs_you", id: "question" },
+  });
+  expect(screen.text()).toContain("Steer retried");
+  expect(screen.button("Retry steer")).toBeUndefined();
+});
+
+it("runs one command of a card at a time and expires its notice", async () => {
+  vi.useFakeTimers();
+  try {
+    using screen = setup({ decisions: [overridden({ steerStatus: "failed" })] });
+    screen.set("open", { decisions: [overridden({ steerStatus: "failed" })] });
+    let finish = (_: unknown) => {};
+    mocks.retry.mockReturnValue(Effect.promise(() => new Promise((resolve) => (finish = resolve))));
+    await screen.render(screenFor("made-decisions"));
+    await screen.press("Override & steer");
+    await act(async () => {
+      screen.button("Retry steer")!.click();
+      screen.button("Retry steer")!.click();
+      screen.button("Apply override & steer")!.click();
+    });
+    expect(mocks.retry).toHaveBeenCalledOnce();
+    expect(mocks.override).not.toHaveBeenCalled();
+    expect(screen.button("Apply override & steer")?.disabled).toBe(true);
+    await act(async () => {
+      finish({ targetKind: "decision", decision: overridden({ steerStatus: "failed" }) });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const notice = () => screen.container.querySelector("output");
+    expect(notice()?.textContent).toBe(`${UNDELIVERED}Storage`);
+    expect(notice()?.querySelector("button")).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(notice()).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("offers Retry only with the permission", async () => {
+  using screen = setup({});
+  screen.set("open", { decisions: [overridden({ steerStatus: "failed" })] });
+  await screen.render(screenFor("made-decisions"));
+  expect(screen.button("Retry steer")).toBeDefined();
+  await act(async () => screen.registry.set(permission, false));
+  expect(screen.button("Retry steer")).toBeUndefined();
+});
+
+it("sends one answer for a double tap", async () => {
+  using screen = setup({ needsYou: [question] });
+  mocks.send.mockReturnValue(Effect.never);
+  await screen.render(screenFor("needs-you"));
+  await pressAnswer(screen, "Red");
+  await act(async () => {
+    screen.button("Send answers")!.click();
+    screen.button("Send answers")!.click();
+  });
+  expect(mocks.send).toHaveBeenCalledOnce();
+});
+
+it("reports a failure of the query on screen, not of another query", async () => {
+  using screen = setup(null);
+  await screen.render(screenFor("needs-you"));
+  expect(screen.text()).toContain("spinner");
+  await act(async () => screen.set("open", {}));
+  expect(screen.text()).toContain("All clear");
+  await screen.press("Show resolved");
+  expect(screen.text()).toContain("spinner");
+  await act(async () => screen.set("all", new Error("Down")));
+  expect(screen.text()).toContain("Could not load the queues");
+});
+
+it("keeps the open cards and their text until the resolved items arrive", async () => {
+  using screen = setup(null);
+  screen.set("open", { decisions: [reversible] });
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await typeInto(screen, "Optional override note", "Because");
+  await screen.press("Show resolved");
+  expect(field(screen, "Optional override note")).toBe("Because");
+  await act(async () => screen.set("all", new Error("Down")));
+  expect(field(screen, "Optional override note")).toBe("Because");
+  expect(screen.text()).toContain("Could not load every item from Desk.");
+});
+
+it("drops the waits of a disconnected host from the pill, the thread and the global list", async () => {
+  using screen = setup({ waits: [wait] });
+  const thread = { environmentId, threadId };
+  const surfaces = (
+    <>
+      <ThreadWaitsPill {...thread} />
+      {screenFor("waiting-for", thread)}
+      {screenFor("waiting-for")}
+    </>
+  );
+  await screen.render(surfaces);
+  expect(screen.button("Waiting For, 1 wait")).toBeDefined();
+  expect(screen.text().split("CI on the branch")).toHaveLength(3);
+  await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
+  expect(screen.button("Waiting For, 1 wait")).toBeUndefined();
+  expect(screen.text()).not.toContain("CI on the branch");
+  expect(screen.text().split("Not connected")).toHaveLength(3);
+});
+
+it("reads a thread from its own query", async () => {
+  using screen = setup(null);
+  screen.set("open", new Error("Down"));
+  screen.set("thread-open", { needsYou: [question] });
+  await screen.render(screenFor("needs-you", { environmentId, threadId }));
+  expect(screen.text()).toContain("Colour?");
+  expect(screen.button("Send answers")).toBeDefined();
+});
+
+it("opens pull requests through one hook for the whole screen", async () => {
+  using screen = setup({
+    waits: ["a", "b", "c"].map((id) => ({ ...wait, id }) as unknown as CoordinatorWaitItem),
+  });
+  await screen.render(screenFor("needs-you"));
+  mocks.projectSubscription.mockClear();
+  await screen.press("Waiting For, 3");
+  expect(mocks.projectSubscription).toHaveBeenCalledOnce();
+});
+
+it("keeps items with the same id on two hosts apart", async () => {
+  using screen = setup({ decisions: [reversible] });
+  screen.registry.set(hosts, [environmentId, otherEnvironmentId]);
+  screen.publish({ decisions: [{ ...reversible, title: "Laptop storage" }] }, otherEnvironmentId);
+  mocks.override.mockReturnValue(Effect.never);
+  await screen.render(screenFor("made-decisions"));
+  const card = [...screen.container.querySelectorAll("section")].find((element) =>
+    element.textContent?.includes("Laptop storage"),
+  )!;
+  const press = (label: string) =>
+    act(async () =>
+      [...card.querySelectorAll("button")]
+        .find((element) => element.textContent === label)!
+        .click(),
+    );
+  await press("Override & steer");
+  expect(screen.container.querySelectorAll('input[aria-label="New decision choice"]')).toHaveLength(
+    1,
+  );
+  await press("Apply override & steer");
+  expect(mocks.override.mock.calls[0]?.[1].environmentId).toBe(otherEnvironmentId);
+});
+
+it("announces the real count of a section", async () => {
+  using screen = setup({
+    waits: Array.from({ length: 120 }, (_, index) => ({ ...wait, id: `wait-${index}` }) as never),
+  });
+  await screen.render(screenFor("needs-you"));
+  expect(screen.button("Waiting For, 120")?.textContent).toContain("99+");
+});
+
+it("closes the draft of an overridden decision when the user hides resolved items", async () => {
+  using screen = setup({ decisions: [reversible] });
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await act(async () => screen.publish({ decisions: [overridden()] }));
+  await screen.press("Hide resolved");
+  expect(screen.text()).toContain("No decisions recorded");
+  await screen.press("Show resolved");
+  expect(field(screen, "New decision choice")).toBeUndefined();
 });

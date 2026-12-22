@@ -1,0 +1,71 @@
+import type { CoordinatorQueuesEnvironmentSnapshot } from "@deva/client-runtime/state/coordinator-queues";
+import type {
+  CoordinatorQueueSnapshot,
+  EnvironmentId,
+  ScopedThreadRef,
+  ThreadId,
+} from "@deva/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
+
+export interface QueueView {
+  readonly snapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>;
+  /** Environments that answered the query on screen. */
+  readonly loaded: ReadonlySet<EnvironmentId>;
+  /** Environments whose query on screen failed. */
+  readonly failed: ReadonlySet<EnvironmentId>;
+}
+
+type SnapshotAtom = Atom.Atom<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, unknown>>;
+type SnapshotOptions = { readonly includeResolved?: boolean };
+
+/** The queues of every listed host, or of one thread, for one setting of Show resolved. */
+export function createQueueViewAtom(input: {
+  readonly listedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
+  readonly globalSnapshotAtom: (
+    environmentId: EnvironmentId,
+    options?: SnapshotOptions,
+  ) => SnapshotAtom;
+  readonly threadSnapshotAtom: (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    options?: SnapshotOptions,
+  ) => SnapshotAtom;
+}) {
+  const family = Atom.family((key: string) => {
+    const { thread, includeResolved } = JSON.parse(key) as {
+      readonly thread: ScopedThreadRef | null;
+      readonly includeResolved: boolean;
+    };
+    const query = (environmentId: EnvironmentId, resolved: boolean) => {
+      const options = resolved ? { includeResolved: true } : undefined;
+      return thread
+        ? input.threadSnapshotAtom(environmentId, thread.threadId, options)
+        : input.globalSnapshotAtom(environmentId, options);
+    };
+    return Atom.make((get): QueueView => {
+      const snapshots: CoordinatorQueuesEnvironmentSnapshot[] = [];
+      const loaded = new Set<EnvironmentId>();
+      const failed = new Set<EnvironmentId>();
+      for (const environmentId of get(input.listedEnvironmentIdsAtom)) {
+        if (thread && environmentId !== thread.environmentId) continue;
+        const result = get(query(environmentId, includeResolved));
+        if (AsyncResult.isFailure(result)) failed.add(environmentId);
+        let snapshot = AsyncResult.getOrElse(result, () => null);
+        if (snapshot !== null) loaded.add(environmentId);
+        // Keeps the open cards, and the text in them, until the resolved items arrive.
+        else if (includeResolved) {
+          snapshot = AsyncResult.getOrElse(get(query(environmentId, false)), () => null);
+        }
+        if (snapshot !== null) snapshots.push({ environmentId, snapshot });
+      }
+      return { snapshots, loaded, failed };
+    }).pipe(Atom.withLabel(`mobile-queue-view:${key}`));
+  });
+  return (thread: ScopedThreadRef | null, includeResolved: boolean) =>
+    family(
+      JSON.stringify({
+        thread: thread && { environmentId: thread.environmentId, threadId: thread.threadId },
+        includeResolved,
+      }),
+    );
+}
