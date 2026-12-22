@@ -10,22 +10,30 @@ import { Chip } from "../../components/ui/Chip";
 import { PillAction } from "../../components/ui/PillAction";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 
-/** The one sign that the thread's next message permits a merge. Shows nothing while the switch is off. */
-export function ComposerMergeChip(props: { readonly threadKey: string }) {
+/**
+ * The one sign that the message in the composer permits a merge, and nothing otherwise. A queued
+ * message keeps the permission it was sent with, so its edit shows that one without an action.
+ */
+export function ComposerMergeChip(props: {
+  readonly threadKey: string;
+  readonly editedMessage: { readonly allowsMerge: boolean } | null;
+}) {
   const m = useMessages();
   const [armed, setArmed] = useAtom(mergeOverrideArmed(props.threadKey));
-  if (!armed) return null;
+  if (!(props.editedMessage?.allowsMerge ?? armed)) return null;
   return (
     <View
       accessibilityLiveRegion="polite"
       className="flex-row flex-wrap items-center gap-x-1.5 px-2 pt-1.5"
     >
       <Chip size="small" icon={PullRequestGlyph.merged} label={m(MERGE_OVERRIDE_COPY.armed)} />
-      <PillAction
-        label={m(MERGE_OVERRIDE_COPY.turnOff)}
-        accessibilityLabel={m(MERGE_OVERRIDE_COPY.turnOffLabel)}
-        onPress={() => setArmed(false)}
-      />
+      {props.editedMessage === null ? (
+        <PillAction
+          label={m(MERGE_OVERRIDE_COPY.turnOff)}
+          accessibilityLabel={m(MERGE_OVERRIDE_COPY.turnOffLabel)}
+          onPress={() => setArmed(false)}
+        />
+      ) : null}
     </View>
   );
 }

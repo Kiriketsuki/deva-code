@@ -1064,7 +1064,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         ) : null}
 
         <ComposerSurface chrome={chrome}>
-          <ComposerMergeChip threadKey={composerOwnerKey} />
+          <ComposerMergeChip
+            threadKey={composerOwnerKey}
+            editedMessage={
+              queuedEdit === null ? null : { allowsMerge: queuedEdit.edit.allowsMerge === true }
+            }
+          />
           {showAttachmentStrip ? editingAttachments : null}
           {attachmentBlockReason !== null ? (
             <View className="flex-row items-center gap-1.5 px-4 py-1.5">

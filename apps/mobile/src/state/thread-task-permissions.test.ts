@@ -606,15 +606,34 @@ describe("mobile task permissions", () => {
       );
     });
 
-    it.each([true, false])("returns to %s after a failed save", async (on) => {
-      appAtomRegistry.set(armed, on);
+    it("sends without the override right after it is turned off", async () => {
+      appAtomRegistry.set(armed, true);
+      const composer = useThreadComposerState(NO_SIDE_CHATS);
+      appAtomRegistry.set(armed, false);
+      await composer.onSendMessage();
+      expect(state.enqueue).toHaveBeenCalledExactlyOnceWith(
+        expect.not.objectContaining({ allowMergeOverride: true }),
+      );
+    });
+
+    it("stays on when a bare /allow-merge is sent again", async () => {
+      appAtomRegistry.set(armed, true);
+      state.draft.text = "/allow-merge";
+      expect(await useThreadComposerState(NO_SIDE_CHATS).onSendMessage()).toBeNull();
+      expect(state.enqueue).not.toHaveBeenCalled();
+      expect(appAtomRegistry.get(armed)).toBe(true);
+    });
+
+    // The failed text joins whatever was typed since, so the permission must not come back with it.
+    it("stays off after a failed save", async () => {
+      appAtomRegistry.set(armed, true);
       const save = Promise.withResolvers<undefined>();
       state.enqueue.mockReturnValueOnce(save.promise);
       await useThreadComposerState(NO_SIDE_CHATS).onSendMessage();
       expect(appAtomRegistry.get(armed)).toBe(false);
       save.reject(new Error("disk full"));
       await vi.waitFor(() => expect(state.mergeDraft).toHaveBeenCalled());
-      expect(appAtomRegistry.get(armed)).toBe(on);
+      expect(appAtomRegistry.get(armed)).toBe(false);
     });
 
     it("stays on while a queued edit is saved or permission is lost", async () => {

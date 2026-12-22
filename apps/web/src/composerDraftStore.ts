@@ -4976,13 +4976,8 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   null)
                 : to.environmentId;
             const nextDestination = clearStaleFileUploadMetadata(
-              {
-                ...destination,
-                ...composerDraftContent(source),
-                // The merge switch belongs to the destination thread, not to the moved text.
-                allowMergeOverride: destination.allowMergeOverride ?? false,
-                movedFromDraftKey: fromKey,
-              },
+              // The source's own merge switch comes along, so the destination's never covers this text.
+              { ...destination, ...composerDraftContent(source), movedFromDraftKey: fromKey },
               destinationEnvironmentId,
             );
             // Moved images still use these blob URLs at the destination; do not revoke them.

@@ -99,6 +99,25 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
 
+function touchOnlyPointer(): Disposable {
+  const realMatchMedia = window.matchMedia.bind(window);
+  return vi.spyOn(window, "matchMedia").mockImplementation((query) => {
+    if (query === "(any-pointer: fine)" || query === "(pointer: coarse)") {
+      return {
+        matches: query === "(pointer: coarse)",
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      } as MediaQueryList;
+    }
+    return realMatchMedia(query);
+  });
+}
+
 // Null runs the real compression; a test sets it to hold an image in preparation.
 const compression = vi.hoisted(() => ({ gate: null as Promise<void> | null }));
 vi.mock(import("~/lib/imageCompression"), async (original) => {
@@ -521,6 +540,7 @@ it.each(["toggle", "prefix"])(
     const editor = page.getByTestId("composer-editor");
     const armed = page.getByText("Merge allowed for this turn", { exact: true });
     const mergeOption = page.getByRole("option", { name: /Allow merge for this turn/ });
+    const turnOff = page.getByRole("button", { name: "Turn off: Allow merge for this turn" });
     const messages = () =>
       dispatchedCommands().filter((command) => command.type === "message.dispatch");
     await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
@@ -541,8 +561,16 @@ it.each(["toggle", "prefix"])(
       await toggleFromMenu("On");
       await expect.element(armed).not.toBeInTheDocument();
       await toggleFromMenu("Off");
-      await page.getByRole("button", { name: "Turn off: Allow merge for this turn" }).click();
+      await turnOff.click();
       await expect.element(armed).not.toBeInTheDocument();
+      await expect.element(editor).toHaveFocus();
+      // Enter picks the open menu's item, so a bare command while the switch is on turns it off.
+      await toggleFromMenu("Off");
+      await insertText("/allow-merge");
+      await expect.element(mergeOption).toBeVisible();
+      await userEvent.keyboard("{Enter}");
+      await expect.element(armed).not.toBeInTheDocument();
+      expect(messages()).toHaveLength(0);
       await toggleFromMenu("Off");
       await expect.element(armed).toBeVisible();
       await router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
@@ -567,8 +595,113 @@ it.each(["toggle", "prefix"])(
     await userEvent.keyboard("Next turn{Enter}");
     await vi.waitFor(() => expect(messages()[2]?.text).toBe("Next turn"));
     expect(messages()[2]?.allowMergeOverride).toBeUndefined();
+    if (source === "toggle") {
+      useComposerDraftStore
+        .getState()
+        .setAllowMergeOverride(scopeThreadRef(ENVIRONMENT_ID, thread.id), true);
+      await userEvent.click(editor);
+      await insertText("Do not merge");
+      await turnOff.click();
+      await userEvent.keyboard("{Enter}");
+      await vi.waitFor(() => expect(messages()[3]?.text).toBe("Do not merge"));
+      expect(messages()[3]?.allowMergeOverride).toBeUndefined();
+    }
   },
 );
+
+it.each([false, true])(
+  "an edit of a queued message shows only that message's merge permission: %s",
+  async (granted) => {
+    const history = threadWithHistory(`merge-edit-${granted}`, 2);
+    const queued = history.runs[1]!;
+    const thread = {
+      ...history,
+      runs: [
+        history.runs[0]!,
+        { ...queued, status: "queued" as const, startedAt: null, completedAt: null },
+      ],
+      items: history.items.filter((item) => item.runId !== queued.id),
+      messages: [
+        {
+          id: queued.userMessageId,
+          threadId: history.id,
+          runId: queued.id,
+          nodeId: null,
+          role: "user" as const,
+          text: "Queued text",
+          attachments: [],
+          streaming: false,
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+          createdAt: queued.requestedAt,
+          updatedAt: queued.requestedAt,
+          ...(granted
+            ? {
+                envelope: {
+                  origin: "human" as const,
+                  channel: "web" as const,
+                  mergeOverride: "turn" as const,
+                },
+              }
+            : {}),
+        },
+      ],
+    };
+    using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+    useComposerDraftStore.getState().setAllowMergeOverride(threadRef, true);
+    const chip = page.getByText("Merge allowed for this turn", { exact: true });
+    const turnOff = page.getByRole("button", { name: "Turn off: Allow merge for this turn" });
+    await expect.element(turnOff).toBeVisible();
+
+    await page.getByRole("button", { name: "Edit queued message" }).click();
+    await expect.element(page.getByTestId("composer-editor")).toHaveTextContent("Queued text");
+    await expect.element(turnOff).not.toBeInTheDocument();
+    if (granted) await expect.element(chip).toBeVisible();
+    else await expect.element(chip).not.toBeInTheDocument();
+
+    await page.getByRole("button", { name: "Cancel editing queued message" }).click();
+    await expect.element(turnOff).toBeVisible();
+  },
+);
+
+it("turning off a merge from the collapsed phone composer keeps the focus on its prompt", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(390, 844);
+  using _touchOnly = touchOnlyPointer();
+  const thread = threadWithHistory("merge-collapsed", 1);
+  using _environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  useComposerDraftStore
+    .getState()
+    .setAllowMergeOverride(scopeThreadRef(ENVIRONMENT_ID, thread.id), true);
+  const prompt = page.getByRole("button", { name: "Expand composer" });
+  await expect.element(prompt).toBeVisible();
+  const turnOff = page.getByRole("button", { name: "Turn off: Allow merge for this turn" });
+  await turnOff.click();
+  await expect.element(turnOff).not.toBeInTheDocument();
+  await expect.element(prompt).toHaveFocus();
+});
 
 it("a rejected send leaves the timeline when a new draft was typed meanwhile", async () => {
   const thread = threadWithHistory("rejected-send", 1);
@@ -946,22 +1079,7 @@ it("shows and accepts a suggested prompt on touch-only iPad and collapsed phone 
       Stream.concat(Stream.never),
     ),
   );
-  const realMatchMedia = window.matchMedia.bind(window);
-  using _touchOnly = vi.spyOn(window, "matchMedia").mockImplementation((query) => {
-    if (query === "(any-pointer: fine)" || query === "(pointer: coarse)") {
-      return {
-        matches: query === "(pointer: coarse)",
-        media: query,
-        onchange: null,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        addListener: () => {},
-        removeListener: () => {},
-        dispatchEvent: () => false,
-      } as MediaQueryList;
-    }
-    return realMatchMedia(query);
-  });
+  using _touchOnly = touchOnlyPointer();
   await page.viewport(390, 844);
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,

@@ -32,11 +32,11 @@ it("shows only while the thread's switch is on, and turns it off", async () => {
   const registry = AtomRegistry.make();
   const container = document.createElement("div");
   const root = createRoot(container);
-  const show = (threadKey: string) =>
+  const show = (threadKey: string, editedMessage: { allowsMerge: boolean } | null = null) =>
     act(async () =>
       root.render(
         <RegistryContext.Provider value={registry}>
-          <ComposerMergeChip threadKey={threadKey} />
+          <ComposerMergeChip threadKey={threadKey} editedMessage={editedMessage} />
         </RegistryContext.Provider>,
       ),
     );
@@ -48,6 +48,14 @@ it("shows only while the thread's switch is on, and turns it off", async () => {
 
   await show("env:other");
   expect(container.textContent).toBe("");
+
+  // An edit shows only what its own queued message carries, and cannot change the next draft.
+  await show("env:owner", { allowsMerge: false });
+  expect(container.textContent).toBe("");
+  await show("env:other", { allowsMerge: true });
+  expect(container.textContent).toBe("Merge allowed for this turn");
+  expect(container.querySelector("button")).toBeNull();
+
   await show("env:owner");
   const actions = container.querySelectorAll("button");
   expect(actions).toHaveLength(1);

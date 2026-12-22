@@ -10,6 +10,7 @@ import {
   type GovernanceEvent,
   type GovernanceMergeApproval,
   type GovernanceRoleId,
+  type MessageEnvelope,
   type RoleDefinition,
   type RoleDenyCapability,
   type ThreadConstitution,
@@ -47,7 +48,7 @@ export interface SelectableRole {
   readonly authority: GovernanceAuthority;
 }
 
-/** Kept alive so a thread switch, or a send rejected in the background, cannot lose the switch. */
+/** Kept alive so that a thread switch does not lose the state. */
 export const mergeOverrideArmed = Atom.family((_threadKey: string) =>
   Atom.make(false).pipe(Atom.keepAlive),
 );
@@ -60,6 +61,13 @@ export const MERGE_OVERRIDE_COPY = {
   turnOff: msg({ context: "verb, turns off the merge switch" })`Turn off`,
   turnOffLabel: msg("Turn off: Allow merge for this turn"),
 } as const;
+
+/** Whether this sent message carries the one-turn merge permission. */
+export function messageAllowsMerge(
+  message: { readonly envelope?: MessageEnvelope | undefined } | undefined,
+): boolean {
+  return message?.envelope?.origin === "human" && message.envelope.mergeOverride === "turn";
+}
 
 /** Whether the composer menu lists the merge switch. An armed switch stays listed after a role change. */
 export function offersMergeOverride(input: {

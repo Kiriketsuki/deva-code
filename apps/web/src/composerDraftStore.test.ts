@@ -304,14 +304,14 @@ describe("composerDraftStore merge switch", () => {
     expect(armed()).toBe(false);
   });
 
-  it.each([true, false])("stays %s when a queued edit moves into the thread", (allowed) => {
+  it("turns off when a recovered queued edit becomes the thread's draft", () => {
     const store = useComposerDraftStore.getState();
     const edit = queuedRunEditDraftId(threadRef, "run:edit");
-    store.setAllowMergeOverride(threadRef, allowed);
+    store.setAllowMergeOverride(threadRef, true);
     store.setPrompt(edit, "Edited text");
     store.moveComposerContent(edit, threadRef);
     expect(store.getComposerDraft(threadRef)?.prompt).toBe("Edited text");
-    expect(armed()).toBe(allowed);
+    expect(armed()).toBe(false);
   });
 });
 

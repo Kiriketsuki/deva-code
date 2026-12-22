@@ -4764,7 +4764,7 @@ export default function ChatView(props: ChatViewProps) {
                             {!composerMounted ? null : (
                               <ChatComposer
                                 threadRole={activeConstitutionSummary?.threadRole}
-                                mergeOverrideTarget={baseComposerDraftTarget}
+                                editedMessageAllowsMerge={queuedRunEdit.editedMessageAllowsMerge}
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}

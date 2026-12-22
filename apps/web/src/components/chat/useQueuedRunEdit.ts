@@ -8,6 +8,7 @@ import {
   makeQueuedRunsAtom,
   queuedRunEditBlockedReason,
 } from "@deva/client-runtime/queued-run-edit";
+import { messageAllowsMerge } from "@deva/client-runtime/state/thread-governance";
 import { derivePendingThreadRequests } from "@deva/client-runtime/state/thread-requests";
 import type { ComposerDispatchMode } from "@deva/client-runtime/state/composer-dispatch";
 import type { ThreadStructure } from "@deva/client-runtime/state/shell";
@@ -711,6 +712,11 @@ export function useQueuedRunEdit(input: {
   return {
     editingRunId: editing?.runId ?? null,
     isEditing: editing !== null,
+    editedMessageAllowsMerge:
+      editing !== null &&
+      messageAllowsMerge(
+        serverProjection?.messages.find((message) => message.id === editing.messageId),
+      ),
     isSaving,
     draftTarget,
     editingAttachments,
