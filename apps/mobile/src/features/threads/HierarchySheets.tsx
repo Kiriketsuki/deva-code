@@ -55,7 +55,7 @@ export function InheritedPolicyPill(props: ThreadTarget) {
       hitSlop={6}
       onPress={() => navigation.navigate("InheritedPolicy", props)}
     >
-      <AppText className="text-xs">{gt`Inherited policy (${{ count }})`}</AppText>
+      <AppText className="text-xs">{gt`Inherited instructions (${{ count }})`}</AppText>
     </Pressable>
   );
 }
@@ -66,10 +66,12 @@ export function InheritedPolicySheet({ route }: StaticScreenProps<ThreadTarget>)
   const query = useInheritedPolicy(route.params);
   return (
     <FitSheet
-      header={<SheetHeader title={gt`Inherited policy`} onClose={() => navigation.goBack()} />}
+      header={
+        <SheetHeader title={gt`Inherited instructions`} onClose={() => navigation.goBack()} />
+      }
     >
       {query.error ? (
-        <Button label={gt`Could not load inherited policy. Retry`} onPress={query.refresh} />
+        <Button label={gt`Could not load inherited instructions. Retry`} onPress={query.refresh} />
       ) : null}
       {query.data?.entries.map(({ source, sourceTitle, text }) => (
         <View
@@ -85,7 +87,7 @@ export function InheritedPolicySheet({ route }: StaticScreenProps<ThreadTarget>)
         </View>
       ))}
       {query.data?.truncated && (
-        <AppText>{gt`Only the policies that fit in the instruction limit are shown.`}</AppText>
+        <AppText>{gt`This list shows only the inherited instructions that fit in the size limit.`}</AppText>
       )}
     </FitSheet>
   );

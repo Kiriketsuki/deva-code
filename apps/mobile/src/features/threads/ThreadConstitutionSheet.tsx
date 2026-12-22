@@ -1,7 +1,6 @@
 import { scopeThreadRef } from "@deva/client-runtime/environment";
 import { runAtomCommand, squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
 import {
-  THREAD_DOC_FILENAME,
   buildConstitutionPatch,
   constitutionDraftFrom,
   isConstitutionDraftDirty,
@@ -79,7 +78,7 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
   const [conflict, setConflict] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const loading = loadedIndex !== reloadIndex;
-  const title = gt`Persistent prompt`;
+  const title = gt`Constitution`;
   const close = () => navigation.goBack();
 
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- an explicit editor open or reload requests the current server revision
@@ -178,7 +177,7 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
     if (isThreadConstitutionRevisionConflictError(failure)) {
       setConflict(true);
     } else {
-      setError(failure instanceof Error ? failure.message : gt`Could not save persistent prompt.`);
+      setError(failure instanceof Error ? failure.message : gt`Could not save the Constitution.`);
     }
   };
 
@@ -192,7 +191,7 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
       contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
     >
       {!canEdit ? (
-        <Text className="text-sm text-foreground-muted">{gt`This persistent prompt is read-only.`}</Text>
+        <Text className="text-sm text-foreground-muted">{gt`This Constitution is read-only.`}</Text>
       ) : null}
       {loading ? <Text className="text-sm text-foreground-muted">{gt`Loading…`}</Text> : null}
       {original ? (
@@ -202,12 +201,12 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
             <Text
               accessibilityRole="alert"
               className="text-sm text-danger-foreground"
-            >{gt`The prompt exceeds the byte limit and will be truncated.`}</Text>
+            >{gt`The Constitution exceeds the byte limit and will be truncated.`}</Text>
           ) : null}
           <Menu
             accessible
             accessibilityRole="button"
-            accessibilityLabel={gt`Thread role: ${{ role: roleName }}`}
+            accessibilityLabel={gt`Role: ${{ role: roleName }}`}
             actions={roles.map((role) => ({
               id: role.key,
               title: role.customRoleId ? role.name : m(ROLE_LABELS[role.threadRole]),
@@ -220,14 +219,14 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
             }}
           >
             <View className="min-h-12 flex-row items-center justify-between gap-3 rounded-2xl bg-grouped-card px-4">
-              <Text className="text-base text-foreground">{gt`Thread role`}</Text>
+              <Text className="text-base text-foreground">{gt`Role`}</Text>
               <Text className="shrink text-base text-foreground-muted">{roleName}</Text>
             </View>
           </Menu>
           {original.threadRole === "owner" ? (
             <>
-              <Text className="font-t3-semibold text-foreground">{gt`Owner main-branch merge policy`}</Text>
-              <Text>{gt`Who can merge to main`}</Text>
+              <Text className="font-t3-semibold text-foreground">{gt`Main merges`}</Text>
+              <Text>{gt`Main merges preset`}</Text>
               <View className="flex-row flex-wrap gap-2">
                 {(["human_only", "standard", "strict", "autonomous"] as const).map((option) => (
                   <Button
@@ -291,20 +290,23 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
                   ))}
                 </>
               ) : null}
-              <Text className="font-t3-semibold text-foreground">{gt`Effective authority`}</Text>
+              <Text className="font-t3-semibold text-foreground">{gt`Effective permissions`}</Text>
               <Text selectable className="text-xs text-foreground-secondary">
                 {renderEffectiveAuthorityHeader(preview, customRole)}
               </Text>
             </>
           ) : null}
           {promptSnapshot ? (
-            <Text selectable className="text-sm text-foreground-secondary">
-              {promptSnapshot}
-            </Text>
+            <>
+              <Text className="font-t3-semibold text-foreground">{gt`Role prompt`}</Text>
+              <Text selectable className="text-sm text-foreground-secondary">
+                {promptSnapshot}
+              </Text>
+            </>
           ) : null}
-          <Text className="font-t3-semibold text-foreground">{THREAD_DOC_FILENAME}</Text>
+          <Text className="font-t3-semibold text-foreground">{gt`Instructions (THREAD.md)`}</Text>
           <TextInput
-            accessibilityLabel={THREAD_DOC_FILENAME}
+            accessibilityLabel={gt`Instructions (THREAD.md)`}
             editable={editable}
             multiline
             textAlignVertical="top"
@@ -326,7 +328,7 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
         <Text
           accessibilityRole="alert"
           className="text-sm text-danger-foreground"
-        >{gt`Could not load persistent prompt.`}</Text>
+        >{gt`Could not load the Constitution.`}</Text>
       ) : null}
       {error ? (
         <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
