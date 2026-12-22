@@ -205,6 +205,29 @@ describe("mobile themes", () => {
     }
   });
 
+  it.each(MOBILE_THEME_IDS)("keeps %s control fills visible on Android dark cards", (themeId) => {
+    for (const look of ["dispatch", "atlas", "proof"] as const) {
+      const variables = getMobileThemeRuntimeVariables(themeId, "dark", "android", look);
+      const card = variables["--color-grouped-card"];
+      const secondary = variables["--color-secondary"];
+      const label = variables["--color-secondary-foreground"];
+      // Material draws a press as the label color at 10% over the fill.
+      const pressed = flattenThemeColor(themeColorWithAlpha(label, 0.1), secondary);
+      const disabled = variables["--color-subtle-strong"];
+      const offTrack = variables["--color-switch-inactive-track"];
+      for (const [name, fill] of Object.entries({ secondary, pressed, disabled, offTrack })) {
+        expect(contrastRatio(fill, card), `${look}: ${name} on card`).toBeGreaterThanOrEqual(1.2);
+      }
+      for (const fill of [secondary, pressed]) {
+        expect(contrastRatio(label, fill), `${look}: label on ${fill}`).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(
+        contrastRatio(variables["--color-primary"], secondary),
+        `${look}: primary against secondary`,
+      ).toBeGreaterThanOrEqual(1.2);
+    }
+  });
+
   it.each(["atlas", "proof"] as const)(
     "keeps %s accents readable without replacing a custom palette",
     (look) => {
