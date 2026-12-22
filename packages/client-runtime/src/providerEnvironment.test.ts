@@ -10,13 +10,13 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   addProviderEnvironmentEntry,
   type EnvironmentDraftRow,
-  loadLatestProviderEnvironment,
+  loadLatestProviderEnvironment as loadLatest,
   maskEnvironmentSecrets,
   planProviderEnvironmentSave,
   type ProviderEnvironmentEdit,
   providerEnvironmentEditIssues,
   providerEnvironmentRules,
-  reconcileProviderEnvironmentEdit,
+  reconcileProviderEnvironmentEdit as reconcile,
   removeProviderEnvironmentEntry,
   seedProviderEnvironmentEdit as seedEdit,
   toggleProviderEnvironmentEntrySensitive,
@@ -26,6 +26,16 @@ import {
 const claude = ProviderDriverKind.make("claudeAgent");
 const codex = ProviderDriverKind.make("codex");
 const instanceId = ProviderInstanceId.make("claude_proxy");
+const sameNameOn = (os: "linux" | "windows") =>
+  providerEnvironmentRules(undefined, instanceId, claude, os).sameName;
+const reconcileProviderEnvironmentEdit = (
+  edit: ProviderEnvironmentEdit,
+  latest: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
+) => reconcile(edit, latest, sameNameOn("linux"));
+const loadLatestProviderEnvironment = (
+  edit: ProviderEnvironmentEdit,
+  latest: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
+) => loadLatest(edit, latest, sameNameOn("linux"));
 const seedProviderEnvironmentEdit = (
   environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
 ) => seedEdit(environment, claude);
@@ -228,6 +238,66 @@ describe("provider environment edit", () => {
     const after = [plain("DUP", "2"), plain("DUP", "2")];
     expect(plan(edit, after)).toMatchObject({ kind: "conflict", edit: { conflicts: ["DUP"] } });
     expect(save(loadLatestProviderEnvironment(edit, after), after).environment).toEqual(after);
+  });
+
+  it("keeps each edit of a duplicate name by position while that name is unchanged", () => {
+    const seeded = seedProviderEnvironmentEdit([
+      plain("DUP", "1"),
+      plain("DUP", "2"),
+      plain("FREE", "1"),
+    ]);
+    const second = seeded.entries[1]!.row.id;
+    const edit = updateProviderEnvironmentEntry(seeded, second, { value: "2x" });
+    const after = [plain("FREE", "9"), plain("DUP", "1"), plain("DUP", "2")];
+    const next = reconcileProviderEnvironmentEdit(edit, after);
+    expect(next.conflicts).toEqual([]);
+    expect(next.entries[2]!.row).toMatchObject({ id: second, value: "2x" });
+    expect(save(edit, after).environment).toEqual([
+      plain("FREE", "9"),
+      plain("DUP", "1"),
+      { ...plain("DUP", "2x"), valueRedacted: false },
+    ]);
+  });
+
+  it.each([
+    ["deleted", []],
+    ["changed to plain text", [plain("TOKEN", "theirs")]],
+  ])("drops a re-added variable on load when another client %s it", (_case, theirs) => {
+    const before = [secret("TOKEN"), plain("MOVED", "1")];
+    const after = [...theirs, plain("MOVED", "1")];
+    const removed = remove(seedProviderEnvironmentEdit(before), "TOKEN");
+    const added = { name: "OTHER", value: "fake-other", sensitive: true, valueRedacted: false };
+
+    const readded = add(add(removed, " TOKEN ", "fake-new"), "OTHER", "fake-other");
+    expect(reconcileProviderEnvironmentEdit(readded, after).conflicts).toEqual(["TOKEN"]);
+    expect(save(loadLatestProviderEnvironment(readded, after), after).environment).toEqual([
+      ...after,
+      added,
+    ]);
+
+    const renamed = change(removed, "MOVED", { name: "TOKEN" });
+    expect(reconcileProviderEnvironmentEdit(renamed, after).conflicts).toEqual(["TOKEN"]);
+    expect(save(loadLatestProviderEnvironment(renamed, after), after).environment).toEqual(after);
+
+    const lowercase = add(removed, "token", "fake-new");
+    expect(reconcile(lowercase, after, sameNameOn("windows")).conflicts).toEqual(["TOKEN"]);
+    expect(save(loadLatest(lowercase, after, sameNameOn("windows")), after).environment).toEqual(
+      after,
+    );
+    expect(save(loadLatestProviderEnvironment(lowercase, after), after).environment).toEqual([
+      ...after,
+      { ...added, name: "token", value: "fake-new" },
+    ]);
+  });
+
+  it("accepts a deletion that both clients made", () => {
+    const edit = remove(
+      seedProviderEnvironmentEdit([secret("TOKEN"), plain("FREE", "1")]),
+      "TOKEN",
+    );
+    const after = [plain("FREE", "2")];
+    expect(reconcileProviderEnvironmentEdit(edit, after).conflicts).toEqual([]);
+    expect(save(edit, after).environment).toEqual(after);
   });
 
   it("keeps the rename of a reference when an unrelated variable changes", () => {

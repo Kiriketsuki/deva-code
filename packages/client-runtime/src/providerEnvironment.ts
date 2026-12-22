@@ -282,39 +282,43 @@ export const toggleProviderEnvironmentEntrySensitive = (
   );
 
 /**
- * Puts the entries on the newest saved variables. An entry changed here stays only while its saved
- * variable is unchanged and the only one of its name. Nothing combines two edits of one variable:
- * that could show a typed secret, or save it on the wrong row.
+ * Puts the entries on the newest saved variables. An entry changed here stays only while the saved
+ * variables of its name are the same as before, and then keeps its position among them. Nothing
+ * combines two edits of one variable: that could show a typed secret, or save it on the wrong row.
  */
-function mergeProviderEnvironmentEdit(edit: ProviderEnvironmentEdit, latest: Environment) {
-  const countOf = (environment: Environment, name: string) =>
-    environment.filter((variable) => variable.name === name).length;
+function mergeProviderEnvironmentEdit(
+  edit: ProviderEnvironmentEdit,
+  latest: Environment,
+  sameName: ProviderEnvironmentRules["sameName"],
+) {
+  const groupOf = (environment: Environment, name: string) =>
+    environment.filter((variable) => variable.name === name);
+  const isUnchanged = (name: string) =>
+    providerEnvironmentsEqual(groupOf(edit.seen, name), groupOf(latest, name));
+  const isReplacedHere = (name: string) =>
+    edit.entries.some(
+      ({ row, saved, removed }) =>
+        !removed && row.name !== saved?.name && sameName(row.name.trim(), name),
+    );
   const saved = edit.entries.flatMap((entry) =>
-    entry.saved === undefined ? [] : [{ entry, saved: entry.saved }],
+    entry.saved === undefined ? [] : [{ entry, name: entry.saved.name }],
   );
-  const changed = saved.filter(({ entry }) => isEntryChanged(entry));
-  const kept = new Map(
-    changed.flatMap(({ entry, saved: { name }, saved: variable }) =>
-      countOf(edit.seen, name) === 1 &&
-      countOf(latest, name) === 1 &&
-      latest.some((candidate) => environmentVariablesEqual(candidate, variable))
-        ? [[name, entry] as const]
-        : [],
-    ),
+  const lost = saved.filter(({ entry, name }) => isEntryChanged(entry) && !isUnchanged(name));
+  const conflicts = lost.flatMap(({ entry, name }) =>
+    // Both clients deleted it, and nothing here takes its place.
+    entry.removed && groupOf(latest, name).length === 0 && !isReplacedHere(name) ? [] : [name],
   );
-  const untouched = saved.filter(({ entry }) => !isEntryChanged(entry));
+  const available = saved.filter((candidate) => !lost.includes(candidate));
   const merged = latest.map((variable) => {
-    const entry = kept.get(variable.name);
-    if (entry !== undefined) return entry;
-    const match = untouched.findIndex((candidate) => candidate.saved.name === variable.name);
-    const [previous] = match < 0 ? [] : untouched.splice(match, 1);
-    return savedEntry(variable, previous?.entry.row.id);
+    const match = available.findIndex((candidate) => candidate.name === variable.name);
+    const [previous] = match < 0 ? [] : available.splice(match, 1);
+    return previous !== undefined && isEntryChanged(previous.entry)
+      ? previous.entry
+      : savedEntry(variable, previous?.entry.row.id);
   });
   return {
     entries: [...merged, ...edit.entries.filter((entry) => entry.saved === undefined)],
-    conflicts: [
-      ...new Set(changed.flatMap(({ saved: { name } }) => (kept.has(name) ? [] : [name]))),
-    ],
+    conflicts: [...new Set(conflicts)],
   };
 }
 
@@ -322,25 +326,41 @@ function mergeProviderEnvironmentEdit(edit: ProviderEnvironmentEdit, latest: Env
 export function reconcileProviderEnvironmentEdit(
   edit: ProviderEnvironmentEdit,
   latest: Environment,
+  sameName: ProviderEnvironmentRules["sameName"],
 ): ProviderEnvironmentEdit {
   if (edit.seen === latest || providerEnvironmentsEqual(edit.seen, latest)) {
     return edit.conflicts.length === 0 ? edit : { ...edit, conflicts: [] };
   }
-  const { entries, conflicts } = mergeProviderEnvironmentEdit(edit, latest);
+  const { entries, conflicts } = mergeProviderEnvironmentEdit(edit, latest, sameName);
   if (conflicts.length === 0) return { ...edit, seen: latest, entries, conflicts };
   return conflicts.join() === edit.conflicts.join() ? edit : { ...edit, conflicts };
 }
 
-/** Resolves the conflicts: drops the changes made here to those variables and keeps the others. */
-export const loadLatestProviderEnvironment = (
+/**
+ * Resolves the conflicts: drops the changes made here to those variables and keeps the others. A row
+ * that was added or renamed to one of those names goes too, or a save would undo the other client.
+ */
+export function loadLatestProviderEnvironment(
   edit: ProviderEnvironmentEdit,
   latest: Environment,
-): ProviderEnvironmentEdit => ({
-  ...edit,
-  seen: latest,
-  entries: mergeProviderEnvironmentEdit(edit, latest).entries,
-  conflicts: [],
-});
+  sameName: ProviderEnvironmentRules["sameName"],
+): ProviderEnvironmentEdit {
+  const { entries, conflicts } = mergeProviderEnvironmentEdit(edit, latest, sameName);
+  return {
+    ...edit,
+    seen: latest,
+    entries: entries.flatMap((entry) => {
+      const { row, saved, removed } = entry;
+      const takesConflictingName =
+        !removed &&
+        row.name !== saved?.name &&
+        conflicts.some((name) => sameName(row.name.trim(), name));
+      if (!takesConflictingName) return [entry];
+      return saved === undefined ? [] : [savedEntry(saved, row.id)];
+    }),
+    conflicts: [],
+  };
+}
 
 export interface ProviderEnvironmentRules {
   readonly wholeEnvironment: boolean;
@@ -449,7 +469,11 @@ export function planProviderEnvironmentSave(input: {
   if (instance.driver !== driver) return { kind: "missing" };
   const rules = providerEnvironmentRules(input.policy, instanceId, driver, input.os);
   if (rules.wholeEnvironment) return { kind: "managed", reason: rules.reason };
-  const edit = reconcileProviderEnvironmentEdit(input.edit, instance.environment ?? []);
+  const edit = reconcileProviderEnvironmentEdit(
+    input.edit,
+    instance.environment ?? [],
+    rules.sameName,
+  );
   if (edit.conflicts.length > 0) return { kind: "conflict", edit };
   if (providerEnvironmentEditIssues(edit, rules).size > 0) return { kind: "invalid", edit };
   const environment = edit.entries.flatMap((entry) => {

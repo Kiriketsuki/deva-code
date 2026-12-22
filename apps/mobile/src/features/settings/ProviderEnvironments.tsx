@@ -114,7 +114,7 @@ function InstanceEnvironment({
         ? seedProviderEnvironmentEdit(variables, driver)
         : pending
           ? storedEdit
-          : reconcileProviderEnvironmentEdit(storedEdit, variables);
+          : reconcileProviderEnvironmentEdit(storedEdit, variables, rules.sameName);
   if (edit !== storedEdit) setEdit(edit);
 
   function close() {
@@ -216,7 +216,10 @@ function InstanceEnvironment({
           saveAttempted={saveAttempted}
           onChange={(update) => setEdit((current) => current && update(current))}
           onLoadLatest={() =>
-            setEdit((current) => current && loadLatestProviderEnvironment(current, variables))
+            setEdit(
+              (current) =>
+                current && loadLatestProviderEnvironment(current, variables, rules.sameName),
+            )
           }
           onCancel={requestClose}
           onSave={save}
