@@ -58,6 +58,16 @@ it.each([
   expect(pages(diff).flatMap((page) => page.rows.map((row) => row.tone))).toEqual(tones);
 });
 
+it("moves a character pair to the next page when only one place is left", () => {
+  const limits = { rows: 10, chars: 4 };
+  const first = visualDiffPage("abc\n😀x", VISUAL_DIFF_START, limits);
+  expect(first.rows.map((row) => row.text)).toEqual(["abc"]);
+  const second = visualDiffPage("abc\n😀x", first.next!, limits);
+  expect(second.rows.map((row) => row.text)).toEqual(["😀x"]);
+  expect(second.next).toBeNull();
+  expect(visualDiffPage("😀", VISUAL_DIFF_START, { rows: 1, chars: 1 }).rows[0]?.text).toBe("😀");
+});
+
 it.each([
   ["a run of 65,000 newlines", `+a${"\n".repeat(65_000)}-b`, 65_001],
   ["one line of 65,536 characters", `+${"😀".repeat(32_767)}x`, 1],

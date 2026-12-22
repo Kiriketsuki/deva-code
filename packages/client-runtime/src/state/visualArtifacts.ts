@@ -104,7 +104,14 @@ export function visualDiffPage(
               : "context";
     }
     let end = Math.min(textEnd, offset + left);
-    if (end < textEnd && end - offset > 1 && isHighSurrogate(diff.charCodeAt(end - 1))) end -= 1;
+    if (end < textEnd && isHighSurrogate(diff.charCodeAt(end - 1))) {
+      // Keep a pair whole. It moves to the next page, unless this page would then stay empty.
+      end += end - 1 > offset || rows.length > 0 ? -1 : 1;
+      if (end === offset) {
+        cutTone = tone;
+        break;
+      }
+    }
     rows.push({ offset, line, text: diff.slice(offset, end), tone });
     left -= Math.max(1, end - offset);
     if (end < textEnd) {

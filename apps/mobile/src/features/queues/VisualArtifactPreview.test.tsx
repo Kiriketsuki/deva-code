@@ -46,12 +46,23 @@ vi.mock("react-native", async () => {
   const View = (
     props: Children & {
       onLayout?: (event: object) => void;
+      accessible?: boolean;
+      pointerEvents?: string;
+      accessibilityLabel?: string;
+      importantForAccessibility?: string;
       style?: { width?: number; height?: number };
     },
   ) => {
     useEffect(() => props.onLayout?.({ nativeEvent: { layout: { width: 320 } } }), []);
     return (
-      <div data-width={props.style?.width} data-height={props.style?.height}>
+      <div
+        data-width={props.style?.width}
+        data-height={props.style?.height}
+        data-accessible={props.accessible}
+        data-touches={props.pointerEvents}
+        data-readers={props.importantForAccessibility}
+        aria-label={props.accessibilityLabel}
+      >
         {props.children}
       </div>
     );
@@ -204,6 +215,7 @@ vi.mock("../../state/assets", async () => {
 /* oxlint-enable deva/no-mock-soup-in-tests */
 
 import { AwayNotificationsHost, openAwayCard } from "../agent-awareness/AwayNotificationsHost";
+import { STATIC_HTML_MAX_BYTES, staticHtmlLoadFilter } from "./StaticHtmlPreview";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
 
 const registry = AtomRegistry.make();
@@ -435,7 +447,16 @@ it("shows a mock without scripts and offers no live page in a sheet", async () =
   await openAwaySheet(screen, mock);
   expectLocked();
   expect(webView().source.html).toContain("--background:#123456");
-  expect(webView().nestedScrollEnabled).toBe(false);
+  expect(webView().scrollEnabled).toBe(false);
+  // One element for a screen reader: the named picture is outside the part that is hidden.
+  const hidden = screen.container.querySelector("iframe")!.closest("[data-readers]")!;
+  expect(hidden.getAttribute("data-readers")).toBe("no-hide-descendants");
+  const named = hidden.closest("[aria-label]")!;
+  expect(named).not.toBe(hidden);
+  expect(named.getAttribute("aria-label")).toBe("Layout");
+  expect(named.getAttribute("data-accessible")).toBe("true");
+  // No tap, drag or file picker reaches the page.
+  expect(named.getAttribute("data-touches")).toBe("none");
   expect(screen.text()).toContain("Static preview. Scripts, links and remote files are off.");
   expect(screen.button("Open Layout")).toBeUndefined();
 });
@@ -446,6 +467,10 @@ it.each([
   `--></style></title><base href="https://named.test/"><p>Row</p>`,
   `<META http-equiv=refresh content="0;url=https://named.test/"><p>Row</p>`,
   `<meta name="viewport" content="width=device-width"><link/rel=preconnect href="https://named.test"><LINK rel="dns-prefetch" href="//named.test"><p>Row</p>`,
+  `</html><html><body><input autofocus><input type="file"><p>Row</p>`,
+  `<iframe srcdoc="<p>Nested</p>"></iframe><IFRAME src="https://named.test"></IFRAME><p>Row</p>`,
+  `<object data="https://named.test"></object><embed src="https://named.test"><p>Row</p>`,
+  `<frame src="https://named.test"><portal src="https://named.test"></portal><p>Row</p>`,
   `<noscript><link rel="stylesheet" href="https://named.test/a.css"></noscript><p>Row</p>`,
 ])("puts its own policy before the content of the mock %s", async (html) => {
   using screen = setup();
@@ -465,6 +490,9 @@ it.each([
   ]);
   // A policy does not cover connection hints or a refresh, so no such tag of the mock may stay.
   expect(page.querySelectorAll("link, base, meta[http-equiv]")).toHaveLength(1);
+  expect(page.querySelector("iframe, frame, object, embed, portal")).toBeNull();
+  // The root of the app keeps focus off every control, and the mock cannot take that away.
+  expect(page.documentElement.hasAttribute("inert")).toBe(true);
   // The content keeps its place in the body, so the layout rules of the mock still apply.
   expect(page.querySelector("p")?.parentElement).toBe(page.body);
 });
@@ -499,13 +527,46 @@ it.each([
   expect(webView().onShouldStartLoadWithRequest({ isTopFrame: false, url })).toBe(false);
 });
 
-it("allows only the first document load on iOS", async () => {
+it("allows only the first document of the main frame, and only on iOS", () => {
+  const first = { url: "about:blank", isTopFrame: true, navigationType: "other" };
+  const ios = staticHtmlLoadFilter("ios");
+  expect([ios(first), ios(first)]).toEqual([true, false]);
+  expect(staticHtmlLoadFilter("ios")({ ...first, isTopFrame: false })).toBe(false);
+  expect(staticHtmlLoadFilter("ios")({ ...first, navigationType: "click" })).toBe(false);
+  expect(staticHtmlLoadFilter("ios")({ ...first, url: "https://named.test/" })).toBe(false);
+  expect(staticHtmlLoadFilter("android")(first)).toBe(false);
+});
+
+it.each([
+  ["its header", () => new Response("", { headers: { "content-length": "3000000" } })],
+  ["its content", () => new Response("x".repeat(STATIC_HTML_MAX_BYTES + 1))],
+])("does not decode a page that is too large by %s", async (_name, response) => {
   using screen = setup();
-  await screen.render(card(mock));
-  const start = webView().onShouldStartLoadWithRequest;
-  const first = { url: "about:blank", navigationType: "other" };
-  expect(start(first)).toBe(true);
-  expect(start(first)).toBe(false);
+  harness.fetch.mockResolvedValue(response());
+  await screen.render(
+    <NavigationContext value={createScreen().navigation}>{card(mock)}</NavigationContext>,
+  );
+  await vi.waitFor(() => expect(screen.text()).toContain("too large for the preview. Use Open"));
+  expect(screen.container.querySelector("iframe")).toBeNull();
+  expect(screen.button("Retry")).toBeUndefined();
+  expect(screen.button("Open Layout")).toBeDefined();
+});
+
+it("cancels a large picture that still loads when its screen is covered", async () => {
+  using screen = setup();
+  const thread = createScreen();
+  let finish = (_file: object) => {};
+  harness.download.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+  await screen.render(
+    <NavigationContext value={thread.navigation}>{card(picture)}</NavigationContext>,
+  );
+  await screen.press("Open Picture A");
+  await thread.setFocused(false);
+  expect(harness.download.mock.calls[0]![0].signal.aborted).toBe(true);
+  await act(async () => finish({ uri: "file:///late", dispose: harness.disposeFile }));
+  await thread.setFocused(true);
+  expect(harness.viewer).not.toHaveBeenCalled();
+  expect(harness.disposeFile).toHaveBeenCalledTimes(1);
 });
 
 it("closes a mock that navigates before the filter can answer", async () => {
