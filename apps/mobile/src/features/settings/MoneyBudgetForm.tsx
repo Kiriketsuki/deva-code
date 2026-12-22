@@ -2,10 +2,11 @@ import type { MoneySummary, SpendBudget } from "@deva/contracts";
 import {
   budgetDraft,
   budgetIssues,
+  budgetLimitMessage,
   budgetTargets,
   spendUsd,
 } from "@deva/client-runtime/state/usage";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useState, type ComponentProps } from "react";
 import { View } from "react-native";
 
@@ -25,19 +26,20 @@ export function MoneyBudgetForm({
   rows,
   nameOf,
   pending,
-  offline,
+  blocked,
   save,
   onClose,
 }: {
   readonly rows: MoneySummary["rows"];
   readonly nameOf: (group: string, id: string) => string;
   readonly pending: boolean;
-  /** Editing goes on while the machine is offline; only Save waits for it. */
-  readonly offline: boolean;
+  /** Why Save must wait. Editing goes on meanwhile. */
+  readonly blocked: "offline" | "unavailable" | "readOnly" | null;
   readonly save: SaveMoney;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const { groups, periods } = useMoneyLabels();
   const [scope, setScope] = useState<SpendBudget["scope"]>("global");
   const [target, setTarget] = useState("");
@@ -152,11 +154,7 @@ export function MoneyBudgetForm({
           value={amount}
           editable={!pending}
           onChangeText={setAmount}
-          error={
-            issues.limit && (attempted || amount !== "")
-              ? gt`Enter an amount above 0, such as 25 or 7.50. Use no more than two decimals and no thousands separator.`
-              : null
-          }
+          error={issues.limit && (attempted || amount !== "") ? m(budgetLimitMessage) : null}
         />
         <Field
           label={gt`Warning percentages`}
@@ -181,9 +179,13 @@ export function MoneyBudgetForm({
       </SettingsSection>
       {failed ? <Notice tone="danger" message={gt`Could not update money settings.`} /> : null}
       <View className="gap-2">
-        {offline ? (
+        {blocked ? (
           <Text textRole="footnote" className="px-4 text-foreground-muted">
-            {gt`Reconnect to save this budget.`}
+            {blocked === "offline"
+              ? gt`Reconnect to save this budget.`
+              : blocked === "readOnly"
+                ? gt`This session cannot change budgets.`
+                : gt`Spend is not available, so you cannot save this budget now.`}
           </Text>
         ) : attempted && Object.values(issues).some(Boolean) ? (
           <FieldError message={gt`Complete the marked fields to save.`} />
@@ -193,7 +195,7 @@ export function MoneyBudgetForm({
           fullWidth
           label={gt`Save budget`}
           loading={pending}
-          disabled={offline}
+          disabled={blocked !== null}
           onPress={() => void submit()}
         />
         <Button tone="text" fullWidth label={gt`Cancel`} disabled={pending} onPress={onClose} />

@@ -220,6 +220,10 @@ export function budgetIssues(
   };
 }
 
+export const budgetLimitMessage = msg(
+  "Enter an amount above 0, such as 25 or 7.50. Use no more than two decimals and no thousands separator.",
+);
+
 /** The breakdown rows that a budget of this scope can use as its target. */
 export function budgetTargets(rows: MoneySummary["rows"], scope: SpendBudget["scope"]) {
   return rows.filter((row) => row.group === scope);

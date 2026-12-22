@@ -96,6 +96,7 @@ function MachineMoney(props: MachineProps) {
 function MachineMoneySections({
   environmentId,
   label,
+  connected,
   live,
   data,
 }: MachineProps & {
@@ -159,7 +160,7 @@ function MachineMoneySections({
           rows={data.rows}
           nameOf={nameOf}
           pending={pending}
-          offline={!live || !writable}
+          blocked={!connected ? "offline" : !live ? "unavailable" : !writable ? "readOnly" : null}
           save={save}
           onClose={() => setAdding(false)}
         />

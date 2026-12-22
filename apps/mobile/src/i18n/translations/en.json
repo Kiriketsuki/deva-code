@@ -923,6 +923,8 @@
   "7c091062f468ab6b": ["Total ", ["total"], " · Last hour ", ["spend"]],
   "9f7ec5c50ce3397f": "Could not update money settings.",
   "e031fb33042eceb0": "Reconnect to save this budget.",
+  "0f1c982dc1792fe4": "This session cannot change budgets.",
+  "f858249e4bdfc000": "Spend is not available, so you cannot save this budget now.",
   "b0658780fcefb117": "Complete the marked fields to save.",
   "8209f2c02f64688a": "Limit in USD",
   "a7ba9d3d9e2185db": "Enter an amount above 0, such as 25 or 7.50. Use no more than two decimals and no thousands separator.",

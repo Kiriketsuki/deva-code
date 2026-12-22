@@ -45,7 +45,7 @@ export function useMoneyUpdate(environmentId: EnvironmentId) {
   const [failed, setFailed] = useState<MoneyMutation["type"] | null>(null);
   const inFlight = useRef(false);
   const save: SaveMoney = async (input) => {
-    // Overlapping commands to one machine share a single request, so a second one would be lost.
+    // One screen shows one pending state and one error, so it runs one command at a time.
     if (inFlight.current) return null;
     inFlight.current = true;
     setPending(true);

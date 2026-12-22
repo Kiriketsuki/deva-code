@@ -1,4 +1,5 @@
 import { EnvironmentId, type MoneyMutation, type MoneySummary } from "@deva/contracts";
+import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -553,6 +554,64 @@ describe("machine screen reviews", () => {
       { environmentId: "a", input: { type: "remove", id: "g" } },
       { environmentId: "b", input: { type: "remove", id: "g" } },
     ]);
+  });
+});
+
+describe("overlapping views", () => {
+  it("closes a draft only for its own save while an earlier removal still runs", async () => {
+    const replies = new Map<string, PromiseWithResolvers<{ _tag: string }>>();
+    mocks.update.mockImplementation(({ input }: { input: MoneyMutation }) => {
+      const reply = Promise.withResolvers<{ _tag: string }>();
+      replies.set(input.type, reply);
+      return reply.promise;
+    });
+    mocks.summaries.set("a", success(data));
+    await renderMachine();
+    await press("Remove budget");
+    await render(null);
+    await renderMachine();
+    await press("Add budget");
+    await type("Limit in USD", "8");
+    await press("Save budget");
+    expect([...replies.keys()]).toEqual(["remove", "save"]);
+
+    await act(async () => replies.get("remove")!.resolve({ _tag: "Success" }));
+    expect(field("Limit in USD")?.value).toBe("8");
+    await act(async () => replies.get("save")!.resolve({ _tag: "Success" }));
+    expect(field("Limit in USD")).toBeNull();
+  });
+
+  it("names the reason why the form cannot save", async () => {
+    await renderMachine();
+    await press("Add budget");
+    const reasons = {
+      offline: "Reconnect to save this budget.",
+      readOnly: "This session cannot change budgets.",
+      unavailable: "Spend is not available, so you cannot save this budget now.",
+    };
+    const shown = () =>
+      Object.entries(reasons)
+        .filter(([, text]) => container.textContent!.includes(text))
+        .map(([reason]) => reason);
+    expect(shown()).toEqual([]);
+    await live(() => {
+      mocks.writable = false;
+    });
+    expect(shown()).toEqual(["readOnly"]);
+    await live(() => {
+      mocks.machines = [machine("a", "offline")];
+    });
+    expect(shown()).toEqual(["offline"]);
+    await live(() => {
+      mocks.machines = [machine("a")];
+      mocks.writable = true;
+      mocks.summaries.set(
+        "a",
+        AsyncResult.fail("down", { previousSuccess: Option.some(success(calm)) }),
+      );
+    });
+    expect(shown()).toEqual(["unavailable"]);
+    expect(button("Save budget")?.disabled).toBe(true);
   });
 });
 

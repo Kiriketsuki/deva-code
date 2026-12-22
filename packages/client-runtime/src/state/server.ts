@@ -1574,7 +1574,11 @@ export function createServerEnvironmentAtoms<R, E>(
     moneyUpdate: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:money-update",
       tag: WS_METHODS.serverMoneyUpdate,
-      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+      // Only a repeated command shares a request. The server runs different ones in order.
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input]),
+      },
     }),
     moneySummary: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:money-summary",

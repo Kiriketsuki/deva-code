@@ -1,10 +1,21 @@
 import type { MoneyMutation, MoneySummary, SpendBudget } from "@deva/contracts";
-import { budgetDraft, spendCue, spendUsd } from "@deva/client-runtime/state/usage";
+import {
+  budgetDraft,
+  budgetIssues,
+  budgetLimitMessage,
+  spendCue,
+  spendUsd,
+} from "@deva/client-runtime/state/usage";
 import { useState } from "react";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-type FieldProps = { label: string; value: string; onChange: (s: string) => void };
+type FieldProps = {
+  label: string;
+  value: string;
+  error?: string | null;
+  onChange: (s: string) => void;
+};
 type ActionProps = { label: string; active?: boolean; disabled?: boolean; onPress: () => void };
 function Action({ label, active, disabled, onPress }: ActionProps) {
   return (
@@ -19,12 +30,23 @@ function Action({ label, active, disabled, onPress }: ActionProps) {
     </Button>
   );
 }
-function Field({ label, value, onChange }: FieldProps) {
+function Field({ label, value, error, onChange }: FieldProps) {
   return (
-    <label className="grid gap-1 text-xs text-muted-foreground">
-      {label}
-      <Input value={value} onChange={(event) => onChange(event.target.value)} />
-    </label>
+    <div className="grid gap-1 text-xs text-muted-foreground">
+      <label className="grid gap-1">
+        {label}
+        <Input
+          aria-invalid={error ? true : undefined}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      </label>
+      {error ? (
+        <span role="alert" className="text-destructive">
+          {error}
+        </span>
+      ) : null}
+    </div>
   );
 }
 
@@ -44,6 +66,7 @@ export function MoneyPanel({
   data: MoneySummary;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const [expanded, setExpanded] = useState(false);
   const [scope, setScope] = useState<SpendBudget["scope"]>("global");
   const [target, setTarget] = useState("");
@@ -217,7 +240,16 @@ export function MoneyPanel({
               />
             ))}
           </div>
-          <Field value={amount} onChange={setAmount} label={gt`Limit in USD`} />
+          <Field
+            value={amount}
+            onChange={setAmount}
+            label={gt`Limit in USD`}
+            error={
+              amount !== "" && budgetIssues(scope, target, amount, thresholds).limit
+                ? m(budgetLimitMessage)
+                : null
+            }
+          />
           <Field value={thresholds} onChange={setThresholds} label={gt`Warning percentages`} />
           <div className="flex flex-wrap items-center gap-2">
             <Action
