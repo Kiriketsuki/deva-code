@@ -109,6 +109,15 @@ describe("mobile connection storage", () => {
     vi.clearAllMocks();
   });
 
+  it("keeps background alerts off across loads and unrelated changes until switched on", async () => {
+    expect((await loadPreferences()).backgroundAlertsEnabled).toBeUndefined();
+    await savePreferencesPatch({ backgroundAlertsEnabled: false });
+    await savePreferencesPatch({ baseFontSize: 19 });
+    expect((await loadPreferences()).backgroundAlertsEnabled).toBe(false);
+    await savePreferencesPatch({ backgroundAlertsEnabled: true });
+    expect((await loadPreferences()).backgroundAlertsEnabled).toBe(true);
+  });
+
   it("persists tab order locally and retains it when another preference changes", async () => {
     const navigationTabOrder = ["usage", "threads", "pullRequests"];
     const hiddenNavigationTabs = ["issues", "home"];
