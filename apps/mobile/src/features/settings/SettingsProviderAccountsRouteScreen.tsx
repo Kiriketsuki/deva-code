@@ -14,8 +14,16 @@ import {
   type ServerProvider,
 } from "@deva/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { useRef, useState } from "react";
-import { Pressable, ScrollView, TextInput, useWindowDimensions, View } from "react-native";
+import { Fragment, useRef, useState } from "react";
+import {
+  Platform,
+  Pressable,
+  ScrollView,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -39,6 +47,7 @@ import { SettingsSection } from "./components/SettingsSection";
 import { AddClaudeAccount, ClaudeAccount } from "./ClaudeAccounts";
 import { DeepSeekHarnessAccount } from "./DeepSeekHarnessAccount";
 import { CLAUDE_DRIVER } from "./claude-accounts";
+import { ProviderEnvironments } from "./ProviderEnvironments";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 
 export function SettingsProviderAccountsRouteScreen() {
@@ -48,41 +57,60 @@ export function SettingsProviderAccountsRouteScreen() {
   const permittedEnvironments = useEnvironmentsWithScope(selectedTargets, AuthProvidersManageScope);
   const providersByEnvironment = useAtomValue(environmentPresentations.providersByEnvironmentAtom);
   const insets = useSafeAreaInsets();
+  const content = (
+    <ScreenScrollView
+      className="flex-1"
+      contentInsetAdjustmentBehavior="automatic"
+      automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
+      keyboardShouldPersistTaps="handled"
+      contentContainerClassName="gap-6 px-5 pt-4"
+      contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
+    >
+      {selectedTargets.length === 0 ? (
+        <Text className="text-foreground-muted">
+          <T>Select a connected environment.</T>
+        </Text>
+      ) : (
+        selectedTargets.map((environment) => {
+          const permitted = permittedEnvironments.has(environment.environmentId);
+          const providers = managedProviders(environment, providersByEnvironment);
+          return (
+            <Fragment key={environment.environmentId}>
+              <SettingsSection title={environment.label}>
+                {permitted ? (
+                  <EnvironmentProviders environment={environment} providers={providers} />
+                ) : (
+                  <View className="gap-1 p-4">
+                    <Text className="text-base text-foreground">
+                      <T>Limited permissions</T>
+                    </Text>
+                    <Text className="text-sm text-foreground-muted">
+                      {gt`This session can view ${{ environment: environment.label }}'s providers but can't change their settings.`}
+                    </Text>
+                  </View>
+                )}
+              </SettingsSection>
+              <ProviderEnvironments
+                environment={environment}
+                providers={providers}
+                canEdit={permitted}
+              />
+            </Fragment>
+          );
+        })
+      )}
+    </ScreenScrollView>
+  );
   return (
     <SettingsScreen title={gt`Providers`} menus={[environmentMenu]}>
-      <ScreenScrollView
-        className="flex-1"
-        contentInsetAdjustmentBehavior="automatic"
-        keyboardShouldPersistTaps="handled"
-        contentContainerClassName="gap-6 px-5 pt-4"
-        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
-      >
-        {selectedTargets.length === 0 ? (
-          <Text className="text-foreground-muted">
-            <T>Select a connected environment.</T>
-          </Text>
-        ) : (
-          selectedTargets.map((environment) => (
-            <SettingsSection key={environment.environmentId} title={environment.label}>
-              {!permittedEnvironments.has(environment.environmentId) ? (
-                <View className="gap-1 p-4">
-                  <Text className="text-base text-foreground">
-                    <T>Limited permissions</T>
-                  </Text>
-                  <Text className="text-sm text-foreground-muted">
-                    {gt`This session can view ${{ environment: environment.label }}'s providers but can't change their settings.`}
-                  </Text>
-                </View>
-              ) : (
-                <EnvironmentProviders
-                  environment={environment}
-                  providers={managedProviders(environment, providersByEnvironment)}
-                />
-              )}
-            </SettingsSection>
-          ))
-        )}
-      </ScreenScrollView>
+      {Platform.OS === "android" ? (
+        // Android draws the app edge to edge, so the window does not shrink for the keyboard.
+        <KeyboardAvoidingView automaticOffset behavior="padding" className="flex-1">
+          {content}
+        </KeyboardAvoidingView>
+      ) : (
+        content
+      )}
     </SettingsScreen>
   );
 }
