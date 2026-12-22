@@ -3322,6 +3322,7 @@ export function ThreadRowLines(props: {
   const m = useMessages();
   const { content, layout } = props;
   const { metrics } = content;
+  const largeText = useWindowDimensions().fontScale >= 1.5;
   const status = props.status ?? null;
   const titleLine =
     VISIBLE_ROW_LINES.find((line) => layout[line].some((token) => token.id === "title")) ?? "top";
@@ -3433,7 +3434,8 @@ export function ThreadRowLines(props: {
               )}
               {line === "top" && showsTopTrailing ? (
                 <View
-                  className="ml-auto flex-row items-center gap-1.5"
+                  // Large text shrinks the badges, so the status stays on the screen.
+                  className={cn("ml-auto flex-row items-center gap-1.5", largeText && "shrink")}
                   style={{
                     minHeight: isTitleLine ? metrics.titleLineHeight : metrics.metadataLineHeight,
                   }}
