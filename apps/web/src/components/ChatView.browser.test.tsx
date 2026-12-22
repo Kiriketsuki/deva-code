@@ -4,7 +4,11 @@ import {
   NodeId,
   NonNegativeInt,
   ORCHESTRATION_V2_WS_METHODS,
+  OWNER_SCOPE_PATH_MAX_LENGTH,
+  OWNER_SCOPE_PATHS_MAX_ITEMS,
+  OWNER_SCOPE_TARGET_MAX_LENGTH,
   RuntimeRequestId,
+  THREAD_STAKEHOLDERS_MAX_ITEMS,
   ThreadId,
   TurnItemId,
   WS_METHODS,
@@ -335,6 +339,85 @@ it("a new custom Orch thread launch carries its role and the stakeholders the dr
       { ownerThreadId: ownerB, orchMergeMode: "report_to_owner" },
     ],
   });
+});
+
+it("the new Owner draft form refuses a scope past its limits, says why and launches the last valid scope", async () => {
+  await using draft = await openHeldLaunchDraft("owner-scope-limits");
+  await page.getByRole("combobox", { name: "Role", exact: true }).click();
+  await page.getByRole("option", { name: /^Owner/ }).click();
+  await page.getByRole("button", { name: "Owner scope", exact: true }).click();
+  const target = page.getByRole("textbox", { name: "Owner scope target" });
+  const paths = page.getByRole("textbox", { name: "Owner scope paths" });
+  const atLimit = "t".repeat(OWNER_SCOPE_TARGET_MAX_LENGTH);
+  await target.fill(atLimit);
+
+  const pastLimits = [
+    [
+      target,
+      paths,
+      `${atLimit}t`,
+      `The target can have at most ${OWNER_SCOPE_TARGET_MAX_LENGTH} characters.`,
+    ],
+    [
+      paths,
+      target,
+      Array.from({ length: OWNER_SCOPE_PATHS_MAX_ITEMS + 1 }, (_, index) => `path-${index}`).join(
+        ", ",
+      ),
+      `Owner scope can have at most ${OWNER_SCOPE_PATHS_MAX_ITEMS} paths.`,
+    ],
+    [
+      paths,
+      target,
+      `apps/web, ${"p".repeat(OWNER_SCOPE_PATH_MAX_LENGTH + 1)}`,
+      `Each path can have at most ${OWNER_SCOPE_PATH_MAX_LENGTH} characters.`,
+    ],
+  ] as const;
+  for (const [field, other, text, reason] of pastLimits) {
+    await field.fill(text);
+    await expect.element(page.getByRole("alert")).toHaveTextContent(reason);
+    await expect.element(field).toHaveAccessibleDescription(reason);
+    await expect.element(other).not.toHaveAccessibleDescription();
+  }
+  await expect.element(target).toHaveValue(atLimit);
+  await expect.element(paths).toHaveValue("");
+
+  await paths.fill(" apps/web ,docs ");
+  await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  expect(await sendAndReadLaunchConstitution(draft.launch)).toEqual({
+    threadRole: "owner",
+    ownerScope: { kind: "repo", target: atLimit, paths: ["apps/web", "docs"] },
+  });
+});
+
+it("the new Orch draft form stops adding Stakeholder Owners at the limit and says why", async () => {
+  await using draft = await openHeldLaunchDraft("orch-stakeholder-limit");
+  await page.getByRole("combobox", { name: "Role", exact: true }).click();
+  await page.getByRole("option", { name: /^Orch/ }).click();
+  await page.getByRole("button", { name: "Stakeholder Owners", exact: true }).click();
+  const add = page.getByRole("button", { name: "Add Stakeholder Owner" });
+  const ownerIds = page.getByRole("textbox", { name: "Owner thread id" });
+  for (let index = 0; index < THREAD_STAKEHOLDERS_MAX_ITEMS; index++) {
+    await add.click();
+    await ownerIds.nth(index).fill(`owner-synthetic-${index}`);
+  }
+  await expect.element(add).toBeDisabled();
+  const capReason = `An Orch can have at most ${THREAD_STAKEHOLDERS_MAX_ITEMS} Stakeholder Owners.`;
+  await expect.element(add).toHaveAccessibleDescription(capReason);
+  // The popover scrolls, so the reason below the last row stays reachable.
+  page.getByText(capReason).element().scrollIntoView({ block: "nearest" });
+  await expect.element(page.getByText(capReason)).toBeInViewport();
+
+  await page
+    .getByRole("button", { name: "Remove Stakeholder Owner" })
+    .nth(THREAD_STAKEHOLDERS_MAX_ITEMS - 1)
+    .click();
+  await expect.element(add).toBeEnabled();
+  await userEvent.keyboard("{Escape}");
+  expect((await sendAndReadLaunchConstitution(draft.launch))?.stakeholders).toHaveLength(
+    THREAD_STAKEHOLDERS_MAX_ITEMS - 1,
+  );
 });
 
 it.each(["image only", "text with an image"] as const)(

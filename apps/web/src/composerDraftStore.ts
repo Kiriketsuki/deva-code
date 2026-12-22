@@ -1902,7 +1902,9 @@ function createDraftThreadState(
       ? existingThread?.skillOverrides
       : normalizeDraftSkillOverrides(options.skillOverrides);
   const constitution =
-    options?.constitution === undefined ? existingThread?.constitution : options.constitution;
+    options?.constitution === undefined || !isDraftConstitutionUpdate(options.constitution)
+      ? existingThread?.constitution
+      : options.constitution;
   return {
     threadId,
     environmentId: projectRef.environmentId,
@@ -2310,6 +2312,11 @@ function normalizePersistedDraftThreads(
 
 const isThreadGroup = Schema.is(ThreadGroup);
 const isThreadConstitutionInput = Schema.is(ThreadConstitutionInput);
+
+/** A restore drops a constitution the schema rejects, so a draft keeps its last valid one. */
+function isDraftConstitutionUpdate(constitution: ThreadConstitutionInput | null): boolean {
+  return constitution === null || isThreadConstitutionInput(constitution);
+}
 const decodePersistedModelSelection = Schema.decodeUnknownOption(ModelSelection);
 
 /** Storage v3-v5 wrote `provider` and object-shaped options; the schema upgrades both. */
@@ -3388,7 +3395,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 ? existing.skillOverrides
                 : normalizeDraftSkillOverrides(options.skillOverrides);
             const nextConstitution =
-              options.constitution === undefined
+              options.constitution === undefined || !isDraftConstitutionUpdate(options.constitution)
                 ? existing.constitution
                 : (options.constitution ?? undefined);
             const nextDraftThread: DraftThreadState = {

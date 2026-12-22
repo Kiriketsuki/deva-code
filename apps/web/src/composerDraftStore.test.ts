@@ -30,6 +30,10 @@ import {
   ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   RunId,
+  OWNER_SCOPE_PATH_MAX_LENGTH,
+  OWNER_SCOPE_PATHS_MAX_ITEMS,
+  OWNER_SCOPE_TARGET_MAX_LENGTH,
+  THREAD_STAKEHOLDERS_MAX_ITEMS,
   ThreadConstitutionInput,
   ThreadId,
   type OrchestrationV2ThreadShell,
@@ -2342,5 +2346,97 @@ describe("composerDraftStore constitution", () => {
       useComposerDraftStore.getInitialState(),
     );
     expect(reloaded.draftThreadsByThreadKey[draftId]?.constitution).toEqual(edit);
+  });
+
+  const reloadedConstitution = () =>
+    useComposerDraftStore.persist.getOptions().merge!(
+      JSON.parse(
+        JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+      ),
+      useComposerDraftStore.getInitialState(),
+    ).draftThreadsByThreadKey[draftId]?.constitution;
+  const setters = {
+    setDraftThreadContext: (constitution: ThreadConstitutionInput | null) =>
+      useComposerDraftStore.getState().setDraftThreadContext(draftId, { constitution }),
+    setLogicalProjectDraftThreadId: (constitution: ThreadConstitutionInput | null) =>
+      useComposerDraftStore
+        .getState()
+        .setLogicalProjectDraftThreadId("logical-constitution", projectRef, draftId, {
+          threadId,
+          constitution,
+        }),
+  };
+  const list = <T>(count: number, make: (index: number) => T) =>
+    Array.from({ length: count }, (_, index) => make(index));
+  const ownerScope = (target: string, paths?: ReadonlyArray<string>) => ({
+    threadRole: "owner" as const,
+    ownerScope: { kind: "repo" as const, target, ...(paths ? { paths } : {}) },
+  });
+  const stakeholders = (count: number) => ({
+    threadRole: "orch" as const,
+    stakeholders: list(count, (index) => ({
+      ownerThreadId: ThreadId.make(`owner-synthetic-${index}`),
+      orchMergeMode: "report_to_owner" as const,
+    })),
+  });
+  // Each row is [limit, the value at the limit, its invalid neighbor].
+  const limitRows: ReadonlyArray<
+    readonly [string, ThreadConstitutionInput, ThreadConstitutionInput]
+  > = [
+    [
+      "target length",
+      ownerScope("t".repeat(OWNER_SCOPE_TARGET_MAX_LENGTH)),
+      ownerScope("t".repeat(OWNER_SCOPE_TARGET_MAX_LENGTH + 1)),
+    ],
+    [
+      "path length",
+      ownerScope("acme/web", ["p".repeat(OWNER_SCOPE_PATH_MAX_LENGTH)]),
+      ownerScope("acme/web", ["p".repeat(OWNER_SCOPE_PATH_MAX_LENGTH + 1)]),
+    ],
+    [
+      "path count",
+      ownerScope(
+        "acme/web",
+        list(OWNER_SCOPE_PATHS_MAX_ITEMS, (index) => `path-${index}`),
+      ),
+      ownerScope(
+        "acme/web",
+        list(OWNER_SCOPE_PATHS_MAX_ITEMS + 1, (index) => `path-${index}`),
+      ),
+    ],
+    [
+      "stakeholder count",
+      stakeholders(THREAD_STAKEHOLDERS_MAX_ITEMS),
+      stakeholders(THREAD_STAKEHOLDERS_MAX_ITEMS + 1),
+    ],
+  ];
+
+  describe.each(Object.entries(setters))("through %s", (_setter, setConstitution) => {
+    beforeEach(() => {
+      useComposerDraftStore.getState().setProjectDraftThreadId(projectRef, draftId, { threadId });
+    });
+
+    it.each(limitRows)(
+      "keeps the last valid input over a %s past its limit, also after a reload",
+      (_limit, atLimit, pastLimit) => {
+        setConstitution(atLimit);
+        expect(reloadedConstitution()).toEqual(atLimit);
+
+        setConstitution(pastLimit);
+        expect(constitutionOf()).toEqual(atLimit);
+        expect(reloadedConstitution()).toEqual(atLimit);
+      },
+    );
+
+    it("keeps the role over an invalid scope edit, and a clear still applies", () => {
+      setConstitution({ threadRole: "owner" });
+      setConstitution(ownerScope("t".repeat(OWNER_SCOPE_TARGET_MAX_LENGTH + 1)));
+      expect(reloadedConstitution()).toEqual({ threadRole: "owner" });
+
+      setConstitution({ threadRole: "owner", ownerScope: null });
+      expect(reloadedConstitution()).toEqual({ threadRole: "owner", ownerScope: null });
+      setConstitution(null);
+      expect(constitutionOf()).toBeUndefined();
+    });
   });
 });
