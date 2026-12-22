@@ -104,7 +104,7 @@ describe("searchSettings", () => {
     }
   });
 
-  it("indexes Settings -> Templates and Default environment template", () => {
+  it("indexes Settings -> Templates and Default template", () => {
     const results = searchSettings("environment template");
     expect(results.map((item) => item.id)).toEqual(
       expect.arrayContaining(["default-environment-template", "environment-templates"]),
@@ -179,6 +179,54 @@ describe("searchSettings", () => {
     for (const query of ["governance", "Roles & governance"]) {
       expect(ids(query), query).toEqual(expect.arrayContaining([...mergeRules, ...roleDefaults]));
     }
+  });
+
+  it("finds each thread, template, tool and restart field by its current and earlier names", () => {
+    const FIELDS = {
+      "default-model": { title: "Default model", scope: "project-defaults" },
+      "fallback-model": { title: "Fallback model", scope: "environment-defaults" },
+      "default-permissions": { title: "Default permissions", scope: "project-defaults" },
+      "new-threads": { title: "Default workspace", scope: "project-defaults" },
+      "default-environment-template": { title: "Default template", scope: "project-defaults" },
+      "continue-threads-after-server-update": {
+        title: "Continue after restart",
+        scope: "project-defaults",
+      },
+      "decision-engine": { title: "Thread routing", scope: "environment" },
+    } as const;
+    const find = (query: string) =>
+      searchSettings(query).map((item) => ({ ...item, title: mSource(item.title) }));
+    for (const [id, field] of Object.entries(FIELDS)) {
+      expect(find(field.title)[0], field.title).toMatchObject({ id, ...field });
+    }
+    for (const [query, id] of [
+      ["Permissions", "default-permissions"],
+      ["New threads", "new-threads"],
+      ["Default environment template", "default-environment-template"],
+      ["Continue threads after restarts", "continue-threads-after-server-update"],
+      ["Routing & decision engine", "decision-engine"],
+      ["Routing mode", "decision-engine"],
+      ["Cascade order", "decision-engine"],
+      ["Routing provider", "decision-engine"],
+      ["Agent MCP servers", "mcp-servers"],
+      ["Found in your agents", "mcp-servers"],
+      ["Enable skill root", "skills-registry"],
+    ] as const) {
+      expect(find(query)[0]?.id, query).toBe(id);
+    }
+    // Both lists also have a project section, so these names must not open a machine-only row.
+    for (const [query, id] of [
+      ["Project MCP servers", "mcp-servers"],
+      ["Loaded skills", "skills-registry"],
+    ] as const) {
+      expect(
+        find(query).map((item) => item.id),
+        query,
+      ).not.toContain(id);
+    }
+    expect(find("Default template")[0]?.to).toBe("/settings/templates");
+    expect(find("Continue after restart")[0]?.to).toBe("/settings/maintenance");
+    expect(find("Thread routing")[0]?.to).toBe("/settings/threads");
   });
 
   it("matches query words across fields and ranks the strongest result first", () => {

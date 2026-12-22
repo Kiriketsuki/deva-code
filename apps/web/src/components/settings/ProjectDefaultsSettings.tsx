@@ -152,8 +152,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
       serverScoped
       settingKeys={["defaultModelSelection"]}
       mixed={mixedModel}
-      id="default-model"
-      title={gt`Model`}
+      {...searchableSetting("default-model")}
       description={
         isProjectScope
           ? gt`Model for new threads in this project.`
@@ -236,8 +235,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
       serverScoped
       settingKeys={["defaultThreadEnvMode"]}
       mixed={mixedWorkspace}
-      id={searchableSetting("new-threads").id}
-      title={gt`Workspace`}
+      {...searchableSetting("new-threads")}
       description={
         isProjectScope
           ? gt`Where new threads in this project start.`

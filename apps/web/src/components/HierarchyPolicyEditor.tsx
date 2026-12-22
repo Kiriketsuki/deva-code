@@ -34,12 +34,12 @@ export function InheritedPolicyBanner({
       <Button
         variant="outline"
         onClick={query.refresh}
-      >{gt`Could not load inherited policy. Retry`}</Button>
+      >{gt`Could not load inherited instructions. Retry`}</Button>
     );
   if (!query.data?.entries.length) return null;
   return (
     <section className="grid gap-2 rounded-lg bg-muted p-3 text-sm">
-      <h3 className="font-medium">{gt`Inherited policy`}</h3>
+      <h3 className="font-medium">{gt`Inherited instructions`}</h3>
       {query.data.entries.map(({ source, sourceTitle, text }) => (
         <div
           key={source.kind === "group" ? "group:" + source.groupId : "thread:" + source.threadId}
@@ -53,7 +53,7 @@ export function InheritedPolicyBanner({
         </div>
       ))}
       {query.data.truncated && (
-        <p>{gt`Only the policies that fit in the instruction limit are shown.`}</p>
+        <p>{gt`This list shows only the inherited instructions that fit in the size limit.`}</p>
       )}
     </section>
   );
@@ -97,15 +97,19 @@ export function HierarchyPolicyEditor({
     }
     setError(
       isConflict(squashAtomCommandFailure(result))
-        ? gt`This policy changed elsewhere. Reload the latest version before saving.`
-        : gt`Could not update the policy. Please try again.`,
+        ? gt`These child instructions changed elsewhere. Reload the latest version before saving.`
+        : gt`Could not update the child instructions. Please try again.`,
     );
   };
-  const label = gt`Policy for descendants`;
+  const heading = gt`Child instructions`;
+  const label =
+    target.kind === "group"
+      ? gt`Child instructions for this group`
+      : gt`Child instructions for this thread`;
   return (
     <section className="grid gap-2 text-sm">
       <div className="flex justify-between">
-        <h3 className="font-medium">{label}</h3>
+        <h3 className="font-medium">{heading}</h3>
         <span
           className="text-xs tabular-nums"
           aria-live="polite"
@@ -121,10 +125,12 @@ export function HierarchyPolicyEditor({
             setDraft({ text: e.target.value, revision: draft?.revision ?? current.revision });
         }}
       />
-      {bytes > 600 && <p role="alert">{gt`Shorten the policy to 600 bytes or fewer.`}</p>}
+      {bytes > 600 && (
+        <p role="alert">{gt`Shorten the child instructions to 600 bytes or fewer.`}</p>
+      )}
       {(error || query.error) && (
         <div role="alert">
-          {error ?? gt`Could not load the policy.`}{" "}
+          {error ?? gt`Could not load the child instructions.`}{" "}
           <Button
             variant="outline"
             size="sm"
@@ -133,7 +139,7 @@ export function HierarchyPolicyEditor({
               setError(null);
               query.refresh();
             }}
-          >{gt`Reload policy`}</Button>
+          >{gt`Reload child instructions`}</Button>
         </div>
       )}
       <div className="flex justify-end gap-2">
@@ -142,7 +148,7 @@ export function HierarchyPolicyEditor({
           size="sm"
           disabled={disabled || !canClear || !current?.policy}
           onClick={() => void change(true)}
-        >{gt`Clear policy`}</Button>
+        >{gt`Clear child instructions`}</Button>
         <Button
           size="sm"
           disabled={
@@ -153,7 +159,7 @@ export function HierarchyPolicyEditor({
             text.trim() === current?.policy?.text
           }
           onClick={() => void change(false)}
-        >{gt`Save policy`}</Button>
+        >{gt`Save child instructions`}</Button>
       </div>
     </section>
   );

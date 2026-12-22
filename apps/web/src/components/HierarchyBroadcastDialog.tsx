@@ -68,7 +68,7 @@ export function HierarchyDialogHost() {
         >
           <DialogPopup>
             <DialogHeader>
-              <DialogTitle>{gt`Group policy`}</DialogTitle>
+              <DialogTitle>{gt`Group rules`}</DialogTitle>
               <DialogDescription>{request.title}</DialogDescription>
             </DialogHeader>
             <DialogPanel>

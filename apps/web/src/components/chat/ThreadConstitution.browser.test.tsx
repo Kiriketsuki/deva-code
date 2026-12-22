@@ -1,8 +1,9 @@
 import "~/index.css";
 
 import type { HierarchyBroadcastPreviewInput, HierarchyBroadcastSendInput } from "@deva/contracts";
-import { HierarchyPolicyEditor } from "../HierarchyPolicyEditor";
+import { HierarchyPolicyEditor, InheritedPolicyBanner } from "../HierarchyPolicyEditor";
 import { HierarchyBroadcastDialog } from "../HierarchyBroadcastDialog";
+import { hierarchyEnvironment } from "../../state/hierarchy";
 
 import {
   HierarchyRequestError,
@@ -118,20 +119,104 @@ describe("Thread constitution UI", () => {
         />
       </RegistryContext.Provider>,
     );
-    const editor = screen.getByRole("textbox", { name: "Policy for descendants" });
-    const save = screen.getByRole("button", { name: "Save policy" });
+    await expect
+      .element(screen.getByRole("heading", { name: "Child instructions", exact: true }))
+      .toBeVisible();
+    const editor = screen.getByRole("textbox", { name: "Child instructions for this thread" });
+    const save = screen.getByRole("button", { name: "Save child instructions" });
+    await expect
+      .element(screen.getByRole("button", { name: "Clear child instructions" }))
+      .toBeDisabled();
     await editor.fill("é".repeat(301));
     await expect.element(save).toBeDisabled();
+    await expect
+      .element(screen.getByText("Shorten the child instructions to 600 bytes or fewer."))
+      .toBeVisible();
     await editor.fill("Check tests");
     revision = 5;
     await save.click();
-    await expect.element(screen.getByText(/This policy changed elsewhere/)).toBeVisible();
+    await expect
+      .element(screen.getByText(/These child instructions changed elsewhere/))
+      .toBeVisible();
     await expect.element(editor).toHaveValue("Check tests");
-    await screen.getByRole("button", { name: "Reload policy" }).click();
+    await screen.getByRole("button", { name: "Reload child instructions" }).click();
     await expect.element(editor).toHaveValue("");
     await editor.fill("Second draft");
     await save.click();
     await expect.poll(() => revisions).toEqual([4, 5]);
+  });
+  it("names group and thread child instructions apart and attributes inherited sources", async () => {
+    const group = { kind: "group" as const, groupId: "group-ops" };
+    const cleared: unknown[] = [];
+    using env = await createConstitutionHarness({
+      governance: {
+        [WS_METHODS.hierarchyPolicyRead]: () =>
+          Effect.succeed({
+            policy: {
+              target: group,
+              text: "Run the release checklist",
+              revision: 3,
+              updatedBy: "owner",
+              updatedAt: "2026-12-22T00:00:00.000Z",
+            },
+            revision: 3,
+          }),
+        [WS_METHODS.hierarchyPolicyClear]: (input: never) => {
+          cleared.push(input);
+          return Effect.succeed(true);
+        },
+        [WS_METHODS.hierarchyPolicyInherited]: () =>
+          Effect.succeed({
+            threadId: THREAD_ID,
+            entries: [
+              { source: group, sourceTitle: "Ops", text: "Ship small", revision: 3 },
+              {
+                source: { kind: "thread", threadId: "thread-lead" },
+                sourceTitle: "Lead",
+                text: "Ask before merging",
+                revision: 1,
+              },
+            ],
+            truncated: true,
+            digest: "digest",
+          }),
+      },
+    });
+    using _inherited = vi
+      .spyOn(hierarchyEnvironment, "inherited")
+      .mockImplementation(env.hierarchyEnvironment.inherited);
+    await using screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <InheritedPolicyBanner environmentId={ENVIRONMENT_ID} threadId={THREAD_ID} />
+        <HierarchyPolicyEditor
+          environment={env.hierarchyEnvironment}
+          environmentId={ENVIRONMENT_ID}
+          target={group}
+        />
+      </RegistryContext.Provider>,
+    );
+    await expect
+      .element(screen.getByRole("heading", { name: "Inherited instructions" }))
+      .toBeVisible();
+    await expect.element(screen.getByText("Group · Ops")).toBeVisible();
+    await expect.element(screen.getByText("Parent · Lead")).toBeVisible();
+    await expect
+      .element(
+        screen.getByText(
+          "This list shows only the inherited instructions that fit in the size limit.",
+        ),
+      )
+      .toBeVisible();
+    const editor = screen.getByRole("textbox", { name: "Child instructions for this group" });
+    await expect.element(editor).toHaveValue("Run the release checklist");
+    await expect
+      .element(screen.getByRole("textbox", { name: "Child instructions for this thread" }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(screen.getByRole("button", { name: "Save child instructions" }))
+      .toBeDisabled();
+    await screen.getByRole("button", { name: "Clear child instructions" }).click();
+    await expect.poll(() => cleared).toEqual([{ target: group, expectedRevision: 3 }]);
   });
   it("sends only after the updated preview and retries the same frozen broadcast", async () => {
     const sent: HierarchyBroadcastSendInput[] = [];

@@ -294,7 +294,7 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
             editDisabledReason={writeDisabledReason}
             lockedReason={lockedReason}
             sectionId={`project-mcp-servers-${project.id}`}
-            title={gt`This project's servers`}
+            title={gt`Project MCP servers`}
             description={
               <>
                 <T>Only agents working in this project get these.</T>
@@ -711,7 +711,7 @@ function RemoveMcpServer({
               {source === "agent" ? (
                 <T>
                   Agents in Deva Code will stop loading this server. The original config stays in
-                  place. You can turn it back on under Found in your agents.
+                  place. You can turn it back on under Agent MCP servers.
                 </T>
               ) : source.transport.type === "http" ? (
                 <T>Deva Code signs out unless another configuration uses this sign-in.</T>
@@ -1200,7 +1200,7 @@ function AgentMcpServerRows({
   const section = (children: ReactNode, filter?: ReactNode) => (
     <SettingsSection
       id="agent-mcp-servers"
-      title={gt`Found in your agents`}
+      title={gt`Agent MCP servers`}
       description={
         <T>
           Servers from your agents' own configs. Adding one copies it to Deva Code without changing

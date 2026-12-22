@@ -204,7 +204,7 @@ function SidebarPresencePillControl({
 
         <div className="mt-3 flex flex-col gap-1.5">
           <p id={modeLabelId} className="text-xs font-medium text-muted-foreground">
-            <T>Mode</T>
+            <T>Presence mode</T>
           </p>
           <div role="group" aria-labelledby={modeLabelId} className="grid grid-cols-3 gap-1">
             {PRESENCE_MODES.map((mode) => (

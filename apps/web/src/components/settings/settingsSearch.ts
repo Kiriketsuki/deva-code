@@ -354,11 +354,13 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "decision-engine",
-    title: msg("Routing & decision engine"),
+    title: msg("Thread routing"),
     to: "/settings/threads",
     scope: "environment",
     environmentOnly: true,
     searchTerms: [
+      msg("Routing & decision engine"),
+      msg("routing mode cascade order routing provider"),
       msg(
         "thread routing mode auto-route suggest cascade deKide Gemini paid tier local LLM endpoint model logprobs API key test connection",
       ),
@@ -379,12 +381,12 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Fallback model"),
     to: "/settings/threads",
     scope: "environment-defaults",
-    searchTerms: [msg("fallback agent provider out of usage new threads")],
+    searchTerms: [msg("new fallback agent provider out of usage threads")],
     environmentOnly: true,
   },
   {
     id: "default-permissions",
-    title: msg("Permissions"),
+    title: msg("Default permissions"),
     to: "/settings/threads",
     scope: "project-defaults",
     searchTerms: [
@@ -940,10 +942,11 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "continue-threads-after-server-update",
-    title: msg("Continue threads after restarts"),
+    title: msg("Continue after restart"),
     to: "/settings/maintenance",
     scope: "project-defaults",
     searchTerms: [
+      msg("Continue threads after restarts"),
       msg(
         "resume running active interrupted work restart reboot machine crash desktop update automatically",
       ),
@@ -969,10 +972,10 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "new-threads",
-    title: msg("New threads"),
+    title: msg("Default workspace"),
     to: "/settings/threads",
     scope: "project-defaults",
-    searchTerms: [msg("default workspace mode draft local worktree")],
+    searchTerms: [msg("New threads"), msg("default workspace mode draft local worktree")],
   },
   {
     id: "worktree-submodules",
@@ -1282,10 +1285,12 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/tools",
     scope: "environment",
     mcpGatewayOnly: true,
-    // One entry: Found in your agents is hidden from connections that can't add servers.
+    // One entry: Agent MCP servers is hidden from connections that cannot add servers.
     searchTerms: [
       msg("tools mcp server add edit remove sign in sign out oauth gateway connector token revoke"),
       msg("import mcp servers claude codex grok cursor kiro antigravity config"),
+      msg("Agent MCP servers"),
+      msg("Found in your agents"),
     ],
   },
   {
@@ -1293,7 +1298,10 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Skills"),
     to: "/settings/skills",
     scope: "environment",
-    searchTerms: [msg("central skill roots SKILL.md reload inspect override project native")],
+    searchTerms: [
+      msg("central skill roots SKILL.md reload inspect override project native"),
+      msg("Enable skill root"),
+    ],
   },
   {
     id: "browser-profiles",
@@ -1681,10 +1689,11 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "default-environment-template",
-    title: msg("Default environment template"),
+    title: msg("Default template"),
     to: "/settings/templates",
     scope: "project-defaults",
     searchTerms: [
+      msg("Default environment template"),
       msg(
         "environment template profile default minimal coder orchestrator browser qa research allowlist inherit toolkits mcp skills suppression budget",
       ),
