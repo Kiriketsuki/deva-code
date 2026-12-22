@@ -36,6 +36,9 @@ const GOVERNANCE_RPC_SCOPES = {
 export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.serverMoneySummary]: AuthDiagnosticsReadScope,
   [WS_METHODS.serverMoneyUpdate]: AuthSettingsWriteScope,
+  // The import reads secrets from disk and writes provider instances, as a provider edit does.
+  [WS_METHODS.serverProviderImportPreview]: AuthProvidersManageScope,
+  [WS_METHODS.serverProviderImportApply]: AuthProvidersManageScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.providerMcpSignInStart]: AuthProvidersManageScope,

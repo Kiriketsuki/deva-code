@@ -20,6 +20,8 @@ import {
   ServerSettingsError,
   type ServerSettingsPatch,
   type ManagedPolicySummary,
+  type UsageLimitSourceConfig,
+  type UsageLimitSourceId,
   globalIdleCompaction,
   isSecretReference,
   type SecretReference,
@@ -79,6 +81,7 @@ import {
 } from "./mcpServerSecrets.ts";
 
 import {
+  findImportSlotCollision,
   mapSettingsSecrets,
   mapSettingsSecretValues,
   withoutRemovedSecretProviderReferences,
@@ -345,6 +348,75 @@ function ensureProviderInstanceMutationAllowed(
   return Effect.void;
 }
 
+function ensureUsageLimitSourceCreateAllowed(
+  settings: ServerSettings,
+  id: UsageLimitSourceId,
+  settingsPath: string,
+): Effect.Effect<void, ServerSettingsError> {
+  return Object.hasOwn(settings.usageLimitSources, id)
+    ? Effect.fail(new ServerSettingsError({ settingsPath, operation: "create-usage-limit-source" }))
+    : Effect.void;
+}
+
+/**
+ * Adds `added` to `current` for an import, refused when a secret slot of it collides with a slot of
+ * another owner. Ordinary creates skip this check: on a case-sensitive store their slots are distinct.
+ */
+function importEntries(
+  current: ServerSettings,
+  next: ServerSettings,
+  added: Pick<ServerSettings, "providerInstances" | "usageLimitSources">,
+  settingsPath: string,
+): Effect.Effect<ServerSettings, ServerSettingsError> {
+  // The error names no slot: a slot name encodes an id and a variable name only, but stays out anyway.
+  return findImportSlotCollision(current, added) === undefined
+    ? Effect.succeed(next)
+    : Effect.fail(new ServerSettingsError({ settingsPath, operation: "secret-slot-collision" }));
+}
+
+/** An imported provider instance: refused when the id exists or a secret slot collides. */
+const importProviderInstance = Effect.fn("serverSettings.importProviderInstance")(function* (
+  current: ServerSettings,
+  instanceId: ProviderInstanceId,
+  instance: ProviderInstanceConfig,
+  settingsPath: string,
+) {
+  const mutation = { operation: "create", instanceId, instance } as const;
+  yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
+  // A text generator shares the id space, and one can appear after the import read the settings.
+  if (Object.hasOwn(current.textGenerators, instanceId)) {
+    return yield* new ServerSettingsError({
+      settingsPath,
+      operation: "create-provider-instance",
+      providerInstanceId: instanceId,
+    });
+  }
+  return yield* importEntries(
+    current,
+    applyProviderInstanceMutation(current, mutation),
+    { providerInstances: { [instanceId]: instance }, usageLimitSources: {} },
+    settingsPath,
+  );
+});
+
+/** A new usage limit source: refused when the id exists or a secret slot collides. */
+const createUsageLimitSource = (
+  current: ServerSettings,
+  id: UsageLimitSourceId,
+  source: UsageLimitSourceConfig,
+  settingsPath: string,
+) =>
+  ensureUsageLimitSourceCreateAllowed(current, id, settingsPath).pipe(
+    Effect.flatMap(() =>
+      importEntries(
+        current,
+        applyServerSettingsPatch(current, { usageLimitSources: { [id]: source } }),
+        { providerInstances: {}, usageLimitSources: { [id]: source } },
+        settingsPath,
+      ),
+    ),
+  );
+
 export class ServerSettingsService extends Context.Service<
   ServerSettingsService,
   {
@@ -364,6 +436,26 @@ export class ServerSettingsService extends Context.Service<
     readonly updateProviderInstance: (
       mutation: ProviderInstanceMutation,
       patch?: ServerSettingsPatch,
+    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+
+    /**
+     * Adds an imported provider instance under the write lock. Fails with
+     * `create-provider-instance` when a provider instance or a text generator holds the id, and with
+     * `secret-slot-collision` when a secret slot of it collides with a slot of another owner, also
+     * when only case differs.
+     */
+    readonly importProviderInstance: (
+      instanceId: ProviderInstanceId,
+      instance: ProviderInstanceConfig,
+    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+
+    /**
+     * Adds a usage limit source under the write lock. Fails with `create-usage-limit-source` when
+     * the id exists, and with `secret-slot-collision` when a secret slot of it collides.
+     */
+    readonly createUsageLimitSource: (
+      id: UsageLimitSourceId,
+      source: UsageLimitSourceConfig,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     /** One MCP server in a project's overrides, set on the latest settings so no other change is lost. */
@@ -439,6 +531,14 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
           const patched = applyServerSettingsPatch(currentSettings, patch);
           return applyProviderInstanceMutation(patched, mutation);
         }),
+      ),
+    importProviderInstance: (instanceId, instance) =>
+      updateTestSettings((currentSettings) =>
+        importProviderInstance(currentSettings, instanceId, instance, "test settings"),
+      ),
+    createUsageLimitSource: (id, source) =>
+      updateTestSettings((currentSettings) =>
+        createUsageLimitSource(currentSettings, id, source, "test settings"),
       ),
     updateProjectMcpServer: (projectId, name, server) =>
       updateTestSettings((currentSettings) =>
@@ -1752,6 +1852,14 @@ const makeWith = Effect.fn("serverSettings.makeWith")(function* (
           const patched = applyServerSettingsPatch(current, patch);
           return applyProviderInstanceMutation(patched, mutation);
         }),
+      ),
+    importProviderInstance: (instanceId, instance) =>
+      updateAndPersistSettings({ providerInstances: { [instanceId]: instance } }, (current) =>
+        importProviderInstance(current, instanceId, instance, settingsPath),
+      ),
+    createUsageLimitSource: (id, source) =>
+      updateAndPersistSettings({ usageLimitSources: { [id]: source } }, (current) =>
+        createUsageLimitSource(current, id, source, settingsPath),
       ),
     updateProjectMcpServer: (projectId, name, server) =>
       updateAndPersistSettings({}, (current) =>

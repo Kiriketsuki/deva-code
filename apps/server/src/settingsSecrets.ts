@@ -41,6 +41,17 @@ const decisionSecretFields = secretSettingsFields(DecisionEngineSettings);
 const textGeneratorSecretFields = secretSettingsFields(TextGeneratorConfig);
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
 
+/**
+ * The slot name stems of one entry, from its encoded id alone. Each slot name of the entry is a
+ * stem, or a stem and a hyphen and more text. An import claims the stems of a raw id before it
+ * decodes the entry, so the driver, the fields and the hosts of the entry cannot hide a slot.
+ */
+export const slotStems = {
+  providerEnvironment: (encodedId: string) => `provider-env-${encodedId}`,
+  providerConfig: (encodedId: string) => `provider-config-${encodedId}`,
+  usageLimitSource: (encodedId: string) => `usage-limit-source-${encodedId}`,
+};
+
 export interface SettingsSecret {
   readonly secretName: string;
   readonly kind: "field" | "environment";
@@ -96,7 +107,7 @@ export function mapSettingsSecrets(
           "deepseekHarness" &&
           variable.name.toUpperCase() === "DEEPSEEK_API_KEY");
       const result = map({
-        secretName: `provider-env-${encode(instanceId)}-${encode(variable.name)}`,
+        secretName: `${slotStems.providerEnvironment(encode(instanceId))}-${encode(variable.name)}`,
         kind: "environment",
         value: typeof variable.value === "string" ? variable.value : "",
         redacted: reference === undefined && variable.valueRedacted === true,
@@ -113,6 +124,42 @@ export function mapSettingsSecrets(
       };
     }),
   );
+}
+
+/** Every secret slot name in `settings`. A plain row counts too, because a save removes its slot. */
+function secretSlotNames(settings: ServerSettings): ReadonlySet<string> {
+  const names = new Set<string>();
+  mapSettingsSecrets(settings, (secret) => {
+    names.add(secret.secretName);
+    return secret;
+  });
+  return names;
+}
+
+/**
+ * The first slot of `added` that matches a slot of `current` exactly or without case, or two slots
+ * of `added` that match without case. Slot names are base64url text, and a case-insensitive file
+ * system stores two names that differ only in case as one file. `added` holds new entries only, so
+ * any match means another owner holds the slot. An import refuses such an entry.
+ */
+export function findImportSlotCollision(
+  current: ServerSettings,
+  added: Pick<ServerSettings, "providerInstances" | "usageLimitSources">,
+): string | undefined {
+  const taken = new Set([...secretSlotNames(current)].map((name) => name.toLowerCase()));
+  // Only the slots of the added entries: global fields of `current` hold their own slots.
+  const empty = { ...current, providerInstances: {}, usageLimitSources: {} };
+  const global = secretSlotNames(empty);
+  const own = new Map<string, string>();
+  for (const name of secretSlotNames({ ...empty, ...added })) {
+    if (global.has(name)) continue;
+    const key = name.toLowerCase();
+    if (taken.has(key)) return name;
+    const other = own.get(key);
+    if (other !== undefined && other !== name) return name;
+    own.set(key, name);
+  }
+  return undefined;
 }
 
 /**
@@ -168,7 +215,7 @@ function mapSecretFieldGroups(
                   config as Record<string, unknown>,
                   providerSecretFields.get(instance.driver) ?? [],
                   (field, serverHost) =>
-                    `provider-config-${encode(instanceId)}-${encode(instance.driver)}-${encode(field)}` +
+                    `${slotStems.providerConfig(encode(instanceId))}-${encode(instance.driver)}-${encode(field)}` +
                     (serverHost === null ? "" : `-${encode(serverHost)}`),
                 ),
               }
@@ -197,7 +244,7 @@ function mapSecretFieldGroups(
         source,
         usageLimitSecretFields,
         (field, serverHost) =>
-          `usage-limit-source-${encode(id)}` +
+          slotStems.usageLimitSource(encode(id)) +
           (field === "managementKey" && serverHost === null
             ? ""
             : `-${encode(field)}${serverHost === null ? "" : `-${encode(serverHost)}`}`),

@@ -1576,6 +1576,16 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverMoneyUpdate,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    providerImportPreview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:provider-import-preview",
+      tag: WS_METHODS.serverProviderImportPreview,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    providerImportApply: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:provider-import-apply",
+      tag: WS_METHODS.serverProviderImportApply,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     moneySummary: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:money-summary",
       tag: WS_METHODS.serverMoneySummary,

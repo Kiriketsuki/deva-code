@@ -1,5 +1,6 @@
 import * as DecisionEngineService from "./decision/DecisionEngineService.ts";
 import { MoneyManager } from "./usage/MoneyManager.ts";
+import { T3CodeProviderImport } from "./provider/T3CodeProviderImport.ts";
 import {
   formatTemplateTitleWithPrefix,
   resolveTemplateHierarchyRole,
@@ -1362,6 +1363,7 @@ export function wsMessageEnvelope(subject: string, channel: "web" | "mobile", re
 
 const HUMAN_GLOBAL_WS_METHODS: ReadonlySet<string> = new Set([
   WS_METHODS.serverMoneyUpdate,
+  WS_METHODS.serverProviderImportApply,
   WS_METHODS.serverUpdateSettings,
   WS_METHODS.serverSetHumanPresence,
   WS_METHODS.projectsMutate,
@@ -3702,6 +3704,7 @@ const layerWsRpc = (
                 Effect.orElseSucceed(() => null),
               );
         const money = yield* MoneyManager;
+        const providerImport = yield* T3CodeProviderImport;
         const usage = yield* UsageService.UsageService;
         const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
         const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
@@ -4992,6 +4995,8 @@ const layerWsRpc = (
           [WS_METHODS.serverGetProcessResourceHistory]: (input) =>
             processResourceMonitor.readHistory(input),
           [WS_METHODS.serverMoneySummary]: (input) => money.watch(input.threadId),
+          [WS_METHODS.serverProviderImportPreview]: (input) => providerImport.preview(input),
+          [WS_METHODS.serverProviderImportApply]: (input) => providerImport.apply(input),
           [WS_METHODS.serverMoneyUpdate]: (input) =>
             updateMoneyForSession(
               money,

@@ -270,6 +270,7 @@ export const make = Effect.gen(function* () {
       providerWorkspaceSnapshotsOnDemand: true,
       modelCatalogRefresh: true,
       moneyManager: true,
+      providerImport: true,
       usagePriceOverrides: true,
       usageModelAliases: true,
       threadPinning: true,
