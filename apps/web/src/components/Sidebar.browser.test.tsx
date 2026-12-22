@@ -12,23 +12,30 @@ import * as ThreadUndo from "@deva/client-runtime/state/thread-undo";
 import * as shelfHooks from "../state/olderSettledShelf";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
 import {
+  CoordinatorDecisionId,
+  CoordinatorNeedsYouId,
+  CoordinatorWaitId,
   DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
+  IsoDateTime,
   IssueTrackerKind,
   ProjectId,
   ProviderInstanceId,
   SourceControlProviderKind,
   RunId,
   ThreadId,
+  type CoordinatorQueueSnapshot,
   type ScopedThreadRef,
 } from "@deva/contracts";
+import { RegistryContext } from "@effect/atom-react";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { isMacPlatform } from "@deva/shared/keybindings";
 import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { useState } from "react";
 
+import { createFixtureSnapshot, createPanelTestHarness } from "../../test/coordinatorQueuesHarness";
 import { act, fakeTimers, render, stubGlobal } from "../../test/render";
 import { openCommandPalette } from "../commandPaletteBus";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
@@ -46,7 +53,9 @@ import {
   useQuietThreadShells,
   useServerConfigs,
 } from "../state/entities";
+import { environmentCatalog } from "../connection/catalog";
 import { projectFaviconUrlAtom } from "../state/assets";
+import { CoordinatorQueuesRuntimeContext } from "../state/coordinatorQueues";
 import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/environments";
 import {
   readEnvironmentScope,
@@ -2756,5 +2765,530 @@ describe("sidebar delegated tasks", () => {
         );
       }
     });
+  });
+});
+
+describe("sidebar thread group queues", () => {
+  const environmentId = EnvironmentId.make("local");
+  const proj = project("t3code");
+  const LONG_NAME = "Release coordination for the quarterly mobile and desktop rollout";
+  const ROOT = { id: "queue-root", name: LONG_NAME };
+  const SUB = { id: "queue-sub", name: "Queue subgroup", parentGroupId: "queue-root" };
+  const OTHER = { id: "queue-other", name: "Other queue group" };
+  const QUIET = { id: "queue-quiet", name: "Quiet group" };
+  const template = createFixtureSnapshot(ThreadId.make("template"));
+
+  const shell = (
+    id: string,
+    group: { id: string; name: string; parentGroupId?: string } | null,
+    fields: Partial<EnvironmentThreadShell> = {},
+  ) =>
+    makeThreadFixture({
+      environmentId,
+      id: ThreadId.make(id),
+      projectId: proj.id,
+      title: id,
+      ...(group ? { group } : {}),
+      ...fields,
+    });
+
+  type Status = "open" | "resolved";
+  const question = (id: string, threadId: string, title: string, status: Status = "open") => ({
+    ...template.needsYou[0]!,
+    id: CoordinatorNeedsYouId.make(id),
+    threadId: ThreadId.make(threadId),
+    title,
+    status,
+    resolvedAt: status === "open" ? null : IsoDateTime.make("2026-12-18T11:00:00.000Z"),
+  });
+  const wait = (id: string, threadId: string, label: string, status: Status = "open") => ({
+    ...template.waits[0]!,
+    id: CoordinatorWaitId.make(id),
+    threadId: ThreadId.make(threadId),
+    label,
+    status,
+    resolvedAt: status === "open" ? null : IsoDateTime.make("2026-12-18T11:00:00.000Z"),
+  });
+  const decision = (id: string, threadId: string, title: string) => ({
+    ...template.decisions[0]!,
+    id: CoordinatorDecisionId.make(id),
+    threadId: ThreadId.make(threadId),
+    title,
+  });
+  function queueSnapshot(input: {
+    readonly sequence: number;
+    readonly needsYou: ReadonlyArray<ReturnType<typeof question>>;
+    readonly waits?: ReadonlyArray<ReturnType<typeof wait>>;
+    readonly decisions?: ReadonlyArray<ReturnType<typeof decision>>;
+  }): CoordinatorQueueSnapshot {
+    const waits = input.waits ?? [];
+    const decisions = input.decisions ?? [];
+    return {
+      sequence: input.sequence,
+      counts: {
+        openNeedsYou: input.needsYou.filter((item) => item.status === "open").length,
+        openWaits: waits.filter((item) => item.status === "open").length,
+        activeDecisions: decisions.length,
+      },
+      needsYou: input.needsYou,
+      waits,
+      decisions,
+    };
+  }
+
+  // The root group holds a listed subagent and a sub-group. Settled and unlisted threads do not
+  // count on a heading (issue 248), but the global queues still count them.
+  const groupThreads = [
+    shell("root-lead", ROOT),
+    shell("root-subagent", null, {
+      lineage: {
+        parentThreadId: ThreadId.make("root-lead"),
+        relationshipToParent: "subagent",
+        rootThreadId: ThreadId.make("root-lead"),
+      },
+    }),
+    shell("root-settled", ROOT, { settledOverride: "settled" }),
+    shell("sub-worker", SUB),
+    shell("other-worker", OTHER),
+    shell("quiet-worker", QUIET),
+    shell("loose-worker", null),
+  ];
+  const groupItems = (sequence: number, answered: ReadonlySet<string> = new Set()) => {
+    const status = (id: string): Status => (answered.has(id) ? "resolved" : "open");
+    return queueSnapshot({
+      sequence,
+      needsYou: [
+        question("ny-root", "root-lead", "Root question", status("ny-root")),
+        question("ny-subagent", "root-subagent", "Subagent question", status("ny-subagent")),
+        question("ny-sub", "sub-worker", "Sub question", status("ny-sub")),
+        question("ny-settled", "root-settled", "Settled question"),
+        question("ny-other", "other-worker", "Other question"),
+        question("ny-loose", "loose-worker", "Loose question"),
+        question("ny-idle", "idle-subagent", "Idle subagent question"),
+        question("ny-done", "root-lead", "Answered root question", "resolved"),
+        question("ny-other-done", "other-worker", "Answered other question", "resolved"),
+      ],
+      waits: [
+        wait("w-sub", "sub-worker", "Sub wait"),
+        wait("w-other", "other-worker", "Other wait"),
+      ],
+      decisions: [
+        decision("dec-root", "root-lead", "Root decision"),
+        decision("dec-other", "other-worker", "Other decision"),
+      ],
+    });
+  };
+
+  async function renderQueueSidebar(options: {
+    readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+    readonly snapshot: CoordinatorQueueSnapshot;
+    readonly width?: number;
+    readonly desktop?: boolean;
+    readonly touch?: boolean;
+  }) {
+    await using stack = new AsyncDisposableStack();
+    if (options.touch) {
+      const touch = async (enabled: boolean) => {
+        await cdp().send("Emulation.setTouchEmulationEnabled", { enabled, maxTouchPoints: 1 });
+      };
+      await touch(true);
+      stack.defer(() => touch(false));
+    }
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    if (options.desktop) {
+      await page.viewport(1280, 800);
+      stack.defer(async () => {
+        await page.viewport(414, 896);
+      });
+    }
+    for (const key of [
+      "deva:sidebar:group-focus",
+      "deva:sidebar:collapsed-groups",
+      "deva:sidebar:snoozed-expanded",
+    ]) {
+      const previous = window.localStorage.getItem(key);
+      stack.defer(() =>
+        previous === null
+          ? window.localStorage.removeItem(key)
+          : window.localStorage.setItem(key, previous),
+      );
+      window.localStorage.removeItem(key);
+    }
+    const harness = stack.use(
+      createPanelTestHarness({
+        environmentId,
+        threadId: ThreadId.make("root-lead"),
+        snapshot: options.snapshot,
+        listed: true,
+        threadShells: options.threads,
+        // The sidebar reads the app's own catalog too. An empty one starts no host discovery.
+        initialValues: [
+          [
+            environmentCatalog.catalogValueAtom,
+            { isReady: true, entries: new Map() },
+            { skipInitialRun: true },
+          ],
+        ],
+      }),
+    );
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([...options.threads]);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([[environmentId, { environment: { environmentId } } as never]]),
+    );
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId, projectId: proj.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    stack.defer(() => {
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(useThreadRouteTarget).mockReset();
+      vi.mocked(useHandleNewThread).mockReset();
+    });
+    const screen = stack.use(
+      await render(
+        <RegistryContext value={harness.registry}>
+          <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+            <SharedTooltipProvider>
+              <SidebarProvider>
+                <div
+                  className="flex min-w-0 flex-col overflow-hidden"
+                  style={{ height: 560, width: options.width ?? 256 }}
+                >
+                  <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+                </div>
+              </SidebarProvider>
+            </SharedTooltipProvider>
+          </CoordinatorQueuesRuntimeContext>
+        </RegistryContext>,
+      ),
+    );
+    const toggle = (groupId: string) =>
+      screen.container.querySelector<HTMLButtonElement>(
+        `button[data-sidebar-row="group:active:${groupId}"]`,
+      );
+    const count = (groupId: string, queue: "needs-you" | "waiting-for") =>
+      toggle(groupId)
+        ?.closest("li")
+        ?.querySelector<HTMLButtonElement>(`button[data-group-queue="${queue}"]`) ?? null;
+    const indicator = (groupId: string) =>
+      toggle(groupId)?.querySelector<HTMLElement>(
+        '[data-testid="sidebar-group-coordination-indicator"]',
+      ) ?? null;
+    return { screen, harness, toggle, count, indicator, stack: stack.move() };
+  }
+
+  it("counts a closed group, its sub-groups and live answers, and hides a zero count", async () => {
+    const { harness, toggle, count, stack } = await renderQueueSidebar({
+      threads: groupThreads,
+      snapshot: groupItems(1),
+    });
+    await using _stack = stack;
+
+    await expect.poll(() => count(ROOT.id, "needs-you")?.textContent).toBe("3");
+    expect(count(ROOT.id, "waiting-for")?.textContent).toBe("1");
+    expect(count(SUB.id, "needs-you")?.textContent).toBe("1");
+    expect(count(SUB.id, "waiting-for")?.textContent).toBe("1");
+    expect(count(OTHER.id, "needs-you")?.textContent).toBe("1");
+    expect(toggle(QUIET.id)).not.toBeNull();
+    expect(count(QUIET.id, "needs-you")).toBeNull();
+    expect(count(QUIET.id, "waiting-for")).toBeNull();
+    // The idle subagent and the settled thread count only in the global queues (issue 248).
+    expect(harness.registry.get(harness.runtimeValue.global.globalCountsAtom).openNeedsYou).toBe(7);
+
+    await expect
+      .element(page.getByRole("button", { name: `${LONG_NAME}, Needs You, 3 items need you` }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: `${LONG_NAME}, Waiting For, 1 wait` }))
+      .toBeVisible();
+    expect(toggle(ROOT.id)?.textContent).toContain("Needs You, 3 items need you");
+    expect(toggle(ROOT.id)?.textContent).toContain("Waiting For, 1 wait");
+    expect(toggle(QUIET.id)?.textContent).not.toContain("Needs You");
+
+    await userEvent.click(toggle(ROOT.id)!);
+    await expect.element(toggle(ROOT.id)!).toHaveAttribute("aria-expanded", "false");
+    expect(count(ROOT.id, "needs-you")?.textContent).toBe("3");
+    expect(count(ROOT.id, "needs-you")?.dataset.urgent).toBe("true");
+    expect(count(ROOT.id, "waiting-for")?.dataset.urgent).toBe("false");
+
+    await act(() => harness.publish(groupItems(2, new Set(["ny-root"]))));
+    await expect.poll(() => count(ROOT.id, "needs-you")?.textContent).toBe("2");
+    await act(() => harness.publish(groupItems(3, new Set(["ny-root", "ny-subagent"]))));
+    await expect.poll(() => count(ROOT.id, "needs-you")?.textContent).toBe("1");
+    // The closed heading draws its one open card in the destructive red, the waits stay muted.
+    const probe = document.createElement("span");
+    probe.className = "bg-destructive";
+    document.body.append(probe);
+    const red = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    expect(getComputedStyle(count(ROOT.id, "needs-you")!).backgroundColor).toBe(red);
+    expect(getComputedStyle(count(ROOT.id, "waiting-for")!).backgroundColor).not.toBe(red);
+    await act(() => harness.publish(groupItems(4, new Set(["ny-root", "ny-subagent", "ny-sub"]))));
+    await expect.poll(() => count(ROOT.id, "needs-you")).toBeNull();
+    expect(count(ROOT.id, "waiting-for")?.textContent).toBe("1");
+    expect(toggle(ROOT.id)?.textContent).not.toContain("Needs You");
+  });
+
+  it("opens only the group's queues from a count, on every tab", async () => {
+    const { toggle, count, stack } = await renderQueueSidebar({
+      threads: groupThreads,
+      snapshot: groupItems(1),
+    });
+    await using _stack = stack;
+    await expect.poll(() => count(ROOT.id, "needs-you")?.textContent).toBe("3");
+
+    await userEvent.click(count(ROOT.id, "needs-you")!);
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog.getByText("Root question").first()).toBeVisible();
+    expect(toggle(ROOT.id)?.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).not.toBe(toggle(ROOT.id));
+    expect(document.querySelector('[data-slot="sheet-description"]')?.textContent).toBe(
+      `Decisions needing your input, active waits, and recent choices in ${LONG_NAME} and its sub-groups.`,
+    );
+    await expect
+      .element(dialog.getByRole("button", { name: /^Needs You/ }))
+      .toHaveAttribute("aria-pressed", "true");
+    await expect.element(dialog.getByText("Subagent question").first()).toBeVisible();
+    await expect.element(dialog.getByText("Sub question").first()).toBeVisible();
+    for (const hidden of [
+      "Other question",
+      "Loose question",
+      "Idle subagent question",
+      "Settled question",
+    ]) {
+      expect(dialog.getByText(hidden).elements()).toHaveLength(0);
+    }
+
+    await userEvent.click(dialog.getByRole("button", { name: "Show resolved" }));
+    await expect.element(dialog.getByText("Answered root question").first()).toBeVisible();
+    expect(dialog.getByText("Answered other question").elements()).toHaveLength(0);
+    await userEvent.click(dialog.getByRole("button", { name: /^Waiting For/ }));
+    await expect.element(dialog.getByText("Sub wait")).toBeVisible();
+    expect(dialog.getByText("Other wait").elements()).toHaveLength(0);
+    await userEvent.click(dialog.getByRole("button", { name: /^Made Decisions/ }));
+    await expect.element(dialog.getByText("Root decision")).toBeVisible();
+    expect(dialog.getByText("Other decision").elements()).toHaveLength(0);
+  });
+
+  it("opens a count by keyboard and keeps the scope when the group leaves the list", async () => {
+    const { harness, toggle, count, stack } = await renderQueueSidebar({
+      threads: groupThreads,
+      snapshot: groupItems(1),
+    });
+    await using _stack = stack;
+    await expect.poll(() => count(ROOT.id, "waiting-for")?.textContent).toBe("1");
+
+    count(ROOT.id, "waiting-for")!.focus();
+    await userEvent.keyboard("{Enter}");
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog.getByText("Sub wait")).toBeVisible();
+    await expect
+      .element(dialog.getByRole("button", { name: /^Waiting For/ }))
+      .toHaveAttribute("aria-pressed", "true");
+    expect(toggle(ROOT.id)?.getAttribute("aria-expanded")).toBe("true");
+
+    // The sheet never falls back to every item.
+    await act(() =>
+      harness.setThreadShells(
+        groupThreads.map((thread) =>
+          thread.group?.id === ROOT.id || thread.group?.id === SUB.id
+            ? { ...thread, group: null }
+            : thread,
+        ),
+      ),
+    );
+    await expect
+      .poll(() => document.querySelector('[data-slot="sheet-description"]')?.textContent)
+      .toBe("This group is not in your thread list now.");
+    expect(dialog.getByText("Sub wait").elements()).toHaveLength(0);
+    expect(dialog.getByText("Other wait").elements()).toHaveLength(0);
+  });
+
+  it("lets a pointer reach both counts past Focus and the menu in a 208 px sidebar", async () => {
+    const { screen, toggle, count, stack } = await renderQueueSidebar({
+      threads: groupThreads,
+      snapshot: groupItems(1),
+      width: 208,
+      desktop: true,
+    });
+    await using _stack = stack;
+    await expect.poll(() => count(ROOT.id, "needs-you")?.textContent).toBe("3");
+    const heading = toggle(ROOT.id)!.closest("li")!;
+    expect(heading.querySelector('[data-testid="sidebar-group-focus-button"]')).not.toBeNull();
+    const frame = screen.container.querySelector<HTMLElement>('div[style*="width: 208px"]')!;
+    expect(frame.scrollWidth).toBeLessThanOrEqual(208);
+
+    // The hover shows the menu button. A click that it or Focus took would fail here.
+    await userEvent.hover(toggle(ROOT.id)!);
+    await userEvent.click(count(ROOT.id, "waiting-for")!);
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog.getByText("Sub wait")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    await userEvent.hover(toggle(ROOT.id)!);
+    await userEvent.click(count(ROOT.id, "needs-you")!);
+    await expect.element(dialog.getByText("Root question").first()).toBeVisible();
+    expect(toggle(ROOT.id)?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("drops a coordination indicator only while the matching count shows", async () => {
+    const ATTENTION = { id: "coord-attention", name: "Attention group" };
+    const WAITING = { id: "coord-waiting", name: "Waiting group" };
+    const MIXED = { id: "coord-mixed", name: "Mixed group" };
+    const threads = [
+      shell("attention-parent", ATTENTION, { pendingSubagentRequest: "approval" }),
+      shell("attention-child", ATTENTION, {
+        hierarchyParentThreadId: ThreadId.make("attention-parent"),
+      }),
+      shell("waiting-parent", WAITING, { blockedOnThreadWait: true }),
+      shell("mixed-parent", MIXED, { blockedOnThreadWait: true }),
+    ];
+    const items = (sequence: number, answered: boolean) =>
+      queueSnapshot({
+        sequence,
+        needsYou: [
+          question(
+            "ny-attention",
+            "attention-parent",
+            "Attention question",
+            answered ? "resolved" : "open",
+          ),
+          question("ny-mixed", "mixed-parent", "Mixed question"),
+        ],
+        waits: [
+          wait("w-waiting", "waiting-parent", "Waiting wait", answered ? "resolved" : "open"),
+        ],
+      });
+    const { harness, count, indicator, stack } = await renderQueueSidebar({
+      threads,
+      snapshot: items(1, false),
+    });
+    await using _stack = stack;
+
+    await expect.poll(() => count(ATTENTION.id, "needs-you")?.textContent).toBe("1");
+    expect(indicator(ATTENTION.id)).toBeNull();
+    expect(count(WAITING.id, "waiting-for")?.textContent).toBe("1");
+    expect(indicator(WAITING.id)).toBeNull();
+    // A Needs You count does not stand for children that still run.
+    expect(count(MIXED.id, "needs-you")?.textContent).toBe("1");
+    expect(indicator(MIXED.id)?.dataset.coordinationStatus).toBe("waiting_on_children");
+
+    await act(() => harness.publish(items(2, true)));
+    await expect.poll(() => count(ATTENTION.id, "needs-you")).toBeNull();
+    await expect
+      .poll(() => indicator(ATTENTION.id)?.dataset.coordinationStatus)
+      .toBe("child_needs_attention");
+    expect(indicator(ATTENTION.id)?.getAttribute("aria-label")).toBe("Child needs you");
+    await expect
+      .poll(() => indicator(WAITING.id)?.dataset.coordinationStatus)
+      .toBe("waiting_on_children");
+    expect(count(WAITING.id, "waiting-for")).toBeNull();
+  });
+  it("moves the coordination details onto the count that replaces the indicator", async () => {
+    const LEADS = { id: "coord-leads", name: "Leads group" };
+    const running = {
+      runtime: {
+        status: "running" as const,
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    };
+    const threads = [
+      shell("lead", LEADS),
+      // The review also waits for an approval, a request apart from its card.
+      shell("review", LEADS, {
+        hierarchyParentThreadId: ThreadId.make("lead"),
+        hasPendingApprovals: true,
+      }),
+      shell("builder", LEADS),
+      shell("build", LEADS, { hierarchyParentThreadId: ThreadId.make("builder"), ...running }),
+    ];
+    const items = (sequence: number, answered: boolean) =>
+      queueSnapshot({
+        sequence,
+        needsYou: [
+          question("ny-review", "review", "Review question", answered ? "resolved" : "open"),
+        ],
+      });
+    const { harness, count, indicator, stack } = await renderQueueSidebar({
+      threads,
+      snapshot: items(1, false),
+    });
+    await using _stack = stack;
+
+    await expect.poll(() => count(LEADS.id, "needs-you")?.textContent).toBe("1");
+    expect(indicator(LEADS.id)).toBeNull();
+    expect(count(LEADS.id, "waiting-for")).toBeNull();
+    // The running build is not a card, so the hover over the count still names it and its status.
+    await userEvent.hover(count(LEADS.id, "needs-you")!);
+    const tooltip = () => document.querySelector('[data-slot="tooltip-popup"]')?.textContent ?? "";
+    await expect.poll(tooltip).toContain("Child needs you");
+    await expect.poll(tooltip).toContain("build");
+    await expect.poll(tooltip).toContain("Working");
+    await expect.poll(tooltip).toContain("review");
+    await userEvent.unhover(count(LEADS.id, "needs-you")!);
+    await expect.poll(tooltip).toBe("");
+    await userEvent.keyboard("{Tab}");
+    count(LEADS.id, "needs-you")!.focus();
+    await expect.poll(tooltip).toContain("build");
+
+    await act(() => harness.publish(items(2, true)));
+    // The answered card leaves the approval open, so the indicator comes back with both children.
+    await expect.poll(() => count(LEADS.id, "needs-you")).toBeNull();
+    await expect
+      .poll(() => indicator(LEADS.id)?.dataset.coordinationStatus)
+      .toBe("child_needs_attention");
+    await userEvent.hover(indicator(LEADS.id)!);
+    await expect.poll(tooltip).toContain("build");
+  });
+
+  it("lets a touch reach the edge of the menu, each count and Focus", async () => {
+    const { toggle, count, stack } = await renderQueueSidebar({
+      threads: groupThreads,
+      snapshot: groupItems(1),
+      width: 208,
+      desktop: true,
+      touch: true,
+    });
+    await using _stack = stack;
+    await expect.poll(() => count(ROOT.id, "waiting-for")?.textContent).toBe("1");
+    expect(window.matchMedia("(pointer: coarse)").matches).toBe(true);
+    const heading = toggle(ROOT.id)!.closest("li")!;
+    const targets = [
+      heading.querySelector<HTMLElement>("[data-sidebar-action-for]")!,
+      count(ROOT.id, "needs-you")!,
+      count(ROOT.id, "waiting-for")!,
+      heading.querySelector<HTMLElement>('[data-testid="sidebar-group-focus-button"]')!,
+    ];
+    for (const target of targets) {
+      const box = target.getBoundingClientRect();
+      const middle = box.top + box.height / 2;
+      for (const x of [box.left + 2, box.right - 2]) {
+        const hit = document.elementFromPoint(x, middle)?.closest("button");
+        expect(hit, `${target.getAttribute("aria-label")} at ${x}`).toBe(target);
+      }
+    }
+    const red = count(ROOT.id, "needs-you")!.getBoundingClientRect();
+    const point = { x: red.right - 2, y: red.top + red.height / 2 };
+    await cdp().send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+    await cdp().send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect
+      .element(page.getByRole("dialog").getByRole("button", { name: /^Needs You/ }))
+      .toHaveAttribute("aria-pressed", "true");
   });
 });

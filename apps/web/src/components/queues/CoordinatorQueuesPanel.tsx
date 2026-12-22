@@ -1,8 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { CoordinatorQueuesEnvironmentSnapshot } from "@deva/client-runtime/state/coordinator-queues";
+import {
+  groupQueueSnapshots,
+  type ThreadGroupMembership,
+} from "@deva/client-runtime/state/group-queues";
 import type { ScopedThreadRef } from "@deva/contracts";
 import { useRouter } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
 import { EyeIcon, EyeOffIcon } from "lucide-react";
 import { use, useState } from "react";
@@ -30,6 +34,9 @@ import {
 import { MadeDecisionsTab } from "./MadeDecisionsTab";
 import { NeedsYouTab } from "./NeedsYouTab";
 import { WaitingForTab } from "./WaitingForTab";
+
+// The global panel reads no thread list.
+const NO_MEMBERSHIP_ATOM = Atom.make<ThreadGroupMembership>(new Map());
 
 const QUEUE_TABS: ReadonlyArray<CoordinatorQueuesTab> = [
   "needs-you",
@@ -201,17 +208,26 @@ function ThreadCoordinatorQueuesPanel(props: {
 function GlobalCoordinatorQueuesPanel(props: {
   readonly onNavigateAway?: (() => void) | undefined;
   readonly initialTab?: CoordinatorQueuesTab | undefined;
+  readonly groupId?: string | undefined;
 }) {
-  const { global: queuesGlobal } = use(CoordinatorQueuesRuntimeContext);
+  const { global: queuesGlobal, groups } = use(CoordinatorQueuesRuntimeContext);
   const [showResolved, setShowResolved] = useState(false);
   const [activeTab, setActiveTab] = useState<CoordinatorQueuesTab>(props.initialTab ?? "needs-you");
   const snapshots = useAtomValue(
     showResolved ? queuesGlobal.globalSnapshotsWithResolvedAtom : queuesGlobal.globalSnapshotsAtom,
   );
+  // The heading counts read this membership too, so the sheet lists exactly what they count.
+  const membership = useAtomValue(
+    props.groupId === undefined ? NO_MEMBERSHIP_ATOM : groups.membershipAtom,
+  );
 
   return (
     <CoordinatorQueuesPanelView
-      snapshots={snapshots}
+      snapshots={
+        props.groupId === undefined
+          ? snapshots
+          : groupQueueSnapshots(snapshots, membership, props.groupId)
+      }
       showResolved={showResolved}
       onToggleShowResolved={() => setShowResolved((current) => !current)}
       onNavigateAway={props.onNavigateAway}
@@ -226,6 +242,8 @@ export function CoordinatorQueuesPanel(props: {
   readonly onNavigateAway?: (() => void) | undefined;
   /** The global sheet's first section. A thread panel keeps its section in the section store. */
   readonly initialTab?: CoordinatorQueuesTab | undefined;
+  /** Limits the global panel to one thread group and its sub-groups. */
+  readonly groupId?: string | undefined;
 }) {
   if (props.threadRef !== undefined) {
     return (
@@ -239,6 +257,7 @@ export function CoordinatorQueuesPanel(props: {
     <GlobalCoordinatorQueuesPanel
       onNavigateAway={props.onNavigateAway}
       initialTab={props.initialTab}
+      groupId={props.groupId}
     />
   );
 }

@@ -6220,6 +6220,12 @@
     }
   ],
   "a6090c9a03590e85": "Retry steer",
+  "c8eb660a0353b257": [
+    "Decisions needing your input, active waits, and recent choices in ",
+    ["name"],
+    " and its sub-groups."
+  ],
+  "f7b2a42dc2f4712b": "This group is not in your thread list now.",
   "a47a6e4caa38e5fa": "Coordinator queues",
   "39e97a2acf6acdaf": "Review decisions needing your input, active waits, and recent choices across threads.",
   "124418a3dd981e88": "Decision overridden and steered",
@@ -22415,6 +22421,17 @@
   "051c299faaea96d1": "Groups",
   "177859fdd17bf4a4": "All",
   "a169d8ba548d41c0": "Focus",
+  "46701b9d40fad1ee": [
+    "Needs You, ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item needs you"],
+        "other": [["count"], " items need you"]
+      }
+    ]
+  ],
   "d5d6d66bbd43a0e3": [
     [
       "threads",
