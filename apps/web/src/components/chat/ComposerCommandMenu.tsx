@@ -1,3 +1,4 @@
+import { MERGE_OVERRIDE_COPY } from "@deva/client-runtime/state/thread-governance";
 import { formatProviderSkillDisplayName } from "@deva/shared/inlineSkills";
 import type { ComposerPathSearchTarget } from "@deva/client-runtime/state/threads";
 import {
@@ -56,6 +57,8 @@ export type ComposerCommandItem =
       command: ComposerSlashCommand;
       label: string;
       description: string;
+      /** Set for a command that switches something on and off. */
+      isOn?: boolean;
     }
   | {
       id: string;
@@ -401,6 +404,11 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
           </TooltipTrigger>
           <TooltipPopup>{props.item.description}</TooltipPopup>
         </Tooltip>
+        {props.item.type === "slash-command" && props.item.isOn !== undefined ? (
+          <Badge variant={props.item.isOn ? "warning" : "outline"}>
+            {m(props.item.isOn ? MERGE_OVERRIDE_COPY.on : MERGE_OVERRIDE_COPY.off)}
+          </Badge>
+        ) : null}
         {skillSourceKind ? (
           <span className="ms-auto flex shrink-0 items-center gap-1.5">
             {props.item.type === "skill" && props.item.skill.templateLocked === true ? (

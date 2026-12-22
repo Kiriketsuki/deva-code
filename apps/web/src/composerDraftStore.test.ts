@@ -286,6 +286,40 @@ describe("composerDraftStore addImages", () => {
   });
 });
 
+describe("composerDraftStore merge switch", () => {
+  const threadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("thread-merge"));
+  const armed = () =>
+    useComposerDraftStore.getState().getComposerDraft(threadRef)?.allowMergeOverride ?? false;
+
+  beforeEach(resetComposerDraftStore);
+
+  it("clears with a sent message but not with a command that sends no turn", () => {
+    const store = useComposerDraftStore.getState();
+    store.setAllowMergeOverride(threadRef, true);
+    store.setPrompt(threadRef, "/clear");
+    store.clearComposerContent(threadRef, { keepMergeOverride: true });
+    expect(store.getComposerDraft(threadRef)?.prompt).toBe("");
+    expect(armed()).toBe(true);
+    store.clearComposerContent(threadRef);
+    expect(armed()).toBe(false);
+  });
+
+  it("turns off when a recovered queued edit becomes the thread's draft", () => {
+    const store = useComposerDraftStore.getState();
+    const edit = queuedRunEditDraftId(threadRef, "run:edit");
+    store.setAllowMergeOverride(threadRef, true);
+    store.setPrompt(edit, "Edited text");
+    // A draft read back from storage has no switch of its own.
+    useComposerDraftStore.setState((state) => {
+      const { allowMergeOverride: _switch, ...saved } = state.draftsByThreadKey[edit]!;
+      return { draftsByThreadKey: { ...state.draftsByThreadKey, [edit]: saved } };
+    });
+    store.moveComposerContent(edit, threadRef);
+    expect(store.getComposerDraft(threadRef)?.prompt).toBe("Edited text");
+    expect(armed()).toBe(false);
+  });
+});
+
 describe("composerDraftStore file attachments", () => {
   const threadId = ThreadId.make("thread-files");
   const threadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, threadId);

@@ -1,6 +1,7 @@
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
+import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance";
 import * as ThreadUndo from "@deva/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./thread-undo-notice";
 import { canSnooze } from "@deva/client-runtime/state/thread-settled";
@@ -232,6 +233,7 @@ function useThreadActionExecutor(
       onSucceeded?.(result.value);
       if (action === "archive" || action === "delete") {
         for (const kind of ["settle", "snooze", "pin"]) ThreadUndo.invalidate(kind, key);
+        appAtomRegistry.set(mergeOverrideArmed(key), false);
       }
       if (action === "archive" || action === "unarchive" || action === "delete") {
         refreshArchivedThreadsForEnvironment(thread.environmentId);
@@ -1590,6 +1592,7 @@ export function useThreadListActions(): {
           return;
         }
         for (const kind of ["settle", "snooze", "pin"]) ThreadUndo.invalidate(kind, key);
+        appAtomRegistry.set(mergeOverrideArmed(key), false);
         refreshedEnvironments.add(thread.environmentId);
         succeededCount += 1;
       }),
@@ -1708,6 +1711,7 @@ export function useThreadListActions(): {
                 }
                 for (const kind of ["settle", "snooze", "pin"]) ThreadUndo.invalidate(kind, key);
                 clearComposerDraft(key);
+                appAtomRegistry.set(mergeOverrideArmed(key), false);
                 refreshedEnvironments.add(thread.environmentId);
                 deletedKeys.add(key);
               }),

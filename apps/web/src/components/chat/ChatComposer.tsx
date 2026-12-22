@@ -38,6 +38,7 @@ import type {
   ChatAttachment as ContractChatAttachment,
   ChatFileAttachment,
   EnvironmentId,
+  GovernanceRoleId,
   ModelSelection,
   ProjectId,
   PreviewAnnotationPayload,
@@ -321,6 +322,7 @@ import {
   type ComposerDispatchMode,
   type ForkLatest,
 } from "@deva/client-runtime/state/composer-dispatch";
+import { offersMergeOverride } from "@deva/client-runtime/state/thread-governance";
 import { parseCodexFeedbackCommand } from "@deva/client-runtime/state/threads";
 import {
   mergeRegistryAndProviderSkills,
@@ -341,6 +343,7 @@ import {
 } from "./composerSecrets";
 import { AddSecretDialog } from "./AddSecretDialog";
 import { getPendingKeys, appendPendingKeys, isPendingKey, usePendingKeys } from "./pendingKeys";
+import { ComposerMergeChip } from "./ComposerMergeChip";
 import { PastedSecretChips } from "./PastedSecretChips";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
@@ -493,7 +496,9 @@ export interface ChatComposerProps {
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
-  showMergeControl?: boolean;
+  threadRole: GovernanceRoleId | undefined;
+  /** The queued message under edit was sent with the merge permission, which an edit cannot change. */
+  editedMessageAllowsMerge: boolean;
   attachmentUploadsCapabilityKnown: boolean;
   supportsAttachmentUploads: boolean;
   supportsQuestionAttachments: boolean;
@@ -828,6 +833,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isEditingQueuedMessage = editingQueuedAttachments !== null;
   const applyThreadModelPick = useApplyThreadModelPick();
   const composerDraft = useComposerThreadDraft(composerDraftTarget);
+  // A queued edit has a draft of its own, so the next message's switch stays out of view and intact.
   const mergeAllowed = composerDraft.allowMergeOverride ?? false;
   const setAllowMergeOverride = useComposerDraftStore((store) => store.setAllowMergeOverride);
   const composerDraftTargetKeyRef = useRef("");
@@ -1392,6 +1398,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerEditorRef = useRef<ComposerPromptEditorHandle>(null);
   const footerStopRef = useRef<ComposerStopHandle>(null);
   const collapsedStopRef = useRef<ComposerStopHandle>(null);
+  const collapsedPromptRef = useRef<HTMLButtonElement>(null);
   const pasteAsTextShortcutUntilRef = useRef(0);
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerAttachInputRef = useRef<HTMLInputElement>(null);
@@ -1510,7 +1517,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     sideChatDisabledReason: props.sideChatDisabledReason ?? null,
     forkAvailable: props.onForkLatest !== undefined,
     secretAvailable: canStorePastedSecrets && !requiresSelections,
-    allowMergeAvailable: canOperateThread,
+    mergeSwitch: offersMergeOverride({
+      canOperate: canOperateThread,
+      threadRole: props.threadRole,
+      armed: mergeAllowed,
+      editingQueuedMessage: isEditingQueuedMessage,
+    })
+      ? { isOn: mergeAllowed }
+      : null,
     freshSessionAvailable: props.onFreshSession !== undefined,
     handheldCompactionAvailable: props.onHandheldCompaction !== undefined,
     compactSlashCommandAvailable,
@@ -2432,7 +2446,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         };
         if (item.command === "fork") void props.onForkLatest?.(clearCommand);
         else if (item.command === "allow-merge") {
-          if (canOperateThread && clearCommand()) setAllowMergeOverride(composerDraftTarget, true);
+          if (canOperateThread && clearCommand())
+            setAllowMergeOverride(composerDraftTarget, item.isOn !== true);
         } else if (clearCommand()) props.onFreshSession?.();
         return;
       }
@@ -2868,6 +2883,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
   };
   const expandMobileComposerStable = useStableCallback(expandMobileComposer);
+  const turnOffMerge = () => {
+    setAllowMergeOverride(composerDraftTarget, false);
+    // The pressed button unmounts, so the focus needs a new place.
+    if (isComposerCollapsedMobile) collapsedPromptRef.current?.focus({ preventScroll: true });
+    else composerEditorRef.current?.focus();
+  };
 
   // Escape dismisses the suggestion so Tab moves focus again.
   const { suggestion: promptSuggestion, dismiss: dismissPromptSuggestion } = usePromptSuggestion(
@@ -3044,16 +3065,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       : expandedControlsIconOnlyBlockCount;
   const composerControls = (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
-      {canOperateThread && (props.showMergeControl || mergeAllowed) ? (
-        <Button
-          size="xs"
-          variant={mergeAllowed ? "default" : "outline"}
-          aria-pressed={mergeAllowed}
-          onClick={() => setAllowMergeOverride(composerDraftTarget, !mergeAllowed)}
-        >
-          {mergeAllowed ? gt`Merge allowed (this turn)` : gt`Allow merge`}
-        </Button>
-      ) : null}
       <ComposerControlsBar
         compactionProximity={props.compactionProximity}
         onCompactNow={props.canCompactNow ? props.onHandheldCompaction : undefined}
@@ -4762,8 +4773,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             {showCollapsedMobilePromptRow ? (
               <div className="flex items-center justify-between gap-2 px-3 py-2">
                 <button
+                  ref={collapsedPromptRef}
                   type="button"
                   data-chat-composer-transition-prompt="true"
+                  data-chat-composer-collapsed-controls="true"
                   className={cn(
                     "min-w-0 flex-1 truncate bg-transparent p-0 text-left text-sm focus:outline-none",
                     prompt.trim() ? "text-foreground" : "text-placeholder",
@@ -5082,6 +5095,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   </Button>
                 ) : null}
               </div>
+            ) : null}
+            {isEditingQueuedMessage ? (
+              queuedEditOwnsComposer && props.editedMessageAllowsMerge && <ComposerMergeChip />
+            ) : mergeAllowed ? (
+              <ComposerMergeChip onTurnOff={turnOffMerge} />
             ) : null}
             <ComposerPromptLengthValidation
               message={providerInputSubmissionError?.message ?? composerSubmissionError}

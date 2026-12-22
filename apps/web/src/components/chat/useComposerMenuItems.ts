@@ -3,6 +3,7 @@ import {
   legacyThreadPullRequestKey,
   threadPullRequestKeyOf,
 } from "@deva/client-runtime/thread-pull-requests";
+import { MERGE_OVERRIDE_COPY } from "@deva/client-runtime/state/thread-governance";
 import {
   matchComposerEnvironmentItems,
   matchComposerProjectItems,
@@ -88,7 +89,7 @@ export function useComposerMenuItems({
   sideChatAvailable,
   sideChatDisabledReason,
   freshSessionAvailable,
-  allowMergeAvailable,
+  mergeSwitch,
   forkAvailable,
   secretAvailable,
   handheldCompactionAvailable,
@@ -113,7 +114,8 @@ export function useComposerMenuItems({
   readonly sideChatAvailable: boolean;
   readonly sideChatDisabledReason: string | null;
   readonly freshSessionAvailable: boolean;
-  readonly allowMergeAvailable?: boolean;
+  /** The state of the one-turn merge switch, or null where the menu does not offer it. */
+  readonly mergeSwitch: { readonly isOn: boolean } | null;
   readonly forkAvailable: boolean;
   readonly secretAvailable: boolean;
   readonly handheldCompactionAvailable?: boolean;
@@ -337,14 +339,15 @@ export function useComposerMenuItems({
               },
             ] as const)
           : []),
-        ...(allowMergeAvailable
+        ...(mergeSwitch
           ? ([
               {
                 id: "slash:allow-merge",
                 type: "slash-command",
                 command: "allow-merge",
                 label: "/allow-merge",
-                description: messages(msg("Allow merges for this turn only")),
+                description: messages(MERGE_OVERRIDE_COPY.command),
+                isOn: mergeSwitch.isOn,
               },
             ] as const)
           : []),

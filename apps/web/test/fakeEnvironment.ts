@@ -257,6 +257,7 @@ export interface FakeThread {
   readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"];
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly messages?: OrchestrationV2ThreadProjection["messages"];
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
 }
 
@@ -383,7 +384,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
     providerThreads: [...(thread.providerThreads ?? [])],
     providerTurns: [],
     runtimeRequests: [...(thread.runtimeRequests ?? [])],
-    messages: [],
+    messages: [...(thread.messages ?? [])],
     plans: [],
     turnItems: [...thread.items],
     checkpointScopes: [],
@@ -686,6 +687,19 @@ export async function rejectPendingCommand(message: string): Promise<void> {
       }),
     ),
   );
+}
+
+/** Replaces a thread on the server and sends its new state to the open subscription. */
+export function publishThread(thread: FakeThread): void {
+  threads = threads.map((candidate) => (candidate.id === thread.id ? thread : candidate));
+  const queue = threadSubscribers.get(thread.id);
+  if (!queue) throw new Error(`No subscription for ${thread.id}`);
+  sequence += 1;
+  Queue.offerUnsafe(queue, {
+    kind: "snapshot",
+    snapshotSequence: sequence,
+    projection: projectionOf(thread),
+  });
 }
 
 /** Commands the app dispatched to the environment, oldest first. */

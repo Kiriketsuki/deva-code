@@ -44,6 +44,8 @@ import {
   listSelectableRoles,
   mainMergeRequestsAtom,
   makeCustomRoleId,
+  mergeOverrideArmed,
+  offersMergeOverride,
   resolveCurrentDefaultPrompt,
 } from "./threadGovernance.ts";
 
@@ -416,4 +418,42 @@ describe("main merge request card state", () => {
       unsubscribe();
     }),
   );
+});
+
+describe("merge override switch", () => {
+  it("stays on for its thread while no view reads it", () => {
+    const cleanups: Array<() => void> = [];
+    const registry = AtomRegistry.make({
+      scheduleTask: (cleanup) => {
+        cleanups.push(cleanup);
+        return () => {};
+      },
+    });
+    const unmount = registry.mount(mergeOverrideArmed("env:owner"));
+    registry.set(mergeOverrideArmed("env:owner"), true);
+    unmount();
+    for (const cleanup of cleanups) cleanup();
+    expect(registry.get(mergeOverrideArmed("env:owner"))).toBe(true);
+    expect(registry.get(mergeOverrideArmed("env:other"))).toBe(false);
+  });
+
+  it.each([
+    { threadRole: "owner", offered: true },
+    { threadRole: "orch", offered: true },
+    { threadRole: "worker", offered: false },
+    { threadRole: undefined, offered: false },
+    { threadRole: "worker", armed: true, offered: true },
+    { threadRole: "owner", canOperate: false, offered: false },
+    { threadRole: "owner", armed: true, canOperate: false, offered: false },
+    { threadRole: "owner", armed: true, editingQueuedMessage: true, offered: false },
+  ] as const)("offers the switch: $offered for %o", ({ offered, ...input }) => {
+    expect(
+      offersMergeOverride({
+        canOperate: true,
+        armed: false,
+        editingQueuedMessage: false,
+        ...input,
+      }),
+    ).toBe(offered);
+  });
 });

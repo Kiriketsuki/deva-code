@@ -55,7 +55,8 @@ vi.mock("./useHandleNewThread", () => ({
     router.state.location.href = "/draft/project";
   },
 }));
-vi.mock("../composerDraftStore", () => ({ useComposerDraftStore: () => vi.fn() }));
+const draftAction = vi.hoisted(() => vi.fn());
+vi.mock("../composerDraftStore", () => ({ useComposerDraftStore: () => draftAction }));
 vi.mock("../lib/composerDraftUploads", () => ({ releaseComposerDraftUploads: vi.fn() }));
 vi.mock("../terminalUiStateStore", () => ({ useTerminalUiStateStore: () => vi.fn() }));
 vi.mock("../uiStateStore", () => ({ useUiStateStore: () => vi.fn() }));
@@ -179,7 +180,10 @@ describe("archive Undo", () => {
         threadId: target.threadId,
       };
       const actions = useThreadActions();
+      draftAction.mockClear();
       await actions.archiveThread(target);
+      // Unarchiving must not bring back a merge permission given before.
+      expect(draftAction).toHaveBeenCalledExactlyOnceWith(target, false);
       expect(useThreadUndoNotice.getState().notice).toMatchObject({ action: "Archived", count: 1 });
       expect(add).not.toHaveBeenCalled();
       // The unarchive reply arrives before the shell stream lists the thread again.
