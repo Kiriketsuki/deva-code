@@ -166,6 +166,17 @@ it.effect.each([
         summary: "Task finished",
       } as const;
       if (kind === "event bus batch wake") {
+        const answerDenied = yield* Effect.flip(
+          engine.dispatch({
+            ...batch,
+            envelope: undefined,
+            commandId: CommandId.make("answer"),
+            messageId: MessageId.make("async-answer:question"),
+            createdBy: "system",
+            text: "Answer by agent thread parent.\nBlue",
+          }),
+        );
+        assert.deepInclude(answerDenied, { budget: MoneyTest.exhausted });
         yield* engine.dispatch(batch);
       } else if (kind === "provider prompt") {
         yield* engine.dispatch({ ...batch, envelope: undefined, notification: notice });

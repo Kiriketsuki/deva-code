@@ -1044,6 +1044,20 @@ function threadCreateInitialMessage(
   };
 }
 
+// These server-assigned message IDs identify explicit work even when its author is unknown.
+// A client-supplied ID alone must never change how the server handles a send.
+function isServerFollowup(
+  command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+): boolean {
+  return (
+    command.creationSource === "server" &&
+    (command.messageId.startsWith("async-answer:") ||
+      command.messageId.startsWith("coord:needs-you:") ||
+      command.messageId.startsWith("coord:decision-override:") ||
+      command.messageId.startsWith("handheld-reseed:"))
+  );
+}
+
 // Provider wakes can start follow-up work; monitor updates only report progress.
 // Dispatch takes the parent's lock for follow-ups because intake writes the parent.
 function mayStartSubagentFollowup(
@@ -1059,6 +1073,7 @@ function mayStartSubagentFollowup(
   return (
     command.createdBy === "user" ||
     command.creationSource === "mcp" ||
+    isServerFollowup(command) ||
     command.usageLimitContinuationOfRunId !== undefined
   );
 }
@@ -9671,6 +9686,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.steerFollowUpOfRunId !== undefined ||
         command.scheduledTaskId !== undefined ||
         (command.createdBy !== "user" &&
+          !isServerFollowup(command) &&
           (command.creationSource === "server" || command.creationSource === "provider")));
     const sentByUserFromClient =
       command.steerFollowUpOfRunId === undefined && isClientUserMessage(command);
