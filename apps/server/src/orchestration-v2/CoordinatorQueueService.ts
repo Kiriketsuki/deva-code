@@ -153,12 +153,17 @@ export class CoordinatorQueueService extends Context.Service<
       input?: CoordinatorQueuesQueryInput,
     ) => Stream.Stream<CoordinatorQueueSnapshot, CoordinatorQueueError>;
     readonly subscribeMutations: () => Stream.Stream<void>;
+    /** The event bus resolves drained thread waits in its own transaction, then calls this. */
+    readonly notifyWaitsChanged: Effect.Effect<void>;
 
     readonly addWait: (
       input: AddWaitInput,
     ) => Effect.Effect<CoordinatorWaitItem, CoordinatorQueueError>;
     readonly resolveWait: (
-      input: CoordinatorQueuesResolveWaitInput,
+      input: CoordinatorQueuesResolveWaitInput & {
+        /** The thread that resolves the wait. Its own wait sends it no wake by default. */
+        readonly resolvedByThreadId?: ThreadId | undefined;
+      },
     ) => Effect.Effect<CoordinatorQueuesResolveWaitResult, CoordinatorQueueError>;
     readonly listWaits: (
       input?: ListWaitsInput,
@@ -1019,8 +1024,12 @@ const make = Effect.gen(function* () {
     const now = DateTime.formatIso(yield* DateTime.now);
 
     const write = Effect.gen(function* () {
-      const existingRows = yield* sql<{ readonly status: string; readonly wakeOnResolve: number }>`
-        SELECT status, wake_on_resolve AS "wakeOnResolve"
+      const existingRows = yield* sql<{
+        readonly status: string;
+        readonly wakeOnResolve: number;
+        readonly threadId: string;
+      }>`
+        SELECT status, wake_on_resolve AS "wakeOnResolve", thread_id AS "threadId"
         FROM coordinator_wait_items
         WHERE item_id = ${input.id}
       `;
@@ -1036,7 +1045,9 @@ const make = Effect.gen(function* () {
         });
       }
       const shouldWake =
-        nextStatus === "resolved" && (input.wakeOwner ?? existing.wakeOnResolve === 1);
+        nextStatus === "resolved" &&
+        (input.wakeOwner ??
+          (existing.wakeOnResolve === 1 && existing.threadId !== input.resolvedByThreadId));
       const initialWakeStatus: CoordinatorSteerStatus =
         nextStatus === "cancelled" ? "none" : shouldWake ? "pending" : "skipped";
       const updated = yield* sql`
@@ -1849,6 +1860,7 @@ const make = Effect.gen(function* () {
     getSnapshot,
     subscribe,
     subscribeMutations,
+    notifyWaitsChanged: notifyChanged,
     addWait,
     resolveWait,
     listWaits,

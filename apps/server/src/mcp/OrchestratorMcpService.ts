@@ -16,6 +16,8 @@ import {
   idleCompactionOf,
   isListedThreadLineage,
   isProviderAvailable,
+  isProviderNativeSubagentThread,
+  resolveParentThreadId,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -979,6 +981,27 @@ function stableMessageId(input: {
       String(input.index),
     ].join(":"),
   );
+}
+
+/**
+ * The route the event bus arms for this send. A task owns its run. Otherwise only the
+ * target's resolved parent gets a notice, which the bus reads from the stored message.
+ * The bus leaves a thread's first run to the launch's `notifyOnCompletion`.
+ */
+function sendCompletionNotice(
+  sender: { readonly id: ThreadId } | undefined,
+  target: Parameters<typeof resolveParentThreadId>[0] &
+    Parameters<typeof isProviderNativeSubagentThread>[0],
+  run: Pick<OrchestrationV2Run, "delegatedTaskId" | "ordinal" | "userMessageId">,
+  messageId: MessageId,
+): NonNullable<OrchestratorMcpThreadSendResult["completionNotice"]> {
+  if (run.delegatedTaskId !== undefined) return "task";
+  return sender !== undefined &&
+    !(run.ordinal === 1 && run.userMessageId === messageId) &&
+    !isProviderNativeSubagentThread(target) &&
+    resolveParentThreadId(target) === sender.id
+    ? "event"
+    : "none";
 }
 
 function stableOperationMessageId(input: {
@@ -4520,6 +4543,12 @@ const make = Effect.gen(function* () {
         status: result.run.status,
         delivery: result.delivery,
         ...(result.read === undefined ? {} : { read: result.read }),
+        completionNotice: sendCompletionNotice(
+          parent?.thread,
+          target.thread,
+          result.run,
+          messageId,
+        ),
       } satisfies OrchestratorMcpThreadSendResult;
     }),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {

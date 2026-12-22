@@ -19,6 +19,7 @@ import * as ServerConfig from "../../../config.ts";
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import { SAFE_IMAGE_FILE_EXTENSIONS } from "../../../imageMime.ts";
 import * as CoordinatorQueueService from "../../../orchestration-v2/CoordinatorQueueService.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { type Caller, loadCaller } from "../../threadAccess.ts";
 import {
@@ -374,6 +375,8 @@ export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
                   ? {}
                   : { resolutionSummary: input.resolutionSummary }),
                 ...(input.wakeOwner === undefined ? {} : { wakeOwner: input.wakeOwner }),
+                resolvedByThreadId: (yield* McpInvocationContext.McpInvocationContext).thread
+                  ?.threadId,
               })
               .pipe(Effect.mapError(toQueueFailure));
           }

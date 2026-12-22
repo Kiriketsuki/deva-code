@@ -2209,8 +2209,9 @@ it.effect("a follow-up sent after the parent's own run ended is still a task", (
         message: "Now run the slow suite too.",
       });
       expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
-      const followUp = sent.structuredContent as { taskId?: NodeId };
+      const followUp = sent.structuredContent as { taskId?: NodeId; completionNotice?: string };
       expect(followUp.taskId, JSON.stringify(followUp)).toBeDefined();
+      expect(followUp.completionNotice).toBe("task");
       const tasks = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
       expect(tasks.find((task) => task.id === followUp.taskId)).toMatchObject({
         runId: parentRunId,
@@ -2233,6 +2234,33 @@ it.effect("a follow-up sent after the parent's own run ended is still a task", (
         Stream.runHead,
       );
       expect(Option.isSome(offered)).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a forwarded send with no task arms no notice and reports none", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation({ startRemote: true });
+      // The task there has no result yet, so a send to its thread starts no new task.
+      const delegated = yield* delegateToBox(a);
+      const remoteThreadId = delegated.remoteChild.threadId;
+      const sent = yield* a.call("deva_thread_send", {
+        environmentId: box.environmentId,
+        threadId: remoteThreadId,
+        message: "Also lint.",
+      });
+      expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+      const result = sent.structuredContent as { taskId?: NodeId; completionNotice?: string };
+      expect(result.taskId).toBeUndefined();
+      // This side keeps no record that the caller launched the thread there, so a peer's
+      // message there never wakes the sender here.
+      expect(result.completionNotice).toBe("none");
+      yield* Deferred.succeed(thread.laterFinished, undefined);
+      const notices = (yield* a.orchestrator.getThreadProjection(parentThreadId)).messages.filter(
+        (message) => message.id.startsWith("message:launch-notice:"),
+      );
+      expect(notices).toHaveLength(0);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

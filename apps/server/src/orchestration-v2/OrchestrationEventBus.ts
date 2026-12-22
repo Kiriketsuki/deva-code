@@ -48,8 +48,10 @@ import {
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
 import * as EventSink from "./EventSink.ts";
+import * as CoordinatorQueueService from "./CoordinatorQueueService.ts";
 import * as HumanPresenceService from "./HumanPresenceService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ParentRunNotice from "./ParentRunNotice.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 const BUS_PROJECTION_NAME = "orchestration-event-bus";
@@ -195,6 +197,17 @@ const decodeEventTypes = Schema.decodeUnknownSync(EventTypesJson);
 const encodeEventTypes = Schema.encodeSync(EventTypesJson);
 const encodeBusEventJson = Schema.encodeSync(Schema.fromJsonString(OrchestrationBusEvent));
 const decodeBusEventJson = Schema.decodeUnknownSync(Schema.fromJsonString(OrchestrationBusEvent));
+
+/** A check of open thread waits on one target, with the trigger that may have drained it. */
+interface DrainCheck {
+  readonly threadId: ThreadId;
+  /** Only waits created at or before this time resolve, so a replay leaves later waits open. */
+  readonly waitsCreatedBy: IsoDateTime;
+  readonly occurredAt: IsoDateTime;
+  readonly busEventId: string;
+  readonly projectId: ProjectId | undefined;
+  readonly summary: string;
+}
 
 const isoFromMillis = (ms: number): IsoDateTime =>
   IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(ms)));
@@ -350,6 +363,10 @@ const make = Effect.gen(function* () {
   const humanPresenceOption = yield* Effect.serviceOption(HumanPresenceService.HumanPresence);
   const config = yield* OrchestrationEventBusConfig;
   const dispatchLocks = yield* KeyedLock.makeRunner<ThreadId>();
+  const parentRunNotice = yield* ParentRunNotice.make;
+  const coordinatorQueue = yield* Effect.serviceOption(
+    CoordinatorQueueService.CoordinatorQueueService,
+  );
 
   let serviceScope: Scope.Scope | null = null;
   let streamActive = false;
@@ -743,6 +760,7 @@ const make = Effect.gen(function* () {
   const enqueueEventDeliveries = Effect.fnUntraced(function* (
     items: ReadonlyArray<TranslatedBusEvent>,
     eventSequence: number | null,
+    drainChecks: ReadonlyArray<DrainCheck> = [],
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
     const nowIso = isoFromMillis(nowMs);
@@ -781,6 +799,91 @@ const make = Effect.gen(function* () {
 
     const planned: Array<PlannedDelivery> = [];
     const oneShotFiredSubIds = new Set<string>();
+    // Each wait resolves in the same transaction that reserves its wake, if it has one.
+    const waitResolutions: Array<{
+      readonly waitId: string;
+      readonly targetThreadId: ThreadId;
+      readonly summary: string;
+      readonly busEventId: string;
+      readonly wake: PlannedDelivery | null;
+    }> = [];
+
+    // A wait wake carries its own event, and commits only if its wait is still open.
+    const planWaitWake = Effect.fnUntraced(function* (
+      waitWake: Extract<OrchestrationBusEvent, { readonly type: "wait.resolved" }>,
+      sourceThreadId: ThreadId,
+    ) {
+      const subscriberThreadId = waitWake.subscriberThreadId ?? sourceThreadId;
+      const chainDepth = yield* computeChainDepth(sourceThreadId);
+      let status: "pending" | "suppressed" = "pending";
+      let suppressionReason: EventDeliverySuppressionReason | null = null;
+      if (yield* isBroadcastEcho(sourceThreadId, waitWake)) {
+        status = "suppressed";
+        suppressionReason = "broadcast_echo";
+      } else if (yield* exceedsPingPongThreshold(sourceThreadId, subscriberThreadId, nowMs)) {
+        status = "suppressed";
+        suppressionReason = "ping_pong_loop";
+      } else if (chainDepth > config.maxChainDepth) {
+        status = "suppressed";
+        suppressionReason = "max_chain_depth";
+      }
+      const dedupeKey = `wait-wake:${waitWake.waitId}`;
+      const delivery: PlannedDelivery = {
+        deliveryId: `dlv_${canonicalJsonDigest({ dedupeKey })}`,
+        dedupeKey,
+        subscriptionId: null,
+        subscriberThreadId,
+        sourceThreadId,
+        eventType: waitWake.type,
+        busEventId: waitWake.busEventId,
+        payloadJson: encodeBusEventJson(waitWake),
+        status,
+        suppressionReason,
+        chainDepth,
+        coalesceWindowMs: config.coalesceWindowMs,
+        availableAt: isoFromMillis(nowMs + Math.max(0, config.coalesceWindowMs)),
+      };
+      return delivery;
+    });
+
+    /**
+     * Plans the resolution of each open wait on a drained target. The trigger is a run end, a
+     * background drain or a restart. An owner that this trigger already wakes gets no second wake.
+     */
+    const planDrainedWaits = Effect.fnUntraced(function* (check: DrainCheck) {
+      const waits = yield* parentRunNotice.drainedThreadWaits(check.threadId, check.waitsCreatedBy);
+      const notified = new Set(
+        planned
+          .filter((item) => item.busEventId === check.busEventId && item.status === "pending")
+          .map((item) => item.subscriberThreadId),
+      );
+      for (const wait of waits) {
+        const wake =
+          wait.wakeOnResolve && !notified.has(wait.ownerThreadId)
+            ? yield* planWaitWake(
+                {
+                  type: "wait.resolved",
+                  busEventId: `${check.busEventId}:wait:${wait.waitId}`,
+                  occurredAt: check.occurredAt,
+                  ...(check.projectId === undefined ? {} : { projectId: check.projectId }),
+                  sourceThreadId: check.threadId,
+                  subscriberThreadId: wait.ownerThreadId,
+                  waitId: wait.waitId,
+                  resolution: "resolved",
+                  summary: check.summary,
+                },
+                check.threadId,
+              )
+            : null;
+        waitResolutions.push({
+          waitId: wait.waitId,
+          targetThreadId: check.threadId,
+          summary: check.summary,
+          busEventId: check.busEventId,
+          wake,
+        });
+      }
+    });
 
     for (const translated of items) {
       const { event, dedupeKey: eventDedupeKey } = translated;
@@ -923,9 +1026,50 @@ const make = Effect.gen(function* () {
           oneShot: false,
         });
       }
+
+      const endedRunId =
+        event.type === "thread.run_completed" || event.type === "thread.failed"
+          ? event.runId
+          : undefined;
+      if (endedRunId !== undefined && sourceThreadId !== null) {
+        const sourceThread = yield* projections
+          .findThread(sourceThreadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        // A parent that sent this run's work gets one notice for it, unless a subscription or the
+        // failure callback already reaches it. The key names subscriber, child and run.
+        const noticeParents =
+          sourceThread === null
+            ? []
+            : yield* parentRunNotice.noticeParents(sourceThread, endedRunId);
+        for (const noticeParentId of noticeParents) {
+          if (matchedSubscriberIds.has(noticeParentId) || hierarchyParentId === noticeParentId) {
+            continue;
+          }
+          yield* planTarget({
+            subscriptionId: null,
+            subscriberThreadId: noticeParentId,
+            dedupeKey: `run-notice:${noticeParentId}:${sourceThreadId}:${endedRunId}`,
+            coalesceWindowMs: config.coalesceWindowMs,
+            oneShot: false,
+          });
+        }
+
+        yield* planDrainedWaits({
+          threadId: sourceThreadId,
+          waitsCreatedBy: event.occurredAt,
+          occurredAt: event.occurredAt,
+          busEventId: event.busEventId,
+          projectId: event.projectId,
+          summary: `Thread ${sourceThreadId} has no run, queued work or background work left after run ${endedRunId}.`,
+        });
+      }
+    }
+    for (const check of drainChecks) {
+      yield* planDrainedWaits(check);
     }
 
     const toSchedule = new Map<ThreadId, number>();
+    let waitsResolved = false;
 
     yield* sql.withTransaction(
       Effect.gen(function* () {
@@ -936,7 +1080,39 @@ const make = Effect.gen(function* () {
             WHERE subscription_id = ${expiredId} AND status = 'active'
           `;
         }
-        for (const item of planned) {
+        const deliveries = [...planned];
+        // One drain wakes an owner once, however many of its waits it resolves.
+        const wokenOwners = new Set<string>();
+        for (const resolution of waitResolutions) {
+          const wake = resolution.wake;
+          const ownerKey =
+            wake === null ? null : `${wake.subscriberThreadId}:${resolution.busEventId}`;
+          const sendsWake =
+            wake?.status === "pending" && ownerKey !== null && !wokenOwners.has(ownerKey);
+          // A wait its owner resolved in the meantime keeps that answer and gets no wake.
+          const resolved = yield* sql`
+            UPDATE coordinator_wait_items
+            SET status = 'resolved',
+              resolution_summary = COALESCE(resolution_summary, ${resolution.summary}),
+              resolved_by_event_id = ${resolution.busEventId},
+              wake_status = ${sendsWake ? "sent" : "skipped"},
+              wake_error = NULL,
+              updated_at = ${nowIso},
+              resolved_at = ${nowIso}
+            WHERE item_id = ${resolution.waitId} AND status = 'open'
+              AND NOT ${ParentRunNotice.targetHasRunWork(sql, resolution.targetThreadId)}
+            RETURNING item_id
+          `;
+          if (resolved.length === 0) continue;
+          waitsResolved = true;
+          if (sendsWake && ownerKey !== null) {
+            wokenOwners.add(ownerKey);
+            deliveries.push(wake);
+          } else if (wake !== null && wake.status === "suppressed") {
+            deliveries.push(wake);
+          }
+        }
+        for (const item of deliveries) {
           const existing = yield* sql<{ readonly delivery_id: string }>`
             SELECT delivery_id
             FROM orchestration_v2_event_deliveries
@@ -1022,6 +1198,9 @@ const make = Effect.gen(function* () {
       }),
     );
 
+    if (waitsResolved && Option.isSome(coordinatorQueue)) {
+      yield* coordinatorQueue.value.notifyWaitsChanged;
+    }
     for (const [subscriberThreadId, windowMs] of toSchedule) {
       yield* scheduleSubscriberFlush(subscriberThreadId, windowMs);
     }
@@ -1320,8 +1499,24 @@ const make = Effect.gen(function* () {
     const threadOption = yield* projections.getThread(event.threadId).pipe(Effect.option);
     const projectId = Option.isSome(threadOption) ? threadOption.value.projectId : undefined;
     const translated = translateStoredEvent(stored, projectId);
+    // A run end can leave background work that holds the wait. Its drain gets a second check.
+    const occurredAt = IsoDateTime.make(DateTime.formatIso(event.occurredAt));
+    const drainChecks: ReadonlyArray<DrainCheck> = ParentRunNotice.storedEventCanEndBackgroundWork(
+      event,
+    )
+      ? [
+          {
+            threadId: event.threadId,
+            waitsCreatedBy: occurredAt,
+            occurredAt,
+            busEventId: `seq:${sequence}:drain`,
+            projectId,
+            summary: `Thread ${event.threadId} has no run, queued work or background work left.`,
+          },
+        ]
+      : [];
 
-    if (translated.length === 0) {
+    if (translated.length === 0 && drainChecks.length === 0) {
       yield* sql`
         INSERT INTO orchestration_v2_projection_metadata (
           projection_name,
@@ -1340,7 +1535,7 @@ const make = Effect.gen(function* () {
           updated_at = excluded.updated_at
       `;
     } else {
-      yield* enqueueEventDeliveries(translated, sequence);
+      yield* enqueueEventDeliveries(translated, sequence, drainChecks);
     }
 
     lastProcessedSequence = Math.max(lastProcessedSequence, sequence);
@@ -1507,6 +1702,27 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const resolveDrainedWaitsAtStart = Effect.gen(function* () {
+    const targets = yield* parentRunNotice.openWaitTargets();
+    if (targets.length === 0) return;
+    const occurredAt = isoFromMillis(yield* Clock.currentTimeMillis);
+    const checks: Array<DrainCheck> = [];
+    for (const target of targets) {
+      const thread = yield* projections
+        .findThread(target.threadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      checks.push({
+        threadId: target.threadId,
+        waitsCreatedBy: target.workEndedAt,
+        occurredAt,
+        busEventId: `start:${target.threadId}:${target.workEndedAt}:drain`,
+        projectId: thread?.projectId,
+        summary: `Thread ${target.threadId} has no run, queued work or background work left.`,
+      });
+    }
+    yield* enqueueEventDeliveries([], null, checks);
+  });
+
   const start: OrchestrationEventBus["Service"]["start"] = Effect.fn("OrchestrationEventBus.start")(
     function* () {
       const scope = yield* Scope.Scope;
@@ -1593,6 +1809,15 @@ const make = Effect.gen(function* () {
           Math.max(0, availableMs - nowMs),
         );
       }
+
+      // The cursor can be past the event that drained a target, so open waits get one check here.
+      yield* resolveDrainedWaitsAtStart.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Orchestration event bus failed to check open thread waits", {
+            cause,
+          }),
+        ),
+      );
 
       yield* forkParked(
         Stream.runForEach(eventSink.stream({ afterSequence, bounded: false }), (stored) =>
