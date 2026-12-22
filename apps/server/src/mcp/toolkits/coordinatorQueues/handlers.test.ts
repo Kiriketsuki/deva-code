@@ -91,7 +91,7 @@ const makeStubSendResult = (
   };
 };
 
-const makeTestLayer = () => {
+const makeTestLayer = (sent: ThreadManagementService.ThreadManagementSendInput[] = []) => {
   const threadModes = new Map<ThreadId, RuntimeMode>([
     [fullAccessThreadId, "full-access"],
     [autoModeThreadId, "auto"],
@@ -101,10 +101,25 @@ const makeTestLayer = () => {
     getThreadShell: (threadId: ThreadId) => {
       const runtimeMode = threadModes.get(threadId);
       if (runtimeMode === undefined) return Effect.succeed(null);
-      return Effect.succeed({ ...liveThreadShell(threadId, { runtimeMode }), projectId });
+      const shell = liveThreadShell(threadId, { runtimeMode });
+      return Effect.succeed({
+        ...shell,
+        projectId,
+        lineage:
+          threadId === autoModeThreadId
+            ? {
+                rootThreadId: fullAccessThreadId,
+                parentThreadId: fullAccessThreadId,
+                relationshipToParent: "subagent",
+              }
+            : shell.lineage,
+      });
     },
     sendToThread: (input: ThreadManagementService.ThreadManagementSendInput) =>
-      Effect.succeed(makeStubSendResult(input)),
+      Effect.sync(() => {
+        sent.push(input);
+        return makeStubSendResult(input);
+      }),
   } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
 
   const layerPreviewBrowser = Layer.succeed(PreviewBrowser.PreviewBrowser, {
@@ -173,6 +188,71 @@ const callTool = <Name extends keyof typeof CoordinatorQueuesToolkit.tools>(
       readonly result: unknown;
     };
   }).pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
+
+it.effect.each([
+  ["self", autoModeThreadId, autoModeThreadId],
+  ["parent", autoModeThreadId, fullAccessThreadId],
+  ["denied", fullAccessThreadId, autoModeThreadId],
+] as const)("checks queue item owners for %s writes", ([relation, owner, caller]) => {
+  const sent: ThreadManagementService.ThreadManagementSendInput[] = [];
+  return Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const scope = threadScope(caller);
+    const decision = yield* service.recordDecision({
+      threadId: owner,
+      title: "Pick",
+      chosenOption: "A",
+      rationale: "Default",
+    });
+    const item = yield* service.addNeedsYou({
+      threadId: owner,
+      title: "Pick",
+      summary: "Choose",
+      category: "architecture",
+    });
+    const wait = yield* service.addWait({
+      threadId: owner,
+      label: "Build",
+      kind: "pr",
+      targetKey: "build",
+      wakeOnResolve: false,
+    });
+    const results = [
+      yield* callTool(
+        "deva_decision",
+        { action: "override", threadId: caller, id: decision.id, overrideChoice: "B" },
+        scope,
+      ),
+      yield* callTool(
+        "deva_needs_you",
+        { action: "dismiss", threadId: caller, id: item.id },
+        scope,
+      ),
+      yield* callTool("deva_wait", { action: "resolve", threadId: caller, id: wait.id }, scope),
+    ];
+    expect(results.map((result) => result.isFailure)).toEqual(Array(3).fill(relation === "denied"));
+    if (relation === "denied") {
+      expect(sent).toHaveLength(0);
+    } else {
+      expect(sent[0]).toMatchObject({
+        createdBy: "system",
+        creationSource: "server",
+        text: expect.stringContaining(caller),
+      });
+    }
+  }).pipe(Effect.provide(makeTestLayer(sent)));
+});
+
+it.effect("records an MCP decision as agent even with a user actor", () =>
+  Effect.gen(function* () {
+    const result = yield* callTool(
+      "deva_decision",
+      { action: "log", actor: "user", title: "Pick", chosenOption: "A", rationale: "Default" },
+      threadScope(autoModeThreadId),
+    );
+    expect(result.result).toMatchObject({ decision: { actor: "agent" } });
+  }).pipe(Effect.provide(makeTestLayer())),
+);
 
 it.effect("refuses read-only outside clients on every write action while allowing list reads", () =>
   Effect.gen(function* () {

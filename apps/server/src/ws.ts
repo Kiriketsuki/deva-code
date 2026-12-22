@@ -4354,7 +4354,7 @@ const layerWsRpc = (
             ),
           [WS_METHODS.coordinatorQueuesOverrideDecision]: (input) =>
             Effect.annotateCurrentSpan({ "coordinator_decision.id": input.id }).pipe(
-              Effect.andThen(coordinatorQueues.overrideDecision(input)),
+              Effect.andThen(coordinatorQueues.overrideDecision({ ...input, maker: sessionActor })),
             ),
           [WS_METHODS.coordinatorQueuesResolveWait]: (input) =>
             Effect.annotateCurrentSpan({ "coordinator_wait.id": input.id }).pipe(
