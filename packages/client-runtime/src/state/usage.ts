@@ -194,8 +194,14 @@ export function spendCue(
 const budgetTarget = (scope: SpendBudget["scope"], key: string) =>
   scope === "global" ? "global" : key.trim();
 
-/** A decimal keyboard types a comma in some locales; "1,000" stays invalid because it is ambiguous. */
-const budgetLimit = (amount: string) => Number(amount.trim().replace(/^(\d*),(\d{1,2})$/, "$1.$2"));
+/**
+ * A decimal keyboard types a comma in some locales. A third decimal is invalid, because "1,000"
+ * and "1.000" can each mean one or one thousand.
+ */
+const budgetLimit = (amount: string) => {
+  const text = amount.trim();
+  return /^\d*[.,]?\d{0,2}$/.test(text) ? Number(text.replace(",", ".")) : Number.NaN;
+};
 
 const budgetThresholds = (warnings: string) => warnings.split(",").map(Number);
 

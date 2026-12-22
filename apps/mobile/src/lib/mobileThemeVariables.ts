@@ -151,13 +151,7 @@ function platformThemeVariables(
       : [];
   const textSurfaces = [groupedCard, ...cardFills.map(([, fill]) => fill)];
   const readableOnCard = (role: (typeof CARD_TEXT_ROLES)[number]) =>
-    [
-      role,
-      themeColorWithContrast(
-        variables[role],
-        role === "--color-foreground-muted" ? textSurfaces : groupedCard,
-      ),
-    ] as const;
+    [role, themeColorWithContrast(variables[role], textSurfaces)] as const;
   return {
     ...variables,
     ...Object.fromEntries(CARD_TEXT_ROLES.map(readableOnCard)),

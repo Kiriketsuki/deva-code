@@ -1,6 +1,8 @@
 import type { EnvironmentId, MoneySummary } from "@deva/contracts";
 import { spendUsd } from "@deva/client-runtime/state/usage";
 import type { StaticScreenProps } from "@react-navigation/native";
+import * as Option from "effect/Option";
+import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { Platform } from "react-native";
@@ -12,13 +14,12 @@ import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { Notice } from "../../components/ui/Notice";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
-import { useEnvironments } from "../../state/environments";
 import { MoneyBudgetForm } from "./MoneyBudgetForm";
 import { MoneyBudgetSection } from "./MoneyBudgetSection";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
-import { useMoneyAllowed, useMoneySummary, useMoneyUpdate } from "./useMoney";
+import { useMoneyMachine, useMoneySummary, useMoneyUpdate } from "./useMoney";
 import { useMoneyLabels, useMoneyNames } from "./useMoneyLabels";
 import { useSpendDisclosure } from "./useSpendDisclosure";
 
@@ -28,7 +29,7 @@ export function SettingsMoneyManagerRouteScreen({
   const gt = useGT();
   const insets = useSafeAreaInsets();
   const { environmentId } = route.params;
-  const allowed = useMoneyAllowed(environmentId);
+  const machine = useMoneyMachine(environmentId);
   const content = (
     <ScreenScrollView
       className="flex-1"
@@ -40,8 +41,8 @@ export function SettingsMoneyManagerRouteScreen({
       // On Android the bottom inset already covers the New thread button.
       contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
     >
-      {allowed ? (
-        <MachineMoney key={environmentId} environmentId={environmentId} />
+      {machine ? (
+        <MachineMoney key={environmentId} environmentId={environmentId} {...machine} />
       ) : (
         <Text className="px-2 text-foreground-muted">{gt`Spend unavailable`}</Text>
       )}
@@ -61,30 +62,50 @@ export function SettingsMoneyManagerRouteScreen({
   );
 }
 
-function MachineMoney({ environmentId }: { readonly environmentId: EnvironmentId }) {
+interface MachineProps {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly connected: boolean;
+}
+
+function MachineMoney(props: MachineProps) {
   const gt = useGT();
-  const summary = useMoneySummary(environmentId);
-  if (summary._tag !== "Success") {
-    return (
-      <Text className="px-2 text-foreground-muted">
-        {summary._tag === "Failure" ? gt`Spend unavailable` : gt`Loading spend…`}
-      </Text>
-    );
-  }
-  return <MachineMoneySections environmentId={environmentId} data={summary.value} />;
+  const summary = useMoneySummary(props.environmentId);
+  const data = Option.getOrNull(AsyncResult.value(summary));
+  const failed = AsyncResult.isFailure(summary);
+  const notice = !props.connected ? (
+    <Notice
+      icon="wifi.slash"
+      message={gt`Not connected to ${{ environment: props.label }}. Spend can be out of date.`}
+    />
+  ) : failed ? (
+    <Notice icon="exclamationmark.triangle" message={gt`Spend unavailable`} />
+  ) : null;
+  return (
+    <>
+      {notice}
+      {data ? (
+        <MachineMoneySections {...props} live={props.connected && !failed} data={data} />
+      ) : notice ? null : (
+        <Text className="px-2 text-foreground-muted">{gt`Loading spend…`}</Text>
+      )}
+    </>
+  );
 }
 
 function MachineMoneySections({
   environmentId,
+  label,
+  live,
   data,
-}: {
-  readonly environmentId: EnvironmentId;
+}: MachineProps & {
+  /** False while the data is the last known answer, so nothing may be written. */
+  readonly live: boolean;
   readonly data: MoneySummary;
 }) {
   const gt = useGT();
-  const { environments } = useEnvironments();
-  const label = environments.find((entry) => entry.environmentId === environmentId)?.label;
   const { writable, pending, failed, save } = useMoneyUpdate(environmentId);
+  const disabled = pending || !live;
   const nameOf = useMoneyNames(environmentId);
   const [adding, setAdding] = useState(false);
   const failure = <Notice tone="danger" message={gt`Could not update money settings.`} />;
@@ -96,10 +117,7 @@ function MachineMoneySections({
   ].filter((note) => note !== null);
   return (
     <>
-      <SettingsSection
-        title={label ?? gt`Spend`}
-        {...(notes.length > 0 ? { footer: notes.join("\n") } : {})}
-      >
+      <SettingsSection title={label} {...(notes.length > 0 ? { footer: notes.join("\n") } : {})}>
         <ListRowLayout label={gt`Total`} detail={spendUsd(data.total)} />
         <ListRowLayout label={gt`Last hour`} detail={spendUsd(data.hour)} />
       </SettingsSection>
@@ -109,7 +127,7 @@ function MachineMoneySections({
             <SettingsSwitchRow
               label={gt`Check balances`}
               value={data.polling}
-              disabled={pending}
+              disabled={disabled}
               onValueChange={(enabled) => void save({ type: "poll", enabled })}
             />
           ) : null}
@@ -131,17 +149,17 @@ function MachineMoneySections({
           budget={budget}
           name={nameOf(budget.scope, budget.target)}
           writable={writable}
-          pending={pending}
+          disabled={disabled}
           save={save}
         />
       ))}
       {failed === "topUp" || failed === "remove" ? failure : null}
-      {writable && adding ? (
+      {adding ? (
         <MoneyBudgetForm
           rows={data.rows}
           nameOf={nameOf}
           pending={pending}
-          failed={failed === "save"}
+          offline={!live || !writable}
           save={save}
           onClose={() => setAdding(false)}
         />
@@ -177,7 +195,11 @@ function BreakdownSection({
             <ListRowLayout
               key={row.group + row.name}
               label={nameOf(row.group, row.name)}
-              description={groups[row.group]}
+              description={
+                nameOf(row.group, row.name) === row.name
+                  ? groups[row.group]
+                  : `${groups[row.group]}\n${row.name}`
+              }
               detail={spendUsd(row.usd)}
             />
           ))

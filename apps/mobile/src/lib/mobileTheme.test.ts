@@ -22,6 +22,7 @@ import {
   MOBILE_THEME_OPTIONS,
   resolveMobileThemeIds,
   themeColorWithAlpha,
+  themeColorWithContrast,
   themeColorToNativeColor,
 } from "./mobileTheme";
 
@@ -218,6 +219,21 @@ describe("mobile themes", () => {
       for (const [name, fill] of Object.entries({ secondary, pressed, disabled, offTrack })) {
         expect(contrastRatio(fill, card), `${look}: ${name} on card`).toBeGreaterThanOrEqual(1.2);
       }
+      for (const role of [
+        "--color-foreground",
+        "--color-foreground-secondary",
+        "--color-foreground-muted",
+        "--color-placeholder",
+        "--color-primary-text",
+        "--color-secondary-foreground",
+      ] as const) {
+        for (const [name, fill] of Object.entries({ secondary, disabled })) {
+          expect(
+            contrastRatio(variables[role], fill),
+            `${look}: ${role} on ${name}`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
       for (const fill of [secondary, pressed]) {
         expect(contrastRatio(label, fill), `${look}: label on ${fill}`).toBeGreaterThanOrEqual(4.5);
       }
@@ -225,6 +241,40 @@ describe("mobile themes", () => {
         contrastRatio(variables["--color-primary"], secondary),
         `${look}: primary against secondary`,
       ).toBeGreaterThanOrEqual(1.2);
+    }
+  });
+
+  it.each(MOBILE_THEME_IDS)("leaves %s fills and text alone outside Android dark", (themeId) => {
+    const fills = [
+      "--color-grouped-card",
+      "--color-secondary",
+      "--color-subtle-strong",
+      "--color-switch-inactive-track",
+    ] as const;
+    const text = [
+      "--color-foreground-secondary",
+      "--color-foreground-muted",
+      "--color-placeholder",
+      "--color-primary-text",
+    ] as const;
+    for (const [platform, appearance] of [
+      ["ios", "light"],
+      ["ios", "dark"],
+      ["android", "light"],
+    ] as const) {
+      const input = getMobileThemeVariables(themeId, appearance);
+      const variables = getMobileThemeRuntimeVariables(themeId, appearance, platform);
+      for (const role of fills) {
+        expect(variables[role], `${platform} ${appearance} ${role}`).toBe(input[role]);
+      }
+      for (const role of text) {
+        // Android already kept card text readable before the fills could lift.
+        const expected =
+          platform === "android"
+            ? themeColorWithContrast(input[role], input["--color-grouped-card"])
+            : input[role];
+        expect(variables[role], `${platform} ${appearance} ${role}`).toBe(expected);
+      }
     }
   });
 

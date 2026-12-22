@@ -25,14 +25,15 @@ export function MoneyBudgetForm({
   rows,
   nameOf,
   pending,
-  failed,
+  offline,
   save,
   onClose,
 }: {
   readonly rows: MoneySummary["rows"];
   readonly nameOf: (group: string, id: string) => string;
   readonly pending: boolean;
-  readonly failed: boolean;
+  /** Editing goes on while the machine is offline; only Save waits for it. */
+  readonly offline: boolean;
   readonly save: SaveMoney;
   readonly onClose: () => void;
 }) {
@@ -40,21 +41,27 @@ export function MoneyBudgetForm({
   const { groups, periods } = useMoneyLabels();
   const [scope, setScope] = useState<SpendBudget["scope"]>("global");
   const [target, setTarget] = useState("");
+  // Only the user changes this. Live rows come and go while the form is open.
   const [typed, setTyped] = useState(false);
   const [period, setPeriod] = useState<SpendBudget["period"]>("monthly");
   const [amount, setAmount] = useState("");
   const [thresholds, setThresholds] = useState("75,90");
   const [hard, setHard] = useState(false);
   const [attempted, setAttempted] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   const targets = budgetTargets(rows, scope);
-  const manual = typed || targets.length === 0;
+  const manual = typed || (target !== "" && !targets.some((row) => row.name === target));
   const issues = budgetIssues(scope, target, amount, thresholds);
   const targetError = attempted && issues.target;
   const submit = async () => {
     setAttempted(true);
     const budget = budgetDraft(scope, target, period, amount, hard, thresholds);
-    if (budget && (await save({ type: "save", budget }))) onClose();
+    if (!budget) return;
+    setFailed(false);
+    const saved = await save({ type: "save", budget });
+    if (saved) onClose();
+    else if (saved === false) setFailed(true);
   };
   return (
     <>
@@ -65,12 +72,13 @@ export function MoneyBudgetForm({
             label={groups[key]}
             selected={scope === key}
             separated={index > 0}
+            disabled={pending}
             onPress={() => {
               if (key === scope) return;
               setScope(key);
               // An ID of one scope means nothing in another.
               setTarget("");
-              setTyped(false);
+              setTyped(budgetTargets(rows, key).length === 0);
             }}
           />
         ))}
@@ -88,6 +96,7 @@ export function MoneyBudgetForm({
                 }
                 selected={!manual && target === row.name}
                 separated={index > 0}
+                disabled={pending}
                 onPress={() => {
                   setTarget(row.name);
                   setTyped(false);
@@ -95,11 +104,12 @@ export function MoneyBudgetForm({
               />
             );
           })}
-          {targets.length > 0 ? (
+          {targets.length > 0 || !manual ? (
             <ListChoiceRow
               label={gt`Enter an ID`}
               selected={manual}
-              separated
+              separated={targets.length > 0}
+              disabled={pending}
               onPress={() => {
                 if (manual) return;
                 setTarget("");
@@ -111,7 +121,11 @@ export function MoneyBudgetForm({
             <Field
               label={gt`Target ID`}
               value={target}
-              onChangeText={setTarget}
+              editable={!pending}
+              onChangeText={(value) => {
+                setTarget(value);
+                setTyped(true);
+              }}
               error={targetError ? gt`Enter a target ID.` : null}
             />
           ) : targetError ? (
@@ -126,6 +140,7 @@ export function MoneyBudgetForm({
             label={periods[key]}
             selected={period === key}
             separated={index > 0}
+            disabled={pending}
             onPress={() => setPeriod(key)}
           />
         ))}
@@ -135,10 +150,11 @@ export function MoneyBudgetForm({
           label={gt`Limit in USD`}
           keyboardType="decimal-pad"
           value={amount}
+          editable={!pending}
           onChangeText={setAmount}
           error={
             issues.limit && (attempted || amount !== "")
-              ? gt`Enter an amount above 0, such as 25 or 7.50.`
+              ? gt`Enter an amount above 0, such as 25 or 7.50. Use no more than two decimals and no thousands separator.`
               : null
           }
         />
@@ -147,6 +163,7 @@ export function MoneyBudgetForm({
           // The number pads of some devices have no comma.
           keyboardType="numbers-and-punctuation"
           value={thresholds}
+          editable={!pending}
           onChangeText={setThresholds}
           error={
             issues.thresholds
@@ -158,6 +175,7 @@ export function MoneyBudgetForm({
           label={gt`Hard cap`}
           subtitle={gt`Stop new turns when the budget is exhausted.`}
           value={hard}
+          disabled={pending}
           onValueChange={setHard}
         />
       </SettingsSection>
@@ -168,6 +186,7 @@ export function MoneyBudgetForm({
           fullWidth
           label={gt`Save budget`}
           loading={pending}
+          disabled={offline}
           onPress={() => void submit()}
         />
         <Button tone="text" fullWidth label={gt`Cancel`} disabled={pending} onPress={onClose} />
@@ -180,7 +199,10 @@ function Field({
   label,
   error,
   ...input
-}: Pick<ComponentProps<typeof AppTextInput>, "value" | "onChangeText" | "keyboardType"> & {
+}: Pick<
+  ComponentProps<typeof AppTextInput>,
+  "value" | "onChangeText" | "keyboardType" | "editable"
+> & {
   readonly label: string;
   readonly error: string | null;
 }) {

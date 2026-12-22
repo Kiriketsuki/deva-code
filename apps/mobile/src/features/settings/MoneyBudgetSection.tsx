@@ -13,20 +13,21 @@ export function MoneyBudgetSection({
   budget,
   name,
   writable,
-  pending,
+  disabled,
   save,
 }: {
   readonly title?: string;
   readonly budget: MoneySummary["statuses"][number];
   readonly name: string;
   readonly writable: boolean;
-  readonly pending: boolean;
+  readonly disabled: boolean;
   readonly save: SaveMoney;
 }) {
   const gt = useGT();
   const { groups, periods } = useMoneyLabels();
   const details = [
-    budget.scope === "global" ? null : name,
+    budget.scope === "global" || name === budget.target ? null : name,
+    budget.scope === "global" ? null : budget.target,
     gt`${{ used: spendUsd(budget.spent) }} of ${{ limit: spendUsd(budget.limit) }}`,
     budget.blocked ? gt`Budget exhausted` : budget.hard ? gt`Hard cap` : gt`Warnings only`,
     budget.warning ? gt`Reached ${{ percent: budget.warning }}%` : null,
@@ -45,14 +46,14 @@ export function MoneyBudgetSection({
           <ListActionRow
             icon="plus"
             label={gt`Add $5 this period`}
-            disabled={pending}
+            disabled={disabled}
             onPress={() => void save({ type: "topUp", id: budget.id, amount: 5 })}
           />
           <ListActionRow
             icon="trash"
             tone="danger"
             label={gt`Remove budget`}
-            disabled={pending}
+            disabled={disabled}
             onPress={() => void save({ type: "remove", id: budget.id })}
           />
         </>

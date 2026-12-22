@@ -1,18 +1,26 @@
 import { EnvironmentId, type MoneyMutation, type MoneySummary } from "@deva/contracts";
+import { AsyncResult } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-const { Children, mocks } = vi.hoisted(() => ({
-  Children: ({ children }: { children?: ReactNode }) => children,
-  mocks: {
+const { Children, mocks } = vi.hoisted(() => {
+  const mocks = {
     summaries: new Map<string, unknown>(),
+    machines: [] as { environmentId: string; environmentLabel: string; connectionState: string }[],
     writable: true,
     readable: true,
+    version: 0,
+    listeners: new Set<() => void>(),
+    subscribe: (listener: () => void) => {
+      mocks.listeners.add(listener);
+      return () => mocks.listeners.delete(listener);
+    },
     navigate: vi.fn(),
     update: vi.fn(),
-  },
-}));
+  };
+  return { Children: ({ children }: { children?: ReactNode }) => children, mocks };
+});
 
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views, navigation or the device connection. The Money Manager parts and the shared budget rules stay real. */
 vi.mock("react-native", () => ({ Platform: { OS: "ios" }, View: Children, ScrollView: Children }));
@@ -21,7 +29,24 @@ vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ b
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: mocks.navigate }),
 }));
-vi.mock("@effect/atom-react", () => ({ useAtomValue: (read: () => unknown) => read() }));
+vi.mock("@effect/atom-react", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useAtomValue: (read: () => unknown) => {
+      useSyncExternalStore(mocks.subscribe, () => mocks.version);
+      return read();
+    },
+  };
+});
+vi.mock("../../state/workspace", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useWorkspaceEnvironments: () => {
+      useSyncExternalStore(mocks.subscribe, () => mocks.version);
+      return mocks.machines;
+    },
+  };
+});
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
     configValueAtom: () => () => ({
@@ -37,16 +62,18 @@ vi.mock("../../state/server", () => ({
 }));
 vi.mock("../../state/session", () => ({
   useEnvironmentScope: () => mocks.readable,
+  useEnvironmentScopeDenied: () => !mocks.readable,
   useEnvironmentsWithScope: (targets: { environmentId: string }[]) =>
     new Set(mocks.readable ? targets.map((target) => target.environmentId) : []),
 }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.update }));
-vi.mock("../../state/environments", () => ({
-  useEnvironments: () => ({ environments: [{ environmentId: "a", label: "Machine A" }] }),
-}));
 vi.mock("../../state/entities", () => ({
   useProjects: () => [{ environmentId: "a", id: "project-1", title: "Website" }],
-  useDestinationThreadShells: () => [{ environmentId: "a", id: "owner-1", title: "Owner: Web" }],
+  useDestinationThreadShells: () => [
+    { environmentId: "a", id: "owner-1", title: "Owner: Web" },
+    { environmentId: "a", id: "twin-1", title: "Twin" },
+    { environmentId: "a", id: "twin-2", title: "Twin" },
+  ],
 }));
 vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: Children }));
 vi.mock("./components/SettingsSection", () => ({ SettingsSection: Children }));
@@ -62,11 +89,17 @@ interface RowStub {
   readonly detail?: string;
   readonly selected?: boolean;
   readonly disabled?: boolean;
+  readonly loading?: boolean;
   readonly onPress: () => void;
 }
 const { Row } = vi.hoisted(() => ({
-  Row: ({ label, description, detail, selected, disabled, onPress }: RowStub) => (
-    <button aria-label={label} aria-checked={selected} disabled={disabled} onClick={onPress}>
+  Row: ({ label, description, detail, selected, disabled, loading, onPress }: RowStub) => (
+    <button
+      aria-label={label}
+      aria-checked={selected}
+      disabled={disabled || loading}
+      onClick={onPress}
+    >
       {[label, description, detail].filter(Boolean).join(" | ")}
     </button>
   ),
@@ -84,12 +117,14 @@ vi.mock("./components/SettingsSwitchRow", () => ({
   SettingsSwitchRow: (props: {
     label: string;
     value: boolean;
+    disabled?: boolean;
     onValueChange: (value: boolean) => void;
   }) => (
     <button
       role="switch"
       aria-label={props.label}
       aria-checked={props.value}
+      disabled={props.disabled}
       onClick={() => props.onValueChange(!props.value)}
     />
   ),
@@ -100,11 +135,13 @@ vi.mock("../../components/ui/AppText", () => ({
     accessibilityLabel: string;
     keyboardType?: string;
     value: string;
+    editable?: boolean;
     onChangeText: (value: string) => void;
   }) => (
     <input
       aria-label={props.accessibilityLabel}
       data-keyboard={props.keyboardType}
+      disabled={props.editable === false}
       value={props.value}
       onChange={(event) => props.onChangeText(event.target.value)}
     />
@@ -177,7 +214,12 @@ const calm: MoneySummary = {
     { group: "thread", name: "thread-unknown", usd: 1 },
   ],
 };
-const success = (value: MoneySummary) => ({ _tag: "Success", value });
+const success = (value: MoneySummary) => AsyncResult.success(value);
+const machine = (id: string, connectionState = "connected") => ({
+  environmentId: id,
+  environmentLabel: `Machine ${id.toUpperCase()}`,
+  connectionState,
+});
 const target = (id: string, label: string) =>
   ({
     environmentId: EnvironmentId.make(id),
@@ -197,8 +239,21 @@ const type = (label: string, value: string) =>
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 const render = (node: ReactNode) => act(async () => root.render(node));
-const renderMachine = () =>
-  render(<SettingsMoneyManagerRouteScreen route={{ params: { environmentId } }} />);
+const renderMachine = (id = "a") =>
+  render(
+    <SettingsMoneyManagerRouteScreen
+      route={{ params: { environmentId: EnvironmentId.make(id) } }}
+    />,
+  );
+/** A live update from the server or the connection, without a new render from above. */
+const live = (change: () => void) =>
+  act(async () => {
+    change();
+    mocks.version += 1;
+    for (const listener of mocks.listeners) listener();
+  });
+const field = (label: string) =>
+  container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -206,6 +261,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   mocks.summaries = new Map([["a", success(calm)]]);
+  mocks.machines = [machine("a"), machine("b")];
   mocks.writable = true;
   mocks.readable = true;
   mocks.navigate.mockReset();
@@ -224,7 +280,7 @@ describe("settings rows", () => {
       ["a", success(calm)],
       ["b", success({ ...calm, statuses: [{ ...budget!, blocked: false }] })],
       ["c", success({ ...calm, statuses: [budget!] })],
-      ["d", { _tag: "Failure" }],
+      ["d", AsyncResult.fail("down")],
     ]);
     await render(
       <MoneyManagerSection
@@ -342,6 +398,157 @@ describe("machine screen", () => {
     expect(container.textContent).toContain("deepseek | Unavailable");
     expect([...container.querySelectorAll("button")].map((row) => row.textContent)).toEqual([
       "Show breakdown",
+    ]);
+  });
+});
+
+describe("machine screen reviews", () => {
+  it("tells two targets with the same title apart on the budget cards and in the breakdown", async () => {
+    const [budget] = data.statuses;
+    mocks.summaries.set(
+      "a",
+      success({
+        ...calm,
+        rows: [
+          { group: "thread", name: "twin-1", usd: 1 },
+          { group: "thread", name: "twin-2", usd: 1 },
+        ],
+        statuses: ["twin-1", "twin-2"].map((id) => ({
+          ...budget!,
+          id,
+          scope: "thread" as const,
+          target: id,
+        })),
+      }),
+    );
+    await renderMachine();
+    await press("Show breakdown");
+    const rows = [...container.querySelectorAll("p")].map((row) => row.textContent);
+    for (const id of ["twin-1", "twin-2"]) {
+      expect(rows.filter((row) => row.includes(`Twin\n${id}`))).toHaveLength(1);
+      expect(rows.filter((row) => row.startsWith(`Twin | Thread\n${id}`))).toHaveLength(1);
+    }
+  });
+
+  it("keeps a typed ID in view when the first matching row arrives", async () => {
+    mocks.summaries.set("a", success({ ...calm, rows: [] }));
+    await renderMachine();
+    await press("Add budget");
+    await press("Project");
+    await type("Target ID", "proj");
+    await live(() => mocks.summaries.set("a", success(calm)));
+    expect(field("Target ID")?.value).toBe("proj");
+    expect(button("Website")?.getAttribute("aria-checked")).toBe("false");
+    expect(button("Enter an ID")?.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("shows a picked target as an ID when its row disappears", async () => {
+    await renderMachine();
+    await press("Add budget");
+    await press("Project");
+    expect(field("Target ID")).toBeNull();
+    await live(() => mocks.summaries.set("a", success({ ...calm, rows: [] })));
+    expect(field("Target ID")).toBeNull();
+    await live(() => mocks.summaries.set("a", success(calm)));
+    await press("Website");
+    await live(() => mocks.summaries.set("a", success({ ...calm, rows: [] })));
+    expect(field("Target ID")?.value).toBe("project-1");
+    await type("Limit in USD", "5");
+    await press("Save budget");
+    expect(mocks.update.mock.calls[0]![0].input.budget.target).toBe("project-1");
+  });
+
+  it("locks the whole form during a save and sends one command", async () => {
+    const reply = Promise.withResolvers<{ _tag: string }>();
+    mocks.update.mockReturnValue(reply.promise);
+    await renderMachine();
+    await press("Add budget");
+    await press("Project");
+    await press("Enter an ID");
+    await type("Target ID", "project-9");
+    await type("Limit in USD", "5");
+    const save = button("Save budget")!;
+    await act(async () => {
+      save.click();
+      save.click();
+    });
+    const controls = [
+      "Global",
+      "Website",
+      "Enter an ID",
+      "Monthly",
+      "Hard cap",
+      "Save budget",
+      "Cancel",
+    ];
+    for (const label of controls) expect(button(label)?.disabled, label).toBe(true);
+    for (const label of ["Target ID", "Limit in USD", "Warning percentages"])
+      expect(field(label)?.disabled, label).toBe(true);
+    expect(mocks.update).toHaveBeenCalledOnce();
+    expect(container.textContent).not.toContain("Could not update money settings.");
+
+    await act(async () => reply.resolve({ _tag: "Failure" }));
+    for (const label of controls) expect(button(label)?.disabled, label).toBe(false);
+    expect(field("Target ID")?.value).toBe("project-9");
+    expect(field("Limit in USD")?.value).toBe("5");
+    expect(container.textContent).toContain("Could not update money settings.");
+
+    await press("Cancel");
+    expect(container.textContent).not.toContain("Could not update money settings.");
+    await press("Add budget");
+    expect(container.textContent).not.toContain("Could not update money settings.");
+  });
+
+  it("marks the last data as stale offline, stops writes and keeps the draft", async () => {
+    mocks.summaries.set("a", success(data));
+    await renderMachine();
+    await press("Add budget");
+    await type("Limit in USD", "5");
+    await live(() => {
+      mocks.machines = [machine("a", "reconnecting")];
+      mocks.writable = false;
+    });
+    expect(container.textContent).toContain("Not connected to Machine A.");
+    expect(container.textContent).toContain("Total | $5.00");
+    expect(button("Save budget")?.disabled).toBe(true);
+    await live(() => {
+      mocks.writable = true;
+    });
+    for (const label of ["Check balances", "Add $5 this period", "Remove budget"])
+      expect(button(label)?.disabled, label).toBe(true);
+
+    await live(() => {
+      mocks.machines = [machine("a")];
+    });
+    expect(container.textContent).not.toContain("Not connected");
+    expect(field("Limit in USD")?.value).toBe("5");
+    await press("Save budget");
+    expect(mocks.update).toHaveBeenCalledOnce();
+  });
+
+  it("shows no spend for a machine that this device no longer has", async () => {
+    await renderMachine();
+    await live(() => {
+      mocks.machines = [];
+    });
+    expect(container.textContent).toBe("Spend unavailable");
+  });
+
+  it("sends a shared budget ID to the machine on screen only", async () => {
+    mocks.summaries = new Map([
+      ["a", success(data)],
+      ["b", success(data)],
+    ]);
+    mocks.update.mockResolvedValue({ _tag: "Failure" });
+    await renderMachine("a");
+    await press("Remove budget");
+    expect(container.textContent).toContain("Could not update money settings.");
+    await renderMachine("b");
+    expect(container.textContent).not.toContain("Could not update money settings.");
+    await press("Remove budget");
+    expect(mocks.update.mock.calls.map(([call]) => call)).toEqual([
+      { environmentId: "a", input: { type: "remove", id: "g" } },
+      { environmentId: "b", input: { type: "remove", id: "g" } },
     ]);
   });
 });
