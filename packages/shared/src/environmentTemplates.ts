@@ -10,6 +10,7 @@ import {
   type DevaToolkitVisibility,
   type EnvironmentTemplate,
   type EnvironmentTemplateId,
+  type GovernanceRoleId,
   isBuiltInEnvironmentTemplateId,
   isLegacyOverridableBuiltInEnvironmentTemplateId,
   type OrchestrationV2Actor,
@@ -144,6 +145,23 @@ export const DEVA_TOOL_TO_TOOLKIT: Readonly<Record<string, DevaToolkitId>> = Obj
 
 export function toolkitForDevaTool(toolName: string): DevaToolkitId | undefined {
   return Object.hasOwn(DEVA_TOOL_TO_TOOLKIT, toolName) ? DEVA_TOOL_TO_TOOLKIT[toolName] : undefined;
+}
+
+const COORDINATOR_EAGER_TOOLKITS: ReadonlyArray<DevaToolkitId> = ["coordinatorQueues"];
+
+/** Every tool some role lists up front. A client config that must name tools in advance uses it. */
+export const ROLE_EAGER_DEVA_TOOL_NAMES: ReadonlyArray<string> = COORDINATOR_EAGER_TOOLKITS.flatMap(
+  (toolkitId) => DEVA_TOOLKIT_TOOLS[toolkitId],
+);
+
+/**
+ * Toolkits a thread lists before any search because of its stored role. Owner and Orch threads
+ * forget deferred queue tools after a compaction or a long run, so they get them up front.
+ */
+export function roleEagerDevaToolkits(
+  threadRole: GovernanceRoleId | undefined,
+): ReadonlyArray<DevaToolkitId> {
+  return threadRole === "owner" || threadRole === "orch" ? COORDINATOR_EAGER_TOOLKITS : [];
 }
 
 /**

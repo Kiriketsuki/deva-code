@@ -439,10 +439,22 @@ const EMPTY_RENDERED_CONSTITUTION: RenderedThreadConstitution = {
   overSoftLimit: false,
 };
 
+/**
+ * Owner and Orch threads asked the user in plain text and wrote status footers. The
+ * server renders this rule from the stored role, so an old or edited prompt snapshot keeps it.
+ */
+export const COORDINATOR_USER_QUEUE_RULE =
+  "When a decision, approval or go-ahead needs the user, ask with deva_needs_you, never in plain text. Track each open wait with deva_wait. Log each decision with deva_decision. Write no status footer: no CHANGED, WAITING ON or NEEDS YOU lines.";
+
 function renderConstitutionBody(constitution: ThreadConstitutionContent): string {
   const blocks: Array<string> = [];
   const rolePrompt = constitution.promptSnapshot.trim();
-  if (rolePrompt.length > 0) blocks.push(`## Role Instructions\n\n${rolePrompt}`);
+  const queueRule =
+    constitution.threadRole === "owner" || constitution.threadRole === "orch"
+      ? COORDINATOR_USER_QUEUE_RULE
+      : "";
+  const instructions = [queueRule, rolePrompt].filter((part) => part.length > 0).join("\n\n");
+  if (instructions.length > 0) blocks.push(`## Role Instructions\n\n${instructions}`);
   const threadDoc = constitution.threadDoc.trim();
   if (threadDoc.length > 0) blocks.push(`## THREAD.md\n\n${threadDoc}`);
   return blocks.join(SECTION_SEPARATOR);

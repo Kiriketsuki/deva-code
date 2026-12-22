@@ -1899,7 +1899,14 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           Authorization: "Bearer secret-codex-token",
           "t3-direct-tools": "1",
         },
-        enabled_tools: ["deva_thread_wait", "delegate_task"],
+        // The server lists the queue tools here only to an Owner or Orch thread.
+        enabled_tools: [
+          "deva_thread_wait",
+          "delegate_task",
+          "deva_wait",
+          "deva_needs_you",
+          "deva_decision",
+        ],
         omit_tools_from: ["code_mode", "deferred"],
       });
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),

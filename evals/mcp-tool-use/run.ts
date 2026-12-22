@@ -51,6 +51,7 @@ import {
   sidebarRowLayoutProblem,
   type StoredSidebarRowLayout,
 } from "@deva/shared/sidebarRowLayout";
+import { roleEagerDevaToolkits, toolkitForDevaTool } from "@deva/shared/environmentTemplates";
 import { THEME_GUIDE } from "@deva/shared/themeCss";
 import { formatThreadLink } from "@deva/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
@@ -550,6 +551,24 @@ const alwaysLoaded = new Set(
     })
     .map((tool) => `${T3_PREFIX}${tool.name}`),
 );
+type CoordinatorRole = "owner" | "orch";
+/** The server lists an Owner's or Orch's queue tools up front, and Claude Code then loads them. */
+const roleEagerFor = (role: CoordinatorRole | undefined) => {
+  const toolkits = roleEagerDevaToolkits(role);
+  return (name: string) => {
+    const toolkit = toolkitForDevaTool(name.slice(T3_PREFIX.length));
+    return name.startsWith(T3_PREFIX) && toolkit !== undefined && toolkits.includes(toolkit);
+  };
+};
+/** What an Owner or Orch thread's constitution renders, header and Role Instructions. */
+const coordinatorConstitution = (role: CoordinatorRole) =>
+  Contracts.renderThreadConstitutionPrompt({
+    threadRole: role,
+    stakeholders: [],
+    mainMergeGrant: null,
+    promptSnapshot: Contracts.GOVERNANCE_ROLE_DEFAULT_PROMPTS[role],
+    threadDoc: "",
+  }).text;
 // Refs whose request_secret takes `value` save a secret the user already pasted, with no card.
 export const savesPastedSecrets = t3Tools.some(
   (tool) =>
@@ -706,9 +725,12 @@ export const buildBase = (
     /** false: the thread has no agent browser access, so T3's text leaves the browser out. */
     readonly browserAccess?: boolean;
     readonly arm?: Arm;
+    readonly coordinatorRole?: CoordinatorRole | undefined;
   },
 ) => {
   const t3 = visibleT3Tools(options);
+  const roleEager = roleEagerFor(options.coordinatorRole);
+  const loadsUpFront = (name: string) => alwaysLoaded.has(name) || roleEager(name);
   const firstAssistant = template.messages.findIndex((message) => message.role === "assistant");
   const head = template.messages.slice(0, firstAssistant === -1 ? undefined : firstAssistant);
   const systemTexts = [
@@ -724,7 +746,7 @@ export const buildBase = (
   const nativeDeferred = deferredList.split("\n").filter((name) => name && !isT3Name(name));
   const names = [
     ...nativeDeferred,
-    ...t3.filter((tool) => !alwaysLoaded.has(tool.name)).map((tool) => tool.name),
+    ...t3.filter((tool) => !loadsUpFront(tool.name)).map((tool) => tool.name),
   ]
     .toSorted()
     .join("\n");
@@ -773,7 +795,7 @@ export const buildBase = (
     },
     nativeTools: [
       ...template.tools.filter((tool) => !isT3Name(tool.name)),
-      ...t3.filter((tool) => alwaysLoaded.has(tool.name)),
+      ...t3.filter((tool) => loadsUpFront(tool.name)),
     ],
     /** Tools ToolSearch loads: T3 tools from source, and native tools the template only names. */
     t3,
@@ -1132,8 +1154,7 @@ export const buildMessages = (sample: Sample) => {
         });
   const native = role === "native-subagent";
   const notes = [
-    testCase.setup.coordinatorRole &&
-      Contracts.GOVERNANCE_ROLE_DEFAULT_PROMPTS[testCase.setup.coordinatorRole],
+    testCase.setup.coordinatorRole && coordinatorConstitution(testCase.setup.coordinatorRole),
     native
       ? "You are a subagent started by the parent agent's Agent tool. Your final message goes to the parent agent, not to the user."
       : undefined,
@@ -3001,7 +3022,10 @@ const main = Effect.gen(function* () {
     browserAccess: boolean,
     forge: boolean,
     extendedTools: boolean,
+    coordinatorRole: CoordinatorRole | undefined,
   ): Effect.Effect<Base, Schema.SchemaError> =>
+    // The Codex capture has no direct T3 registration, so a coordinator role changes only the
+    // constitution note there. Claude bases also load the role's queue tools up front.
     codex
       ? decodeCodexCapture(template).pipe(
           Effect.map((capture) =>
@@ -3028,6 +3052,7 @@ const main = Effect.gen(function* () {
               extendedTools,
               browserAccess,
               arm: flags.arm,
+              coordinatorRole,
             });
             return role === "native-subagent"
               ? Effect.promise(() => t3SubagentContext(flags.model, browserAccess)).pipe(
@@ -3038,21 +3063,28 @@ const main = Effect.gen(function* () {
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = ({ setup }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.extendedTools === true}`;
-  const base = yield* buildFor("top", true, true, false);
-  const bases = new Map<string, Base>([["top:true:true:false", base]]);
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.extendedTools === true}:${setup.coordinatorRole ?? ""}`;
+  const base = yield* buildFor("top", true, true, false, undefined);
+  const bases = new Map<string, Base>([["top:true:true:false:", base]]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
-    const [role, browser, forge, extended] = key.split(":") as [
+    const [role, browser, forge, extended, coordinatorRole] = key.split(":") as [
       McpToolUseCase["setup"]["role"],
       string,
       string,
       string,
+      CoordinatorRole | "",
     ];
     bases.set(
       key,
-      yield* buildFor(role, browser === "true", forge === "true", extended === "true"),
+      yield* buildFor(
+        role,
+        browser === "true",
+        forge === "true",
+        extended === "true",
+        coordinatorRole === "" ? undefined : coordinatorRole,
+      ),
     );
   }
   const baseFor = (testCase: McpToolUseCase) =>

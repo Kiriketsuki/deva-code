@@ -28,7 +28,11 @@ import {
   ThreadId,
   type ProviderInstanceConfigMap,
 } from "@deva/contracts";
-import { hasAnyVisibleDevaToolkit, toolkitForDevaTool } from "@deva/shared/environmentTemplates";
+import {
+  hasAnyVisibleDevaToolkit,
+  roleEagerDevaToolkits,
+  toolkitForDevaTool,
+} from "@deva/shared/environmentTemplates";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
@@ -39,6 +43,7 @@ import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import { kiokuInstanceSignals } from "../memory/kiokuInstanceSignals.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
+import * as ThreadConstitutionService from "../orchestration-v2/ThreadConstitutionService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -49,6 +54,7 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
+import { applyRoleEagerToolMeta, isRoleEagerTool } from "./roleEagerToolListing.ts";
 import * as HostProcess from "@deva/shared/HostProcess";
 import { HTML_RENDER_TOOL_NAME } from "@deva/shared/htmlRender";
 import {
@@ -223,6 +229,17 @@ const isUndefinedNotification = Effect.fnUntraced(function* (
   );
 });
 
+/** A 2026-07-28 request names its method in a header. An older one names it in its cached body. */
+const isToolsListRequest = Effect.fnUntraced(function* (
+  request: HttpServerRequest.HttpServerRequest,
+) {
+  if (request.method !== "POST") return false;
+  const method = request.headers["mcp-method"];
+  if (method !== undefined) return method === "tools/list";
+  const message = yield* Effect.orElseSucceed(request.json, () => undefined);
+  return Predicate.isReadonlyObject(message) && message.method === "tools/list";
+});
+
 const isInputRequired = Schema.is(McpSchema.InputRequired);
 
 // Session tokens are `<payload>.<signature>`; registry tokens are a bare base64url secret.
@@ -377,6 +394,23 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       ),
     );
   };
+  const constitutions = yield* Effect.serviceOption(
+    ThreadConstitutionService.ThreadConstitutionService,
+  );
+  // The toolkits a thread's stored role lists up front. It is read fresh for each tool list, so a
+  // client that lists once at session start sees the role as it is then.
+  const roleEagerToolkitsOf = (threadId: ThreadId): Effect.Effect<ReadonlySet<DevaToolkitId>> =>
+    Option.isNone(constitutions)
+      ? Effect.succeed(new Set())
+      : constitutions.value.get(threadId).pipe(
+          Effect.map((constitution) => new Set(roleEagerDevaToolkits(constitution.threadRole))),
+          // The deferred list is the safe default: a failed read costs a search, not a call.
+          Effect.catch((error) =>
+            Effect.logWarning("McpHttpServer.roleEagerToolkits unavailable", {
+              errorTag: error._tag,
+            }).pipe(Effect.as(new Set<DevaToolkitId>())),
+          ),
+        );
   // The checkout a thread works in, for Kioku scope. A worktree attach shows within seconds.
   const checkoutOfThread = yield* Cache.make({
     capacity: 1_000,
@@ -458,6 +492,11 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         ? undefined
         : (yield* mcpSessions.value.read(limited.thread.threadId))?.tools;
     const toolGroups = parseToolGroups(request.headers[McpInvocationContext.TOOL_GROUPS_HEADER]);
+    // Only a tool list reads the role: visibility and the reply's `_meta` are its only users.
+    const roleEagerToolkits =
+      limited.thread === undefined || !(yield* isToolsListRequest(request))
+        ? undefined
+        : yield* roleEagerToolkitsOf(limited.thread.threadId);
     return {
       ...limited,
       questionCursor:
@@ -476,6 +515,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         ? {}
         : { toolkitVisibility: sessionTools.toolkitVisibility }),
       ...(toolGroups === undefined ? {} : { toolGroups }),
+      ...(roleEagerToolkits === undefined || roleEagerToolkits.size === 0
+        ? {}
+        : { roleEagerToolkits }),
     };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
@@ -490,6 +532,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     return yield* httpEffect.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
       Effect.map(normalizeMcpHttpResponse),
+      Effect.map((response) => applyRoleEagerToolMeta(response, admitted.roleEagerToolkits)),
       Effect.map((response) => endWithSession(response, request, admitted.client)),
       Effect.map((response) =>
         linkExpiresAt === undefined
@@ -1416,13 +1459,17 @@ const layerDeferredListing = McpServer.visibility(
           return false;
         }
       }
+      // Codex's direct-only registration also carries the tools the thread's role lists up front.
+      const roleEager = isRoleEagerTool(target, scope?.roleEagerToolkits);
       if (
         providerSessionId !== undefined &&
         headers[MCP_DIRECT_TOOLS_HEADER]?.trim() === "1" &&
-        !CODEX_DIRECT_ONLY_T3_TOOL_SET.has(target)
+        !CODEX_DIRECT_ONLY_T3_TOOL_SET.has(target) &&
+        !roleEager
       ) {
         return false;
       }
+      if (roleEager) return true;
       if (toolkitVisibility !== undefined) {
         const toolkit = toolkitForDevaTool(target);
         if (toolkit !== undefined && toolkitVisibility[toolkit] === "eager") {
