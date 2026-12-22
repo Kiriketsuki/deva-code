@@ -30,20 +30,16 @@ export function ThreadConstitutionBadge({
     customRoles?.find((entry) => entry.id === summary?.customRoleId)?.name;
   const roleLabel = resolveThreadRoleLabel(role, m, customRoleName);
 
-  const pillLabel = hasRole ? roleLabel : hasDoc ? "THREAD.md" : gt`Constitution`;
-
   const tooltipLabel =
     hasRole && hasDoc
-      ? gt`Role: ${{ role: roleLabel }} · THREAD.md active · rev ${{ revision: String(revision) }}`
+      ? gt`Role: ${{ role: roleLabel }} · Instructions (THREAD.md) set · rev ${{ revision: String(revision) }}`
       : hasRole
         ? gt`Role: ${{ role: roleLabel }} · rev ${{ revision: String(revision) }}`
         : hasDoc
-          ? gt`THREAD.md active · rev ${{ revision: String(revision) }}`
-          : gt`Set thread role and THREAD.md constitution`;
+          ? gt`Instructions (THREAD.md) set · rev ${{ revision: String(revision) }}`
+          : gt`Set the role and Instructions (THREAD.md)`;
 
-  const ariaLabel = hasRole
-    ? gt`Thread constitution: ${{ role: roleLabel }}`
-    : gt`Thread constitution`;
+  const ariaLabel = hasRole ? gt`Constitution: ${{ role: roleLabel }}` : gt`Constitution`;
 
   return (
     <div className="shrink-0 [-webkit-app-region:no-drag]">
@@ -59,7 +55,10 @@ export function ThreadConstitutionBadge({
         label={tooltipLabel}
       >
         <ScrollTextIcon aria-hidden />
-        <span className="max-w-28 truncate">{pillLabel}</span>
+        <span className="shrink-0">{gt`Constitution`}</span>
+        {hasRole ? (
+          <span className="max-w-28 truncate text-muted-foreground">{roleLabel}</span>
+        ) : null}
         {hasDoc ? (
           <span
             aria-hidden
