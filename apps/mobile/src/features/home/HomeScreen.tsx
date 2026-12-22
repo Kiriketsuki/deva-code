@@ -87,9 +87,9 @@ import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import { showMoreOlderSettled } from "../../state/olderSettledShelf";
 import { useThreadRowLayout, useThreadSwipes } from "../threads/thread-row-layout";
+import { ThreadListGroupHeader } from "../threads/ThreadListGroupHeader";
 import {
   renderThreadListProjectFolderRow,
-  ThreadListGroupHeader,
   ThreadListPendingRow,
   ThreadListRow,
   ThreadListSettledShelfHeader,

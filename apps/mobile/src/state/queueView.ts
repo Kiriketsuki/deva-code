@@ -1,4 +1,8 @@
 import type { CoordinatorQueuesEnvironmentSnapshot } from "@deva/client-runtime/state/coordinator-queues";
+import {
+  groupQueueSnapshots,
+  type ThreadGroupMembership,
+} from "@deva/client-runtime/state/group-queues";
 import type {
   CoordinatorQueueSnapshot,
   EnvironmentId,
@@ -9,6 +13,10 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 export interface QueueView {
   readonly snapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>;
+  /** The same queries before the group filter, to tell a moved item from a closed one. */
+  readonly unfilteredSnapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>;
+  /** The hosts whose items this view may show. */
+  readonly listed: ReadonlyArray<EnvironmentId>;
   /** Environments that answered the query on screen. */
   readonly loaded: ReadonlySet<EnvironmentId>;
   /** Environments whose query on screen failed. */
@@ -18,9 +26,10 @@ export interface QueueView {
 type SnapshotAtom = Atom.Atom<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, unknown>>;
 type SnapshotOptions = { readonly includeResolved?: boolean };
 
-/** The queues of every listed host, or of one thread, for one setting of Show resolved. */
+/** The queues of every listed host, of one thread or of one group, for one setting of Show resolved. */
 export function createQueueViewAtom(input: {
   readonly listedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
+  readonly groupMembershipAtom: Atom.Atom<ThreadGroupMembership>;
   readonly globalSnapshotAtom: (
     environmentId: EnvironmentId,
     options?: SnapshotOptions,
@@ -32,8 +41,9 @@ export function createQueueViewAtom(input: {
   ) => SnapshotAtom;
 }) {
   const family = Atom.family((key: string) => {
-    const { thread, includeResolved } = JSON.parse(key) as {
+    const { thread, groupId, includeResolved } = JSON.parse(key) as {
       readonly thread: ScopedThreadRef | null;
+      readonly groupId: string | null;
       readonly includeResolved: boolean;
     };
     const query = (environmentId: EnvironmentId, resolved: boolean) => {
@@ -46,8 +56,10 @@ export function createQueueViewAtom(input: {
       const snapshots: CoordinatorQueuesEnvironmentSnapshot[] = [];
       const loaded = new Set<EnvironmentId>();
       const failed = new Set<EnvironmentId>();
-      for (const environmentId of get(input.listedEnvironmentIdsAtom)) {
-        if (thread && environmentId !== thread.environmentId) continue;
+      const listed = get(input.listedEnvironmentIdsAtom).filter(
+        (environmentId) => thread === null || environmentId === thread.environmentId,
+      );
+      for (const environmentId of listed) {
         const result = get(query(environmentId, includeResolved));
         if (AsyncResult.isFailure(result)) failed.add(environmentId);
         let snapshot = AsyncResult.getOrElse(result, () => null);
@@ -58,13 +70,27 @@ export function createQueueViewAtom(input: {
         }
         if (snapshot !== null) snapshots.push({ environmentId, snapshot });
       }
-      return { snapshots, loaded, failed };
+      return {
+        snapshots:
+          groupId === null
+            ? snapshots
+            : groupQueueSnapshots(snapshots, get(input.groupMembershipAtom), groupId),
+        unfilteredSnapshots: snapshots,
+        listed,
+        loaded,
+        failed,
+      };
     }).pipe(Atom.withLabel(`mobile-queue-view:${key}`));
   });
-  return (thread: ScopedThreadRef | null, includeResolved: boolean) =>
+  return (
+    thread: ScopedThreadRef | null,
+    includeResolved: boolean,
+    groupId: string | null = null,
+  ) =>
     family(
       JSON.stringify({
         thread: thread && { environmentId: thread.environmentId, threadId: thread.threadId },
+        groupId,
         includeResolved,
       }),
     );

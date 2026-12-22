@@ -14,6 +14,7 @@ import {
   type SupervisorConnectionState,
 } from "@deva/client-runtime/connection";
 import type { EnvironmentCatalogState } from "@deva/client-runtime/state/connections";
+import type { EnvironmentThreadShell } from "@deva/client-runtime/state/models";
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -109,18 +110,36 @@ vi.mock("../../components/ui/ScreenContent", () => ({
   ScreenContent: ({ children }: Children) => <div>{children}</div>,
 }));
 vi.mock("../../components/ui/SheetHeader", () => ({
-  SheetHeader: (props: { actions: { accessibilityLabel: string; onPress: () => void }[] }) =>
-    props.actions.map((action) => (
-      <button key="action" type="button" onClick={action.onPress}>
-        {action.accessibilityLabel}
-      </button>
-    )),
+  SheetHeader: (props: {
+    subtitle?: string;
+    onClose: () => void;
+    actions: { accessibilityLabel: string; onPress: () => void }[];
+  }) => (
+    <>
+      {props.subtitle ? <h1>{props.subtitle}</h1> : null}
+      <button type="button" aria-label="Back" onClick={props.onClose} />
+      {props.actions.map((action) => (
+        <button key="action" type="button" onClick={action.onPress}>
+          {action.accessibilityLabel}
+        </button>
+      ))}
+    </>
+  ),
 }));
 vi.mock("../../components/ui/Notice", () => ({
   Notice: ({ message }: { message: string }) => <p>{message}</p>,
 }));
 vi.mock("../../components/ui/EmptyState", () => ({
-  EmptyState: ({ title }: { title: string }) => <h2>{title}</h2>,
+  EmptyState: (props: { title: string; actionLabel?: string; onAction?: () => void }) => (
+    <>
+      <h2>{props.title}</h2>
+      {props.actionLabel ? (
+        <button type="button" onClick={props.onAction}>
+          {props.actionLabel}
+        </button>
+      ) : null}
+    </>
+  ),
 }));
 vi.mock("../../components/ui/Toast", () => ({
   Toast: (props: {
@@ -167,6 +186,7 @@ vi.mock("../../state/workspace", async () => {
 vi.mock("../../state/coordinatorQueues", async () => {
   const { createCoordinatorQueuesGlobalAtoms } =
     await import("@deva/client-runtime/state/coordinator-queues");
+  const { createGroupQueueAtoms } = await import("@deva/client-runtime/state/group-queues");
   const { createQueueViewAtom } = await import("../../state/queueView");
   const command = (run: unknown) => ({ run, permissionAtom: () => permission });
   type Options = { readonly includeResolved?: boolean };
@@ -178,13 +198,19 @@ vi.mock("../../state/coordinatorQueues", async () => {
     catalogValueAtom: Atom.make((get) => get(catalog)),
     connectionStateAtom: (id) => connection(id),
     serverConfigValueAtom: () =>
-      Atom.make({ environment: { alwaysOn: false } } as unknown as ServerConfig),
+      Atom.make((get) => ({ environment: { alwaysOn: get(alwaysOn) } }) as unknown as ServerConfig),
     globalSnapshotAtom,
+  });
+  const groupQueues = createGroupQueueAtoms({
+    threadShellsAtom: Atom.make((get) => get(groupThreads)),
+    snapshotsAtom: coordinatorQueuesGlobal.globalSnapshotsAtom,
   });
   return {
     coordinatorQueuesGlobal,
+    threadGroupNameAtom: groupQueues.groupNameAtom,
     queueViewAtom: createQueueViewAtom({
       listedEnvironmentIdsAtom: coordinatorQueuesGlobal.listedEnvironmentIdsAtom,
+      groupMembershipAtom: groupQueues.membershipAtom,
       globalSnapshotAtom,
       threadSnapshotAtom,
     }),
@@ -243,6 +269,20 @@ const queries = Atom.family((_key: string) =>
 );
 const query = (id: EnvironmentId, name: Query) => queries(`${id}:${name}`);
 const permission = Atom.make(true);
+const alwaysOn = Atom.make(false).pipe(Atom.keepAlive);
+const groupThreads = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([]).pipe(Atom.keepAlive);
+const groupThread = (id: string, group: { id: string; name: string } | null) =>
+  ({
+    id,
+    environmentId,
+    createdAt: updatedAt,
+    updatedAt,
+    archivedAt: null,
+    settledOverride: null,
+    delegatedFrom: null,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+    group,
+  }) as unknown as EnvironmentThreadShell;
 const updatedAt = "2026-12-18T10:00:00.000Z";
 const question = {
   id: "question",
@@ -946,4 +986,162 @@ it("keeps an answer and a resolved wait exclusive through close and reopen", asy
   expect(screen.button("Dismiss")?.disabled).toBe(true);
   await replyToAnswer(Effect.fail(down));
   expect(screen.button("Send answers")?.disabled).toBe(false);
+});
+
+const MOBILE = { id: "mobile", name: "Mobile" };
+const groupScreenFor = (section: "needs-you" | "waiting-for" | "made-decisions") => (
+  <QueuesScreen route={{ params: { section, group: MOBILE } } as never} />
+);
+const title = (screen: ReturnType<typeof setup>) =>
+  screen.container.querySelector("h1")?.textContent;
+
+it("lists only the items of one group, with and without resolved items", async () => {
+  const inGroup = { ...question, title: "In the group" };
+  const outside = {
+    ...question,
+    id: "outside",
+    threadId: ThreadId.make("outside"),
+    title: "Outside",
+  } as CoordinatorNeedsYouItem;
+  const resolved = { ...inGroup, id: "resolved", title: "Answered", status: "resolved" };
+  using screen = setup({
+    needsYou: [inGroup, outside, resolved as CoordinatorNeedsYouItem],
+    waits: [wait, { ...wait, id: "other-wait", threadId: outside.threadId } as CoordinatorWaitItem],
+  });
+  screen.registry.set(groupThreads, [
+    groupThread("thread", MOBILE),
+    groupThread("outside", { id: "web", name: "Web" }),
+  ]);
+  await screen.render(groupScreenFor("needs-you"));
+  expect(screen.container.querySelector("h1")?.textContent).toBe("Mobile");
+  expect(screen.button("Needs You, 1")).toBeDefined();
+  expect(screen.button("Waiting For, 1")).toBeDefined();
+  expect(screen.text()).toContain("In the group");
+  expect(screen.text()).not.toContain("Outside");
+  await screen.press("Show resolved");
+  expect(screen.text()).toContain("Answered");
+  expect(screen.text()).not.toContain("Outside");
+});
+
+it("keeps an override draft of a decision whose thread leaves the group", async () => {
+  using screen = setup({ decisions: [reversible, overridden({ id: "old" as never })] });
+  const moveThread = (group: typeof MOBILE) =>
+    act(async () =>
+      screen.registry.set(groupThreads, [
+        groupThread("thread", group),
+        groupThread("other", MOBILE),
+      ]),
+    );
+  await moveThread(MOBILE);
+  await screen.render(groupScreenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await typeInto(screen, "Optional override note", "Because");
+  await moveThread({ id: "web", name: "Web" });
+  // The decision is still active, so the screen does not turn to the history.
+  expect(screen.button("Show resolved")).toBeDefined();
+  expect(field(screen, "Optional override note")).toBeUndefined();
+  await screen.press("Show resolved");
+  await screen.press("Hide resolved");
+  await moveThread(MOBILE);
+  expect(field(screen, "Optional override note")).toBe("Because");
+  // An override from elsewhere still shows the decision with its new choice.
+  await act(async () => screen.publish({ decisions: [overridden()] }));
+  expect(screen.button("Hide resolved")).toBeDefined();
+  expect(field(screen, "Optional override note")).toBe("Because");
+});
+
+it("reports an undelivered override of a group and retries it on its own machine", async () => {
+  const failed = overridden({ overrideChoice: "Postgres", steerStatus: "failed" });
+  using screen = setup({ decisions: [reversible] });
+  screen.registry.set(groupThreads, [groupThread("thread", MOBILE)]);
+  mocks.override.mockReturnValue(
+    Effect.sync(() => {
+      screen.publish({ decisions: [failed] });
+      return { decision: failed };
+    }),
+  );
+  mocks.retry.mockReturnValue(Effect.succeed({ targetKind: "decision", decision: failed }));
+  await screen.render(groupScreenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await screen.press("Apply override & steer");
+  expect(screen.text()).toContain(UNDELIVERED);
+  expect(title(screen)).toBe("Mobile");
+  await screen.press("Retry steer");
+  expect(mocks.retry.mock.calls[0]?.[1]).toMatchObject({
+    environmentId,
+    input: { targetKind: "decision", id: "decision" },
+  });
+});
+
+const NOT_LISTED = "This group is not in your thread list now";
+const setGroup = (screen: ReturnType<typeof setup>, group: typeof MOBILE | null) =>
+  act(async () => screen.registry.set(groupThreads, [groupThread("thread", group)]));
+
+it("follows a rename, and clears the filter of a group that is not listed on request", async () => {
+  using screen = setup({ needsYou: [question] });
+  await setGroup(screen, MOBILE);
+  await screen.render(groupScreenFor("needs-you"));
+  await setGroup(screen, { ...MOBILE, name: "Phone" });
+  expect(title(screen)).toBe("Phone");
+  // The tag filter removes the thread. With Thread groups off, the thread reads as ungrouped.
+  for (const hidden of [[], [groupThread("thread", null)]]) {
+    await setGroup(screen, MOBILE);
+    await act(async () => screen.registry.set(groupThreads, hidden));
+    expect(screen.text()).toContain(NOT_LISTED);
+    expect(screen.text()).not.toContain("All clear");
+    expect(screen.text()).not.toContain("Colour?");
+  }
+  await screen.press("Show all items");
+  expect(screen.text()).toContain("Colour?");
+  expect(title(screen)).toBeUndefined();
+  expect(mocks.dispatch).not.toHaveBeenCalled();
+});
+
+it("keeps the edit of a decision when the last thread leaves the group", async () => {
+  using screen = setup({ decisions: [reversible] });
+  await setGroup(screen, MOBILE);
+  await screen.render(groupScreenFor("needs-you"));
+  await screen.press("Made Decisions, 1");
+  await screen.press("Override & steer");
+  await typeInto(screen, "New decision choice", "MariaDB");
+  await typeInto(screen, "Optional override note", "Because");
+  await setGroup(screen, null);
+  expect(screen.text()).toContain(NOT_LISTED);
+  await screen.press("Show all items");
+  expect(field(screen, "New decision choice")).toBe("MariaDB");
+  expect(field(screen, "Optional override note")).toBe("Because");
+  expect(screen.button("Show resolved")).toBeDefined();
+});
+
+it("does not claim all clear while a listed host has not answered", async () => {
+  using screen = setup(null);
+  // An always-on host stays in the list while it reconnects.
+  screen.registry.set(alwaysOn, true);
+  screen.registry.set(phase(otherEnvironmentId), "reconnecting");
+  screen.publish({});
+  await setGroup(screen, MOBILE);
+  await screen.render(groupScreenFor("needs-you"));
+  await act(async () => screen.registry.set(hosts, [environmentId, otherEnvironmentId]));
+  expect(screen.text()).toContain("Not connected");
+  expect(screen.text()).not.toContain("All clear");
+  await setGroup(screen, null);
+  expect(screen.text()).toContain("Not connected");
+  expect(screen.text()).not.toContain(NOT_LISTED);
+  await act(async () => screen.publish({}, otherEnvironmentId));
+  expect(screen.text()).toContain(NOT_LISTED);
+  await setGroup(screen, MOBILE);
+  expect(screen.text()).toContain("All clear");
+});
+
+it("keeps loading and offline apart from a group that is gone, and Back works", async () => {
+  using screen = setup(null);
+  screen.registry.set(groupThreads, []);
+  await screen.render(groupScreenFor("needs-you"));
+  expect(screen.text()).not.toContain(NOT_LISTED);
+  expect(screen.container.querySelector("i")?.textContent).toBe("spinner");
+  await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
+  expect(screen.text()).toContain("Not connected");
+  expect(screen.text()).not.toContain(NOT_LISTED);
+  await screen.press("Back");
+  expect(mocks.goBack).toHaveBeenCalledOnce();
 });
