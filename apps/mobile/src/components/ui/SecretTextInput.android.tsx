@@ -43,15 +43,21 @@ function nativeColor(value: string) {
  * offer logins above the keyboard. This field is a native EditText that reports no autofill type.
  * The frame matches AppTextInput's.
  */
-export function SecretTextInput({ onMount, secret = true, ...props }: SecretTextInputProps) {
+export function SecretTextInput({
+  onMount,
+  secret = true,
+  revealable = true,
+  ...props
+}: SecretTextInputProps) {
   const theme = useUniwindTheme();
   const surface = theme["--color-input"];
   const [revealed, setRevealed] = useState(false);
+  const canReveal = secret && revealable;
   return (
     <View
       className={cn(
         "min-h-13.5 flex-row items-center gap-1 rounded-2xl border border-input-border bg-input pl-3.5",
-        secret ? "pr-1.5" : "pr-3.5",
+        canReveal ? "pr-1.5" : "pr-3.5",
       )}
     >
       <NativeSecretInput
@@ -73,13 +79,13 @@ export function SecretTextInput({ onMount, secret = true, ...props }: SecretText
         cursorColor={nativeColor(flattenThemeColor(theme["--color-focus"], surface))}
         fontSize={FONT_SIZE}
         editable={props.editable}
-        revealed={!secret || revealed}
+        revealed={!secret || (canReveal && revealed)}
         returnKey={props.returnKeyType ?? "done"}
         onChangeText={(event) => props.onChangeText(event.nativeEvent.value)}
         onSubmit={(event) => props.onSubmitEditing(event.nativeEvent.value)}
         style={{ flex: 1, height: LINE_HEIGHT }}
       />
-      {secret ? (
+      {canReveal ? (
         <SecretRevealButton revealed={revealed} onPress={() => setRevealed(!revealed)} />
       ) : null}
     </View>

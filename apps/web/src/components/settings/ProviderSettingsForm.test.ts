@@ -5,14 +5,13 @@ import {
   SettingsSecretValue,
   TrimmedString,
 } from "@deva/contracts";
+import { reconcileRowsDraft, seedRowsDraft } from "@deva/client-runtime/rows-draft";
 import * as Schema from "effect/Schema";
 
 import { providerClients } from "./providerDriverMeta";
 import {
   deriveProviderSettingsFields,
   nextProviderConfigWithFieldValue,
-  reconcileRowsDraft,
-  seedRowsDraft,
   toCommandArgumentRows,
 } from "./ProviderSettingsForm";
 
