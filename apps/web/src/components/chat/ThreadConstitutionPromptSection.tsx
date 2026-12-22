@@ -61,7 +61,7 @@ export function ThreadConstitutionPromptSection({
     <section className="flex flex-col gap-2" data-constitution-prompt-section>
       <div className="flex items-center justify-between gap-2">
         <Label htmlFor="thread-constitution-prompt">
-          <T>Role prompt snapshot</T>
+          <T>Role prompt</T>
         </Label>
         <div className="flex items-center gap-1.5">
           <Badge size="sm" variant="outline">
@@ -86,7 +86,9 @@ export function ThreadConstitutionPromptSection({
       {pendingRolePrompt !== null ? (
         <>
           <p className="text-xs text-muted-foreground">
-            <T>Saving the new role replaces this snapshot with the role&apos;s default prompt:</T>
+            <T>
+              Saving the new role replaces this Role prompt with the role&apos;s default prompt:
+            </T>
           </p>
           <p
             data-pending-role-prompt
@@ -98,7 +100,7 @@ export function ThreadConstitutionPromptSection({
       ) : (
         <Textarea
           id="thread-constitution-prompt"
-          aria-label={gt`Role prompt snapshot`}
+          aria-label={gt`Role prompt`}
           rows={5}
           value={value}
           disabled={!canEdit || busy}
@@ -120,9 +122,7 @@ export function ThreadConstitutionPromptSection({
               <T>Sync the role prompt from its default?</T>
             </AlertDialogTitle>
             <AlertDialogDescription>
-              <T>
-                This replaces the thread&apos;s prompt snapshot. The next turn uses the new text.
-              </T>
+              <T>This replaces the thread&apos;s Role prompt. The next turn uses the new text.</T>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <div className="px-6">

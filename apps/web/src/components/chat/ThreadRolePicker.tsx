@@ -22,9 +22,7 @@ interface ThreadRoleCopy {
 const THREAD_ROLE_COPY: Readonly<Record<GovernanceRoleId, ThreadRoleCopy>> = {
   none: {
     label: msg({ context: "thread role preset, no role selected" })`None`,
-    description: msg(
-      "No governance role. The thread follows workspace and user instructions only.",
-    ),
+    description: msg("No role. The thread follows workspace and user instructions only."),
   },
   answerer: {
     label: msg("Answerer"),
@@ -150,7 +148,7 @@ export function ThreadRolePicker({
     m,
     selectedRole?.customRoleId === undefined ? customRoleName : selectedRole.name,
   );
-  const resolvedAriaLabel = ariaLabel ?? gt`Thread role`;
+  const resolvedAriaLabel = ariaLabel ?? gt`Role`;
   const triggerText = compactTriggerLabel
     ? value === "none" && customRoleId == null
       ? gt`Role: None`
