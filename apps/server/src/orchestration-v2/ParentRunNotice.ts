@@ -77,7 +77,7 @@ export const targetHasRunWork = (sql: SqlClient.SqlClient, threadId: ThreadId) =
   EXISTS (
     SELECT 1 FROM orchestration_v2_projection_runs
     WHERE thread_id = ${threadId}
-      AND (status IN ('preparing', 'starting', 'running')
+      AND (status IN ('preparing', 'starting', 'running', 'waiting')
         OR (status = 'queued' AND COALESCE(json_extract(payload_json, '$.queueHeld'), 0) = 0))
   )
 `;
