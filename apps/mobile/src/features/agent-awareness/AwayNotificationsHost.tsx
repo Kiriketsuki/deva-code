@@ -46,8 +46,8 @@ export function openAwayCard(data: Record<string, unknown>) {
 
 function AlertSubscription({ environmentId }: { environmentId: EnvironmentId }) {
   const m = useMessages();
-  useAtomSubscribe(away.alertsAtom(environmentId), (result) => {
-    if (result._tag !== "Success" || result.waiting) return;
+  useAtomSubscribe(away.alertsAtom(environmentId), (batch) => {
+    if (!batch) return;
     const present = async () => {
       if (!(await Notifications.getPermissionsAsync()).granted) return;
       if (Platform.OS === "android") await ensureAgentAlertChannel(m);
@@ -56,7 +56,7 @@ function AlertSubscription({ environmentId }: { environmentId: EnvironmentId }) 
           ? recentIosRelayKeys(await Notifications.getPresentedNotificationsAsync(), Date.now())
           : null;
       const now = Date.now();
-      const content = awayNotificationContent(environmentId, result.value, m, (path, kind) => {
+      const content = awayNotificationContent(environmentId, batch, m, (path, kind) => {
         if (AppState.currentState === "active" && isAgentThreadOnScreen(path)) return false;
         // Background APNs bypasses the foreground gate, even if the local batch arrives first.
         if (presented && kind !== "failure" && agentAwarenessNotificationsReady()) return false;

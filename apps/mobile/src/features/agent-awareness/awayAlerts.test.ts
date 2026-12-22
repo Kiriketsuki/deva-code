@@ -4,6 +4,10 @@ import {
   ThreadId,
   type AwayAlertItem,
 } from "@deva/contracts";
+import { liveAwayAlertsAtom } from "@deva/client-runtime/state/away-notifications";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { mSource } from "gt-react-native";
 import { describe, expect, it } from "vite-plus/test";
 import {
@@ -81,16 +85,32 @@ describe("away notifications", () => {
     expect(opened).toEqual(["/threads/env/owner%2F1", "request"]);
   });
 
-  it("deduplicates either arrival order across all threads but keeps later batches and other environments", () => {
+  it("deduplicates either arrival order across all threads but keeps later batches and other environments", async () => {
     const accept = createAlertGate();
     expect(relayAlertKind("Failed: Project")).toBe("failure");
     expect(relayAlertKind("Input: Project")).toBe("needs-you");
     expect(relayAlertKind("Approval: Project")).toBeNull();
     const batch = { items: [failure, request], emittedAt };
     expect(accept("/threads/env/job", "failure", "relay", 0)).toBe(true);
-    const content = awayNotificationContent(environment, batch, mSource, (path, kind) =>
-      accept(path, kind, "away", 5100),
+    const registry = AtomRegistry.make();
+    using stack = new DisposableStack();
+    stack.defer(() => registry.dispose());
+    const source = Atom.make(
+      Stream.fromEffect(Effect.promise(async () => batch)).pipe(Stream.concat(Stream.never)),
     );
+    const received = Promise.withResolvers<ReturnType<typeof awayNotificationContent>>();
+    stack.defer(
+      registry.subscribe(liveAwayAlertsAtom(environment, source), (value) => {
+        if (value)
+          received.resolve(
+            awayNotificationContent(environment, value, mSource, (path, kind) =>
+              accept(path, kind, "away", 5100),
+            ),
+          );
+      }),
+    );
+    const content = await received.promise;
+    expect(registry.get(source).waiting).toBe(true);
     expect(content).toMatchObject({ title: "Question", body: "Choose a plan" });
     expect(accept("/threads/env/owner%2F1", "failure", "relay", 5400)).toBe(true);
     expect(accept("/threads/env/owner%2F1", "needs-you", "relay", 5400)).toBe(false);
