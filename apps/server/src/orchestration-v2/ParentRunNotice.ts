@@ -19,16 +19,13 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { promptRefusalItemId } from "./PromptRefusal.ts";
 
 // A restart or a limit continuation runs the same request again under a new run ID.
 const MAX_CONTINUATION_HOPS = 16;
 
-/**
- * A message a parent sent with the MCP send tools. They stamp the envelope relation `parent`
- * only when the authenticated sender was the target's resolved parent at dispatch. A broadcast
- * carries `parent_broadcast`, so it never matches.
- */
-const parentSendSender = (
+// Only direct MCP sends carry a matching sender and a non-broadcast envelope.
+const directMessageSender = (
   message: Pick<
     OrchestrationV2ConversationMessage,
     "role" | "createdBy" | "creationSource" | "senderThreadId" | "envelope"
@@ -41,7 +38,7 @@ const parentSendSender = (
     message.creationSource !== "mcp" ||
     message.senderThreadId === undefined ||
     envelope?.origin !== "inter_thread" ||
-    envelope.relation !== "parent" ||
+    envelope.relation === "parent_broadcast" ||
     envelope.broadcastId !== undefined ||
     envelope.senderThreadId !== message.senderThreadId
   ) {
@@ -166,8 +163,13 @@ export const make = Effect.gen(function* () {
     const launchMessageId = firstRun[0]?.userMessageId ?? null;
     const senders = new Set<ThreadId>();
     for (const message of messages) {
-      if (message.id === launchMessageId) continue;
-      const sender = parentSendSender(message);
+      if (
+        message.id === launchMessageId ||
+        message.envelope?.origin !== "inter_thread" ||
+        message.envelope.relation !== "parent"
+      )
+        continue;
+      const sender = directMessageSender(message);
       if (sender !== null && sender !== sourceThread.id) senders.add(sender);
     }
     if (senders.size === 0) return [];
@@ -181,6 +183,34 @@ export const make = Effect.gen(function* () {
       }
     }
     return parents;
+  });
+
+  const refusedSend = Effect.fn("ParentRunNotice.refusedSend")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+  ) {
+    const item = yield* projections.getTurnItem({ threadId, itemId: promptRefusalItemId(runId) });
+    if (item?.type !== "error" || item.runId !== runId) return;
+    const run = yield* projections.getRun(threadId, runId);
+    // As in sendCompletionNotice, launches and delegated tasks own their notifications.
+    if (run?.userMessageId == null || run.ordinal === 1 || run.delegatedTaskId !== undefined)
+      return;
+    const source = yield* projections.findThread(threadId);
+    if (
+      source === null ||
+      isProviderNativeSubagentThread(source) ||
+      (yield* continuationPending(run))
+    )
+      return;
+    const message = (yield* projections.getMessagesById(threadId, [run.userMessageId])).get(
+      run.userMessageId,
+    );
+    if (message?.runId !== runId) return;
+    const sender = directMessageSender(message);
+    if (sender === null || sender === threadId) return;
+    const target = yield* projections.findThread(sender);
+    if (target?.archivedAt !== null || target.deletedAt !== null) return;
+    return { sender, reason: item.failure.message };
   });
 
   const threadDrained = Effect.fn("ParentRunNotice.threadDrained")(function* (threadId: ThreadId) {
@@ -281,5 +311,5 @@ export const make = Effect.gen(function* () {
     });
   });
 
-  return { noticeParents, drainedThreadWaits, openWaitTargets } as const;
+  return { noticeParents, refusedSend, drainedThreadWaits, openWaitTargets } as const;
 });

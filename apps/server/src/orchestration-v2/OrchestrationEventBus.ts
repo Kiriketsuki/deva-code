@@ -973,6 +973,12 @@ const make = Effect.gen(function* () {
       }
 
       const payloadJson = encodeBusEventJson(event);
+      const refusal =
+        event.type === "thread.failed"
+          ? yield* parentRunNotice
+              .refusedSend(event.sourceThreadId, event.runId)
+              .pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
 
       const planTarget = Effect.fnUntraced(function* (target: {
         readonly subscriptionId: string | null;
@@ -1013,7 +1019,10 @@ const make = Effect.gen(function* () {
           sourceThreadId,
           eventType: event.type,
           busEventId: event.busEventId,
-          payloadJson,
+          payloadJson:
+            event.type === "thread.failed" && refusal?.sender === target.subscriberThreadId
+              ? encodeBusEventJson({ ...event, reason: refusal.reason })
+              : payloadJson,
           status,
           suppressionReason,
           chainDepth,
@@ -1059,14 +1068,16 @@ const make = Effect.gen(function* () {
           sourceThread === null
             ? []
             : yield* parentRunNotice.noticeParents(sourceThread, endedRunId);
-        for (const noticeParentId of noticeParents) {
-          if (matchedSubscriberIds.has(noticeParentId) || hierarchyParentId === noticeParentId) {
+        const recipients = new Set(noticeParents);
+        if (refusal !== undefined) recipients.add(refusal.sender);
+        for (const recipientId of recipients) {
+          if (matchedSubscriberIds.has(recipientId) || hierarchyParentId === recipientId) {
             continue;
           }
           if (translated.repeat) {
             const prior = yield* sql`
               SELECT 1 FROM orchestration_v2_event_deliveries
-              WHERE subscriber_thread_id = ${noticeParentId} AND source_thread_id = ${sourceThreadId}
+              WHERE subscriber_thread_id = ${recipientId} AND source_thread_id = ${sourceThreadId}
                 AND event_type IN ('thread.failed', 'thread.run_completed')
                 AND json_extract(payload_json, '$.runId') = ${endedRunId}
               LIMIT 1
@@ -1075,8 +1086,8 @@ const make = Effect.gen(function* () {
           }
           yield* planTarget({
             subscriptionId: null,
-            subscriberThreadId: noticeParentId,
-            dedupeKey: `run-notice:${noticeParentId}:${sourceThreadId}:${endedRunId}`,
+            subscriberThreadId: recipientId,
+            dedupeKey: `run-notice:${recipientId}:${sourceThreadId}:${endedRunId}`,
             coalesceWindowMs: config.coalesceWindowMs,
             oneShot: false,
           });

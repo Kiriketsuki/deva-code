@@ -24,6 +24,8 @@ import {
   type ThreadPullRequestLink,
 } from "@deva/contracts";
 import * as DateTime from "effect/DateTime";
+import { makeProviderFailure } from "@deva/provider-core/server/failure";
+import { promptRefusalItemId } from "./PromptRefusal.ts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -1704,6 +1706,92 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
       ),
     );
   };
+
+  it.effect("leaves a refused launch to its existing failure callback", () =>
+    withBus(({ write, flush, wakes }) =>
+      Effect.gen(function* () {
+        yield* write(
+          turnItemUpdatedEvent("launch-error", {
+            ...runItem(launchRun, 2),
+            id: promptRefusalItemId(launchRun.id),
+            type: "error",
+            status: "failed",
+            title: "Provider error",
+            completedAt: at(2),
+            failure: makeProviderFailure({ message: "Launch refusal" }),
+          }),
+          ended(launchRun, 2, "failed"),
+        );
+        yield* flush;
+        assert.lengthOf(wakes(parentId), 1);
+        assert.notInclude(wakes(parentId)[0], "Launch refusal");
+      }),
+    ),
+  );
+
+  it.effect.each(["peer", "parent", "user", "after prompt", "repeat", "archived", "task"] as const)(
+    "routes a refused prompt for %s",
+    (scenario) =>
+      withBus(({ write, flush, wakes }) =>
+        Effect.gen(function* () {
+          yield* write(ended(launchRun, 2));
+          yield* flush;
+          const run = running(
+            "r2",
+            2,
+            3,
+            scenario === "task" ? { delegatedTaskId: NodeId.make("task") } : {},
+          );
+          const sender =
+            scenario === "parent" ? fromParent : ({ sender: peerId, relation: "peer" } as const);
+          const before = wakes(sender.sender).length;
+          if (scenario === "archived") {
+            yield* write({
+              id: EventId.make("archive-peer"),
+              type: "thread.archived",
+              threadId: peerId,
+              occurredAt: at(3),
+              payload: makeThread(peerId, baseTime, { archivedAt: at(3), updatedAt: at(3) }),
+            });
+          }
+          const end = ended(run, 4, "failed");
+          const reason = "The provider refused this request.";
+          const refusalId = promptRefusalItemId(run.id);
+          yield* write(
+            message("m-r2", run.id, 3, scenario === "user" ? undefined : sender),
+            started(run),
+            turnItemUpdatedEvent("failure", {
+              ...runItem(run, 4),
+              id: scenario === "after prompt" ? TurnItemId.make("ordinary-error") : refusalId,
+              type: "error",
+              status: "failed",
+              title: "Provider error",
+              completedAt: at(4),
+              failure: makeProviderFailure({ message: reason }),
+            }),
+            end,
+          );
+          yield* flush;
+          if (scenario === "repeat") {
+            yield* write({ ...end, id: EventId.make("repeat"), occurredAt: at(5) });
+            yield* flush;
+          }
+          const notices = wakes(sender.sender).slice(before);
+          if (
+            scenario === "user" ||
+            scenario === "after prompt" ||
+            scenario === "archived" ||
+            scenario === "task"
+          ) {
+            assert.deepEqual(notices, []);
+          } else {
+            assert.lengthOf(notices, 1);
+            assert.include(notices[0], "[thread.failed]");
+            assert.include(notices[0], reason);
+          }
+        }),
+      ),
+  );
 
   it.effect("wakes the parent when a later run that it sent ends", () =>
     withBus(({ write, flush, wakes, bus }) =>
