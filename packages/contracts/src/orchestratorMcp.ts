@@ -680,6 +680,10 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),
+  completionNotice: Schema.optional(Schema.Literals(["event", "task", "none"])).annotate({
+    description:
+      "How you hear that this run ended. event: one wake when it ends. task: the task's result wakes you. none: no wake, so read or wait on the thread.",
+  }),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
 

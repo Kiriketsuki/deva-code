@@ -1022,8 +1022,11 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
       const foreignProjectId = ProjectId.make("project-mcp-orchestrator-foreign");
       const foreignThreadId = ThreadId.make("thread-mcp-orchestrator-foreign");
       const parentBaseShell = makeShell({ threadId: parentThreadId, title: "Parent" });
-      const foreignShell = (threadId: ThreadId) =>
-        makeShell({ threadId, projectId: foreignProjectId, title: "Foreign" });
+      let foreignParentId: ThreadId | undefined;
+      const foreignShell = (threadId: ThreadId) => ({
+        ...makeShell({ threadId, projectId: foreignProjectId, title: "Foreign" }),
+        ...(foreignParentId === undefined ? {} : { hierarchyParentThreadId: foreignParentId }),
+      });
       const foreignProjection = (threadId: ThreadId) =>
         makeProjection(foreignShell(threadId), {
           runs: [],
@@ -1099,6 +1102,15 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           message: "hi",
         });
         expect(sent.threadId).toBe(foreignThreadId);
+        // Only the target's parent gets a notice when the run ends.
+        expect(sent.completionNotice).toBe("none");
+        foreignParentId = parentThreadId;
+        const toChild = yield* service.sendToThread(makeScope(), {
+          threadId: foreignThreadId,
+          message: "review",
+        });
+        expect(toChild.completionNotice).toBe("event");
+        foreignParentId = undefined;
 
         parentRuns = [];
         yield* service.readThread(makeScope(), { threadId: foreignThreadId });

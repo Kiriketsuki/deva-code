@@ -48,8 +48,10 @@ import {
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
 import * as EventSink from "./EventSink.ts";
+import * as CoordinatorQueueService from "./CoordinatorQueueService.ts";
 import * as HumanPresenceService from "./HumanPresenceService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ParentRunNotice from "./ParentRunNotice.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 const BUS_PROJECTION_NAME = "orchestration-event-bus";
@@ -350,6 +352,10 @@ const make = Effect.gen(function* () {
   const humanPresenceOption = yield* Effect.serviceOption(HumanPresenceService.HumanPresence);
   const config = yield* OrchestrationEventBusConfig;
   const dispatchLocks = yield* KeyedLock.makeRunner<ThreadId>();
+  const parentRunNotice = yield* ParentRunNotice.make;
+  const coordinatorQueue = yield* Effect.serviceOption(
+    CoordinatorQueueService.CoordinatorQueueService,
+  );
 
   let serviceScope: Scope.Scope | null = null;
   let streamActive = false;
@@ -781,6 +787,13 @@ const make = Effect.gen(function* () {
 
     const planned: Array<PlannedDelivery> = [];
     const oneShotFiredSubIds = new Set<string>();
+    // Each wait resolves in the same transaction that reserves its wake, if it has one.
+    const waitResolutions: Array<{
+      readonly waitId: string;
+      readonly summary: string;
+      readonly busEventId: string;
+      readonly wake: PlannedDelivery | null;
+    }> = [];
 
     for (const translated of items) {
       const { event, dedupeKey: eventDedupeKey } = translated;
@@ -859,7 +872,10 @@ const make = Effect.gen(function* () {
         readonly dedupeKey: string;
         readonly coalesceWindowMs: number;
         readonly oneShot: boolean;
+        /** A wait wake carries its own event, and commits only if its wait is still open. */
+        readonly waitWake?: Extract<OrchestrationBusEvent, { readonly type: "wait.resolved" }>;
       }) {
+        const targetEvent = target.waitWake ?? event;
         const chainDepth = yield* computeChainDepth(sourceThreadId);
         let status: "pending" | "suppressed" = "pending";
         let suppressionReason: EventDeliverySuppressionReason | null = null;
@@ -868,7 +884,7 @@ const make = Effect.gen(function* () {
         const echo =
           target.subscriptionId === null &&
           sourceThreadId !== null &&
-          (yield* isBroadcastEcho(sourceThreadId, event));
+          (yield* isBroadcastEcho(sourceThreadId, targetEvent));
         if (echo) {
           status = "suppressed";
           suppressionReason = "broadcast_echo";
@@ -884,24 +900,28 @@ const make = Effect.gen(function* () {
 
         const deliveryId = `dlv_${canonicalJsonDigest({ dedupeKey: target.dedupeKey })}`;
         const availableAt = isoFromMillis(nowMs + Math.max(0, target.coalesceWindowMs));
-        planned.push({
+        const delivery: PlannedDelivery = {
           deliveryId,
           dedupeKey: target.dedupeKey,
           subscriptionId: target.subscriptionId,
           subscriberThreadId: target.subscriberThreadId,
           sourceThreadId,
-          eventType: event.type,
-          busEventId: event.busEventId,
-          payloadJson,
+          eventType: targetEvent.type,
+          busEventId: targetEvent.busEventId,
+          payloadJson:
+            target.waitWake === undefined ? payloadJson : encodeBusEventJson(target.waitWake),
           status,
           suppressionReason,
           chainDepth,
           coalesceWindowMs: target.coalesceWindowMs,
           availableAt,
-        });
+        };
+        if (target.waitWake !== undefined) return delivery;
+        planned.push(delivery);
         if (target.oneShot && target.subscriptionId !== null) {
           oneShotFiredSubIds.add(target.subscriptionId);
         }
+        return delivery;
       });
 
       for (const sub of matchedSubs) {
@@ -923,9 +943,76 @@ const make = Effect.gen(function* () {
           oneShot: false,
         });
       }
+
+      const endedRunId =
+        event.type === "thread.run_completed" || event.type === "thread.failed"
+          ? event.runId
+          : undefined;
+      if (endedRunId !== undefined && sourceThreadId !== null) {
+        const sourceThread = yield* projections
+          .findThread(sourceThreadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        // A parent that sent this run's work gets one notice for it, unless a subscription or the
+        // failure callback already reaches it. The key names subscriber, child and run.
+        const noticeParents =
+          sourceThread === null
+            ? []
+            : yield* parentRunNotice.noticeParents(sourceThread, endedRunId);
+        for (const noticeParentId of noticeParents) {
+          if (matchedSubscriberIds.has(noticeParentId) || hierarchyParentId === noticeParentId) {
+            continue;
+          }
+          yield* planTarget({
+            subscriptionId: null,
+            subscriberThreadId: noticeParentId,
+            dedupeKey: `run-notice:${noticeParentId}:${sourceThreadId}:${endedRunId}`,
+            coalesceWindowMs: config.coalesceWindowMs,
+            oneShot: false,
+          });
+        }
+
+        const waits = yield* parentRunNotice.drainedThreadWaits(sourceThreadId, event.occurredAt);
+        const notified = new Set(
+          planned
+            .filter((item) => item.busEventId === event.busEventId && item.status === "pending")
+            .map((item) => item.subscriberThreadId),
+        );
+        for (const wait of waits) {
+          const summary = `Thread ${sourceThreadId} has no run, queued work or background work left after run ${endedRunId}.`;
+          // An owner that gets this run's notice needs no second wake for the same end.
+          const wake =
+            wait.wakeOnResolve && !notified.has(wait.ownerThreadId)
+              ? yield* planTarget({
+                  subscriptionId: null,
+                  subscriberThreadId: wait.ownerThreadId,
+                  dedupeKey: `wait-wake:${wait.waitId}`,
+                  coalesceWindowMs: config.coalesceWindowMs,
+                  oneShot: false,
+                  waitWake: {
+                    type: "wait.resolved",
+                    busEventId: `${event.busEventId}:wait:${wait.waitId}`,
+                    occurredAt: event.occurredAt,
+                    ...(event.projectId === undefined ? {} : { projectId: event.projectId }),
+                    sourceThreadId,
+                    subscriberThreadId: wait.ownerThreadId,
+                    waitId: wait.waitId,
+                    resolution: "resolved",
+                    summary,
+                  },
+                })
+              : null;
+          waitResolutions.push({
+            waitId: wait.waitId,
+            summary,
+            busEventId: event.busEventId,
+            wake,
+          });
+        }
+      }
     }
 
     const toSchedule = new Map<ThreadId, number>();
+    let waitsResolved = false;
 
     yield* sql.withTransaction(
       Effect.gen(function* () {
@@ -936,7 +1023,26 @@ const make = Effect.gen(function* () {
             WHERE subscription_id = ${expiredId} AND status = 'active'
           `;
         }
-        for (const item of planned) {
+        const deliveries = [...planned];
+        for (const resolution of waitResolutions) {
+          // A wait its owner resolved in the meantime keeps that answer and gets no wake.
+          const resolved = yield* sql`
+            UPDATE coordinator_wait_items
+            SET status = 'resolved',
+              resolution_summary = COALESCE(resolution_summary, ${resolution.summary}),
+              resolved_by_event_id = ${resolution.busEventId},
+              wake_status = ${resolution.wake?.status === "pending" ? "sent" : "skipped"},
+              wake_error = NULL,
+              updated_at = ${nowIso},
+              resolved_at = ${nowIso}
+            WHERE item_id = ${resolution.waitId} AND status = 'open'
+            RETURNING item_id
+          `;
+          if (resolved.length === 0) continue;
+          waitsResolved = true;
+          if (resolution.wake !== null) deliveries.push(resolution.wake);
+        }
+        for (const item of deliveries) {
           const existing = yield* sql<{ readonly delivery_id: string }>`
             SELECT delivery_id
             FROM orchestration_v2_event_deliveries
@@ -1022,6 +1128,9 @@ const make = Effect.gen(function* () {
       }),
     );
 
+    if (waitsResolved && Option.isSome(coordinatorQueue)) {
+      yield* coordinatorQueue.value.notifyWaitsChanged;
+    }
     for (const [subscriberThreadId, windowMs] of toSchedule) {
       yield* scheduleSubscriberFlush(subscriberThreadId, windowMs);
     }

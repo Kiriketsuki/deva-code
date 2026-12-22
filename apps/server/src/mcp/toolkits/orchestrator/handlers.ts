@@ -248,7 +248,12 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const remote = yield* RemoteDelegation.RemoteDelegation;
-        return yield* remote.followUp(scope, environmentId, input, sent);
+        const followed = yield* remote.followUp(scope, environmentId, input, sent);
+        // The thread there has no parent there, so only a task here can report that it ended.
+        return {
+          ...followed,
+          completionNotice: followed.taskId === undefined ? ("none" as const) : ("task" as const),
+        };
       }),
   ),
   deva_thread_wait: McpToolAccess.reads((input) =>

@@ -432,7 +432,9 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
 );
 
 const layerOrchestrationEventBusProvided = OrchestrationEventBus.layer.pipe(
-  Layer.provide(Layer.mergeAll(layerEventSink, layerOrchestratorProvided)),
+  Layer.provide(
+    Layer.mergeAll(layerEventSink, layerOrchestratorProvided, layerCoordinatorQueueProvided),
+  ),
 );
 
 const layerGovernanceInfra = Layer.mergeAll(
