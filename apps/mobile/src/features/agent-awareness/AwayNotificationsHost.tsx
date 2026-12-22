@@ -301,7 +301,7 @@ function RequestCard({
           environmentId={environmentId}
           threadId={item.threadId}
           requestId={item.id}
-          inSheet
+          sheetSummary={item.summary}
           maxHeight={380}
           onInputFocusChange={() => {}}
         />

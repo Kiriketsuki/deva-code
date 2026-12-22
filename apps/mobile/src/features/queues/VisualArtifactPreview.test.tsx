@@ -8,6 +8,7 @@ import {
   type CoordinatorVisualArtifact,
 } from "@deva/contracts";
 import { RegistryContext } from "@effect/atom-react";
+import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { NavigationContext } from "@react-navigation/native";
 import { act, type ComponentProps, type ReactNode } from "react";
@@ -24,6 +25,7 @@ type WebViewProps = Record<string, unknown> & {
 const harness = vi.hoisted(() => ({
   webView: null as unknown,
   image: null as unknown,
+  send: vi.fn(),
   viewer: vi.fn(),
   requests: vi.fn(),
   refresh: vi.fn(),
@@ -214,7 +216,7 @@ vi.mock("../../state/coordinatorQueues", () => {
     coordinatorQueuesEnvironment: {
       globalSnapshotAtom: () => snapshot,
       threadSnapshotAtom: () => snapshot,
-      answerNeedsYouBatch: command,
+      answerNeedsYouBatch: { ...command, run: harness.send },
       retrySteer: command,
       dismissNeedsYou: command,
       resolveNeedsYou: command,
@@ -249,9 +251,11 @@ const noIds = Atom.make<ReadonlyArray<EnvironmentId>>([]);
 const selectedDigest = Atom.make<string | null>(null).pipe(Atom.keepAlive);
 const pendingDigests = Atom.make<ReadonlyArray<object>>([]).pipe(Atom.keepAlive);
 const assetUrl = Atom.make<string | null>("https://host/first").pipe(Atom.keepAlive);
-const snapshot = Atom.make(
-  AsyncResult.success<{ needsYou: ReadonlyArray<CoordinatorNeedsYouItem> }>({ needsYou: [] }),
-).pipe(Atom.keepAlive);
+const snapshot = Atom.make<
+  AsyncResult.AsyncResult<{ needsYou: ReadonlyArray<CoordinatorNeedsYouItem> }>
+>(AsyncResult.success<{ needsYou: ReadonlyArray<CoordinatorNeedsYouItem> }>({ needsYou: [] })).pipe(
+  Atom.keepAlive,
+);
 
 const PAGE =
   '<!doctype html><head><style id="t3-theme">:root{--background:#fff}</style></head><p>Row</p>';
@@ -858,8 +862,8 @@ it.each([picture, mock, diff])(
   },
 );
 
-it("loads nothing in the digest sheet until the user asks for it", async () => {
-  using screen = setup();
+function selectDigest(needsYou: CoordinatorNeedsYouItem[]) {
+  registry.set(selectedDigest, "digest");
   registry.set(pendingDigests, [
     {
       key: "digest",
@@ -874,7 +878,7 @@ it("loads nothing in the digest sheet until the user asks for it", async () => {
           {
             key: "group",
             name: "Group",
-            needsYou: [awayItem(picture, "one"), awayItem(mock, "two")],
+            needsYou,
             decisions: [],
             readyForReview: [],
             blockedOrFailed: [],
@@ -883,11 +887,79 @@ it("loads nothing in the digest sheet until the user asks for it", async () => {
       } as unknown as AwayDigest,
     },
   ]);
-  registry.set(
-    snapshot,
-    AsyncResult.success({ needsYou: [awayItem(picture, "one"), awayItem(mock, "two")] }),
-  );
-  registry.set(selectedDigest, "digest");
+}
+
+it.each(["missing", "loading", "answered elsewhere", "folded", "sent", "same prompt"])(
+  "shows the digest summary once when %s",
+  async (state) => {
+    using screen = setup();
+    const summary = "Choose a layout";
+    const base = awayItem(picture);
+    const item = {
+      ...base,
+      summary,
+      questions: base.questions!.map((question) => ({
+        ...question,
+        prompt: state === "same prompt" ? summary : "Which layout?",
+      })),
+    };
+    selectDigest([item]);
+    registry.set(
+      snapshot,
+      state === "loading"
+        ? AsyncResult.initial()
+        : AsyncResult.success({ needsYou: state === "missing" ? [] : [item] }),
+    );
+    await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+    const once = () => expect(screen.text().split(summary)).toHaveLength(2);
+    const resolved = {
+      ...item,
+      status: "resolved" as const,
+      steerStatus: "sent" as const,
+      steerDelivery: "steered" as const,
+    };
+    if (state === "folded" || state === "same prompt") {
+      once();
+      const toggle = [...screen.container.querySelectorAll("button")].find((button) =>
+        button.textContent?.startsWith("Questions"),
+      );
+      await act(async () => toggle!.click());
+      expect(screen.button("A")).toBeUndefined();
+    }
+    if (state === "answered elsewhere" || state === "sent") {
+      once();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        if (state === "sent") {
+          harness.send.mockReturnValueOnce(Effect.succeed({ items: [resolved], decisions: [] }));
+          await screen.press("A");
+          await screen.press("Send answers");
+        }
+        await act(async () => {
+          registry.set(snapshot, AsyncResult.success({ needsYou: [resolved] }));
+        });
+        expect(screen.button("A")).toBeUndefined();
+        if (state === "sent") {
+          expect(screen.text()).toContain("Answers sent");
+          once();
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(4500);
+          });
+          expect(screen.text()).not.toContain("Answers sent");
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+    once();
+  },
+);
+
+it("loads nothing in the digest sheet until the user asks for it", async () => {
+  using screen = setup();
+  const needsYou = [awayItem(picture, "one"), awayItem(mock, "two")];
+  selectDigest(needsYou);
+  registry.set(snapshot, AsyncResult.success({ needsYou }));
   await screen.render(<AwayNotificationsHost navigate={() => {}} />);
   expect(harness.requests).not.toHaveBeenCalled();
   expect(screen.container.querySelector("iframe")).toBeNull();

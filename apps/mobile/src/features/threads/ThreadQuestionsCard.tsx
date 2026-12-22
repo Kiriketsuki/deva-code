@@ -158,7 +158,7 @@ export function SheetSummary({ summary }: { summary: string }) {
 
 export function ThreadQuestionsCard(
   props: ScopedThreadRef & {
-    inSheet?: boolean;
+    sheetSummary?: string;
     requestId?: CoordinatorNeedsYouId;
     /** The one item to show, from a list that already holds it. Replaces `requestId`. */
     item?: CoordinatorNeedsYouItem;
@@ -186,7 +186,8 @@ export function ThreadQuestionsCard(
     canDismiss,
     canRetry,
   } = useThreadQuestions(props);
-  if (!page && !receipt) return null;
+  const sheetSummary = props.sheetSummary ? <SheetSummary summary={props.sheetSummary} /> : null;
+  if (!page && !receipt) return sheetSummary;
   const progress = gt`${{ current: index + 1 }} of ${{ count }}`;
   const feedback = (
     <>
@@ -214,8 +215,9 @@ export function ThreadQuestionsCard(
   return (
     <View
       className="mx-3 mb-1 overflow-hidden rounded-[20px] border border-border bg-card-alt px-3"
-      style={{ maxHeight: props.maxHeight }}
+      style={{ maxHeight: sheetSummary && (!page || collapsed) ? undefined : props.maxHeight }}
     >
+      {!page || collapsed ? sheetSummary : null}
       {!page || collapsed ? feedback : null}
       {page ? (
         <Pressable
@@ -277,14 +279,14 @@ export function ThreadQuestionsCard(
                 <Text textRole="footnote" className="text-primary-text">{gt`Updated`}</Text>
               ) : null}
             </View>
-            {page.item.summary && page.item.summary !== page.question.prompt ? (
-              props.inSheet ? (
-                <SheetSummary key={page.item.id} summary={page.item.summary} />
-              ) : (
-                <Text textRole="footnote" className="text-foreground-secondary">
-                  {page.item.summary}
-                </Text>
-              )
+            {props.sheetSummary !== undefined ? (
+              props.sheetSummary !== page.question.prompt ? (
+                sheetSummary
+              ) : null
+            ) : page.item.summary && page.item.summary !== page.question.prompt ? (
+              <Text textRole="footnote" className="text-foreground-secondary">
+                {page.item.summary}
+              </Text>
             ) : null}
             <View className="flex-row flex-wrap gap-1.5">
               {page.question.options.map((option) => {
