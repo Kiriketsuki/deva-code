@@ -212,6 +212,35 @@ describe("group queues", () => {
       expect(counts([stale, shell("c", under()), shell("p", P), shell("q", Q)])).toEqual([0, 0, 1]);
     });
 
+    it("updates the parent when the first row wakes without a shell update", () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(Date.parse("2026-12-01T00:00:00.000Z"));
+        using registry = disposable(AtomRegistry.make());
+        const waking = shell("a", under("p"), {
+          snoozedAt: "2026-11-30T23:59:00.000Z",
+          snoozedUntil: "2026-12-01T00:00:01.000Z",
+          activeOrderKey: "a0",
+        });
+        const threads = order([
+          waking,
+          shell("c", under("q"), { activeOrderKey: "a1" }),
+          shell("p", P),
+          shell("q", Q),
+        ]);
+        const { countsAtom } = createGroupQueueAtoms({
+          threadShellsAtom: Atom.make(threads),
+          snapshotsAtom: Atom.make(cards),
+        });
+        registry.value.mount(countsAtom("p"));
+        expect(registry.value.get(countsAtom("p")).openNeedsYou).toBe(0);
+        vi.advanceTimersByTime(1000);
+        expect(registry.value.get(countsAtom("p")).openNeedsYou).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("prefers an Active row to a Snoozed one", () => {
       const snoozed = shell("later", under("p"), {
         environmentId: LAPTOP,
