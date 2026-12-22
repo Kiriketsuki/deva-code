@@ -181,6 +181,13 @@ export function MoneyBudgetForm({
       </SettingsSection>
       {failed ? <Notice tone="danger" message={gt`Could not update money settings.`} /> : null}
       <View className="gap-2">
+        {offline ? (
+          <Text textRole="footnote" className="px-4 text-foreground-muted">
+            {gt`Reconnect to save this budget.`}
+          </Text>
+        ) : attempted && Object.values(issues).some(Boolean) ? (
+          <FieldError message={gt`Complete the marked fields to save.`} />
+        ) : null}
         <Button
           tone="primary"
           fullWidth

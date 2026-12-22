@@ -348,6 +348,8 @@ describe("machine screen", () => {
     await type("Limit in USD", "5");
     await press("Save budget");
     expect(container.textContent).toContain("Select a target.");
+    // The marked field can be off screen, so the reason is also beside Save.
+    expect(container.textContent).toContain("Complete the marked fields to save.");
     await press("Enter an ID");
     await type("Target ID", "project-9");
     await press("Save budget");
@@ -511,6 +513,7 @@ describe("machine screen reviews", () => {
     expect(container.textContent).toContain("Not connected to Machine A.");
     expect(container.textContent).toContain("Total | $5.00");
     expect(button("Save budget")?.disabled).toBe(true);
+    expect(container.textContent).toContain("Reconnect to save this budget.");
     await live(() => {
       mocks.writable = true;
     });
