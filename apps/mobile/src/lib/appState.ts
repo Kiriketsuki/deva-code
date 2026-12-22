@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { AccessibilityInfo, AppState } from "react-native";
+import { AccessibilityInfo, AppState, Platform } from "react-native";
 
 type Listener = () => void;
 
@@ -22,6 +22,12 @@ export function subscribeAppActive(onActive: Listener): () => void {
 
 export function useAppActive(): boolean {
   return useSyncExternalStore(subscribeAppState, isAppActive);
+}
+
+// The Android background alert service keeps JS timers active even when a screen is hidden.
+export function useScreenPollingEnabled(): boolean {
+  const active = useAppActive();
+  return Platform.OS !== "android" || active;
 }
 
 function isAppForeground(): boolean {

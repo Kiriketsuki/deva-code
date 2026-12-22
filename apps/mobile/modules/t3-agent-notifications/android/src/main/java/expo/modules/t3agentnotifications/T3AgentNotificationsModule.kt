@@ -4,12 +4,24 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import expo.modules.kotlin.Promise
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 class T3AgentNotificationsModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("T3AgentNotifications")
+
+    AsyncFunction("startBackgroundAlerts") { channel: String, title: String, promise: Promise ->
+      BackgroundAlertsService.start(appContext.reactContext, channel, title, promise)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("stopBackgroundAlerts") {
+      BackgroundAlertsService.stop()
+    }.runOnQueue(Queues.MAIN)
+
+    Function("backgroundAlertsRunning") { BackgroundAlertsService.running }
 
     Function("configure") {
         deviceId: String,
