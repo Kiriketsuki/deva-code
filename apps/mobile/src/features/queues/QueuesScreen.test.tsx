@@ -198,7 +198,7 @@ vi.mock("../../state/coordinatorQueues", async () => {
     catalogValueAtom: Atom.make((get) => get(catalog)),
     connectionStateAtom: (id) => connection(id),
     serverConfigValueAtom: () =>
-      Atom.make({ environment: { alwaysOn: false } } as unknown as ServerConfig),
+      Atom.make((get) => ({ environment: { alwaysOn: get(alwaysOn) } }) as unknown as ServerConfig),
     globalSnapshotAtom,
   });
   const groupQueues = createGroupQueueAtoms({
@@ -269,6 +269,7 @@ const queries = Atom.family((_key: string) =>
 );
 const query = (id: EnvironmentId, name: Query) => queries(`${id}:${name}`);
 const permission = Atom.make(true);
+const alwaysOn = Atom.make(false).pipe(Atom.keepAlive);
 const groupThreads = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([]).pipe(Atom.keepAlive);
 const groupThread = (id: string, group: { id: string; name: string } | null) =>
   ({
@@ -1072,36 +1073,75 @@ it("reports an undelivered override of a group and retries it on its own machine
   });
 });
 
-it("follows a rename and names a group that is gone, with a way to all items", async () => {
+const NOT_LISTED = "This group is not in your thread list now";
+const setGroup = (screen: ReturnType<typeof setup>, group: typeof MOBILE | null) =>
+  act(async () => screen.registry.set(groupThreads, [groupThread("thread", group)]));
+
+it("follows a rename, and clears the filter of a group that is not listed on request", async () => {
   using screen = setup({ needsYou: [question] });
-  const setGroup = (group: typeof MOBILE | null) =>
-    act(async () => screen.registry.set(groupThreads, [groupThread("thread", group)]));
-  await setGroup(MOBILE);
+  await setGroup(screen, MOBILE);
   await screen.render(groupScreenFor("needs-you"));
-  await setGroup({ ...MOBILE, name: "Phone" });
+  await setGroup(screen, { ...MOBILE, name: "Phone" });
   expect(title(screen)).toBe("Phone");
-  await setGroup(null);
-  expect(screen.text()).toContain("This group no longer exists");
-  expect(screen.text()).not.toContain("All clear");
-  expect(screen.text()).not.toContain("Colour?");
-  expect(title(screen)).toBeUndefined();
+  // The tag filter removes the thread. With Thread groups off, the thread reads as ungrouped.
+  for (const hidden of [[], [groupThread("thread", null)]]) {
+    await setGroup(screen, MOBILE);
+    await act(async () => screen.registry.set(groupThreads, hidden));
+    expect(screen.text()).toContain(NOT_LISTED);
+    expect(screen.text()).not.toContain("All clear");
+    expect(screen.text()).not.toContain("Colour?");
+  }
   await screen.press("Show all items");
-  expect(mocks.dispatch).toHaveBeenCalledWith({
-    type: "REPLACE",
-    name: "CoordinatorQueues",
-    params: { section: "needs-you" },
-  });
+  expect(screen.text()).toContain("Colour?");
+  expect(title(screen)).toBeUndefined();
+  expect(mocks.dispatch).not.toHaveBeenCalled();
+});
+
+it("keeps the edit of a decision when the last thread leaves the group", async () => {
+  using screen = setup({ decisions: [reversible] });
+  await setGroup(screen, MOBILE);
+  await screen.render(groupScreenFor("needs-you"));
+  await screen.press("Made Decisions, 1");
+  await screen.press("Override & steer");
+  await typeInto(screen, "New decision choice", "MariaDB");
+  await typeInto(screen, "Optional override note", "Because");
+  await setGroup(screen, null);
+  expect(screen.text()).toContain(NOT_LISTED);
+  await screen.press("Show all items");
+  expect(field(screen, "New decision choice")).toBe("MariaDB");
+  expect(field(screen, "Optional override note")).toBe("Because");
+  expect(screen.button("Show resolved")).toBeDefined();
+});
+
+it("does not claim all clear while a listed host has not answered", async () => {
+  using screen = setup(null);
+  // An always-on host stays in the list while it reconnects.
+  screen.registry.set(alwaysOn, true);
+  screen.registry.set(phase(otherEnvironmentId), "reconnecting");
+  screen.publish({});
+  await setGroup(screen, MOBILE);
+  await screen.render(groupScreenFor("needs-you"));
+  await act(async () => screen.registry.set(hosts, [environmentId, otherEnvironmentId]));
+  expect(screen.text()).toContain("Not connected");
+  expect(screen.text()).not.toContain("All clear");
+  await setGroup(screen, null);
+  expect(screen.text()).toContain("Not connected");
+  expect(screen.text()).not.toContain(NOT_LISTED);
+  await act(async () => screen.publish({}, otherEnvironmentId));
+  expect(screen.text()).toContain(NOT_LISTED);
+  await setGroup(screen, MOBILE);
+  expect(screen.text()).toContain("All clear");
 });
 
 it("keeps loading and offline apart from a group that is gone, and Back works", async () => {
   using screen = setup(null);
   screen.registry.set(groupThreads, []);
   await screen.render(groupScreenFor("needs-you"));
-  expect(screen.text()).not.toContain("This group no longer exists");
+  expect(screen.text()).not.toContain(NOT_LISTED);
   expect(screen.container.querySelector("i")?.textContent).toBe("spinner");
   await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
   expect(screen.text()).toContain("Not connected");
-  expect(screen.text()).not.toContain("This group no longer exists");
+  expect(screen.text()).not.toContain(NOT_LISTED);
   await screen.press("Back");
   expect(mocks.goBack).toHaveBeenCalledOnce();
 });

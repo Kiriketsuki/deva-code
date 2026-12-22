@@ -3723,6 +3723,8 @@
   "7d4bdb3939a1d169": "Could not load the queues",
   "fc0edc1e49a3d6be": "The environment did not return its items. Close this screen and try again.",
   "bdb4d2da7a8fe7cc": "Items appear here when an environment connects.",
+  "710401e8f8038035": "This group is not in your thread list now",
+  "a4663f34ad95eae3": "Items of its threads can still be open. The list of all items shows them.",
   "0b8ebb2d7116b139": "All clear",
   "e9884e9aadd1982d": "No decision requests have been recorded yet.",
   "a4416c3e1d78151c": "No decisions are waiting for your input right now.",
@@ -3742,8 +3744,6 @@
     ". Some items can be missing or out of date."
   ],
   "a872f5560f921b55": ["Could not load every item from ", ["environments"], "."],
-  "36320ca7126620ac": "This group no longer exists",
-  "1ba7a029a4753983": "Its threads left the group or are archived. The list of all items shows what is still open.",
   "1d0fb99c6eeda3f8": "Show all items",
   "e2b3347023429f96": "Saved, but the agent did not get it",
   "d3159f9a2ab17497": "Wake retried",

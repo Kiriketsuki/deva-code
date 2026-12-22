@@ -15,6 +15,8 @@ export interface QueueView {
   readonly snapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>;
   /** The same queries before the group filter, to tell a moved item from a closed one. */
   readonly unfilteredSnapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>;
+  /** The hosts whose items this view may show. */
+  readonly listed: ReadonlyArray<EnvironmentId>;
   /** Environments that answered the query on screen. */
   readonly loaded: ReadonlySet<EnvironmentId>;
   /** Environments whose query on screen failed. */
@@ -54,8 +56,10 @@ export function createQueueViewAtom(input: {
       const snapshots: CoordinatorQueuesEnvironmentSnapshot[] = [];
       const loaded = new Set<EnvironmentId>();
       const failed = new Set<EnvironmentId>();
-      for (const environmentId of get(input.listedEnvironmentIdsAtom)) {
-        if (thread && environmentId !== thread.environmentId) continue;
+      const listed = get(input.listedEnvironmentIdsAtom).filter(
+        (environmentId) => thread === null || environmentId === thread.environmentId,
+      );
+      for (const environmentId of listed) {
         const result = get(query(environmentId, includeResolved));
         if (AsyncResult.isFailure(result)) failed.add(environmentId);
         let snapshot = AsyncResult.getOrElse(result, () => null);
@@ -72,6 +76,7 @@ export function createQueueViewAtom(input: {
             ? snapshots
             : groupQueueSnapshots(snapshots, get(input.groupMembershipAtom), groupId),
         unfilteredSnapshots: snapshots,
+        listed,
         loaded,
         failed,
       };

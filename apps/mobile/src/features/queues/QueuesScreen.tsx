@@ -37,6 +37,7 @@ import { QueueCountBadge } from "./QueueControls";
 import { QueueNoticeProvider } from "./queueNotice";
 import {
   disconnectedQueueLabels,
+  emptyGroupQueueState,
   emptyQueueState,
   failedQueueLabels,
   settleDraft,
@@ -133,7 +134,8 @@ function SectionTab(props: {
 }
 
 function EmptyQueue(props: {
-  readonly state: EmptyQueueState;
+  readonly state: EmptyQueueState | "not-listed";
+  readonly onShowAll: () => void;
   readonly section: CoordinatorQueuesTab;
   readonly showResolved: boolean;
 }) {
@@ -164,6 +166,17 @@ function EmptyQueue(props: {
         variant="plain"
         title={gt`Not connected`}
         detail={gt`Items appear here when an environment connects.`}
+      />
+    );
+  }
+  if (props.state === "not-listed") {
+    return (
+      <EmptyState
+        variant="plain"
+        title={gt`This group is not in your thread list now`}
+        detail={gt`Items of its threads can still be open. The list of all items shows them.`}
+        actionLabel={gt`Show all items`}
+        onAction={props.onShowAll}
       />
     );
   }
@@ -207,7 +220,9 @@ function Queues(props: {
   readonly thread: ScopedThreadRef | null;
   readonly group: Pick<ThreadGroup, "id" | "name"> | null;
 }) {
-  const { thread, group } = props;
+  const { thread } = props;
+  // "Show all items" clears this in place, so the section, the drafts and the history switch stay.
+  const [group, setGroup] = useState(props.group);
   const gt = useGT();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
@@ -216,7 +231,7 @@ function Queues(props: {
   const [section, setSection] = useState(props.initialSection);
   const [showResolved, setShowResolved] = useState(false);
   const [drafts, setDrafts] = useState<DecisionDrafts>(() => new Map());
-  const { snapshots, unfilteredSnapshots, loaded, failed } = useAtomValue(
+  const { snapshots, unfilteredSnapshots, listed, loaded, failed } = useAtomValue(
     queueViewAtom(thread, showResolved, group?.id ?? null),
   );
   const environments = useWorkspaceEnvironments().filter(
@@ -229,8 +244,10 @@ function Queues(props: {
   );
   const decisionKeys = new Set(knownDecisions.map(decisionKey));
   const groupName = useAtomValue(group ? threadGroupNameAtom(group.id) : NO_GROUP_NAME_ATOM);
-  const queueState = emptyQueueState(environments, loaded, failed);
-  const groupGone = group !== null && groupName === null && queueState === "clear";
+  const hostState = emptyQueueState(environments, loaded, failed);
+  const emptyState = group
+    ? emptyGroupQueueState({ state: hostState, listed, loaded, groupName })
+    : hostState;
 
   // An override from elsewhere moves the decision out of the open list. The user still edits it,
   // so show it with its new choice.
@@ -361,7 +378,7 @@ function Queues(props: {
     <>
       <SheetHeader
         title={gt`Coordinator queues`}
-        {...(group && !groupGone ? { subtitle: groupName ?? group.name } : {})}
+        {...(group ? { subtitle: groupName ?? group.name } : {})}
         actions={actions}
         onClose={onClose}
       />
@@ -412,19 +429,12 @@ function Queues(props: {
             )
           }
           ListEmptyComponent={
-            groupGone ? (
-              <EmptyState
-                variant="plain"
-                title={gt`This group no longer exists`}
-                detail={gt`Its threads left the group or are archived. The list of all items shows what is still open.`}
-                actionLabel={gt`Show all items`}
-                onAction={() =>
-                  navigation.dispatch(StackActions.replace("CoordinatorQueues", { section }))
-                }
-              />
-            ) : (
-              <EmptyQueue state={queueState} section={section} showResolved={showResolved} />
-            )
+            <EmptyQueue
+              state={emptyState}
+              section={section}
+              showResolved={showResolved}
+              onShowAll={() => setGroup(null)}
+            />
           }
         />
       </ScreenContent>
