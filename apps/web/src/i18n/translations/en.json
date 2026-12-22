@@ -3864,6 +3864,7 @@
   "da591440b6b0d949": "Could not load earlier activity.",
   "716d2957c562c136": "Work history changed. Retry loading it.",
   "97041f24cb34b781": "Could not use the reset credit.",
+  "a7ba9d3d9e2185db": "Enter an amount above 0, such as 25 or 7.50. Use no more than two decimals and no thousands separator.",
   "581c0a331106a4b4": "Could not check this connection's access to diagnostics and usage.",
   "89e943b7b71b1bef": "This connection does not have access to diagnostics and usage.",
   "9f57a1daf0a75a15": "Session history and sign-in",

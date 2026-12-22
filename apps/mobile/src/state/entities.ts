@@ -135,7 +135,8 @@ export function useVisibleThreadShells(enabled = true): ReadonlyArray<Environmen
   );
 }
 
-// Only the scheduled task destination screen reads this, so it reseeds from live rows on each open.
+// Only the scheduled task destination and Money Manager screens read this, so it reseeds from
+// live rows on each open.
 const destinationThreadShellsAtom = quietThreadShellList(
   environmentThreadShells.visibleThreadShellsAtom,
 );

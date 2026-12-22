@@ -1,5 +1,6 @@
 import {
   UsageProviderKind,
+  type MoneySummary,
   type SpendBudget,
   type EnvironmentId,
   type UsageModelFilter,
@@ -190,6 +191,44 @@ export function spendCue(
   return metered ? "spend" : "hidden";
 }
 
+const budgetTarget = (scope: SpendBudget["scope"], key: string) =>
+  scope === "global" ? "global" : key.trim();
+
+/**
+ * A decimal keyboard types a comma in some locales. A third decimal is invalid, because "1,000"
+ * and "1.000" can each mean one or one thousand.
+ */
+const budgetLimit = (amount: string) => {
+  const text = amount.trim();
+  return /^\d*[.,]?\d{0,2}$/.test(text) ? Number(text.replace(",", ".")) : Number.NaN;
+};
+
+const budgetThresholds = (warnings: string) => warnings.split(",").map(Number);
+
+/** Which fields of a budget form are invalid. */
+export function budgetIssues(
+  scope: SpendBudget["scope"],
+  key: string,
+  amount: string,
+  warnings: string,
+) {
+  const limit = budgetLimit(amount);
+  return {
+    target: !budgetTarget(scope, key),
+    limit: !Number.isFinite(limit) || limit <= 0,
+    thresholds: !budgetThresholds(warnings).every((n) => n >= 1 && n <= 100),
+  };
+}
+
+export const budgetLimitMessage = msg(
+  "Enter an amount above 0, such as 25 or 7.50. Use no more than two decimals and no thousands separator.",
+);
+
+/** The breakdown rows that a budget of this scope can use as its target. */
+export function budgetTargets(rows: MoneySummary["rows"], scope: SpendBudget["scope"]) {
+  return rows.filter((row) => row.group === scope);
+}
+
 export function budgetDraft(
   scope: SpendBudget["scope"],
   key: string,
@@ -198,24 +237,17 @@ export function budgetDraft(
   hard: boolean,
   warnings: string,
 ): SpendBudget | null {
-  const target = scope === "global" ? "global" : key.trim();
-  const limit = Number(amount);
-  const thresholds = warnings.split(",").map(Number);
-  if (
-    !target ||
-    !Number.isFinite(limit) ||
-    limit <= 0 ||
-    !thresholds.every((n) => n >= 1 && n <= 100)
-  )
-    return null;
+  const issues = budgetIssues(scope, key, amount, warnings);
+  if (issues.target || issues.limit || issues.thresholds) return null;
+  const target = budgetTarget(scope, key);
   return {
     id: [scope, period, target].join(":"),
     target,
     scope,
     period,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    limit,
-    thresholds,
+    limit: budgetLimit(amount),
+    thresholds: budgetThresholds(warnings),
     hard,
   };
 }
