@@ -123,6 +123,10 @@ const SAMPLES: ReadonlyArray<Sample> = [
   { text: "Can you please run the test?", asks: false, trigger: "agent" },
   { text: "~~~\nShould I proceed?\n~~~\nAdded the prompt to the setup script.", asks: false },
   { text: "The dialog reads 'Should I proceed?' and has two buttons.", asks: false },
+  // Second review: a placeholder footer, a negated wait, a request to a named agent.
+  { text: "NEEDS YOU: ...", asks: false },
+  { text: "The deploy is no longer waiting on your decision.", asks: false },
+  { text: "Build, please confirm the test results.", asks: false, trigger: "agent" },
 ];
 
 describe("asksUser", () => {
@@ -136,7 +140,7 @@ describe("asksUser", () => {
     expect(falsePositives.map(({ sample }) => sample.text)).toEqual([]);
     expect(falseNegatives.map(({ sample }) => sample.text)).toEqual([]);
     expect(SAMPLES.filter((sample) => sample.asks)).toHaveLength(31);
-    expect(SAMPLES.filter((sample) => !sample.asks)).toHaveLength(35);
+    expect(SAMPLES.filter((sample) => !sample.asks)).toHaveLength(38);
   });
 
   it("names the signal that matched", () => {

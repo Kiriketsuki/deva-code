@@ -10,6 +10,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
 } from "@deva/contracts";
+import { latestExecutedRun } from "@deva/shared/orchestrationV2ThreadError";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -23,6 +24,7 @@ import { NEEDS_YOU_GATE_TEXT, needsYouGateCommandId } from "./NeedsYouGate.ts";
 import * as NeedsYouGateService from "./NeedsYouGateService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import type { ProjectionRecordFilter } from "./ProjectionStore.ts";
 import * as ThreadConstitutionService from "./ThreadConstitutionService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
@@ -99,6 +101,21 @@ interface World {
   readonly delivered?: Deferred.Deferred<void>;
 }
 
+/** Reads runs the way the store does: runs of the listed statuses plus a window or the last run. */
+const filterRuns = (
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  filter: ProjectionRecordFilter | undefined,
+): ReadonlyArray<OrchestrationV2Run> => {
+  if (filter?.runStatuses === undefined) return runs;
+  const statuses: ReadonlyArray<string> = filter.runStatuses;
+  const byOrdinal = runs.toSorted((a, b) => b.ordinal - a.ordinal);
+  const extra = new Set([
+    ...(filter.latestRunLimit === undefined ? [] : byOrdinal.slice(0, filter.latestRunLimit)),
+    ...(filter.includeLatestExecutedRun === true ? [latestExecutedRun(runs)] : []),
+  ]);
+  return runs.filter((run) => statuses.includes(run.status) || extra.has(run));
+};
+
 /** Builds the service over fakes and returns it with the sends and commands it made. */
 const setup = (world: World) =>
   Effect.gen(function* () {
@@ -134,9 +151,13 @@ const setup = (world: World) =>
             (world.hold === undefined ? Effect.void : Deferred.await(world.hold)).pipe(
               Effect.as({ projectId, latestRunId: runId, activeRunId: null }),
             ),
-          getThreadRecords: (_: ThreadId, kinds: ReadonlyArray<string>) =>
+          getThreadRecords: (
+            _: ThreadId,
+            kinds: ReadonlyArray<string>,
+            filter?: ProjectionRecordFilter,
+          ) =>
             Effect.sync(() => {
-              if (kinds.includes("runs")) return { runs: runsNow() };
+              if (kinds.includes("runs")) return { runs: filterRuns(runsNow(), filter) };
               if (!kinds.includes("turnItems")) {
                 return {
                   messages: runsNow().flatMap((candidate) =>
@@ -282,6 +303,23 @@ it.effect("does not steer when off, for other roles, or when the thread moved on
     const quiet = yield* setup({ reply: "Merged PR #57. CI is green." });
     expect(yield* quiet.service.review(threadId, run)).toBe("no ask");
     for (const { sends } of [off, worker, busy, answered, quiet]) expect(sends).toHaveLength(0);
+  }),
+);
+
+it.effect("sees a newer turn behind many later queued or cancelled runs", () =>
+  Effect.gen(function* () {
+    const quiet = Array.from({ length: 9 }, (_, index) => ({
+      ...laterRun(`run-quiet-${index}`, 3 + index, "2026-12-22T00:00:30.000Z", false),
+      status: index % 2 === 0 ? ("cancelled" as const) : ("queued" as const),
+    }));
+    const running = laterRun("run-2", 2, "2026-12-22T00:01:00.500Z", true);
+    const live = yield* setup({ runs: [running, ...quiet] });
+    expect(yield* live.service.review(threadId, run)).toBe("moved on");
+    // A newer turn that already ended is the thread's last executed run.
+    const ended = { ...running, status: "completed", completedAt: at("2026-12-22T00:01:30.000Z") };
+    const done = yield* setup({ runs: [ended as OrchestrationV2Run, ...quiet] });
+    expect(yield* done.service.review(threadId, run)).toBe("moved on");
+    for (const { sends } of [live, done]) expect(sends).toHaveLength(0);
   }),
 );
 

@@ -1,6 +1,7 @@
 import {
   CommandId,
   type CoordinatorNeedsYouItem,
+  type MessageId,
   type OrchestrationV2Run,
   type RunId,
   type ThreadId,
@@ -30,8 +31,6 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 
 // Runs reviewed in this process. The stored command receipt covers a restart.
 const MAX_REVIEWED_RUNS = 2_048;
-// The newest runs to read for a turn that started after the reviewed run. Queued runs come on top.
-const RECENT_RUN_LIMIT = 8;
 
 export type CompletedRun = Pick<
   OrchestrationV2Run,
@@ -40,7 +39,7 @@ export type CompletedRun = Pick<
 
 type ThreadRun = Pick<
   OrchestrationV2Run,
-  "id" | "ordinal" | "status" | "requestedAt" | "startedAt"
+  "id" | "ordinal" | "status" | "requestedAt" | "startedAt" | "userMessageId"
 >;
 
 const epochMs = (value: string | DateTime.Utc): number =>
@@ -53,17 +52,18 @@ const hasStarted = (run: ThreadRun): boolean =>
 /**
  * Whether the thread moved on from the reviewed run: a later turn started, or a later message
  * arrived after the reply and may answer it. A message queued while the run went is no answer.
+ * The steer's own run does not count, so a review after a restart replays its stored receipt.
  */
 const movedOn = (
   runs: ReadonlyArray<ThreadRun>,
   reviewed: CompletedRun,
-  gateRunId: RunId | null,
+  gateMessageId: MessageId,
 ): boolean => {
   const repliedAt = reviewed.completedAt === null ? null : epochMs(reviewed.completedAt);
   return runs.some(
     (run) =>
       run.ordinal > reviewed.ordinal &&
-      run.id !== gateRunId &&
+      run.userMessageId !== gateMessageId &&
       (hasStarted(run) ||
         (run.status === "queued" && (repliedAt === null || epochMs(run.requestedAt) > repliedAt))),
   );
@@ -120,11 +120,12 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  // Every queued or live run and the run that ended last: no count of quiet runs hides a turn.
   const readRuns = (threadId: ThreadId) =>
     projections
       .getThreadRecords(threadId, ["runs"], {
-        runStatuses: ["queued"],
-        latestRunLimit: RECENT_RUN_LIMIT,
+        runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
+        includeLatestExecutedRun: true,
       })
       .pipe(Effect.map((records) => records.runs));
 
@@ -149,7 +150,7 @@ export const make = Effect.gen(function* () {
         runId: gateRunId,
       })
       .pipe(Effect.as("moved on" as const));
-    if (movedOn(runs, run, gateRunId)) return yield* cancel;
+    if (movedOn(runs, run, gate.userMessageId)) return yield* cancel;
     const queued = runs.filter((candidate) => candidate.status === "queued");
     const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
       messageIds: queued.map((candidate) => candidate.userMessageId),
@@ -193,7 +194,8 @@ export const make = Effect.gen(function* () {
         return "role" as const;
       }
       const shell = yield* projections.getThreadShell(threadId);
-      if (shell === null || movedOn(yield* readRuns(threadId), run, null)) {
+      const gateMessageId = needsYouGateMessageId(threadId, run.id);
+      if (shell === null || movedOn(yield* readRuns(threadId), run, gateMessageId)) {
         return "moved on" as const;
       }
       const records = yield* projections.getThreadRecords(threadId, ["messages", "turnItems"], {
@@ -218,11 +220,11 @@ export const make = Effect.gen(function* () {
         needsYouTouched: yield* touchedNeedsYou(threadId, run),
       });
       if (!verdict.steer) return verdict.reason;
-      const sent = yield* threads.sendToThread({
+      const send = threads.sendToThread({
         projectId: shell.projectId,
         // One steer for each completed run, also across duplicate events and a restart.
         commandId: needsYouGateCommandId(threadId, run.id),
-        messageId: needsYouGateMessageId(threadId, run.id),
+        messageId: gateMessageId,
         threadId,
         text: NEEDS_YOU_GATE_TEXT,
         envelope: needsYouGateEnvelope(run.id),
@@ -232,8 +234,18 @@ export const make = Effect.gen(function* () {
         // Clients attribute an agent message from the server to Deva Code, not to the user.
         createdBy: "agent",
         creationSource: "server",
+        // The orchestrator checks the run again under the thread lock. A Stop or a later turn
+        // that came first refuses the send, so no turn starts.
+        requiresIdleAfterRunId: run.id,
       });
-      // The check above and the send are two steps, so another turn can start between them.
+      const sent = yield* send.pipe(
+        Effect.catchTags({
+          OrchestratorCommandRejectedError: () => Effect.succeed(null),
+          OrchestratorCommandPreviouslyRejectedError: () => Effect.succeed(null),
+        }),
+      );
+      if (sent === null) return "refused" as const;
+      // A message queued while the run went can still sit ahead of the steer.
       const placed = yield* placeSteer(threadId, run, sent.run.id);
       yield* Effect.logInfo("needs-you gate steered", {
         threadId,

@@ -22,8 +22,8 @@ const NO_ASK: AsksUserResult = { asks: false, signal: null };
 /** Markdown marks that can wrap a footer label or its value. */
 const FOOTER_LEAD = /^[ \t*_>#-]*/u;
 const FOOTER_PAD = /^[ \t*_]*/u;
-/** A footer value that names nothing. */
-const FOOTER_EMPTY_VALUE = /^(?:none\b|nothing\b|no\b|n\/a\b|-|$)/iu;
+/** A footer value that names nothing, such as "none" or a bare "..." placeholder. */
+const FOOTER_EMPTY_VALUE = /^(?:none\b|nothing\b|no\b|n\/a\b|-|(?:\.{2,}|…)$|$)/iu;
 
 /** The agent asks leave to act: these name the user even in a reply to an agent. */
 const PERMISSION_QUESTION =
@@ -35,14 +35,15 @@ const USER_QUESTION =
 
 /**
  * A request for an act only a person can do: approve, merge, sign in or decide. It names the user
- * even in a reply to an agent, because no agent holds that authority.
+ * even in a reply to an agent, because no agent holds that authority. An agent can confirm a
+ * result, so "please confirm" is a request in the second person.
  */
 const AUTHORITY_REQUEST =
-  /\b(?:please|kindly) (?:approve|confirm|decide|merge|sign in)\b|\b(?:waiting|waits?) (?:on|for) your\b|\bawaiting your\b|\b(?:ready|standing by) (?:for|on) your\b|\bon your go(?:-ahead)?\b|\buntil you (?:approve|confirm|merge|reply|answer)\b|\byou can (?:merge|approve)\b|\b(?:needs?|requires?) your (?:approval|decision|input|go-ahead|go|word|confirmation|review|answer|sign-off|merge)\b|\byou(?:'ll| will)? need to (?:approve|sign|merge|confirm|log in|choose|decide)\b|\bover to you\b/iu;
+  /\b(?:please|kindly) (?:approve|decide|merge|sign in)\b|\b(?:waiting|waits?) (?:on|for) your\b|\bawaiting your\b|\b(?:ready|standing by) (?:for|on) your\b|\bon your go(?:-ahead)?\b|\buntil you (?:approve|confirm|merge|reply|answer)\b|\byou can (?:merge|approve)\b|\b(?:needs?|requires?) your (?:approval|decision|input|go-ahead|go|word|confirmation|review|answer|sign-off|merge)\b|\byou(?:'ll| will)? need to (?:approve|sign|merge|confirm|log in|choose|decide)\b|\bover to you\b/iu;
 
 /** A request in the second person with no question mark. In a reply to an agent, "you" may be that agent. */
 const USER_REQUEST =
-  /\b(?:please|kindly) (?:choose|pick|reply|review|run|tell me|check|test|provide|send|share|let me know)\b|\blet me know (?:which|whether|what|how|when|if you (?:want|would like|'d like|prefer))\b|\b(?:i|we) need (?:your|you to)\b|\byour call\b|^\W*reply with\b|\btell me (?:which|whether|if|what)\b|\byou(?:'ll| will)? need to (?:run|restart|install|provide)\b|\bup to you\b/iu;
+  /\b(?:please|kindly) (?:choose|confirm|pick|reply|review|run|tell me|check|test|provide|send|share|let me know)\b|\blet me know (?:which|whether|what|how|when|if you (?:want|would like|'d like|prefer))\b|\b(?:i|we) need (?:your|you to)\b|\byour call\b|^\W*reply with\b|\btell me (?:which|whether|if|what)\b|\byou(?:'ll| will)? need to (?:run|restart|install|provide)\b|\bup to you\b/iu;
 
 /**
  * A sentence that tells the user how they will hear later, points at a question another thread
@@ -50,7 +51,7 @@ const USER_REQUEST =
  * waits. It names the user without asking anything here.
  */
 const NOT_AN_ASK =
-  /\b(?:ping|tell|notify|update|alert) you (?:when|once|if|the moment|as soon as)\b|\b(?:to|should|will|must) wait for your\b|\b(?:there|in that thread)\s*[.!]?$|\bneeds you card\b|\bcard (?:names|holds|asks|says|has)\b|\b(?:answer|answered|answers|in|on|via|that|this) (?:the )?card\b|\bneeds you\b|^\W*(?:i will|i'll)\b|\b(?:no longer|not|never) (?:need|needs|require|requires|wait|waits)\b|n't (?:need|require|wait)\b/iu;
+  /\b(?:ping|tell|notify|update|alert) you (?:when|once|if|the moment|as soon as)\b|\b(?:to|should|will|must) wait for your\b|\b(?:there|in that thread)\s*[.!]?$|\bneeds you card\b|\bcard (?:names|holds|asks|says|has)\b|\b(?:answer|answered|answers|in|on|via|that|this) (?:the )?card\b|\bneeds you\b|^\W*(?:i will|i'll)\b|\b(?:no longer|not|never) (?:need|needs|require|requires|wait|waits|waiting)\b|n't (?:need|require|wait|waiting)\b/iu;
 
 /** Code fences, inline code, quoted lines and quoted text show words. They do not ask anything. */
 const FENCED_BLOCK = /(?:```|~~~)[^]*?(?:```|~~~|$)/gu;
