@@ -2206,42 +2206,8 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
       }
     }).pipe(Effect.provide(makeBaseInfra())),
   );
-  const compactionMessage = (id: string, runId: RunId, seconds: number) =>
-    messageUpdatedEvent(
-      `message:${id}`,
-      makeMessage(childId, MessageId.make(id), at(seconds), {
-        role: "user",
-        runId,
-        text: "/compact",
-        createdBy: "agent",
-        creationSource: "server",
-        idleCompaction: "beforeCacheExpires",
-      }),
-    );
   const openStatuses = (rows: ReadonlyArray<Record<string, unknown>>) =>
     rows.map((row) => row.status);
-
-  it.effect("keeps a wait on an idle target open through a compaction run", () =>
-    withBus(({ write, flush, wakes, addWait, waits }) =>
-      Effect.gen(function* () {
-        yield* write(ended(launchRun, 2));
-        yield* flush;
-        yield* addWait(ownerId, "wait-owner", true, 2.5);
-        const compaction = running("r2", 2, 3);
-        yield* write(compactionMessage("m-r2", compaction.id, 3), started(compaction));
-        yield* write(ended(compaction, 4), roster("compact-end", 4, []));
-        yield* flush;
-        assert.lengthOf(wakes(ownerId), 0);
-        assert.deepStrictEqual(openStatuses(yield* waits), ["open"]);
-
-        const work = running("r3", 3, 5);
-        yield* write(message("m-r3", work.id, 5), started(work), ended(work, 6));
-        yield* flush;
-        assert.lengthOf(wakes(ownerId), 1);
-        assert.deepStrictEqual(openStatuses(yield* waits), ["resolved"]);
-      }),
-    ),
-  );
 
   const roster = (
     id: string,
@@ -2559,7 +2525,6 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
     ).pipe(Effect.provideService(Tracer.Tracer, tracer));
   });
 
-  // The adapters store a compaction item from "running" on, and the capture adds its checkpoint.
   const runItem = (run: OrchestrationV2Run, seconds: number) => ({
     threadId: childId,
     runId: run.id,
@@ -2572,20 +2537,6 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
     startedAt: at(seconds),
     updatedAt: at(seconds),
   });
-  const compactionItem = (
-    run: OrchestrationV2Run,
-    seconds: number,
-    status: "running" | "completed",
-  ) =>
-    turnItemUpdatedEvent(`compaction:${run.id}:${status}`, {
-      ...runItem(run, seconds),
-      id: TurnItemId.make(`compaction:${run.id}`),
-      type: "compaction",
-      driver: ProviderDriverKind.make("claudeAgent"),
-      status,
-      title: status === "running" ? "Compacting context" : "Context compacted",
-      completedAt: status === "running" ? null : at(seconds),
-    });
   const checkpointItem = (run: OrchestrationV2Run, seconds: number) =>
     turnItemUpdatedEvent(`checkpoint:${run.id}`, {
       ...runItem(run, seconds),
@@ -2604,25 +2555,6 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
       const sql = yield* SqlClient.SqlClient;
       yield* sql`DELETE FROM orchestration_events WHERE event_id = ${id}`;
     });
-
-  it.effect("keeps a wait open through the items of a compaction run and its checkpoint", () =>
-    withBus(({ write, flush, wakes, addWait, waits }) =>
-      Effect.gen(function* () {
-        yield* write(ended(launchRun, 2));
-        yield* flush;
-        yield* addWait(ownerId, "wait-owner", true, 2.5);
-        const compaction = running("r2", 2, 3);
-        yield* write(compactionMessage("m-r2", compaction.id, 3), started(compaction));
-        yield* write(compactionItem(compaction, 3.2, "running"));
-        yield* write(compactionItem(compaction, 3.8, "completed"));
-        yield* write(ended(compaction, 4), roster("compact-end", 4, []));
-        yield* write(checkpointItem(compaction, 5), captured(compaction, 4, 5));
-        yield* flush;
-        assert.lengthOf(wakes(ownerId), 0);
-        assert.deepStrictEqual(openStatuses(yield* waits), ["open"]);
-      }),
-    ),
-  );
 
   it.effect.each(["run notice", "failure callback", "launch subscription"] as const)(
     "sends one delivery by the %s when the store already holds the repeated end",
@@ -2668,7 +2600,6 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
   const startWithStoredEvents = (input: {
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly deleted: ReadonlyArray<string>;
-    readonly cursorAt: "start" | "end";
     readonly nowSeconds: number;
     readonly waitSeconds: number;
     readonly live?: OrchestrationV2DomainEvent;
@@ -2686,9 +2617,8 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         ],
       });
       // The first start stores the cursor.
-      if (input.cursorAt === "start") yield* Effect.scoped(bus.start());
+      yield* Effect.scoped(bus.start());
       yield* sink.write({ events: input.events });
-      if (input.cursorAt === "end") yield* Effect.scoped(bus.start());
       for (const id of input.deleted) yield* deleteStoredEvent(id);
       const createdAt = DateTime.formatIso(at(input.waitSeconds));
       yield* sql`
@@ -2734,40 +2664,12 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         ],
         live: turnItemUpdatedEvent("item:drained", subagentItem(launchRun.id, 11, "completed")),
         deleted: ["r1:completed"],
-        cursorAt: "start",
         nowSeconds: 10,
         waitSeconds: 2.5,
       });
       assert.deepStrictEqual(result, { statuses: ["resolved"], wakes: 1 });
     }),
   );
-  it.effect.each(["start", "end"] as const)(
-    "ignores idle compaction at startup with cursor at %s",
-    (cursorAt) =>
-      Effect.gen(function* () {
-        const run = running("r2", 2, 3);
-        const result = yield* startWithStoredEvents({
-          cursorAt,
-          nowSeconds: 10,
-          waitSeconds: 2.5,
-          deleted: [],
-          events: [
-            message("m-r1", launchRun.id, 1),
-            started(launchRun),
-            ended(launchRun, 2),
-            compactionMessage("m-r2", run.id, 3),
-            started(run),
-            compactionItem(run, 3.8, "completed"),
-            ended(run, 4),
-            roster("compact-end", 4, []),
-            checkpointItem(run, 5),
-            captured(run, 4, 5),
-          ],
-        });
-        assert.deepStrictEqual(result, { statuses: ["open"], wakes: 0 });
-      }),
-  );
-
   it.effect.each(["thread.archived", "thread.deleted"] as const)(
     "skips a pending wake on %s",
     (type) =>
@@ -2828,24 +2730,4 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
       ),
     );
   });
-  it.effect("work that ends during a compaction resolves the wait", () =>
-    withBus(({ write, flush, wakes, addWait, waits }) =>
-      Effect.gen(function* () {
-        yield* write(turnItemUpdatedEvent("p:run", subagentItem(launchRun.id, 1.5, "running")));
-        yield* write(ended(launchRun, 2));
-        yield* addWait(ownerId, "wait-owner", true, 1.8);
-        yield* flush;
-        assert.deepStrictEqual(openStatuses(yield* waits), ["open"]);
-        const c = running("r2", 2, 3);
-        yield* write(compactionMessage("m-r2", c.id, 3), started(c));
-        yield* write(turnItemUpdatedEvent("p:done", subagentItem(launchRun.id, 3.5, "completed")));
-        yield* flush;
-        assert.lengthOf(wakes(ownerId), 1);
-        yield* write(ended(c, 4), roster("compact-end", 4, []));
-        yield* flush;
-        assert.lengthOf(wakes(ownerId), 1);
-        assert.deepStrictEqual(openStatuses(yield* waits), ["resolved"]);
-      }),
-    ),
-  );
 });

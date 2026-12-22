@@ -10,7 +10,6 @@ import {
   PositiveInt,
   ProjectId,
   resolveParentThreadId,
-  type RunId,
   resolveMessageEnvelope,
   ThreadId,
   type EventDeliverySuppressionReason,
@@ -184,7 +183,6 @@ interface DeliveryRow {
 
 interface TranslatedBusEvent {
   readonly repeat?: boolean;
-  readonly idle?: boolean;
   readonly event: OrchestrationBusEvent;
   readonly dedupeKey: string;
 }
@@ -823,7 +821,6 @@ const make = Effect.gen(function* () {
     const oneShotFiredSubIds = new Set<string>();
     // Each wait resolves in the same transaction that reserves its wake, if it has one.
     const waitResolutions: Array<{
-      readonly idleRunId: RunId | null;
       readonly waitId: string;
       readonly targetThreadId: ThreadId;
       readonly summary: string;
@@ -893,7 +890,6 @@ const make = Effect.gen(function* () {
             )
           : null;
         waitResolutions.push({
-          idleRunId: wait.idleRunId,
           waitId: wait.waitId,
           targetThreadId: check.threadId,
           summary: check.summary,
@@ -1086,15 +1082,14 @@ const make = Effect.gen(function* () {
           });
         }
 
-        if (!translated.idle)
-          yield* planDrainedWaits({
-            threadId: sourceThreadId,
-            waitsCreatedBy: event.occurredAt,
-            occurredAt: event.occurredAt,
-            busEventId: event.busEventId,
-            projectId: event.projectId,
-            summary: `Thread ${sourceThreadId} has no run, queued work or background work left after run ${endedRunId}.`,
-          });
+        yield* planDrainedWaits({
+          threadId: sourceThreadId,
+          waitsCreatedBy: event.occurredAt,
+          occurredAt: event.occurredAt,
+          busEventId: event.busEventId,
+          projectId: event.projectId,
+          summary: `Thread ${sourceThreadId} has no run, queued work or background work left after run ${endedRunId}.`,
+        });
       }
     }
     for (const check of drainChecks) {
@@ -1188,7 +1183,7 @@ const make = Effect.gen(function* () {
               updated_at = ${nowIso},
               resolved_at = ${nowIso}
             WHERE item_id = ${resolution.waitId} AND status = 'open'
-              AND NOT ${ParentRunNotice.targetHasRunWork(sql, resolution.targetThreadId, resolution.idleRunId)}
+              AND NOT ${ParentRunNotice.targetHasRunWork(sql, resolution.targetThreadId)}
             RETURNING item_id
           `;
           if (resolved.length === 0) {
@@ -1541,6 +1536,7 @@ const make = Effect.gen(function* () {
       return;
     }
 
+    // Only background items skip the project read. Secret and link requests still need it for thread.blocked.
     const threadOption =
       foreground && ParentRunNotice.storedEventCanEndBackgroundWork(event)
         ? Option.none()
@@ -1560,15 +1556,12 @@ const make = Effect.gen(function* () {
         previous?.completed != null ||
         DateTime.toEpochMillis(event.payload.completedAt) <
           DateTime.toEpochMillis(event.occurredAt) - Duration.toMillis(RETAINED_EVENT_HISTORY);
-      const idle = yield* parentRunNotice.idleRun(event.threadId, event.payload.id);
-      translated = translated.map((item) => ({ ...item, repeat, idle }));
+      translated = translated.map((item) => ({ ...item, repeat }));
     }
     // A run end can leave background work that holds the wait. Its drain gets a second check.
     const occurredAt = IsoDateTime.make(DateTime.formatIso(event.occurredAt));
     const drainChecks: ReadonlyArray<DrainCheck> =
-      !foreground &&
-      ParentRunNotice.storedEventCanEndBackgroundWork(event) &&
-      !(yield* parentRunNotice.idleBackgroundEvent(event, sequence, occurredAt))
+      !foreground && ParentRunNotice.storedEventCanEndBackgroundWork(event)
         ? [
             {
               threadId: event.threadId,
