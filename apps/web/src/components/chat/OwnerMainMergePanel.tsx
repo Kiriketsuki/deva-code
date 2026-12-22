@@ -253,12 +253,12 @@ export function OwnerMainMergePanel({
   return (
     <section
       className="flex flex-col gap-3 rounded-lg border border-border/70 p-3"
-      aria-label={gt`Owner main-branch merge policy`}
+      aria-label={gt`Main merges`}
       data-owner-main-merge-panel
     >
       <div className="flex items-center gap-1.5 font-medium text-sm text-foreground">
         <PullRequestGlyph.merged aria-hidden className="size-3.5 text-muted-foreground" />
-        <T>Owner main-branch merge policy</T>
+        <T>Main merges</T>
         <Badge size="sm" variant="outline" className="ml-auto">
           {baseRef}
         </Badge>
@@ -266,10 +266,10 @@ export function OwnerMainMergePanel({
 
       <div className="flex flex-col gap-1.5">
         <Label>
-          <T>Who can merge to main</T>
+          <T>Main merges preset</T>
         </Label>
         <ToggleGroup
-          aria-label={gt`Who can merge to main`}
+          aria-label={gt`Main merges preset`}
           variant="segmented"
           value={[preset]}
           disabled={!canEditGrant || busy}

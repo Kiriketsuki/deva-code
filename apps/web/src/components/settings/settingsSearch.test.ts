@@ -126,6 +126,61 @@ describe("searchSettings", () => {
     );
   });
 
+  it("finds each Rules row by its current and earlier names without a new id or target", () => {
+    const RULES_ROWS = {
+      "governance-kill-switch": {
+        title: "Pause automatic main merges",
+        scope: "environment-defaults",
+      },
+      "governance-shell-guard": { title: "Local merge guard", scope: "environment-defaults" },
+      "thread-role-prompts": { title: "Role prompts", scope: "environment-defaults" },
+      "thread-custom-roles": { title: "Custom roles", scope: "environment-defaults" },
+      "auto-settle-merged-threads": { title: "Settle merged threads", scope: "project-defaults" },
+      "auto-settle-inactive-threads": { title: "Inactivity timer", scope: "project-defaults" },
+      "days-before-auto-settle": {
+        title: "Days of inactivity before settlement",
+        scope: "project-defaults",
+        targetId: "auto-settle-inactive-threads",
+      },
+      "keep-threads-with-pull-requests": {
+        title: "Keep threads with a PR",
+        scope: "project-defaults",
+        targetId: "auto-settle-inactive-threads",
+      },
+    } as const;
+    const find = (query: string) =>
+      searchSettings(query).map((item) => ({ ...item, title: mSource(item.title) }));
+    for (const [id, row] of Object.entries(RULES_ROWS)) {
+      expect(find(row.title)[0], row.title).toMatchObject({ id, to: "/settings/threads", ...row });
+    }
+    for (const [query, id] of [
+      ["Pause all main auto-merges", "governance-kill-switch"],
+      ["Resume automatic main merges", "governance-kill-switch"],
+      ["Resume main auto-merges", "governance-kill-switch"],
+      ["Global kill switch", "governance-kill-switch"],
+      ["Guard local merges", "governance-shell-guard"],
+      ["Auto-settle merged threads", "auto-settle-merged-threads"],
+      ["Auto-settle inactive threads", "auto-settle-inactive-threads"],
+      ["Days of inactivity before auto-settle", "days-before-auto-settle"],
+    ] as const) {
+      expect(find(query)[0]?.id, query).toBe(id);
+    }
+    const ids = (query: string) => find(query).map((item) => item.id);
+    const mergeRules = ["governance-kill-switch", "governance-shell-guard"];
+    const roleDefaults = ["thread-role-prompts", "thread-custom-roles"];
+    const settlement = Object.keys(RULES_ROWS).filter((id) => !/governance|role/.test(id));
+    expect(ids("Merge rules")).toEqual(expect.arrayContaining(mergeRules));
+    expect(ids("Role defaults")).toEqual(expect.arrayContaining(roleDefaults));
+    expect(ids("Settlement")).toEqual(expect.arrayContaining(settlement));
+    expect(ids("auto-settle")).toEqual(expect.arrayContaining(settlement));
+    expect(ids("Rules")).toEqual(
+      expect.arrayContaining([...mergeRules, ...roleDefaults, ...settlement]),
+    );
+    for (const query of ["governance", "Roles & governance"]) {
+      expect(ids(query), query).toEqual(expect.arrayContaining([...mergeRules, ...roleDefaults]));
+    }
+  });
+
   it("matches query words across fields and ranks the strongest result first", () => {
     expect(searchSettings("pairing remote", ITEMS).map((item) => item.id)).toEqual([
       "network-access",

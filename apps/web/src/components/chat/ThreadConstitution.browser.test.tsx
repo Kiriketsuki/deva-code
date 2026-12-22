@@ -680,7 +680,7 @@ describe("Thread constitution UI", () => {
     });
     await using _screen = await renderDrawer(env);
 
-    const panel = page.getByRole("region", { name: "Owner main-branch merge policy" });
+    const panel = page.getByRole("region", { name: "Main merges" });
     await expect.element(panel.getByText("main has no GitHub branch protection")).toBeVisible();
     await expect
       .element(panel.getByText(/do not prove the business logic/))

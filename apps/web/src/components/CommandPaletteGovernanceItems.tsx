@@ -8,8 +8,8 @@ import { primaryServerSettingsAtom } from "../state/server";
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "./CommandPalette.logic";
 
 /**
- * The global kill switch as a palette row. It acts on the primary environment, the one whose
- * settings the palette reads, and it never changes an Owner's grant.
+ * Pause automatic main merges as a palette row. It acts on the primary environment, the one whose
+ * settings the palette reads, and it never changes an Owner's saved Main merges preset.
  */
 export function useCommandPaletteKillSwitchItem(): CommandPaletteActionItem | null {
   const gt = useGT();
@@ -20,14 +20,22 @@ export function useCommandPaletteKillSwitchItem(): CommandPaletteActionItem | nu
   return {
     kind: "action",
     value: "action:governance-kill-switch",
-    title: paused ? gt`Resume main auto-merges` : gt`Pause all main auto-merges`,
+    title: paused ? gt`Resume automatic main merges` : gt`Pause automatic main merges`,
     searchTerms: [
       "kill switch",
+      "global kill switch",
       "pause auto merge",
       "resume auto merge",
       "governance",
-      gt`Pause all main auto-merges`,
-      gt`Resume main auto-merges`,
+      "Roles & governance",
+      "rules",
+      "merge rules",
+      "main merges",
+      "Pause all main auto-merges",
+      "Resume main auto-merges",
+      gt`Pause automatic main merges`,
+      gt`Resume automatic main merges`,
+      gt`Merge rules`,
     ],
     icon: paused ? (
       <PlayIcon className={ITEM_ICON_CLASS} />
