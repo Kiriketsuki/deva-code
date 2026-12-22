@@ -188,11 +188,22 @@ export function createGroupQueueAtoms(input: {
     let index = resolveThreadGroupIndex(threads);
     // Share the list's wake timer even when no shell changes at the deadline.
     while (index.nextSnoozeWakeAt !== null) {
-      const wake = deadlineStore(Date.parse(index.nextSnoozeWakeAt));
+      const deadline = index.nextSnoozeWakeAt;
+      const wake = deadlineStore(Date.parse(deadline));
       get.addFinalizer(wake.subscribe(() => get.refreshSelf()));
       if (!wake.getSnapshot()) break;
       // The deadline passed while we built the tree. Find the next one.
       index = resolveThreadGroupIndex(threads);
+      if (index.nextSnoozeWakeAt === deadline) {
+        // A clock rollback can leave another subscriber holding a passed deadline.
+        // Retry at wall time so this wake and later ones still update the tree.
+        const now = DateTime.toEpochMillis(DateTime.nowUnsafe());
+        const delay = Math.max(0, Date.parse(deadline) - now);
+        // oxlint-disable-next-line effecttsgo/global-timers -- This atom owns the retry outside an Effect runtime.
+        const timer = setTimeout(() => get.refreshSelf(), Math.min(delay, 2_147_483_647));
+        get.addFinalizer(() => clearTimeout(timer));
+        break;
+      }
     }
     return index;
   });
