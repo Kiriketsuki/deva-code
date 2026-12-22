@@ -13,7 +13,9 @@ const mocks = vi.hoisted(() => ({ navigate: vi.fn() }));
 
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views. Keep the real heading, count controls and group count atoms. */
 vi.mock("react-native", () => ({
-  View: ({ children }: ViewProps) => <div>{children}</div>,
+  View: ({ children, className }: ViewProps & { className?: string }) => (
+    <div className={className}>{children}</div>
+  ),
   Pressable: ({ children, accessibilityLabel, onPress }: ViewProps) => (
     <button type="button" aria-label={accessibilityLabel} onClick={onPress}>
       {children}
@@ -51,7 +53,7 @@ vi.mock("./PriorityQuota", () => ({ useGroupPriorityMenu: () => ({ actions: [] }
 vi.mock("./threadGroupActions", () => ({}));
 vi.mock("./ThreadGroupEditSheet", () => ({}));
 vi.mock("./thread-list-items", () => ({
-  FOLDER_DOT_CLASS_NAME: {},
+  FOLDER_DOT_CLASS_NAME: { attention: "attention-dot" },
   useThreadRowMetrics: () => ({ projectIconSize: 20 }),
 }));
 vi.mock("./thread-list-row-appearance", () => ({ THREAD_LIST_GROUP_INSETS: { marginLeft: 0 } }));
@@ -117,6 +119,8 @@ function setup() {
   const buttons = () => [...container.querySelectorAll("button")];
   return {
     onToggle,
+    registry,
+    dot: () => container.querySelector(".attention-dot"),
     labels: () => buttons().map((button) => button.getAttribute("aria-label")),
     button: (label: string) =>
       buttons().find((button) => button.getAttribute("aria-label") === label),
@@ -178,4 +182,12 @@ it("shows no count on the Settled heading of a group", async () => {
   await screen.publish(["a"], ["a"]);
   await screen.render({ ...heading, section: "settled" });
   expect(screen.labels()).toEqual(["Mobile, 2 threads"]);
+});
+
+it("keeps the attention dot beside the red count", async () => {
+  using screen = setup();
+  await screen.publish(["a"], []);
+  await screen.render({ ...heading, dot: "attention" });
+  expect(screen.dot()).not.toBeNull();
+  expect(screen.button("Mobile, Needs You, 1 item needs you")).toBeDefined();
 });

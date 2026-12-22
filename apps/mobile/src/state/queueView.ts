@@ -13,6 +13,8 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 export interface QueueView {
   readonly snapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>;
+  /** The same queries before the group filter, to tell a moved item from a closed one. */
+  readonly unfilteredSnapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>;
   /** Environments that answered the query on screen. */
   readonly loaded: ReadonlySet<EnvironmentId>;
   /** Environments whose query on screen failed. */
@@ -69,6 +71,7 @@ export function createQueueViewAtom(input: {
           groupId === null
             ? snapshots
             : groupQueueSnapshots(snapshots, get(input.groupMembershipAtom), groupId),
+        unfilteredSnapshots: snapshots,
         loaded,
         failed,
       };

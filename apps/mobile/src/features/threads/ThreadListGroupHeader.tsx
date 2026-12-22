@@ -1,4 +1,4 @@
-import { NO_GROUP_QUEUE_COUNTS } from "@deva/client-runtime/state/group-queues";
+import { NO_GROUP_QUEUE_COUNTS_ATOM } from "@deva/client-runtime/state/group-queues";
 import type { ThreadListGroupHeading } from "@deva/client-runtime/state/thread-list";
 import { THREAD_GROUP_MAX_DEPTH, type EnvironmentId } from "@deva/contracts";
 import { useAtomValue } from "@effect/atom-react";
@@ -51,9 +51,12 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
   const { heading } = props;
   const navigation = useNavigation();
   const queueCountLabels = useQueueCountLabels();
-  const openCounts = useAtomValue(groupQueueCountsAtom(heading.group.id));
   // A Settled heading lists only settled threads, which never count.
-  const queueCounts = heading.section === "settled" ? NO_GROUP_QUEUE_COUNTS : openCounts;
+  const queueCounts = useAtomValue(
+    heading.section === "settled"
+      ? NO_GROUP_QUEUE_COUNTS_ATOM
+      : groupQueueCountsAtom(heading.group.id),
+  );
   const { projectIconSize } = useThreadRowMetrics();
   const window = useWindowDimensions();
   const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
@@ -220,7 +223,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
           {parts.pin ? (
             <SymbolView name="pin" size={11} tintColorClassName={mutedTint} type="monochrome" />
           ) : null}
-          {heading.dot && parts.dot ? (
+          {heading.dot ? (
             <View className={cn("h-1.5 w-1.5 rounded-full", FOLDER_DOT_CLASS_NAME[heading.dot])} />
           ) : null}
           {parts.wakeLabel ? (

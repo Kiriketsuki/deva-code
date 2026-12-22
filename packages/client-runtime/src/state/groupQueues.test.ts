@@ -18,7 +18,7 @@ import {
 import {
   createGroupQueueAtoms,
   groupQueueSnapshots,
-  resolveThreadGroupMembership,
+  resolveThreadGroupIndex,
 } from "./groupQueues.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 
@@ -37,6 +37,8 @@ function shell(
     id: ThreadId.make(id),
     environmentId: DESK,
     title: id,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
     archivedAt: null,
     settledOverride: null,
     delegatedFrom: null,
@@ -102,7 +104,11 @@ function read(
     snapshotsAtom: Atom.make(snapshots),
   });
   const counts = registry.value.get(atoms.countsAtom(groupId));
-  const listed = groupQueueSnapshots(snapshots, resolveThreadGroupMembership(threads), groupId);
+  const listed = groupQueueSnapshots(
+    snapshots,
+    resolveThreadGroupIndex(threads).membership,
+    groupId,
+  );
   const open = <Item extends { readonly status: string }>(items: ReadonlyArray<Item>) =>
     items.filter((item) => item.status === "open").length;
   expect(listed.reduce((sum, { snapshot }) => sum + open(snapshot.needsYou), 0)).toBe(
@@ -181,6 +187,93 @@ describe("group queues", () => {
     expect(read(threads, snapshots, "parent")).toEqual([1, 1]);
   });
 
+  describe.each([
+    ["in list order", (threads: EnvironmentThreadShell[]) => threads],
+    ["in reverse order", (threads: EnvironmentThreadShell[]) => threads.toReversed()],
+  ])("with threads %s", (_name, order) => {
+    const P = { id: "p", name: "P" };
+    const Q = { id: "q", name: "Q" };
+    const under = (parentGroupId?: string) => ({
+      id: "c",
+      name: "C",
+      ...(parentGroupId === undefined ? {} : { parentGroupId }),
+    });
+    const settled = { environmentId: LAPTOP, settledOverride: "settled" as const };
+    const cards = [queues({ needsYou: [question("c")] })];
+    const counts = (threads: EnvironmentThreadShell[]) =>
+      ["p", "q", "c"].map((id) => read(order(threads), cards, id)[0]);
+
+    it("takes the parent of a group from its listed row, not from a settled thread", () => {
+      const stale = shell("old", under("p"), settled);
+      expect(counts([stale, shell("c", under("q")), shell("p", P), shell("q", Q)])).toEqual([
+        0, 1, 1,
+      ]);
+      // Web moves a group to the top level by leaving its parent out.
+      expect(counts([stale, shell("c", under()), shell("p", P), shell("q", Q)])).toEqual([0, 0, 1]);
+    });
+
+    it("prefers an Active row to a Snoozed one", () => {
+      const snoozed = shell("later", under("p"), {
+        environmentId: LAPTOP,
+        snoozedAt: "2026-12-01T00:00:00.000Z",
+        snoozedUntil: "2099-01-01T00:00:00.000Z",
+      });
+      expect(counts([snoozed, shell("c", under("q")), shell("p", P), shell("q", Q)])).toEqual([
+        0, 1, 1,
+      ]);
+    });
+
+    it("fills the link of a parent group that has no listed row", () => {
+      const middle = shell("p", { ...P, parentGroupId: "q" }, settled);
+      expect(counts([middle, shell("c", under("p")), shell("q", Q)])).toEqual([1, 1, 1]);
+    });
+  });
+
+  it("gives the copy of a moved thread the group of its listed continuation", () => {
+    const departed = (threadId: string) => ({
+      handoff: { state: "departed", environmentId: LAPTOP, threadId } as never,
+    });
+    const threads = [
+      shell("copy", PARENT, departed("moved")),
+      shell("copy-child", null, subagentOf("copy")),
+      shell("moved", OTHER, { environmentId: LAPTOP }),
+      shell("ungrouped-copy", PARENT, departed("ungrouped")),
+      shell("ungrouped", null, { environmentId: LAPTOP }),
+      shell("unlisted-copy", PARENT, departed("not-loaded")),
+    ];
+    const items = ["copy", "copy-child", "ungrouped-copy", "unlisted-copy"];
+    const snapshots = [queues({ waits: items.map(wait) })];
+    expect(read(threads, snapshots, "other")).toEqual([0, 2]);
+    expect(read(threads, snapshots, "parent")).toEqual([0, 1]);
+    // The command of an item still goes to the machine that holds it.
+    const [listed] = groupQueueSnapshots(
+      snapshots,
+      resolveThreadGroupIndex(threads).membership,
+      "other",
+    );
+    expect(listed?.environmentId).toBe(DESK);
+    expect(listed?.snapshot.waits.map((item) => item.id)).toEqual(["wait-copy", "wait-copy-child"]);
+  });
+
+  it("names a group live and forgets a group without unarchived threads", () => {
+    using registry = disposable(AtomRegistry.make());
+    const threads = Atom.make([shell("a", PARENT)]);
+    const { groupNameAtom } = createGroupQueueAtoms({
+      threadShellsAtom: threads,
+      snapshotsAtom: Atom.make([]),
+    });
+    registry.value.mount(groupNameAtom("parent"));
+    expect(registry.value.get(groupNameAtom("parent"))).toBe("Parent");
+    const renamed = { ...PARENT, name: "Renamed" };
+    registry.value.set(threads, [shell("a", renamed, { settledOverride: "settled" })]);
+    expect(registry.value.get(groupNameAtom("parent"))).toBe("Renamed");
+    registry.value.set(threads, [
+      shell("a", null),
+      shell("b", renamed, { archivedAt: "2026-12-01T00:00:00.000Z" }),
+    ]);
+    expect(registry.value.get(groupNameAtom("parent"))).toBeNull();
+  });
+
   it("sums machines and keeps equal thread ids on two machines apart", () => {
     const threads = [
       shell("same", PARENT),
@@ -203,7 +296,7 @@ describe("group queues", () => {
           decisions: [decision("a"), decision("c")],
         }),
       ],
-      resolveThreadGroupMembership([shell("a", PARENT), shell("c", OTHER)]),
+      resolveThreadGroupIndex([shell("a", PARENT), shell("c", OTHER)]).membership,
       "parent",
     );
     expect(listed?.snapshot.needsYou.map((item) => item.threadId)).toEqual(["a"]);

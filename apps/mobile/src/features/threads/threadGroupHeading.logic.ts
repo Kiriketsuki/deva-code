@@ -14,7 +14,6 @@ const DOT_WIDTH = 6;
 const CHARACTER_WIDTH = 7.5;
 
 export interface GroupHeadingParts {
-  readonly dot: boolean;
   readonly pullRequests: boolean;
   readonly wakeLabel: boolean;
   readonly pin: boolean;
@@ -24,7 +23,7 @@ export interface GroupHeadingParts {
 /**
  * What a heading shows beside its name. With a queue count, the parts leave in the order pull
  * requests, wake label, pin, thread count, until the name has a readable width. The accessibility
- * label keeps them. The red count replaces the attention dot, which says the same thing.
+ * label keeps them. The dot stays: it also stands for requests and limits that have no card.
  */
 export function resolveGroupHeadingParts(input: {
   readonly heading: Pick<
@@ -42,7 +41,6 @@ export function resolveGroupHeadingParts(input: {
   const targets = Number(counts.openNeedsYou > 0) + Number(counts.openWaits > 0);
   const labelWidth = (length: number) => length * CHARACTER_WIDTH * input.fontScale;
   const partial = heading.partial ? 1 : 0;
-  const dot = heading.dot !== null && !(heading.dot === "attention" && counts.openNeedsYou > 0);
   // Least useful first.
   const optional = [
     {
@@ -73,7 +71,7 @@ export function resolveGroupHeadingParts(input: {
     input.chevronWidth -
     GAP -
     (heading.group.icon ? GROUP_ICON_WIDTH + GAP : 0) -
-    (dot ? DOT_WIDTH + GAP : 0) -
+    (heading.dot ? DOT_WIDTH + GAP : 0) -
     optional.reduce((sum, entry) => sum + (entry.shown ? entry.width + GAP : 0), 0);
   const dropped = new Set<(typeof optional)[number]["part"]>();
   for (const entry of targets > 0 ? optional : []) {
@@ -85,7 +83,6 @@ export function resolveGroupHeadingParts(input: {
   const shows = (part: (typeof optional)[number]["part"]) =>
     !dropped.has(part) && optional.some((entry) => entry.part === part && entry.shown);
   return {
-    dot,
     pullRequests: shows("pullRequests"),
     wakeLabel: shows("wakeLabel"),
     pin: shows("pin"),

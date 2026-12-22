@@ -27,21 +27,15 @@ const shown = (input: Parameters<typeof parts>[0]) =>
 
 describe("resolveGroupHeadingParts", () => {
   it.each([
-    [600, ["dot", "pullRequests", "wakeLabel", "pin", "threadCount"]],
-    [410, ["dot", "wakeLabel", "pin", "threadCount"]],
-    [360, ["dot", "pin", "threadCount"]],
-    [312, ["dot"]],
+    [600, ["pullRequests", "wakeLabel", "pin", "threadCount"]],
+    [410, ["wakeLabel", "pin", "threadCount"]],
+    [360, ["pin", "threadCount"]],
+    [312, []],
   ])("drops the least useful parts first at %i dp", (width, expected) => {
     expect(shown({ width })).toEqual(expected);
   });
 
   it("keeps every part without a queue count", () => {
-    expect(shown({ counts: { openNeedsYou: 0, openWaits: 0 } })).toHaveLength(5);
-  });
-
-  it("drops the attention dot only beside the red count", () => {
-    const attention = { ...heading, dot: "attention" as const };
-    expect(parts({ heading: attention }).dot).toBe(false);
-    expect(parts({ heading: attention, counts: { openNeedsYou: 0, openWaits: 1 } }).dot).toBe(true);
+    expect(shown({ counts: { openNeedsYou: 0, openWaits: 0 } })).toHaveLength(4);
   });
 });

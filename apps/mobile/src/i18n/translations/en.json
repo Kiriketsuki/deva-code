@@ -3742,6 +3742,9 @@
     ". Some items can be missing or out of date."
   ],
   "a872f5560f921b55": ["Could not load every item from ", ["environments"], "."],
+  "36320ca7126620ac": "This group no longer exists",
+  "1ba7a029a4753983": "Its threads left the group or are archived. The list of all items shows what is still open.",
+  "1d0fb99c6eeda3f8": "Show all items",
   "e2b3347023429f96": "Saved, but the agent did not get it",
   "d3159f9a2ab17497": "Wake retried",
   "239b807a8316e880": "Steer retried",

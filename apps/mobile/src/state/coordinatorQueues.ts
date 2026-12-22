@@ -37,6 +37,7 @@ const groupQueues = createGroupQueueAtoms({
   snapshotsAtom: coordinatorQueuesGlobal.globalSnapshotsAtom,
 });
 export const groupQueueCountsAtom = groupQueues.countsAtom;
+export const threadGroupNameAtom = groupQueues.groupNameAtom;
 
 export const queueViewAtom = createQueueViewAtom({
   groupMembershipAtom: groupQueues.membershipAtom,

@@ -10,6 +10,7 @@ import type { EnvironmentId, ScopedThreadRef, ThreadGroup, ThreadId } from "@dev
 import { useAtomValue } from "@effect/atom-react";
 import { LegendList } from "@legendapp/list/react-native";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
@@ -26,7 +27,7 @@ import { SheetHeader } from "../../components/ui/SheetHeader";
 import { cn } from "../../lib/cn";
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import { useNavigateToPullRequest } from "../../native/useOpenPullRequest";
-import { queueViewAtom } from "../../state/coordinatorQueues";
+import { queueViewAtom, threadGroupNameAtom } from "../../state/coordinatorQueues";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { MadeDecisionCard, type OverrideDraft } from "./MadeDecisionCard";
@@ -49,7 +50,7 @@ type QueuesRouteParams = {
   /** Both set for the queues of one thread, else every thread. */
   readonly environmentId?: EnvironmentId;
   readonly threadId?: ThreadId;
-  /** Set for the queues of one thread group and its subgroups. */
+  /** Set for the queues of one thread group and its subgroups. The name shows until the live one. */
   readonly group?: Pick<ThreadGroup, "id" | "name">;
 };
 
@@ -67,6 +68,8 @@ const rowKey = ({ kind, entry }: QueueRow) =>
 
 const decisionKey = ({ environmentId, item }: ScopedCoordinatorDecisionItem) =>
   JSON.stringify([environmentId, item.id]);
+
+const NO_GROUP_NAME_ATOM = Atom.make<string | null>(null);
 
 // Keeps the buttons under a focused card field above the keyboard.
 const KEYBOARD_FIELD_CLEARANCE = 120;
@@ -213,14 +216,21 @@ function Queues(props: {
   const [section, setSection] = useState(props.initialSection);
   const [showResolved, setShowResolved] = useState(false);
   const [drafts, setDrafts] = useState<DecisionDrafts>(() => new Map());
-  const { snapshots, loaded, failed } = useAtomValue(
+  const { snapshots, unfilteredSnapshots, loaded, failed } = useAtomValue(
     queueViewAtom(thread, showResolved, group?.id ?? null),
   );
   const environments = useWorkspaceEnvironments().filter(
     (environment) => thread === null || environment.environmentId === thread.environmentId,
   );
   const { counts, needsYou, waits, decisions } = mergeScopedSnapshots(snapshots);
-  const decisionKeys = new Set(decisions.map(decisionKey));
+  // A decision that only left the group is still active, so drafts read the unfiltered items.
+  const knownDecisions = unfilteredSnapshots.flatMap(({ environmentId, snapshot }) =>
+    snapshot.decisions.map((item) => ({ environmentId, item })),
+  );
+  const decisionKeys = new Set(knownDecisions.map(decisionKey));
+  const groupName = useAtomValue(group ? threadGroupNameAtom(group.id) : NO_GROUP_NAME_ATOM);
+  const queueState = emptyQueueState(environments, loaded, failed);
+  const groupGone = group !== null && groupName === null && queueState === "clear";
 
   // An override from elsewhere moves the decision out of the open list. The user still edits it,
   // so show it with its new choice.
@@ -246,7 +256,7 @@ function Queues(props: {
     if (showResolved) {
       // Hiding an overridden decision also closes its draft. Otherwise the draft shows it again.
       const active = new Set(
-        decisions.filter(({ item }) => item.status === "active").map(decisionKey),
+        knownDecisions.filter(({ item }) => item.status === "active").map(decisionKey),
       );
       setDrafts((current) => new Map([...current].filter(([key]) => active.has(key))));
     }
@@ -351,7 +361,7 @@ function Queues(props: {
     <>
       <SheetHeader
         title={gt`Coordinator queues`}
-        {...(group ? { subtitle: group.name } : {})}
+        {...(group && !groupGone ? { subtitle: groupName ?? group.name } : {})}
         actions={actions}
         onClose={onClose}
       />
@@ -402,11 +412,19 @@ function Queues(props: {
             )
           }
           ListEmptyComponent={
-            <EmptyQueue
-              state={emptyQueueState(environments, loaded, failed)}
-              section={section}
-              showResolved={showResolved}
-            />
+            groupGone ? (
+              <EmptyState
+                variant="plain"
+                title={gt`This group no longer exists`}
+                detail={gt`Its threads left the group or are archived. The list of all items shows what is still open.`}
+                actionLabel={gt`Show all items`}
+                onAction={() =>
+                  navigation.dispatch(StackActions.replace("CoordinatorQueues", { section }))
+                }
+              />
+            ) : (
+              <EmptyQueue state={queueState} section={section} showResolved={showResolved} />
+            )
           }
         />
       </ScreenContent>
