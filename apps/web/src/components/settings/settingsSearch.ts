@@ -1290,7 +1290,6 @@ const SETTINGS_SEARCH_ITEMS = [
       msg("tools mcp server add edit remove sign in sign out oauth gateway connector token revoke"),
       msg("import mcp servers claude codex grok cursor kiro antigravity config"),
       msg("Agent MCP servers"),
-      msg("Project MCP servers"),
       msg("Found in your agents"),
     ],
   },
@@ -1301,7 +1300,6 @@ const SETTINGS_SEARCH_ITEMS = [
     scope: "environment",
     searchTerms: [
       msg("central skill roots SKILL.md reload inspect override project native"),
-      msg("Loaded skills"),
       msg("Enable skill root"),
     ],
   },

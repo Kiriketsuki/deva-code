@@ -209,12 +209,20 @@ describe("searchSettings", () => {
       ["Cascade order", "decision-engine"],
       ["Routing provider", "decision-engine"],
       ["Agent MCP servers", "mcp-servers"],
-      ["Project MCP servers", "mcp-servers"],
       ["Found in your agents", "mcp-servers"],
-      ["Loaded skills", "skills-registry"],
       ["Enable skill root", "skills-registry"],
     ] as const) {
       expect(find(query)[0]?.id, query).toBe(id);
+    }
+    // Both lists also have a project section, so these names must not open a machine-only row.
+    for (const [query, id] of [
+      ["Project MCP servers", "mcp-servers"],
+      ["Loaded skills", "skills-registry"],
+    ] as const) {
+      expect(
+        find(query).map((item) => item.id),
+        query,
+      ).not.toContain(id);
     }
     expect(find("Default template")[0]?.to).toBe("/settings/templates");
     expect(find("Continue after restart")[0]?.to).toBe("/settings/maintenance");
