@@ -791,6 +791,42 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     );
   });
 
+  const policyMembers = [
+    "workspace",
+    "environment",
+    "runtimePolicy",
+    "mcpServers",
+    "sdkSettings",
+    "strictMcpConfig",
+    "settingSources",
+    "env",
+    "toolsFingerprint",
+  ];
+
+  it.each(policyMembers)("reports only %s as changed in the reuse log", (member) => {
+    const opened = ClaudeAdapter.claudePolicyFingerprints("{}");
+    const same = ClaudeAdapter.claudePolicyMatches(opened, JSON.stringify({ [member]: true }));
+    assert.deepEqual(same, Object.fromEntries(policyMembers.map((key) => [key, key !== member])));
+  });
+
+  it("redacts private policy values from the reuse log", () => {
+    const marker = "private-marker-247";
+    const key = JSON.stringify({
+      workspace: [marker],
+      env: { TOKEN: marker },
+      mcpServers: { server: { url: marker } },
+    });
+    const same = ClaudeAdapter.claudePolicyMatches(
+      ClaudeAdapter.claudePolicyFingerprints(key),
+      key,
+    );
+    assert.notInclude(JSON.stringify(same), marker);
+    assert.deepEqual(
+      Object.values(same),
+      policyMembers.map(() => true),
+    );
+  });
+
   it("invalidates live-query reuse when MCP credentials rotate or tracked folders change", () => {
     const threadId = ThreadId.make("thread-claude-mcp-credential-rotation");
     const mcpSession = makeMcpSession(threadId);

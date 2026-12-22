@@ -4391,6 +4391,44 @@ export function claudeEffectiveQueryPolicyKey(
   });
 }
 
+const policyMembers = [
+  "workspace",
+  "environment",
+  "runtimePolicy",
+  "mcpServers",
+  "sdkSettings",
+  "strictMcpConfig",
+  "settingSources",
+  "env",
+  "toolsFingerprint",
+] as const;
+
+export function claudePolicyFingerprints(key: string) {
+  // Read the adapter's own serialized key so omitted fields match the reuse comparison.
+  const policy: Record<string, unknown> = JSON.parse(key);
+  return Object.fromEntries(
+    policyMembers.map(
+      (member) =>
+        [
+          member,
+          NodeCrypto.createHash("sha256")
+            .update(JSON.stringify(policy[member]) ?? "")
+            .digest("base64url"),
+        ] as const,
+    ),
+  );
+}
+
+export function claudePolicyMatches(
+  opened: ReturnType<typeof claudePolicyFingerprints>,
+  key: string,
+) {
+  const requested = claudePolicyFingerprints(key);
+  return Object.fromEntries(
+    policyMembers.map((member) => [member, opened[member] === requested[member]]),
+  );
+}
+
 type ClaudeToolItemType = Extract<
   OrchestrationV2TurnItem["type"],
   "command_execution" | "file_change" | "dynamic_tool" | "web_search"
@@ -6092,6 +6130,7 @@ interface ClaudeLiveQueryContext {
   readonly launchArgSettings: ClaudeSdkSettings | undefined;
   readonly query: ClaudeAgentSdkQuerySession;
   readonly queryPolicyKey: string;
+  readonly policyFingerprints: ReturnType<typeof claudePolicyFingerprints>;
   readonly queryPolicyKeyWithoutWorkspace: string;
   selection: CompiledClaudeModelSelection;
   // A model change made during a turn; applied when the turn settles, before a wake can start.
@@ -15593,6 +15632,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? existing.queryPolicyKey
               : openedQueryPolicyKey;
           let replaceStaleProcess = false;
+          let missedTranscriptMessages = false;
           if (
             !turnInput.resume &&
             existing !== null &&
@@ -15610,7 +15650,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 nativeThreadId,
                 (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? [],
               ));
-            if (yield* liveProcessMissedTranscriptMessages(existing)) {
+            missedTranscriptMessages = yield* liveProcessMissedTranscriptMessages(existing);
+            if (missedTranscriptMessages) {
               if (keepsWork) {
                 yield* Effect.logWarning(
                   "orchestration-v2.claude-stale-process-kept-for-background-work",
@@ -15701,15 +15742,33 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
 
           // Replacing this thread's process kills its background work, even with a new native identity.
-          if (
-            existing !== null &&
-            (yield* Ref.get(queryContext)) === existing &&
-            (existing.nativeThreadId === nativeThreadId ||
-              existing.lastTurn?.input.threadId === turnInput.threadId) &&
-            !existing.stopping &&
-            (yield* liveProcessRunsBackgroundWork(existing))
-          ) {
-            return yield* new ClaudeBackgroundWorkBlocksQueryReplacementError();
+          if (existing !== null && (yield* Ref.get(queryContext)) === existing) {
+            const nativeThreadMatches = existing.nativeThreadId === nativeThreadId;
+            const backgroundWork = yield* liveProcessRunsBackgroundWork(existing);
+            const refuse =
+              (nativeThreadMatches || existing.lastTurn?.input.threadId === turnInput.threadId) &&
+              !existing.stopping &&
+              backgroundWork;
+            const decision = {
+              threadId: turnInput.threadId,
+              nativeThreadId,
+              same: claudePolicyMatches(existing.policyFingerprints, openedQueryPolicyKey),
+              nativeThreadMatches,
+              stopping: existing.stopping,
+              selectionMatches:
+                existing.selection.queryIdentity === compiledSelection.queryIdentity,
+              canApplyLive:
+                canApplyClaudeSelectionLive(existing.selection, compiledSelection) &&
+                (existing.selection.apiModelId === compiledSelection.apiModelId ||
+                  existing.openedPermissionMode === queryPolicy.permissionMode),
+              missedTranscriptMessages,
+              backgroundWork,
+            };
+            if (refuse) {
+              yield* Effect.logWarning("orchestration-v2.claude-query-refuse", decision);
+              return yield* new ClaudeBackgroundWorkBlocksQueryReplacementError();
+            }
+            yield* Effect.logInfo("orchestration-v2.claude-query-replace", decision);
           }
 
           if (reuseLaunchSettings) {
@@ -15958,6 +16017,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             launchArgSettings,
             query: querySession,
             queryPolicyKey: openedQueryPolicyKey,
+            policyFingerprints: claudePolicyFingerprints(openedQueryPolicyKey),
             queryPolicyKeyWithoutWorkspace,
             selection: compiledSelection,
             pendingSelection: undefined,
