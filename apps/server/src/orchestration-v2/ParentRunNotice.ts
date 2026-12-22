@@ -7,17 +7,16 @@ import {
   type OrchestrationV2ConversationMessage,
   OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2Run,
-  ThreadPullRequestLink,
   MessageId,
   type RunId,
   ThreadId,
 } from "@deva/contracts";
 import {
   backgroundWorkHoldsCompletion,
-  derivePendingBackgroundWork,
   monitorHoldsWakeCompletion,
   turnItemUpdateCanEndBackgroundWork,
 } from "@deva/shared/orchestrationV2PendingBackgroundWork";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -58,15 +57,6 @@ const parentSendSender = (
   return message.senderThreadId;
 };
 
-/** The tasks that a pull request watch keeps pending. A link without a watch keeps none. */
-const pullRequestWatchTasksOf = (link: ThreadPullRequestLink) =>
-  derivePendingBackgroundWork({
-    latestRun: null,
-    providerThreads: [],
-    turnItems: [],
-    pullRequests: [link],
-  });
-
 /**
  * A stored event after which background work on its thread can have ended. A thread wait that a
  * run end could not resolve gets another check then. It mirrors the settlement sweep triggers.
@@ -79,8 +69,6 @@ export const storedEventCanEndBackgroundWork = (event: OrchestrationV2DomainEven
       return !isOrchestrationV2WorkActive(event.payload.status);
     case "provider-thread.updated":
       return !backgroundWorkHoldsCompletion(event.payload.pendingBackgroundTasks ?? []);
-    case "thread.pull-request-link-updated":
-      return !backgroundWorkHoldsCompletion(pullRequestWatchTasksOf(event.payload));
     case "run.background-work-cancelled":
       return true;
     default:
@@ -102,67 +90,13 @@ export const targetHasRunWork = (sql: SqlClient.SqlClient, threadId: ThreadId) =
   )
 `;
 
-/** The stored event types that show background work start, change and end. */
-const BACKGROUND_WORK_EVENT_TYPES = [
-  "turn-item.updated",
-  "subagent.updated",
-  "provider-thread.updated",
-  "thread.pull-request-link-updated",
-] as const;
-
-/** The parts of a stored background work event that say whether its work holds completion. */
-const BackgroundWorkState = Schema.Struct({
-  type: Schema.NullOr(Schema.String),
-  status: Schema.NullOr(Schema.String),
-  monitor: Schema.NullOr(Schema.Boolean),
-  persistent: Schema.NullOr(Schema.Unknown),
-  tasks: Schema.NullOr(Schema.Array(OrchestrationV2PendingBackgroundTask)),
-  link: Schema.NullOr(ThreadPullRequestLink),
-  /** When the provider thread or the link first existed. */
-  createdAt: Schema.NullOr(Schema.String),
-});
-const decodeBackgroundWorkState = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(BackgroundWorkState),
+const decodeTaskList = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Array(OrchestrationV2PendingBackgroundTask)),
 );
 
-const backgroundWorkStateColumns = (sql: SqlClient.SqlClient, alias: string) => {
-  const payload = sql.literal(`${alias}.payload_json`);
-  return sql`json_object(
-    'type', json_extract(${payload}, '$.type'),
-    'status', json_extract(${payload}, '$.status'),
-    'monitor', json(${payload} -> '$.monitor'),
-    'persistent', json(${payload} -> '$.input.persistent'),
-    'tasks', json(${payload} -> '$.pendingBackgroundTasks'),
-    'link', CASE WHEN ${sql.literal(`${alias}.event_type`)} = 'thread.pull-request-link-updated'
-      THEN json(${payload}) END,
-    'createdAt', COALESCE(
-      json_extract(${payload}, '$.createdAt'), json_extract(${payload}, '$.linkedAt')
-    )
-  )`;
-};
-
-/** The tasks that one stored state keeps pending. It mirrors `derivePendingBackgroundWork`. */
-const pendingTasksOf = (
-  state: typeof BackgroundWorkState.Type,
-): ReadonlyArray<OrchestrationV2PendingBackgroundTask> => {
-  if (state.link !== null) return pullRequestWatchTasksOf(state.link);
-  if (state.status === null || state.tasks !== null) return state.tasks ?? [];
-  const active =
-    state.status === "pending" || state.status === "running" || state.status === "waiting";
-  if (!active || state.persistent === true) return [];
-  switch (state.type) {
-    case "command_execution":
-      return [{ taskId: "item", kind: state.monitor === true ? "monitor" : "command" }];
-    case "dynamic_tool":
-      return [{ taskId: "item", kind: "background_task" }];
-    // A subagent record has no type.
-    case "subagent":
-    case null:
-      return [{ taskId: "item", kind: "subagent" }];
-    default:
-      return [];
-  }
-};
+/** The oldest time from which the event store is sure to hold each event. */
+const historyStart = (nowMs: number): string =>
+  DateTime.formatIso(DateTime.makeUnsafe(nowMs - Duration.toMillis(RETAINED_EVENT_HISTORY)));
 
 export interface DrainedThreadWait {
   readonly waitId: string;
@@ -297,123 +231,148 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * The newest stored event at or after `since` that took work from holding completion to not
-   * holding it. A repeated event and a cleared list that held nothing are no such end. The
-   * `through` bound leaves events that the bus has not processed to their own check.
+   * The end of the newest item at or after `since` that held completion while it was active. The
+   * projection keeps this time after maintenance deletes the events.
    */
-  const lastBackgroundEndSince = Effect.fn("ParentRunNotice.lastBackgroundEndSince")(function* (
+  const lastItemEndSince = Effect.fn("ParentRunNotice.lastItemEndSince")(function* (
     threadId: ThreadId,
     since: string,
-    through: number,
+    monitorsHold: boolean,
   ) {
-    const shell = yield* projections
-      .getThreadShell(threadId)
-      .pipe(Effect.orElseSucceed(() => null));
-    const holds = (state: typeof BackgroundWorkState.Type) => {
-      const tasks = pendingTasksOf(state);
-      return (
-        backgroundWorkHoldsCompletion(tasks) ||
-        monitorHoldsWakeCompletion({
-          latestRunBackgroundWake: shell?.latestRunBackgroundWake,
-          pendingBackgroundTasks: [...tasks],
-        })
-      );
-    };
-    // An ended item says by its kind if it held completion while it was active.
-    const heldWhileActive = (state: typeof BackgroundWorkState.Type) =>
-      holds({ ...state, status: "running" });
-    // Maintenance can delete the start of old work. An ended item of a kind that holds completion
-    // still proves its end. So does a task list or a watch that is older than the wait.
-    const heldBeforeHistory = (state: typeof BackgroundWorkState.Type) => {
-      if (state.createdAt === null) return heldWhileActive(state);
-      const watched = state.link === null || (state.link.watch ?? state.link.endedWatch);
-      return watched !== undefined && state.createdAt <= since;
-    };
-    // A pull request link has no ID, so its URL names it.
-    const entityId = sql`COALESCE(
-      json_extract(event.payload_json, '$.id'), json_extract(event.payload_json, '$.url')
-    )`;
-    // The item types that can hold completion. Text, checkpoint and compaction items never do.
+    const items = yield* sql<{ readonly itemId: string; readonly completedAt: string }>`
+      SELECT turn_item_id AS "itemId", json_extract(payload_json, '$.completedAt') AS "completedAt"
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ${threadId}
+        AND type IN ('dynamic_tool', 'subagent', 'command_execution')
+        AND json_extract(payload_json, '$.completedAt') >= ${since}
+        AND CASE type
+          WHEN 'dynamic_tool' THEN json_extract(payload_json, '$.input.persistent') IS NOT 1
+          WHEN 'subagent' THEN 1
+          ELSE ${monitorsHold ? 1 : 0} AND json_extract(payload_json, '$.monitor') IS 1
+        END
+      ORDER BY 2 DESC
+    `;
+    for (const item of items) {
+      // A provider can store an ended item again with a new end time.
+      const endedBefore = yield* sql`
+        SELECT 1 FROM orchestration_events event
+        WHERE event.aggregate_kind = 'thread'
+          AND event.stream_id = ${threadId}
+          AND event.application_event_version = 2
+          AND event.event_type = 'turn-item.updated'
+          AND event.occurred_at < ${since}
+          AND json_extract(event.payload_json, '$.id') = ${item.itemId}
+          AND json_extract(event.payload_json, '$.completedAt') IS NOT NULL
+        LIMIT 1
+      `;
+      if (endedBefore.length === 0) return item.completedAt;
+    }
+    return null;
+  });
+
+  /**
+   * The newest stored event at or after `since` that took a provider's task list from holding
+   * completion to not holding it. A cleared list that held nothing is no such end.
+   */
+  const lastTaskListEndSince = Effect.fn("ParentRunNotice.lastTaskListEndSince")(function* (
+    threadId: ThreadId,
+    since: string,
+    latestRunBackgroundWake: boolean,
+  ) {
+    const holds = (json: string | null) =>
+      json === null
+        ? Effect.succeed(false)
+        : decodeTaskList(json).pipe(
+            Effect.map(
+              (tasks) =>
+                backgroundWorkHoldsCompletion(tasks) ||
+                monitorHoldsWakeCompletion({
+                  latestRunBackgroundWake,
+                  pendingBackgroundTasks: [...tasks],
+                }),
+            ),
+            Effect.orElseSucceed(() => false),
+          );
+    const taskList = sql`json_extract(event.payload_json, '$.pendingBackgroundTasks')`;
+    const providerThreadId = sql`json_extract(event.payload_json, '$.id')`;
     const events = yield* sql<{
       readonly sequence: number;
-      readonly eventType: string;
-      readonly entityId: string;
+      readonly providerThreadId: string;
+      readonly createdAt: string;
       readonly occurredAt: string;
-      readonly state: string;
+      readonly tasks: string | null;
     }>`
-      SELECT event.sequence, event.event_type AS "eventType",
-        ${entityId} AS "entityId",
-        event.occurred_at AS "occurredAt",
-        ${backgroundWorkStateColumns(sql, "event")} AS "state"
+      SELECT event.sequence, ${providerThreadId} AS "providerThreadId",
+        json_extract(event.payload_json, '$.createdAt') AS "createdAt",
+        event.occurred_at AS "occurredAt", ${taskList} AS "tasks"
       FROM orchestration_events event
       WHERE event.aggregate_kind = 'thread'
         AND event.stream_id = ${threadId}
         AND event.application_event_version = 2
-        AND event.sequence <= ${through}
-        AND event.event_type IN ${sql.in(BACKGROUND_WORK_EVENT_TYPES)}
+        AND event.event_type = 'provider-thread.updated'
         AND event.occurred_at >= ${since}
-        AND (event.event_type <> 'turn-item.updated'
-          OR json_extract(event.payload_json, '$.type')
-            IN ('command_execution', 'dynamic_tool', 'subagent'))
       ORDER BY event.sequence ASC
     `;
-    // Each event supplies the earlier state for the next one, so only the first event of an
-    // entity reads the older history.
-    const heldByEntity = new Map<string, boolean>();
+    // Each event supplies the earlier state for the next one, so only the first event of a
+    // provider thread reads the older history.
+    const heldBy = new Map<string, boolean>();
     let endedAt: string | null = null;
     for (const event of events) {
-      const state = yield* decodeBackgroundWorkState(event.state).pipe(
-        Effect.orElseSucceed(() => null),
-      );
-      if (state === null) continue;
-      const key = `${event.eventType}:${event.entityId}`;
-      const held = holds(state);
-      let heldBefore = heldByEntity.get(key);
-      if (
-        heldBefore === undefined &&
-        !held &&
-        (state.createdAt !== null || heldWhileActive(state))
-      ) {
-        const [before] = yield* sql<{ readonly state: string }>`
-          SELECT ${backgroundWorkStateColumns(sql, "event")} AS "state"
+      const held = yield* holds(event.tasks);
+      let heldBefore = heldBy.get(event.providerThreadId);
+      if (heldBefore === undefined && !held) {
+        const [before] = yield* sql<{ readonly tasks: string | null }>`
+          SELECT ${taskList} AS "tasks"
           FROM orchestration_events event
           WHERE event.aggregate_kind = 'thread'
             AND event.stream_id = ${threadId}
             AND event.application_event_version = 2
-            AND event.event_type = ${event.eventType}
+            AND event.event_type = 'provider-thread.updated'
             AND event.sequence < ${event.sequence}
-            AND ${entityId} = ${event.entityId}
+            AND ${providerThreadId} = ${event.providerThreadId}
           ORDER BY event.sequence DESC
           LIMIT 1
         `;
+        // Maintenance can have deleted the list of an old provider thread, so an end is possible.
         heldBefore =
           before === undefined
-            ? heldBeforeHistory(state)
-            : yield* decodeBackgroundWorkState(before.state).pipe(
-                Effect.map(holds),
-                Effect.orElseSucceed(() => false),
-              );
+            ? event.createdAt <= historyStart(Date.parse(event.occurredAt))
+            : yield* holds(before.tasks);
       }
       if (heldBefore === true && !held) endedAt = event.occurredAt;
-      heldByEntity.set(key, held);
+      heldBy.set(event.providerThreadId, held);
     }
     return endedAt;
   });
 
-  /** True when a run end is stored that the bus has not processed. Its own check comes later. */
+  /**
+   * True when the store has the first end of a run that the bus has not processed. That event does
+   * its own check. The checkpoint stores an ended run again, and such a repeat does not count.
+   */
   const runEndStoredAfter = Effect.fn("ParentRunNotice.runEndStoredAfter")(function* (
     threadId: ThreadId,
     sequence: number,
   ) {
+    const ended = (alias: string) => {
+      const event = sql.literal(alias);
+      return sql`${event}.application_event_version = 2
+        AND ${event}.aggregate_kind = 'thread'
+        AND ${event}.event_type = 'run.updated'
+        AND ${event}.stream_id = ${threadId}
+        AND json_extract(${event}.payload_json, '$.completedAt') IS NOT NULL`;
+    };
     const rows = yield* sql`
-      SELECT 1 FROM orchestration_events
-      WHERE application_event_version = 2
-        AND aggregate_kind = 'thread'
-        AND event_type = 'run.updated'
-        AND stream_id = ${threadId}
-        AND sequence > ${sequence}
-        AND json_extract(payload_json, '$.completedAt') IS NOT NULL
-        AND json_extract(payload_json, '$.status') <> 'rolled_back'
+      SELECT 1 FROM orchestration_events later
+      WHERE ${ended("later")}
+        AND later.sequence > ${sequence}
+        AND json_extract(later.payload_json, '$.status') <> 'rolled_back'
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_events earlier
+          WHERE ${ended("earlier")}
+            AND earlier.sequence <= ${sequence}
+            AND json_extract(earlier.payload_json, '$.id')
+              = json_extract(later.payload_json, '$.id')
+        )
       LIMIT 1
     `;
     return rows.length > 0;
@@ -422,7 +381,8 @@ export const make = Effect.gen(function* () {
   /**
    * Open thread waits on this thread, once its runs, its queue and its background work have
    * drained. A wait needs an end of work after it was made, so a wait on an idle target stays
-   * open. `sequence` is the last event that the bus processed, the current one included.
+   * open. `sequence` is the last event that the bus processed, the current one included. Nothing
+   * can disprove an end of work before the kept history, so a wait that old resolves too.
    */
   const drainedThreadWaits = Effect.fn("ParentRunNotice.drainedThreadWaits")(function* (
     threadId: ThreadId,
@@ -447,16 +407,23 @@ export const make = Effect.gen(function* () {
     if (oldest === undefined || !(yield* threadDrained(threadId))) return [];
     if (yield* runEndStoredAfter(threadId, sequence)) return [];
     const runEnd = yield* lastRunEndSince(threadId, oldest.createdAt);
-    const afterRun = rows.find((row) => runEnd === null || row.createdAt > runEnd);
-    // Only a wait newer than the last run end needs the event history.
-    const backgroundEnd =
-      afterRun === undefined
-        ? null
-        : yield* lastBackgroundEndSince(threadId, afterRun.createdAt, sequence);
-    const workEnd = backgroundEnd ?? runEnd;
-    if (workEnd === null) return [];
+    const workEnds = [runEnd, historyStart(yield* Clock.currentTimeMillis)];
+    const afterRun = rows.find((row) =>
+      workEnds.every((end) => end === null || row.createdAt > end),
+    );
+    // Only a wait newer than the last run end needs the background work.
+    if (afterRun !== undefined) {
+      const shell = yield* projections
+        .getThreadShell(threadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      const backgroundWake = shell?.latestRunBackgroundWake === true;
+      workEnds.push(
+        yield* lastItemEndSince(threadId, afterRun.createdAt, backgroundWake),
+        yield* lastTaskListEndSince(threadId, afterRun.createdAt, backgroundWake),
+      );
+    }
     return rows
-      .filter((row) => row.createdAt <= workEnd)
+      .filter((row) => workEnds.some((end) => end !== null && row.createdAt <= end))
       .map((row): DrainedThreadWait => ({
         waitId: row.waitId,
         ownerThreadId: ThreadId.make(row.ownerThreadId),

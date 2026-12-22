@@ -2299,13 +2299,19 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
     id: string,
     seconds: number,
     pendingBackgroundTasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+    createdSeconds = 1,
   ) =>
     providerThreadUpdatedEvent(
       `roster:${id}`,
-      makeProviderThread(childId, ProviderThreadId.make("notice-provider-thread"), at(1), {
-        pendingBackgroundTasks,
-        updatedAt: at(seconds),
-      }),
+      makeProviderThread(
+        childId,
+        ProviderThreadId.make("notice-provider-thread"),
+        at(createdSeconds),
+        {
+          pendingBackgroundTasks,
+          updatedAt: at(seconds),
+        },
+      ),
     );
 
   it.effect.each([
@@ -2533,60 +2539,6 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
       ),
   );
 
-  it.effect("resolves a wait when an idle target's pull request watch stops holding", () =>
-    withBus(({ write, flush, wakes, addWait, waits }) =>
-      Effect.gen(function* () {
-        const time = IsoDateTime.make(DateTime.formatIso(at(1)));
-        const watch = {
-          startedAt: time,
-          headSha: "head-1",
-          failedChecks: [],
-          passed: false,
-          passedChecks: [],
-          remarksThrough: time,
-          remarkIds: [],
-          conflicting: false,
-          wakes: 0,
-        };
-        const linked = (seconds: number, checksPending?: boolean) => ({
-          id: EventId.make(`link:${seconds}`),
-          type: "thread.pull-request-link-updated" as const,
-          threadId: childId,
-          occurredAt: at(seconds),
-          payload: {
-            host: "github.com",
-            repository: "acme/app",
-            number: PositiveInt.make(7),
-            url: "https://github.com/acme/app/pull/7",
-            source: "agent",
-            linkedAt: time,
-            snapshot: null,
-            stack: null,
-            ...(checksPending === undefined ? {} : { watch: { ...watch, checksPending } }),
-          } satisfies ThreadPullRequestLink,
-        });
-        yield* write(linked(1, true), ended(launchRun, 2));
-        yield* flush;
-        yield* addWait(ownerId, "wait-owner", true, 2.5);
-        yield* write(linked(3, true));
-        yield* flush;
-        assert.deepStrictEqual(openStatuses(yield* waits), ["open"]);
-        yield* write(linked(4, false));
-        yield* flush;
-        assert.lengthOf(wakes(ownerId), 1);
-        assert.deepStrictEqual(openStatuses(yield* waits), ["resolved"]);
-        yield* addWait(ownerId, "wait-owner-later", true, 4.5);
-        yield* write(linked(5, false));
-        yield* flush;
-        assert.deepStrictEqual(openStatuses(yield* waits), ["resolved", "open"]);
-        // A removed watch stops holding too.
-        yield* write(linked(6, true), linked(7));
-        yield* flush;
-        assert.deepStrictEqual(openStatuses(yield* waits), ["resolved", "resolved"]);
-      }),
-    ),
-  );
-
   it.effect("reports a wait wake as failed when its dispatch fails", () =>
     withBus(({ write, bus, flush, wakes, addWait, waits, failDispatch }) =>
       Effect.gen(function* () {
@@ -2685,6 +2637,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
       scopeId: CheckpointScopeId.make(`scope:${run.id}`),
       files: [],
     });
+  const DAY_SECONDS = 24 * 60 * 60;
   // Maintenance deletes stored events after a day.
   const deleteStoredEvent = (id: string) =>
     Effect.gen(function* () {
@@ -2733,7 +2686,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
           const list = kind === "task list";
           yield* write(
             list
-              ? roster("held", 1, [{ taskId: "task-1", kind: "subagent" }])
+              ? roster("held", 1, [{ taskId: "task-1", kind: "subagent" }], -DAY_SECONDS)
               : turnItemUpdatedEvent("item:held", subagentItem(launchRun.id, 1, "running")),
           );
           yield* write(ended(launchRun, 2));
@@ -2742,7 +2695,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
           yield* deleteStoredEvent(list ? "roster:held" : "item:held");
           yield* write(
             list
-              ? roster("drained", 3, [])
+              ? roster("drained", 3, [], -DAY_SECONDS)
               : turnItemUpdatedEvent("item:drained", subagentItem(launchRun.id, 3, "completed")),
           );
           yield* flush;
@@ -2815,10 +2768,172 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         yield* flush;
         assert.deepStrictEqual(openStatuses(yield* waits), ["open"]);
         assert.lengthOf(
-          statements.filter((statement) => /event\.sequence < \?/u.test(statement)),
+          statements.filter((statement) => /event\.occurred_at < \?/u.test(statement)),
           1,
         );
       }),
     ).pipe(Effect.provideService(Tracer.Tracer, tracer));
   });
+
+  it.effect.each(["run notice", "failure callback", "launch subscription"] as const)(
+    "sends one delivery by the %s when the store already holds the repeated end",
+    (route) =>
+      withBus(({ write, flush, wakes, addWait, waits, bus }) =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* write(ended(launchRun, 2));
+          yield* flush;
+          yield* addWait(parentId, "wait-parent", true, 2.5);
+          if (route === "launch subscription") {
+            yield* bus.subscribe({
+              subscriberThreadId: parentId,
+              sourceThreadId: childId,
+              eventTypes: ["thread.run_completed", "thread.failed"],
+              oneShot: true,
+            });
+          }
+          const status = route === "failure callback" ? "failed" : "completed";
+          const run = running("r2", 2, 3);
+          const end = ended(run, 4, status);
+          yield* write(
+            message("m-r2", run.id, 3, route === "failure callback" ? undefined : fromParent),
+            started(run),
+            end,
+            checkpointItem(run, 5),
+            { ...end, id: EventId.make("r2:captured"), occurredAt: at(5) },
+          );
+          yield* flush;
+          assert.lengthOf(wakes(parentId), 1);
+          const deliveries = yield* sql`
+            SELECT delivery_id FROM orchestration_v2_event_deliveries
+            WHERE subscriber_thread_id = ${parentId} AND event_type <> 'thread.settled'
+          `;
+          assert.lengthOf(deliveries, 1);
+          assert.deepStrictEqual(yield* waits, [
+            { item_id: "wait-parent", status: "resolved", wake_status: "skipped" },
+          ]);
+        }),
+      ),
+  );
+
+  it.effect("keeps a wait open when an old ended item is stored again after maintenance", () =>
+    withBus(({ write, flush, wakes, addWait, waits }) =>
+      Effect.gen(function* () {
+        const item = subagentItem(launchRun.id, 1.5, "completed");
+        yield* write(turnItemUpdatedEvent("item:ended", item), ended(launchRun, 2));
+        yield* flush;
+        yield* addWait(ownerId, "wait-owner", true, 2.5);
+        yield* deleteStoredEvent("item:ended");
+        yield* write(turnItemUpdatedEvent("item:again", { ...item, updatedAt: at(3) }));
+        yield* flush;
+        assert.lengthOf(wakes(ownerId), 0);
+        assert.deepStrictEqual(openStatuses(yield* waits), ["open"]);
+      }),
+    ),
+  );
+
+  // Starts a bus on a store that already holds the events and one open wait on the child.
+  const startWithStoredEvents = (input: {
+    readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
+    readonly deleted: ReadonlyArray<string>;
+    readonly cursorAt: "start" | "end";
+    readonly nowSeconds: number;
+    readonly waitSeconds: number;
+    readonly live?: OrchestrationV2DomainEvent;
+  }) => {
+    const recorder = makeRecordingOrchestrator();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.toEpochMillis(at(input.nowSeconds)));
+      const sink = yield* EventSink.EventSinkV2;
+      const sql = yield* SqlClient.SqlClient;
+      const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+      yield* sink.write({
+        events: [
+          threadCreatedEvent("notice-child", makeThread(childId, baseTime)),
+          threadCreatedEvent("notice-owner", makeThread(ownerId, baseTime)),
+        ],
+      });
+      // The first start stores the cursor.
+      if (input.cursorAt === "start") yield* Effect.scoped(bus.start());
+      yield* sink.write({ events: input.events });
+      if (input.cursorAt === "end") yield* Effect.scoped(bus.start());
+      for (const id of input.deleted) yield* deleteStoredEvent(id);
+      const createdAt = DateTime.formatIso(at(input.waitSeconds));
+      yield* sql`
+        INSERT INTO coordinator_wait_items (
+          item_id, thread_id, label, kind, target_key, target_thread_id, status,
+          wake_on_resolve, wake_status, created_at, updated_at
+        ) VALUES (
+          'wait-owner', ${ownerId}, 'child', 'thread', ${childId}, ${childId}, 'open',
+          1, 'none', ${createdAt}, ${createdAt}
+        )
+      `;
+      yield* bus.start();
+      yield* bus.drain;
+      if (input.live !== undefined) yield* sink.write({ events: [input.live] });
+      yield* bus.drain;
+      yield* TestClock.adjust(Duration.millis(300));
+      yield* bus.drain;
+      const rows = yield* sql<Record<string, unknown>>`SELECT status FROM coordinator_wait_items`;
+      return {
+        statuses: openStatuses(rows),
+        wakes: recorder.dispatched.filter((command) => command.threadId === ownerId).length,
+      };
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        OrchestrationEventBus.layer.pipe(
+          Layer.provideMerge(makeBaseInfra()),
+          Layer.provideMerge(recorder.layer),
+        ),
+      ),
+    );
+  };
+
+  it.effect.each(["item", "task list"] as const)(
+    "resolves a wait at start after maintenance deleted the drain of its %s",
+    (kind) =>
+      Effect.gen(function* () {
+        const list = kind === "task list";
+        const result = yield* startWithStoredEvents({
+          events: [
+            message("m-r1", launchRun.id, 1),
+            started(launchRun),
+            list
+              ? roster("held", 1, [{ taskId: "task-1", kind: "subagent" }])
+              : turnItemUpdatedEvent("item:held", subagentItem(launchRun.id, 1, "running")),
+            ended(launchRun, 2),
+            list
+              ? roster("drained", 3, [])
+              : turnItemUpdatedEvent("item:drained", subagentItem(launchRun.id, 3, "completed")),
+          ],
+          deleted: list ? ["roster:held", "roster:drained"] : ["item:held", "item:drained"],
+          cursorAt: "end",
+          // Only the item keeps its end time, so the list needs a wait older than the history.
+          nowSeconds: list ? DAY_SECONDS + 10 : 10,
+          waitSeconds: 2.5,
+        });
+        assert.deepStrictEqual(result, { statuses: ["resolved"], wakes: 1 });
+      }),
+  );
+
+  it.effect("checks a live drain after a replay whose run end maintenance deleted", () =>
+    Effect.gen(function* () {
+      const result = yield* startWithStoredEvents({
+        events: [
+          message("m-r1", launchRun.id, 1),
+          started(launchRun),
+          runEvent("r1:running", "run.updated", launchRun, at(1)),
+          turnItemUpdatedEvent("item:held", subagentItem(launchRun.id, 1, "running")),
+          ended(launchRun, 2),
+        ],
+        live: turnItemUpdatedEvent("item:drained", subagentItem(launchRun.id, 11, "completed")),
+        deleted: ["r1:completed"],
+        cursorAt: "start",
+        nowSeconds: 10,
+        waitSeconds: 2.5,
+      });
+      assert.deepStrictEqual(result, { statuses: ["resolved"], wakes: 1 });
+    }),
+  );
 });

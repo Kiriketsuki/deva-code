@@ -373,6 +373,7 @@ const make = Effect.gen(function* () {
   let serviceScope: Scope.Scope | null = null;
   let streamActive = false;
   let lastProcessedSequence = 0;
+  let replayedThrough = 0;
   let nextSubscriptionSeq = 0;
   let timerSeq = 0;
   let inFlightDispatches = 0;
@@ -1486,7 +1487,8 @@ const make = Effect.gen(function* () {
     const { event, sequence } = stored;
     const nowMs = yield* Clock.currentTimeMillis;
     const nowIso = isoFromMillis(nowMs);
-    const foreground = isForegroundItem(event);
+    // Maintenance can delete a run's end but keep its start, so a replay cannot tell what runs.
+    const foreground = sequence > replayedThrough && isForegroundItem(event);
 
     if (event.type === "message.updated") {
       const envelope = resolveMessageEnvelope(event.payload);
@@ -1795,17 +1797,18 @@ const make = Effect.gen(function* () {
         ),
       );
 
-      let afterSequence: number;
+      const latestSequence = yield* eventSink.latestSequence().pipe(
+        Effect.mapError(
+          (cause) =>
+            new OrchestrationEventBusError({
+              operation: "start",
+              cause,
+            }),
+        ),
+      );
+      replayedThrough = latestSequence;
+      const afterSequence = cursorRows[0]?.last_sequence ?? latestSequence;
       if (cursorRows.length === 0) {
-        afterSequence = yield* eventSink.latestSequence().pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestrationEventBusError({
-                operation: "start",
-                cause,
-              }),
-          ),
-        );
         yield* sql`
           INSERT OR IGNORE INTO orchestration_v2_projection_metadata (
             projection_name,
@@ -1828,8 +1831,6 @@ const make = Effect.gen(function* () {
               }),
           ),
         );
-      } else {
-        afterSequence = cursorRows[0]!.last_sequence;
       }
 
       lastProcessedSequence = afterSequence;
