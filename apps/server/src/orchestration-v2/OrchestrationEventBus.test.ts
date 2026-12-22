@@ -2790,4 +2790,62 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         }),
       ),
   );
+  it.effect("a first end replayed after more than a day fires the subscription", () => {
+    const recorder = makeRecordingOrchestrator();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+      const sink = yield* EventSink.EventSinkV2;
+      const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+      yield* sink.write({
+        events: [
+          threadCreatedEvent("notice-child", makeThread(childId, baseTime)),
+          threadCreatedEvent("notice-owner", makeThread(ownerId, baseTime)),
+        ],
+      });
+      yield* Effect.scoped(bus.start());
+      yield* bus.subscribe({
+        subscriberThreadId: ownerId,
+        sourceThreadId: childId,
+        eventTypes: ["thread.run_completed"],
+        oneShot: true,
+      });
+      yield* sink.write({
+        events: [message("m-r1", launchRun.id, 1), started(launchRun), ended(launchRun, 2)],
+      });
+      yield* TestClock.setTime(DateTime.toEpochMillis(at(90000)));
+      yield* bus.start();
+      yield* bus.drain;
+      yield* TestClock.adjust(Duration.millis(300));
+      yield* bus.drain;
+      assert.lengthOf(recorder.dispatched, 1);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        OrchestrationEventBus.layer.pipe(
+          Layer.provideMerge(makeBaseInfra()),
+          Layer.provideMerge(recorder.layer),
+        ),
+      ),
+    );
+  });
+  it.effect("work that ends during a compaction resolves the wait", () =>
+    withBus(({ write, flush, wakes, addWait, waits }) =>
+      Effect.gen(function* () {
+        yield* write(turnItemUpdatedEvent("p:run", subagentItem(launchRun.id, 1.5, "running")));
+        yield* write(ended(launchRun, 2));
+        yield* addWait(ownerId, "wait-owner", true, 1.8);
+        yield* flush;
+        assert.deepStrictEqual(openStatuses(yield* waits), ["open"]);
+        const c = running("r2", 2, 3);
+        yield* write(compactionMessage("m-r2", c.id, 3), started(c));
+        yield* write(turnItemUpdatedEvent("p:done", subagentItem(launchRun.id, 3.5, "completed")));
+        yield* flush;
+        assert.lengthOf(wakes(ownerId), 1);
+        yield* write(ended(c, 4), roster("compact-end", 4, []));
+        yield* flush;
+        assert.lengthOf(wakes(ownerId), 1);
+        assert.deepStrictEqual(openStatuses(yield* waits), ["resolved"]);
+      }),
+    ),
+  );
 });

@@ -10,6 +10,7 @@ import {
   PositiveInt,
   ProjectId,
   resolveParentThreadId,
+  type RunId,
   resolveMessageEnvelope,
   ThreadId,
   type EventDeliverySuppressionReason,
@@ -822,6 +823,7 @@ const make = Effect.gen(function* () {
     const oneShotFiredSubIds = new Set<string>();
     // Each wait resolves in the same transaction that reserves its wake, if it has one.
     const waitResolutions: Array<{
+      readonly idleRunId: RunId | null;
       readonly waitId: string;
       readonly targetThreadId: ThreadId;
       readonly summary: string;
@@ -891,6 +893,7 @@ const make = Effect.gen(function* () {
             )
           : null;
         waitResolutions.push({
+          idleRunId: wait.idleRunId,
           waitId: wait.waitId,
           targetThreadId: check.threadId,
           summary: check.summary,
@@ -1185,7 +1188,7 @@ const make = Effect.gen(function* () {
               updated_at = ${nowIso},
               resolved_at = ${nowIso}
             WHERE item_id = ${resolution.waitId} AND status = 'open'
-              AND NOT ${ParentRunNotice.targetHasRunWork(sql, resolution.targetThreadId)}
+              AND NOT ${ParentRunNotice.targetHasRunWork(sql, resolution.targetThreadId, resolution.idleRunId)}
             RETURNING item_id
           `;
           if (resolved.length === 0) {
@@ -1556,7 +1559,7 @@ const make = Effect.gen(function* () {
       const repeat =
         previous?.completed != null ||
         DateTime.toEpochMillis(event.payload.completedAt) <
-          nowMs - Duration.toMillis(RETAINED_EVENT_HISTORY);
+          DateTime.toEpochMillis(event.occurredAt) - Duration.toMillis(RETAINED_EVENT_HISTORY);
       const idle = yield* parentRunNotice.idleRun(event.threadId, event.payload.id);
       translated = translated.map((item) => ({ ...item, repeat, idle }));
     }

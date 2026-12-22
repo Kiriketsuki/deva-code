@@ -82,10 +82,15 @@ export const storedEventCanEndBackgroundWork = (event: OrchestrationV2DomainEven
  * that no person holds. The wait UPDATE runs it in its own transaction, so a run that arrives
  * after the drain read keeps the wait open.
  */
-export const targetHasRunWork = (sql: SqlClient.SqlClient, threadId: ThreadId) => sql`
+export const targetHasRunWork = (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  idleRunId: RunId | null,
+) => sql`
   EXISTS (
     SELECT 1 FROM orchestration_v2_projection_runs
     WHERE thread_id = ${threadId}
+      AND run_id IS NOT ${idleRunId}
       AND (status IN ('preparing', 'starting', 'running', 'waiting')
         OR (status = 'queued' AND COALESCE(json_extract(payload_json, '$.queueHeld'), 0) = 0))
   )
@@ -106,6 +111,7 @@ const BACKGROUND_END_EVENT_TYPES = [
 ] as const;
 
 export interface DrainedThreadWait {
+  readonly idleRunId: RunId | null;
   readonly waitId: string;
   readonly ownerThreadId: ThreadId;
   readonly wakeOnResolve: boolean;
@@ -236,21 +242,26 @@ export const make = Effect.gen(function* () {
     const shell = yield* projections
       .getThreadShell(threadId)
       .pipe(Effect.orElseSucceed(() => null));
-    if (shell === null || shell.activeRunId !== null) return false;
-    if (monitorHoldsWakeCompletion(shell)) return false;
-    if (backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])) return false;
-    // A queue held after Stop waits for a person, so it does not hold the wait open.
-    const queued = yield* sql`
-      SELECT 1 FROM orchestration_v2_projection_runs
+    if (shell === null) return null;
+    if (monitorHoldsWakeCompletion(shell)) return null;
+    if (backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])) return null;
+    // A run can precede its active pointer in the shell. Ignore only a verified idle
+    // run at a real drain, and keep the transaction guard for any new work.
+    const runs = yield* sql<{ id: RunId; status: string }>`
+      SELECT run_id AS id, status FROM orchestration_v2_projection_runs
       WHERE thread_id = ${threadId}
-        AND status = 'queued'
-        AND COALESCE(json_extract(payload_json, '$.queueHeld'), 0) = 0
-      LIMIT 1
+        AND (status IN ('preparing', 'starting', 'running', 'waiting')
+          OR (status = 'queued' AND COALESCE(json_extract(payload_json, '$.queueHeld'), 0) = 0))
+      LIMIT 2
     `;
-    if (queued.length > 0) return false;
-    if (shell.latestRunId === null) return true;
+    if (runs.length > 1 || runs[0]?.status === "queued") return null;
+    const idleRunId = runs[0]?.id ?? shell.activeRunId;
+    if (shell.activeRunId !== null && idleRunId !== shell.activeRunId) return null;
+    if (idleRunId !== null && !(yield* idleRun(threadId, idleRunId))) return null;
+    if (shell.latestRunId === null) return { idleRunId };
     const latest = yield* getRun(threadId, shell.latestRunId);
-    return latest === undefined || !(yield* continuationPending(latest));
+    if (latest !== undefined && (yield* continuationPending(latest))) return null;
+    return { idleRunId };
   });
 
   /**
@@ -276,8 +287,11 @@ export const make = Effect.gen(function* () {
         AND created_at <= ${occurredAt}
       ORDER BY created_at ASC, item_id ASC
     `;
-    if (rows.length === 0 || !(yield* threadDrained(threadId))) return [];
+    if (rows.length === 0) return [];
+    const drained = yield* threadDrained(threadId);
+    if (!drained) return [];
     return rows.map((row): DrainedThreadWait => ({
+      idleRunId: drained.idleRunId,
       waitId: row.waitId,
       ownerThreadId: ThreadId.make(row.ownerThreadId),
       wakeOnResolve: row.wakeOnResolve === 1,
