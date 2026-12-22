@@ -129,8 +129,36 @@ function QuestionBody({
   );
 }
 
+export function SheetSummary({ summary }: { summary: string }) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  // A native line count arrives after layout. Avoid moving the options after the first paint.
+  const long = summary.length > 90 || summary.split("\n", 4).length > 3;
+  return (
+    <>
+      <Text
+        textRole="footnote"
+        className="text-foreground-secondary"
+        numberOfLines={long && !expanded ? 3 : undefined}
+      >
+        {summary}
+      </Text>
+      {long ? (
+        <View className="flex-row">
+          <PillAction
+            label={expanded ? gt`Show less` : gt`Show more`}
+            expanded={expanded}
+            onPress={() => setExpanded(!expanded)}
+          />
+        </View>
+      ) : null}
+    </>
+  );
+}
+
 export function ThreadQuestionsCard(
   props: ScopedThreadRef & {
+    sheetSummary?: string;
     requestId?: CoordinatorNeedsYouId;
     /** The one item to show, from a list that already holds it. Replaces `requestId`. */
     item?: CoordinatorNeedsYouItem;
@@ -158,7 +186,10 @@ export function ThreadQuestionsCard(
     canDismiss,
     canRetry,
   } = useThreadQuestions(props);
-  if (!page && !receipt) return null;
+  const summary = page ? page.item.summary : props.sheetSummary;
+  const sheetSummary =
+    props.sheetSummary !== undefined && summary ? <SheetSummary summary={summary} /> : null;
+  if (!page && !receipt) return sheetSummary;
   const progress = gt`${{ current: index + 1 }} of ${{ count }}`;
   const feedback = (
     <>
@@ -186,8 +217,9 @@ export function ThreadQuestionsCard(
   return (
     <View
       className="mx-3 mb-1 overflow-hidden rounded-[20px] border border-border bg-card-alt px-3"
-      style={{ maxHeight: props.maxHeight }}
+      style={{ maxHeight: sheetSummary && (!page || collapsed) ? undefined : props.maxHeight }}
     >
+      {!page || collapsed ? sheetSummary : null}
       {!page || collapsed ? feedback : null}
       {page ? (
         <Pressable
@@ -249,7 +281,11 @@ export function ThreadQuestionsCard(
                 <Text textRole="footnote" className="text-primary-text">{gt`Updated`}</Text>
               ) : null}
             </View>
-            {page.item.summary && page.item.summary !== page.question.prompt ? (
+            {props.sheetSummary !== undefined ? (
+              summary !== page.question.prompt ? (
+                sheetSummary
+              ) : null
+            ) : page.item.summary && page.item.summary !== page.question.prompt ? (
               <Text textRole="footnote" className="text-foreground-secondary">
                 {page.item.summary}
               </Text>

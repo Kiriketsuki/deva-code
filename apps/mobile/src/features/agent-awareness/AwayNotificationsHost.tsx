@@ -8,7 +8,6 @@ import {
 import { formatDuration } from "@deva/shared/orchestrationTimingCopy";
 import { useAtom, useAtomSubscribe, useAtomValue } from "@effect/atom-react";
 import { NavigationContainerRefContext } from "@react-navigation/native";
-import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import * as Notifications from "expo-notifications";
 import { useGT, useMessages, part, plural } from "gt-react-native";
@@ -26,8 +25,8 @@ import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { rootNavigationRef } from "../../lib/rootNavigation";
 import { VisualArtifactPreview } from "../queues/VisualArtifactPreview";
-import { VisualLoadingContext } from "../queues/visualLoading";
-import { ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
+import { VisualLoadingContext, makeSheetVisual } from "../queues/visualLoading";
+import { ThreadQuestionsCard, SheetSummary } from "../threads/ThreadQuestionsCard";
 import { claimAndroidAwayAlert } from "./androidNotifications";
 import { awayCardAtom, AwayCardTarget } from "./awaySheet";
 import { alertKey, awayNotificationContent, recentIosRelayKeys } from "./awayAlerts";
@@ -37,8 +36,6 @@ import { encodeThreadDeepLink } from "./notificationPayload";
 import { isAgentThreadOnScreen } from "./notificationNavigation";
 import { ensureAgentAlertChannel } from "./notificationPermissions";
 
-/** The one visual that a sheet shows. Each visual starts folded, so the question comes first. */
-const makeOpenVisualAtom = () => Atom.make<string | null>(null);
 const isCardTarget = Schema.is(AwayCardTarget);
 export function openAwayCard(data: Record<string, unknown>) {
   if (isCardTarget(data)) appAtomRegistry.set(awayCardAtom, data);
@@ -105,7 +102,7 @@ export function AwayNotificationsHost({ navigate }: { navigate: (href: string) =
 
 function CardSheet({ target, close }: { target: typeof AwayCardTarget.Type; close: () => void }) {
   const gt = useGT();
-  const [openVisualAtom] = useState(makeOpenVisualAtom);
+  const [sheetVisual] = useState(makeSheetVisual);
   const result = useAtomValue(
     queues.threadSnapshotAtom(target.environmentId, target.threadId, { includeResolved: true }),
   );
@@ -115,9 +112,13 @@ function CardSheet({ target, close }: { target: typeof AwayCardTarget.Type; clos
       : null;
   return (
     <Sheet title={gt`Needs you`} onClose={close}>
-      <SheetScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 20 }}>
+      <SheetScrollView
+        onScrollBeginDrag={sheetVisual.onDrag}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ padding: 20 }}
+      >
         {item ? (
-          <VisualLoadingContext value={openVisualAtom}>
+          <VisualLoadingContext value={sheetVisual}>
             <RequestCard
               item={item}
               environmentId={target.environmentId}
@@ -150,7 +151,7 @@ function DigestSheet({
   const allowed = useAtomValue(away.ack.permissionAtom(environmentId));
   const ack = useAtomCommand(away.ack);
   const [pending, setPending] = useState(false);
-  const [openVisualAtom] = useState(makeOpenVisualAtom);
+  const [sheetVisual] = useState(makeSheetVisual);
   const later = () => appAtomRegistry.set(selectedDigestAtom, null);
   const openThread = (threadId: ThreadId) => {
     const href = encodeThreadDeepLink({ environmentId, threadId });
@@ -179,6 +180,7 @@ function DigestSheet({
   return (
     <Sheet title={gt`While you were away`} onClose={later}>
       <SheetScrollView
+        onScrollBeginDrag={sheetVisual.onDrag}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, gap: 18 }}
       >
@@ -192,7 +194,7 @@ function DigestSheet({
                   <Text className="font-t3-medium text-foreground-muted">{labels[section]}</Text>
                   {section === "needsYou"
                     ? group.needsYou.map((item) => (
-                        <VisualLoadingContext key={item.id} value={openVisualAtom}>
+                        <VisualLoadingContext key={item.id} value={sheetVisual}>
                           <RequestCard
                             environmentId={environmentId}
                             item={item}
@@ -281,12 +283,13 @@ function RequestCard({
   return (
     <View className="gap-2 rounded-2xl bg-grouped-card p-4">
       <Text className="font-t3-medium text-foreground">{item.title}</Text>
-      <Text className="text-foreground-muted">{item.summary}</Text>
+      {!(answerable && item.questions?.length) ? <SheetSummary summary={item.summary} /> : null}
       {item.visualArtifact && !(answerable && item.questions?.length) ? (
         <VisualArtifactPreview
           environmentId={environmentId}
           threadId={item.threadId}
           artifact={item.visualArtifact}
+          closed={!answerable}
         />
       ) : null}
       {closed || state === "answered" ? (
@@ -298,6 +301,7 @@ function RequestCard({
           environmentId={environmentId}
           threadId={item.threadId}
           requestId={item.id}
+          sheetSummary={item.summary}
           maxHeight={380}
           onInputFocusChange={() => {}}
         />

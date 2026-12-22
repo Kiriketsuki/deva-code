@@ -8,6 +8,7 @@ import {
   type CoordinatorVisualArtifact,
 } from "@deva/contracts";
 import { RegistryContext } from "@effect/atom-react";
+import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { NavigationContext } from "@react-navigation/native";
 import { act, type ComponentProps, type ReactNode } from "react";
@@ -24,6 +25,7 @@ type WebViewProps = Record<string, unknown> & {
 const harness = vi.hoisted(() => ({
   webView: null as unknown,
   image: null as unknown,
+  send: vi.fn(),
   viewer: vi.fn(),
   requests: vi.fn(),
   refresh: vi.fn(),
@@ -147,8 +149,10 @@ vi.mock("../../components/ui/AppActivityIndicator", () => ({
   AppActivityIndicator: () => <i>loading</i>,
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: (props: Children & { className?: string }) => (
-    <span className={props.className}>{props.children}</span>
+  AppText: (props: Children & { className?: string; numberOfLines?: number }) => (
+    <span data-lines={props.numberOfLines} className={props.className}>
+      {props.children}
+    </span>
   ),
   AppTextInput: (props: { value: string; onChangeText: (text: string) => void }) => (
     <input value={props.value} onInput={(event) => props.onChangeText(event.currentTarget.value)} />
@@ -167,7 +171,14 @@ vi.mock("../../components/ui/Sheet", () => ({
   ),
 }));
 vi.mock("../../components/ui/SheetScrollView", () => ({
-  SheetScrollView: ({ children }: Children) => <div>{children}</div>,
+  SheetScrollView: ({
+    children,
+    onScrollBeginDrag,
+  }: Children & { onScrollBeginDrag?: () => void }) => (
+    <div data-sheet onScroll={onScrollBeginDrag}>
+      {children}
+    </div>
+  ),
 }));
 vi.mock("../threads/HtmlRenderWebView", () => {
   const theme = { appearance: "dark", variables: { "--background": "#123456" } };
@@ -205,7 +216,7 @@ vi.mock("../../state/coordinatorQueues", () => {
     coordinatorQueuesEnvironment: {
       globalSnapshotAtom: () => snapshot,
       threadSnapshotAtom: () => snapshot,
-      answerNeedsYouBatch: command,
+      answerNeedsYouBatch: { ...command, run: harness.send },
       retrySteer: command,
       dismissNeedsYou: command,
       resolveNeedsYou: command,
@@ -240,9 +251,11 @@ const noIds = Atom.make<ReadonlyArray<EnvironmentId>>([]);
 const selectedDigest = Atom.make<string | null>(null).pipe(Atom.keepAlive);
 const pendingDigests = Atom.make<ReadonlyArray<object>>([]).pipe(Atom.keepAlive);
 const assetUrl = Atom.make<string | null>("https://host/first").pipe(Atom.keepAlive);
-const snapshot = Atom.make(
-  AsyncResult.success<{ needsYou: ReadonlyArray<CoordinatorNeedsYouItem> }>({ needsYou: [] }),
-).pipe(Atom.keepAlive);
+const snapshot = Atom.make<
+  AsyncResult.AsyncResult<{ needsYou: ReadonlyArray<CoordinatorNeedsYouItem> }>
+>(AsyncResult.success<{ needsYou: ReadonlyArray<CoordinatorNeedsYouItem> }>({ needsYou: [] })).pipe(
+  Atom.keepAlive,
+);
 
 const PAGE =
   '<!doctype html><head><style id="t3-theme">:root{--background:#fff}</style></head><p>Row</p>';
@@ -698,6 +711,105 @@ it.each([
   expect(screen.text()).toContain(`Show ${name}Which one?`);
 });
 
+it.each(["Brief", "Context ".repeat(50)])(
+  "shows one summary after the question in a sheet (%#)",
+  async (summary) => {
+    using screen = setup();
+    registry.set(snapshot, AsyncResult.success({ needsYou: [{ ...awayItem(picture), summary }] }));
+    openAwayCard({ environmentId, threadId, needsYouId: "card" });
+    await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+    expect(screen.text().split(summary)).toHaveLength(2);
+    expect(screen.text()).toContain("Show Picture AWhich one?" + summary);
+    if (summary === "Brief") {
+      expect(screen.button("Show more")).toBeUndefined();
+      return;
+    }
+    expect(screen.container.querySelector('[data-lines="3"]')?.textContent).toBe(summary);
+    expect(screen.button("Show more")?.getAttribute("aria-expanded")).toBe("false");
+    await screen.press("Show more");
+    expect(screen.button("Show less")?.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.container.querySelector('[data-lines="3"]')).toBeNull();
+    await screen.press("Show less");
+    expect(screen.container.querySelector('[data-lines="3"]')).not.toBeNull();
+  },
+);
+
+it("keeps the summary on a sheet card without questions", async () => {
+  using screen = setup();
+  const summary = "Context ".repeat(50);
+  registry.set(
+    snapshot,
+    AsyncResult.success({ needsYou: [{ ...awayItem(picture), questions: [], summary }] }),
+  );
+  openAwayCard({ environmentId, threadId, needsYouId: "card" });
+  await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+  expect(screen.container.querySelector('[data-lines="3"]')?.textContent).toBe(summary);
+  expect(screen.text().split(summary)).toHaveLength(2);
+});
+
+it("points to resolved requests for a large mock on a closed card", async () => {
+  using screen = setup();
+  harness.fetch.mockImplementation(
+    async () => new Response("", { headers: { "content-length": "2097153" } }),
+  );
+  registry.set(
+    snapshot,
+    AsyncResult.success({
+      needsYou: [{ ...awayItem(mock), status: "resolved" as const, summary: "Closed summary" }],
+    }),
+  );
+  openAwayCard({ environmentId, threadId, needsYouId: "card" });
+  await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+  await screen.press("Show Layout");
+  expect(screen.text()).toContain("Closed summary");
+  expect(screen.text()).toMatch(/Needs You.*Show resolved.*Open/);
+});
+
+it("folds a different kind with the same source", async () => {
+  using screen = setup();
+  await openAwaySheet(screen, picture, "Show Picture A");
+  await act(async () => {
+    registry.set(
+      snapshot,
+      AsyncResult.success({
+        needsYou: [awayItem({ ...mock, attachmentId: picture.attachmentId })],
+      }),
+    );
+  });
+  expect(screen.button("Show Layout")).toBeDefined();
+});
+
+async function cancelPicture(screen: ReturnType<typeof setup>, action: "drag" | "fold") {
+  let finish = (_file: object) => {};
+  harness.download.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  await screen.press("Open Picture A");
+  const abort = vi.fn();
+  harness.download.mock.calls[0]![0].signal.addEventListener("abort", abort);
+  if (action === "fold") await screen.press("Hide Picture A");
+  else
+    await act(async () => {
+      screen.container.querySelector("[data-sheet]")!.dispatchEvent(new Event("scroll"));
+    });
+  expect(abort).toHaveBeenCalledTimes(1);
+  await act(async () => finish({ uri: "file:///late", dispose: harness.disposeFile }));
+  expect(harness.viewer).not.toHaveBeenCalled();
+  expect(harness.disposeFile).toHaveBeenCalledTimes(1);
+  if (action === "drag") {
+    await screen.press("Open Picture A");
+    expect(harness.viewer).toHaveBeenCalled();
+    await act(async () => {
+      screen.container.querySelector("[data-sheet]")!.dispatchEvent(new Event("scroll"));
+    });
+    expect(screen.button("Close picture")).toBeDefined();
+  }
+}
+
+it.each(["drag", "fold"] as const)("cancels a pending picture on %s", async (action) => {
+  using screen = setup();
+  await openAwaySheet(screen, picture, "Show Picture A");
+  await cancelPicture(screen, action);
+});
+
 it("keeps the option, the text and the step while the user opens and folds a visual", async () => {
   using screen = setup();
   const second = { id: "q2", prompt: "Which size?", options: [{ id: "b", label: "B" }] };
@@ -727,7 +839,7 @@ it.each([picture, mock, diff])(
   "shows the $kind at once in the list and in a thread, with no button to open it",
   async (artifact) => {
     using screen = setup();
-    const item = awayItem(artifact);
+    const item = { ...awayItem(artifact), summary: "Context ".repeat(50) };
     registry.set(snapshot, AsyncResult.success({ needsYou: [item] }));
     for (const listItem of [{ item }, { maxHeight: 290 }]) {
       await screen.render(
@@ -742,14 +854,16 @@ it.each([picture, mock, diff])(
         </NavigationContext>,
       );
       expect(screen.container.querySelector("img, iframe, .font-mono")).not.toBeNull();
+      expect(screen.text().split(item.summary)).toHaveLength(2);
+      expect(screen.container.querySelector('[data-lines="3"]')).toBeNull();
       expect(screen.container.querySelector("[aria-expanded=false]")).toBeNull();
       expect(screen.text()).not.toMatch(/(Show|Hide) (Picture A|Layout|Config)/);
     }
   },
 );
 
-it("loads nothing in the digest sheet until the user asks for it", async () => {
-  using screen = setup();
+function selectDigest(needsYou: CoordinatorNeedsYouItem[]) {
+  registry.set(selectedDigest, "digest");
   registry.set(pendingDigests, [
     {
       key: "digest",
@@ -764,7 +878,7 @@ it("loads nothing in the digest sheet until the user asks for it", async () => {
           {
             key: "group",
             name: "Group",
-            needsYou: [awayItem(picture, "one"), awayItem(mock, "two")],
+            needsYou,
             decisions: [],
             readyForReview: [],
             blockedOrFailed: [],
@@ -773,11 +887,106 @@ it("loads nothing in the digest sheet until the user asks for it", async () => {
       } as unknown as AwayDigest,
     },
   ]);
-  registry.set(
-    snapshot,
-    AsyncResult.success({ needsYou: [awayItem(picture, "one"), awayItem(mock, "two")] }),
-  );
-  registry.set(selectedDigest, "digest");
+}
+
+it.each(["New context", ""])(
+  "uses the live summary %j until the question leaves the digest snapshot",
+  async (summary) => {
+    using screen = setup();
+    const item = { ...awayItem(picture), summary: "Old context" };
+    selectDigest([item]);
+    registry.set(snapshot, AsyncResult.success({ needsYou: [{ ...item, summary }] }));
+    await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+    const expectLive = () => {
+      expect(screen.text()).not.toContain(item.summary);
+      expect(screen.text().split("New context")).toHaveLength(summary ? 2 : 1);
+    };
+    expectLive();
+    const toggle = [...screen.container.querySelectorAll("button")].find((button) =>
+      button.textContent?.startsWith("Questions"),
+    );
+    await act(async () => toggle!.click());
+    expect(screen.button("A")).toBeUndefined();
+    expectLive();
+    await act(async () => {
+      registry.set(snapshot, AsyncResult.success({ needsYou: [] }));
+    });
+    expect(screen.text().split(item.summary)).toHaveLength(2);
+    expect(screen.text()).not.toContain("New context");
+  },
+);
+
+it.each(["missing", "loading", "answered elsewhere", "folded", "sent", "same prompt"])(
+  "shows the digest summary once when %s",
+  async (state) => {
+    using screen = setup();
+    const summary = "Choose a layout";
+    const base = awayItem(picture);
+    const item = {
+      ...base,
+      summary,
+      questions: base.questions!.map((question) => ({
+        ...question,
+        prompt: state === "same prompt" ? summary : "Which layout?",
+      })),
+    };
+    selectDigest([item]);
+    registry.set(
+      snapshot,
+      state === "loading"
+        ? AsyncResult.initial()
+        : AsyncResult.success({ needsYou: state === "missing" ? [] : [item] }),
+    );
+    await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+    const once = () => expect(screen.text().split(summary)).toHaveLength(2);
+    const resolved = {
+      ...item,
+      status: "resolved" as const,
+      steerStatus: "sent" as const,
+      steerDelivery: "steered" as const,
+    };
+    if (state === "folded" || state === "same prompt") {
+      once();
+      const toggle = [...screen.container.querySelectorAll("button")].find((button) =>
+        button.textContent?.startsWith("Questions"),
+      );
+      await act(async () => toggle!.click());
+      expect(screen.button("A")).toBeUndefined();
+    }
+    if (state === "answered elsewhere" || state === "sent") {
+      once();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        if (state === "sent") {
+          harness.send.mockReturnValueOnce(Effect.succeed({ items: [resolved], decisions: [] }));
+          await screen.press("A");
+          await screen.press("Send answers");
+        }
+        await act(async () => {
+          registry.set(snapshot, AsyncResult.success({ needsYou: [resolved] }));
+        });
+        expect(screen.button("A")).toBeUndefined();
+        if (state === "sent") {
+          expect(screen.text()).toContain("Answers sent");
+          once();
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(4500);
+          });
+          expect(screen.text()).not.toContain("Answers sent");
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+    once();
+  },
+);
+
+it("loads nothing in the digest sheet until the user asks for it", async () => {
+  using screen = setup();
+  const needsYou = [awayItem(picture, "one"), awayItem(mock, "two")];
+  selectDigest(needsYou);
+  registry.set(snapshot, AsyncResult.success({ needsYou }));
   await screen.render(<AwayNotificationsHost navigate={() => {}} />);
   expect(harness.requests).not.toHaveBeenCalled();
   expect(screen.container.querySelector("iframe")).toBeNull();
@@ -786,4 +995,5 @@ it("loads nothing in the digest sheet until the user asks for it", async () => {
   await screen.press("Show Picture A");
   expect(screen.container.querySelectorAll("iframe")).toHaveLength(0);
   expect(screen.container.querySelectorAll("img")).toHaveLength(1);
+  await cancelPicture(screen, "drag");
 });
