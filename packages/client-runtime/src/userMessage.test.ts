@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { ComposerContextId } from "@deva/contracts";
 
-import { resolveUserMessageFileCards } from "./userMessage.ts";
+import { resolveUserMessageFileCards, resolveUserMessagePresentation } from "./userMessage.ts";
 
 describe("resolveUserMessageFileCards", () => {
   const file = {
@@ -69,6 +69,28 @@ describe("resolveUserMessageFileCards", () => {
         attachments: [{ ...file, id: "other" }],
         context,
       }),
+    ).toBeNull();
+  });
+});
+
+describe("resolveUserMessagePresentation", () => {
+  it("attributes a server message, such as the Needs You check, to Deva Code", () => {
+    const text = "Deva Code check: create that Needs You card now.";
+    expect(
+      resolveUserMessagePresentation({
+        role: "user",
+        text,
+        createdBy: "agent",
+        creationSource: "server",
+      }).attribution,
+    ).toBe("t3code");
+    expect(
+      resolveUserMessagePresentation({
+        role: "user",
+        text,
+        createdBy: "user",
+        creationSource: "web",
+      }).attribution,
     ).toBeNull();
   });
 });
