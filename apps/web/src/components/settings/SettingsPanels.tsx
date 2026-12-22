@@ -569,14 +569,14 @@ export function useSettingsRestore(onRestored?: () => void) {
       ? [gt`Working section`]
       : []),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
-      ? [gt`Auto-settle inactive threads`]
+      ? [gt`Inactivity timer`]
       : []),
     ...(settings.sidebarAutoSettleKeepPullRequests !==
     DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests
       ? [gt`Keep threads with a PR`]
       : []),
     ...(settings.sidebarAutoSettleOnMerge !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge
-      ? [gt`Auto-settle merged threads`]
+      ? [gt`Settle merged threads`]
       : []),
     ...(settings.autoResumeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads
       ? [gt`Resume after usage limits`]
@@ -893,7 +893,7 @@ function AutoSettleDaysInput({
           setField(cancelAutoSettleDaysField(field));
         }
       }}
-      aria-label={gt`Days of inactivity before auto-settle`}
+      aria-label={gt`Days of inactivity before settlement`}
     />
   );
 }
@@ -2375,7 +2375,7 @@ export function ThreadsSettingsPanel() {
       </SettingsSection>
 
       {hasServerTargets ? (
-        <SettingsSection id="auto-settle" title={gt`Auto-settle`}>
+        <SettingsSection id="auto-settle" title={gt`Settlement`}>
           <SettingsRow
             serverScoped
             settingKeys={["sidebarAutoSettleOnMerge"]}
@@ -2385,7 +2385,7 @@ export function ThreadsSettingsPanel() {
               settings.sidebarAutoSettleOnMerge !==
               DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge ? (
                 <SettingResetButton
-                  ariaLabel={gt`Reset auto-settle on merge to default`}
+                  ariaLabel={gt`Reset settle merged threads to default`}
                   onClick={() =>
                     updateSettings({
                       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
@@ -2401,7 +2401,7 @@ export function ThreadsSettingsPanel() {
                 onCheckedChange={(checked) =>
                   updateSettings({ sidebarAutoSettleOnMerge: Boolean(checked) })
                 }
-                aria-label={gt`Auto-settle merged threads`}
+                aria-label={gt`Settle merged threads`}
               />
             }
           />
@@ -2415,7 +2415,7 @@ export function ThreadsSettingsPanel() {
               settings.sidebarAutoSettleAfterDays !==
               DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays ? (
                 <SettingResetButton
-                  ariaLabel={gt`Reset auto-settle to default`}
+                  ariaLabel={gt`Reset inactivity timer to default`}
                   onClick={() =>
                     updateSettings({
                       sidebarAutoSettleAfterDays:
@@ -2434,7 +2434,7 @@ export function ThreadsSettingsPanel() {
                     sidebarAutoSettleAfterDays: checked ? AUTO_SETTLE_DEFAULT_DAYS : null,
                   })
                 }
-                aria-label={gt`Auto-settle inactive threads`}
+                aria-label={gt`Inactivity timer`}
               />
             }
           />
@@ -2475,11 +2475,15 @@ export function ThreadsSettingsPanel() {
         </SettingsSection>
       ) : null}
 
-      <SettingsSection id="roles" title={gt({ context: "settings section, thread roles" })`Roles`}>
+      <SettingsSection id="roles" title={gt`Role defaults`}>
         <ThreadRolesSettings />
       </SettingsSection>
 
-      <SettingsSection id="governance" title={gt`Governance`}>
+      <SettingsSection
+        id="governance"
+        title={gt`Merge rules`}
+        description={gt`Rules for automatic main merges and local merge commands on this machine.`}
+      >
         <GovernanceSettings />
       </SettingsSection>
 

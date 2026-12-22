@@ -11,8 +11,8 @@ import { threadGovernanceEnvironment } from "../state/threadGovernance";
 import { useAtomCommand } from "../state/use-atom-command";
 
 /**
- * The global kill switch. It pauses every automatic main merge on one environment and leaves each
- * Owner's grant as it is, so Resume restores the same policy.
+ * Pause automatic main merges. It pauses every automatic main merge on one environment and leaves
+ * each Owner's saved Main merges preset as it is, so Resume restores the same preset.
  */
 export function useGovernanceKillSwitch(
   environmentId: EnvironmentId | null,
@@ -31,15 +31,21 @@ export function useGovernanceKillSwitch(
     if (result._tag === "Success") {
       toastManager.add({
         type: "success",
-        title: m(paused ? msg("Main auto-merges paused") : msg("Main auto-merges resumed")),
-        description: m(msg("Owner grants stay as they are.")),
+        title: m(
+          paused ? msg("Automatic main merges paused") : msg("Automatic main merges resumed"),
+        ),
+        description: m(msg("Each Owner keeps their saved preset.")),
       });
       return true;
     }
     const error = squashAtomCommandFailure(result);
     toastManager.add({
       type: "error",
-      title: m(msg("Could not change the kill switch")),
+      title: m(
+        paused
+          ? msg("Could not pause automatic main merges")
+          : msg("Could not resume automatic main merges"),
+      ),
       description: error instanceof Error ? error.message : m(msg("Try again.")),
     });
     return false;

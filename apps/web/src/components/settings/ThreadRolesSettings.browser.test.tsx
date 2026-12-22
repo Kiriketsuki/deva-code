@@ -144,9 +144,9 @@ describe("Settings roles and governance", () => {
     await using _screen = await render(<KillSwitchHarness onSetPaused={onSetPaused} />);
 
     await expect.element(page.getByText("Active", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Pause all main auto-merges" }).click();
+    await page.getByRole("button", { name: "Pause automatic main merges" }).click();
     await expect.element(page.getByText("Paused", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Resume" }).click();
+    await page.getByRole("button", { name: "Resume automatic main merges" }).click();
     await expect.element(page.getByText("Active", { exact: true })).toBeVisible();
     expect(onSetPaused.mock.calls).toEqual([[true], [false]]);
   });
