@@ -84,8 +84,17 @@ export const targetHasRunWork = (sql: SqlClient.SqlClient, threadId: ThreadId) =
 
 export interface DrainedWaitTarget {
   readonly threadId: ThreadId;
-  readonly lastRunEndedAt: IsoDateTime;
+  /** The later of the last run end and the last stored event that can end background work. */
+  readonly workEndedAt: IsoDateTime;
 }
+
+/** The stored event types that `storedEventCanEndBackgroundWork` can accept. */
+const BACKGROUND_END_EVENT_TYPES = [
+  "turn-item.updated",
+  "subagent.updated",
+  "provider-thread.updated",
+  "run.background-work-cancelled",
+] as const;
 
 export interface DrainedThreadWait {
   readonly waitId: string;
@@ -225,15 +234,27 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * The targets of open thread waits, each with the end of its last run. A restart checks them
+   * The targets of open thread waits, each with the end of its last work. A restart checks them
    * again, because the bus cursor can already be past the event that drained the target.
    */
   const openWaitTargets = Effect.fn("ParentRunNotice.openWaitTargets")(function* () {
-    const rows = yield* sql<{ readonly threadId: string; readonly endedAt: string | null }>`
+    const rows = yield* sql<{
+      readonly threadId: string;
+      readonly endedAt: string | null;
+      readonly backgroundEndedAt: string | null;
+    }>`
       SELECT target.thread_id AS "threadId", (
         SELECT MAX(run.completed_at) FROM orchestration_v2_projection_runs run
         WHERE run.thread_id = target.thread_id AND run.completed_at IS NOT NULL
-      ) AS "endedAt"
+      ) AS "endedAt", (
+        SELECT event.occurred_at FROM orchestration_events event
+        WHERE event.aggregate_kind = 'thread'
+          AND event.stream_id = target.thread_id
+          AND event.application_event_version = 2
+          AND event.event_type IN ${sql.in(BACKGROUND_END_EVENT_TYPES)}
+        ORDER BY event.sequence DESC
+        LIMIT 1
+      ) AS "backgroundEndedAt"
       FROM (
         SELECT DISTINCT COALESCE(target_thread_id, target_key) AS thread_id
         FROM coordinator_wait_items
@@ -241,16 +262,21 @@ export const make = Effect.gen(function* () {
       ) target
       ORDER BY target.thread_id ASC
     `;
-    return rows.flatMap((row): ReadonlyArray<DrainedWaitTarget> =>
-      row.endedAt === null
-        ? []
-        : [
-            {
-              threadId: ThreadId.make(row.threadId),
-              lastRunEndedAt: IsoDateTime.make(row.endedAt),
-            },
-          ],
-    );
+    // Background work can drain after the last run end. A wait made between the two counts.
+    return rows.flatMap((row): ReadonlyArray<DrainedWaitTarget> => {
+      if (row.endedAt === null) return [];
+      const endedAt = Date.parse(row.endedAt);
+      const backgroundEndedAt =
+        row.backgroundEndedAt === null ? Number.NaN : Date.parse(row.backgroundEndedAt);
+      return [
+        {
+          threadId: ThreadId.make(row.threadId),
+          workEndedAt: IsoDateTime.make(
+            backgroundEndedAt > endedAt ? row.backgroundEndedAt! : row.endedAt,
+          ),
+        },
+      ];
+    });
   });
 
   return { noticeParents, drainedThreadWaits, openWaitTargets } as const;

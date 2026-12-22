@@ -1701,9 +1701,9 @@ const make = Effect.gen(function* () {
         .pipe(Effect.orElseSucceed(() => null));
       checks.push({
         threadId: target.threadId,
-        waitsCreatedBy: target.lastRunEndedAt,
+        waitsCreatedBy: target.workEndedAt,
         occurredAt,
-        busEventId: `start:${target.threadId}:${target.lastRunEndedAt}:drain`,
+        busEventId: `start:${target.threadId}:${target.workEndedAt}:drain`,
         projectId: thread?.projectId,
         summary: `Thread ${target.threadId} has no run, queued work or background work left.`,
       });

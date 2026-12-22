@@ -9,6 +9,7 @@ import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { readCaller, unavailable } from "../../threadAccess.ts";
+import { notifyWhenRunEnds } from "../../threadRunNotice.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
@@ -249,11 +250,22 @@ const handlers = {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const remote = yield* RemoteDelegation.RemoteDelegation;
         const followed = yield* remote.followUp(scope, environmentId, input, sent);
-        // The thread there has no parent there, so only a task here can report that it ended.
-        return {
-          ...followed,
-          completionNotice: followed.taskId === undefined ? ("none" as const) : ("task" as const),
-        };
+        if (followed.taskId !== undefined)
+          return { ...followed, completionNotice: "task" as const };
+        // The thread there has no parent there, so a wait from here reports the run's end.
+        // A restart or a lost link drops it, so this route is best effort.
+        if (scope.thread === undefined) return { ...followed, completionNotice: "none" as const };
+        yield* notifyWhenRunEnds(
+          "send",
+          {
+            callerId: scope.thread.threadId,
+            threadId: followed.threadId,
+            runId: followed.runId,
+            link: followed.link,
+          },
+          environmentId,
+        );
+        return { ...followed, completionNotice: "event" as const };
       }),
   ),
   deva_thread_wait: McpToolAccess.reads((input) =>

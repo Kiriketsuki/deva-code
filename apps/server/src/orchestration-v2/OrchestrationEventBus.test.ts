@@ -2013,6 +2013,93 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
     ),
   );
 
+  it.effect.each([
+    { name: "stored before the restart", drainSeenLive: false },
+    { name: "seen before the wait commits", drainSeenLive: true },
+  ] as const)(
+    "resolves a wait made between the run end and a background drain $name",
+    ({ drainSeenLive }) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+        const sink = yield* EventSink.EventSinkV2;
+        const sql = yield* SqlClient.SqlClient;
+        const recorder = makeRecordingOrchestrator();
+        const lifecycle = <A, E, R>(body: Effect.Effect<A, E, R>) =>
+          body.pipe(
+            Effect.scoped,
+            Effect.provide(OrchestrationEventBus.layer.pipe(Layer.provide(recorder.layer))),
+          );
+        const waitRows = sql<Record<string, unknown>>`
+        SELECT item_id, status, wake_status FROM coordinator_wait_items ORDER BY item_id
+      `;
+        const work = running("r2", 2, 3);
+        const drain = turnItemUpdatedEvent(
+          "subagent:completed",
+          subagentItem(work.id, 5, "completed"),
+        );
+        // The run ends at 4 while a background subagent holds completion.
+        yield* lifecycle(
+          Effect.gen(function* () {
+            const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+            yield* bus.start();
+            yield* sink.write({
+              events: [
+                threadCreatedEvent("notice-child", makeThread(childId, baseTime)),
+                threadCreatedEvent("notice-owner", makeThread(ownerId, baseTime)),
+                message("m-r1", launchRun.id, 1),
+                started(launchRun),
+                ended(launchRun, 2),
+                message("m-r2", work.id, 3),
+                started(work),
+                turnItemUpdatedEvent("subagent:running", subagentItem(work.id, 3, "running")),
+                ended(work, 4),
+              ],
+            });
+            yield* bus.drain;
+            if (drainSeenLive) {
+              yield* sink.write({ events: [drain] });
+              yield* bus.drain;
+            }
+          }),
+        );
+        // The wait is stamped after the run end and before the drain. Live, its row can commit after
+        // the bus has read the drain, so only the restart sweep can resolve it.
+        const createdAt = DateTime.formatIso(at(4.5));
+        yield* sql`
+        INSERT INTO coordinator_wait_items (
+          item_id, thread_id, project_id, label, kind, target_key, target_thread_id,
+          target_url, summary, status, wake_on_resolve, resolution_summary,
+          resolved_by_event_id, wake_status, wake_error, created_at, updated_at, resolved_at
+        ) VALUES (
+          'wait-owner', ${ownerId}, NULL, 'child', 'thread', ${childId}, ${childId},
+          NULL, NULL, 'open', 1, NULL, NULL, 'none', NULL, ${createdAt}, ${createdAt}, NULL
+        )
+      `;
+        // Otherwise the drain is stored while no bus runs, so the bus has not processed it.
+        if (!drainSeenLive) yield* sink.write({ events: [drain] });
+        for (const round of [1, 2]) {
+          yield* lifecycle(
+            Effect.gen(function* () {
+              const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+              yield* bus.start();
+              yield* TestClock.adjust(Duration.millis(300));
+              yield* bus.drain;
+              yield* TestClock.adjust(Duration.millis(300));
+              yield* bus.drain;
+              const ownerWakes = recorder.dispatched.filter(
+                (command) => command.threadId === ownerId,
+              );
+              assert.lengthOf(ownerWakes, 1, `after restart ${round}`);
+              assert.include(ownerWakes[0]!.text, "wait-owner");
+              assert.deepStrictEqual(yield* waitRows, [
+                { item_id: "wait-owner", status: "resolved", wake_status: "sent" },
+              ]);
+            }),
+          );
+        }
+      }).pipe(Effect.provide(makeBaseInfra())),
+  );
+
   it.effect("resolves a drained target's open wait once across restarts", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
