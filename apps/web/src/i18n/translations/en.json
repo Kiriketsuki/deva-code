@@ -19339,7 +19339,7 @@
   "35529621835469c0": "Any new activity un-settles a thread automatically.",
   "a615ef88ebb1a9d0": "Inactivity does not settle threads with a pull request. Merge and close still do.",
   "97f1133e248893f9": "Role defaults",
-  "37e0a7dda06e4b18": "Rules for automatic main merges and local merge commands on this machine.",
+  "d192ced3d689c242": "Rules for automatic main merges and local merge commands.",
   "2817cd8f9d90912d": "Text generation",
   "8a9ebf7fadf3f569": "Deterministic",
   "2853fd05d87932f7": "For thread titles and other generated text. Source control has its own setting. Text generators from Providers also appear here.",

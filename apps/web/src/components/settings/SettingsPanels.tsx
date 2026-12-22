@@ -2482,7 +2482,7 @@ export function ThreadsSettingsPanel() {
       <SettingsSection
         id="governance"
         title={gt`Merge rules`}
-        description={gt`Rules for automatic main merges and local merge commands on this machine.`}
+        description={gt`Rules for automatic main merges and local merge commands.`}
       >
         <GovernanceSettings />
       </SettingsSection>
