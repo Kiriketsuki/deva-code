@@ -9,6 +9,7 @@ import {
   answerToolCall,
   buildBase,
   buildMessages,
+  needsYouGatePrompt,
   failedEarly,
   executeCodex,
   gradeSample,
@@ -278,6 +279,13 @@ const childCase: McpToolUseCase = {
 };
 
 const decodeCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
+
+it("frames the needs-you gate's check as the server event a provider reads", () => {
+  const prompt = needsYouGatePrompt();
+  assert.include(prompt, "origin: system_event (event=needs_you_gate");
+  assert.include(prompt, "not typed directly by the human");
+  assert.include(prompt, "deva_needs_you");
+});
 
 it("loads an Owner's or Orch's queue tools up front and keeps them deferred for others", () => {
   const queues = [

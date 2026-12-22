@@ -1520,6 +1520,8 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Pause near compaction threshold for human-curated checklist handoff and fresh-context reseed. */
   handheldCompactionEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** After an Owner or Orch turn asks the user in plain text, the server asks it once for a Needs You card. No UI. */
+  needsYouGateEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Fraction of auto-compact threshold (or model window) at which handheld compaction pauses. */
   handheldCompactionThresholdRatio: Schema.Number.check(
     Schema.isBetween({
@@ -2324,6 +2326,7 @@ export const ServerSettingsPatch = Schema.Struct({
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
   backgroundCompactionEnabled: Schema.optionalKey(Schema.Boolean),
   handheldCompactionEnabled: Schema.optionalKey(Schema.Boolean),
+  needsYouGateEnabled: Schema.optionalKey(Schema.Boolean),
   handheldCompactionThresholdRatio: Schema.optionalKey(
     Schema.Number.check(
       Schema.isBetween({
