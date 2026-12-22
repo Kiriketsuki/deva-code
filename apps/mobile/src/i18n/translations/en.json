@@ -3450,6 +3450,7 @@
   "408c04cbb57cc040": "Its thread data did not reach this client. Reconnect and try opening it from the thread list.",
   "fd895c390f33d87d": "Move this thread",
   "a0f6a0dbc5d114e1": "A message is still waiting to send from this device. Send or discard it first.",
+  "42868b442e8948b4": "Could not confirm the clone. It may still run. Check the project list before you try again.",
   "95aa1ee493ef0d9d": "Asking linked machines…",
   "eb1ec0903b8ed338": "This machine has no linked machines.",
   "e2037b82572fb3c6": "It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only.",

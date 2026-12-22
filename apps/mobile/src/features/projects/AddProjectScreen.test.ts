@@ -6,10 +6,16 @@ import * as NodeModule from "node:module";
 import type { EnvironmentConnectionPhase } from "@deva/client-runtime/connection";
 import { workspaceDetailRouter } from "../layout/workspace/workspace-detail-selection";
 import type { NavigationState } from "@react-navigation/native";
-import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope } from "@deva/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthSourceControlWriteScope,
+  EnvironmentId,
+  ThreadId,
+} from "@deva/contracts";
+import { waitForHandoffClone } from "../../state/projectClones";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { act, createElement, isValidElement, type ReactNode } from "react";
+import { act, Children, createElement, isValidElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -259,6 +265,35 @@ function cloneAction() {
   return action;
 }
 
+it("asks the user to check the project list when a handoff clone has no confirmed outcome", async () => {
+  state.scopes = new Set([AuthSourceControlWriteScope, AuthOrchestrationOperateScope]);
+  state.baseDirectory = "/home/tester";
+  state.startCloneResult = Promise.resolve(AsyncResult.success({ projectId: "new-project" }));
+  vi.mocked(waitForHandoffClone).mockResolvedValueOnce("unknown");
+  let message: string | undefined;
+  const screen = renderScreen(() => {
+    const destination = AddProjectDestinationScreen({
+      environmentId: "environment",
+      remoteUrl: "https://example.com/owner/repo.git",
+      repositoryName: "repo",
+      handoff: { environmentId: EnvironmentId.make("source"), threadId: ThreadId.make("thread") },
+    });
+    Children.forEach(destination.props.children, (child) => {
+      if (isValidElement<{ message?: string }>(child) && child.props.message)
+        message = child.props.message;
+    });
+    return destination;
+  });
+  const submit = findAction(screen, "Add project and move");
+  if (!submit) throw new Error("Handoff action missing");
+  await act(async () => {
+    await submit();
+  });
+  expect(message).toBe(
+    "Could not confirm the clone. It may still run. Check the project list before you try again.",
+  );
+});
+
 describe("clone project permissions", () => {
   beforeEach(async () => {
     state.baseDirectory = await NodeFSP.mkdtemp(
@@ -267,6 +302,7 @@ describe("clone project permissions", () => {
     state.scopes = new Set([AuthSourceControlWriteScope]);
     state.projects = [];
     state.createResult = null;
+    state.startCloneResult = null;
   });
 
   afterEach(async () => {

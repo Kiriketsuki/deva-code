@@ -1765,11 +1765,15 @@ export function AddProjectDestinationScreen(props: {
       const { projectId } = startResult.value;
       if (handoff) {
         const clone = await waitForHandoffClone(environment.environmentId, projectId);
-        if (clone?.phase === "done") {
+        if (clone === "unknown") {
+          setError(
+            gt`Could not confirm the clone. It may still run. Check the project list before you try again.`,
+          );
+        } else if (clone.phase === "done") {
           setClonedProject(projectId);
           await move(projectId);
         } else {
-          setError(clone?.error ?? gt`Could not start the clone.`);
+          setError(clone.error ?? gt`Could not start the clone.`);
         }
         setIsSubmitting(false);
         return;

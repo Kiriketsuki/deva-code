@@ -38,8 +38,11 @@ function start() {
     Queue.offerUnsafe(queue, list);
     await vi.advanceTimersByTimeAsync(0);
   };
-  const disconnect = () => Queue.failCauseUnsafe(queue, Cause.fail(new Error("offline")));
-  return { clones, disconnect, wait, emit, settled };
+  const close = (mode: "ends" | "fails") =>
+    mode === "ends"
+      ? Queue.endUnsafe(queue)
+      : Queue.failCauseUnsafe(queue, Cause.fail(new Error("offline")));
+  return { clones, close, wait, emit, settled };
 }
 
 afterEach(() => {
@@ -47,12 +50,15 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it.each(["done", "failed"] as const)("returns a %s clone on an open stream", async (phase) => {
-  const { wait, emit, settled } = start();
-  wait();
-  await emit(snapshot(phase));
-  expect(settled).toHaveBeenCalledWith(snapshot(phase));
-});
+it.each(["done", "failed", "cancelled"] as const)(
+  "returns a %s clone on an open stream",
+  async (phase) => {
+    const { wait, emit, settled } = start();
+    wait();
+    await emit(snapshot(phase));
+    expect(settled).toHaveBeenCalledWith(snapshot(phase));
+  },
+);
 
 it("waits for a running clone to finish", async () => {
   const { wait, emit, settled } = start();
@@ -76,27 +82,38 @@ it("ignores a cached list from before registration", async () => {
   release();
 });
 
-it("stops waiting when the connection fails", async () => {
-  const { disconnect, wait, emit, settled } = start();
-  wait();
-  await emit(snapshot("running"));
-  disconnect();
-  await vi.advanceTimersByTimeAsync(0);
-  expect(settled).toHaveBeenCalledWith(null);
-});
+it.each(["ends", "fails"] as const)(
+  "reports an unknown outcome when the stream %s",
+  async (mode) => {
+    const { close, wait, emit, settled } = start();
+    wait();
+    await emit(snapshot("running"));
+    close(mode);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toHaveBeenCalledWith("unknown");
+  },
+);
 
 it("stops waiting if the server never replies", async () => {
   const { wait, settled } = start();
   wait();
   await vi.advanceTimersByTimeAsync(15_000);
-  expect(settled).toHaveBeenCalledWith(null);
+  expect(settled).toHaveBeenCalledWith("unknown");
 });
 
 it("stops waiting when a fresh list omits the clone", async () => {
   const { wait, emit, settled } = start();
   wait();
   await emit();
-  expect(settled).toHaveBeenCalledWith(null);
+  expect(settled).toHaveBeenCalledWith("unknown");
+});
+
+it("reports an unknown outcome when a running clone disappears after reconnect", async () => {
+  const { wait, emit, settled } = start();
+  wait();
+  await emit(snapshot("running"));
+  await emit();
+  expect(settled).toHaveBeenCalledWith("unknown");
 });
 
 it("bounds the wait if a running clone goes silent", async () => {
@@ -104,5 +121,5 @@ it("bounds the wait if a running clone goes silent", async () => {
   wait();
   await emit(snapshot("running"));
   await vi.advanceTimersByTimeAsync(30 * 60_000);
-  expect(settled).toHaveBeenCalledWith(null);
+  expect(settled).toHaveBeenCalledWith("unknown");
 });
