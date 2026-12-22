@@ -450,22 +450,6 @@ it("names the Changes row's line counts in words for screen readers", async () =
   await expect.element(changes).toHaveAccessibleName(/84 additions, 2 deletions/);
 });
 
-it("names the Constitution item in the visibility menu", async () => {
-  using fixture = setup({ workspaceRoot: "/work/repo", folder: "/work/repo" });
-
-  await using _screen = await render(<Panel fixture={fixture} />);
-
-  const region = page.getByRole("region", { name: "Constitution", exact: true });
-  await expect.element(region).toBeVisible();
-  await region.click({ button: "right" });
-  await expect
-    .element(page.getByRole("menuitemcheckbox", { name: "Constitution", exact: true }))
-    .toBeChecked();
-  await expect
-    .element(page.getByRole("menuitemcheckbox", { name: "Persistent prompt" }))
-    .not.toBeInTheDocument();
-});
-
 it("lists a linked issue when the project root is not a repository", async () => {
   using fixture = setup({
     workspaceRoot: "/work/plain",

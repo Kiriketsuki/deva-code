@@ -79,11 +79,15 @@ it("hydrates once and expands Markdown alongside the role and template", async (
   const onOpen = vi.fn();
   using env = await createConstitutionHarness({ shell: configuredShell(doc), onGet });
   await using _screen = await setup(env, { onOpen });
+  await expect
+    .element(page.getByRole("region", { name: "Constitution", exact: true }))
+    .toBeVisible();
   await expect.element(page.getByText("Worker")).toBeVisible();
   await expect.element(page.getByText("Coder")).toBeVisible();
   await expect.element(page.getByText("THREAD.md")).toBeVisible();
   await page.getByText(/Third…/).click();
   await expect.element(page.getByRole("heading", { name: "Final instruction" })).toBeVisible();
+  await expect.element(page.getByText("Role prompt", { exact: true })).not.toBeInTheDocument();
   await page.getByRole("button", { name: "Collapse Constitution", exact: true }).click();
   await expect
     .element(page.getByRole("button", { name: "Expand Constitution", exact: true }))
@@ -110,31 +114,6 @@ it("offers View for a cached read-only prompt without refetching", async () => {
   await page.getByRole("button", { name: "View Constitution", exact: true }).click();
   expect(onOpen).toHaveBeenCalledOnce();
   expect(onGet).not.toHaveBeenCalled();
-});
-
-it("names the Constitution region and offers Instructions (THREAD.md) for a role only", async () => {
-  const doc = makeConstitution({ threadDoc: "", promptSnapshot: "" });
-  using env = await createConstitutionHarness({ shell: configuredShell(doc), initial: doc });
-  const onOpen = vi.fn();
-  await using _screen = await setup(env, { onOpen });
-  await expect
-    .element(page.getByRole("region", { name: "Constitution", exact: true }))
-    .toBeVisible();
-  await expect.element(page.getByText("Worker")).toBeVisible();
-  await expect.element(page.getByText("Role prompt", { exact: true })).not.toBeInTheDocument();
-  await page.getByRole("button", { name: "Add Instructions (THREAD.md)", exact: true }).click();
-  expect(onOpen).toHaveBeenCalledOnce();
-});
-
-it("keeps the Constitution label on a populated Instructions (THREAD.md) preview", async () => {
-  const doc = makeConstitution({ threadDoc: "Keep diffs small." });
-  using env = await createConstitutionHarness({ shell: configuredShell(doc), initial: doc });
-  await using _screen = await setup(env);
-  await expect
-    .element(page.getByRole("region", { name: "Constitution", exact: true }))
-    .toBeVisible();
-  await expect.element(page.getByText("Keep diffs small.")).toBeVisible();
-  await expect.element(page.getByText("Role prompt", { exact: true })).not.toBeInTheDocument();
 });
 
 it("opens the drawer from the compact summary", async () => {

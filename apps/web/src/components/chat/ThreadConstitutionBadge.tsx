@@ -57,7 +57,10 @@ export function ThreadConstitutionBadge({
         <ScrollTextIcon aria-hidden />
         <span className="shrink-0">{gt`Constitution`}</span>
         {hasRole ? (
-          <span className="max-w-28 truncate text-muted-foreground">{roleLabel}</span>
+          // A narrow header hides the role text. The accessible name and the tooltip keep it.
+          <span className="max-w-28 truncate text-muted-foreground @max-xl/chat-header:hidden">
+            {roleLabel}
+          </span>
         ) : null}
         {hasDoc ? (
           <span

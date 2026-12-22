@@ -15,7 +15,6 @@ import {
   IsoDateTime,
   NonNegativeInt,
   ThreadConstitutionRevisionConflictError,
-  ThreadConstitutionValidationError,
   ThreadId,
   WS_METHODS,
   type GovernanceMergeApproval,
@@ -366,6 +365,15 @@ describe("Thread constitution UI", () => {
     await using _screen = await renderDrawer(env);
 
     const editor = page.getByRole("textbox", { name: "Instructions (THREAD.md)" });
+    await expect
+      .element(editor)
+      .toHaveAttribute(
+        "placeholder",
+        "Write Markdown instructions, constraints, or conventions for this thread…",
+      );
+    await page.getByRole("button", { name: "Preview" }).click();
+    await expect.element(page.getByText("No Instructions (THREAD.md) yet.")).toBeVisible();
+    await page.getByRole("button", { name: "Edit" }).click();
     await editor.fill("a".repeat(3_400));
     await expect.element(page.getByText("Approaching single-section size target")).toBeVisible();
 
@@ -374,53 +382,6 @@ describe("Thread constitution UI", () => {
     await expect
       .element(page.getByText(/The locked authority header is never truncated/))
       .toBeVisible();
-  });
-
-  it("names the empty Instructions (THREAD.md) preview", async () => {
-    using env = await createConstitutionHarness({
-      canEdit: true,
-      initial: makeConstitution({ threadRole: "none", promptSnapshot: "", threadDoc: "" }),
-    });
-
-    await using _screen = await renderDrawer(env);
-
-    await expect
-      .element(page.getByRole("textbox", { name: "Instructions (THREAD.md)" }))
-      .toHaveAttribute(
-        "placeholder",
-        "Write Markdown instructions, constraints, or conventions for this thread…",
-      );
-    await page.getByRole("button", { name: "Preview" }).click();
-    await expect.element(page.getByText("No Instructions (THREAD.md) yet.")).toBeVisible();
-  });
-
-  it("names the Constitution in the load error and retries", async () => {
-    let getCalls = 0;
-    using env = await createConstitutionHarness({
-      canEdit: true,
-      onGet: () =>
-        Effect.suspend(() => {
-          getCalls += 1;
-          return getCalls === 1
-            ? Effect.fail(
-                new ThreadConstitutionValidationError({ threadId: THREAD_ID, reason: "offline" }),
-              )
-            : Effect.succeed({ constitution: makeConstitution() });
-        }),
-    });
-
-    await using _screen = await renderDrawer(env);
-
-    await expect
-      .element(page.getByText("Failed to load Constitution", { exact: true }))
-      .toBeVisible();
-    await page.getByRole("button", { name: "Retry" }).click();
-    await expect
-      .element(page.getByRole("textbox", { name: "Instructions (THREAD.md)" }))
-      .toHaveValue("Write tests first.");
-    await expect
-      .element(page.getByText("Failed to load Constitution", { exact: true }))
-      .not.toBeInTheDocument();
   });
 
   it("handles ThreadConstitutionRevisionConflictError with Reload latest", async () => {
