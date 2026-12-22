@@ -13,6 +13,7 @@ import {
 } from "./GateReviewRunner.ts";
 import * as GovernanceEventSink from "./GovernanceEventSink.ts";
 import {
+  classifyProtectionFailure,
   GovernanceForgeGateway,
   type GovernanceBranchProtection,
   type GovernanceChangedFile,
@@ -35,6 +36,11 @@ export interface FakeForge {
   files: ReadonlyArray<GovernanceChangedFile>;
   checks: ReadonlyArray<GovernanceCheck>;
   protection: Record<string, GovernanceBranchProtection>;
+  /**
+   * A raw failed `gh api` reply for the protection read of a branch. The real classifier reads
+   * it, and a reply it cannot classify fails the read as the gateway does.
+   */
+  protectionReplies?: Record<string, { readonly stdout: string; readonly stderr: string }>;
   fileContents: Record<string, string | null>;
   metrics: Record<string, GovernanceTestMetrics | null>;
   fail: ReadonlySet<string>;
@@ -122,6 +128,18 @@ const fakeForgeLayer = (forge: FakeForge) => {
         cause: new Error("forge down"),
       }),
     );
+  const readProtection = (branch: string) =>
+    forge.fail.has("readBranchProtection")
+      ? forgeError("readBranchProtection")
+      : Effect.succeed<GovernanceBranchProtection>(
+          forge.protection[branch] ?? {
+            status: "unprotected",
+            protected: false,
+            requiredCheckNames: [],
+            enforceAdmins: false,
+            allowsForcePushes: true,
+          },
+        );
   return Layer.succeed(
     GovernanceForgeGateway,
     GovernanceForgeGateway.of({
@@ -138,18 +156,20 @@ const fakeForgeLayer = (forge: FakeForge) => {
           : Effect.succeed(forge.files),
       listChecks: () =>
         forge.fail.has("listChecks") ? forgeError("listChecks") : Effect.succeed(forge.checks),
-      readBranchProtection: (_repository, branch) =>
-        forge.fail.has("readBranchProtection")
-          ? forgeError("readBranchProtection")
-          : Effect.succeed(
-              forge.protection[branch] ?? {
-                status: "unprotected",
-                protected: false,
-                requiredCheckNames: [],
-                enforceAdmins: false,
-                allowsForcePushes: true,
-              },
-            ),
+      readBranchProtection: (_repository, branch) => {
+        const reply = forge.protectionReplies?.[branch];
+        if (reply === undefined) return readProtection(branch);
+        const classified = classifyProtectionFailure(reply.stdout, reply.stderr);
+        if (classified !== null) return Effect.succeed(classified);
+        const status = /HTTP (\d{3})/.exec(reply.stderr)?.[1] ?? "";
+        const message = /^gh: (.+?) \(HTTP/m.exec(reply.stderr)?.[1] ?? reply.stderr;
+        return Effect.fail(
+          new GovernanceOperationError({
+            operation: "forge.readBranchProtection",
+            detail: `HTTP ${status} ${message}`,
+          }),
+        );
+      },
       readFileAt: (_repository, path, sha) =>
         Effect.succeed(forge.fileContents[`${sha}:${path}`] ?? null),
       readTestMetrics: (_repository, sha) =>
