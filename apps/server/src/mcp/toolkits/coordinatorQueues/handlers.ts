@@ -445,7 +445,6 @@ export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
             const result = yield* service
               .dismissNeedsYou({
                 id,
-                ...(input.humanNote === undefined ? {} : { humanNote: input.humanNote }),
               })
               .pipe(Effect.mapError(toQueueFailure));
             return { item: result.item };

@@ -516,11 +516,10 @@ export function startThreadNotifications(
     );
     const unsubscribeAlerts = registry.subscribe(
       awayNotifications.alertsAtom(environmentId),
-      (result) => {
-        if (result._tag !== "Success" || result.waiting) return;
+      (batch) => {
+        if (!batch) return;
         void getMessages().then((m) => {
-          if (watched.get(environmentId) === entry)
-            presentAway(environmentId, entry, result.value, m);
+          if (watched.get(environmentId) === entry) presentAway(environmentId, entry, batch, m);
         });
       },
     );
