@@ -1668,7 +1668,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
               target_url, summary, status, wake_on_resolve, resolution_summary,
               resolved_by_event_id, wake_status, wake_error, created_at, updated_at, resolved_at
             ) VALUES (
-              ${waitId}, ${owner}, NULL, 'child', 'thread', ${childId}, ${childId},
+              ${waitId}, ${owner}, NULL, 'child', 'thread', ${`${childId}#${waitId}`}, ${childId},
               NULL, NULL, 'open', ${wakeOnResolve ? 1 : 0}, NULL,
               NULL, 'none', NULL, ${iso}, ${iso}, NULL
             )
@@ -1893,6 +1893,27 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         );
       }
     }).pipe(Effect.provide(makeBaseInfra())),
+  );
+
+  it.effect("wakes an owner once when one drain resolves several of its waits", () =>
+    withBus(({ write, flush, wakes, addWait, waits }) =>
+      Effect.gen(function* () {
+        yield* write(ended(launchRun, 2));
+        yield* flush;
+        yield* addWait(ownerId, "wait-owner-a", true);
+        yield* addWait(ownerId, "wait-owner-b", true);
+        const typed = running("r2", 2, 3);
+        yield* write(message("m-r2", typed.id, 3), started(typed), ended(typed, 4));
+        yield* flush;
+        assert.lengthOf(wakes(ownerId), 1);
+        // Two deliveries would share one coalesced turn, so count the events in its text.
+        assert.lengthOf(wakes(ownerId)[0]!.match(/\[wait\.resolved\]/g) ?? [], 1);
+        assert.deepStrictEqual(yield* waits, [
+          { item_id: "wait-owner-a", status: "resolved", wake_status: "sent" },
+          { item_id: "wait-owner-b", status: "resolved", wake_status: "skipped" },
+        ]);
+      }),
+    ),
   );
 
   it.effect("resolves the parent's wait silently when the same run sends its notice", () =>

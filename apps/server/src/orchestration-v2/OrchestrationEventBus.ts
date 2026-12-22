@@ -1081,14 +1081,21 @@ const make = Effect.gen(function* () {
           `;
         }
         const deliveries = [...planned];
+        // One drain wakes an owner once, however many of its waits it resolves.
+        const wokenOwners = new Set<string>();
         for (const resolution of waitResolutions) {
+          const wake = resolution.wake;
+          const ownerKey =
+            wake === null ? null : `${wake.subscriberThreadId}:${resolution.busEventId}`;
+          const sendsWake =
+            wake?.status === "pending" && ownerKey !== null && !wokenOwners.has(ownerKey);
           // A wait its owner resolved in the meantime keeps that answer and gets no wake.
           const resolved = yield* sql`
             UPDATE coordinator_wait_items
             SET status = 'resolved',
               resolution_summary = COALESCE(resolution_summary, ${resolution.summary}),
               resolved_by_event_id = ${resolution.busEventId},
-              wake_status = ${resolution.wake?.status === "pending" ? "sent" : "skipped"},
+              wake_status = ${sendsWake ? "sent" : "skipped"},
               wake_error = NULL,
               updated_at = ${nowIso},
               resolved_at = ${nowIso}
@@ -1098,7 +1105,12 @@ const make = Effect.gen(function* () {
           `;
           if (resolved.length === 0) continue;
           waitsResolved = true;
-          if (resolution.wake !== null) deliveries.push(resolution.wake);
+          if (sendsWake && ownerKey !== null) {
+            wokenOwners.add(ownerKey);
+            deliveries.push(wake);
+          } else if (wake !== null && wake.status === "suppressed") {
+            deliveries.push(wake);
+          }
         }
         for (const item of deliveries) {
           const existing = yield* sql<{ readonly delivery_id: string }>`
