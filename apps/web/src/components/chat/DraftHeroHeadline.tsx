@@ -273,7 +273,7 @@ export function DraftHeroHeadline({
         </p>
       )}
       {draftId === null ? null : (
-        <div className="pointer-events-auto mt-2 flex items-center justify-center">
+        <div className="pointer-events-auto mt-2 flex max-w-full flex-wrap items-center justify-center">
           <ThreadRolePicker
             value={draftRole}
             customRoleId={draftConstitution?.customRoleId}
@@ -281,7 +281,7 @@ export function DraftHeroHeadline({
             variant="ghost"
             size="xs"
             compactTriggerLabel
-            ariaLabel={gt`Initial thread role`}
+            ariaLabel={gt`Role`}
             onChange={(selection) => {
               const hasOtherContent =
                 (draftConstitution?.threadDoc?.trim().length ?? 0) > 0 ||
@@ -308,7 +308,7 @@ export function DraftHeroHeadline({
             <Popover>
               <PopoverTrigger render={<Button variant="ghost-muted" size="xs" />}>
                 <SlidersHorizontalIcon aria-hidden />
-                {draftRole === "owner" ? <T>Owner scope</T> : <T>Stakeholders</T>}
+                {draftRole === "owner" ? <T>Owner scope</T> : <T>Stakeholder Owners</T>}
               </PopoverTrigger>
               <PopoverPopup side="bottom" align="center">
                 <div className="w-80 max-w-[calc(100vw-2rem)]">

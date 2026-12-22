@@ -24,8 +24,8 @@ const OWNER_SCOPE_KIND_COPY: Readonly<Record<OwnerScopeKind, string | Msg>> = {
 };
 
 const ORCH_MERGE_MODE_COPY: Readonly<Record<OrchMergeMode, string | Msg>> = {
-  autonomous: msg({ context: "orch merge mode" })`Autonomous`,
-  report_to_owner: msg({ context: "orch merge mode" })`Report to Owner`,
+  autonomous: msg({ context: "integration merge mode" })`Merge directly`,
+  report_to_owner: msg({ context: "integration merge mode" })`Ask an Owner`,
 };
 
 const OWNER_SCOPE_KINDS: ReadonlyArray<OwnerScopeKind> = ["product", "repo", "subproduct"];
@@ -175,12 +175,12 @@ function StakeholderFields({
           variant={strictest === "autonomous" ? "success" : "warning"}
           data-strictest-merge-mode={strictest}
         >
-          {gt`Strictest wins: ${{ mode: m(ORCH_MERGE_MODE_COPY[strictest]) }}`}
+          {gt`Integration merges: ${{ mode: m(ORCH_MERGE_MODE_COPY[strictest]) }}`}
         </Badge>
       </div>
       {drafts.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          <T>No stakeholder Owner. The Orch reports every merge and never merges on its own.</T>
+          <T>No Stakeholder Owner. The Orch cannot merge directly into an integration branch.</T>
         </p>
       ) : null}
       {drafts.map((draft) => (
@@ -212,7 +212,7 @@ function StakeholderFields({
               );
             }}
           >
-            <SelectTrigger size="sm" aria-label={gt`Orch merge mode`} className="w-40">
+            <SelectTrigger size="sm" aria-label={gt`Integration merges`} className="w-40">
               <SelectValue>{m(ORCH_MERGE_MODE_COPY[draft.orchMergeMode])}</SelectValue>
             </SelectTrigger>
             <SelectPopup>
@@ -227,7 +227,7 @@ function StakeholderFields({
             size="icon-sm"
             variant="ghost-muted"
             disabled={disabled}
-            aria-label={gt`Remove stakeholder`}
+            aria-label={gt`Remove Stakeholder Owner`}
             onClick={() => commit(drafts.filter((entry) => entry.key !== draft.key))}
           >
             <Trash2Icon aria-hidden />
@@ -248,7 +248,7 @@ function StakeholderFields({
           }}
         >
           <PlusIcon aria-hidden />
-          <T>Add stakeholder</T>
+          <T>Add Stakeholder Owner</T>
         </Button>
       </div>
     </div>
