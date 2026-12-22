@@ -1,7 +1,9 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as Stream from "effect/Stream";
 import { awayCardAtom } from "../state/awayNotifications";
-import { EnvironmentId } from "@deva/contracts";
+import { liveAwayAlertsAtom } from "@deva/client-runtime/state/away-notifications";
+import * as Schema from "effect/Schema";
+import { EnvironmentId, AwayAlertBatch } from "@deva/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/reactivity";
@@ -115,7 +117,24 @@ import { useUiStateStore } from "../uiStateStore";
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
 let registry: AtomRegistry.AtomRegistry;
-const alertsAtom = Atom.family((_id: string) => Atom.make<unknown>(AsyncResult.initial()));
+const input = Atom.family((_id: string) => Atom.make<AwayAlertBatch | null>(null));
+const alertsAtom = Atom.family((id: string) =>
+  liveAwayAlertsAtom(
+    EnvironmentId.make(id),
+    Atom.make((get) => get.stream(input(id)).pipe(Stream.filter((batch) => batch !== null))),
+  ),
+);
+const decodeBatch = Schema.decodeUnknownSync(AwayAlertBatch);
+function sendAlert(id: string, items: readonly object[]) {
+  const emittedAt = "2026-12-18T10:00:00.000Z";
+  registry.set(
+    input(id),
+    decodeBatch({
+      emittedAt,
+      items: items.map((item) => ({ title: "", createdAt: emittedAt, ...item })),
+    }),
+  );
+}
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make<ReadonlyMap<string, "approval" | "user_input">>(new Map());
@@ -564,7 +583,7 @@ it("opens the urgent Needs You card from one notification for the whole away bat
     urgency: "urgent",
     deepLink: { threadId: "other", needsYouId: "request" },
   };
-  registry.set(alertsAtom("two"), AsyncResult.success({ items: [failure, request] }));
+  sendAlert("two", [failure, request]);
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   const notification = TestNotification.sent[0]!;
   expect(notification.title).toBe("2 updates while you were away");
@@ -587,7 +606,7 @@ it("keeps an away alert through the first shell and closes it on a later status 
     urgency: "urgent",
     deepLink: { threadId: "other" },
   };
-  registry.set(alertsAtom("two"), AsyncResult.success({ items: [item] }));
+  sendAlert("two", [item]);
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   const notification = TestNotification.sent[0]!;
   const update = (status: string) =>
@@ -617,7 +636,7 @@ it("lets a thread alert through after desktop presentation rejects an away alert
     deepLink: { threadId: "thread" },
   };
   using permission = vi.spyOn(TestNotification, "permission", "get").mockReturnValue("denied");
-  registry.set(alertsAtom("one"), AsyncResult.success({ items: [item] }));
+  sendAlert("one", [item]);
   await vi.waitFor(() => expect(permission).toHaveBeenCalled());
   permission.mockRestore();
   state.shells.set("one", shell({ hasPendingUserInput: true }));

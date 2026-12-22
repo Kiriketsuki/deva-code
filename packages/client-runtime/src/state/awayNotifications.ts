@@ -1,10 +1,13 @@
 import {
   WS_METHODS,
+  type AwayAlertBatch,
   type AwayAlertItem,
   type AwayDigest,
   type EnvironmentId,
 } from "@deva/contracts";
-import type { Atom } from "effect/reactivity";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+import { AsyncResult, Atom } from "effect/reactivity";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
   createEnvironmentRpcCommand,
@@ -17,6 +20,8 @@ export function createAwayNotificationsEnvironmentAtoms<R, E>(
   const alerts = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-data:away-alerts",
     tag: WS_METHODS.awayAlertsSubscribe,
+    // A stream atom keeps only the last element of each chunk.
+    transform: (stream) => Stream.rechunk(stream, 1),
     idleTtlMs: 0,
   });
   const digest = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
@@ -25,7 +30,9 @@ export function createAwayNotificationsEnvironmentAtoms<R, E>(
     idleTtlMs: 0,
   });
   return {
-    alertsAtom: (environmentId: EnvironmentId) => alerts({ environmentId, input: {} }),
+    alertsAtom: Atom.family((environmentId: EnvironmentId) =>
+      liveAwayAlertsAtom(environmentId, alerts({ environmentId, input: {} })),
+    ),
     digestAtom: (environmentId: EnvironmentId) => digest({ environmentId, input: {} }),
     ack: createEnvironmentRpcCommand(runtime, {
       label: "environment-command:away-digest:ack",
@@ -34,6 +41,47 @@ export function createAwayNotificationsEnvironmentAtoms<R, E>(
   };
 }
 
+// Each environment has a live-only stream. The atom can retain its last success across a restart.
+const lastAlertKey = Atom.family((_environmentId: EnvironmentId) =>
+  Atom.make<string | null>(null).pipe(Atom.keepAlive),
+);
+
+function batchKey({ emittedAt, items }: AwayAlertBatch) {
+  return JSON.stringify([
+    emittedAt,
+    items.map((item) => [
+      item.kind,
+      item.threadId,
+      item.createdAt,
+      item.deepLink.threadId,
+      item.deepLink.needsYouId,
+      item.urgency,
+      item.title,
+      item.body,
+    ]),
+  ]);
+}
+
+export function liveAwayAlertsAtom(
+  environmentId: EnvironmentId,
+  alerts: Atom.Atom<AsyncResult.AsyncResult<AwayAlertBatch, unknown>>,
+) {
+  const last = lastAlertKey(environmentId);
+  return Atom.make((get): AwayAlertBatch | null => {
+    // Start after any cached success, including one retained by a failure.
+    const cached = AsyncResult.value(get.once(alerts));
+    if (Option.isSome(cached)) get.set(last, batchKey(cached.value));
+    get.subscribe(alerts, (result) => {
+      // Successes stay waiting for the lifetime of the stream.
+      if (result._tag !== "Success") return;
+      const key = batchKey(result.value);
+      if (get.once(last) === key) return;
+      get.set(last, key);
+      get.setSelf(result.value);
+    });
+    return null;
+  }).pipe(Atom.setIdleTTL(0));
+}
 export function awayAlertText(
   item: AwayAlertItem,
   titles: Readonly<Record<AwayAlertItem["kind"], string>>,

@@ -1,6 +1,23 @@
-import { ThreadId, type AwayAlertItem, type AwayDigest } from "@deva/contracts";
-import { expect, it } from "vite-plus/test";
+import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import { Atom, AtomRegistry } from "effect/reactivity";
+import { EnvironmentRegistry } from "../connection/registry.ts";
+import * as rpc from "../rpc/client.ts";
 import {
+  EnvironmentId,
+  type AwayAlertBatch,
+  ThreadId,
+  type AwayAlertItem,
+  type AwayDigest,
+} from "@deva/contracts";
+import { expect, it, vi } from "vite-plus/test";
+import {
+  liveAwayAlertsAtom,
+  createAwayNotificationsEnvironmentAtoms,
   awayAlertText,
   awayDigestCount,
   isAwayDigestEmpty,
@@ -62,4 +79,125 @@ it("counts omitted items once across groups and skips empty digests", () => {
   };
   expect(isAwayDigestEmpty(digest)).toBe(false);
   expect(awayDigestCount(digest)).toBe(5);
+});
+
+const batch = (body: string, emittedAt = createdAt): AwayAlertBatch => ({
+  emittedAt,
+  items: [
+    {
+      threadId,
+      createdAt,
+      body,
+      kind: "failure",
+      title: "Build",
+      urgency: "high",
+      deepLink: { threadId },
+    },
+  ],
+});
+
+it("preserves both batches in one RPC chunk while the stream stays open", async () => {
+  const chunk = Promise.withResolvers<readonly AwayAlertBatch[]>();
+  const stream = Stream.fromEffect(Effect.promise(() => chunk.promise)).pipe(
+    Stream.flatMap(Stream.fromIterable),
+    Stream.concat(Stream.never),
+  );
+  using _rpc = vi.spyOn(rpc, "subscribe").mockReturnValue(stream);
+  const runtime = Atom.runtime(
+    Layer.succeed(EnvironmentRegistry, {
+      followStream: (_id: EnvironmentId, source: typeof stream) => source,
+    } as unknown as EnvironmentRegistry["Service"]),
+  );
+  const alerts = createAwayNotificationsEnvironmentAtoms(runtime).alertsAtom(
+    EnvironmentId.make("env"),
+  );
+  const registry = AtomRegistry.make();
+  using stack = new DisposableStack();
+  stack.defer(() => registry.dispose());
+  const seen: AwayAlertBatch[] = [];
+  const first = batch("one");
+  const second = batch("two");
+  const received = Promise.withResolvers<void>();
+  stack.defer(
+    registry.subscribe(alerts, (value) => {
+      if (!value) return;
+      seen.push(value);
+      if (value === second) received.resolve();
+    }),
+  );
+  chunk.resolve([first, second]);
+  await received.promise;
+
+  expect(seen).toEqual([first, second]);
+});
+
+function liveAlerts() {
+  const registry = AtomRegistry.make();
+  const environmentId = EnvironmentId.make("env");
+  let queue: Queue.Queue<AwayAlertBatch, string | Cause.Done>;
+  const alerts = Atom.make(
+    Stream.callback<AwayAlertBatch, string>((next) =>
+      Effect.sync(() => {
+        queue = next;
+      }),
+    ),
+  );
+  const seen: AwayAlertBatch[] = [];
+  registry.mount(alerts);
+  const live = liveAwayAlertsAtom(environmentId, alerts);
+  const subscribe = () =>
+    registry.subscribe(live, (value) => {
+      if (value) seen.push(value);
+    });
+  const next = async (publish: () => void) => {
+    const received = Promise.withResolvers<void>();
+    const stop = registry.subscribe(alerts, () => received.resolve());
+    publish();
+    await received.promise;
+    stop();
+  };
+  return {
+    subscribe,
+    seen,
+    send: (value: AwayAlertBatch) => next(() => Queue.offerUnsafe(queue, value)),
+    fail: async () => {
+      await next(() => Queue.failCauseUnsafe(queue, Cause.fail("offline")));
+      const result = registry.get(alerts);
+      expect(result._tag === "Failure" && Option.isSome(result.previousSuccess)).toBe(true);
+    },
+    reconnect: () => registry.refresh(alerts),
+    [Symbol.dispose]: () => registry.dispose(),
+  };
+}
+
+it("ignores a repeated live batch and still delivers the next batch for the same thread", async () => {
+  using feed = liveAlerts();
+  feed.subscribe();
+  const first = batch("one");
+  const second = batch("one", "2026-12-18T10:00:05.000Z");
+  await feed.send(first);
+  await feed.send(structuredClone(first));
+  await feed.send(second);
+  expect(feed.seen).toEqual([first, second]);
+});
+
+it("ignores a failure with a previous value and a reconnect that repeats it", async () => {
+  using feed = liveAlerts();
+  feed.subscribe();
+  await feed.send(batch("one"));
+  await feed.fail();
+  feed.reconnect();
+  await feed.send(batch("one"));
+  await feed.send(batch("two"));
+  expect(feed.seen).toEqual([batch("one"), batch("two")]);
+});
+
+it("skips a batch that arrived before mount, including a repeat after resume", async () => {
+  using feed = liveAlerts();
+  await feed.send(batch("old"));
+  feed.subscribe();
+  feed.reconnect();
+  await feed.send(batch("old"));
+  await feed.send(batch("new"));
+  expect(feed.seen).toEqual([batch("new")]);
 });
