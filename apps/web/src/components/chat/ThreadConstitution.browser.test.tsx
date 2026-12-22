@@ -202,7 +202,7 @@ describe("Thread constitution UI", () => {
     const onPick = vi.fn();
     await using screen = await render(<StatefulRolePicker onPick={onPick} />);
 
-    const trigger = screen.getByRole("combobox", { name: "Thread role" });
+    const trigger = screen.getByRole("combobox", { name: "Role", exact: true });
     await trigger.click();
 
     const options = page.getByRole("option");
@@ -297,7 +297,7 @@ describe("Thread constitution UI", () => {
     await expect.element(customTrigger.getByText("Release Orch", { exact: true })).toBeVisible();
   });
 
-  it("edits THREAD.md and standing authority, toggles preview, saves with expectedRevision, and updates revision", async () => {
+  it("edits THREAD.md and decision authority, toggles preview, saves with expectedRevision, and updates revision", async () => {
     const updates: Array<ThreadConstitutionUpdateInput> = [];
     using env = await createConstitutionHarness({
       canEdit: true,
@@ -328,7 +328,11 @@ describe("Thread constitution UI", () => {
     const editor = page.getByRole("textbox", { name: "Instructions (THREAD.md)" });
     await expect.element(editor).toHaveValue("Write tests first.");
 
-    await page.getByRole("button", { name: "Act on routine and log" }).click();
+    const decision = page.getByRole("group", { name: "Decision authority" });
+    await expect
+      .element(decision.getByRole("button", { name: "Decide within limits" }))
+      .toBeVisible();
+    await decision.getByRole("button", { name: "Act on routine and log" }).click();
     await expect.element(page.getByText("Unsaved changes")).toBeVisible();
     await editor.fill("## Directives\n\nKeep diffs minimal.");
     await expect.element(page.getByText("Unsaved changes")).toBeVisible();
@@ -445,9 +449,7 @@ describe("Thread constitution UI", () => {
     await expect
       .element(page.getByRole("textbox", { name: "Instructions (THREAD.md)" }))
       .toBeDisabled();
-    await expect
-      .element(page.getByRole("button", { name: "Autonomous within scope" }))
-      .toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Decide within limits" })).toBeDisabled();
     await expect.element(page.getByRole("button", { name: "Save" })).toBeDisabled();
     await expect.element(page.getByRole("button", { name: "Revert" })).toBeDisabled();
   });
@@ -483,16 +485,17 @@ describe("Thread constitution UI", () => {
 
     // The unchanged role shows its stored snapshot, not the current default.
     await expect
-      .element(page.getByRole("textbox", { name: "Role prompt snapshot" }))
+      .element(page.getByRole("textbox", { name: "Role prompt", exact: true }))
       .toHaveValue(storedPrompt);
+    await expect.element(page.getByText("Role prompt", { exact: true })).toBeVisible();
 
     // A role switch previews the new role's default prompt and drops the old snapshot.
-    const rolePicker = page.getByRole("combobox", { name: "Thread role" });
+    const rolePicker = page.getByRole("combobox", { name: "Role", exact: true });
     await rolePicker.click();
     await page.getByRole("option", { name: /Reviewer/ }).click();
 
     await expect
-      .element(page.getByRole("textbox", { name: "Role prompt snapshot" }))
+      .element(page.getByRole("textbox", { name: "Role prompt", exact: true }))
       .not.toBeInTheDocument();
     await expect.element(page.getByText(GOVERNANCE_ROLE_DEFAULT_PROMPTS.reviewer)).toBeVisible();
     await page.getByRole("button", { name: "Save" }).click();
@@ -534,11 +537,35 @@ describe("Thread constitution UI", () => {
     await expect
       .poll(() => document.querySelector("[data-constitution-authority-header]")?.textContent)
       .toContain("- Custom role: Release Orch (extends Orch)");
+    const permissions = page.getByRole("region", { name: "Effective permissions" });
+    await expect.element(permissions).toBeVisible();
+    expect(permissions.element().textContent).toMatch(/^Effective permissions/);
     await expect.element(page.getByText("Enforced, read-only")).toBeVisible();
     await expect.element(page.getByText("Merge denied by custom role")).toBeVisible();
-    await expect.element(page.getByText("Write allowed")).toBeVisible();
-    // No stakeholder Owner: the Orch fails closed and reports.
-    await expect.element(page.getByText(/The strictest stakeholder Owner wins/)).toBeVisible();
+    await expect.element(page.getByText("Write allowed by role")).toBeVisible();
+    // No Stakeholder Owner: the Orch fails closed.
+    await expect
+      .element(page.getByText(/The strictest setting applies. The Orch must ask an Owner/))
+      .toBeVisible();
+    await expect
+      .element(
+        page.getByText(
+          "No Stakeholder Owner. The Orch cannot merge directly into an integration branch.",
+        ),
+      )
+      .toBeVisible();
+    await expect.element(page.getByText("Integration merges: Ask an Owner")).toBeVisible();
+
+    await page.getByRole("button", { name: "Add Stakeholder Owner" }).click();
+    await page.getByRole("textbox", { name: "Owner thread id" }).fill("owner-synthetic");
+    const mode = page.getByRole("combobox", { name: "Integration merges" });
+    await expect.element(mode).toHaveTextContent("Ask an Owner");
+    await mode.click();
+    await page.getByRole("option", { name: "Merge directly" }).click();
+    await expect.element(page.getByText("Integration merges: Merge directly")).toBeVisible();
+    await expect
+      .element(page.getByText(/merges directly only if its role allows merges/))
+      .toBeVisible();
   });
 
   it("flags a changed default and syncs it after a diff preview", async () => {
@@ -581,7 +608,7 @@ describe("Thread constitution UI", () => {
     await expect.element(page.getByText("rev 4")).toBeVisible();
     await expect.element(page.getByText("Default changed")).not.toBeInTheDocument();
     await expect
-      .element(page.getByRole("textbox", { name: "Role prompt snapshot" }))
+      .element(page.getByRole("textbox", { name: "Role prompt", exact: true }))
       .toHaveValue(GOVERNANCE_ROLE_DEFAULT_PROMPTS.worker);
     expect(syncCalls).toEqual([{ threadId: THREAD_ID, expectedRevision: 3 }]);
   });

@@ -1,3 +1,5 @@
+import "~/index.css";
+
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef } from "@deva/client-runtime/environment";
 import { ProjectId, WS_METHODS } from "@deva/contracts";
@@ -82,6 +84,17 @@ it("lays a right-to-left project name out right to left in the project tooltip",
   const projectTitle = "مشروع لوحة التحكم الرئيسية (النسخة 2)";
   using _environment = installFakeEnvironment([], {
     extraProjects: [{ id: rtlProjectId, title: projectTitle }],
+    settings: {
+      threadCustomRoles: [
+        {
+          id: "long-orch",
+          name: "Release Train Integration Captain",
+          baseRole: "orch",
+          deny: [],
+          prompt: "",
+        },
+      ],
+    },
   });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -106,4 +119,20 @@ it("lays a right-to-left project name out right to left in the project tooltip",
     expect(tooltip.element().closest("[data-slot='tooltip-popup']")).not.toBeNull();
   });
   expect(tooltip.element().closest("[dir]")?.getAttribute("dir")).toBe("rtl");
+
+  // A long custom Orch role and its Stakeholder Owners button stay inside a 390 px viewport.
+  await page.viewport(390, 844);
+  useComposerDraftStore.getState().setDraftThreadContext(draftId, {
+    constitution: { threadRole: "orch", customRoleId: "long-orch" },
+  });
+  const role = page
+    .getByRole("combobox")
+    .filter({ hasText: "Role: Release Train Integration Captain" });
+  const stakeholders = page.getByRole("button", { name: /^Stakeholder/ });
+  await expect.element(role).toBeVisible();
+  await expect.element(stakeholders).toBeVisible();
+  const bounds = [role, stakeholders].map((control) => control.element().getBoundingClientRect());
+  const left = Math.min(...bounds.map((box) => box.left));
+  const right = Math.max(...bounds.map((box) => box.right));
+  expect(Math.max(0, -left) + Math.max(0, right - window.innerWidth)).toBe(0);
 });

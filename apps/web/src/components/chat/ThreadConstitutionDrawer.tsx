@@ -554,11 +554,11 @@ export function ThreadConstitutionDrawer({
 
                   <section className="flex flex-col gap-2">
                     <Label>
-                      <T>Standing authority</T>
+                      <T>Decision authority</T>
                     </Label>
                     <div className="overflow-x-auto">
                       <ToggleGroup
-                        aria-label={gt`Standing authority`}
+                        aria-label={gt`Decision authority`}
                         variant="segmented"
                         orientation={narrow ? "vertical" : "horizontal"}
                         disabled={!canEdit || saving}
@@ -579,7 +579,7 @@ export function ThreadConstitutionDrawer({
                           <T>Act on routine and log</T>
                         </Toggle>
                         <Toggle value="autonomous">
-                          <T>Autonomous within scope</T>
+                          <T>Decide within limits</T>
                         </Toggle>
                       </ToggleGroup>
                     </div>
@@ -589,7 +589,10 @@ export function ThreadConstitutionDrawer({
                       ) : draft.standingAuthority === "act-and-log" ? (
                         <T>Handle routine work and record each choice.</T>
                       ) : (
-                        <T>Make decisions within the assigned scope and permissions.</T>
+                        <T>
+                          Make decisions within the assigned scope and permissions. This never
+                          grants permission to merge.
+                        </T>
                       )}
                     </p>
                   </section>

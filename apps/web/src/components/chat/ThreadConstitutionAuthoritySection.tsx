@@ -40,7 +40,7 @@ export function ThreadConstitutionAuthoritySection({
       data-allowed={allowed}
     >
       {allowed
-        ? gt`${{ capability: label }} allowed`
+        ? gt`${{ capability: label }} allowed by role`
         : deny.includes(key)
           ? gt`${{ capability: label }} denied by custom role`
           : gt`${{ capability: label }} denied`}
@@ -51,12 +51,12 @@ export function ThreadConstitutionAuthoritySection({
   return (
     <section
       className="flex flex-col gap-2"
-      aria-label={gt`Effective authority`}
+      aria-label={gt`Effective permissions`}
       data-constitution-authority-section
     >
       <div className="flex items-center gap-1.5 font-medium text-sm text-foreground">
         <LockIcon aria-hidden className="size-3.5 text-muted-foreground" />
-        <T>Effective authority</T>
+        <T>Effective permissions</T>
         <Badge size="sm" variant="secondary" className="ml-auto">
           <T context="badge, section cannot be edited">Enforced, read-only</T>
         </Badge>
@@ -74,8 +74,8 @@ export function ThreadConstitutionAuthoritySection({
       {strictest !== null ? (
         <p className="text-xs text-muted-foreground" data-strictest-summary>
           {strictest === "autonomous"
-            ? gt`Every stakeholder Owner allows autonomous merges, so the Orch merges into the integration branch.`
-            : gt`The strictest stakeholder Owner wins: the Orch reports to its Owners before a merge.`}
+            ? gt`Every Stakeholder Owner allows direct integration merges. The Orch merges directly only if its role allows merges.`
+            : gt`The strictest setting applies. The Orch must ask an Owner before each integration merge.`}
         </p>
       ) : null}
       <pre
