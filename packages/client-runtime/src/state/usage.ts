@@ -1,5 +1,6 @@
 import {
   UsageProviderKind,
+  type MoneySummary,
   type SpendBudget,
   type EnvironmentId,
   type UsageModelFilter,
@@ -190,6 +191,34 @@ export function spendCue(
   return metered ? "spend" : "hidden";
 }
 
+const budgetTarget = (scope: SpendBudget["scope"], key: string) =>
+  scope === "global" ? "global" : key.trim();
+
+/** A decimal keyboard types a comma in some locales; "1,000" stays invalid because it is ambiguous. */
+const budgetLimit = (amount: string) => Number(amount.trim().replace(/^(\d*),(\d{1,2})$/, "$1.$2"));
+
+const budgetThresholds = (warnings: string) => warnings.split(",").map(Number);
+
+/** Which fields of a budget form are invalid. */
+export function budgetIssues(
+  scope: SpendBudget["scope"],
+  key: string,
+  amount: string,
+  warnings: string,
+) {
+  const limit = budgetLimit(amount);
+  return {
+    target: !budgetTarget(scope, key),
+    limit: !Number.isFinite(limit) || limit <= 0,
+    thresholds: !budgetThresholds(warnings).every((n) => n >= 1 && n <= 100),
+  };
+}
+
+/** The breakdown rows that a budget of this scope can use as its target. */
+export function budgetTargets(rows: MoneySummary["rows"], scope: SpendBudget["scope"]) {
+  return rows.filter((row) => row.group === scope);
+}
+
 export function budgetDraft(
   scope: SpendBudget["scope"],
   key: string,
@@ -198,24 +227,17 @@ export function budgetDraft(
   hard: boolean,
   warnings: string,
 ): SpendBudget | null {
-  const target = scope === "global" ? "global" : key.trim();
-  const limit = Number(amount);
-  const thresholds = warnings.split(",").map(Number);
-  if (
-    !target ||
-    !Number.isFinite(limit) ||
-    limit <= 0 ||
-    !thresholds.every((n) => n >= 1 && n <= 100)
-  )
-    return null;
+  const issues = budgetIssues(scope, key, amount, warnings);
+  if (issues.target || issues.limit || issues.thresholds) return null;
+  const target = budgetTarget(scope, key);
   return {
     id: [scope, period, target].join(":"),
     target,
     scope,
     period,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    limit,
-    thresholds,
+    limit: budgetLimit(amount),
+    thresholds: budgetThresholds(warnings),
     hard,
   };
 }

@@ -1,4 +1,4 @@
-import { MoneyManager } from "../settings/MoneyManager";
+import { ThreadMoney } from "../settings/ThreadMoney";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import { FORK_UNAVAILABLE } from "@deva/client-runtime/state/composer-dispatch";
@@ -2234,10 +2234,12 @@ function ThreadDetailBody(
                         />
                       ) : null}
                       {!props.draftMode ? (
-                        <MoneyManager
-                          environmentId={props.environmentId}
-                          threadId={props.selectedThread.id}
-                        />
+                        <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
+                          <ThreadMoney
+                            environmentId={props.environmentId}
+                            threadId={props.selectedThread.id}
+                          />
+                        </View>
                       ) : null}
                       {!props.draftMode &&
                       !composerSlotHidden &&

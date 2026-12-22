@@ -1,4 +1,4 @@
-import { budgetDraft, spendCue } from "./usage.ts";
+import { budgetDraft, budgetIssues, spendCue } from "./usage.ts";
 import {
   EnvironmentId,
   UsageDay,
@@ -174,4 +174,15 @@ it("prioritizes a blocked budget and hides subscription pills without warnings",
     limit: 5,
     thresholds: [75, 90],
   });
+});
+
+it("reports each invalid budget field and reads a decimal comma", () => {
+  const valid = { target: false, limit: false, thresholds: false };
+  expect(budgetIssues("global", "", "5", "75,90")).toEqual(valid);
+  expect(budgetIssues("owner", " ", "5", "75,90")).toEqual({ ...valid, target: true });
+  for (const limit of ["", "0", "-1", "abc", "1,000"])
+    expect(budgetIssues("global", "", limit, "75")).toEqual({ ...valid, limit: true });
+  for (const warnings of ["", "0", "101", "75,", "high"])
+    expect(budgetIssues("global", "", "5", warnings)).toEqual({ ...valid, thresholds: true });
+  expect(budgetDraft("global", "", "daily", "5,50", true, "75")?.limit).toBe(5.5);
 });

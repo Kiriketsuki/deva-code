@@ -167,6 +167,9 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`last project`,
   ],
   SettingsThreads: [
+    msg("Money Manager"),
+    msg({ context: "settings search keyword" })`budget`,
+    msg({ context: "settings search keyword" })`spend`,
     msg({ context: "settings search keyword" })`roles`,
     msg({ context: "settings search keyword" })`thread roles`,
     msg({ context: "settings search keyword" })`custom roles`,
