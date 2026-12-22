@@ -7,7 +7,6 @@ import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { RecentSearchList } from "./RecentSearchList";
 import { useActiveNewTask } from "../../state/active-new-task";
-import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { LegendListRef, LegendListState } from "@legendapp/list/react-native";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
@@ -55,7 +54,6 @@ import {
   deriveCenteredContentHorizontalPadding,
 } from "../../lib/layout";
 import { EmptyState } from "../../components/ui/EmptyState";
-import { FloatingActionButton } from "../../components/ui/FloatingActionButton";
 import type { WorkspaceEnvironment, WorkspaceState } from "../../state/workspaceModel";
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
@@ -137,6 +135,7 @@ import {
   useWorkspaceTabsSelector,
 } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadListFilters } from "./ThreadListFilters";
+import { HomeEmpty } from "./HomeEmpty";
 import { deriveHomeEmptyState } from "./home-empty-state";
 import type { OpenThread } from "./HostPressurePill";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
@@ -984,49 +983,19 @@ export function HomeScreen(props: HomeScreenProps) {
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
           <View className="flex-1">
-            <View
-              className={cn(
-                "flex-1 items-center justify-center px-8",
-                Platform.OS !== "android" && contentBackground,
-              )}
-              style={{
-                paddingBottom:
-                  Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
-                paddingTop: emptyTopInset,
-                paddingLeft: 32 + (contentSideInsets?.left ?? 0),
-                paddingRight: 32 + (contentSideInsets?.right ?? 0),
+            <HomeEmpty
+              state={emptyState}
+              hasConnections={props.catalogState.hasConnections}
+              showsQueueControls={workspace !== null}
+              className={Platform.OS === "android" ? undefined : contentBackground}
+              insets={{
+                top: emptyTopInset,
+                bottom: Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
+                left: contentSideInsets?.left ?? 0,
+                right: contentSideInsets?.right ?? 0,
               }}
-            >
-              <View className="w-full max-w-[430px]">
-                <EmptyState
-                  title={emptyState.title}
-                  detail={
-                    emptyState.showsAddEnvironment && !props.catalogState.hasConnections
-                      ? gt`Pair your phone with a computer that runs Deva Code. Your projects stay on the computer.`
-                      : emptyState.detail
-                  }
-                  actionLabel={emptyState.showsAddEnvironment ? gt`Add environment` : undefined}
-                  onAction={emptyState.showsAddEnvironment ? props.onAddConnection : undefined}
-                  action={
-                    Platform.OS === "android" && emptyState.showsAddEnvironment ? (
-                      <FloatingActionButton
-                        label={gt`Add environment`}
-                        icon="plus"
-                        variant="extended"
-                        tone="primary"
-                        onPress={props.onAddConnection}
-                      />
-                    ) : undefined
-                  }
-                  variant="plain"
-                />
-                {emptyState.loading ? (
-                  <View className="mt-4 items-center">
-                    <AppActivityIndicator colorClassName="accent-icon-muted" />
-                  </View>
-                ) : null}
-              </View>
-            </View>
+              onAddConnection={props.onAddConnection}
+            />
             {recentSearchesOverlay}
           </View>
         </ScreenContent>

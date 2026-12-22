@@ -1,11 +1,13 @@
 import { useGT } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { useNavigation, useNavigationState } from "@react-navigation/native";
-import { BackHandler, Keyboard, type TextInputInstance } from "react-native";
+import { BackHandler, Keyboard, type TextInputInstance, View } from "react-native";
 
 import { AppBar } from "../../../components/ui/AppBar";
 import { useWorkspaceConnectionState } from "../../../state/workspace";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
+import { QueueControls } from "../../queues/QueueControls";
+import { useOpenQueues } from "../../queues/useOpenQueues";
 import { WorkspaceBrandTitle } from "./WorkspaceBrandTitle";
 import { useWorkspaceTabControls, useWorkspaceTabsSelector } from "./WorkspaceTabsContext";
 import { useRememberThreadSearch } from "../../home/useThreadSearchHistory";
@@ -17,6 +19,7 @@ import {
 export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
   const gt = useGT();
   const navigation = useNavigation();
+  const openQueues = useOpenQueues();
   const workspace = useWorkspaceTabControls();
   const threadsSelected = useWorkspaceTabsSelector((state) => state.selectedTab === "threads");
   const isTabActive = workspace?.isTabActive;
@@ -69,10 +72,13 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
       // oxlint-disable-next-line deva/no-untranslated-copy -- product name
       title="Deva Code"
       titleContent={
-        <WorkspaceBrandTitle
-          accessibilityLabel={props.accessibilityLabel}
-          onOpenEnvironments={props.onOpenEnvironments}
-        />
+        <View className="flex-row items-center">
+          <WorkspaceBrandTitle
+            accessibilityLabel={props.accessibilityLabel}
+            onOpenEnvironments={props.onOpenEnvironments}
+          />
+          {connectionState.hasConnections ? <QueueControls onOpen={openQueues} /> : null}
+        </View>
       }
       search={{
         inputRef: searchInputRef,

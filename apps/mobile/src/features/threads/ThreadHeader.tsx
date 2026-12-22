@@ -5,6 +5,7 @@ import { useNavigation } from "@react-navigation/native";
 import { environmentThreadShells } from "../../state/threads";
 import { hierarchyEnvironment } from "../../state/hierarchy";
 import { InheritedPolicyPill } from "./HierarchySheets";
+import { ThreadWaitsPill } from "../queues/ThreadWaitsPill";
 import { priorityChoices, priorityLabel } from "@deva/client-runtime/state/priority-quota";
 import { useChangePriority } from "./PriorityQuota";
 import { useGT, useMessages } from "gt-react-native";
@@ -274,7 +275,12 @@ export function ThreadHeader(props: {
         hideBottomBorder
       />
       {props.thread && !props.draft && (
-        <InheritedPolicyPill environmentId={environmentId} threadId={props.thread.id} />
+        <View className="flex-row flex-wrap items-center">
+          <InheritedPolicyPill environmentId={environmentId} threadId={props.thread.id} />
+          <View className="px-4">
+            <ThreadWaitsPill environmentId={environmentId} threadId={props.thread.id} />
+          </View>
+        </View>
       )}
     </>
   );

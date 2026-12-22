@@ -172,17 +172,21 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
     Atom.make((get) => get(input.serverConfigValueAtom(environmentId))?.environment.alwaysOn),
   );
 
+  // The hosts whose items a surface may show. Every queue read of a client goes through this list.
+  const listedEnvironmentIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> =>
+    [...enabledEnvironmentIds(get(input.catalogValueAtom))].filter((environmentId) => {
+      const connection = AsyncResult.getOrElse(
+        get(input.connectionStateAtom(environmentId)),
+        () => AVAILABLE_CONNECTION_STATE,
+      );
+      return !shouldSkipOfflineIntermittentHost(get(alwaysOnAtom(environmentId)), connection);
+    }),
+  ).pipe(Atom.withLabel("coordinator-queues-listed-environment-ids"));
+
   const snapshotsForOptions = (includeResolved: boolean) =>
     Atom.make((get): ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot> => {
       const next: Array<CoordinatorQueuesEnvironmentSnapshot> = [];
-      for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
-        const connection = AsyncResult.getOrElse(
-          get(input.connectionStateAtom(environmentId)),
-          () => AVAILABLE_CONNECTION_STATE,
-        );
-        if (shouldSkipOfflineIntermittentHost(get(alwaysOnAtom(environmentId)), connection)) {
-          continue;
-        }
+      for (const environmentId of get(listedEnvironmentIdsAtom)) {
         const snapshot = AsyncResult.getOrElse(
           get(
             input.globalSnapshotAtom(
@@ -253,6 +257,7 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
   }).pipe(Atom.withLabel("coordinator-queues-open-thread-keys"));
 
   return {
+    listedEnvironmentIdsAtom,
     openNeedsYouThreadKeysAtom,
     globalSnapshotsAtom,
     globalSnapshotsWithResolvedAtom,
