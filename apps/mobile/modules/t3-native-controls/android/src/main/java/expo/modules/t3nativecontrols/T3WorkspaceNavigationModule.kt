@@ -202,13 +202,7 @@ class T3WorkspaceNavigationView(
                     selected = selectedTab == tab,
                     onClick = { onTabSelected(mapOf("tab" to tab)) },
                     icon = { Icon(tabIconPainter(tab), contentDescription = null) },
-                    // A quarter of a 320 dp screen holds "Settings" at 16 dp and no more.
-                    label = {
-                      val fontSize = with(LocalDensity.current) {
-                        minOf((12 * textScale).sp.toDp(), 16.dp * maxOf(1f, textScale)).toSp()
-                      }
-                      Text(tabTitle(tab), fontSize = fontSize)
-                    },
+                    label = { Text(tabTitle(tab), fontSize = (12 * textScale).sp) },
                     colors = NavigationBarItemDefaults.colors(
                       selectedIconColor = Color(selectedColor),
                       selectedTextColor = Color(selectedColor),
