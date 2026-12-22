@@ -52,7 +52,7 @@ type QueuesRouteParams = {
   /** Both set for the queues of one thread, else every thread. */
   readonly environmentId?: EnvironmentId;
   readonly threadId?: ThreadId;
-  /** Set for the queues of one thread group and its subgroups. The name shows until the live one. */
+  /** Set for the queues of one thread group and its subgroups. Only a live row supplies the subtitle. */
   readonly group?: Pick<ThreadGroup, "id" | "name">;
 };
 
@@ -294,7 +294,17 @@ function Queues(props: {
       const active = new Set(
         knownDecisions.filter(({ item }) => item.status === "active").map(decisionKey),
       );
-      setDrafts((current) => new Map([...current].filter(([key]) => active.has(key))));
+      // An offline machine can leave the queue list while it stays in the workspace.
+      setDrafts(
+        (current) =>
+          new Map(
+            [...current].filter(([key, { environmentId }]) =>
+              loaded.has(environmentId)
+                ? active.has(key)
+                : environments.some((host) => host.environmentId === environmentId),
+            ),
+          ),
+      );
     }
     setShowResolved(!showResolved);
   };
@@ -397,7 +407,7 @@ function Queues(props: {
     <>
       <SheetHeader
         title={gt`Coordinator queues`}
-        {...(group ? { subtitle: groupName ?? group.name } : {})}
+        {...(groupName !== null ? { subtitle: groupName } : {})}
         actions={actions}
         onClose={onClose}
       />

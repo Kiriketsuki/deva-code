@@ -918,6 +918,32 @@ it("announces the real count of a section", async () => {
   expect(screen.button("Waiting For, 120")?.textContent).toContain("99+");
 });
 
+it.each(["offline", "removed", "gone"])(
+  "handles a draft when the host or decision is %s",
+  async (state) => {
+    using screen = setup({ decisions: [reversible] });
+    await screen.render(screenFor("made-decisions"));
+    await screen.press("Override & steer");
+    await typeInto(screen, "Optional override note", "Because");
+    await screen.press("Show resolved");
+    await act(async () => {
+      if (state === "offline") screen.registry.set(phase(environmentId), "reconnecting");
+      if (state === "removed") screen.registry.set(hosts, []);
+      if (state === "gone") screen.publish({ decisions: [] });
+    });
+    expect(field(screen, "Optional override note")).toBeUndefined();
+    await screen.press("Hide resolved");
+    await act(async () => {
+      screen.registry.set(hosts, [environmentId]);
+      screen.registry.set(phase(environmentId), "connected");
+      screen.publish({ decisions: [reversible] });
+    });
+    expect(field(screen, "Optional override note")).toBe(
+      state === "offline" ? "Because" : undefined,
+    );
+  },
+);
+
 it("closes the draft of an overridden decision when the user hides resolved items", async () => {
   using screen = setup({ decisions: [reversible] });
   await screen.render(screenFor("made-decisions"));
@@ -1144,6 +1170,8 @@ it("follows a rename, and clears the filter of a group that is not listed on req
   await screen.render(groupScreenFor("needs-you"));
   await setGroup(screen, { ...MOBILE, name: "Phone" });
   expect(title(screen)).toBe("Phone");
+  await setGroup(screen, null);
+  expect(title(screen)).toBeUndefined();
   // The tag filter removes the thread. With Thread groups off, the thread reads as ungrouped.
   for (const hidden of [[], [groupThread("thread", null)]]) {
     await setGroup(screen, MOBILE);

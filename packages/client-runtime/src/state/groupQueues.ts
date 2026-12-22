@@ -1,7 +1,9 @@
 import { isListedThreadLineage, type ScopedThreadRef, type ThreadId } from "@deva/contracts";
 import { copySorted } from "@deva/shared/Array";
+import { DateTime } from "effect";
 import { Atom } from "effect/reactivity";
 
+import { deadlineStore } from "../clock.ts";
 import { scopeThreadRef } from "../environment/scoped.ts";
 import {
   aggregateCoordinatorQueueCounts,
@@ -26,6 +28,7 @@ const NO_COUNTS: GroupQueueCounts = Object.freeze({ openNeedsYou: 0, openWaits: 
 export const NO_GROUP_QUEUE_COUNTS_ATOM = Atom.make(NO_COUNTS);
 
 export interface ThreadGroupIndex {
+  readonly nextSnoozeWakeAt: string | null;
   readonly membership: ThreadGroupMembership;
   /** By group id, for each group that has an unarchived thread. */
   readonly names: ReadonlyMap<string, string>;
@@ -41,10 +44,7 @@ const isCounted = (thread: EnvironmentThreadShell) =>
 /** The rows of the list outside Settled, in list order. Equal inputs in any order give one order. */
 function listOrder(rows: ReadonlyArray<EnvironmentThreadShell>) {
   const sorted = copySorted(rows, (left, right) => keyOf(left).localeCompare(keyOf(right)));
-  // Without a time, a thread stays with the snoozed rows after its wake time. That only matters
-  // when two machines disagree on the parent of a group.
-  const list = partitionThreadList({ threads: sorted, now: "" });
-  return [...list.pinnedThreads, ...list.activeThreads, ...list.snoozedThreads];
+  return partitionThreadList({ threads: sorted, now: DateTime.formatIso(DateTime.nowUnsafe()) });
 }
 
 type ParentLinks = ReadonlyMap<string, string | null | undefined>;
@@ -92,9 +92,10 @@ export function resolveThreadGroupIndex(
     return movedCopies.has(key) ? undefined : listedByKey.get(key);
   };
 
-  const rows = listOrder(
+  const list = listOrder(
     listed.filter((thread) => isCounted(thread) && !movedCopies.has(keyOf(thread))),
   );
+  const rows = [...list.pinnedThreads, ...list.activeThreads, ...list.snoozedThreads];
   // A settled or archived thread can hold an old parent. It speaks only for a group with no row.
   const parked = copySorted(
     threads.filter((thread) => !isCounted(thread)),
@@ -129,7 +130,7 @@ export function resolveThreadGroupIndex(
       return row?.group && isCounted(row) ? [[keyOf(thread), pathOf(row.group.id)] as const] : [];
     }),
   );
-  return { membership, names };
+  return { membership, names, nextSnoozeWakeAt: list.nextSnoozeWakeAt };
 }
 
 /**
@@ -182,7 +183,30 @@ export function createGroupQueueAtoms(input: {
   readonly snapshotsAtom: Atom.Atom<ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>>;
 }) {
   // Equal memberships keep their identity, so a thread update that moves no thread stops here.
-  const indexAtom = Atom.make((get) => resolveThreadGroupIndex(get(input.threadShellsAtom)));
+  const indexAtom = Atom.make((get) => {
+    const threads = get(input.threadShellsAtom);
+    let index = resolveThreadGroupIndex(threads);
+    // Share the list's wake timer even when no shell changes at the deadline.
+    while (index.nextSnoozeWakeAt !== null) {
+      const deadline = index.nextSnoozeWakeAt;
+      const wake = deadlineStore(Date.parse(deadline));
+      get.addFinalizer(wake.subscribe(() => get.refreshSelf()));
+      if (!wake.getSnapshot()) break;
+      // The deadline passed while we built the tree. Find the next one.
+      index = resolveThreadGroupIndex(threads);
+      if (index.nextSnoozeWakeAt === deadline) {
+        // A clock rollback can leave another subscriber holding a passed deadline.
+        // Retry at wall time so this wake and later ones still update the tree.
+        const now = DateTime.toEpochMillis(DateTime.nowUnsafe());
+        const delay = Math.max(0, Date.parse(deadline) - now);
+        // oxlint-disable-next-line effecttsgo/global-timers -- This atom owns the retry outside an Effect runtime.
+        const timer = setTimeout(() => get.refreshSelf(), Math.min(delay, 2_147_483_647));
+        get.addFinalizer(() => clearTimeout(timer));
+        break;
+      }
+    }
+    return index;
+  });
   const membershipAtom = Atom.make((get) => get(indexAtom).membership).pipe(
     Atom.withEquality(membershipsEqual),
     Atom.withLabel("thread-group-membership"),

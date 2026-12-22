@@ -9,6 +9,7 @@ import {
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { deadlineStore } from "../clock.ts";
 import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "../connection/model.ts";
 import type { EnvironmentCatalogState } from "./connections.ts";
 import {
@@ -211,6 +212,60 @@ describe("group queues", () => {
       // Web moves a group to the top level by leaving its parent out.
       expect(counts([stale, shell("c", under()), shell("p", P), shell("q", Q)])).toEqual([0, 0, 1]);
     });
+
+    it.each([false, true])(
+      "follows two wakes without shell updates (clock rollback: %s)",
+      (rollback) => {
+        const start = Date.parse("2026-12-01T00:00:00.000Z");
+        vi.useFakeTimers({ now: start });
+        const first = deadlineStore(start + 1000);
+        const release = first.subscribe(() => {});
+        try {
+          if (rollback) {
+            vi.advanceTimersByTime(1000);
+            vi.setSystemTime(start);
+            // Bound the regression even if the index keeps reading the same passed deadline.
+            const read = first.getSnapshot;
+            let reads = 0;
+            vi.spyOn(first, "getSnapshot").mockImplementation(() => {
+              if (++reads > 5) throw new Error("Repeated the same wake");
+              return read();
+            });
+          }
+          using registry = disposable(AtomRegistry.make());
+          const snoozedAt = "2026-11-30T23:59:00.000Z";
+          const threads = order([
+            shell("a", under("p"), {
+              snoozedAt,
+              snoozedUntil: "2026-12-01T00:00:01.000Z",
+              activeOrderKey: "a1",
+            }),
+            shell("b", under("q"), {
+              snoozedAt,
+              snoozedUntil: "2026-12-01T00:00:02.000Z",
+              activeOrderKey: "a0",
+            }),
+            shell("c", under("q"), { activeOrderKey: "a2" }),
+            shell("p", P),
+            shell("q", Q),
+          ]);
+          const { countsAtom } = createGroupQueueAtoms({
+            threadShellsAtom: Atom.make(threads),
+            snapshotsAtom: Atom.make(cards),
+          });
+          registry.value.mount(countsAtom("p"));
+          expect(registry.value.get(countsAtom("p")).openNeedsYou).toBe(0);
+          vi.advanceTimersByTime(1000);
+          expect(registry.value.get(countsAtom("p")).openNeedsYou).toBe(1);
+          vi.advanceTimersByTime(1000);
+          expect(registry.value.get(countsAtom("p")).openNeedsYou).toBe(0);
+        } finally {
+          release();
+          vi.restoreAllMocks();
+          vi.useRealTimers();
+        }
+      },
+    );
 
     it("prefers an Active row to a Snoozed one", () => {
       const snoozed = shell("later", under("p"), {
