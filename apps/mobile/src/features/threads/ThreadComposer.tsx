@@ -1,4 +1,7 @@
-import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance";
+import {
+  mergeOverrideArmed,
+  offersMergeOverride,
+} from "@deva/client-runtime/state/thread-governance";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
@@ -151,6 +154,7 @@ import {
 } from "./composerSendPresentation";
 import { useSubmitAfterNativeImages } from "./useSubmitAfterNativeImages";
 import { ComposerCommandPopover } from "./ComposerCommandPopover";
+import { ComposerMergeChip } from "./ComposerMergeChip";
 import { ComposerPopoverAnchor } from "./ComposerPopoverAnchor";
 import { ComposerQueuedEditAttachments } from "./ComposerQueuedEdit";
 import { watchShownPage } from "./threadForkNavigation";
@@ -349,7 +353,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const composerDraftKey = props.draftKey ?? composerOwnerKey;
   const mergeArm = mergeOverrideArmed(composerOwnerKey);
   const mergeAllowed = useAtomValue(mergeArm);
-  const role = props.selectedThread.constitutionSummary?.threadRole;
+  const threadRole = props.selectedThread.constitutionSummary?.threadRole;
   const readResetGeneration = useComposerDraftResetGeneration(composerDraftKey);
   const {
     text: draftMessage,
@@ -523,9 +527,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     projects,
     draftMessage: draftMessage,
     ownerKey: composerDraftKey,
-    ...(props.canOperateThread && !props.isDraft
-      ? { onAllowMerge: () => appAtomRegistry.set(mergeArm, true) }
-      : {}),
+    mergeSwitch: offersMergeOverride({
+      canOperate: props.canOperateThread && !props.isDraft,
+      threadRole,
+      armed: mergeAllowed,
+      editingQueuedMessage: queuedEdit !== null,
+    })
+      ? { isOn: mergeAllowed, onChange: (isOn) => appAtomRegistry.set(mergeArm, isOn) }
+      : undefined,
     environmentId: props.environmentId,
     threadShells: useVisibleThreadShells(draftMessage.includes("@")),
     environments: offersLinkedEnvironments(props.serverConfig)
@@ -1054,17 +1063,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           />
         ) : null}
 
-        {props.canOperateThread &&
-        !props.isDraft &&
-        (role === "owner" || role === "orch" || mergeAllowed) ? (
-          <Button
-            size="compact"
-            tone="text"
-            label={mergeAllowed ? gt`Merge allowed (this turn)` : gt`Allow merge`}
-            onPress={() => appAtomRegistry.set(mergeArm, !mergeAllowed)}
-          />
-        ) : null}
         <ComposerSurface chrome={chrome}>
+          <ComposerMergeChip
+            threadKey={composerOwnerKey}
+            editedMessage={
+              queuedEdit === null ? null : { allowsMerge: queuedEdit.edit.allowsMerge === true }
+            }
+          />
           {showAttachmentStrip ? editingAttachments : null}
           {attachmentBlockReason !== null ? (
             <View className="flex-row items-center gap-1.5 px-4 py-1.5">

@@ -56,6 +56,8 @@ it("detects draft edits during upload preparation without treating upload metada
   ).toBe(false);
   expect(composerDraftContentChanged(draft, { ...draft, prompt: "after" })).toBe(true);
   expect(composerDraftContentChanged(draft, { ...draft, files: [] })).toBe(true);
+  expect(composerDraftContentChanged({ ...draft, allowMergeOverride: true }, draft)).toBe(true);
+  expect(composerDraftContentChanged(draft, { ...draft, allowMergeOverride: false })).toBe(false);
   expect(composerDraftContentChanged(draft, { ...draft, threadContexts: [localThread] })).toBe(
     true,
   );

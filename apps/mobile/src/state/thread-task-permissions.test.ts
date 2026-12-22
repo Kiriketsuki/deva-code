@@ -23,6 +23,7 @@ import {
 import type { DraftComposerImageAttachment } from "../lib/composerImages";
 import type { QueuedRunEdit } from "./queued-run-edit";
 import type { PendingThreadRequests } from "@deva/client-runtime/state/thread-requests";
+import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance";
 import { sendApprovalFeedback } from "@deva/client-runtime/state/thread-requests";
 import { DateTime } from "effect";
 import { AsyncResult, type Atom } from "effect/reactivity";
@@ -573,6 +574,79 @@ describe("mobile task permissions", () => {
         modelSelection: expect.objectContaining({ instanceId: claude }),
       }),
     );
+  });
+
+  describe("merge switch", () => {
+    const armed = mergeOverrideArmed("secondary:thread");
+    beforeEach(() => {
+      state.grantedEnvironments.add("secondary");
+      appAtomRegistry.set(armed, false);
+    });
+
+    it("arms from /allow-merge alone without a send", async () => {
+      state.draft.text = "/allow-merge";
+      expect(await useThreadComposerState(NO_SIDE_CHATS).onSendMessage()).toBeNull();
+      expect(state.enqueue).not.toHaveBeenCalled();
+      expect(appAtomRegistry.get(armed)).toBe(true);
+    });
+
+    it.each(["switch", "prefix"])("sends once with the override from the %s", async (source) => {
+      state.draft.text = source === "prefix" ? "/allow-merge Merge this" : "Merge this";
+      appAtomRegistry.set(armed, source === "switch");
+      const composer = useThreadComposerState(NO_SIDE_CHATS);
+      await composer.onSendMessage();
+      expect(state.enqueue).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text: "Merge this", allowMergeOverride: true }),
+      );
+      expect(appAtomRegistry.get(armed)).toBe(false);
+      state.draft.text = "Next turn";
+      await composer.onSendMessage();
+      expect(state.enqueue).toHaveBeenLastCalledWith(
+        expect.not.objectContaining({ allowMergeOverride: true }),
+      );
+    });
+
+    it("sends without the override right after it is turned off", async () => {
+      appAtomRegistry.set(armed, true);
+      const composer = useThreadComposerState(NO_SIDE_CHATS);
+      appAtomRegistry.set(armed, false);
+      await composer.onSendMessage();
+      expect(state.enqueue).toHaveBeenCalledExactlyOnceWith(
+        expect.not.objectContaining({ allowMergeOverride: true }),
+      );
+    });
+
+    it("stays on when a bare /allow-merge is sent again", async () => {
+      appAtomRegistry.set(armed, true);
+      state.draft.text = "/allow-merge";
+      expect(await useThreadComposerState(NO_SIDE_CHATS).onSendMessage()).toBeNull();
+      expect(state.enqueue).not.toHaveBeenCalled();
+      expect(appAtomRegistry.get(armed)).toBe(true);
+    });
+
+    // The failed text joins whatever was typed since, so the permission must not come back with it.
+    it("stays off after a failed save", async () => {
+      appAtomRegistry.set(armed, true);
+      const save = Promise.withResolvers<undefined>();
+      state.enqueue.mockReturnValueOnce(save.promise);
+      await useThreadComposerState(NO_SIDE_CHATS).onSendMessage();
+      expect(appAtomRegistry.get(armed)).toBe(false);
+      save.reject(new Error("disk full"));
+      await vi.waitFor(() => expect(state.mergeDraft).toHaveBeenCalled());
+      expect(appAtomRegistry.get(armed)).toBe(false);
+    });
+
+    it("stays on while a queued edit is saved or permission is lost", async () => {
+      appAtomRegistry.set(armed, true);
+      state.queuedEdit = { runId: RunId.make("run") } as QueuedRunEdit;
+      state.editQueuedRun.mockResolvedValueOnce(AsyncResult.success(undefined));
+      await useThreadComposerState(NO_SIDE_CHATS).onSendMessage();
+      state.queuedEdit = null;
+      state.grantedEnvironments.delete("secondary");
+      await useThreadComposerState(NO_SIDE_CHATS).onSendMessage();
+      expect(state.enqueue).not.toHaveBeenCalled();
+      expect(appAtomRegistry.get(armed)).toBe(true);
+    });
   });
 
   it("queues a goal command with the thread's settings and leaves the draft alone", async () => {

@@ -890,7 +890,11 @@ interface ComposerDraftStoreState {
   ) => Promise<boolean>;
   clearComposerContent: (
     threadRef: ComposerThreadTarget,
-    options?: { readonly keepSavedUntil?: Promise<unknown> },
+    options?: {
+      readonly keepSavedUntil?: Promise<unknown>;
+      /** Set where no turn of this thread was sent, so the merge switch stays on. */
+      readonly keepMergeOverride?: boolean;
+    },
   ) => void;
   /** Clears text and attachments, preserving terminal/element contexts, preview annotations, and review comments. */
   clearComposerPromptAndImages: (threadRef: ComposerThreadTarget) => void;
@@ -4884,6 +4888,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           const nextDraft: ComposerThreadDraftState = {
             ...current,
             ...composerDraftContent(createEmptyThreadDraft()),
+            ...(options?.keepMergeOverride && {
+              allowMergeOverride: current.allowMergeOverride ?? false,
+            }),
           };
           set((state) => {
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
@@ -4969,7 +4976,13 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   null)
                 : to.environmentId;
             const nextDestination = clearStaleFileUploadMetadata(
-              { ...destination, ...composerDraftContent(source), movedFromDraftKey: fromKey },
+              {
+                ...destination,
+                ...composerDraftContent(source),
+                // The user allowed a merge for the next message, not for this recovered text.
+                allowMergeOverride: false,
+                movedFromDraftKey: fromKey,
+              },
               destinationEnvironmentId,
             );
             // Moved images still use these blob URLs at the destination; do not revoke them.

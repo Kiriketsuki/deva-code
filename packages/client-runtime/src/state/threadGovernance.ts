@@ -10,6 +10,7 @@ import {
   type GovernanceEvent,
   type GovernanceMergeApproval,
   type GovernanceRoleId,
+  type MessageEnvelope,
   type RoleDefinition,
   type RoleDenyCapability,
   type ThreadConstitution,
@@ -17,6 +18,7 @@ import {
 } from "@deva/contracts";
 import * as Stream from "effect/Stream";
 import { Atom, type AtomRegistry } from "effect/reactivity";
+import { msg } from "gt-i18n";
 
 import type { createThreadConstitutionEnvironmentAtoms } from "./threadConstitution.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
@@ -46,7 +48,64 @@ export interface SelectableRole {
   readonly authority: GovernanceAuthority;
 }
 
-export const mergeOverrideArmed = Atom.family((_threadKey: string) => Atom.make(false));
+// Kept alive so that a thread switch keeps the state. The owner of a key clears it with the thread.
+const armedMergeThreadKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("merge-override-armed-threads"),
+);
+
+export const mergeOverrideArmed = Atom.family((threadKey: string) =>
+  Atom.writable(
+    (get) => get(armedMergeThreadKeysAtom).has(threadKey),
+    (ctx, armed: boolean) => {
+      const others = [...ctx.get(armedMergeThreadKeysAtom)].filter((key) => key !== threadKey);
+      ctx.set(armedMergeThreadKeysAtom, new Set(armed ? [...others, threadKey] : others));
+    },
+  ),
+);
+
+export function clearMergeOverridesForEnvironment(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+): void {
+  const keys = registry.get(armedMergeThreadKeysAtom);
+  registry.set(
+    armedMergeThreadKeysAtom,
+    new Set([...keys].filter((key) => !key.startsWith(`${environmentId}:`))),
+  );
+}
+
+export const MERGE_OVERRIDE_COPY = {
+  command: msg("Allow merge for this turn"),
+  on: msg({ context: "state of the merge switch" })`On`,
+  off: msg({ context: "state of the merge switch" })`Off`,
+  armed: msg("Merge allowed for this turn"),
+  turnOff: msg({ context: "verb, turns off the merge switch" })`Turn off`,
+  turnOffLabel: msg("Turn off: Allow merge for this turn"),
+} as const;
+
+/** Whether this sent message carries the one-turn merge permission. */
+export function messageAllowsMerge(
+  message: { readonly envelope?: MessageEnvelope | undefined } | undefined,
+): boolean {
+  return message?.envelope?.origin === "human" && message.envelope.mergeOverride === "turn";
+}
+
+/** Whether the composer menu lists the merge switch. An armed switch stays listed after a role change. */
+export function offersMergeOverride(input: {
+  readonly canOperate: boolean;
+  readonly threadRole: GovernanceRoleId | null | undefined;
+  readonly armed: boolean;
+  /** A queued message is saved in place, so the switch cannot apply to it. */
+  readonly editingQueuedMessage: boolean;
+}): boolean {
+  return (
+    input.canOperate &&
+    !input.editingQueuedMessage &&
+    (input.armed || input.threadRole === "owner" || input.threadRole === "orch")
+  );
+}
+
 const CUSTOM_ROLE_KEY_PREFIX = "custom:";
 
 export function selectableRoleKey(
