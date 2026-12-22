@@ -13,9 +13,10 @@ import {
 } from "../ui/alert-dialog";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Label } from "../ui/label";
+import { Collapsible, CollapsiblePanel } from "../ui/collapsible";
 import { Textarea } from "../ui/textarea";
 import { PromptLineDiff } from "./PromptLineDiff";
+import { ConstitutionDisclosureTrigger } from "./ThreadConstitutionAuthoritySection";
 
 export interface ThreadConstitutionPromptSectionProps {
   readonly value: string;
@@ -58,62 +59,63 @@ export function ThreadConstitutionPromptSection({
   };
 
   return (
-    <section className="flex flex-col gap-2" data-constitution-prompt-section>
-      <div className="flex items-center justify-between gap-2">
-        <Label htmlFor="thread-constitution-prompt">
-          <T>Role prompt</T>
-        </Label>
-        <div className="flex items-center gap-1.5">
-          <Badge size="sm" variant="outline">
-            {gt`prompt rev ${{ revision: String(promptRevision) }}`}
-          </Badge>
-          {defaultChanged ? (
-            <Badge size="sm" variant="warning" data-default-changed>
-              <T>Default changed</T>
-            </Badge>
-          ) : null}
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={!canSync || syncBlocked || busy || pendingRolePrompt !== null}
-            onClick={() => setConfirmOpen(true)}
-          >
-            <RefreshCwIcon aria-hidden />
-            <T>Sync from default</T>
-          </Button>
+    <section data-constitution-prompt-section>
+      <Collapsible>
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <ConstitutionDisclosureTrigger>
+              <T>Role prompt</T>
+            </ConstitutionDisclosureTrigger>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge size="sm" variant="outline">
+                {gt`prompt rev ${{ revision: String(promptRevision) }}`}
+              </Badge>
+              {defaultChanged ? (
+                <Badge size="sm" variant="warning" data-default-changed>
+                  <T>Default changed</T>
+                </Badge>
+              ) : null}
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canSync || syncBlocked || busy || pendingRolePrompt !== null}
+                onClick={() => setConfirmOpen(true)}
+              >
+                <RefreshCwIcon aria-hidden />
+                <T>Sync from default</T>
+              </Button>
+            </div>
+          </div>
+          <CollapsiblePanel>
+            <div className="flex flex-col gap-2">
+              {pendingRolePrompt !== null ? (
+                <p
+                  data-pending-role-prompt
+                  className="whitespace-pre-wrap rounded-lg border border-border/70 bg-muted/30 p-3 text-xs leading-relaxed text-muted-foreground"
+                >
+                  {pendingRolePrompt}
+                </p>
+              ) : (
+                <Textarea
+                  id="thread-constitution-prompt"
+                  aria-label={gt`Role prompt`}
+                  rows={5}
+                  value={value}
+                  disabled={!canEdit || busy}
+                  placeholder={gt`This role has no prompt.`}
+                  onChange={(event) => onChange(event.target.value)}
+                />
+              )}
+              <p className="text-xs text-muted-foreground">
+                <T>
+                  The thread keeps its own copy of the role prompt. A later change to the default
+                  reaches it only when you sync.
+                </T>
+              </p>
+            </div>
+          </CollapsiblePanel>
         </div>
-      </div>
-      {pendingRolePrompt !== null ? (
-        <>
-          <p className="text-xs text-muted-foreground">
-            <T>
-              Saving the new role replaces this Role prompt with the role&apos;s default prompt:
-            </T>
-          </p>
-          <p
-            data-pending-role-prompt
-            className="whitespace-pre-wrap rounded-lg border border-border/70 bg-muted/30 p-3 text-xs leading-relaxed text-muted-foreground"
-          >
-            {pendingRolePrompt}
-          </p>
-        </>
-      ) : (
-        <Textarea
-          id="thread-constitution-prompt"
-          aria-label={gt`Role prompt`}
-          rows={5}
-          value={value}
-          disabled={!canEdit || busy}
-          placeholder={gt`This role has no prompt.`}
-          onChange={(event) => onChange(event.target.value)}
-        />
-      )}
-      <p className="text-xs text-muted-foreground">
-        <T>
-          The thread keeps its own copy of the role prompt. A later change to the default reaches it
-          only when you sync.
-        </T>
-      </p>
+      </Collapsible>
 
       <AlertDialog open={confirmOpen} onOpenChange={(open) => setConfirmOpen(open)}>
         <AlertDialogPopup>

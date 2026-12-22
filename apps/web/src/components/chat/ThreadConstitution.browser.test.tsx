@@ -568,17 +568,44 @@ describe("Thread constitution UI", () => {
 
     await using _screen = await renderDrawer(env);
 
-    // The unchanged role shows its stored snapshot, not the current default.
+    // The thread's copy of the role prompt starts behind a disclosure.
     await expect
       .element(page.getByRole("textbox", { name: "Role prompt", exact: true }))
-      .toHaveValue(storedPrompt);
+      .not.toBeInTheDocument();
+    const promptToggle = page.getByRole("button", { name: "Role prompt", exact: true });
+    await expect.element(promptToggle).toHaveAttribute("aria-expanded", "false");
+    await promptToggle.click();
+    // The unchanged role shows its stored snapshot, not the current default.
+    const promptEditor = page.getByRole("textbox", { name: "Role prompt", exact: true });
+    await expect.element(promptEditor).toHaveValue(storedPrompt);
+    // An edit survives closing and opening the disclosure.
+    await promptEditor.fill("Edited role copy.");
+    await promptToggle.click();
+    await expect.element(promptEditor).not.toBeInTheDocument();
+    await expect.element(page.getByText("Unsaved changes")).toBeVisible();
+    await promptToggle.click();
+    await expect.element(promptEditor).toHaveValue("Edited role copy.");
+    await promptEditor.fill(storedPrompt);
     await expect.element(page.getByText("Role prompt", { exact: true })).toBeVisible();
+    await promptToggle.click();
 
-    // A role switch previews the new role's default prompt and drops the old snapshot.
+    // A role switch warns beside Role, even with the role copy collapsed.
     const rolePicker = page.getByRole("combobox", { name: "Role", exact: true });
     await rolePicker.click();
     await page.getByRole("option", { name: /Reviewer/ }).click();
+    await expect
+      .element(
+        page.getByText(
+          "Saving the new role replaces the Role prompt with the role's default prompt.",
+        ),
+      )
+      .toBeVisible();
+    await expect
+      .element(page.getByText(GOVERNANCE_ROLE_DEFAULT_PROMPTS.reviewer))
+      .not.toBeInTheDocument();
 
+    // The open panel previews the new role's default prompt and drops the old snapshot.
+    await promptToggle.click();
     await expect
       .element(page.getByRole("textbox", { name: "Role prompt", exact: true }))
       .not.toBeInTheDocument();
@@ -618,6 +645,8 @@ describe("Thread constitution UI", () => {
     await using _screen = await renderDrawer(env, { threadCustomRoles: [RELEASE_ORCH] });
 
     const header = page.getByText(/## Effective Authority \(enforced\)/);
+    await expect.element(header).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Effective permissions", exact: true }).click();
     await expect.element(header).toBeVisible();
     await expect
       .poll(() => document.querySelector("[data-constitution-authority-header]")?.textContent)
@@ -681,6 +710,7 @@ describe("Thread constitution UI", () => {
     await using _screen = await renderDrawer(env);
 
     await expect.element(page.getByText("Default changed")).toBeVisible();
+    await page.getByRole("button", { name: "Role prompt", exact: true }).click();
     await page.getByRole("button", { name: "Sync from default" }).click();
 
     const dialog = page.getByRole("alertdialog");
@@ -786,7 +816,14 @@ describe("Thread constitution UI", () => {
       .toHaveAttribute("placeholder", "Unlimited");
     await checks.click();
     await expect.poll(() => updates.at(-1)?.mainMergeGrant?.requireChecksPassing).toBe(false);
+    // The request list starts collapsed, but its count stays in view.
+    await expect.element(panel.getByText("1 pending", { exact: true })).toBeVisible();
+    await expect.element(panel.getByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+    await panel.getByRole("button", { name: "Merge requests", exact: true }).click();
     await panel.getByRole("button", { name: "Approve" }).click();
+    // The counts follow the request states.
+    await expect.element(panel.getByText("1 approved", { exact: true })).toBeVisible();
+    await expect.element(panel.getByText("1 pending", { exact: true })).not.toBeInTheDocument();
     await panel.getByRole("button", { name: "Merge", exact: true }).click();
     const notifications = page.getByRole("region", { name: "Notifications" });
     // An approval merges into an integration branch, so the toast names it and offers no Revert.
