@@ -18,6 +18,7 @@ import {
 } from "@deva/client-runtime/composerThreadItems";
 import type { ForkLatest } from "@deva/client-runtime/state/composer-dispatch";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/models";
+import { MERGE_OVERRIDE_COPY } from "@deva/client-runtime/state/thread-governance";
 
 const EMPTY_THREAD_SHELLS: ReadonlyArray<EnvironmentThreadShell> = [];
 const EMPTY_ENVIRONMENTS: ReadonlyArray<ComposerEnvironmentCandidate> = [];
@@ -154,7 +155,7 @@ export function buildComposerSlashCommandItems(
     readonly hasCompactableConversation?: boolean;
     readonly offersUsageLimits?: boolean;
     /** T3's `/clear` replaces the provider's, which would clear a session T3 still treats as live. */
-    readonly offersMerge?: boolean;
+    readonly mergeSwitch?: { readonly isOn: boolean } | undefined;
     readonly offersFreshSession?: boolean;
     readonly offersFork?: boolean;
     readonly offersSideChat?: boolean;
@@ -213,13 +214,14 @@ export function buildComposerSlashCommandItems(
       description: resolve(msg("Fork from the last response")),
     });
   }
-  if (input.offersMerge && "allow-merge".includes(query))
+  if (input.mergeSwitch && "allow-merge".includes(query))
     items.push({
       id: "cmd:allow-merge",
       type: "slash-command",
       command: "allow-merge",
       label: "/allow-merge",
-      description: resolve(msg("Allow merges for this turn only")),
+      description: resolve(MERGE_OVERRIDE_COPY.command),
+      isOn: input.mergeSwitch.isOn,
     });
   if (input.offersFreshSession && "clear".includes(query)) {
     items.push({
@@ -346,7 +348,7 @@ export function useComposerCommandMenu({
   modelOptions,
   modelProviders,
   onFreshSession,
-  onAllowMerge,
+  mergeSwitch,
   onForkLatest,
   offersSideChat = false,
   onAddSecret,
@@ -376,8 +378,11 @@ export function useComposerCommandMenu({
   readonly modelOptions?: ReadonlyArray<ModelOption>;
   readonly modelProviders?: ReadonlyArray<ServerProvider>;
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
-  readonly onAllowMerge?: () => void;
   readonly onFreshSession?: () => void;
+  /** The one-turn merge switch; absent where the menu does not offer it. */
+  readonly mergeSwitch?:
+    | { readonly isOn: boolean; readonly onChange: (isOn: boolean) => void }
+    | undefined;
   readonly onForkLatest?: ForkLatest | undefined;
   readonly offersSideChat?: boolean;
   /** `/secret` opens the add-secret sheet, which inserts where the command was typed. */
@@ -510,7 +515,7 @@ export function useComposerCommandMenu({
           hasCompactableConversation,
           offersUsageLimits,
           offersFork: onForkLatest !== undefined,
-          offersMerge: onAllowMerge !== undefined,
+          mergeSwitch,
           offersFreshSession: onFreshSession !== undefined,
           offersSideChat,
           offersSecret: onAddSecret !== undefined,
@@ -934,9 +939,9 @@ export function useComposerCommandMenu({
       );
       return;
     }
-    if (item.type === "slash-command" && item.command === "allow-merge" && onAllowMerge) {
+    if (item.type === "slash-command" && item.command === "allow-merge" && mergeSwitch) {
       clearTrigger();
-      onAllowMerge();
+      mergeSwitch.onChange(item.isOn !== true);
       return;
     }
     if (item.type === "slash-command" && item.command === "clear" && onFreshSession) {

@@ -980,6 +980,7 @@ export function useThreadComposerState(input: {
         });
         appendComposerDraftAttachments(threadKey, attachments, { restore: true });
         if (freshContext) setFreshSessionPending(threadKey, true);
+        if (allowMergeOverride) appAtomRegistry.set(mergeArm, true);
         setThreadComposerError(
           threadKey,
           errorDisplayMessage(error, resolve) ?? resolve(msg("Failed to save the queued message.")),

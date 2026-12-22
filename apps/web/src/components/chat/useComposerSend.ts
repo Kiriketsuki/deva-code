@@ -757,7 +757,7 @@ export function useComposerSend(input: ComposerSendInput) {
       if (capabilities.supportsAttachmentUploads) startDraftAttachmentUploads(snapshot.attachments);
       // Cleared at send, like a regular message, so nothing in it can change or vanish mid-start.
       if (sendsDraft) {
-        clearComposerDraftContent(composerDraftTarget);
+        clearComposerDraftContent(composerDraftTarget, { keepMergeOverride: true });
         if (currentRouteThreadKeyRef.current === routeThreadKey) {
           promptRef.current = "";
           composerRef.current?.resetCursorState();
@@ -1007,7 +1007,7 @@ export function useComposerSend(input: ComposerSendInput) {
             createdAt: new Date().toISOString(),
           },
           clearDraft: () => {
-            clearComposerDraftContent(composerDraftTarget);
+            clearComposerDraftContent(composerDraftTarget, { keepMergeOverride: true });
             // The reply waits in the bar for the next message.
             if (replyTo) useComposerDraftStore.getState().setReplyTo(composerDraftTarget, replyTo);
             if (currentRouteThreadKeyRef.current === routeThreadKey) {
@@ -1051,7 +1051,7 @@ export function useComposerSend(input: ComposerSendInput) {
       replyTo === null;
     if (freshSessionAvailable && composerHoldsOnlyText && isClearComposerCommand(trimmed)) {
       armFreshSession(routeThreadKey);
-      clearComposerDraftContent(composerDraftTarget);
+      clearComposerDraftContent(composerDraftTarget, { keepMergeOverride: true });
       if (currentRouteThreadKeyRef.current === routeThreadKey) {
         promptRef.current = "";
         composerRef.current?.resetCursorState();
@@ -1064,7 +1064,7 @@ export function useComposerSend(input: ComposerSendInput) {
       composerHoldsOnlyText &&
       isReseedComposerCommand(trimmed)
     ) {
-      clearComposerDraftContent(composerDraftTarget);
+      clearComposerDraftContent(composerDraftTarget, { keepMergeOverride: true });
       if (currentRouteThreadKeyRef.current === routeThreadKey) {
         promptRef.current = "";
         composerRef.current?.resetCursorState();
@@ -1491,7 +1491,7 @@ export function useComposerSend(input: ComposerSendInput) {
             draftBeforeDecline
         ) {
           promptRef.current = "";
-          clearComposerDraftContent(composerDraftTarget);
+          clearComposerDraftContent(composerDraftTarget, { keepMergeOverride: true });
           composerRef.current?.resetCursorState();
         }
         return;

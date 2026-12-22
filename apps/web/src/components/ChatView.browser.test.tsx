@@ -519,12 +519,31 @@ it.each(["toggle", "prefix"])(
     await router.load();
     await using _app = await render(<AppRoot router={router} />, { router: false });
     const editor = page.getByTestId("composer-editor");
-    const armed = page.getByRole("button", { name: "Merge allowed (this turn)" });
+    const armed = page.getByText("Merge allowed for this turn", { exact: true });
+    const mergeOption = page.getByRole("option", { name: /Allow merge for this turn/ });
     const messages = () =>
       dispatchedCommands().filter((command) => command.type === "message.dispatch");
     await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
     if (source === "toggle") {
-      await page.getByRole("button", { name: "Allow merge" }).click();
+      await expect.element(armed).not.toBeInTheDocument();
+      await expect
+        .element(page.getByRole("button", { name: /allow merge/i }))
+        .not.toBeInTheDocument();
+      const toggleFromMenu = async (state: "On" | "Off") => {
+        await userEvent.click(editor);
+        await insertText("/allow-merge");
+        await expect.element(mergeOption.getByText(state, { exact: true })).toBeVisible();
+        await mergeOption.click();
+        await expect.element(mergeOption).not.toBeInTheDocument();
+      };
+      await toggleFromMenu("Off");
+      await expect.element(armed).toBeVisible();
+      await toggleFromMenu("On");
+      await expect.element(armed).not.toBeInTheDocument();
+      await toggleFromMenu("Off");
+      await page.getByRole("button", { name: "Turn off: Allow merge for this turn" }).click();
+      await expect.element(armed).not.toBeInTheDocument();
+      await toggleFromMenu("Off");
       await expect.element(armed).toBeVisible();
       await router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
       await expect.element(page.getByText(`Answer 0 for ${other.id}.`)).toBeVisible();
@@ -700,7 +719,14 @@ it("/side sends the draft's attachments and context, and keeps them when it does
     await expect.element(sideChatTabs).toHaveLength(openTabs);
   };
 
+  // The switch belongs to this thread, so a message to a side chat leaves it on.
+  useComposerDraftStore
+    .getState()
+    .setAllowMergeOverride(scopeThreadRef(ENVIRONMENT_ID, thread.id), true);
+  const mergeChip = page.getByText("Merge allowed for this turn", { exact: true });
+  await expect.element(mergeChip).toBeVisible();
   await sendImageToSideChat();
+  await expect.element(mergeChip).toBeVisible();
   await sentMessage(
     {
       text: "what is this?",

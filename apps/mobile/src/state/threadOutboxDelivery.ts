@@ -13,6 +13,7 @@ import {
   awaitAtomResult,
   reportAtomCommandResult,
 } from "@deva/client-runtime/state/runtime";
+import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance";
 import { threadFamilyRead, type ThreadFamilyRead } from "@deva/client-runtime/state/threads";
 import { deriveThreadTitleSeed } from "@deva/client-runtime/operations";
 import { managedRuntimeModeDenial } from "@deva/client-runtime/contract-labels";
@@ -579,6 +580,9 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
       if (!removed) return yield* withdraw(restoredDraft);
       // After queue removal, the draft owns content and must never roll back.
       rollback = null;
+      if (queuedMessage.allowMergeOverride && !queuedMessage.creation) {
+        appAtomRegistry.set(mergeOverrideArmed(threadKey), true);
+      }
       if (queuedMessage.creation) {
         clearThreadComposerError(threadKey, queuedMessage.messageId);
         recordPendingThreadCreationOutcome({

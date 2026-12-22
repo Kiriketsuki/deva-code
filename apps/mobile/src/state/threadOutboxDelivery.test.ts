@@ -157,6 +157,7 @@ vi.mock("./thread-outbox", async () => {
   };
 });
 
+import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance";
 import * as Option from "effect/Option";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
@@ -423,6 +424,27 @@ describe("thread outbox recovery rollback", () => {
           `${message.environmentId}:${message.threadId}`
         ],
       ).toEqual({ kind: "failed", message, reason: "rejected by server" });
+    }),
+  );
+
+  it.effect("turns the merge switch on again only when a rejected message is restored", () =>
+    Effect.gen(function* () {
+      const message = {
+        ...queuedMessage({ messageId: "message-merge", text: "Merge this" }),
+        allowMergeOverride: true,
+      };
+      const armed = mergeOverrideArmed(`${message.environmentId}:${message.threadId}`);
+      appAtomRegistry.set(armed, false);
+      yield* Effect.promise(() => harness.manager.enqueue(message));
+
+      harness.draftFile.setWriteError(new Error("disk full"));
+      expect(yield* restoreRejectedQueuedMessage(message, "rejected")).toBe("retry");
+      expect(appAtomRegistry.get(armed)).toBe(false);
+
+      harness.draftFile.setWriteError(null);
+      expect(yield* restoreRejectedQueuedMessage(message, "rejected")).toBe("restored");
+      expect(appAtomRegistry.get(armed)).toBe(true);
+      appAtomRegistry.set(armed, false);
     }),
   );
 

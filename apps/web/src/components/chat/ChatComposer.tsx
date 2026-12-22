@@ -38,6 +38,7 @@ import type {
   ChatAttachment as ContractChatAttachment,
   ChatFileAttachment,
   EnvironmentId,
+  GovernanceRoleId,
   ModelSelection,
   ProjectId,
   PreviewAnnotationPayload,
@@ -321,6 +322,7 @@ import {
   type ComposerDispatchMode,
   type ForkLatest,
 } from "@deva/client-runtime/state/composer-dispatch";
+import { offersMergeOverride } from "@deva/client-runtime/state/thread-governance";
 import { parseCodexFeedbackCommand } from "@deva/client-runtime/state/threads";
 import {
   mergeRegistryAndProviderSkills,
@@ -341,6 +343,7 @@ import {
 } from "./composerSecrets";
 import { AddSecretDialog } from "./AddSecretDialog";
 import { getPendingKeys, appendPendingKeys, isPendingKey, usePendingKeys } from "./pendingKeys";
+import { ComposerMergeChip } from "./ComposerMergeChip";
 import { PastedSecretChips } from "./PastedSecretChips";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
@@ -493,7 +496,9 @@ export interface ChatComposerProps {
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
-  showMergeControl?: boolean;
+  threadRole: GovernanceRoleId | undefined;
+  /** The draft that holds the thread's merge switch. A queued edit has a draft of its own. */
+  mergeOverrideTarget: ScopedThreadRef | DraftId;
   attachmentUploadsCapabilityKnown: boolean;
   supportsAttachmentUploads: boolean;
   supportsQuestionAttachments: boolean;
@@ -828,7 +833,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isEditingQueuedMessage = editingQueuedAttachments !== null;
   const applyThreadModelPick = useApplyThreadModelPick();
   const composerDraft = useComposerThreadDraft(composerDraftTarget);
-  const mergeAllowed = composerDraft.allowMergeOverride ?? false;
+  const { mergeOverrideTarget } = props;
+  const mergeAllowed = useComposerDraftStore(
+    (store) => store.getComposerDraft(mergeOverrideTarget)?.allowMergeOverride ?? false,
+  );
   const setAllowMergeOverride = useComposerDraftStore((store) => store.setAllowMergeOverride);
   const composerDraftTargetKeyRef = useRef("");
   const committedComposerDraftTargetRef = useRef(composerDraftTarget);
@@ -1510,7 +1518,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     sideChatDisabledReason: props.sideChatDisabledReason ?? null,
     forkAvailable: props.onForkLatest !== undefined,
     secretAvailable: canStorePastedSecrets && !requiresSelections,
-    allowMergeAvailable: canOperateThread,
+    mergeSwitch: offersMergeOverride({
+      canOperate: canOperateThread,
+      threadRole: props.threadRole,
+      armed: mergeAllowed,
+      editingQueuedMessage: isEditingQueuedMessage,
+    })
+      ? { isOn: mergeAllowed }
+      : null,
     freshSessionAvailable: props.onFreshSession !== undefined,
     handheldCompactionAvailable: props.onHandheldCompaction !== undefined,
     compactSlashCommandAvailable,
@@ -2432,7 +2447,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         };
         if (item.command === "fork") void props.onForkLatest?.(clearCommand);
         else if (item.command === "allow-merge") {
-          if (canOperateThread && clearCommand()) setAllowMergeOverride(composerDraftTarget, true);
+          if (canOperateThread && clearCommand())
+            setAllowMergeOverride(mergeOverrideTarget, item.isOn !== true);
         } else if (clearCommand()) props.onFreshSession?.();
         return;
       }
@@ -3044,16 +3060,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       : expandedControlsIconOnlyBlockCount;
   const composerControls = (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
-      {canOperateThread && (props.showMergeControl || mergeAllowed) ? (
-        <Button
-          size="xs"
-          variant={mergeAllowed ? "default" : "outline"}
-          aria-pressed={mergeAllowed}
-          onClick={() => setAllowMergeOverride(composerDraftTarget, !mergeAllowed)}
-        >
-          {mergeAllowed ? gt`Merge allowed (this turn)` : gt`Allow merge`}
-        </Button>
-      ) : null}
       <ComposerControlsBar
         compactionProximity={props.compactionProximity}
         onCompactNow={props.canCompactNow ? props.onHandheldCompaction : undefined}
@@ -5082,6 +5088,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   </Button>
                 ) : null}
               </div>
+            ) : null}
+            {mergeAllowed ? (
+              <ComposerMergeChip
+                onTurnOff={() => setAllowMergeOverride(mergeOverrideTarget, false)}
+              />
             ) : null}
             <ComposerPromptLengthValidation
               message={providerInputSubmissionError?.message ?? composerSubmissionError}

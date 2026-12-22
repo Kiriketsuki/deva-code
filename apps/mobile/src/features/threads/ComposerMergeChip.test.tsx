@@ -1,0 +1,60 @@
+import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance";
+import { RegistryContext } from "@effect/atom-react";
+import { AtomRegistry } from "effect/reactivity";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vite-plus/test";
+
+type ViewProps = { children?: ReactNode; accessibilityLabel?: string; onPress?: () => void };
+
+/* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views. Keep the real chip, action and switch atom. */
+vi.mock("react-native", () => ({
+  View: ({ children }: ViewProps) => <div>{children}</div>,
+  Pressable: ({ children, accessibilityLabel, onPress }: ViewProps) => (
+    <button type="button" aria-label={accessibilityLabel} onClick={onPress}>
+      {children}
+    </button>
+  ),
+}));
+vi.mock("expo-glass-effect", () => ({ GlassView: () => null }));
+vi.mock("uniwind", () => ({ withUniwind: (component: unknown) => component }));
+vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: false }));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: ViewProps) => <span>{children}</span>,
+}));
+/* oxlint-enable deva/no-mock-soup-in-tests */
+
+import { ComposerMergeChip } from "./ComposerMergeChip";
+
+it("shows only while the thread's switch is on, and turns it off", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const registry = AtomRegistry.make();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const show = (threadKey: string) =>
+    act(async () =>
+      root.render(
+        <RegistryContext.Provider value={registry}>
+          <ComposerMergeChip threadKey={threadKey} />
+        </RegistryContext.Provider>,
+      ),
+    );
+
+  await show("env:owner");
+  expect(container.textContent).toBe("");
+  await act(async () => registry.set(mergeOverrideArmed("env:owner"), true));
+  expect(container.textContent).toBe("Merge allowed for this turnTurn off");
+
+  await show("env:other");
+  expect(container.textContent).toBe("");
+  await show("env:owner");
+  const actions = container.querySelectorAll("button");
+  expect(actions).toHaveLength(1);
+  expect(actions[0]?.getAttribute("aria-label")).toBe("Turn off: Allow merge for this turn");
+
+  await act(async () => actions[0]?.click());
+  expect(container.textContent).toBe("");
+  expect(registry.get(mergeOverrideArmed("env:owner"))).toBe(false);
+  await act(async () => root.unmount());
+});

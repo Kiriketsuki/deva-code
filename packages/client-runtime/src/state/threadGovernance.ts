@@ -17,6 +17,7 @@ import {
 } from "@deva/contracts";
 import * as Stream from "effect/Stream";
 import { Atom, type AtomRegistry } from "effect/reactivity";
+import { msg } from "gt-i18n";
 
 import type { createThreadConstitutionEnvironmentAtoms } from "./threadConstitution.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
@@ -46,7 +47,35 @@ export interface SelectableRole {
   readonly authority: GovernanceAuthority;
 }
 
-export const mergeOverrideArmed = Atom.family((_threadKey: string) => Atom.make(false));
+/** Kept alive so a thread switch, or a send rejected in the background, cannot lose the switch. */
+export const mergeOverrideArmed = Atom.family((_threadKey: string) =>
+  Atom.make(false).pipe(Atom.keepAlive),
+);
+
+export const MERGE_OVERRIDE_COPY = {
+  command: msg("Allow merge for this turn"),
+  on: msg({ context: "state of the merge switch" })`On`,
+  off: msg({ context: "state of the merge switch" })`Off`,
+  armed: msg("Merge allowed for this turn"),
+  turnOff: msg({ context: "verb, turns off the merge switch" })`Turn off`,
+  turnOffLabel: msg("Turn off: Allow merge for this turn"),
+} as const;
+
+/** Whether the composer menu lists the merge switch. An armed switch stays listed after a role change. */
+export function offersMergeOverride(input: {
+  readonly canOperate: boolean;
+  readonly threadRole: GovernanceRoleId | null | undefined;
+  readonly armed: boolean;
+  /** A queued message is saved in place, so the switch cannot apply to it. */
+  readonly editingQueuedMessage: boolean;
+}): boolean {
+  return (
+    input.canOperate &&
+    !input.editingQueuedMessage &&
+    (input.armed || input.threadRole === "owner" || input.threadRole === "orch")
+  );
+}
+
 const CUSTOM_ROLE_KEY_PREFIX = "custom:";
 
 export function selectableRoleKey(
