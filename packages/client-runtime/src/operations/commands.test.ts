@@ -81,6 +81,7 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
   readonly commands: OrchestrationV2Command[];
   readonly projects: ProjectMutation[];
   readonly launches?: OrchestrationV2ThreadLaunchInput[];
+  readonly requests?: Array<OrchestrationV2Command | OrchestrationV2ThreadLaunchInput>;
   readonly projection?: OrchestrationV2ThreadProjection;
   readonly projectionRequests?: ThreadId[];
   readonly projectionInputs?: OrchestrationV2GetThreadProjectionInput[];
@@ -90,6 +91,7 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
     [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
       Effect.sync(() => {
         input.commands.push(command);
+        input.requests?.push(command);
         return { sequence: input.commands.length };
       }),
     [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (
@@ -103,6 +105,7 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
     [ORCHESTRATION_V2_WS_METHODS.launchThread]: (launchInput: OrchestrationV2ThreadLaunchInput) =>
       Effect.sync(() => {
         input.launches?.push(launchInput);
+        input.requests?.push(launchInput);
         return {
           threadId: launchInput.threadId ?? v2ThreadId,
           projection: input.projection ?? v2Projection,
@@ -317,6 +320,84 @@ describe("V2 environment commands", () => {
           branch: "feature",
         },
       });
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  const constitution = {
+    threadRole: "owner",
+    ownerScope: { kind: "repo", target: "sample/docs", paths: ["guides", "reference"] },
+    stakeholders: [
+      { ownerThreadId: ThreadId.make("docs-owner"), orchMergeMode: "report_to_owner" },
+    ],
+    standingAuthority: "act-and-log",
+    threadDoc: "Check the examples before publishing.",
+  } as const;
+
+  it.effect.each([
+    { name: "template override", draft: { constitution, toolOverrides: { templateId: "docs" } } },
+    {
+      name: "skill override",
+      draft: { constitution, toolOverrides: { skills: { review: false } } },
+    },
+    { name: "plain start", draft: { constitution } },
+    { name: "mobile start", draft: { toolOverrides: { skills: { review: true } } } },
+  ])("preserves the draft Constitution at thread creation for a $name", ({ draft }) =>
+    Effect.gen(function* () {
+      const requests: Array<OrchestrationV2Command | OrchestrationV2ThreadLaunchInput> = [];
+      const supervisor = yield* makeSupervisor({ commands: [], projects: [], requests });
+      const group = { id: "group-1", name: "Docs" };
+      yield* startThreadTurn({
+        commandId: CommandId.make("launch-docs"),
+        creationSource: "constitution" in draft ? "web" : "mobile",
+        threadId: v2ThreadId,
+        message: {
+          messageId: MessageId.make("first"),
+          role: "user",
+          text: "Review",
+          attachments: [],
+        },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        bootstrap: {
+          createThread: {
+            projectId: v2Projection.thread.projectId,
+            title: "Docs",
+            modelSelection: v2Projection.thread.modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdAt: "2026-06-20T00:00:00.000Z",
+            hierarchyRole: "owner",
+            group,
+            ...draft,
+          },
+        },
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+      const metadata = { threadId: v2ThreadId, hierarchyRole: "owner", group };
+      const launch = { ...metadata, commandId: "launch-docs", initialMessage: { text: "Review" } };
+      if ("toolOverrides" in draft) {
+        expect(requests).toMatchObject([
+          {
+            ...metadata,
+            type: "thread.create",
+            commandId: "launch-docs:create",
+            toolOverrides: draft.toolOverrides,
+          },
+          { ...launch, reuseExistingThread: true },
+        ]);
+      } else {
+        expect(requests).toMatchObject([launch]);
+        expect(requests[0]).not.toHaveProperty("reuseExistingThread");
+      }
+      for (const request of requests) {
+        if ("constitution" in draft) {
+          expect(request).toHaveProperty("constitution", constitution);
+        } else {
+          expect(request).not.toHaveProperty("constitution");
+        }
+      }
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
