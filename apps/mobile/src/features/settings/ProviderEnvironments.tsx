@@ -3,11 +3,12 @@ import {
   type EnvironmentDraftRow,
   type EnvironmentNameIssue,
   hasProviderEnvironmentChanges,
-  maskEnvironmentDraftSecrets,
+  loadLatestProviderEnvironment,
   planProviderEnvironmentSave,
   type ProviderEnvironmentEdit,
   providerEnvironmentEditIssues,
-  providerEnvironmentLocks,
+  type ProviderEnvironmentRules,
+  providerEnvironmentRules,
   reconcileProviderEnvironmentEdit,
   removeProviderEnvironmentEntry,
   seedProviderEnvironmentEdit,
@@ -40,7 +41,6 @@ import type { SettingsTarget } from "./settings-environment-filter";
 import { useProviderInstanceMutation } from "./use-provider-instance-mutation";
 
 const NO_VARIABLES: ReadonlyArray<ProviderInstanceEnvironmentVariable> = [];
-const NO_NAMES: ReadonlySet<string> = new Set();
 const NAME_PLACEHOLDER = "VARIABLE_NAME";
 
 /** The variables of every provider instance on one machine, behind one row per instance. */
@@ -64,7 +64,8 @@ export function ProviderEnvironments({
     >
       {instances.map((entry, index) => (
         <InstanceEnvironment
-          key={entry.instanceId}
+          // Another driver under the same id is another provider, so it must not get this draft.
+          key={`${entry.instanceId}:${entry.driver}`}
           environment={environment}
           entry={entry}
           canEdit={canEdit}
@@ -95,20 +96,22 @@ function InstanceEnvironment({
   const [open, setOpen] = useState(false);
   const [saveAttempted, setSaveAttempted] = useState(false);
   const [storedEdit, setEdit] = useState<ProviderEnvironmentEdit | null>(null);
-  const locks = providerEnvironmentLocks(
+  const { os } = environment.serverConfig.environment.platform;
+  const rules = providerEnvironmentRules(
     environment.serverConfig.managedPolicy,
     instanceId,
     driver,
+    os,
     m,
   );
-  const editable = canEdit && !locks?.wholeEnvironment;
+  const editable = canEdit && !rules.wholeEnvironment;
   // The draft can hold a typed secret, so it exists only while the editor is open. A save in
   // flight keeps it as sent: its own echo would read as another client's change.
   const edit =
     !open || !editable
       ? null
       : storedEdit === null
-        ? seedProviderEnvironmentEdit(variables)
+        ? seedProviderEnvironmentEdit(variables, driver)
         : pending
           ? storedEdit
           : reconcileProviderEnvironmentEdit(storedEdit, variables);
@@ -143,13 +146,13 @@ function InstanceEnvironment({
       providerInstances: settings.providerInstances,
       policy: managedPolicy,
       instanceId,
-      driver,
+      os,
       edit,
     });
     setSaveAttempted(true);
     setError(null);
     if (plan.kind === "missing") {
-      setError(gt`This provider no longer exists on ${{ environment: environment.label }}.`);
+      setError(gt`This provider was removed or replaced on ${{ environment: environment.label }}.`);
     } else if (plan.kind === "managed") {
       setError(plan.reason);
     } else if (plan.kind === "save") {
@@ -190,9 +193,9 @@ function InstanceEnvironment({
       </RowPressable>
       {!open ? null : edit === null ? (
         <View className="gap-3 px-4 pb-4">
-          {locks?.wholeEnvironment ? (
+          {rules.wholeEnvironment ? (
             <Text textRole="footnote" className="text-foreground-muted">
-              {locks.reason}
+              {rules.reason}
             </Text>
           ) : null}
           {variables.map((variable, index) => (
@@ -200,19 +203,21 @@ function InstanceEnvironment({
               // oxlint-disable-next-line react/no-array-index-key -- The server allows two variables of one name.
               key={`${variable.name}-${index}`}
               variable={variable}
-              managedReason={locks?.environmentNames.has(variable.name) ? locks.reason : undefined}
+              managedReason={rules.pins(variable.name) ? rules.reason : undefined}
             />
           ))}
         </View>
       ) : (
         <VariablesEditor
           edit={edit}
-          pinnedNames={locks?.environmentNames ?? NO_NAMES}
-          pinnedReason={locks?.reason ?? ""}
-          error={error === null ? null : maskEnvironmentDraftSecrets(edit, error)}
+          rules={rules}
+          error={error}
           pending={pending}
           saveAttempted={saveAttempted}
           onChange={(update) => setEdit((current) => current && update(current))}
+          onLoadLatest={() =>
+            setEdit((current) => current && loadLatestProviderEnvironment(current, variables))
+          }
           onCancel={requestClose}
           onSave={save}
         />
@@ -250,42 +255,42 @@ function ReadOnlyVariable({
 
 function VariablesEditor({
   edit,
-  pinnedNames,
-  pinnedReason,
+  rules,
   error,
   pending,
   saveAttempted,
   onChange,
+  onLoadLatest,
   onCancel,
   onSave,
 }: {
   readonly edit: ProviderEnvironmentEdit;
-  readonly pinnedNames: ReadonlySet<string>;
-  readonly pinnedReason: string;
+  readonly rules: ProviderEnvironmentRules;
   readonly error: string | null;
   readonly pending: boolean;
   readonly saveAttempted: boolean;
   readonly onChange: (update: (edit: ProviderEnvironmentEdit) => ProviderEnvironmentEdit) => void;
+  readonly onLoadLatest: () => void;
   readonly onCancel: () => void;
   readonly onSave: () => void;
 }) {
   const gt = useGT();
-  const issues = providerEnvironmentEditIssues(edit, pinnedNames);
+  const issues = providerEnvironmentEditIssues(edit, rules);
   const issueText: Record<EnvironmentNameIssue, string> = {
     missing: gt`Enter a name for this variable.`,
     invalid: gt`Use only letters, digits and underscores. The first character cannot be a digit.`,
     tooLong: gt`Use 128 characters or fewer.`,
-    managed: pinnedReason,
+    managed: rules.reason,
     duplicate: gt`Another variable already has this name.`,
   };
   return (
     <View className="gap-4 pb-4">
       {edit.entries.map(({ row, saved, removed }, index) => {
         if (removed) return null;
-        if (saved !== undefined && pinnedNames.has(saved.name)) {
+        if (saved !== undefined && rules.pins(saved.name)) {
           return (
             <View key={row.id} className="px-4">
-              <ReadOnlyVariable variable={saved} managedReason={pinnedReason} />
+              <ReadOnlyVariable variable={saved} managedReason={rules.reason} />
             </View>
           );
         }
@@ -320,10 +325,18 @@ function VariablesEditor({
         disabled={pending}
         onPress={() => onChange(addProviderEnvironmentEntry)}
       />
-      {edit.dropped.length > 0 ? (
-        <Text accessibilityRole="alert" className="px-4 text-danger-foreground">
-          {gt`Another client deleted ${{ names: edit.dropped.join(", ") }}, so your change to it was not kept.`}
-        </Text>
+      {edit.conflicts.length > 0 ? (
+        <View className="items-start gap-2 px-4">
+          <Text accessibilityRole="alert" className="text-danger-foreground">
+            {gt`Another client also changed ${{ names: edit.conflicts.join(", ") }}. Load the latest variables to continue. This drops your changes to these variables and keeps the others.`}
+          </Text>
+          <ControlPill
+            variant="pill"
+            label={gt`Load the latest`}
+            disabled={pending}
+            onPress={onLoadLatest}
+          />
+        </View>
       ) : null}
       {error ? (
         <Text accessibilityRole="alert" className="px-4 text-danger-foreground">
@@ -335,7 +348,7 @@ function VariablesEditor({
         <ControlPill
           variant="primary"
           label={gt`Save`}
-          disabled={pending || !hasProviderEnvironmentChanges(edit)}
+          disabled={pending || edit.conflicts.length > 0 || !hasProviderEnvironmentChanges(edit)}
           onPress={onSave}
         />
       </View>
@@ -393,8 +406,6 @@ function VariableFields({
         />
       </View>
       <SecretTextInput
-        // Hides the text again when the variable turns sensitive.
-        key={row.sensitive ? "sensitive" : "plain"}
         accessibilityLabel={gt`Value of environment variable ${{ name: label }}`}
         placeholder={
           reference
@@ -405,6 +416,7 @@ function VariableFields({
         }
         value={typeof row.value === "string" ? row.value : ""}
         secret={row.sensitive}
+        revealable={false}
         editable={!disabled}
         onChangeText={onValue}
         onSubmitEditing={onValue}

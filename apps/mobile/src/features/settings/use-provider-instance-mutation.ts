@@ -1,14 +1,24 @@
-import { errorDisplayMessage } from "@deva/client-runtime/errors";
+import { errorDisplayMessage, errorI18nMessage } from "@deva/client-runtime/errors";
 import { useMessages, useGT } from "gt-react-native";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@deva/client-runtime/state/runtime";
-import type { ProviderInstanceMutation } from "@deva/contracts";
+import { maskEnvironmentSecrets } from "@deva/client-runtime/provider-environment";
+import {
+  EnvironmentAuthorizationError,
+  type ProviderInstanceMutation,
+  ServerSettingsError,
+} from "@deva/contracts";
+import * as Schema from "effect/Schema";
 import { useRef, useState } from "react";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { SettingsTarget } from "./settings-environment-filter";
+
+const isSettingsRefusal = Schema.is(
+  Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+);
 
 export function useProviderInstanceMutation(environment: SettingsTarget, provider = "Claude") {
   const m = useMessages();
@@ -34,10 +44,19 @@ export function useProviderInstanceMutation(environment: SettingsTarget, provide
     if (result._tag === "Success") return true;
     if (!isAtomCommandInterrupted(result)) {
       const failure = squashAtomCommandFailure(result);
+      // Any other error, such as a failed decode, can quote the request and its secrets.
+      const message =
+        isSettingsRefusal(failure) || errorI18nMessage(failure) !== undefined
+          ? errorDisplayMessage(failure, m)
+          : null;
+      const sent =
+        providerInstanceMutation.operation === "remove"
+          ? []
+          : (providerInstanceMutation.instance.environment ?? []);
       setError(
-        failure instanceof Error
-          ? (errorDisplayMessage(failure, m) ?? failure.message)
-          : gt`Could not save the ${{ provider }} account.`,
+        message === null
+          ? gt`Could not save the ${{ provider }} account.`
+          : maskEnvironmentSecrets(sent, message),
       );
     }
     return false;

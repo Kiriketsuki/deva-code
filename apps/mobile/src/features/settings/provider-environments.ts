@@ -22,8 +22,8 @@ export interface ProviderEnvironmentInstance {
 }
 
 /**
- * Every instance web Settings lists: each configured one, on or off, and each default instance
- * that is on. Codex and Claude always show.
+ * Every instance web Settings lists: each configured one, on, off or blocked by the policy, and each
+ * default instance that is on and allowed. An allowed Codex or Claude always shows.
  */
 export function providerEnvironmentInstances(
   settings: Pick<ServerSettings, "providerInstances">,
@@ -40,12 +40,13 @@ export function providerEnvironmentInstances(
     const instance = configured.get(instanceId);
     const provider = reported.get(instanceId);
     const driver = instance?.driver ?? provider?.driver;
-    if (driver === undefined || !isManagedDriverAllowed(policy, driver)) return [];
+    if (driver === undefined) return [];
     if (
       instance === undefined &&
-      driver !== "codex" &&
-      driver !== CLAUDE_DRIVER &&
-      !resolveProviderInstanceEnabled({ driver })
+      (!isManagedDriverAllowed(policy, driver) ||
+        (driver !== "codex" &&
+          driver !== CLAUDE_DRIVER &&
+          !resolveProviderInstanceEnabled({ driver })))
     ) {
       return [];
     }

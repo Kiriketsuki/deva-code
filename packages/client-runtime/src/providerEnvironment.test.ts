@@ -10,19 +10,25 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   addProviderEnvironmentEntry,
   type EnvironmentDraftRow,
-  maskEnvironmentDraftSecrets,
+  loadLatestProviderEnvironment,
+  maskEnvironmentSecrets,
   planProviderEnvironmentSave,
   type ProviderEnvironmentEdit,
   providerEnvironmentEditIssues,
+  providerEnvironmentRules,
   reconcileProviderEnvironmentEdit,
   removeProviderEnvironmentEntry,
-  seedProviderEnvironmentEdit,
+  seedProviderEnvironmentEdit as seedEdit,
   toggleProviderEnvironmentEntrySensitive,
   updateProviderEnvironmentEntry,
 } from "./providerEnvironment.ts";
 
 const claude = ProviderDriverKind.make("claudeAgent");
+const codex = ProviderDriverKind.make("codex");
 const instanceId = ProviderInstanceId.make("claude_proxy");
+const seedProviderEnvironmentEdit = (
+  environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
+) => seedEdit(environment, claude);
 const secret = (name: string): ProviderInstanceEnvironmentVariable => ({
   name,
   value: "",
@@ -57,22 +63,37 @@ function add(edit: ProviderEnvironmentEdit, name: string, value: string) {
   return updateProviderEnvironmentEntry(added, added.entries.at(-1)!.row.id, { name, value });
 }
 
+function plan(
+  edit: ProviderEnvironmentEdit,
+  environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
+  instance: Partial<ProviderInstanceConfig> = {},
+) {
+  return planProviderEnvironmentSave({
+    providerInstances: { [instanceId]: { driver: claude, ...instance, environment } },
+    policy: undefined,
+    instanceId,
+    os: "linux",
+    edit,
+  });
+}
+
+const pinning = (name: string) =>
+  ({
+    organization: "Example Corp",
+    lockedSettings: [],
+    limits: { providers: { lockedInstanceFields: { [claude]: [`environment.${name}`] } } },
+  }) as ManagedPolicySummary;
+
 function save(
   edit: ProviderEnvironmentEdit,
   environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
   instance: Partial<ProviderInstanceConfig> = {},
 ) {
-  const plan = planProviderEnvironmentSave({
-    providerInstances: { [instanceId]: { driver: claude, ...instance, environment } },
-    policy: undefined,
-    instanceId,
-    driver: claude,
-    edit,
-  });
-  if (plan.kind !== "save" || plan.mutation.operation !== "upsert") {
-    throw new Error(`expected a save, got ${plan.kind}`);
+  const result = plan(edit, environment, instance);
+  if (result.kind !== "save" || result.mutation.operation !== "upsert") {
+    throw new Error(`expected a save, got ${result.kind}`);
   }
-  return plan.mutation.instance;
+  return result.mutation.instance;
 }
 
 describe("provider environment edit", () => {
@@ -119,11 +140,12 @@ describe("provider environment edit", () => {
 
   it("reports a bad, long, managed or colliding name and accepts a blank new row", () => {
     const environment = [plain("DUP", "1"), plain("DUP", "2"), secret("TAKEN")];
-    const issues = (name: string, value = "fake") =>
+    const policy = pinning("PINNED");
+    const issues = (name: string, value = "fake", os: "linux" | "windows" = "linux") =>
       [
         ...providerEnvironmentEditIssues(
           add(seedProviderEnvironmentEdit(environment), name, value),
-          new Set(["PINNED"]),
+          providerEnvironmentRules(policy, instanceId, claude, os),
         ).values(),
       ].join();
     expect(issues("", "")).toBe("");
@@ -134,55 +156,100 @@ describe("provider environment edit", () => {
     expect(issues("PINNED")).toBe("managed");
     expect(issues("TAKEN")).toBe("duplicate");
     expect(issues("FINE")).toBe("");
+    // Windows reads variable names without case, so the last of two variants would win there.
+    expect(issues(" taken ")).toBe("");
+    expect(issues("pinned")).toBe("");
+    expect(issues(" taken ", "fake", "windows")).toBe("duplicate");
+    expect(issues("pinned", "fake", "windows")).toBe("managed");
   });
 
-  it("merges the edit into what another client saved meanwhile", () => {
-    const before = [plain("EDITED", "1"), plain("DROPPED", "1"), plain("MINE", "1")];
-    let edit = seedProviderEnvironmentEdit(before);
+  it("merges the edit with changes that another client made to other variables", () => {
+    let edit = seedProviderEnvironmentEdit([
+      plain("A", "1"),
+      plain("EDITED", "1"),
+      plain("MINE", "1"),
+    ]);
     edit = change(edit, "EDITED", { value: "2" });
     edit = remove(edit, "MINE");
-    const after = [secret("THEIRS"), plain("EDITED", "9"), plain("MINE", "3")];
+    const editedId = rowNamed(edit, "EDITED").id;
+    const after = [secret("THEIRS"), plain("EDITED", "1"), plain("MINE", "1"), plain("A", "9")];
 
+    const next = reconcileProviderEnvironmentEdit(edit, after);
+    expect(next.conflicts).toEqual([]);
+    expect(rowNamed(next, "EDITED")).toMatchObject({ id: editedId, value: "2" });
+    expect(rowNamed(next, "A").id).toBe(rowNamed(edit, "A").id);
     expect(save(edit, after).environment).toEqual([
       secret("THEIRS"),
       { name: "EDITED", value: "2", sensitive: false, valueRedacted: false },
+      plain("A", "9"),
     ]);
   });
 
-  it("does not carry a rename or a plain switch onto a value that became secret", () => {
-    let edit = seedProviderEnvironmentEdit([plain("TOKEN", "1")]);
-    const id = rowNamed(edit, "TOKEN").id;
-    edit = change(edit, "TOKEN", { name: "RENAMED" });
-    expect(save(edit, [secret("TOKEN")]).environment).toEqual([secret("TOKEN")]);
+  it.each([
+    ["typed over a secret that became plain", secret("TOKEN"), [plain("TOKEN", "theirs")]],
+    ["cleared a value that became secret", plain("TOKEN", "1"), [secret("TOKEN")]],
+    ["changed a variable that was deleted", plain("TOKEN", "1"), []],
+  ])("blocks the save after the user %s", (_case, before, after) => {
+    const value = before.valueRedacted ? "fake-typed" : "";
+    const edit = add(
+      change(seedProviderEnvironmentEdit([before]), "TOKEN", { value }),
+      "ADDED",
+      "fake-added",
+    );
+    const next = reconcileProviderEnvironmentEdit(edit, after);
+    expect(next.conflicts).toEqual(["TOKEN"]);
+    expect(next.entries).toBe(edit.entries);
+    expect(reconcileProviderEnvironmentEdit(next, after)).toBe(next);
+    expect(plan(edit, after)).toEqual({ kind: "conflict", edit: next });
 
-    edit = seedProviderEnvironmentEdit([{ ...plain("TOKEN", ""), sensitive: true }]);
-    edit = toggleProviderEnvironmentEntrySensitive(edit, rowNamed(edit, "TOKEN").id);
-    expect(save(edit, [secret("TOKEN")]).environment).toEqual([secret("TOKEN")]);
-    expect(id).not.toBe("");
+    const loaded = loadLatestProviderEnvironment(next, after);
+    expect(loaded.conflicts).toEqual([]);
+    expect(save(loaded, after).environment).toEqual([
+      ...after,
+      { name: "ADDED", value: "fake-added", sensitive: true, valueRedacted: false },
+    ]);
   });
 
-  it("stops the save and names a changed variable that another client deleted", () => {
-    const edit = change(seedProviderEnvironmentEdit([plain("GONE", "1")]), "GONE", { value: "2" });
-    const plan = planProviderEnvironmentSave({
-      providerInstances: { [instanceId]: { driver: claude } },
-      policy: undefined,
-      instanceId,
-      driver: claude,
-      edit,
+  it("clears the conflict when the other client restores the variable", () => {
+    const before = [plain("TOKEN", "1")];
+    const edit = change(seedProviderEnvironmentEdit(before), "TOKEN", { value: "2" });
+    const next = reconcileProviderEnvironmentEdit(edit, []);
+    expect(reconcileProviderEnvironmentEdit(next, before).conflicts).toEqual([]);
+  });
+
+  it("never moves a typed value to another variable of the same name", () => {
+    const seeded = seedProviderEnvironmentEdit([plain("DUP", "1"), plain("DUP", "2")]);
+    const second = seeded.entries[1]!.row.id;
+    const edit = updateProviderEnvironmentEntry(
+      toggleProviderEnvironmentEntrySensitive(seeded, second),
+      second,
+      { value: "fake-typed" },
+    );
+    const after = [plain("DUP", "2"), plain("DUP", "2")];
+    expect(plan(edit, after)).toMatchObject({ kind: "conflict", edit: { conflicts: ["DUP"] } });
+    expect(save(loadLatestProviderEnvironment(edit, after), after).environment).toEqual(after);
+  });
+
+  it("keeps the rename of a reference when an unrelated variable changes", () => {
+    const edit = change(seedProviderEnvironmentEdit([reference, plain("A", "1")]), "REFERENCED", {
+      name: "RENAMED",
     });
-    expect(plan.kind).toBe("changed");
-    if (plan.kind !== "changed") return;
-    expect(plan.edit.dropped).toEqual(["GONE"]);
-    expect(save(plan.edit, []).environment).toBeUndefined();
+    const copy = { ...reference, value: { ...(reference.value as object) } } as typeof reference;
+    expect(save(edit, [copy, plain("A", "2")]).environment).toEqual([
+      { ...reference, name: "RENAMED" },
+      plain("A", "2"),
+    ]);
   });
 
-  it("keeps the row ids and typed text when settings change under the editor", () => {
-    const seeded = seedProviderEnvironmentEdit([plain("A", "1"), plain("B", "2")]);
-    const edit = change(seeded, "B", { value: "2x" });
-    const next = reconcileProviderEnvironmentEdit(edit, [plain("NEW", "0"), plain("B", "2")]);
-    expect(rowNamed(next, "B")).toEqual(rowNamed(edit, "B"));
-    expect(next.dropped).toEqual([]);
-    expect(reconcileProviderEnvironmentEdit(edit, [plain("A", "1"), plain("B", "2")])).toBe(edit);
+  it("deletes a secret and adds the same name again as one new value", () => {
+    const edit = add(
+      remove(seedProviderEnvironmentEdit([secret("TOKEN")]), "TOKEN"),
+      "TOKEN",
+      "fake",
+    );
+    expect(save(edit, [secret("TOKEN")]).environment).toEqual([
+      { name: "TOKEN", value: "fake", sensitive: true, valueRedacted: false },
+    ]);
   });
 });
 
@@ -205,48 +272,46 @@ describe("planProviderEnvironmentSave", () => {
     expect(saved.config).toBe(config);
   });
 
-  it("creates the entry of a default instance and refuses to recreate a removed one", () => {
+  it("creates the entry of a default instance and refuses a removed or replaced one", () => {
     const edit = add(seedProviderEnvironmentEdit([]), "ADDED", "fake");
-    const plan = (id: ProviderInstanceId) =>
+    const planFor = (id: string, providerInstances: Record<string, ProviderInstanceConfig> = {}) =>
       planProviderEnvironmentSave({
-        providerInstances: {},
+        providerInstances,
         policy: undefined,
-        instanceId: id,
-        driver: claude,
+        instanceId: ProviderInstanceId.make(id),
+        os: "linux",
         edit,
       });
-    expect(plan(ProviderInstanceId.make("claudeAgent"))).toMatchObject({
+    expect(planFor("claudeAgent")).toMatchObject({
       kind: "save",
       mutation: { operation: "upsert", instance: { driver: claude } },
     });
-    expect(plan(instanceId).kind).toBe("missing");
+    expect(planFor(instanceId).kind).toBe("missing");
+    expect(planFor(instanceId, { [instanceId]: { driver: codex } }).kind).toBe("missing");
   });
 
   it("never removes or changes a variable the policy pins", () => {
     const environment = [plain("PINNED", "1"), plain("FREE", "1")];
-    const policy = {
-      organization: "Example Corp",
-      lockedSettings: [],
-      limits: { providers: { lockedInstanceFields: { [claude]: ["environment.PINNED"] } } },
-    } as ManagedPolicySummary;
     const edit = remove(remove(seedProviderEnvironmentEdit(environment), "PINNED"), "FREE");
-    const plan = planProviderEnvironmentSave({
+    const pinned = planProviderEnvironmentSave({
       providerInstances: { [instanceId]: { driver: claude, environment } },
-      policy,
+      policy: pinning("PINNED"),
       instanceId,
-      driver: claude,
+      os: "linux",
       edit,
     });
-    expect(plan).toMatchObject({
+    expect(pinned).toMatchObject({
       kind: "save",
       mutation: { instance: { environment: [plain("PINNED", "1")] } },
     });
   });
 });
 
-it("masks typed secrets in an error text", () => {
-  const edit = add(seedProviderEnvironmentEdit([plain("OPEN", "shown")]), "TOKEN", "fake-typed");
-  expect(maskEnvironmentDraftSecrets(edit, "Expected shown, got fake-typed")).toBe(
-    "Expected shown, got \u2022\u2022\u2022\u2022\u2022\u2022",
-  );
+it("masks the sensitive values of a request, the longest first and as JSON", () => {
+  const variable = (value: string) => ({ name: "TOKEN", value, sensitive: true });
+  const mask = "\u2022\u2022\u2022\u2022\u2022\u2022";
+  const environment = [variable("fake"), variable('fake-"quoted"'), plain("OPEN", "shown")];
+  expect(
+    maskEnvironmentSecrets(environment, 'shown fake {"value":"fake-\\"quoted\\""} fake-"quoted"'),
+  ).toBe(`shown ${mask} {"value":"${mask}"} ${mask}`);
 });

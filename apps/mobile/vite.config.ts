@@ -31,6 +31,7 @@ const reactTests = [
   "src/components/ui/AppBar.android.test.tsx",
   "src/components/ui/AppBar.test.tsx",
   "src/components/ui/SearchField.test.tsx",
+  "src/components/ui/SecretTextInput.android.test.tsx",
   "src/features/files/ZipArchiveView.test.tsx",
   "src/features/files/WorkspaceFileWebPreview.test.tsx",
   "src/features/pull-requests/guide/useReviewGuide.test.tsx",

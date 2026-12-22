@@ -7,7 +7,9 @@ import {
   ProjectId,
   ProjectScript,
   ProviderDriverKind,
+  type ProviderInstanceConfig,
   ProviderInstanceId,
+  resolveProviderInstanceEnabled,
   SecretProviderId,
   SecretProviderKind,
   ServerSettings,
@@ -845,6 +847,80 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           assert.isTrue(Option.isNone(yield* store.get(name)));
         }
       }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect("round-trips a client's variable edits without losing a redacted secret", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const instanceId = ProviderInstanceId.make("antigravity_env");
+      const driver = ProviderDriverKind.make("antigravity");
+      const typed = (name: string, value: string) => ({ name, value, sensitive: true });
+      const redacted = (name: string) => ({ ...typed(name, ""), valueRedacted: true });
+      const upsert = (id: ProviderInstanceId, instance: ProviderInstanceConfig) =>
+        service.updateProviderInstance({ operation: "upsert", instanceId: id, instance });
+      const reload = (id: ProviderInstanceId) =>
+        service.getSettings.pipe(
+          Effect.map((settings) => ({
+            stored: settings.providerInstances[id]!,
+            client: ServerSettingsModule.redactServerSettingsForClient(settings, {
+              secretReferences: true,
+            }).providerInstances[id]!,
+          })),
+        );
+      const values = (instance: ProviderInstanceConfig) =>
+        instance.environment?.map((variable) => [variable.name, variable.value]);
+
+      yield* upsert(instanceId, {
+        driver,
+        config: { apiKey: "fake-config-secret" },
+        environment: [typed("KEPT", "fake-1"), typed("READDED", "fake-2"), typed("GONE", "fake-3")],
+      });
+      const first = yield* reload(instanceId);
+      assert.deepEqual(first.client.environment, [
+        redacted("KEPT"),
+        redacted("READDED"),
+        redacted("GONE"),
+      ]);
+      assert.deepEqual(first.client.config, { apiKey: SECRET_REDACTED });
+
+      yield* upsert(instanceId, {
+        ...first.client,
+        environment: [redacted("KEPT"), typed("READDED", "fake-new"), typed("EMPTY", "")],
+      });
+      const second = yield* reload(instanceId);
+      assert.deepEqual(values(second.stored), [
+        ["KEPT", "fake-1"],
+        ["READDED", "fake-new"],
+        ["EMPTY", ""],
+      ]);
+      assert.deepEqual(second.stored.config, { apiKey: "fake-config-secret" });
+      assert.deepEqual(second.client.environment, [
+        redacted("KEPT"),
+        redacted("READDED"),
+        typed("EMPTY", ""),
+      ]);
+
+      // The deleted secret is gone from the store: a redacted row of its name finds nothing.
+      yield* upsert(instanceId, { ...second.client, environment: [redacted("GONE")] });
+      assert.deepEqual(values((yield* reload(instanceId)).stored), [["GONE", ""]]);
+
+      const codex = ProviderInstanceId.make("codex");
+      const environment = [typed("TOKEN", "fake-4")];
+      yield* upsert(codex, { driver: ProviderDriverKind.make("codex"), environment });
+      const configured = (yield* reload(codex)).stored;
+      assert.deepEqual(values(configured), [["TOKEN", "fake-4"]]);
+      assert.isTrue(resolveProviderInstanceEnabled(configured));
+
+      const off = ProviderInstanceId.make("opencode_off");
+      yield* upsert(off, {
+        driver: ProviderDriverKind.make("opencode"),
+        enabled: false,
+        environment,
+      });
+      const disabled = (yield* reload(off)).stored;
+      assert.deepEqual(values(disabled), [["TOKEN", "fake-4"]]);
+      assert.isFalse(resolveProviderInstanceEnabled(disabled));
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
   it.effect("moves saved provider credentials to the secret store when settings load", () =>

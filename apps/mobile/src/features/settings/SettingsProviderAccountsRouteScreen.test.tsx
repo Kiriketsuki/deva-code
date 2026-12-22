@@ -4,6 +4,7 @@ import {
   type ManagedPolicySummary,
   type ProviderInstanceEnvironmentVariable,
   type ProviderInstanceMutation,
+  ServerSettingsError,
   type ServerProvider,
   type ServerSettings,
 } from "@deva/contracts";
@@ -32,7 +33,9 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   View: Children,
   ScrollView: Children,
-  Pressable: Children,
+  Pressable: ({ accessibilityLabel }: { accessibilityLabel?: string }) => (
+    <button aria-label={accessibilityLabel} />
+  ),
   TextInput: () => null,
   useWindowDimensions: () => ({ fontScale: 1 }),
 }));
@@ -51,7 +54,9 @@ vi.mock("../../state/server", () => ({ serverEnvironment: { configValueAtom: () 
 vi.mock("../../state/session", () => ({
   useEnvironmentsWithScope: () => new Set(mocks.readOnly ? [] : ["env"]),
 }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.mutate }));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: () => (request: never) => (mocks.mutate as (request: never) => unknown)(request),
+}));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenExternalUrl: vi.fn() }));
 vi.mock("./settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => ({ selectedTargets: mocks.targets }),
@@ -112,14 +117,16 @@ interface InputMock {
   readonly accessibilityLabel: string;
   readonly value: string;
   readonly editable: boolean;
-  readonly secret?: boolean;
+  readonly secureTextEntry?: boolean;
+  readonly autoComplete?: string;
   readonly onChangeText: (value: string) => void;
 }
 function InputStub(props: InputMock) {
   return (
     <input
-      type={props.secret ? "password" : "text"}
+      type={props.secureTextEntry ? "password" : "text"}
       aria-label={props.accessibilityLabel}
+      autoComplete={props.autoComplete}
       value={props.value}
       disabled={!props.editable}
       onChange={(event) => props.onChangeText(event.target.value)}
@@ -136,7 +143,6 @@ vi.mock("../../components/ui/AppText", () => ({
   }) => <span role={accessibilityRole}>{children}</span>,
   AppTextInput: InputStub,
 }));
-vi.mock("../../components/ui/SecretTextInput", () => ({ SecretTextInput: InputStub }));
 /* oxlint-enable deva/no-mock-soup-in-tests */
 
 const { SettingsProviderAccountsRouteScreen } =
@@ -151,11 +157,12 @@ let root: Root;
 function configure(
   environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
   managedPolicy?: ManagedPolicySummary,
+  driver = "claudeAgent",
 ) {
   const settings = {
     ...DEFAULT_SERVER_SETTINGS,
     providerInstances: {
-      claude_proxy: { driver: "claudeAgent", displayName: "Proxy", config, environment },
+      claude_proxy: { driver, displayName: "Proxy", config, environment },
       opencode_off: { driver: "opencode", displayName: "Open off", enabled: false },
     },
   } as unknown as ServerSettings;
@@ -163,7 +170,7 @@ function configure(
     {
       environmentId: EnvironmentId.make("env"),
       label: "Laptop",
-      serverConfig: { settings, managedPolicy },
+      serverConfig: { settings, managedPolicy, environment: { platform: { os: "linux" } } },
     },
   ];
   mocks.providers = new Map([
@@ -185,6 +192,7 @@ const type = (label: string, text: string) =>
   });
 
 beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mocks.readOnly = false;
   mocks.mutate = vi.fn<Mutate>(async () => AsyncResult.success({}));
   element = document.createElement("div");
@@ -194,6 +202,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   element.remove();
+  vi.unstubAllGlobals();
 });
 
 it("saves the edited variables with the rest of the instance unchanged", async () => {
@@ -214,6 +223,10 @@ it("saves the edited variables with the rest of the instance unchanged", async (
   expect(labelled<HTMLInputElement>("Value of environment variable NEW-NAME").type).toBe(
     "password",
   );
+  expect(labelled("Value of environment variable NEW-NAME").getAttribute("autocomplete")).toBe(
+    "off",
+  );
+  expect(element.querySelector("[aria-label='Show secret']")).toBeNull();
   await press("Save");
   expect(mocks.mutate).not.toHaveBeenCalled();
   expect(element.querySelector("[role=alert]")?.textContent).toContain("Use only letters");
@@ -244,18 +257,71 @@ it("saves the edited variables with the rest of the instance unchanged", async (
   expect([...element.querySelectorAll("input")].map((input) => input.value)).not.toContain(TYPED);
 });
 
-it("keeps the draft and shows the server error without the typed secret", async () => {
+const refuse = (error: Error) => {
+  mocks.mutate = vi.fn<Mutate>(async () => AsyncResult.failure(Cause.fail(error)));
+};
+
+it("shows a refusal without the sent secret, also after the draft changes", async () => {
   configure([savedSecret]);
-  mocks.mutate = vi.fn<Mutate>(async () =>
-    AsyncResult.failure(Cause.fail(new Error(`The server refused ${TYPED}.`))),
-  );
+  refuse(new ServerSettingsError({ settingsPath: `C:/fake/${TYPED}`, operation: "write-file" }));
   await show();
   await press("Environment variables of Proxy");
   await type("Value of environment variable FAKE_TOKEN", TYPED);
   await press("Save");
-  expect(element.querySelector("[role=alert]")?.textContent).toContain("The server refused ");
-  expect(element.innerHTML.replace(/<input[^>]*>/g, "")).not.toContain(TYPED);
+  const alert = () => element.querySelector("[role=alert]")?.textContent;
+  expect(alert()).toContain("Server settings write-file failed at C:/fake/");
   expect(labelled<HTMLInputElement>("Value of environment variable FAKE_TOKEN").value).toBe(TYPED);
+  await type("Value of environment variable FAKE_TOKEN", "fake-other");
+  expect(alert()).toContain("Server settings write-file failed at C:/fake/");
+  expect(element.innerHTML).not.toContain(TYPED);
+
+  refuse(new Error("Expected a string, got fake-other"));
+  await press("Save");
+  expect(alert()).toBe("Could not save the Proxy account.");
+});
+
+it("blocks the save on a conflict until the user loads the latest variables", async () => {
+  configure([savedSecret]);
+  await show();
+  await press("Environment variables of Proxy");
+  await type("Value of environment variable FAKE_TOKEN", TYPED);
+  configure([{ name: "FAKE_TOKEN", value: "theirs", sensitive: false }]);
+  await show();
+  expect(element.querySelector("[role=alert]")?.textContent).toContain("FAKE_TOKEN");
+  expect(labelled<HTMLInputElement>("Value of environment variable FAKE_TOKEN").type).toBe(
+    "password",
+  );
+  expect(labelled<HTMLButtonElement>("Save").disabled).toBe(true);
+  await press("Load the latest");
+  expect(labelled<HTMLInputElement>("Value of environment variable FAKE_TOKEN").value).toBe(
+    "theirs",
+  );
+});
+
+it("drops the draft when another driver takes over the instance", async () => {
+  configure([]);
+  await show();
+  await press("Environment variables of Proxy");
+  await press("Add variable");
+  await type("Value of environment variable 1", TYPED);
+  configure([], undefined, "codex");
+  await show();
+  expect(element.querySelector("input")).toBeNull();
+  await press("Environment variables of Proxy");
+  expect(element.querySelector("input")).toBeNull();
+});
+
+it("lists a configured instance of a driver the policy blocks, not an unconfigured one", async () => {
+  configure([], {
+    organization: "Example Corp",
+    lockedSettings: [],
+    limits: { providers: { allowedDrivers: ["claudeAgent"] } },
+  } as unknown as ManagedPolicySummary);
+  await show();
+  expect(element.textContent).toContain("Open off No variables");
+  expect(element.textContent).not.toContain("Codex");
+  await press("Environment variables of Open off");
+  labelled("Add variable");
 });
 
 it("lists the variables of a read-only connection with no edit control", async () => {

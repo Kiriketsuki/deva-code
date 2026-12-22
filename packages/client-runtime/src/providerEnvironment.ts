@@ -8,6 +8,7 @@ import {
   type ProviderInstanceEnvironmentVariable,
   type ProviderInstanceId,
   type ProviderInstanceMutation,
+  type ExecutionEnvironmentPlatform,
 } from "@deva/contracts";
 
 import { managedByOrganization, managedInstanceLocks } from "./managedInstanceLocks.ts";
@@ -176,10 +177,13 @@ interface ProviderEnvironmentEntry {
 
 /** The pending changes of an editor with an explicit save, kept apart from the saved variables. */
 export interface ProviderEnvironmentEdit {
+  /** The instance's driver when the edit began: a typed secret must not reach another provider. */
+  readonly driver: ProviderDriverKind;
+  /** The saved variables that `entries` were made from. */
   readonly seen: Environment;
   readonly entries: ReadonlyArray<ProviderEnvironmentEntry>;
-  /** Variables changed here that another client deleted meanwhile. */
-  readonly dropped: ReadonlyArray<string>;
+  /** Variables changed both here and by another client. Nothing is saved while there are any. */
+  readonly conflicts: ReadonlyArray<string>;
 }
 
 const savedEntry = (
@@ -187,10 +191,14 @@ const savedEntry = (
   id?: string,
 ): ProviderEnvironmentEntry => ({ row: makeEnvironmentDraftRow(saved, id), saved });
 
-export const seedProviderEnvironmentEdit = (environment: Environment): ProviderEnvironmentEdit => ({
+export const seedProviderEnvironmentEdit = (
+  environment: Environment,
+  driver: ProviderDriverKind,
+): ProviderEnvironmentEdit => ({
+  driver,
   seen: environment,
   entries: environment.map((variable) => savedEntry(variable)),
-  dropped: [],
+  conflicts: [],
 });
 
 const isEntryChanged = ({ row, saved, removed }: ProviderEnvironmentEntry) =>
@@ -273,50 +281,94 @@ export const toggleProviderEnvironmentEntrySensitive = (
         },
   );
 
-/** Moves an entry's changes onto the variable's newest saved state. */
-function rebaseEntry(
-  { row, saved, removed }: ProviderEnvironmentEntry,
-  latest: ProviderInstanceEnvironmentVariable,
-): ProviderEnvironmentEntry {
-  const next = savedEntry(latest, row.id);
-  if (removed) return { ...next, removed };
-  if (saved === undefined) return next;
-  const typed =
-    !environmentValuesEqual(row.value, saved.value) ||
-    (saved.valueRedacted === true && row.valueRedacted !== true);
-  // Without a typed value there is nothing to store under a new name or in plain text.
-  if (!typed && (latest.valueRedacted === true || typeof latest.value !== "string")) return next;
-  const patch = {
-    ...(row.name !== saved.name ? { name: row.name } : {}),
-    ...(row.sensitive !== saved.sensitive ? { sensitive: row.sensitive } : {}),
-    ...(typed ? { value: row.value } : {}),
+/**
+ * Puts the entries on the newest saved variables. An entry changed here stays only while its saved
+ * variable is unchanged and the only one of its name. Nothing combines two edits of one variable:
+ * that could show a typed secret, or save it on the wrong row.
+ */
+function mergeProviderEnvironmentEdit(edit: ProviderEnvironmentEdit, latest: Environment) {
+  const countOf = (environment: Environment, name: string) =>
+    environment.filter((variable) => variable.name === name).length;
+  const saved = edit.entries.flatMap((entry) =>
+    entry.saved === undefined ? [] : [{ entry, saved: entry.saved }],
+  );
+  const changed = saved.filter(({ entry }) => isEntryChanged(entry));
+  const kept = new Map(
+    changed.flatMap(({ entry, saved: { name }, saved: variable }) =>
+      countOf(edit.seen, name) === 1 &&
+      countOf(latest, name) === 1 &&
+      latest.some((candidate) => environmentVariablesEqual(candidate, variable))
+        ? [[name, entry] as const]
+        : [],
+    ),
+  );
+  const untouched = saved.filter(({ entry }) => !isEntryChanged(entry));
+  const merged = latest.map((variable) => {
+    const entry = kept.get(variable.name);
+    if (entry !== undefined) return entry;
+    const match = untouched.findIndex((candidate) => candidate.saved.name === variable.name);
+    const [previous] = match < 0 ? [] : untouched.splice(match, 1);
+    return savedEntry(variable, previous?.entry.row.id);
+  });
+  return {
+    entries: [...merged, ...edit.entries.filter((entry) => entry.saved === undefined)],
+    conflicts: [
+      ...new Set(changed.flatMap(({ saved: { name } }) => (kept.has(name) ? [] : [name]))),
+    ],
   };
-  return Object.keys(patch).length === 0
-    ? next
-    : { ...next, row: patchEnvironmentDraftRow(next.row, patch) };
 }
 
-/** Carries the pending changes over to the environment another client saved meanwhile. */
+/** Follows what another client saved meanwhile, or keeps the edit as it is and names the conflicts. */
 export function reconcileProviderEnvironmentEdit(
   edit: ProviderEnvironmentEdit,
-  environment: Environment,
+  latest: Environment,
 ): ProviderEnvironmentEdit {
-  if (edit.seen === environment || providerEnvironmentsEqual(edit.seen, environment)) return edit;
-  const unclaimed = edit.entries.filter((entry) => entry.saved !== undefined);
-  const merged = environment.map((variable) => {
-    const sameName = (entry: ProviderEnvironmentEntry) => entry.saved?.name === variable.name;
-    const exact = unclaimed.findIndex(
-      (entry) => sameName(entry) && environmentVariablesEqual(entry.saved!, variable),
-    );
-    const match = exact < 0 ? unclaimed.findIndex(sameName) : exact;
-    const [entry] = match < 0 ? [] : unclaimed.splice(match, 1);
-    return entry === undefined ? savedEntry(variable) : rebaseEntry(entry, variable);
-  });
-  const lost = unclaimed.filter((entry) => !entry.removed && isEntryChanged(entry));
+  if (edit.seen === latest || providerEnvironmentsEqual(edit.seen, latest)) {
+    return edit.conflicts.length === 0 ? edit : { ...edit, conflicts: [] };
+  }
+  const { entries, conflicts } = mergeProviderEnvironmentEdit(edit, latest);
+  if (conflicts.length === 0) return { ...edit, seen: latest, entries, conflicts };
+  return conflicts.join() === edit.conflicts.join() ? edit : { ...edit, conflicts };
+}
+
+/** Resolves the conflicts: drops the changes made here to those variables and keeps the others. */
+export const loadLatestProviderEnvironment = (
+  edit: ProviderEnvironmentEdit,
+  latest: Environment,
+): ProviderEnvironmentEdit => ({
+  ...edit,
+  seen: latest,
+  entries: mergeProviderEnvironmentEdit(edit, latest).entries,
+  conflicts: [],
+});
+
+export interface ProviderEnvironmentRules {
+  readonly wholeEnvironment: boolean;
+  readonly reason: string;
+  /** Whether the policy pins the variable of this name. */
+  readonly pins: (name: string) => boolean;
+  readonly sameName: (left: string, right: string) => boolean;
+}
+
+/** What the policy and the operating system of the instance's machine decide about its variables. */
+export function providerEnvironmentRules(
+  policy: ManagedPolicySummary | undefined,
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+  os: ExecutionEnvironmentPlatform["os"],
+  resolve?: Parameters<typeof managedInstanceLocks>[2],
+): ProviderEnvironmentRules {
+  // Windows reads variable names without case. Elsewhere `http_proxy` and `HTTP_PROXY` differ.
+  const key = (name: string) => (os === "windows" ? name.toUpperCase() : name);
+  const locks = managedInstanceLocks(policy, driver, resolve);
+  const pinned = new Set([...(locks?.environmentNames ?? [])].map(key));
   return {
-    seen: environment,
-    entries: [...merged, ...edit.entries.filter((entry) => entry.saved === undefined)],
-    dropped: [...new Set([...edit.dropped, ...lost.map((entry) => entry.saved!.name)])],
+    wholeEnvironment:
+      locks?.wholeEnvironment === true ||
+      isManagedSettingPath(policy, `providerInstances.${instanceId}`),
+    reason: policy === undefined ? "" : managedByOrganization(policy, resolve),
+    pins: (name) => pinned.has(key(name)),
+    sameName: (left, right) => key(left) === key(right),
   };
 }
 
@@ -328,7 +380,7 @@ export type EnvironmentNameIssue = "missing" | "invalid" | "tooLong" | "managed"
  */
 export function providerEnvironmentEditIssues(
   edit: ProviderEnvironmentEdit,
-  managedNames: ReadonlySet<string>,
+  rules: Pick<ProviderEnvironmentRules, "pins" | "sameName">,
 ): ReadonlyMap<string, EnvironmentNameIssue> {
   const kept = edit.entries.filter((entry) => !entry.removed);
   const issues = new Map<string, EnvironmentNameIssue>();
@@ -342,9 +394,12 @@ export function providerEnvironmentEditIssues(
           ? "invalid"
           : name.length > ENVIRONMENT_VARIABLE_NAME_MAX_CHARS
             ? "tooLong"
-            : managedNames.has(name)
+            : rules.pins(name)
               ? "managed"
-              : kept.some((other) => other.row.id !== row.id && other.row.name.trim() === name)
+              : kept.some(
+                    (other) =>
+                      other.row.id !== row.id && rules.sameName(other.row.name.trim(), name),
+                  )
                 ? "duplicate"
                 : undefined;
     if (issue !== undefined) issues.set(row.id, issue);
@@ -352,26 +407,26 @@ export function providerEnvironmentEditIssues(
   return issues;
 }
 
-/** Sensitive text typed here must not come back in an error, such as one quoting the request. */
-export const maskEnvironmentDraftSecrets = (
-  edit: ProviderEnvironmentEdit,
-  message: string,
-): string =>
-  edit.entries.reduce(
-    (text, { row }) =>
-      row.sensitive && typeof row.value === "string" && row.value !== ""
-        ? text.replaceAll(row.value, MASK)
-        : text,
-    message,
+/** An error can quote the request, so this hides the sensitive values that the request carried. */
+export function maskEnvironmentSecrets(environment: Environment, message: string): string {
+  const secrets = environment.flatMap(({ value, sensitive }) =>
+    sensitive && typeof value === "string" && value !== ""
+      ? [value, JSON.stringify(value).slice(1, -1)]
+      : [],
   );
+  // A secret can contain another one, which would leave the rest of the longer one readable.
+  return [...secrets]
+    .sort((left, right) => right.length - left.length)
+    .reduce((text, secret) => text.replaceAll(secret, MASK), message);
+}
 
 export type ProviderEnvironmentSavePlan =
   | { readonly kind: "save"; readonly mutation: ProviderInstanceMutation }
-  /** Another client deleted a variable changed here; `edit` shows it before anything is saved. */
-  | { readonly kind: "changed"; readonly edit: ProviderEnvironmentEdit }
+  /** Another client changed the same variables; `edit` names them. */
+  | { readonly kind: "conflict"; readonly edit: ProviderEnvironmentEdit }
   | { readonly kind: "invalid"; readonly edit: ProviderEnvironmentEdit }
   | { readonly kind: "managed"; readonly reason: string }
-  /** The instance no longer exists. */
+  /** The instance no longer exists, or another driver took its id. */
   | { readonly kind: "missing" };
 
 /** An upsert replaces the whole instance, so this builds it from the newest saved settings. */
@@ -379,10 +434,11 @@ export function planProviderEnvironmentSave(input: {
   readonly providerInstances: ProviderInstanceConfigMap;
   readonly policy: ManagedPolicySummary | undefined;
   readonly instanceId: ProviderInstanceId;
-  readonly driver: ProviderDriverKind;
+  readonly os: ExecutionEnvironmentPlatform["os"];
   readonly edit: ProviderEnvironmentEdit;
 }): ProviderEnvironmentSavePlan {
-  const { instanceId, driver, policy } = input;
+  const { instanceId } = input;
+  const { driver } = input.edit;
   const configured = Object.hasOwn(input.providerInstances, instanceId)
     ? input.providerInstances[instanceId]
     : undefined;
@@ -391,14 +447,13 @@ export function planProviderEnvironmentSave(input: {
   }
   const instance = configured ?? { driver };
   if (instance.driver !== driver) return { kind: "missing" };
-  const locks = providerEnvironmentLocks(policy, instanceId, driver);
-  if (locks?.wholeEnvironment) return { kind: "managed", reason: locks.reason };
+  const rules = providerEnvironmentRules(input.policy, instanceId, driver, input.os);
+  if (rules.wholeEnvironment) return { kind: "managed", reason: rules.reason };
   const edit = reconcileProviderEnvironmentEdit(input.edit, instance.environment ?? []);
-  if (edit.dropped.length > input.edit.dropped.length) return { kind: "changed", edit };
-  const pinned = locks?.environmentNames ?? new Set<string>();
-  if (providerEnvironmentEditIssues(edit, pinned).size > 0) return { kind: "invalid", edit };
+  if (edit.conflicts.length > 0) return { kind: "conflict", edit };
+  if (providerEnvironmentEditIssues(edit, rules).size > 0) return { kind: "invalid", edit };
   const environment = edit.entries.flatMap((entry) => {
-    if (entry.saved !== undefined && (pinned.has(entry.saved.name) || !isEntryChanged(entry))) {
+    if (entry.saved !== undefined && (rules.pins(entry.saved.name) || !isEntryChanged(entry))) {
       return [entry.saved];
     }
     return entry.removed ? [] : (publishedEnvironment([entry.row]) ?? []);
@@ -410,22 +465,5 @@ export function planProviderEnvironmentSave(input: {
       instanceId,
       instance: withProviderEnvironment(instance, environment),
     },
-  };
-}
-
-/** What the policy pins of an instance's variables, counting a policy that locks the instance itself. */
-export function providerEnvironmentLocks(
-  policy: ManagedPolicySummary | undefined,
-  instanceId: ProviderInstanceId,
-  driver: ProviderDriverKind,
-  resolve?: Parameters<typeof managedInstanceLocks>[2],
-) {
-  const locks = managedInstanceLocks(policy, driver, resolve);
-  const path = `providerInstances.${instanceId}`;
-  if (policy === undefined || !isManagedSettingPath(policy, path)) return locks;
-  return {
-    environmentNames: locks?.environmentNames ?? new Set<string>(),
-    wholeEnvironment: true,
-    reason: managedByOrganization(policy, resolve),
   };
 }

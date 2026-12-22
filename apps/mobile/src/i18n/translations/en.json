@@ -12148,7 +12148,7 @@
   "93ba9bd4e6aea7c1": "Your unsaved changes will be lost.",
   "30276660969a337e": "Keep editing",
   "8da2cb2319c96a81": "Discard",
-  "a1a26ac7ed3438b3": ["This provider no longer exists on ", ["environment"], "."],
+  "93354e2f4c756ca1": ["This provider was removed or replaced on ", ["environment"], "."],
   "e51bc894dde90e4f": ["Environment variables of ", ["provider"]],
   "10ae11d2ca7b98f8": "No variables",
   "caf12961fd2a8923": [
@@ -12169,11 +12169,12 @@
   "0e4d5f35229be23c": "Use 128 characters or fewer.",
   "ffd4b85d4b69193e": "Another variable already has this name.",
   "4f98a58a8f112e36": "Add variable",
-  "e3912a6802f430b9": [
-    "Another client deleted ",
+  "f847705fade4c27b": [
+    "Another client also changed ",
     ["names"],
-    ", so your change to it was not kept."
+    ". Load the latest variables to continue. This drops your changes to these variables and keeps the others."
   ],
+  "94540cf3f9aaed15": "Load the latest",
   "0cb6a967590dccb3": ["Environment variable name ", ["number"]],
   "627ba96009e5359e": "Enter a new value to rename this variable or make it plain text.",
   "8b7c490563b1d818": ["Remove environment variable ", ["name"]],

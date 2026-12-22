@@ -73,12 +73,14 @@ export function SettingsProviderAccountsRouteScreen() {
       ) : (
         selectedTargets.map((environment) => {
           const permitted = permittedEnvironments.has(environment.environmentId);
-          const providers = managedProviders(environment, providersByEnvironment);
           return (
             <Fragment key={environment.environmentId}>
               <SettingsSection title={environment.label}>
                 {permitted ? (
-                  <EnvironmentProviders environment={environment} providers={providers} />
+                  <EnvironmentProviders
+                    environment={environment}
+                    providers={managedProviders(environment, providersByEnvironment)}
+                  />
                 ) : (
                   <View className="gap-1 p-4">
                     <Text className="text-base text-foreground">
@@ -92,7 +94,7 @@ export function SettingsProviderAccountsRouteScreen() {
               </SettingsSection>
               <ProviderEnvironments
                 environment={environment}
-                providers={providers}
+                providers={providersByEnvironment.get(environment.environmentId) ?? []}
                 canEdit={permitted}
               />
             </Fragment>
