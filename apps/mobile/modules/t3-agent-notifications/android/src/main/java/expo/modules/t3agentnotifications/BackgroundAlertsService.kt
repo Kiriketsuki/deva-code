@@ -11,7 +11,6 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
 import com.facebook.react.ReactApplication
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReactContext
@@ -114,7 +113,8 @@ class BackgroundAlertsService : Service() {
         .putExtra("channel", channel)
         .putExtra("title", title)
       try {
-        if (ContextCompat.startForegroundService(react, intent) == null) complete(false)
+        // A visible start can be cancelled before promotion without a foreground-service timeout.
+        if (react.startService(intent) == null) complete(false)
       } catch (_: IllegalStateException) {
         complete(false)
       } catch (_: SecurityException) {
