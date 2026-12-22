@@ -419,8 +419,13 @@ describe("useQueuedRunEdit", () => {
       ]);
       await using _screen = await render(view(THREAD_A, "queued", hook));
       await beginChangedEdit(hook);
+      useComposerDraftStore.getState().setAllowMergeOverride(THREAD_A, true);
       await act(() => requireHook(hook).saveEdit(savedContent("changed"), () => {}, submission));
       expect(mocks.editQueuedRun).toHaveBeenCalledOnce();
+      expect(mocks.editQueuedRun.mock.calls[0]?.[0]).not.toHaveProperty("input.allowMergeOverride");
+      expect(useComposerDraftStore.getState().getComposerDraft(THREAD_A)?.allowMergeOverride).toBe(
+        true,
+      );
       if (!submission.steers) {
         expect(mocks.promoteQueuedRun).not.toHaveBeenCalled();
         return;

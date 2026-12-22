@@ -231,6 +231,36 @@ it("follows the selected command across edits only while it remains eligible", a
   act(() => root.unmount());
 });
 
+it.each([false, true])("/allow-merge shows its state and toggles it from %s", async (isOn) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const onChange = vi.fn();
+  const onChangeDraftMessage = vi.fn();
+  let menu: ReturnType<typeof useComposerCommandMenu> | undefined;
+  function Probe() {
+    menu = useComposerCommandMenu({
+      draftMessage: "/allow",
+      ownerKey: "draft",
+      environmentId: null,
+      projectCwd: null,
+      selectedProviderStatus: null,
+      hasThread: true,
+      hasCompactableConversation: false,
+      onChangeDraftMessage,
+      onOpenModelPicker: vi.fn(),
+      mergeSwitch: { isOn, onChange },
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Probe />));
+  const item = menu?.items.find(({ id }) => id === "cmd:allow-merge");
+  expect(item).toMatchObject({ description: "Allow merge for this turn", isOn });
+  await act(async () => menu?.onSelect(item!));
+  expect(onChange).toHaveBeenCalledExactlyOnceWith(!isOn);
+  expect(onChangeDraftMessage).toHaveBeenCalledExactlyOnceWith("");
+  act(() => root.unmount());
+});
+
 it("gates visible thread shell subscriptions until @ is typed and reflects live opens.score ranking", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const environmentId = EnvironmentId.make("env-1");

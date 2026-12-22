@@ -26,6 +26,7 @@ import {
   type QueuedRunsAtom,
 } from "@deva/client-runtime/queued-run-edit";
 
+import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance";
 import { referencedComposerContext, uploadedComposerContext } from "../lib/composerContext";
 import { appAtomRegistry } from "./atom-registry";
 import { abortComposerDraftOperations } from "./composerDraftOperations";
@@ -52,6 +53,8 @@ export interface QueuedRunEdit {
   readonly context?: OrchestrationMessageContext;
   /** Removing a server attachment changes the message even when the draft looks untouched. */
   readonly removedExistingAttachment?: true;
+  /** The queued message was sent with the one-turn merge permission. An edit cannot change it. */
+  readonly allowsMerge?: boolean;
 }
 
 const queuedRunEdits = makeQueuedRunEditStore<QueuedRunEdit>({
@@ -128,6 +131,8 @@ function exitQueuedRunEdit(threadKey: string, edit: QueuedRunEdit): void {
       threadDraft.attachments.length === 0,
   });
   if (recovery === "kept") {
+    // The user allowed a merge for the next message, not for this recovered text.
+    appAtomRegistry.set(mergeOverrideArmed(threadKey), false);
     if (modelChanged)
       updateComposerDraftSettings(threadKey, { modelSelection: editDraft.modelSelection });
     // The merge publishes the draft before writing it, so a failed write only delays persistence to the next one.

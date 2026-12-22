@@ -4763,10 +4763,8 @@ export default function ChatView(props: ChatViewProps) {
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
-                                showMergeControl={
-                                  activeConstitutionSummary?.threadRole === "owner" ||
-                                  activeConstitutionSummary?.threadRole === "orch"
-                                }
+                                threadRole={activeConstitutionSummary?.threadRole}
+                                editedMessageAllowsMerge={queuedRunEdit.editedMessageAllowsMerge}
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}

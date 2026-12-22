@@ -1,5 +1,6 @@
 import { type StaticScreenProps, useNavigation } from "@react-navigation/native";
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
+import { messageAllowsMerge } from "@deva/client-runtime/state/thread-governance";
 import { useAtomValue } from "@effect/atom-react";
 import {
   makeQueuedRunsAtom,
@@ -206,6 +207,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           followsThreadSelection: entry.message?.followsThreadSelection === true,
           existingAttachments: entry.attachments,
           ...(entry.context ? { context: entry.context } : {}),
+          allowsMerge: messageAllowsMerge(entry.message),
         },
         makeQueuedRunsAtom({
           threadId: target.threadId,

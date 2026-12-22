@@ -2,6 +2,7 @@ import {
   resolveProviderSkillSourceKind,
   type ProviderSkillSourceKind,
 } from "@deva/client-runtime/providerSkills";
+import { MERGE_OVERRIDE_COPY } from "@deva/client-runtime/state/thread-governance";
 import type {
   EnvironmentId,
   EnvironmentMachineKind,
@@ -64,6 +65,8 @@ export type ComposerCommandItem =
       readonly command: string;
       readonly label: string;
       readonly description: string;
+      /** Set for a command that switches something on and off. */
+      readonly isOn?: boolean;
     }
   | {
       readonly id: string;
@@ -208,12 +211,13 @@ const CommandRow = memo(function CommandRow(props: {
 }) {
   const m = useMessages();
   const iconName = itemIcon(props.item, m);
+  const switchState = props.item.type === "slash-command" ? props.item.isOn : undefined;
 
   return (
     <Pressable
       accessibilityRole="button"
       onPress={props.onPress}
-      className="flex-row items-center gap-2.5 border-border px-3.5 py-2.5 active:opacity-60"
+      className="min-h-[44px] flex-row items-center gap-2.5 border-border px-3.5 py-2.5 active:opacity-60"
       style={{ borderBottomWidth: props.isLast ? 0 : StyleSheet.hairlineWidth }}
     >
       {props.item.type === "path" ? (
@@ -253,10 +257,20 @@ const CommandRow = memo(function CommandRow(props: {
         )}
       </Text>
       {props.item.description ? (
-        <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
+        <Text
+          className="min-w-0 flex-1 text-xs text-foreground-muted"
+          numberOfLines={switchState === undefined ? 1 : 2}
+        >
           {props.item.description}
         </Text>
       ) : null}
+      {switchState === undefined ? null : (
+        <View className="ms-auto rounded-sm bg-secondary px-1.5 py-0.5">
+          <Text className="text-xs font-t3-medium text-secondary-foreground">
+            {m(switchState ? MERGE_OVERRIDE_COPY.on : MERGE_OVERRIDE_COPY.off)}
+          </Text>
+        </View>
+      )}
       {props.item.type === "skill" ? (
         <View className="ms-auto flex-row items-center gap-1.5">
           {props.item.skill.templateLocked === true ? (

@@ -9,6 +9,7 @@ import {
   type ComposerContextRecord,
   type OrchestrationMessageContext,
 } from "@deva/contracts";
+import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance";
 import { appAtomRegistry } from "./atom-registry";
 import {
   beginQueuedRunEdit,
@@ -141,14 +142,19 @@ describe("beginQueuedRunEdit", () => {
     const runs = Atom.make<ReadonlyArray<{ readonly id: RunId; readonly status: string }> | null>([
       { id: runId, status: "queued" },
     ]);
+    const armed = mergeOverrideArmed(threadKey);
+    appAtomRegistry.set(armed, true);
     beginQueuedRunEdit(threadKey, edit([]), runs);
     setComposerDraftText(queuedEditDraftKey(threadKey, runId), "revised");
+    expect(appAtomRegistry.get(armed)).toBe(true);
 
     appAtomRegistry.set(runs, [{ id: runId, status: "running" }]);
     await flushComposerDrafts();
 
     expect(getQueuedRunEdit(threadKey)).toBeNull();
     expect(getComposerDraftSnapshot(threadKey).text).toBe("revised");
+    // The recovered text is not the message the user allowed to merge.
+    expect(appAtomRegistry.get(armed)).toBe(false);
     expect(getComposerDraftSnapshot(queuedEditDraftKey(threadKey, runId)).text).toBe("");
     expect(appAtomRegistry.get(threadComposerErrorsAtom)[threadKey]?.message).toBe(
       "That message already started. Your edit is back in the composer.",
@@ -162,6 +168,7 @@ describe("beginQueuedRunEdit", () => {
       { id: runId, status: "queued" },
     ]);
     setComposerDraftText(threadKey, "other work");
+    appAtomRegistry.set(mergeOverrideArmed(threadKey), true);
     beginQueuedRunEdit(threadKey, edit([]), runs);
     setComposerDraftText(queuedEditDraftKey(threadKey, runId), "changed");
 
@@ -169,6 +176,7 @@ describe("beginQueuedRunEdit", () => {
 
     expect(getQueuedRunEdit(threadKey)).toBeNull();
     expect(getComposerDraftSnapshot(threadKey).text).toBe("other work");
+    expect(appAtomRegistry.get(mergeOverrideArmed(threadKey))).toBe(true);
     expect(appAtomRegistry.get(threadComposerErrorsAtom)[threadKey]?.message).toBe(
       "That message already started, so the edit was discarded.",
     );

@@ -1,9 +1,12 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environment";
 import {
+  NodeId,
   NonNegativeInt,
   ORCHESTRATION_V2_WS_METHODS,
+  RuntimeRequestId,
   ThreadId,
+  TurnItemId,
   WS_METHODS,
   type OrchestrationV2ThreadLaunchInput,
 } from "@deva/contracts";
@@ -32,6 +35,7 @@ import {
   answerRpc,
   dispatchedCommands,
   installFakeEnvironment,
+  publishThread,
   rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
@@ -519,12 +523,40 @@ it.each(["toggle", "prefix"])(
     await router.load();
     await using _app = await render(<AppRoot router={router} />, { router: false });
     const editor = page.getByTestId("composer-editor");
-    const armed = page.getByRole("button", { name: "Merge allowed (this turn)" });
+    const armed = page.getByText("Merge allowed for this turn", { exact: true });
+    const mergeOption = page.getByRole("option", { name: /Allow merge for this turn/ });
+    const turnOff = page.getByRole("button", { name: "Turn off: Allow merge for this turn" });
     const messages = () =>
       dispatchedCommands().filter((command) => command.type === "message.dispatch");
     await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
     if (source === "toggle") {
-      await page.getByRole("button", { name: "Allow merge" }).click();
+      await expect.element(armed).not.toBeInTheDocument();
+      await expect
+        .element(page.getByRole("button", { name: /allow merge/i }))
+        .not.toBeInTheDocument();
+      const toggleFromMenu = async (state: "On" | "Off") => {
+        await userEvent.click(editor);
+        await insertText("/allow-merge");
+        await expect.element(mergeOption.getByText(state, { exact: true })).toBeVisible();
+        await mergeOption.click();
+        await expect.element(mergeOption).not.toBeInTheDocument();
+      };
+      await toggleFromMenu("Off");
+      await expect.element(armed).toBeVisible();
+      await toggleFromMenu("On");
+      await expect.element(armed).not.toBeInTheDocument();
+      await toggleFromMenu("Off");
+      await turnOff.click();
+      await expect.element(armed).not.toBeInTheDocument();
+      await expect.element(editor).toHaveFocus();
+      // Enter picks the open menu's item, so a bare command while the switch is on turns it off.
+      await toggleFromMenu("Off");
+      await insertText("/allow-merge");
+      await expect.element(mergeOption).toBeVisible();
+      await userEvent.keyboard("{Enter}");
+      await expect.element(armed).not.toBeInTheDocument();
+      expect(messages()).toHaveLength(0);
+      await toggleFromMenu("Off");
       await expect.element(armed).toBeVisible();
       await router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
       await expect.element(page.getByText(`Answer 0 for ${other.id}.`)).toBeVisible();
@@ -548,6 +580,137 @@ it.each(["toggle", "prefix"])(
     await userEvent.keyboard("Next turn{Enter}");
     await vi.waitFor(() => expect(messages()[2]?.text).toBe("Next turn"));
     expect(messages()[2]?.allowMergeOverride).toBeUndefined();
+    if (source === "toggle") {
+      useComposerDraftStore
+        .getState()
+        .setAllowMergeOverride(scopeThreadRef(ENVIRONMENT_ID, thread.id), true);
+      await userEvent.click(editor);
+      await insertText("Do not merge");
+      await turnOff.click();
+      await userEvent.keyboard("{Enter}");
+      await vi.waitFor(() => expect(messages()[3]?.text).toBe("Do not merge"));
+      expect(messages()[3]?.allowMergeOverride).toBeUndefined();
+    }
+  },
+);
+
+it.each([false, true])(
+  "an edit of a queued message shows only that message's merge permission: %s",
+  async (granted) => {
+    const history = threadWithHistory(`merge-edit-${granted}`, 2);
+    const queued = history.runs[1]!;
+    const thread = {
+      ...history,
+      runs: [
+        history.runs[0]!,
+        { ...queued, status: "queued" as const, startedAt: null, completedAt: null },
+      ],
+      items: history.items.filter((item) => item.runId !== queued.id),
+      messages: [
+        {
+          id: queued.userMessageId,
+          threadId: history.id,
+          runId: queued.id,
+          nodeId: null,
+          role: "user" as const,
+          text: "Queued text",
+          attachments: [],
+          streaming: false,
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+          createdAt: queued.requestedAt,
+          updatedAt: queued.requestedAt,
+          ...(granted
+            ? {
+                envelope: {
+                  origin: "human" as const,
+                  channel: "web" as const,
+                  mergeOverride: "turn" as const,
+                },
+              }
+            : {}),
+        },
+      ],
+    };
+    using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+    useComposerDraftStore.getState().setAllowMergeOverride(threadRef, true);
+    const chip = page.getByText("Merge allowed for this turn", { exact: true });
+    const turnOff = page.getByRole("button", { name: "Turn off: Allow merge for this turn" });
+    await expect.element(turnOff).toBeVisible();
+
+    await page.getByRole("button", { name: "Edit queued message" }).click();
+    await expect.element(page.getByTestId("composer-editor")).toHaveTextContent("Queued text");
+    await expect.element(turnOff).not.toBeInTheDocument();
+    if (granted) await expect.element(chip).toBeVisible();
+    else await expect.element(chip).not.toBeInTheDocument();
+
+    // A question takes the composer, and its answer does not carry the message's permission.
+    const requestId = RuntimeRequestId.make("question");
+    publishThread({
+      ...thread,
+      runtimeRequests: [
+        {
+          id: requestId,
+          nodeId: NodeId.make("question"),
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: queued.requestedAt,
+          resolvedAt: null,
+        },
+      ],
+      items: [
+        ...thread.items,
+        {
+          id: TurnItemId.make("question"),
+          threadId: thread.id,
+          runId: null,
+          nodeId: NodeId.make("question"),
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 9,
+          status: "completed",
+          title: null,
+          startedAt: queued.requestedAt,
+          completedAt: queued.requestedAt,
+          updatedAt: queued.requestedAt,
+          type: "user_input_request",
+          requestId,
+          questions: [
+            {
+              id: "language",
+              header: "Language",
+              question: "Which language?",
+              options: [{ label: "TypeScript", description: "Use the existing code" }],
+              multiSelect: false,
+            },
+          ],
+        },
+      ],
+    });
+    await expect.element(page.getByText("Which language?").first()).toBeVisible();
+    await expect.element(chip).not.toBeInTheDocument();
+    publishThread(thread);
+    await expect.element(page.getByText("Which language?")).not.toBeInTheDocument();
+    if (granted) await expect.element(chip).toBeVisible();
+    await expect.element(turnOff).not.toBeInTheDocument();
+
+    await page.getByRole("button", { name: "Cancel editing queued message" }).click();
+    await expect.element(turnOff).toBeVisible();
   },
 );
 
@@ -700,7 +863,14 @@ it("/side sends the draft's attachments and context, and keeps them when it does
     await expect.element(sideChatTabs).toHaveLength(openTabs);
   };
 
+  // The switch belongs to this thread, so a message to a side chat leaves it on.
+  useComposerDraftStore
+    .getState()
+    .setAllowMergeOverride(scopeThreadRef(ENVIRONMENT_ID, thread.id), true);
+  const mergeChip = page.getByText("Merge allowed for this turn", { exact: true });
+  await expect.element(mergeChip).toBeVisible();
   await sendImageToSideChat();
+  await expect.element(mergeChip).toBeVisible();
   await sentMessage(
     {
       text: "what is this?",
@@ -955,6 +1125,14 @@ it("shows and accepts a suggested prompt on touch-only iPad and collapsed phone 
   await expect
     .element(page.getByRole("button", { name: "Expand composer" }))
     .toHaveTextContent("Check the touch composer tests");
+  // Turning off a merge removes the pressed button, so the collapsed prompt takes the focus.
+  useComposerDraftStore
+    .getState()
+    .setAllowMergeOverride(scopeThreadRef(ENVIRONMENT_ID, thread.id), true);
+  const turnOff = page.getByRole("button", { name: "Turn off: Allow merge for this turn" });
+  await turnOff.click();
+  await expect.element(turnOff).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Expand composer" })).toHaveFocus();
   await page.getByRole("button", { name: "Expand composer" }).click();
   await page.getByRole("button", { name: "Use suggested prompt" }).click();
   const editor = page.getByTestId("composer-editor");
