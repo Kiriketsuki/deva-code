@@ -174,7 +174,7 @@ export function ThreadConstitutionDrawer({
   const roleChanging = isRoleSelectionChanged(serverBase, draft);
 
   const fetchTargetKey = `${threadKey}:${shellRevision ?? "none"}`;
-  const loadFallbackError = gt`Could not load thread constitution.`;
+  const loadFallbackError = gt`Could not load the Constitution.`;
   const loading =
     open &&
     cachedConstitution === null &&
@@ -298,7 +298,7 @@ export function ThreadConstitutionDrawer({
     if (isAtomCommandInterrupted(result)) return null;
     const error = squashAtomCommandFailure(result);
     if (isThreadConstitutionRevisionConflictError(error)) setConflict(error);
-    else setSaveError(errorMessage(error, gt`Could not save thread constitution.`));
+    else setSaveError(errorMessage(error, gt`Could not save the Constitution.`));
     return null;
   };
 
@@ -366,12 +366,12 @@ export function ThreadConstitutionDrawer({
       <SheetPopup side="right" size="lg" onKeyDown={handleKeyDown}>
         <SheetHeader>
           <SheetTitle>
-            <T>Thread constitution</T>
+            <T>Constitution</T>
           </SheetTitle>
           <SheetDescription>
             <T>
-              Enforced authority, the role prompt snapshot, and persistent THREAD.md directives.
-              Saved updates apply on the next turn.
+              The saved role, Instructions (THREAD.md) and rules for this thread. Saved updates
+              apply on the next turn.
             </T>
           </SheetDescription>
           <div className="mt-1 flex flex-wrap items-center gap-1.5" data-constitution-status-strip>
@@ -415,8 +415,8 @@ export function ThreadConstitutionDrawer({
                   </AlertTitle>
                   <AlertDescription>
                     <T>
-                      You do not have permission to edit this thread&apos;s role or THREAD.md
-                      directives.
+                      You do not have permission to edit this thread&apos;s role or Instructions
+                      (THREAD.md).
                     </T>
                   </AlertDescription>
                 </Alert>
@@ -426,7 +426,7 @@ export function ThreadConstitutionDrawer({
                 <Alert variant="error" size="compact">
                   <ShieldAlertIcon aria-hidden />
                   <AlertTitle>
-                    <T>Failed to load constitution</T>
+                    <T>Failed to load Constitution</T>
                   </AlertTitle>
                   <AlertDescription>{loadError}</AlertDescription>
                   <AlertAction>
@@ -451,7 +451,7 @@ export function ThreadConstitutionDrawer({
                   </AlertTitle>
                   <AlertDescription>
                     <T>
-                      This constitution changed on the server (revision{" "}
+                      This Constitution changed on the server (revision{" "}
                       <Var>{conflict.actualRevision}</Var> vs your revision{" "}
                       <Var>{conflict.expectedRevision}</Var>). Reload the latest version before
                       saving.
@@ -475,7 +475,7 @@ export function ThreadConstitutionDrawer({
                 <Alert variant="error" size="compact">
                   <ShieldAlertIcon aria-hidden />
                   <AlertTitle>
-                    <T>Failed to save constitution</T>
+                    <T>Failed to save Constitution</T>
                   </AlertTitle>
                   <AlertDescription>{saveError}</AlertDescription>
                 </Alert>
@@ -489,10 +489,10 @@ export function ThreadConstitutionDrawer({
                   </AlertTitle>
                   <AlertDescription>
                     <T>
-                      The rendered constitution exceeds{" "}
+                      The rendered Constitution exceeds{" "}
                       <Var>{THREAD_CONSTITUTION_HARD_MAX_BYTES}</Var> UTF-8 bytes. Deva Code
-                      truncates the role prompt and THREAD.md before delivery. The locked authority
-                      header is never truncated.
+                      truncates the role prompt and Instructions (THREAD.md) before delivery. The
+                      locked authority header is never truncated.
                     </T>
                   </AlertDescription>
                 </Alert>
@@ -506,8 +506,8 @@ export function ThreadConstitutionDrawer({
                     <T>
                       Above <Var>{THREAD_CONSTITUTION_SOFT_WARN_BYTES}</Var> UTF-8 bytes (Codex
                       single-section target:{" "}
-                      <Var>{THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES}</Var> bytes). Long
-                      constitutions are split across sections.
+                      <Var>{THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES}</Var> bytes). A long
+                      Constitution is split across sections.
                     </T>
                   </AlertDescription>
                 </Alert>
@@ -516,7 +516,7 @@ export function ThreadConstitutionDrawer({
               {loading ? (
                 <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
                   <Spinner />
-                  <T>Loading constitution…</T>
+                  <T>Loading Constitution…</T>
                 </div>
               ) : (
                 <>
@@ -636,10 +636,10 @@ export function ThreadConstitutionDrawer({
                   <section className="flex flex-col gap-2">
                     <div className="flex items-center justify-between gap-2">
                       <Label htmlFor="thread-constitution-doc">
-                        <T>THREAD.md directives</T>
+                        <T>Instructions (THREAD.md)</T>
                       </Label>
                       <ToggleGroup
-                        aria-label={gt`THREAD.md view mode`}
+                        aria-label={gt`Instructions (THREAD.md) view mode`}
                         variant="segmented"
                         value={[editorMode]}
                         onValueChange={(next) => {
@@ -659,11 +659,11 @@ export function ThreadConstitutionDrawer({
                     {editorMode === "write" ? (
                       <textarea
                         id="thread-constitution-doc"
-                        aria-label={gt`THREAD.md directives`}
+                        aria-label={gt`Instructions (THREAD.md)`}
                         rows={12}
                         value={draft.threadDoc}
                         disabled={!canEdit || saving}
-                        placeholder={gt`Write persistent Markdown instructions, constraints, or conventions for this thread…`}
+                        placeholder={gt`Write Markdown instructions, constraints, or conventions for this thread…`}
                         className="min-h-56 w-full resize-y rounded-lg border border-input bg-background px-3 py-2 font-mono text-sm leading-relaxed text-foreground outline-none placeholder:text-placeholder focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-64 dark:bg-input/32"
                         onChange={(event) => setDraft({ ...draft, threadDoc: event.target.value })}
                       />
@@ -674,7 +674,7 @@ export function ThreadConstitutionDrawer({
                       >
                         {draft.threadDoc.trim().length === 0 ? (
                           <p className="text-xs text-muted-foreground">
-                            <T>No THREAD.md directives yet.</T>
+                            <T>No Instructions (THREAD.md) yet.</T>
                           </p>
                         ) : (
                           <ChatMarkdown

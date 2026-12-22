@@ -222,11 +222,31 @@ describe("Thread constitution UI", () => {
     const onClick = vi.fn();
     await using screen = await render(<ThreadConstitutionBadge summary={null} onClick={onClick} />);
 
-    const emptyTrigger = screen.getByRole("button", { name: "Thread constitution" });
-    await expect.element(emptyTrigger).toHaveTextContent("Constitution");
+    const emptyTrigger = screen.getByRole("button", { name: "Constitution", exact: true });
+    await expect.element(emptyTrigger.getByText("Constitution", { exact: true })).toBeVisible();
     expect(screen.container.querySelector("[data-constitution-doc-indicator]")).toBeNull();
     await emptyTrigger.click();
     expect(onClick).toHaveBeenCalledTimes(1);
+
+    // A document without a role keeps the page name on the pill.
+    await screen.rerender(
+      <ThreadConstitutionBadge
+        summary={{
+          threadRole: "none",
+          revision: NonNegativeInt.make(2),
+          promptRevision: NonNegativeInt.make(0),
+          hasThreadDoc: true,
+        }}
+        onClick={onClick}
+      />,
+    );
+
+    const docTrigger = screen.getByRole("button", { name: "Constitution", exact: true });
+    await expect.element(docTrigger.getByText("Constitution", { exact: true })).toBeVisible();
+    await expect
+      .element(docTrigger.getByText("THREAD.md", { exact: true }))
+      .not.toBeInTheDocument();
+    expect(screen.container.querySelector("[data-constitution-doc-indicator]")).not.toBeNull();
 
     await screen.rerender(
       <ThreadConstitutionBadge
@@ -242,10 +262,17 @@ describe("Thread constitution UI", () => {
     );
 
     const activeTrigger = screen.getByRole("button", {
-      name: "Thread constitution: Security Auditor",
+      name: "Constitution: Security Auditor",
+      exact: true,
     });
-    await expect.element(activeTrigger).toHaveTextContent("Security Auditor");
+    // The page name stays on the pill. The role shows beside it as context.
+    await expect.element(activeTrigger.getByText("Constitution", { exact: true })).toBeVisible();
+    await expect
+      .element(activeTrigger.getByText("Security Auditor", { exact: true }))
+      .toBeVisible();
     expect(screen.container.querySelector("[data-constitution-doc-indicator]")).not.toBeNull();
+    await activeTrigger.click();
+    expect(onClick).toHaveBeenCalledTimes(2);
 
     // A cached summary names only the custom role id. The badge resolves the name from settings.
     await screen.rerender(
@@ -261,9 +288,13 @@ describe("Thread constitution UI", () => {
         onClick={onClick}
       />,
     );
-    await expect
-      .element(screen.getByRole("button", { name: "Thread constitution: Release Orch" }))
-      .toBeVisible();
+    const customTrigger = screen.getByRole("button", {
+      name: "Constitution: Release Orch",
+      exact: true,
+    });
+    await expect.element(customTrigger).toBeVisible();
+    await expect.element(customTrigger.getByText("Constitution", { exact: true })).toBeVisible();
+    await expect.element(customTrigger.getByText("Release Orch", { exact: true })).toBeVisible();
   });
 
   it("edits THREAD.md and standing authority, toggles preview, saves with expectedRevision, and updates revision", async () => {
@@ -288,10 +319,13 @@ describe("Thread constitution UI", () => {
 
     await using _screen = await renderDrawer(env);
 
+    await expect
+      .element(page.getByRole("dialog", { name: "Constitution", exact: true }))
+      .toBeVisible();
     await expect.element(page.getByText("rev 1")).toBeVisible();
     await expect.element(page.getByText("Saved", { exact: true })).toBeVisible();
 
-    const editor = page.getByRole("textbox", { name: "THREAD.md directives" });
+    const editor = page.getByRole("textbox", { name: "Instructions (THREAD.md)" });
     await expect.element(editor).toHaveValue("Write tests first.");
 
     await page.getByRole("button", { name: "Act on routine and log" }).click();
@@ -330,7 +364,16 @@ describe("Thread constitution UI", () => {
 
     await using _screen = await renderDrawer(env);
 
-    const editor = page.getByRole("textbox", { name: "THREAD.md directives" });
+    const editor = page.getByRole("textbox", { name: "Instructions (THREAD.md)" });
+    await expect
+      .element(editor)
+      .toHaveAttribute(
+        "placeholder",
+        "Write Markdown instructions, constraints, or conventions for this thread…",
+      );
+    await page.getByRole("button", { name: "Preview" }).click();
+    await expect.element(page.getByText("No Instructions (THREAD.md) yet.")).toBeVisible();
+    await page.getByRole("button", { name: "Edit" }).click();
     await editor.fill("a".repeat(3_400));
     await expect.element(page.getByText("Approaching single-section size target")).toBeVisible();
 
@@ -370,7 +413,7 @@ describe("Thread constitution UI", () => {
 
     await using _screen = await renderDrawer(env);
 
-    const editor = page.getByRole("textbox", { name: "THREAD.md directives" });
+    const editor = page.getByRole("textbox", { name: "Instructions (THREAD.md)" });
     await editor.fill("Stale local edit");
     await page.getByRole("button", { name: "Save" }).click();
 
@@ -393,7 +436,14 @@ describe("Thread constitution UI", () => {
 
     await expect.element(page.getByText("Read-only access")).toBeVisible();
     await expect
-      .element(page.getByRole("textbox", { name: "THREAD.md directives" }))
+      .element(
+        page.getByText(
+          "You do not have permission to edit this thread's role or Instructions (THREAD.md).",
+        ),
+      )
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "Instructions (THREAD.md)" }))
       .toBeDisabled();
     await expect
       .element(page.getByRole("button", { name: "Autonomous within scope" }))

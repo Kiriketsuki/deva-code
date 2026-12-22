@@ -95,9 +95,9 @@ export function ThreadDetailsPersistentPrompt({
     preview.revision,
   ]);
 
-  const title = gt`Persistent prompt`;
+  const title = gt`Constitution`;
   const headingId = "thread-details-persistent-prompt-heading";
-  const openLabel = canEdit ? gt`Edit persistent prompt` : gt`View persistent prompt`;
+  const openLabel = canEdit ? gt`Edit Constitution` : gt`View Constitution`;
   const roleName = preview.hasRole
     ? resolveThreadRoleLabel(
         preview.role,
@@ -107,6 +107,10 @@ export function ThreadDetailsPersistentPrompt({
     : undefined;
   const labels = [roleName, templateName, preview.hasDoc ? THREAD_DOC_FILENAME : undefined];
   const empty = !preview.isConfigured && !preview.needsHydration && !templateName;
+  const fallbackPreview =
+    preview.source === "promptSnapshot"
+      ? gt`Role prompt: ${{ text: preview.previewText }}`
+      : preview.previewText;
 
   if (empty || compact) {
     return (
@@ -125,9 +129,9 @@ export function ThreadDetailsPersistentPrompt({
           <span className="min-w-0 truncate">
             {empty
               ? canEdit
-                ? gt`Add persistent prompt`
-                : gt`No persistent prompt`
-              : labels.filter(Boolean).join(" · ") || preview.previewText || title}
+                ? gt`Add Constitution`
+                : gt`No Constitution`
+              : labels.filter(Boolean).join(" · ") || fallbackPreview || title}
           </span>
         </ThreadDetailsControl>
       </ThreadDetailsSection>
@@ -147,7 +151,7 @@ export function ThreadDetailsPersistentPrompt({
               size="micro"
               variant="ghost-muted"
               aria-expanded={expanded}
-              aria-label={expanded ? gt`Collapse persistent prompt` : gt`Expand persistent prompt`}
+              aria-label={expanded ? gt`Collapse Constitution` : gt`Expand Constitution`}
               onClick={toggle}
             >
               <ChevronDownIcon aria-hidden className={expanded ? "rotate-180" : undefined} />
@@ -188,10 +192,14 @@ export function ThreadDetailsPersistentPrompt({
             </Badge>
           ) : null}
         </div>
+        {/* An empty THREAD.md falls back to the saved role prompt, so the preview names it. */}
+        {!preview.needsHydration && preview.source === "promptSnapshot" ? (
+          <span className="font-medium text-foreground">{gt`Role prompt`}</span>
+        ) : null}
         {preview.needsHydration ? (
           failedRequest === requestKey ? (
             <div role="alert">
-              {gt`Could not load persistent prompt.`}{" "}
+              {gt`Could not load the Constitution.`}{" "}
               <Button
                 variant="ghost"
                 size="micro"
@@ -244,7 +252,7 @@ export function ThreadDetailsPersistentPrompt({
             size="micro"
             disabled={!onOpenConstitution}
             onClick={onOpenConstitution}
-          >{gt`Add THREAD.md`}</Button>
+          >{gt`Add Instructions (THREAD.md)`}</Button>
         ) : null}
       </div>
     </ThreadDetailsSection>
