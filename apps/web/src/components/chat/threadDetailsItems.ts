@@ -16,7 +16,7 @@ export const THREAD_DETAILS_ITEMS = [
     label: msg({ context: "thread details item: version control changes" })`Changes`,
     defaultVisible: true,
   },
-  { id: "persistentPrompt", label: msg("Persistent prompt"), defaultVisible: true },
+  { id: "persistentPrompt", label: msg("Constitution"), defaultVisible: true },
   {
     id: "servers",
     label: msg({ context: "thread details item: running dev servers" })`Servers`,
@@ -99,7 +99,7 @@ export const THREAD_DETAILS_BLOCKS = [
   { id: "branch", group: "versionControl", label: msg("Branch and pull request") },
   { id: "git", group: "versionControl", label: msg("Git actions") },
   { id: "repositories", group: "versionControl", label: msg("Repositories") },
-  { id: "persistentPrompt", label: msg("Persistent prompt"), group: null },
+  { id: "persistentPrompt", label: msg("Constitution"), group: null },
   {
     id: "servers",
     group: null,

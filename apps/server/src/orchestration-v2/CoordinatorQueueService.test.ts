@@ -536,6 +536,34 @@ it.effect("deduplicates open waits and resolves idempotently via onExternalEvent
   }).pipe(Effect.provide(makeHarnessLayer())),
 );
 
+it.effect("sends no wake to an owner that resolves its own wait", () =>
+  Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const recorder = yield* SentCallsRecorder;
+    const owner = ThreadId.make("thread-owner-1");
+    const add = (targetKey: string) =>
+      service.addWait({ threadId: owner, label: targetKey, kind: "thread", targetKey });
+    const own = yield* add("thread-own");
+    const asked = yield* add("thread-asked");
+    const other = yield* add("thread-other");
+
+    const byOwner = yield* service.resolveWait({ id: own.id, resolvedByThreadId: owner });
+    assert.strictEqual(byOwner.wait.wakeStatus, "skipped");
+    const askedByOwner = yield* service.resolveWait({
+      id: asked.id,
+      resolvedByThreadId: owner,
+      wakeOwner: true,
+    });
+    assert.strictEqual(askedByOwner.wait.wakeStatus, "sent");
+    const byOther = yield* service.resolveWait({
+      id: other.id,
+      resolvedByThreadId: ThreadId.make("thread-someone-else"),
+    });
+    assert.strictEqual(byOther.wait.wakeStatus, "sent");
+    assert.strictEqual((yield* recorder.getCalls).length, 2);
+  }).pipe(Effect.provide(makeHarnessLayer())),
+);
+
 it.effect("streams snapshot updates on mutations via subscribe", () =>
   Effect.gen(function* () {
     const service = yield* CoordinatorQueueService.CoordinatorQueueService;
