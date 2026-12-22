@@ -30,6 +30,11 @@ import {
   ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   RunId,
+  OWNER_SCOPE_PATH_MAX_LENGTH,
+  OWNER_SCOPE_PATHS_MAX_ITEMS,
+  OWNER_SCOPE_TARGET_MAX_LENGTH,
+  THREAD_STAKEHOLDERS_MAX_ITEMS,
+  ThreadConstitutionInput,
   ThreadId,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ShellSnapshot,
@@ -2243,5 +2248,195 @@ describe("composerDraftStore constitution", () => {
 
     store.setDraftThreadContext(draftId, { constitution: null });
     expect(useComposerDraftStore.getState().getDraftSession(draftId)?.constitution).toBeUndefined();
+  });
+
+  const ownerA = ThreadId.make("owner-synthetic-a");
+  const ownerB = ThreadId.make("owner-synthetic-b");
+  // Each row is [start, edit]. A nested edit changes one nested value only.
+  const fieldEdits = {
+    standingAuthority: ["ask-first", "act-and-log"],
+    threadRole: ["owner", "orch"],
+    pairedOwnerThreadId: [ownerA, ownerB],
+    customRoleId: ["synthetic-role-a", "synthetic-role-b"],
+    ownerScope: [
+      { kind: "repo", target: "acme/web", paths: ["apps/web"] },
+      { kind: "repo", target: "acme/web", paths: ["apps/web", "docs"] },
+    ],
+    stakeholders: [
+      [{ ownerThreadId: ownerA, orchMergeMode: "report_to_owner" }],
+      [{ ownerThreadId: ownerA, orchMergeMode: "autonomous" }],
+    ],
+    mainMergeGrant: [
+      { preset: "standard", maxChangedLines: 200, requireReviewApproval: false },
+      { preset: "standard", maxChangedLines: 300, requireReviewApproval: false },
+    ],
+    promptSnapshot: ["Synthetic prompt A", "Synthetic prompt B"],
+    threadDoc: ["Synthetic doc A", "Synthetic doc B"],
+  } satisfies {
+    readonly [K in keyof ThreadConstitutionInput]-?: readonly [
+      NonNullable<ThreadConstitutionInput[K]>,
+      NonNullable<ThreadConstitutionInput[K]>,
+    ];
+  };
+  const fullInput = Object.fromEntries(
+    Object.entries(fieldEdits).map(([field, [start]]) => [field, start]),
+  ) as ThreadConstitutionInput;
+  const constitutionOf = () =>
+    useComposerDraftStore.getState().getDraftSession(draftId)?.constitution;
+
+  it("has an edit row for every ThreadConstitutionInput field", () => {
+    expect(Object.keys(fieldEdits).toSorted()).toEqual(
+      Object.keys(ThreadConstitutionInput.fields).toSorted(),
+    );
+  });
+
+  it.each<readonly [string, ThreadConstitutionInput]>([
+    ...Object.entries(fieldEdits).map(
+      ([field, [, edit]]) => [field, { ...fullInput, [field]: edit }] as const,
+    ),
+    ["a cleared ownerScope", { ...fullInput, ownerScope: null }],
+    ["a cleared mainMergeGrant", { ...fullInput, mainMergeGrant: null }],
+  ])("keeps a draft edit of only %s", (_name, edit) => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store.setDraftThreadContext(draftId, { constitution: fullInput });
+    store.setDraftThreadContext(draftId, { constitution: edit });
+    expect(constitutionOf()).toEqual(edit);
+  });
+
+  it("ignores a structural copy, keeps an omitted option, drops an omitted field and clears on null", () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store.setDraftThreadContext(draftId, { constitution: fullInput });
+    const before = useComposerDraftStore.getState();
+    store.setDraftThreadContext(draftId, { constitution: structuredClone(fullInput) });
+    expect(useComposerDraftStore.getState()).toBe(before);
+
+    store.setDraftThreadContext(draftId, { branch: "feature/other" });
+    expect(constitutionOf()).toEqual(fullInput);
+
+    const { ownerScope: _omitted, ...withoutScope } = fullInput;
+    store.setDraftThreadContext(draftId, { constitution: withoutScope });
+    expect(constitutionOf()).toEqual(withoutScope);
+
+    store.setDraftThreadContext(draftId, { constitution: null });
+    expect(constitutionOf()).toBeUndefined();
+  });
+
+  it("keeps an isolated edit through the logical project draft update and after a reload", () => {
+    const store = useComposerDraftStore.getState();
+    const setConstitution = (constitution: ThreadConstitutionInput) =>
+      store.setLogicalProjectDraftThreadId("logical-constitution", projectRef, draftId, {
+        threadId,
+        constitution,
+      });
+    setConstitution(fullInput);
+    const before = useComposerDraftStore.getState();
+    setConstitution(structuredClone(fullInput));
+    expect(useComposerDraftStore.getState()).toBe(before);
+
+    const edit = { ...fullInput, stakeholders: fieldEdits.stakeholders[1] };
+    setConstitution(edit);
+    expect(constitutionOf()).toEqual(edit);
+    const merge = useComposerDraftStore.persist.getOptions().merge!;
+    const reloaded = merge(
+      JSON.parse(
+        JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+      ),
+      useComposerDraftStore.getInitialState(),
+    );
+    expect(reloaded.draftThreadsByThreadKey[draftId]?.constitution).toEqual(edit);
+  });
+
+  const reloadedConstitution = () =>
+    useComposerDraftStore.persist.getOptions().merge!(
+      JSON.parse(
+        JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+      ),
+      useComposerDraftStore.getInitialState(),
+    ).draftThreadsByThreadKey[draftId]?.constitution;
+  const setters = {
+    setDraftThreadContext: (constitution: ThreadConstitutionInput | null) =>
+      useComposerDraftStore.getState().setDraftThreadContext(draftId, { constitution }),
+    setLogicalProjectDraftThreadId: (constitution: ThreadConstitutionInput | null) =>
+      useComposerDraftStore
+        .getState()
+        .setLogicalProjectDraftThreadId("logical-constitution", projectRef, draftId, {
+          threadId,
+          constitution,
+        }),
+  };
+  const list = <T>(count: number, make: (index: number) => T) =>
+    Array.from({ length: count }, (_, index) => make(index));
+  const ownerScope = (target: string, paths?: ReadonlyArray<string>) => ({
+    threadRole: "owner" as const,
+    ownerScope: { kind: "repo" as const, target, ...(paths ? { paths } : {}) },
+  });
+  const stakeholders = (count: number) => ({
+    threadRole: "orch" as const,
+    stakeholders: list(count, (index) => ({
+      ownerThreadId: ThreadId.make(`owner-synthetic-${index}`),
+      orchMergeMode: "report_to_owner" as const,
+    })),
+  });
+  // Each row is [limit, the value at the limit, its invalid neighbor].
+  const limitRows: ReadonlyArray<
+    readonly [string, ThreadConstitutionInput, ThreadConstitutionInput]
+  > = [
+    [
+      "target length",
+      ownerScope("t".repeat(OWNER_SCOPE_TARGET_MAX_LENGTH)),
+      ownerScope("t".repeat(OWNER_SCOPE_TARGET_MAX_LENGTH + 1)),
+    ],
+    [
+      "path length",
+      ownerScope("acme/web", ["p".repeat(OWNER_SCOPE_PATH_MAX_LENGTH)]),
+      ownerScope("acme/web", ["p".repeat(OWNER_SCOPE_PATH_MAX_LENGTH + 1)]),
+    ],
+    [
+      "path count",
+      ownerScope(
+        "acme/web",
+        list(OWNER_SCOPE_PATHS_MAX_ITEMS, (index) => `path-${index}`),
+      ),
+      ownerScope(
+        "acme/web",
+        list(OWNER_SCOPE_PATHS_MAX_ITEMS + 1, (index) => `path-${index}`),
+      ),
+    ],
+    [
+      "stakeholder count",
+      stakeholders(THREAD_STAKEHOLDERS_MAX_ITEMS),
+      stakeholders(THREAD_STAKEHOLDERS_MAX_ITEMS + 1),
+    ],
+  ];
+
+  describe.each(Object.entries(setters))("through %s", (_setter, setConstitution) => {
+    beforeEach(() => {
+      useComposerDraftStore.getState().setProjectDraftThreadId(projectRef, draftId, { threadId });
+    });
+
+    it.each(limitRows)(
+      "keeps the last valid input over a %s past its limit, also after a reload",
+      (_limit, atLimit, pastLimit) => {
+        setConstitution(atLimit);
+        expect(reloadedConstitution()).toEqual(atLimit);
+
+        setConstitution(pastLimit);
+        expect(constitutionOf()).toEqual(atLimit);
+        expect(reloadedConstitution()).toEqual(atLimit);
+      },
+    );
+
+    it("keeps the role over an invalid scope edit, and a clear still applies", () => {
+      setConstitution({ threadRole: "owner" });
+      setConstitution(ownerScope("t".repeat(OWNER_SCOPE_TARGET_MAX_LENGTH + 1)));
+      expect(reloadedConstitution()).toEqual({ threadRole: "owner" });
+
+      setConstitution({ threadRole: "owner", ownerScope: null });
+      expect(reloadedConstitution()).toEqual({ threadRole: "owner", ownerScope: null });
+      setConstitution(null);
+      expect(constitutionOf()).toBeUndefined();
+    });
   });
 });

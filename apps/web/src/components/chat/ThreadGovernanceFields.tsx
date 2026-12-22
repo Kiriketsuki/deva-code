@@ -1,5 +1,9 @@
 import {
+  OWNER_SCOPE_PATH_MAX_LENGTH,
+  OWNER_SCOPE_PATHS_MAX_ITEMS,
+  OWNER_SCOPE_TARGET_MAX_LENGTH,
   resolveStrictestOrchMergeMode,
+  THREAD_STAKEHOLDERS_MAX_ITEMS,
   ThreadId,
   type GovernanceRoleId,
   type OrchMergeMode,
@@ -7,9 +11,9 @@ import {
   type OwnerScopeKind,
   type StakeholderEdge,
 } from "@deva/contracts";
-import { msg, T, useGT, useMessages, type Msg } from "gt-react";
+import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
 import { PlusIcon, Trash2Icon } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -29,6 +33,10 @@ const ORCH_MERGE_MODE_COPY: Readonly<Record<OrchMergeMode, string | Msg>> = {
 };
 
 const OWNER_SCOPE_KINDS: ReadonlyArray<OwnerScopeKind> = ["product", "repo", "subproduct"];
+
+const TARGET_TOO_LONG = msg`The target can have at most ${{ max: OWNER_SCOPE_TARGET_MAX_LENGTH }} characters.`;
+const TOO_MANY_PATHS = msg`Owner scope can have at most ${{ max: OWNER_SCOPE_PATHS_MAX_ITEMS }} paths.`;
+const PATH_TOO_LONG = msg`Each path can have at most ${{ max: OWNER_SCOPE_PATH_MAX_LENGTH }} characters.`;
 const ORCH_MERGE_MODES: ReadonlyArray<OrchMergeMode> = ["autonomous", "report_to_owner"];
 
 interface StakeholderDraft {
@@ -42,6 +50,15 @@ function parsePaths(text: string): ReadonlyArray<string> {
     .split(/[\n,]/)
     .map((path) => path.trim())
     .filter((path) => path.length > 0);
+}
+
+/** The contract limit an Owner scope edit passes, checked on the trimmed values it would save. */
+function ownerScopeLimitReason(target: string, pathsText: string): string | Msg | null {
+  if (target.trim().length > OWNER_SCOPE_TARGET_MAX_LENGTH) return TARGET_TOO_LONG;
+  const paths = parsePaths(pathsText);
+  if (paths.length > OWNER_SCOPE_PATHS_MAX_ITEMS) return TOO_MANY_PATHS;
+  if (paths.some((path) => path.length > OWNER_SCOPE_PATH_MAX_LENGTH)) return PATH_TOO_LONG;
+  return null;
 }
 
 /** An Owner scope needs a target. Without one the thread has no scope. */
@@ -66,6 +83,11 @@ export interface ThreadGovernanceFieldsProps {
   readonly ownerScope: OwnerScope | null | undefined;
   readonly stakeholders: ReadonlyArray<StakeholderEdge>;
   readonly disabled?: boolean | undefined;
+  /**
+   * Refuses an edit past a contract limit and shows why, so the value never fails the schema.
+   * Only the new thread draft sets it.
+   */
+  readonly enforceLimits?: boolean | undefined;
   readonly onOwnerScopeChange: (next: OwnerScope | null) => void;
   readonly onStakeholdersChange: (next: ReadonlyArray<StakeholderEdge>) => void;
 }
@@ -83,15 +105,36 @@ export function ThreadGovernanceFields(props: ThreadGovernanceFieldsProps) {
 function OwnerScopeFields({
   ownerScope,
   disabled,
+  enforceLimits,
   onOwnerScopeChange,
 }: ThreadGovernanceFieldsProps) {
   const gt = useGT();
   const m = useMessages();
+  const reasonId = useId();
   const [kind, setKind] = useState<OwnerScopeKind>(ownerScope?.kind ?? "repo");
   const [target, setTarget] = useState(ownerScope?.target ?? "");
   const [pathsText, setPathsText] = useState((ownerScope?.paths ?? []).join(", "));
-  const emit = (nextKind: OwnerScopeKind, nextTarget: string, nextPaths: string) =>
-    onOwnerScopeChange(toOwnerScope(nextKind, nextTarget, nextPaths));
+  const [limitReason, setLimitReason] = useState<{
+    readonly field: "target" | "paths";
+    readonly reason: string | Msg;
+  } | null>(null);
+  /**
+   * Returns false, and keeps the last valid value, when the edit passes a limit. The other field
+   * is already valid, so the reason belongs to the edited field.
+   */
+  const emit = (
+    edited: "kind" | "target" | "paths",
+    nextKind: OwnerScopeKind,
+    nextTarget: string,
+    nextPaths: string,
+  ) => {
+    const reason = enforceLimits ? ownerScopeLimitReason(nextTarget, nextPaths) : null;
+    setLimitReason(reason === null || edited === "kind" ? null : { field: edited, reason });
+    if (reason === null) onOwnerScopeChange(toOwnerScope(nextKind, nextTarget, nextPaths));
+    return reason === null;
+  };
+  const describedBy = (field: "target" | "paths") =>
+    limitReason?.field === field ? reasonId : undefined;
 
   return (
     <div className="flex flex-col gap-2" data-owner-scope-fields>
@@ -105,7 +148,7 @@ function OwnerScopeFields({
           onValueChange={(next) => {
             if (next === null) return;
             setKind(next);
-            emit(next, target, pathsText);
+            emit("kind", next, target, pathsText);
           }}
         >
           <SelectTrigger size="sm" aria-label={gt`Owner scope kind`} className="w-36">
@@ -125,10 +168,10 @@ function OwnerScopeFields({
           value={target}
           disabled={disabled}
           aria-label={gt`Owner scope target`}
+          aria-describedby={describedBy("target")}
           placeholder={gt`acme/web`}
           onChange={(event) => {
-            setTarget(event.target.value);
-            emit(kind, event.target.value, pathsText);
+            if (emit("target", kind, event.target.value, pathsText)) setTarget(event.target.value);
           }}
         />
       </div>
@@ -137,12 +180,17 @@ function OwnerScopeFields({
         value={pathsText}
         disabled={disabled}
         aria-label={gt`Owner scope paths`}
+        aria-describedby={describedBy("paths")}
         placeholder={gt`Optional paths, comma separated`}
         onChange={(event) => {
-          setPathsText(event.target.value);
-          emit(kind, target, event.target.value);
+          if (emit("paths", kind, target, event.target.value)) setPathsText(event.target.value);
         }}
       />
+      {limitReason === null ? null : (
+        <p id={reasonId} role="alert" className="text-xs text-destructive">
+          {m(limitReason.reason)}
+        </p>
+      )}
     </div>
   );
 }
@@ -150,10 +198,12 @@ function OwnerScopeFields({
 function StakeholderFields({
   stakeholders,
   disabled,
+  enforceLimits,
   onStakeholdersChange,
 }: ThreadGovernanceFieldsProps) {
   const gt = useGT();
   const m = useMessages();
+  const capReasonId = useId();
   const [drafts, setDrafts] = useState<ReadonlyArray<StakeholderDraft>>(() =>
     stakeholders.map((edge, index) => ({ key: index, ...edge })),
   );
@@ -163,6 +213,7 @@ function StakeholderFields({
     onStakeholdersChange(toStakeholders(next));
   };
   const strictest = resolveStrictestOrchMergeMode(toStakeholders(drafts));
+  const atCap = enforceLimits === true && drafts.length >= THREAD_STAKEHOLDERS_MAX_ITEMS;
 
   return (
     <div className="flex flex-col gap-2" data-stakeholder-fields>
@@ -238,7 +289,8 @@ function StakeholderFields({
         <Button
           size="xs"
           variant="outline"
-          disabled={disabled}
+          disabled={disabled || atCap}
+          aria-describedby={atCap ? capReasonId : undefined}
           onClick={() => {
             setNextKey(nextKey + 1);
             commit([
@@ -250,6 +302,14 @@ function StakeholderFields({
           <PlusIcon aria-hidden />
           <T>Add Stakeholder Owner</T>
         </Button>
+        {atCap ? (
+          <p id={capReasonId} className="mt-1 text-xs text-muted-foreground">
+            <T>
+              An Orch can have at most <Var>{THREAD_STAKEHOLDERS_MAX_ITEMS}</Var> Stakeholder
+              Owners.
+            </T>
+          </p>
+        ) : null}
       </div>
     </div>
   );
