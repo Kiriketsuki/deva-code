@@ -115,7 +115,10 @@ const SAMPLES: ReadonlyArray<Sample> = [
   },
   { text: "I will send you both links, so you can merge them after #108.", asks: false },
   { text: "This reverses my decision to wait for your word.", asks: false, trigger: "agent" },
-  { text: "AutoConnect must decide whether this fix or a follow-up changes it.", asks: false },
+  {
+    text: "The platform team must decide whether this fix or a follow-up changes it.",
+    asks: false,
+  },
   { text: "", asks: false },
   // Review findings: footers that name nothing, negated needs, agent-directed requests, quotes.
   { text: "**NEEDS YOU:** nothing new.", asks: false },
