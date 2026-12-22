@@ -105,10 +105,21 @@ function MachineMoneySections({
   readonly data: MoneySummary;
 }) {
   const gt = useGT();
-  const { writable, pending, failed, save } = useMoneyUpdate(environmentId);
+  const { writable, writeDenied, pending, failed, save } = useMoneyUpdate(environmentId);
   const disabled = pending || !live;
   const nameOf = useMoneyNames(environmentId);
   const [adding, setAdding] = useState(false);
+  const blocked = !connected
+    ? "offline"
+    : !live
+      ? "unavailable"
+      : writeDenied
+        ? "readOnly"
+        : !writable
+          ? "unknownAccess"
+          : pending
+            ? "busy"
+            : null;
   const failure = <Notice tone="danger" message={gt`Could not update money settings.`} />;
   const notes = [
     data.unpriced > 0 ? gt`Unpriced turns (${{ count: data.unpriced }}). Totals may be low.` : null,
@@ -159,8 +170,7 @@ function MachineMoneySections({
         <MoneyBudgetForm
           rows={data.rows}
           nameOf={nameOf}
-          pending={pending}
-          blocked={!connected ? "offline" : !live ? "unavailable" : !writable ? "readOnly" : null}
+          blocked={blocked}
           save={save}
           onClose={() => setAdding(false)}
         />

@@ -6,8 +6,8 @@ import {
   budgetTargets,
   spendUsd,
 } from "@deva/client-runtime/state/usage";
-import { useGT, useMessages } from "gt-react-native";
-import { useState, type ComponentProps } from "react";
+import { msg, useGT, useMessages } from "gt-react-native";
+import { useRef, useState, type ComponentProps } from "react";
 import { View } from "react-native";
 
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
@@ -22,19 +22,25 @@ import { useMoneyLabels } from "./useMoneyLabels";
 const SCOPES = ["global", "provider", "project", "owner", "thread"] as const;
 const PERIODS = ["daily", "weekly", "monthly", "session"] as const;
 
+const BLOCKED_MESSAGES = {
+  offline: msg("Reconnect to save this budget."),
+  unavailable: msg("Spend is not available, so you cannot save this budget now."),
+  readOnly: msg("This session cannot change budgets."),
+  unknownAccess: msg("The app cannot check your access now. Try again later."),
+  busy: msg("Another change is still running on this machine. You can save when it ends."),
+};
+
 export function MoneyBudgetForm({
   rows,
   nameOf,
-  pending,
   blocked,
   save,
   onClose,
 }: {
   readonly rows: MoneySummary["rows"];
   readonly nameOf: (group: string, id: string) => string;
-  readonly pending: boolean;
   /** Why Save must wait. Editing goes on meanwhile. */
-  readonly blocked: "offline" | "unavailable" | "readOnly" | null;
+  readonly blocked: keyof typeof BLOCKED_MESSAGES | null;
   readonly save: SaveMoney;
   readonly onClose: () => void;
 }) {
@@ -51,17 +57,25 @@ export function MoneyBudgetForm({
   const [hard, setHard] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const [failed, setFailed] = useState(false);
+  // The form locks for its own save only. Another command blocks Save, not the draft.
+  const [saving, setSaving] = useState(false);
+  const sending = useRef(false);
 
   const targets = budgetTargets(rows, scope);
   const manual = typed || (target !== "" && !targets.some((row) => row.name === target));
   const issues = budgetIssues(scope, target, amount, thresholds);
   const targetError = attempted && issues.target;
+  const waiting = saving ? null : blocked;
   const submit = async () => {
     setAttempted(true);
     const budget = budgetDraft(scope, target, period, amount, hard, thresholds);
-    if (!budget) return;
+    if (!budget || sending.current) return;
+    sending.current = true;
+    setSaving(true);
     setFailed(false);
     const saved = await save({ type: "save", budget });
+    sending.current = false;
+    setSaving(false);
     if (saved) onClose();
     else if (saved === false) setFailed(true);
   };
@@ -74,7 +88,7 @@ export function MoneyBudgetForm({
             label={groups[key]}
             selected={scope === key}
             separated={index > 0}
-            disabled={pending}
+            disabled={saving}
             onPress={() => {
               if (key === scope) return;
               setScope(key);
@@ -98,7 +112,7 @@ export function MoneyBudgetForm({
                 }
                 selected={!manual && target === row.name}
                 separated={index > 0}
-                disabled={pending}
+                disabled={saving}
                 onPress={() => {
                   setTarget(row.name);
                   setTyped(false);
@@ -111,7 +125,7 @@ export function MoneyBudgetForm({
               label={gt`Enter an ID`}
               selected={manual}
               separated={targets.length > 0}
-              disabled={pending}
+              disabled={saving}
               onPress={() => {
                 if (manual) return;
                 setTarget("");
@@ -123,7 +137,7 @@ export function MoneyBudgetForm({
             <Field
               label={gt`Target ID`}
               value={target}
-              editable={!pending}
+              editable={!saving}
               onChangeText={(value) => {
                 setTarget(value);
                 setTyped(true);
@@ -142,7 +156,7 @@ export function MoneyBudgetForm({
             label={periods[key]}
             selected={period === key}
             separated={index > 0}
-            disabled={pending}
+            disabled={saving}
             onPress={() => setPeriod(key)}
           />
         ))}
@@ -152,7 +166,7 @@ export function MoneyBudgetForm({
           label={gt`Limit in USD`}
           keyboardType="decimal-pad"
           value={amount}
-          editable={!pending}
+          editable={!saving}
           onChangeText={setAmount}
           error={issues.limit && (attempted || amount !== "") ? m(budgetLimitMessage) : null}
         />
@@ -161,7 +175,7 @@ export function MoneyBudgetForm({
           // The number pads of some devices have no comma.
           keyboardType="numbers-and-punctuation"
           value={thresholds}
-          editable={!pending}
+          editable={!saving}
           onChangeText={setThresholds}
           error={
             issues.thresholds
@@ -173,19 +187,15 @@ export function MoneyBudgetForm({
           label={gt`Hard cap`}
           subtitle={gt`Stop new turns when the budget is exhausted.`}
           value={hard}
-          disabled={pending}
+          disabled={saving}
           onValueChange={setHard}
         />
       </SettingsSection>
       {failed ? <Notice tone="danger" message={gt`Could not update money settings.`} /> : null}
       <View className="gap-2">
-        {blocked ? (
+        {waiting ? (
           <Text textRole="footnote" className="px-4 text-foreground-muted">
-            {blocked === "offline"
-              ? gt`Reconnect to save this budget.`
-              : blocked === "readOnly"
-                ? gt`This session cannot change budgets.`
-                : gt`Spend is not available, so you cannot save this budget now.`}
+            {m(BLOCKED_MESSAGES[waiting])}
           </Text>
         ) : attempted && Object.values(issues).some(Boolean) ? (
           <FieldError message={gt`Complete the marked fields to save.`} />
@@ -194,11 +204,11 @@ export function MoneyBudgetForm({
           tone="primary"
           fullWidth
           label={gt`Save budget`}
-          loading={pending}
-          disabled={blocked !== null}
+          loading={saving}
+          disabled={waiting !== null}
           onPress={() => void submit()}
         />
-        <Button tone="text" fullWidth label={gt`Cancel`} disabled={pending} onPress={onClose} />
+        <Button tone="text" fullWidth label={gt`Cancel`} disabled={saving} onPress={onClose} />
       </View>
     </>
   );

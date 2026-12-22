@@ -1,6 +1,13 @@
-import { EnvironmentId, type MoneyMutation, type MoneySummary } from "@deva/contracts";
+import {
+  AuthSettingsWriteScope,
+  EnvironmentId,
+  type MoneyMutation,
+  type MoneySummary,
+} from "@deva/contracts";
+import { RegistryContext } from "@effect/atom-react";
+import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, type Atom, AtomRegistry } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -10,6 +17,7 @@ const { Children, mocks } = vi.hoisted(() => {
     summaries: new Map<string, unknown>(),
     machines: [] as { environmentId: string; environmentLabel: string; connectionState: string }[],
     writable: true,
+    writeDenied: false,
     readable: true,
     version: 0,
     listeners: new Set<() => void>(),
@@ -30,12 +38,19 @@ vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ b
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: mocks.navigate }),
 }));
-vi.mock("@effect/atom-react", async () => {
+vi.mock("@effect/atom-react", async (importOriginal) => {
   const { useSyncExternalStore } = await import("react");
+  const actual = await importOriginal<typeof import("@effect/atom-react")>();
   return {
-    useAtomValue: (read: () => unknown) => {
+    ...actual,
+    // The mocked server state is a function. The in-flight store stays the real atom.
+    useAtomValue: (
+      source: (() => unknown) | Atom.Atom<unknown>,
+      select?: (value: unknown) => unknown,
+    ) => {
+      if (typeof source !== "function") return actual.useAtomValue(source, select!);
       useSyncExternalStore(mocks.subscribe, () => mocks.version);
-      return read();
+      return source();
     },
   };
 });
@@ -63,7 +78,8 @@ vi.mock("../../state/server", () => ({
 }));
 vi.mock("../../state/session", () => ({
   useEnvironmentScope: () => mocks.readable,
-  useEnvironmentScopeDenied: () => !mocks.readable,
+  useEnvironmentScopeDenied: (_id: string, scope: string) =>
+    scope === AuthSettingsWriteScope ? mocks.writeDenied : !mocks.readable,
   useEnvironmentsWithScope: (targets: { environmentId: string }[]) =>
     new Set(mocks.readable ? targets.map((target) => target.environmentId) : []),
 }));
@@ -230,6 +246,7 @@ const target = (id: string, label: string) =>
 
 let root: Root;
 let container: HTMLDivElement;
+let registry: AtomRegistry.AtomRegistry;
 const button = (label: string) =>
   container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 const press = (label: string) => act(async () => button(label)!.click());
@@ -239,7 +256,8 @@ const type = (label: string, value: string) =>
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-const render = (node: ReactNode) => act(async () => root.render(node));
+const render = (node: ReactNode) =>
+  act(async () => root.render(<RegistryContext value={registry}>{node}</RegistryContext>));
 const renderMachine = (id = "a") =>
   render(
     <SettingsMoneyManagerRouteScreen
@@ -261,9 +279,11 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
+  registry = AtomRegistry.make();
   mocks.summaries = new Map([["a", success(calm)]]);
   mocks.machines = [machine("a"), machine("b")];
   mocks.writable = true;
+  mocks.writeDenied = false;
   mocks.readable = true;
   mocks.navigate.mockReset();
   mocks.update.mockReset();
@@ -271,6 +291,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  registry.dispose();
   container.remove();
 });
 
@@ -557,28 +578,129 @@ describe("machine screen reviews", () => {
   });
 });
 
+const Machine = ({ id = "a" }: { id?: string }) => (
+  <SettingsMoneyManagerRouteScreen route={{ params: { environmentId: EnvironmentId.make(id) } }} />
+);
+const BUSY = "Another change is still running on this machine.";
+const FAILED = "Could not update money settings.";
+
 describe("overlapping views", () => {
-  it("closes a draft only for its own save while an earlier removal still runs", async () => {
-    const replies = new Map<string, PromiseWithResolvers<{ _tag: string }>>();
-    mocks.update.mockImplementation(({ input }: { input: MoneyMutation }) => {
-      const reply = Promise.withResolvers<{ _tag: string }>();
-      replies.set(input.type, reply);
-      return reply.promise;
-    });
+  const hold = () => {
+    const reply = Promise.withResolvers<unknown>();
+    mocks.update.mockReturnValueOnce(reply.promise);
+    return (result: unknown) => act(async () => reply.resolve(result));
+  };
+  const sent = () => mocks.update.mock.calls.map(([call]) => call.input.type);
+  const draft = async (limit: string) => {
+    await press("Add budget");
+    await type("Limit in USD", limit);
+  };
+
+  it("sends no second command from a later mount until the first one ends", async () => {
     mocks.summaries.set("a", success(data));
+    const reply = hold();
+    await renderMachine();
+    await draft("8");
+    await press("Save budget");
+
+    await render(null);
+    await renderMachine();
+    expect(button("Remove budget")?.disabled).toBe(true);
+    await press("Remove budget");
+
+    await render(null);
+    await renderMachine();
+    await draft("8");
+    expect(container.textContent).toContain(BUSY);
+    expect(button("Save budget")?.disabled).toBe(true);
+    await press("Save budget");
+    expect(sent()).toEqual(["save"]);
+
+    await reply({ _tag: "Success" });
+    expect(field("Limit in USD")?.value).toBe("8");
+    expect(container.textContent).not.toContain(BUSY);
+    await press("Save budget");
+    expect(sent()).toEqual(["save", "save"]);
+    expect(field("Limit in USD")).toBeNull();
+  });
+
+  it("shows a failure only in the mount that sent the command", async () => {
+    mocks.summaries.set("a", success(data));
+    const reply = hold();
     await renderMachine();
     await press("Remove budget");
     await render(null);
     await renderMachine();
-    await press("Add budget");
-    await type("Limit in USD", "8");
-    await press("Save budget");
-    expect([...replies.keys()]).toEqual(["remove", "save"]);
-
-    await act(async () => replies.get("remove")!.resolve({ _tag: "Success" }));
+    await draft("8");
+    await reply({ _tag: "Failure" });
+    expect(container.textContent).not.toContain(FAILED);
     expect(field("Limit in USD")?.value).toBe("8");
-    await act(async () => replies.get("save")!.resolve({ _tag: "Success" }));
-    expect(field("Limit in USD")).toBeNull();
+    expect(button("Save budget")?.disabled).toBe(false);
+  });
+
+  it("sends one top-up for the same tap on two mounts", async () => {
+    mocks.summaries.set("a", success(data));
+    const reply = hold();
+    await render([<Machine key="1" />, <Machine key="2" />]);
+    const topUps = container.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="Add $5 this period"]',
+    );
+    expect(topUps).toHaveLength(2);
+    await act(async () => topUps.forEach((topUp) => topUp.click()));
+    expect(sent()).toEqual(["topUp"]);
+    expect([...topUps].map((topUp) => topUp.disabled)).toEqual([true, true]);
+    await reply({ _tag: "Success" });
+    expect([...topUps].map((topUp) => topUp.disabled)).toEqual([false, false]);
+  });
+
+  it.each([
+    ["Remove budget", "Allow one human turn"],
+    ["Allow one human turn", "Remove budget"],
+  ])("lets %s block %s on one machine, but not on another", async (first, second) => {
+    mocks.summaries = new Map([
+      ["a", success(data)],
+      ["b", success(data)],
+    ]);
+    const reply = hold();
+    const views = (machineId: string) => (
+      <>
+        <Machine id={machineId} />
+        <ThreadMoney environmentId={environmentId} threadId="thread-1" />
+      </>
+    );
+    await render(views("a"));
+    await press(first);
+    expect(button(second)?.disabled).toBe(true);
+    await press(second);
+    expect(mocks.update).toHaveBeenCalledOnce();
+    await reply({ _tag: "Success" });
+    expect(button(second)?.disabled).toBe(false);
+
+    const other = hold();
+    await render(views("b"));
+    await press(first);
+    expect(button(second)?.disabled).toBe(false);
+    await press(second);
+    expect(mocks.update).toHaveBeenCalledTimes(3);
+    await other({ _tag: "Success" });
+  });
+
+  it.each([
+    ["a success", { _tag: "Success" }],
+    ["a failure", AsyncResult.fail("refused")],
+    ["an interrupt", AsyncResult.failure(Cause.interrupt())],
+    ["a lost connection", AsyncResult.fail(new Error("SocketCloseError"))],
+  ])("frees the machine after %s", async (_name, result) => {
+    mocks.summaries.set("a", success(data));
+    const reply = hold();
+    await renderMachine();
+    await press("Remove budget");
+    await render(null);
+    await reply(result);
+    await renderMachine();
+    expect(button("Remove budget")?.disabled).toBe(false);
+    await press("Remove budget");
+    expect(sent()).toEqual(["remove", "remove"]);
   });
 
   it("names the reason why the form cannot save", async () => {
@@ -587,6 +709,7 @@ describe("overlapping views", () => {
     const reasons = {
       offline: "Reconnect to save this budget.",
       readOnly: "This session cannot change budgets.",
+      unknown: "The app cannot check your access now.",
       unavailable: "Spend is not available, so you cannot save this budget now.",
     };
     const shown = () =>
@@ -597,6 +720,10 @@ describe("overlapping views", () => {
     await live(() => {
       mocks.writable = false;
     });
+    expect(shown()).toEqual(["unknown"]);
+    await live(() => {
+      mocks.writeDenied = true;
+    });
     expect(shown()).toEqual(["readOnly"]);
     await live(() => {
       mocks.machines = [machine("a", "offline")];
@@ -605,6 +732,7 @@ describe("overlapping views", () => {
     await live(() => {
       mocks.machines = [machine("a")];
       mocks.writable = true;
+      mocks.writeDenied = false;
       mocks.summaries.set(
         "a",
         AsyncResult.fail("down", { previousSuccess: Option.some(success(calm)) }),

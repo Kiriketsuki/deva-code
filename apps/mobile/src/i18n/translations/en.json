@@ -924,6 +924,8 @@
   "9f7ec5c50ce3397f": "Could not update money settings.",
   "e031fb33042eceb0": "Reconnect to save this budget.",
   "0f1c982dc1792fe4": "This session cannot change budgets.",
+  "32fa6dd874c30e8a": "The app cannot check your access now. Try again later.",
+  "3e15209c0ba7cab4": "Another change is still running on this machine. You can save when it ends.",
   "f858249e4bdfc000": "Spend is not available, so you cannot save this budget now.",
   "b0658780fcefb117": "Complete the marked fields to save.",
   "8209f2c02f64688a": "Limit in USD",

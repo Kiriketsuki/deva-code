@@ -1,13 +1,19 @@
-import { AuthDiagnosticsReadScope, type EnvironmentId, type MoneyMutation } from "@deva/contracts";
+import {
+  AuthDiagnosticsReadScope,
+  AuthSettingsWriteScope,
+  type EnvironmentId,
+  type MoneyMutation,
+} from "@deva/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { useRef, useState } from "react";
+import { useState } from "react";
 
+import { useExclusiveCommand } from "../../state/queueItemsInFlight";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope, useEnvironmentScopeDenied } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 
-/** True or false says how the save ended. Null means that an earlier command still runs. */
+/** True or false says how the save ended. Null means that another command still runs. */
 export type SaveMoney = (change: MoneyMutation) => Promise<boolean | null>;
 
 export function useMoneyAllowed(environmentId: EnvironmentId) {
@@ -38,23 +44,20 @@ export function useMoneySummary(environmentId: EnvironmentId, threadId?: string)
   );
 }
 
+/** The money commands of one machine. They share one guard on every screen, also after a remount. */
 export function useMoneyUpdate(environmentId: EnvironmentId) {
   const writable = useAtomValue(serverEnvironment.moneyUpdate.permissionAtom(environmentId));
+  const writeDenied = useEnvironmentScopeDenied(environmentId, AuthSettingsWriteScope);
   const update = useAtomCommand(serverEnvironment.moneyUpdate);
-  const [pending, setPending] = useState(false);
+  const { pending, exclusive } = useExclusiveCommand(JSON.stringify([environmentId, "money"]));
   const [failed, setFailed] = useState<MoneyMutation["type"] | null>(null);
-  const inFlight = useRef(false);
   const save: SaveMoney = async (input) => {
-    // One screen shows one pending state and one error, so it runs one command at a time.
-    if (inFlight.current) return null;
-    inFlight.current = true;
-    setPending(true);
-    const result = await update({ environmentId, input });
-    inFlight.current = false;
+    // A command that overlaps another joins its request, and the server never gets it.
+    const result = await exclusive(() => update({ environmentId, input }));
+    if (result === null) return null;
     const saved = result._tag === "Success";
     setFailed(saved ? null : input.type);
-    setPending(false);
     return saved;
   };
-  return { writable, pending, failed, save };
+  return { writable, writeDenied, pending, failed, save };
 }
