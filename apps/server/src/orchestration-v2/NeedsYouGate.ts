@@ -32,7 +32,7 @@ export const needsYouGateMessageId = (threadId: ThreadId, runId: RunId): Message
   MessageId.make(`${MESSAGE_ID_PREFIX}${threadId}:${runId}`);
 
 export const NEEDS_YOU_GATE_TEXT =
-  'Deva Code check: your last reply asks the user to decide, confirm, approve or act, and this run made no deva_needs_you call. Create that Needs You card now: call deva_needs_you with action "add", a title, a summary, a category and the options. Do not repeat the question in chat. If the reply asks the user nothing, answer "No card needed."';
+  'Deva Code check: your last reply asks the user to decide, confirm, approve or act, and this run made no deva_needs_you call. Create that Needs You card now: call deva_needs_you with action "add", a title, a summary, a category and the options. Do not repeat the question in chat. If the reply asks the user nothing, or an open Needs You card already holds this ask, answer "No card needed."';
 
 export type NeedsYouGateMessage = Pick<
   OrchestrationV2ConversationMessage,
@@ -58,12 +58,21 @@ export const needsYouGateEnvelope = (runId: RunId): MessageEnvelope => ({
   summary: "The last reply asked the user in plain text and made no Needs You card.",
 });
 
+/** The fields of a run's assistant_message turn item that say whether it is the turn's answer. */
+export interface NeedsYouGateAssistantItem {
+  readonly messageId: MessageId;
+  readonly phase?: "commentary" | "partial_answer" | "final_answer" | undefined;
+  readonly delivery?: "async" | undefined;
+}
+
 export interface NeedsYouGateInput {
   readonly enabled: boolean;
   /** From the thread's stored constitution, never from a model message. */
   readonly threadRole: GovernanceRoleId | undefined;
   /** The run's messages, oldest first. */
   readonly messages: ReadonlyArray<NeedsYouGateMessage>;
+  /** The run's assistant_message turn items. */
+  readonly assistantItems: ReadonlyArray<NeedsYouGateAssistantItem>;
   /** Tool names of the run's tool items. */
   readonly toolNames: ReadonlyArray<string | null>;
   /** The thread filed or changed a Needs You card while the run was going. */
@@ -101,7 +110,17 @@ export function needsYouGateVerdict(input: NeedsYouGateInput): NeedsYouGateVerdi
   if (input.needsYouTouched || input.toolNames.some(isNeedsYouTool)) {
     return { steer: false, reason: "needs you called" };
   }
-  const reply = input.messages.findLast((message) => message.role === "assistant");
+  // Commentary, a partial answer and a mid-turn async message are not the turn's final answer.
+  const notAnswer = new Set(
+    input.assistantItems.flatMap((item) =>
+      item.phase === "commentary" || item.phase === "partial_answer" || item.delivery === "async"
+        ? [item.messageId]
+        : [],
+    ),
+  );
+  const reply = input.messages.findLast(
+    (message) => message.role === "assistant" && !notAnswer.has(message.id),
+  );
   if (reply === undefined || reply.text.trim().length === 0) {
     return { steer: false, reason: "no reply" };
   }

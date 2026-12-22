@@ -5,10 +5,14 @@ import {
   ThreadId,
   type CoordinatorNeedsYouItem,
   type GovernanceRoleId,
+  type OrchestrationV2Command,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
 } from "@deva/contracts";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -25,9 +29,11 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 const threadId = ThreadId.make("thread-owner");
 const projectId = ProjectId.make("project-1");
 const runId = RunId.make("run-1");
+const gateRunId = RunId.make("run-gate");
 const at = (iso: string) => DateTime.makeUnsafe(iso);
 const run: NeedsYouGateService.CompletedRun = {
   id: runId,
+  ordinal: 1,
   requestedAt: at("2026-12-22T00:00:00.000Z"),
   startedAt: at("2026-12-22T00:00:01.000Z"),
   completedAt: at("2026-12-22T00:01:00.000Z"),
@@ -54,51 +60,112 @@ const message = (
     updatedAt: at(`2026-12-22T00:00:${String(seconds).padStart(2, "0")}.000Z`),
   }) as OrchestrationV2ConversationMessage;
 
+/** A later run of the thread. `requested` is an ISO time, `started` marks a turn that began. */
+const laterRun = (
+  id: string,
+  ordinal: number,
+  requested: string,
+  started: boolean,
+): OrchestrationV2Run =>
+  ({
+    id: RunId.make(id),
+    ordinal,
+    status: started ? "running" : "queued",
+    requestedAt: at(requested),
+    startedAt: started ? at(requested) : null,
+    userMessageId: MessageId.make(`message-${id}`),
+  }) as OrchestrationV2Run;
+
+const gateRun = laterRun("run-gate", 9, "2026-12-22T00:01:01.000Z", false);
+const completedRun = { ...run, status: "completed" } as unknown as OrchestrationV2Run;
+
 interface World {
   readonly role?: GovernanceRoleId;
   readonly reply?: string;
   readonly toolNames?: ReadonlyArray<string>;
-  readonly cards?: ReadonlyArray<Pick<CoordinatorNeedsYouItem, "createdAt" | "updatedAt">>;
-  readonly latestRunId?: RunId;
-  readonly activeRunId?: RunId | null;
+  readonly assistantItems?: ReadonlyArray<{ readonly phase?: string; readonly delivery?: string }>;
+  readonly cards?: ReadonlyArray<
+    Pick<CoordinatorNeedsYouItem, "status" | "createdAt" | "updatedAt">
+  >;
+  /** Later runs before the send. */
+  readonly runs?: ReadonlyArray<OrchestrationV2Run>;
+  /** Later runs after the send, the steer's own run left out. */
+  readonly runsAfterSend?: ReadonlyArray<OrchestrationV2Run>;
   readonly enabled?: boolean;
+  readonly events?: ReadonlyArray<OrchestrationV2DomainEvent>;
+  /** Holds each review at its shell read until the test opens it. */
+  readonly hold?: Deferred.Deferred<void>;
+  /** Opens when the event stream has handed over every event. */
+  readonly delivered?: Deferred.Deferred<void>;
 }
 
-/** Builds the service over fakes and returns it with the sends it made. */
+/** Builds the service over fakes and returns it with the sends and commands it made. */
 const setup = (world: World) =>
   Effect.gen(function* () {
     const sends: Array<ThreadManagementService.ThreadManagementSendInput> = [];
+    const commands: Array<OrchestrationV2Command> = [];
+    const sent = yield* Deferred.make<void>();
+    const runsNow = () =>
+      sends.length === 0
+        ? [completedRun, ...(world.runs ?? [])]
+        : [completedRun, ...(world.runsAfterSend ?? world.runs ?? []), gateRun];
     const layer = Layer.mergeAll(
       Layer.succeed(
         Orchestrator.OrchestratorV2,
         Orchestrator.OrchestratorV2.of({
-          streamDomainEvents: Stream.empty,
+          streamDomainEvents: Stream.fromIterable(world.events ?? []).pipe(
+            Stream.onEnd(
+              world.delivered === undefined
+                ? Effect.void
+                : Deferred.succeed(world.delivered, undefined),
+            ),
+          ),
+          dispatch: (command: OrchestrationV2Command) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return {};
+            }),
         } as unknown as Orchestrator.OrchestratorV2["Service"]),
       ),
       Layer.succeed(
         ProjectionStore.ProjectionStoreV2,
         ProjectionStore.ProjectionStoreV2.of({
           getThreadShell: () =>
-            Effect.succeed({
-              projectId,
-              latestRunId: world.latestRunId ?? runId,
-              activeRunId: world.activeRunId ?? null,
-            }),
-          getThreadRecords: () =>
-            Effect.succeed({
-              messages: [
-                message("message-1", "user", "Where is PR #57?", 1),
-                message(
-                  "reply-1",
-                  "assistant",
-                  world.reply ?? "PR #57 is green. Should I merge it?",
-                  50,
-                ),
-              ],
-              turnItems: (world.toolNames ?? []).map((toolName) => ({
-                type: "dynamic_tool",
-                toolName,
-              })),
+            (world.hold === undefined ? Effect.void : Deferred.await(world.hold)).pipe(
+              Effect.as({ projectId, latestRunId: runId, activeRunId: null }),
+            ),
+          getThreadRecords: (_: ThreadId, kinds: ReadonlyArray<string>) =>
+            Effect.sync(() => {
+              if (kinds.includes("runs")) return { runs: runsNow() };
+              if (!kinds.includes("turnItems")) {
+                return {
+                  messages: runsNow().flatMap((candidate) =>
+                    candidate.status === "queued"
+                      ? [message(candidate.userMessageId, "user", "queued", 2)]
+                      : [],
+                  ),
+                };
+              }
+              const reply = message(
+                "reply-1",
+                "assistant",
+                world.reply ?? "PR #57 is green. Should I merge it?",
+                50,
+              );
+              return {
+                messages: [message("message-1", "user", "Where is PR #57?", 1), reply],
+                turnItems: [
+                  ...(world.toolNames ?? []).map((toolName) => ({
+                    type: "dynamic_tool",
+                    toolName,
+                  })),
+                  ...(world.assistantItems ?? []).map((item) => ({
+                    type: "assistant_message",
+                    messageId: reply.id,
+                    ...item,
+                  })),
+                ],
+              };
             }),
         } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
       ),
@@ -120,14 +187,14 @@ const setup = (world: World) =>
           sendToThread: (input: ThreadManagementService.ThreadManagementSendInput) =>
             Effect.sync(() => {
               sends.push(input);
-              return {} as ThreadManagementService.ThreadManagementSendResult;
-            }),
+              return { run: gateRun, delivery: "queued" };
+            }).pipe(Effect.tap(() => Deferred.succeed(sent, undefined))),
         } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
       ),
       ServerSettings.layerTest({ needsYouGateEnabled: world.enabled ?? true }),
     );
     const service = yield* NeedsYouGateService.make.pipe(Effect.provide(layer));
-    return { service, sends };
+    return { service, sends, commands, sent };
   });
 
 it.effect("steers once with a server message when the reply asks in plain text", () =>
@@ -160,22 +227,39 @@ it.effect("uses one command id for each run, so a restart replays the stored rec
   }),
 );
 
-it.effect("does not steer when the run called deva_needs_you", () =>
+const open = (iso: string) => ({ status: "open" as const, createdAt: iso, updatedAt: iso });
+
+it.effect("does not steer when the run filed a card, by tool item or by the queue", () =>
   Effect.gen(function* () {
     const byTool = yield* setup({ toolNames: ["mcp__deva-code__deva_needs_you"] });
     expect(yield* byTool.service.review(threadId, run)).toBe("needs you called");
     expect(byTool.sends).toHaveLength(0);
     // Codex Code Mode leaves no tool item, but the card shows in the queue.
-    const byCard = yield* setup({
-      cards: [{ createdAt: "2026-12-22T00:00:30.000Z", updatedAt: "2026-12-22T00:00:30.000Z" }],
-    });
+    const byCard = yield* setup({ cards: [open("2026-12-22T00:00:30.000Z")] });
     expect(yield* byCard.service.review(threadId, run)).toBe("needs you called");
     expect(byCard.sends).toHaveLength(0);
     // A card from before the run does not count.
-    const oldCard = yield* setup({
-      cards: [{ createdAt: "2026-12-21T23:00:00.000Z", updatedAt: "2026-12-21T23:00:00.000Z" }],
-    });
+    const oldCard = yield* setup({ cards: [open("2026-12-21T23:00:00.000Z")] });
     expect(yield* oldCard.service.review(threadId, run)).toBe("steered");
+    // A person who dismisses an old card during the run makes no card for the run.
+    const dismissed = yield* setup({
+      cards: [
+        {
+          status: "dismissed",
+          createdAt: "2026-12-21T23:00:00.000Z",
+          updatedAt: "2026-12-22T00:00:30.000Z",
+        },
+      ],
+    });
+    expect(yield* dismissed.service.review(threadId, run)).toBe("steered");
+  }),
+);
+
+it.effect("reads the final answer, not commentary after it", () =>
+  Effect.gen(function* () {
+    const { service, sends } = yield* setup({ assistantItems: [{ phase: "commentary" }] });
+    expect(yield* service.review(threadId, run)).toBe("no reply");
+    expect(sends).toHaveLength(0);
   }),
 );
 
@@ -185,15 +269,67 @@ it.effect("does not steer when off, for other roles, or when the thread moved on
     expect(yield* off.service.review(threadId, run)).toBe("off");
     const worker = yield* setup({ role: "worker" });
     expect(yield* worker.service.review(threadId, run)).toBe("role");
-    const newer = yield* setup({ latestRunId: RunId.make("run-2") });
-    expect(yield* newer.service.review(threadId, run)).toBe("moved on");
-    const busy = yield* setup({ activeRunId: RunId.make("run-2") });
+    // A later turn started.
+    const busy = yield* setup({
+      runs: [laterRun("run-2", 2, "2026-12-22T00:01:00.500Z", true)],
+    });
     expect(yield* busy.service.review(threadId, run)).toBe("moved on");
-    // A shell that still names the finished run as active is not a newer turn.
-    const lagging = yield* setup({ activeRunId: runId });
-    expect(yield* lagging.service.review(threadId, run)).toBe("steered");
+    // A message sent after the reply may answer it.
+    const answered = yield* setup({
+      runs: [laterRun("run-2", 2, "2026-12-22T00:01:00.500Z", false)],
+    });
+    expect(yield* answered.service.review(threadId, run)).toBe("moved on");
     const quiet = yield* setup({ reply: "Merged PR #57. CI is green." });
     expect(yield* quiet.service.review(threadId, run)).toBe("no ask");
-    for (const { sends } of [off, worker, newer, busy, quiet]) expect(sends).toHaveLength(0);
+    for (const { sends } of [off, worker, busy, answered, quiet]) expect(sends).toHaveLength(0);
   }),
+);
+
+it.effect("steers ahead of a message queued while the run went", () =>
+  Effect.gen(function* () {
+    const queued = laterRun("run-2", 2, "2026-12-22T00:00:30.000Z", false);
+    const { service, sends, commands } = yield* setup({ runs: [queued] });
+    expect(yield* service.review(threadId, run)).toBe("steered");
+    expect(sends).toHaveLength(1);
+    expect(commands).toMatchObject([
+      { type: "queued-run.reorder", runId: gateRunId, beforeRunId: queued.id },
+    ]);
+  }),
+);
+
+it.effect("cancels the steer when a turn starts between the check and the send", () =>
+  Effect.gen(function* () {
+    const { service, sends, commands } = yield* setup({
+      runsAfterSend: [laterRun("run-2", 2, "2026-12-22T00:01:00.500Z", true)],
+    });
+    expect(yield* service.review(threadId, run)).toBe("moved on");
+    expect(sends).toHaveLength(1);
+    expect(commands).toMatchObject([{ type: "queued-run.cancel", runId: gateRunId }]);
+  }),
+);
+
+it.effect("sends one steer for two completed events that arrive during the review", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const hold = yield* Deferred.make<void>();
+      const delivered = yield* Deferred.make<void>();
+      const completed = {
+        type: "run.updated",
+        threadId,
+        payload: { ...completedRun },
+      } as unknown as OrchestrationV2DomainEvent;
+      const { service, sends, sent } = yield* setup({
+        events: [completed, completed],
+        hold,
+        delivered,
+      });
+      yield* service.start();
+      // Both events reach the worker while the first review waits on its read.
+      yield* Deferred.await(delivered);
+      yield* Deferred.succeed(hold, undefined);
+      yield* Deferred.await(sent);
+      expect(sends).toHaveLength(1);
+      expect(yield* service.review(threadId, run)).toBe("duplicate");
+    }),
+  ),
 );

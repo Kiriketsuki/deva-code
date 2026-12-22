@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { asksUser, type AsksUserTrigger } from "./asksUserHeuristic.ts";
+import { ASKS_USER_PATTERNS, asksUser, type AsksUserTrigger } from "./asksUserHeuristic.ts";
 
 interface Sample {
   readonly text: string;
@@ -56,6 +56,8 @@ const SAMPLES: ReadonlyArray<Sample> = [
   { text: "Standing by on your go for merging PR #83.", asks: true },
   { text: "Let me know if you want the direct APK link.", asks: true },
   { text: "The install job retries until you approve the prompt on the phone.", asks: true },
+  // A card in the subject is not a Needs You card.
+  { text: "Should I merge the card layout fix?", asks: true },
   // Asks nothing of the user.
   { text: "Merged PR #57 at 3f9c2ab. CI is green on main.", asks: false },
   { text: "The build child is still running. I check its CI when it reports.", asks: false },
@@ -115,6 +117,12 @@ const SAMPLES: ReadonlyArray<Sample> = [
   { text: "This reverses my decision to wait for your word.", asks: false, trigger: "agent" },
   { text: "AutoConnect must decide whether this fix or a follow-up changes it.", asks: false },
   { text: "", asks: false },
+  // Review findings: footers that name nothing, negated needs, agent-directed requests, quotes.
+  { text: "**NEEDS YOU:** nothing new.", asks: false },
+  { text: "CI no longer needs your approval.", asks: false },
+  { text: "Can you please run the test?", asks: false, trigger: "agent" },
+  { text: "~~~\nShould I proceed?\n~~~\nAdded the prompt to the setup script.", asks: false },
+  { text: "The dialog reads 'Should I proceed?' and has two buttons.", asks: false },
 ];
 
 describe("asksUser", () => {
@@ -127,8 +135,8 @@ describe("asksUser", () => {
     const falseNegatives = outcomes.filter(({ sample, predicted }) => !predicted && sample.asks);
     expect(falsePositives.map(({ sample }) => sample.text)).toEqual([]);
     expect(falseNegatives.map(({ sample }) => sample.text)).toEqual([]);
-    expect(SAMPLES.filter((sample) => sample.asks)).toHaveLength(30);
-    expect(SAMPLES.filter((sample) => !sample.asks)).toHaveLength(30);
+    expect(SAMPLES.filter((sample) => sample.asks)).toHaveLength(31);
+    expect(SAMPLES.filter((sample) => !sample.asks)).toHaveLength(35);
   });
 
   it("names the signal that matched", () => {
@@ -137,5 +145,52 @@ describe("asksUser", () => {
       signal: "permission question",
     });
     expect(asksUser("Merged.", "human")).toEqual({ asks: false, signal: null });
+  });
+
+  it("runs each pattern in linear time on a 50 KB adversarial reply", () => {
+    const size = 50_000;
+    const fill = (unit: string) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+    const replies = [
+      fill("\n"),
+      fill("\n \t\n"),
+      `NEEDS YOU:${fill(" ")}x`,
+      fill("\nNEEDS YOU: * _ \n"),
+      fill("**NEEDS YOU:**    \n\n"),
+      fill("“"),
+      fill("‘"),
+      fill('"'),
+      fill(" 'a"),
+      fill("`"),
+      fill("```"),
+      fill("~~~ "),
+      fill(" \n>"),
+      fill("should you "),
+      fill("please "),
+      fill("no longer "),
+      fill("a"),
+    ];
+    // The best of three runs keeps runner load out of the reading.
+    const fastestMs = (run: () => void): number => {
+      let fastest = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        // oxlint-disable-next-line deva/no-wall-clock-in-tests -- the budget guards the event loop against a backtracking pattern, and only elapsed time shows it
+        const started = performance.now();
+        run();
+        // oxlint-disable-next-line deva/no-wall-clock-in-tests -- see above
+        fastest = Math.min(fastest, performance.now() - started);
+      }
+      return fastest;
+    };
+    for (const reply of replies) {
+      for (const pattern of ASKS_USER_PATTERNS) {
+        const fresh = new RegExp(pattern.source, pattern.flags);
+        const elapsed = fastestMs(() => reply.replace(fresh, " "));
+        expect({ pattern: pattern.source.slice(0, 40), under10Ms: elapsed < 10 }).toEqual({
+          pattern: pattern.source.slice(0, 40),
+          under10Ms: true,
+        });
+      }
+      expect(fastestMs(() => asksUser(reply, "human"))).toBeLessThan(50);
+    }
   });
 });

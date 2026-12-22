@@ -31,6 +31,7 @@ const base: NeedsYouGateInput = {
   enabled: true,
   threadRole: "owner",
   messages: [human, reply("PR #57 is green. Should I merge it?")],
+  assistantItems: [],
   toolNames: [],
   needsYouTouched: false,
 };
@@ -144,5 +145,38 @@ describe("needsYouGateVerdict", () => {
   it("asks for the card in a short server message", () => {
     expect(NEEDS_YOU_GATE_TEXT).toContain("deva_needs_you");
     expect(NEEDS_YOU_GATE_TEXT.length).toBeLessThan(500);
+  });
+
+  it("reads the final answer, not commentary, a partial answer or an async message", () => {
+    const answer = reply("Merged PR #57. CI is green.");
+    const commentary = {
+      ...reply("Should I merge it? Checking CI first."),
+      id: MessageId.make("c"),
+    };
+    // Commentary after the answer does not stand in for the answer.
+    for (const item of [
+      { messageId: commentary.id, phase: "commentary" as const },
+      { messageId: commentary.id, phase: "partial_answer" as const },
+      { messageId: commentary.id, delivery: "async" as const },
+    ]) {
+      expect(
+        needsYouGateVerdict({
+          ...base,
+          messages: [human, answer, commentary],
+          assistantItems: [item],
+        }),
+      ).toEqual({ steer: false, reason: "no ask" });
+    }
+    // A final answer, or a provider that names no phase, is read as the answer.
+    expect(
+      needsYouGateVerdict({
+        ...base,
+        messages: [human, answer, commentary],
+        assistantItems: [{ messageId: commentary.id, phase: "final_answer" }],
+      }).steer,
+    ).toBe(true);
+    expect(needsYouGateVerdict({ ...base, messages: [human, answer, commentary] }).steer).toBe(
+      true,
+    );
   });
 });
