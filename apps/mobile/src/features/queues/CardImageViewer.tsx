@@ -1,11 +1,12 @@
 import type { AssetResource, EnvironmentId } from "@deva/contracts";
 import { useGT } from "gt-react-native";
-import { useEffect, useEffectEvent, useState } from "react";
+import { use, useEffect, useEffectEvent, useState } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { FilePreviewModal } from "../../components/ui/FilePreviewModal";
 import { downloadAttachmentForPreview } from "../../lib/attachmentDownload";
 import { refreshAssetUrl } from "../../state/assets";
+import { VisualLoadingContext } from "./visualLoading";
 
 /**
  * Opens the picture of a card large from a local file. The Android viewer remembers each URI it
@@ -20,6 +21,9 @@ export function CardImageViewer(props: {
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const loading = use(VisualLoadingContext);
+  const sheet = typeof loading === "string" ? null : loading;
+  const close = useEffectEvent(() => props.onClose());
   const [uri, setUri] = useState<string | null>(null);
   const load = useEffectEvent(async (signal: AbortSignal) => {
     const url = await refreshAssetUrl(props.environmentId, props.resource, signal);
@@ -34,6 +38,10 @@ export function CardImageViewer(props: {
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- owns the downloaded file and deletes it when the viewer closes
   useEffect(() => {
     const controller = new AbortController();
+    sheet?.setPending(() => {
+      controller.abort();
+      close();
+    });
     let dispose = () => {};
     // The error can hold the signed URL, so nothing logs it.
     void load(controller.signal).then(
@@ -43,6 +51,7 @@ export function CardImageViewer(props: {
           file.dispose();
           return;
         }
+        sheet?.setPending(null);
         dispose = file.dispose;
         setUri(file.uri);
       },
@@ -51,10 +60,11 @@ export function CardImageViewer(props: {
       },
     );
     return () => {
+      sheet?.setPending(null);
       controller.abort();
       dispose();
     };
-  }, []);
+  }, [sheet]);
   if (uri === null) return null;
   const { environmentId, resource, name, mimeType, sourceIdentifier } = props;
   return (

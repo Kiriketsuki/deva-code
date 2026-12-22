@@ -17,6 +17,7 @@ const HTML_FOLDED_HEIGHT = 320;
 /** Mounted only while the card is on the screen, so the page and its web view go with it. */
 function LiveHtml(props: {
   readonly environmentId: EnvironmentId;
+  readonly closed: boolean;
   readonly artifact: CoordinatorVisualHtmlArtifact;
   readonly height: number;
   readonly canOpen: boolean;
@@ -30,7 +31,9 @@ function LiveHtml(props: {
         message={
           props.canOpen
             ? gt`This page is too large for the preview. Use Open to see it.`
-            : gt`This page is too large for the preview. Open the thread to see it.`
+            : props.closed
+              ? gt`This page is too large for the preview. In Needs You, select Show resolved, then Open.`
+              : gt`This page is too large for the preview. Open the thread to see it.`
         }
       />
     );
@@ -56,6 +59,7 @@ function LiveHtml(props: {
 export function HtmlArtifact(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly closed: boolean;
   readonly artifact: CoordinatorVisualHtmlArtifact;
 }) {
   const { artifact } = props;
@@ -82,6 +86,7 @@ export function HtmlArtifact(props: {
             environmentId={props.environmentId}
             artifact={artifact}
             height={height}
+            closed={props.closed}
             canOpen={screen !== undefined}
           />
         ) : null}

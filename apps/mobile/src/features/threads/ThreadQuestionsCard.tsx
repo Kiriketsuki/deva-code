@@ -129,8 +129,36 @@ function QuestionBody({
   );
 }
 
+export function SheetSummary({ summary }: { summary: string }) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  // A native line count arrives after layout. Avoid moving the options after the first paint.
+  const long = summary.length > 90 || summary.split("\n", 4).length > 3;
+  return (
+    <>
+      <Text
+        textRole="footnote"
+        className="text-foreground-secondary"
+        numberOfLines={long && !expanded ? 3 : undefined}
+      >
+        {summary}
+      </Text>
+      {long ? (
+        <View className="flex-row">
+          <PillAction
+            label={expanded ? gt`Show less` : gt`Show more`}
+            expanded={expanded}
+            onPress={() => setExpanded(!expanded)}
+          />
+        </View>
+      ) : null}
+    </>
+  );
+}
+
 export function ThreadQuestionsCard(
   props: ScopedThreadRef & {
+    inSheet?: boolean;
     requestId?: CoordinatorNeedsYouId;
     /** The one item to show, from a list that already holds it. Replaces `requestId`. */
     item?: CoordinatorNeedsYouItem;
@@ -250,9 +278,13 @@ export function ThreadQuestionsCard(
               ) : null}
             </View>
             {page.item.summary && page.item.summary !== page.question.prompt ? (
-              <Text textRole="footnote" className="text-foreground-secondary">
-                {page.item.summary}
-              </Text>
+              props.inSheet ? (
+                <SheetSummary key={page.item.id} summary={page.item.summary} />
+              ) : (
+                <Text textRole="footnote" className="text-foreground-secondary">
+                  {page.item.summary}
+                </Text>
+              )
             ) : null}
             <View className="flex-row flex-wrap gap-1.5">
               {page.question.options.map((option) => {

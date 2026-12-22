@@ -238,17 +238,23 @@ function DiffArtifact({ artifact }: { readonly artifact: CoordinatorVisualDiffAr
 }
 
 interface VisualProps {
+  readonly closed?: boolean;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly artifact: CoordinatorVisualArtifact;
 }
 
-function OpenVisual({ artifact, environmentId, threadId }: VisualProps) {
+function OpenVisual({ artifact, environmentId, threadId, closed = false }: VisualProps) {
   if (artifact.kind === "diff") return <DiffArtifact artifact={artifact} />;
   return artifact.kind === "image" ? (
     <ImageArtifact environmentId={environmentId} artifact={artifact} />
   ) : (
-    <HtmlArtifact environmentId={environmentId} threadId={threadId} artifact={artifact} />
+    <HtmlArtifact
+      closed={closed}
+      environmentId={environmentId}
+      threadId={threadId}
+      artifact={artifact}
+    />
   );
 }
 
@@ -283,5 +289,5 @@ function FoldableVisual(props: VisualProps) {
 export function VisualArtifactPreview(props: VisualProps) {
   const { artifact, environmentId } = props;
   const source = artifact.kind === "diff" ? artifact.diff : artifact.attachmentId;
-  return <FoldableVisual key={JSON.stringify([environmentId, source])} {...props} />;
+  return <FoldableVisual key={JSON.stringify([environmentId, artifact.kind, source])} {...props} />;
 }

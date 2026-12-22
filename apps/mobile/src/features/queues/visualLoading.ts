@@ -8,9 +8,20 @@ import { awaySheetOpenAtom } from "../agent-awareness/awaySheet";
 
 /**
  * When a card may load its visual. A list keeps cards mounted beyond the screen, so it says
- * "hidden" for those. A sheet passes an atom that names the one visual the user opened.
+ * "hidden" for those. A sheet passes a choice that names the one visual the user opened.
  */
-export type VisualLoading = "visible" | "hidden" | Atom.Writable<string | null>;
+export type VisualLoading = "visible" | "hidden" | ReturnType<typeof makeSheetVisual>;
+
+export function makeSheetVisual() {
+  let cancel: (() => void) | null = null;
+  return {
+    choice: Atom.make<string | null>(null),
+    onDrag: () => cancel?.(),
+    setPending: (close: (() => void) | null) => {
+      cancel = close;
+    },
+  };
+}
 
 export const VisualLoadingContext = createContext<VisualLoading>("visible");
 
@@ -48,7 +59,7 @@ export function useVisualVisible(): boolean {
 export function useVisualFold() {
   const loading = use(VisualLoadingContext);
   const id = useId();
-  const choiceAtom = typeof loading === "string" ? NO_CHOICE : loading;
+  const choiceAtom = typeof loading === "string" ? NO_CHOICE : loading.choice;
   const open = useAtomValue(choiceAtom) === id;
   const choose = useAtomSet(choiceAtom);
   return typeof loading === "string" ? null : { open, toggle: () => choose(open ? null : id) };

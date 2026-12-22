@@ -147,8 +147,10 @@ vi.mock("../../components/ui/AppActivityIndicator", () => ({
   AppActivityIndicator: () => <i>loading</i>,
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: (props: Children & { className?: string }) => (
-    <span className={props.className}>{props.children}</span>
+  AppText: (props: Children & { className?: string; numberOfLines?: number }) => (
+    <span data-lines={props.numberOfLines} className={props.className}>
+      {props.children}
+    </span>
   ),
   AppTextInput: (props: { value: string; onChangeText: (text: string) => void }) => (
     <input value={props.value} onInput={(event) => props.onChangeText(event.currentTarget.value)} />
@@ -167,7 +169,14 @@ vi.mock("../../components/ui/Sheet", () => ({
   ),
 }));
 vi.mock("../../components/ui/SheetScrollView", () => ({
-  SheetScrollView: ({ children }: Children) => <div>{children}</div>,
+  SheetScrollView: ({
+    children,
+    onScrollBeginDrag,
+  }: Children & { onScrollBeginDrag?: () => void }) => (
+    <div data-sheet onScroll={onScrollBeginDrag}>
+      {children}
+    </div>
+  ),
 }));
 vi.mock("../threads/HtmlRenderWebView", () => {
   const theme = { appearance: "dark", variables: { "--background": "#123456" } };
@@ -698,6 +707,105 @@ it.each([
   expect(screen.text()).toContain(`Show ${name}Which one?`);
 });
 
+it.each(["Brief", "Context ".repeat(50)])(
+  "shows one summary after the question in a sheet (%#)",
+  async (summary) => {
+    using screen = setup();
+    registry.set(snapshot, AsyncResult.success({ needsYou: [{ ...awayItem(picture), summary }] }));
+    openAwayCard({ environmentId, threadId, needsYouId: "card" });
+    await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+    expect(screen.text().split(summary)).toHaveLength(2);
+    expect(screen.text()).toContain("Show Picture AWhich one?" + summary);
+    if (summary === "Brief") {
+      expect(screen.button("Show more")).toBeUndefined();
+      return;
+    }
+    expect(screen.container.querySelector('[data-lines="3"]')?.textContent).toBe(summary);
+    expect(screen.button("Show more")?.getAttribute("aria-expanded")).toBe("false");
+    await screen.press("Show more");
+    expect(screen.button("Show less")?.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.container.querySelector('[data-lines="3"]')).toBeNull();
+    await screen.press("Show less");
+    expect(screen.container.querySelector('[data-lines="3"]')).not.toBeNull();
+  },
+);
+
+it("keeps the summary on a sheet card without questions", async () => {
+  using screen = setup();
+  const summary = "Context ".repeat(50);
+  registry.set(
+    snapshot,
+    AsyncResult.success({ needsYou: [{ ...awayItem(picture), questions: [], summary }] }),
+  );
+  openAwayCard({ environmentId, threadId, needsYouId: "card" });
+  await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+  expect(screen.container.querySelector('[data-lines="3"]')?.textContent).toBe(summary);
+  expect(screen.text().split(summary)).toHaveLength(2);
+});
+
+it("points to resolved requests for a large mock on a closed card", async () => {
+  using screen = setup();
+  harness.fetch.mockImplementation(
+    async () => new Response("", { headers: { "content-length": "2097153" } }),
+  );
+  registry.set(
+    snapshot,
+    AsyncResult.success({
+      needsYou: [{ ...awayItem(mock), status: "resolved" as const, summary: "Closed summary" }],
+    }),
+  );
+  openAwayCard({ environmentId, threadId, needsYouId: "card" });
+  await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+  await screen.press("Show Layout");
+  expect(screen.text()).toContain("Closed summary");
+  expect(screen.text()).toMatch(/Needs You.*Show resolved.*Open/);
+});
+
+it("folds a different kind with the same source", async () => {
+  using screen = setup();
+  await openAwaySheet(screen, picture, "Show Picture A");
+  await act(async () => {
+    registry.set(
+      snapshot,
+      AsyncResult.success({
+        needsYou: [awayItem({ ...mock, attachmentId: picture.attachmentId })],
+      }),
+    );
+  });
+  expect(screen.button("Show Layout")).toBeDefined();
+});
+
+async function cancelPicture(screen: ReturnType<typeof setup>, action: "drag" | "fold") {
+  let finish = (_file: object) => {};
+  harness.download.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  await screen.press("Open Picture A");
+  const abort = vi.fn();
+  harness.download.mock.calls[0]![0].signal.addEventListener("abort", abort);
+  if (action === "fold") await screen.press("Hide Picture A");
+  else
+    await act(async () => {
+      screen.container.querySelector("[data-sheet]")!.dispatchEvent(new Event("scroll"));
+    });
+  expect(abort).toHaveBeenCalledTimes(1);
+  await act(async () => finish({ uri: "file:///late", dispose: harness.disposeFile }));
+  expect(harness.viewer).not.toHaveBeenCalled();
+  expect(harness.disposeFile).toHaveBeenCalledTimes(1);
+  if (action === "drag") {
+    await screen.press("Open Picture A");
+    expect(harness.viewer).toHaveBeenCalled();
+    await act(async () => {
+      screen.container.querySelector("[data-sheet]")!.dispatchEvent(new Event("scroll"));
+    });
+    expect(screen.button("Close picture")).toBeDefined();
+  }
+}
+
+it.each(["drag", "fold"] as const)("cancels a pending picture on %s", async (action) => {
+  using screen = setup();
+  await openAwaySheet(screen, picture, "Show Picture A");
+  await cancelPicture(screen, action);
+});
+
 it("keeps the option, the text and the step while the user opens and folds a visual", async () => {
   using screen = setup();
   const second = { id: "q2", prompt: "Which size?", options: [{ id: "b", label: "B" }] };
@@ -727,7 +835,7 @@ it.each([picture, mock, diff])(
   "shows the $kind at once in the list and in a thread, with no button to open it",
   async (artifact) => {
     using screen = setup();
-    const item = awayItem(artifact);
+    const item = { ...awayItem(artifact), summary: "Context ".repeat(50) };
     registry.set(snapshot, AsyncResult.success({ needsYou: [item] }));
     for (const listItem of [{ item }, { maxHeight: 290 }]) {
       await screen.render(
@@ -742,6 +850,8 @@ it.each([picture, mock, diff])(
         </NavigationContext>,
       );
       expect(screen.container.querySelector("img, iframe, .font-mono")).not.toBeNull();
+      expect(screen.text().split(item.summary)).toHaveLength(2);
+      expect(screen.container.querySelector('[data-lines="3"]')).toBeNull();
       expect(screen.container.querySelector("[aria-expanded=false]")).toBeNull();
       expect(screen.text()).not.toMatch(/(Show|Hide) (Picture A|Layout|Config)/);
     }
@@ -786,4 +896,5 @@ it("loads nothing in the digest sheet until the user asks for it", async () => {
   await screen.press("Show Picture A");
   expect(screen.container.querySelectorAll("iframe")).toHaveLength(0);
   expect(screen.container.querySelectorAll("img")).toHaveLength(1);
+  await cancelPicture(screen, "drag");
 });
