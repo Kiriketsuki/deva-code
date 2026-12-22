@@ -1,6 +1,7 @@
 import { act, render, type Screen } from "../../../test/render";
 import { RegistryProvider } from "@effect/atom-react";
 import { DEFAULT_SERVER_SETTINGS, type StorageCleanupReport } from "@deva/contracts";
+import { Stream } from "effect";
 import { type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -12,13 +13,13 @@ const state = vi.hoisted(() => ({
   targets: [] as Array<{ environmentId: string; settings: typeof DEFAULT_SERVER_SETTINGS }>,
   run: vi.fn(),
   update: vi.fn(),
-  report: null as StorageCleanupReport | null,
+  report: undefined as Stream.Stream<StorageCleanupReport | null, Error> | undefined,
 }));
 
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");
-  const report = Atom.make(() => ({ _tag: "Success", value: state.report, waiting: false }));
+  const report = Atom.make(() => state.report ?? Stream.never);
   const allowed = Atom.make(true);
   return {
     ...actual,
@@ -118,7 +119,7 @@ function setup() {
     environmentId,
     settings: state.settings,
   }));
-  state.report = null;
+  state.report = Stream.make(null).pipe(Stream.concat(Stream.never));
   state.run.mockReset();
   state.update.mockReset();
 }
@@ -139,6 +140,30 @@ const withSavedAge = (days: number) => {
     storageCleanup: { ...state.settings.storageCleanup, browserArtifactsAfterDays: days },
   };
 };
+
+const report: StorageCleanupReport = {
+  trigger: "manual",
+  startedAt: "2026-01-01T00:00:00Z",
+  finishedAt: "2026-01-01T00:01:00Z",
+  entries: [],
+  counts: { removed: 2, kept: 1, failed: 0 },
+  omittedCount: 0,
+  bytesFreed: 1024,
+};
+
+it.each([
+  [Stream.never, "Loading last run…"],
+  [Stream.make(null), "Cleanup hasn't run yet."],
+  [Stream.make(report), "2 removed, 1 kept"],
+  [Stream.fail(new Error("offline")), "Could not load the last run."],
+] as const)("shows the cleanup status for stream %#", async (stream, expected) => {
+  setup();
+  withSavedAge(30);
+  state.targets = [{ environmentId: "env-a", settings: state.settings }];
+  state.report = stream.pipe(Stream.concat(Stream.never));
+  await using screen = await render(panel());
+  await expect.element(screen.getByText(expected)).toBeVisible();
+});
 
 it("saves a newly enabled retention rule only once its age is committed", async () => {
   setup();
