@@ -5,6 +5,8 @@ import {
   disconnectedQueueLabels,
   emptyQueueState,
   openThreadWaitCount,
+  settleDraft,
+  type DecisionDrafts,
   type QueueEnvironment,
 } from "./queuesScreen.logic";
 
@@ -58,6 +60,19 @@ describe("emptyQueueState", () => {
     expect(emptyQueueState(environments, new Set([A]), NONE)).toBe("clear");
     expect(disconnectedQueueLabels([environment(B, "offline", false)])).toEqual([]);
   });
+});
+
+it("settles only the draft that the override sent", () => {
+  const sent = { id: 1, choice: "Postgres", note: "", version: 3 };
+  const drafts = (id: number): DecisionDrafts =>
+    new Map([["key", { environmentId: A, draft: { ...sent, id, applying: true } }]]);
+  expect(settleDraft(drafts(1), "key", sent, true).size).toBe(0);
+  expect(settleDraft(drafts(1), "key", sent, false).get("key")?.draft).toEqual(sent);
+  // The same text in a fresh draft is still another draft.
+  const fresh = drafts(2);
+  expect(settleDraft(fresh, "key", sent, true)).toBe(fresh);
+  expect(settleDraft(fresh, "key", sent, false)).toBe(fresh);
+  expect(settleDraft(new Map(), "key", sent, false).size).toBe(0);
 });
 
 it("names each enabled environment that is not connected", () => {

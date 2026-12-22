@@ -38,6 +38,8 @@ import {
   disconnectedQueueLabels,
   emptyQueueState,
   failedQueueLabels,
+  settleDraft,
+  type DecisionDrafts,
   type EmptyQueueState,
 } from "./queuesScreen.logic";
 import { WaitCard } from "./WaitCard";
@@ -60,11 +62,6 @@ type QueueRow =
 
 const rowKey = ({ kind, entry }: QueueRow) =>
   JSON.stringify([kind, entry.environmentId, entry.item.id]);
-
-type DecisionDrafts = ReadonlyMap<
-  string,
-  { readonly environmentId: EnvironmentId; readonly draft: OverrideDraft }
->;
 
 const decisionKey = ({ environmentId, item }: ScopedCoordinatorDecisionItem) =>
   JSON.stringify([environmentId, item.id]);
@@ -386,6 +383,9 @@ function Queues(props: {
                 onOpenThread={onOpenThread}
                 draft={row.draft}
                 onDraftChange={(draft) => setDraft(row.entry, draft)}
+                onDraftSettled={(sent, saved) =>
+                  setDrafts((current) => settleDraft(current, decisionKey(row.entry), sent, saved))
+                }
                 onUndelivered={onUndelivered}
               />
             )

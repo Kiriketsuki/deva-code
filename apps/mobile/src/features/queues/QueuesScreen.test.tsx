@@ -1,5 +1,6 @@
 import {
   CoordinatorQueueConflictError,
+  CoordinatorQueuePersistenceError,
   EnvironmentId,
   ThreadId,
   type CoordinatorDecisionItem,
@@ -144,9 +145,11 @@ vi.mock("../../components/ui/AppText", () => ({
   AppTextInput: (props: {
     value: string;
     accessibilityLabel: string;
+    editable?: boolean;
     onChangeText: (text: string) => void;
   }) => (
     <input
+      disabled={props.editable === false}
       aria-label={props.accessibilityLabel}
       value={props.value}
       onInput={(event) => props.onChangeText(event.currentTarget.value)}
@@ -823,4 +826,124 @@ it("closes the draft of an overridden decision when the user hides resolved item
   expect(screen.text()).toContain("No decisions recorded");
   await screen.press("Show resolved");
   expect(field(screen, "New decision choice")).toBeUndefined();
+});
+
+const down = new CoordinatorQueuePersistenceError({ operation: "test" });
+/** A command whose reply the test sends. */
+function hold(mock: { mockReturnValue: (value: unknown) => unknown }) {
+  let settle = (_: Effect.Effect<unknown, CoordinatorQueuePersistenceError>) => {};
+  mock.mockReturnValue(
+    Effect.promise(
+      () =>
+        new Promise<Effect.Effect<unknown, CoordinatorQueuePersistenceError>>(
+          (resolve) => (settle = resolve),
+        ),
+    ).pipe(Effect.flatten),
+  );
+  return (reply: Effect.Effect<unknown, CoordinatorQueuePersistenceError>) =>
+    act(async () => settle(reply));
+}
+const undelivered = overridden({ steerStatus: "failed" });
+const remounts: Record<string, (screen: ReturnType<typeof setup>) => Promise<void>> = {
+  "a section change": async (screen) => {
+    await screen.press("Waiting For");
+    await screen.press("Made Decisions");
+  },
+  "Hide and Show resolved": async (screen) => {
+    await screen.press("Hide resolved");
+    await screen.press("Show resolved");
+  },
+  "close and reopen": async (screen) => {
+    await screen.render(null);
+    await screen.render(screenFor("made-decisions"));
+    await screen.press("Show resolved");
+  },
+};
+
+it.each(Object.keys(remounts))("keeps a retry exclusive through %s", async (name) => {
+  using screen = setup({ decisions: [undelivered] });
+  const reply = hold(mocks.retry);
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Show resolved");
+  await screen.press("Retry steer");
+  await remounts[name]!(screen);
+  expect(screen.button("Retry steer")?.disabled).toBe(true);
+  expect(screen.button("Override & steer")?.disabled).toBe(true);
+  await screen.press("Retry steer");
+  await screen.press("Override & steer");
+  expect(mocks.retry).toHaveBeenCalledOnce();
+  expect(field(screen, "New decision choice")).toBeUndefined();
+  await reply(Effect.succeed({ targetKind: "decision", decision: undelivered }));
+  expect(screen.button("Retry steer")?.disabled).toBe(false);
+  expect(screen.button("Override & steer")?.disabled).toBe(false);
+});
+
+it.each(["a section change", "nothing"])(
+  "locks an override whose new version arrives before its reply, through %s",
+  async (name) => {
+    using screen = setup({ decisions: [reversible] });
+    const reply = hold(mocks.override);
+    await screen.render(screenFor("made-decisions"));
+    await screen.press("Show resolved");
+    await screen.press("Override & steer");
+    await typeInto(screen, "Optional override note", "Because");
+    await screen.press("Apply override & steer");
+    await act(async () => screen.publish({ decisions: [overridden({ steerStatus: "pending" })] }));
+    await remounts[name]?.(screen);
+    expect([...screen.container.querySelectorAll("input")].map((input) => input.disabled)).toEqual([
+      true,
+      true,
+    ]);
+    expect(screen.button("Cancel")?.disabled).toBe(true);
+    expect(screen.button("Apply override & steer")?.disabled).toBe(true);
+    await reply(Effect.fail(down));
+    expect(field(screen, "Optional override note")).toBe("Because");
+    expect(screen.button("Cancel")?.disabled).toBe(false);
+  },
+);
+
+it("does not bring back a draft that the user closed while its override ran", async () => {
+  using screen = setup({ decisions: [reversible] });
+  const reply = hold(mocks.override);
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Show resolved");
+  await screen.press("Override & steer");
+  await screen.press("Apply override & steer");
+  await act(async () => screen.publish({ decisions: [overridden()] }));
+  await screen.press("Hide resolved");
+  await reply(Effect.fail(down));
+  expect(screen.button("Show resolved")).toBeDefined();
+  await screen.press("Show resolved");
+  expect(field(screen, "New decision choice")).toBeUndefined();
+});
+
+it("frees an item after a failure and after an interrupt", async () => {
+  using screen = setup({ decisions: [undelivered] });
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Show resolved");
+  for (const reply of [Effect.fail(down), Effect.interrupt]) {
+    mocks.retry.mockReturnValue(reply);
+    await screen.press("Retry steer");
+    expect(screen.button("Retry steer")?.disabled).toBe(false);
+  }
+  expect(mocks.retry).toHaveBeenCalledTimes(2);
+});
+
+it("keeps an answer and a resolved wait exclusive through close and reopen", async () => {
+  using screen = setup({ needsYou: [question], waits: [wait] });
+  const replyToAnswer = hold(mocks.send);
+  hold(mocks.resolveWait);
+  await screen.render(screenFor("needs-you"));
+  await pressAnswer(screen, "Red");
+  await screen.press("Send answers");
+  await screen.press("Waiting For, 1");
+  await screen.press("Resolve");
+  await screen.render(null);
+  await screen.render(screenFor("waiting-for"));
+  expect(screen.button("Resolve")?.disabled).toBe(true);
+  await screen.press("Needs You, 1");
+  expect(screen.button("Send answers")?.disabled).toBe(true);
+  expect(screen.button("Dismiss")?.disabled).toBe(true);
+  await replyToAnswer(Effect.fail(down));
+  expect(screen.button("Send answers")?.disabled).toBe(false);
 });

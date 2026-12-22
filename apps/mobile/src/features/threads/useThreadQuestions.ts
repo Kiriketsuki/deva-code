@@ -8,10 +8,11 @@ import type {
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useMessages } from "gt-react-native";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
+import { queueItemKey, useExclusiveCommand } from "../../state/queueItemsInFlight";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   completedItems,
@@ -33,6 +34,8 @@ const deliveriesByThread = Atom.family((_key: string) =>
   Atom.make<readonly Receipt[]>([]).pipe(Atom.keepAlive),
 );
 
+let lastFormId = 0;
+const nextFormKey = () => `question-form:${++lastFormId}`;
 const NO_QUERY = Atom.make(AsyncResult.initial<never>());
 
 export function useThreadQuestions({
@@ -75,9 +78,11 @@ export function useThreadQuestions({
     return () => clearTimeout(timer);
   }, [receipt, setDeliveries]);
 
-  const [busy, setBusy] = useState(false);
-  // A second tap can arrive before React renders the busy state.
-  const inFlight = useRef(false);
+  // A queue card shares the guard of its item. Every other form guards only itself.
+  const [formKey] = useState(nextFormKey);
+  const { pending: busy, exclusive } = useExclusiveCommand(
+    given ? queueItemKey(environmentId, { targetKind: "needs_you", id: given.id }) : formKey,
+  );
   const [error, setError] = useState<string | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const pages = (items ?? []).flatMap((item) =>
@@ -100,10 +105,7 @@ export function useThreadQuestions({
   const dismiss = useAtomCommand(queues.dismissNeedsYou);
   const retry = useAtomCommand(queues.retrySteer);
 
-  const submit = async (action: "send" | "dismiss" | "retry") => {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setBusy(true);
+  const perform = async (action: "send" | "dismiss" | "retry") => {
     setError(null);
     if (action === "dismiss" && page && canDismiss) {
       const result = await dismiss({ environmentId, input: { id: page.item.id } });
@@ -130,9 +132,8 @@ export function useThreadQuestions({
         setDeliveries((all) => all.map((r) => (r === receipt ? deliveryReceipt(item) : r)));
       }
     }
-    inFlight.current = false;
-    setBusy(false);
   };
+  const submit = (action: Parameters<typeof perform>[0]) => exclusive(() => perform(action));
 
   return {
     page,

@@ -37,6 +37,7 @@ export function WaitCard(props: {
   const resolveWait = useAtomCommand(queues.resolveWait, { reportFailure: false });
   const { pending, run, allowRetry, retry } = useQueueCommand({
     environmentId,
+    target: { targetKind: "wait", id: item.id },
     name: item.label,
     onUndelivered: props.onUndelivered,
   });
@@ -130,7 +131,7 @@ export function WaitCard(props: {
         error={item.wakeError}
         allowRetry={allowRetry}
         pending={pending}
-        onRetry={() => void retry({ targetKind: "wait", id: item.id })}
+        onRetry={() => void retry()}
       />
     </QueueCard>
   );

@@ -63,7 +63,12 @@ export function NeedsYouCard(props: {
   const { environmentId, item } = props.entry;
   const gt = useGT();
   const m = useMessages();
-  const identity = { environmentId, name: item.title, onUndelivered: props.onUndelivered };
+  const identity = {
+    environmentId,
+    target: { targetKind: "needs_you" as const, id: item.id },
+    name: item.title,
+    onUndelivered: props.onUndelivered,
+  };
   const announce = useDeliveryNotice(identity);
   const { pending, allowRetry, retry } = useQueueCommand(identity);
   const open = item.status === "open";
@@ -125,7 +130,7 @@ export function NeedsYouCard(props: {
         error={item.steerError}
         allowRetry={allowRetry}
         pending={pending}
-        onRetry={() => void retry({ targetKind: "needs_you", id: item.id })}
+        onRetry={() => void retry()}
       />
     </QueueCard>
   );

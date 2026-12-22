@@ -13,9 +13,10 @@ import type {
 } from "@deva/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT, useMessages } from "gt-react-native";
-import { use, useRef, useState } from "react";
+import { use } from "react";
 
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
+import { queueItemKey, useExclusiveCommand } from "../../state/queueItemsInFlight";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { QueueNoticeContext } from "./queueNotice";
 
@@ -29,6 +30,7 @@ interface QueueCommandCopy<A> {
 
 export interface QueueItemIdentity {
   readonly environmentId: EnvironmentId;
+  readonly target: CoordinatorQueuesRetrySteerInput;
   readonly name: string;
   /** Keeps the card on screen, because its Retry is the only way to deliver the change. */
   readonly onUndelivered: () => void;
@@ -53,8 +55,8 @@ export function useDeliveryNotice(item: Pick<QueueItemIdentity, "name" | "onUnde
 }
 
 /**
- * The commands of one card. They share one guard, so a retry and an override of the same item
- * never run together.
+ * The commands of one item. They share one guard, so a retry and an override of the same item
+ * never run together, also after the card or the sheet unmounts.
  */
 export function useQueueCommand(item: QueueItemIdentity) {
   const gt = useGT();
@@ -63,19 +65,14 @@ export function useQueueCommand(item: QueueItemIdentity) {
   const announce = useDeliveryNotice(item);
   const allowRetry = useAtomValue(queues.retrySteer.permissionAtom(item.environmentId));
   const retrySteer = useAtomCommand(queues.retrySteer, { reportFailure: false });
-  const [pending, setPending] = useState(false);
-  const inFlight = useRef(false);
+  const { pending, exclusive } = useExclusiveCommand(queueItemKey(item.environmentId, item.target));
 
   const run = async <A, E>(
     attempt: () => Promise<AtomCommandResult<A, E>>,
     copy: QueueCommandCopy<A>,
   ): Promise<boolean> => {
-    if (inFlight.current) return false;
-    inFlight.current = true;
-    setPending(true);
-    const result = await attempt();
-    inFlight.current = false;
-    setPending(false);
+    const result = await exclusive(attempt);
+    if (result === null) return false;
     if (result._tag === "Success") {
       announce(copy.delivery(result.value), copy.done);
       return true;
@@ -92,9 +89,9 @@ export function useQueueCommand(item: QueueItemIdentity) {
     return false;
   };
 
-  const retry = (input: CoordinatorQueuesRetrySteerInput) => {
-    const wait = input.targetKind === "wait";
-    return run(() => retrySteer({ environmentId: item.environmentId, input }), {
+  const retry = () => {
+    const wait = item.target.targetKind === "wait";
+    return run(() => retrySteer({ environmentId: item.environmentId, input: item.target }), {
       done: wait ? gt`Wake retried` : gt`Steer retried`,
       failed: wait ? gt`Unable to retry wake` : gt`Unable to retry steer`,
       delivery: retriedStatus,

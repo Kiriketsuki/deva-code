@@ -1,6 +1,7 @@
 import type { CoordinatorQueuesEnvironmentSnapshot } from "@deva/client-runtime/state/coordinator-queues";
 import type { EnvironmentId, ThreadId } from "@deva/contracts";
 
+import type { OverrideDraft } from "./MadeDecisionCard";
 import type { WorkspaceEnvironment } from "../../state/workspaceModel";
 
 export type QueueEnvironment = Pick<
@@ -58,6 +59,26 @@ export function disconnectedQueueLabels(
   return environments
     .filter((environment) => environment.isEnabled && environment.connectionState !== "connected")
     .map((environment) => environment.environmentLabel);
+}
+
+export type DecisionDrafts = ReadonlyMap<
+  string,
+  { readonly environmentId: EnvironmentId; readonly draft: OverrideDraft }
+>;
+
+/** Clears or unlocks the draft that an override sent. A newer draft of the item stays as it is. */
+export function settleDraft(
+  drafts: DecisionDrafts,
+  key: string,
+  sent: OverrideDraft,
+  saved: boolean,
+): DecisionDrafts {
+  const entry = drafts.get(key);
+  if (entry?.draft.id !== sent.id) return drafts;
+  const next = new Map(drafts);
+  if (saved) next.delete(key);
+  else next.set(key, { ...entry, draft: sent });
+  return next;
 }
 
 /** Open waits that one thread owns. Needs You items never count here (issue 152). */

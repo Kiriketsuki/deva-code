@@ -16,6 +16,8 @@ import { QueueBadge, QueueCard, QueueSteerStatus, type OpenQueueThread } from ".
 import { useQueueCommand } from "./useQueueCommand";
 
 export interface OverrideDraft {
+  /** Edits keep it. A completed override may only touch the draft that it sent. */
+  readonly id: number;
   readonly choice: string;
   readonly note: string;
   /** The version the user read. The server rejects the override when another one is live. */
@@ -24,12 +26,16 @@ export interface OverrideDraft {
   readonly applying?: boolean;
 }
 
+let lastDraftId = 0;
+const nextDraftId = () => ++lastDraftId;
+
 export function MadeDecisionCard(props: {
   readonly entry: ScopedCoordinatorDecisionItem;
   readonly onOpenThread: OpenQueueThread | null;
   /** The screen owns the draft, so the text survives when the card leaves the list. */
   readonly draft: OverrideDraft | null;
   readonly onDraftChange: (draft: OverrideDraft | null) => void;
+  readonly onDraftSettled: (sent: OverrideDraft, saved: boolean) => void;
   readonly onUndelivered: () => void;
 }) {
   const { environmentId, item } = props.entry;
@@ -40,18 +46,21 @@ export function MadeDecisionCard(props: {
   const overrideDecision = useAtomCommand(queues.overrideDecision, { reportFailure: false });
   const { pending, run, allowRetry, retry } = useQueueCommand({
     environmentId,
+    target: { targetKind: "decision", id: item.id },
     name: item.title,
     onUndelivered: props.onUndelivered,
   });
   const choice = draft?.choice.trim() ?? "";
-  const editable = canOverride && !pending;
-  const changed = draft !== null && draft.version !== item.version && !pending && !draft.applying;
+  const locked = pending || draft?.applying === true;
+  const editable = canOverride && !locked;
+  const changed = draft !== null && draft.version !== item.version && !locked;
 
   const apply = async (read: OverrideDraft) => {
     const note = read.note.trim();
     // The guard can refuse a second tap. That tap must not touch the draft of the first one.
     let started = false;
-    const saved = await run(
+    let saved = false;
+    await run(
       () => {
         started = true;
         onDraftChange({ ...read, applying: true });
@@ -75,8 +84,13 @@ export function MadeDecisionCard(props: {
           description: gt`This decision was modified elsewhere. Review the latest version and retry.`,
         },
       },
-    );
-    if (started) onDraftChange(saved ? null : read);
+    )
+      .then((result) => {
+        saved = result;
+      })
+      .finally(() => {
+        if (started) props.onDraftSettled(read, saved);
+      });
   };
   const requestApply = (read: OverrideDraft) => {
     if (item.reversible) {
@@ -147,6 +161,7 @@ export function MadeDecisionCard(props: {
             disabled={!editable}
             onPress={() =>
               onDraftChange({
+                id: nextDraftId(),
                 choice: item.alternatives[0] ?? "",
                 note: "",
                 version: item.version,
@@ -200,7 +215,7 @@ export function MadeDecisionCard(props: {
             </View>
           ) : null}
           <View className="flex-row flex-wrap gap-2">
-            <PillAction label={gt`Cancel`} disabled={pending} onPress={() => onDraftChange(null)} />
+            <PillAction label={gt`Cancel`} disabled={locked} onPress={() => onDraftChange(null)} />
             <PillAction
               primary
               label={gt`Apply override & steer`}
@@ -215,7 +230,7 @@ export function MadeDecisionCard(props: {
         error={item.steerError}
         allowRetry={allowRetry}
         pending={pending}
-        onRetry={() => void retry({ targetKind: "decision", id: item.id })}
+        onRetry={() => void retry()}
       />
     </QueueCard>
   );
