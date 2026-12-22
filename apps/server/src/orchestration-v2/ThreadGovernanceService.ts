@@ -56,6 +56,7 @@ import {
   GovernanceForgeGateway,
   type GovernancePullRequest,
   parseGitHubPullRequestUrl,
+  PLAN_LIMIT_NOTE,
 } from "./GovernanceForgeGateway.ts";
 import { summarizeChecks } from "./MainMergeGateInvariants.ts";
 import { MainMergeGateService } from "./MainMergeGateService.ts";
@@ -259,9 +260,12 @@ const make = Effect.gen(function* () {
     pr.baseRef === pr.defaultBranch
       ? Effect.succeed<GovernanceBaseBranchClass>("main")
       : forge.readBranchProtection(pr.repository, pr.baseRef).pipe(
-          // Only a clear "not protected" answer makes an integration branch.
+          // Only a clear "not protected" answer, or a plan that cannot protect any branch, makes
+          // an integration branch. The default branch never reaches this read.
           Effect.map((protection): GovernanceBaseBranchClass =>
-            protection.status === "unprotected" ? "integration" : "main",
+            protection.status === "unprotected" || protection.status === "plan_unavailable"
+              ? "integration"
+              : "main",
           ),
           // An unreadable protection state takes the stricter main path.
           Effect.orElseSucceed((): GovernanceBaseBranchClass => "main"),
@@ -926,6 +930,16 @@ const make = Effect.gen(function* () {
       };
     }
     const protection = yield* forge.readBranchProtection(repository, baseRef);
+    // The wire status stays one of the three that older clients decode.
+    if (protection.status === "plan_unavailable") {
+      return {
+        status: "unprotected",
+        protected: false,
+        issues: [
+          `${PLAN_LIMIT_NOTE} GitHub cannot protect ${baseRef}. Governance treats the default branch as main and other branches as integration branches.`,
+        ],
+      };
+    }
     if (protection.status === "unknown") {
       return {
         status: "unknown",

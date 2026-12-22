@@ -50,10 +50,15 @@ export interface GovernanceCheck {
 }
 
 /**
- * `unknown` covers a bare 404. GitHub also answers 404 when the token lacks admin scope or the
- * plan has no protection, so only an explicit "Branch not protected" body reads as `unprotected`.
+ * `unknown` covers a bare 404. GitHub also answers 404 when the token lacks admin scope, so only
+ * an explicit "Branch not protected" body reads as `unprotected`. `plan_unavailable` means the
+ * plan of the repository has no branch protection API, so no branch of it can be protected.
  */
-export type GovernanceProtectionStatus = "protected" | "unprotected" | "unknown";
+export type GovernanceProtectionStatus =
+  | "protected"
+  | "unprotected"
+  | "unknown"
+  | "plan_unavailable";
 
 export interface GovernanceBranchProtection {
   readonly status: GovernanceProtectionStatus;
@@ -118,19 +123,115 @@ const NO_PROTECTION = {
   allowsForcePushes: true,
 } as const;
 
+const decodeFailure = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      message: Schema.optional(Schema.String),
+      status: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
+      errors: Schema.optional(
+        Schema.Array(Schema.Struct({ message: Schema.optional(Schema.String) })),
+      ),
+    }),
+  ),
+);
+
+interface GhFailure {
+  /** The first status seen. Use it for display only. */
+  readonly status: string | undefined;
+  /** Every status seen: each "HTTP nnn" in stderr, then the status of the JSON body. */
+  readonly statuses: ReadonlyArray<string>;
+  /** The top-level message of the JSON body. It never comes from `errors`. */
+  readonly bodyMessage: string | undefined;
+  /** Each stderr line with a "gh: " prefix and one trailing "(HTTP nnn)" removed, if not empty. */
+  readonly diagnostics: ReadonlyArray<string>;
+  /** The best text for a person to read. Do not use it for an authority verdict. */
+  readonly message: string | undefined;
+}
+
+const stripDiagnostic = (line: string) =>
+  line
+    .trim()
+    .replace(/^(?:gh:\s*|HTTP \d{3}:\s*)/i, "")
+    .replace(/\s*\(HTTP \d{3}\)$/i, "");
+
+/** The status and message of a failed `gh api` call, from GitHub's JSON body or gh's stderr. */
+function parseGhFailure(stdout: string, stderr: string): GhFailure {
+  const body = Option.getOrUndefined(decodeFailure(stdout));
+  const stderrStatuses = Array.from(stderr.matchAll(/\bHTTP\s+(\d{3})\b/gi), (match) => match[1]!);
+  const bodyStatus = body?.status === undefined ? undefined : String(body.status).trim();
+  const statuses = bodyStatus === undefined ? stderrStatuses : [...stderrStatuses, bodyStatus];
+  const status = stderrStatuses[0] ?? /^[45]\d{2}$/.exec(bodyStatus ?? "")?.[0];
+  const diagnostics = stderr
+    .split(/\r?\n/)
+    .map(stripDiagnostic)
+    .filter((line) => line !== "");
+  const diagnostic = /^(?:gh:\s*|HTTP \d{3}:\s*)(.+)/im.exec(stderr)?.[1];
+  const message =
+    body?.message ||
+    body?.errors?.[0]?.message ||
+    diagnostic?.replace(/\s*\(HTTP \d{3}\).*$/i, "") ||
+    undefined;
+  return { status, statuses, bodyMessage: body?.message, diagnostics, message };
+}
+
 /**
- * Reads a failed protection request. Only GitHub's explicit "Branch not protected" body means no
- * protection. A bare 404 also comes back when the token cannot read the rules, so it stays
- * unknown and the caller treats the base as main. Null means a real error.
+ * True only when every piece of evidence agrees. Every seen status is `status`, the body message
+ * passes `matches`, and each stderr line repeats that body message. A conflict or extra text
+ * fails, so an authority verdict never rests on mixed evidence.
+ */
+function isConsistentFailure(
+  failure: GhFailure,
+  status: string,
+  matches: (message: string) => boolean,
+) {
+  const message = failure.bodyMessage;
+  return (
+    message !== undefined &&
+    matches(message) &&
+    failure.statuses.length > 0 &&
+    failure.statuses.every((seen) => seen === status) &&
+    failure.diagnostics.every((line) => line === message)
+  );
+}
+
+/**
+ * GitHub's 403 message when the plan has no branch protection API, as for a private repository
+ * on GitHub Free. Rulesets share that plan gate and give the same 403. Only this exact wording
+ * matches, so a change of the text fails closed. Seen on 2026-12-22 for both endpoints.
+ */
+const PLAN_LIMIT_MESSAGE =
+  /^Upgrade to GitHub [A-Za-z ]{1,40} or make this repository public to enable this feature\.?$/;
+
+/** Matches the plan text alone. A plan verdict also needs `isPlanLimitFailure`. */
+export function isPlanLimitResponse(status: string | undefined, message: string | undefined) {
+  return status === "403" && message !== undefined && PLAN_LIMIT_MESSAGE.test(message);
+}
+
+/** The one place that recognizes the plan limit: only 403s, the plan body, no other text. */
+function isPlanLimitFailure(failure: GhFailure) {
+  return isConsistentFailure(failure, "403", (message) => isPlanLimitResponse("403", message));
+}
+
+/** The cause that governance reports for a repository under the plan limit. */
+export const PLAN_LIMIT_NOTE = "The plan of this repository has no branch protection API.";
+
+/**
+ * Reads a failed protection request. Only GitHub's explicit 404 "Branch not protected" body means
+ * no protection, and only the plan-limit 403 means no protection is possible. A bare 404 also comes
+ * back when the token cannot read the rules, so it stays unknown and the caller treats the base as
+ * main. Null means a real error, such as a 403 for a missing permission or mixed evidence.
  */
 export function classifyProtectionFailure(
   stdout: string,
   stderr: string,
 ): GovernanceBranchProtection | null {
-  if (/Branch not protected/i.test(`${stdout}\n${stderr}`)) {
+  const failure = parseGhFailure(stdout, stderr);
+  if (isPlanLimitFailure(failure)) return { status: "plan_unavailable", ...NO_PROTECTION };
+  if (isConsistentFailure(failure, "404", (message) => message === "Branch not protected")) {
     return { status: "unprotected", ...NO_PROTECTION };
   }
-  if (/HTTP 404/i.test(stderr)) return { status: "unknown", ...NO_PROTECTION };
+  const only404 = failure.statuses.length > 0 && failure.statuses.every((seen) => seen === "404");
+  if (only404) return { status: "unknown", ...NO_PROTECTION };
   return null;
 }
 
@@ -262,18 +363,6 @@ const jsonLines = <S extends Schema.Top & { readonly DecodingServices: never }>(
 const forgeError = (operation: string, detail: string, token?: string) =>
   new GovernanceOperationError({ operation, detail: sanitizeGovernanceDetail(detail, token) });
 
-const decodeFailure = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      message: Schema.optional(Schema.String),
-      status: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
-      errors: Schema.optional(
-        Schema.Array(Schema.Struct({ message: Schema.optional(Schema.String) })),
-      ),
-    }),
-  ),
-);
-
 const GH_TIMEOUT_SECONDS = 60;
 const timeoutDetail = `The GitHub CLI timed out after ${GH_TIMEOUT_SECONDS} seconds.`;
 
@@ -323,19 +412,14 @@ const makeGitHubCli = Effect.gen(function* () {
     if (output.timedOut) return yield* forgeError(operation, timeoutDetail);
 
     const failure = (fallback = `gh exited with code ${output.code}.`) => {
-      const body = Option.getOrUndefined(decodeFailure(output.stdout));
-      const status =
-        /\bHTTP\s+(\d{3})\b/i.exec(output.stderr)?.[1] ??
-        /^[45]\d{2}$/.exec(String(body?.status))?.[0];
-      const diagnostic = /^(?:gh:\s*|HTTP \d{3}:\s*)(.+)/im.exec(output.stderr)?.[1];
-      const message =
-        body?.message ||
-        body?.errors?.[0]?.message ||
-        diagnostic?.replace(/\s*\(HTTP \d{3}\).*$/i, "") ||
-        output.stderr.trim().split(/\r?\n/, 1)[0] ||
-        fallback;
+      const parsed = parseGhFailure(output.stdout, output.stderr);
+      const status = parsed.status;
+      const message = parsed.message || output.stderr.trim().split(/\r?\n/, 1)[0] || fallback;
       let hint = "";
-      if (status === "401" || status === "403" || output.code === 4) {
+      // Another account cannot lift a plan limit, so that 403 gets no account advice.
+      const accountProblem =
+        (status === "401" || status === "403" || output.code === 4) && !isPlanLimitFailure(parsed);
+      if (accountProblem) {
         const owner = repository.split("/")[0];
         hint =
           credentials?.accessHint ??

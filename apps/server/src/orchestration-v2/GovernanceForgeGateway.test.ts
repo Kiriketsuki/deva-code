@@ -328,3 +328,141 @@ it.effect("discards process causes, invalid responses and invalid PR URLs", () =
     }
   }).pipe(Effect.provide(gateway(() => replies.shift() ?? Effect.die("unexpected gh"), resolve)));
 });
+
+// Issue 146. GitHub's answers below were read on 2026-12-22 from a private repository on GitHub Free.
+const planText = "Upgrade to GitHub Pro or make this repository public to enable this feature.";
+const ghFailure = (message: string, status: number) =>
+  output(
+    JSON.stringify({
+      message,
+      documentation_url: "https://docs.github.com/rest",
+      status: `${status}`,
+    }),
+    `gh: ${message} (HTTP ${status})`,
+    1,
+  );
+
+it("recognizes the plan limit only by its status and GitHub's exact message", () => {
+  expect(Forge.isPlanLimitResponse("403", planText)).toBe(true);
+  expect(Forge.isPlanLimitResponse("403", planText.replace("GitHub Pro", "GitHub Team"))).toBe(
+    true,
+  );
+  expect(Forge.isPlanLimitResponse("404", planText)).toBe(false);
+  expect(Forge.isPlanLimitResponse(undefined, planText)).toBe(false);
+  expect(Forge.isPlanLimitResponse("403", "Resource not accessible by integration")).toBe(false);
+  expect(Forge.isPlanLimitResponse("403", `${planText} Or ask an admin.`)).toBe(false);
+  expect(Forge.isPlanLimitResponse("403", `Note: ${planText}`)).toBe(false);
+  expect(Forge.isPlanLimitResponse("403", "Upgrade to GitHub Pro to enable this feature.")).toBe(
+    false,
+  );
+  expect(Forge.isPlanLimitResponse("403", undefined)).toBe(false);
+});
+
+it("classifies each protection failure GitHub gives", () => {
+  const classify = (reply: ProcessRunner.ProcessRunOutput) =>
+    Forge.classifyProtectionFailure(reply.stdout, reply.stderr)?.status ?? null;
+  expect(classify(ghFailure(planText, 403))).toBe("plan_unavailable");
+  // A plan verdict needs GitHub's JSON body. The stderr text alone stays an error.
+  expect(classify(output("", `gh: ${planText} (HTTP 403)`, 1))).toBeNull();
+  expect(classify(ghFailure("Resource not accessible by integration", 403))).toBeNull();
+  expect(classify(ghFailure("Must have admin rights to Repository.", 403))).toBeNull();
+  expect(classify(ghFailure(planText, 404))).toBe("unknown");
+  expect(classify(ghFailure("Not Found", 404))).toBe("unknown");
+  expect(classify(ghFailure("Branch not protected", 404))).toBe("unprotected");
+  expect(classify(ghFailure("Server Error", 502))).toBeNull();
+});
+
+it("gives no authority verdict on mixed or extra evidence", () => {
+  const classify = (stdout: string, stderr: string) =>
+    Forge.classifyProtectionFailure(stdout, stderr)?.status ?? null;
+  const body = (fields: Record<string, unknown>) => JSON.stringify(fields);
+  // (a) The body says 502 and the stderr says 403 for another cause.
+  expect(
+    classify(
+      body({ message: planText, status: "502" }),
+      "gh: Resource not accessible by integration (HTTP 403)",
+    ),
+  ).toBeNull();
+  // (b) The plan text appears only in errors[0].
+  expect(
+    classify(
+      body({ message: "Forbidden", errors: [{ message: planText }], status: "403" }),
+      "gh: Forbidden (HTTP 403)",
+    ),
+  ).toBeNull();
+  expect(classify(body({ errors: [{ message: planText }], status: "403" }), "")).toBeNull();
+  // (c) The stderr alone, with a second status.
+  expect(classify("", `gh: ${planText} (HTTP 403) (HTTP 502)`)).toBeNull();
+  // (d) "Branch not protected" only in errors[0] of a 403 permission body.
+  expect(
+    classify(
+      body({
+        message: "Resource not accessible by integration",
+        errors: [{ message: "Branch not protected" }],
+        status: "403",
+      }),
+      "gh: Resource not accessible by integration (HTTP 403)",
+    ),
+  ).toBeNull();
+  // A stderr line that differs from the body, or extra text, also fails.
+  expect(
+    classify(body({ message: planText, status: "403" }), "gh: Forbidden (HTTP 403)"),
+  ).toBeNull();
+  expect(
+    classify(body({ message: planText, status: "403" }), `gh: ${planText} (HTTP 403)\nwarning`),
+  ).toBeNull();
+  expect(
+    classify(
+      body({ message: "Branch not protected", status: "403" }),
+      "gh: Branch not protected (HTTP 403)",
+    ),
+  ).toBeNull();
+  // (e) The real replies still classify.
+  expect(
+    classify(
+      body({
+        message: planText,
+        documentation_url:
+          "https://docs.github.com/rest/branches/branch-protection#get-branch-protection",
+        status: "403",
+      }),
+      `gh: ${planText} (HTTP 403)`,
+    ),
+  ).toBe("plan_unavailable");
+  expect(
+    classify(
+      body({ message: "Branch not protected", status: "404" }),
+      "gh: Branch not protected (HTTP 404)",
+    ),
+  ).toBe("unprotected");
+});
+
+it.effect("reads the plan limit as plan_unavailable and keeps other failures as errors", () => {
+  const replies = [
+    ghFailure(planText, 403),
+    ghFailure("Resource not accessible by integration", 403),
+    ghFailure("Server Error", 502),
+    { ...output("", "", 1), timedOut: true },
+  ];
+  return Effect.gen(function* () {
+    const forge = yield* Forge.GovernanceForgeGateway;
+    const plan = yield* forge.readBranchProtection("acme/web", "main");
+    expect(plan).toMatchObject({ status: "plan_unavailable", protected: false });
+    expect(plan.requiredCheckNames).toEqual([]);
+    const permission = yield* Effect.flip(forge.readBranchProtection("acme/web", "main"));
+    expect(permission.detail).toContain("HTTP 403 Resource not accessible by integration");
+    expect(permission.detail).toContain("Check the gh account work");
+    const server = yield* Effect.flip(forge.readBranchProtection("acme/web", "main"));
+    expect(server.detail).toContain("HTTP 502 Server Error");
+    const timeout = yield* Effect.flip(forge.readBranchProtection("acme/web", "main"));
+    expect(timeout.detail).toContain("timed out");
+  }).pipe(Effect.provide(gateway(() => Effect.succeed(replies.shift() ?? output("")), resolve)));
+});
+
+it.effect("gives no account advice for a plan limit on another endpoint", () =>
+  Effect.gen(function* () {
+    const forge = yield* Forge.GovernanceForgeGateway;
+    const error = yield* Effect.flip(forge.readPullRequest(prUrl));
+    expect(error.detail).toBe(`HTTP 403 ${planText}`);
+  }).pipe(Effect.provide(gateway(() => Effect.succeed(ghFailure(planText, 403)), resolve))),
+);

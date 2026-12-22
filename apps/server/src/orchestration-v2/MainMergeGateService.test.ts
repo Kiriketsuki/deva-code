@@ -123,34 +123,45 @@ describe("MainMergeGateService", () => {
   });
 
   it.effect.each([
-    { operation: "listChecks", base: "Could not verify the merge requirements. Try again." },
+    {
+      operation: "listChecks",
+      base: "Could not verify the merge requirements. Try again.",
+      // A 403 does not change on a retry, so its reason does not ask for one.
+      permanentBase: "Could not verify the merge requirements.",
+    },
     {
       operation: "listChangedFiles",
       base: "The gate cannot read the changed files, so it denies the merge.",
+      permanentBase: "The gate cannot read the changed files, so it denies the merge.",
     },
-  ])("includes only sanitized $operation detail in the denial reason", ({ operation, base }) => {
-    const value = setup(({ forge }) => {
-      forge.fail = new Set([operation]);
-    });
-    return run(
-      value,
-      Effect.gen(function* () {
-        const checkReason = Effect.fnUntraced(function* (expected: string) {
-          const result = yield* evaluate(value);
-          assert.isFalse(result.passed);
-          assert.include(result.reasons, expected);
-          assert.equal(
-            result.invariantResults.find((r) => r.invariant === "first_run_green_checks")?.reason,
-            expected,
-          );
-        });
-        yield* checkReason(base);
-        value.forge.failureDetail =
-          "HTTP 403 Forbidden\nAuthorization: token secret https://private";
-        yield* checkReason(`${base} HTTP 403 Forbidden [redacted] [url]`);
-      }),
-    );
-  });
+  ])(
+    "includes only sanitized $operation detail in the denial reason",
+    ({ operation, base, permanentBase }) => {
+      const value = setup(({ forge }) => {
+        forge.fail = new Set([operation]);
+      });
+      return run(
+        value,
+        Effect.gen(function* () {
+          const checkReason = Effect.fnUntraced(function* (expected: string) {
+            const result = yield* evaluate(value);
+            assert.isFalse(result.passed);
+            assert.include(result.reasons, expected);
+            assert.equal(
+              result.invariantResults.find((r) => r.invariant === "first_run_green_checks")?.reason,
+              expected,
+            );
+          });
+          yield* checkReason(base);
+          value.forge.failureDetail =
+            "HTTP 403 Forbidden\nAuthorization: token secret https://private";
+          yield* checkReason(`${permanentBase} HTTP 403 Forbidden [redacted] [url]`);
+          value.forge.failureDetail = "HTTP 502 Server Error";
+          yield* checkReason(`${base} HTTP 502 Server Error`);
+        }),
+      );
+    },
+  );
 
   describe("first_run_green_checks", () => {
     const cases: ReadonlyArray<readonly [string, (setup: Setup) => void, MainMergeGrant?]> = [

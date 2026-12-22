@@ -24,6 +24,7 @@ import {
   GovernanceForgeGateway,
   type GovernanceChangedFile,
   type GovernancePullRequest,
+  PLAN_LIMIT_NOTE,
 } from "./GovernanceForgeGateway.ts";
 import {
   buildGateReviewPrompt,
@@ -91,13 +92,18 @@ const encodeFindings = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Sche
 const failAll = (reason: string): ReadonlyArray<MainMergeInvariantResult> =>
   MAIN_MERGE_INVARIANTS.map((invariant) => ({ invariant, passed: false, reason }));
 
+/** A 4xx answer other than a rate limit does not change on a retry. */
+const PERMANENT_FORGE_FAILURE = /\bHTTP 4(?!29)\d\d\b/;
+
 const describe = (error: GovernanceOperationError, message?: string) => {
+  const detail = error.detail ? sanitizeGovernanceDetail(error.detail) : "";
   const base =
     message ??
     (error.operation.includes("Review")
       ? "The independent review could not finish."
-      : "Could not verify the merge requirements. Try again.");
-  const detail = error.detail ? sanitizeGovernanceDetail(error.detail) : "";
+      : PERMANENT_FORGE_FAILURE.test(detail)
+        ? "Could not verify the merge requirements."
+        : "Could not verify the merge requirements. Try again.");
   return detail ? `${base} ${detail}` : base;
 };
 
@@ -202,9 +208,34 @@ const make = Effect.gen(function* () {
   const checksInvariant = Effect.fn("MainMergeGateService.checksInvariant")(
     function* (pr: GovernancePullRequest, grant: MainMergeGrant) {
       const protection = yield* forge.readBranchProtection(pr.repository, pr.baseRef);
+      const planLimited = protection.status === "plan_unavailable";
+      const autonomous = grant.preset === "autonomous";
+      // A bare 404 can hide required checks that the token cannot read, so a person decides.
+      if (autonomous && protection.status === "unknown") {
+        return failed(
+          "first_run_green_checks",
+          `GitHub did not say whether ${pr.baseRef} is protected, so the gate cannot read its required checks. A person must approve this merge.`,
+        );
+      }
+      // Standard and Strict trust only checks that branch protection requires.
+      // The plan gives none, so the check list cannot change the verdict.
+      if (!autonomous && planLimited) {
+        return failed(
+          "first_run_green_checks",
+          `${PLAN_LIMIT_NOTE} GitHub names no required checks, and the ${grant.preset} policy needs them. A person must approve this merge.`,
+        );
+      }
       const checks = yield* forge.listChecks(pr);
-      if (grant.preset === "autonomous")
-        return evaluateCurrentChecks(checks, protection.requiredCheckNames);
+      if (autonomous) {
+        // The plan gives no required checks, so every current check must still pass.
+        const result = evaluateCurrentChecks(checks, protection.requiredCheckNames);
+        return planLimited && result.passed
+          ? {
+              ...result,
+              reason: `${PLAN_LIMIT_NOTE} The gate used the checks on this commit. ${result.reason}`,
+            }
+          : result;
+      }
       return evaluateFirstRunGreenChecks({
         checks,
         requiredCheckNames: protection.requiredCheckNames,
