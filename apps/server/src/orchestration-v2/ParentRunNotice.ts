@@ -1,4 +1,6 @@
 import {
+  idleCompactionOf,
+  OrchestrationV2ConversationMessageJson,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   IsoDateTime,
@@ -10,14 +12,21 @@ import {
   ThreadId,
 } from "@deva/contracts";
 import {
+  monitorHoldsWakeCompletion,
   backgroundWorkHoldsCompletion,
   turnItemUpdateCanEndBackgroundWork,
 } from "@deva/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+
+const encodeIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+const decodeMessage = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(OrchestrationV2ConversationMessageJson),
+);
 
 // A restart or a limit continuation runs the same request again under a new run ID.
 const MAX_CONTINUATION_HOPS = 16;
@@ -110,6 +119,47 @@ export const make = Effect.gen(function* () {
   const getRun = (threadId: ThreadId, runId: RunId) =>
     projections.getRun(threadId, runId).pipe(Effect.orElseSucceed(() => undefined));
 
+  const idleRun = Effect.fn("ParentRunNotice.idleRun")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+  ) {
+    const run = yield* getRun(threadId, runId);
+    if (!run?.userMessageId) return false;
+    const messages = yield* projections.getMessagesById(threadId, [run.userMessageId]);
+    const opening = messages.get(run.userMessageId);
+    return opening !== undefined && idleCompactionOf(opening) !== undefined;
+  });
+
+  // RunExecutionService writes the provider roster after the run and node at the same instant.
+  const idleBackgroundEvent = Effect.fn("ParentRunNotice.idleBackgroundEvent")(function* (
+    event: OrchestrationV2DomainEvent,
+    sequence: number,
+    occurredAt: IsoDateTime,
+  ) {
+    if (event.type === "provider-thread.updated") {
+      const [end] = yield* sql<{ runId: RunId; stamp: string; completed: string | null }>`
+        SELECT json_extract(payload_json, '$.id') AS runId, occurred_at AS stamp,
+          json_extract(payload_json, '$.completedAt') AS completed
+        FROM orchestration_events
+        WHERE aggregate_kind = 'thread' AND stream_id = ${event.threadId}
+          AND application_event_version = 2 AND event_type = 'run.updated' AND sequence < ${sequence}
+        ORDER BY sequence DESC LIMIT 1
+      `;
+      return (
+        end?.stamp === occurredAt &&
+        end.completed !== null &&
+        (yield* idleRun(event.threadId, end.runId))
+      );
+    }
+    const runId =
+      event.type === "turn-item.updated" ||
+      event.type === "subagent.updated" ||
+      event.type === "run.background-work-cancelled"
+        ? event.payload.runId
+        : undefined;
+    return !!runId && (yield* idleRun(event.threadId, runId));
+  });
+
   const continuationPending = Effect.fn("ParentRunNotice.continuationPending")(function* (
     run: OrchestrationV2Run,
   ) {
@@ -187,6 +237,7 @@ export const make = Effect.gen(function* () {
       .getThreadShell(threadId)
       .pipe(Effect.orElseSucceed(() => null));
     if (shell === null || shell.activeRunId !== null) return false;
+    if (monitorHoldsWakeCompletion(shell)) return false;
     if (backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])) return false;
     // A queue held after Stop waits for a person, so it does not hold the wait open.
     const queued = yield* sql`
@@ -238,20 +289,48 @@ export const make = Effect.gen(function* () {
    * again, because the bus cursor can already be past the event that drained the target.
    */
   const openWaitTargets = Effect.fn("ParentRunNotice.openWaitTargets")(function* () {
+    const candidates = yield* sql<{ id: string; message: string }>`
+      SELECT run.run_id AS id, msg.payload_json AS message
+      FROM orchestration_v2_projection_runs run
+      JOIN orchestration_v2_projection_messages msg
+        ON msg.message_id = json_extract(run.payload_json, '$.userMessageId')
+      WHERE run.thread_id IN (
+        SELECT COALESCE(target_thread_id, target_key) FROM coordinator_wait_items
+        WHERE kind = 'thread' AND status = 'open'
+      ) AND msg.role = 'user' AND (json_extract(msg.payload_json, '$.idleCompaction') IS NOT NULL
+        OR (json_extract(msg.payload_json, '$.createdBy') = 'agent' AND json_extract(msg.payload_json, '$.creationSource') = 'server'))
+    `;
+    const idleIds: string[] = [];
+    for (const row of candidates) {
+      if (idleCompactionOf(yield* decodeMessage(row.message)) !== undefined) idleIds.push(row.id);
+    }
     const rows = yield* sql<{
       readonly threadId: string;
       readonly endedAt: string | null;
       readonly backgroundEndedAt: string | null;
     }>`
+      WITH idle AS (SELECT value AS id FROM json_each(${encodeIds(idleIds)}))
       SELECT target.thread_id AS "threadId", (
         SELECT MAX(run.completed_at) FROM orchestration_v2_projection_runs run
-        WHERE run.thread_id = target.thread_id AND run.completed_at IS NOT NULL
+        WHERE run.thread_id = target.thread_id AND run.completed_at IS NOT NULL AND run.run_id NOT IN (SELECT id FROM idle)
       ) AS "endedAt", (
         SELECT event.occurred_at FROM orchestration_events event
         WHERE event.aggregate_kind = 'thread'
           AND event.stream_id = target.thread_id
           AND event.application_event_version = 2
           AND event.event_type IN ${sql.in(BACKGROUND_END_EVENT_TYPES)}
+          AND NOT EXISTS (
+            SELECT 1 FROM idle WHERE idle.id = json_extract(event.payload_json, '$.runId')
+              OR (event.event_type = 'provider-thread.updated' AND idle.id = (
+                SELECT CASE WHEN prior.occurred_at = event.occurred_at
+                  AND json_extract(prior.payload_json, '$.completedAt') IS NOT NULL
+                  THEN json_extract(prior.payload_json, '$.id') END
+                FROM orchestration_events prior
+                WHERE prior.aggregate_kind = 'thread' AND prior.stream_id = event.stream_id
+                  AND prior.application_event_version = 2 AND prior.event_type = 'run.updated'
+                  AND prior.sequence < event.sequence ORDER BY prior.sequence DESC LIMIT 1
+              ))
+          )
         ORDER BY event.sequence DESC
         LIMIT 1
       ) AS "backgroundEndedAt"
@@ -279,5 +358,11 @@ export const make = Effect.gen(function* () {
     });
   });
 
-  return { noticeParents, drainedThreadWaits, openWaitTargets } as const;
+  return {
+    idleRun,
+    idleBackgroundEvent,
+    noticeParents,
+    drainedThreadWaits,
+    openWaitTargets,
+  } as const;
 });
