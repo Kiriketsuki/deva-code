@@ -45,6 +45,7 @@ import {
 } from "react";
 
 import { useMediaQuery } from "~/hooks/useMediaQuery";
+import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
 import { serverEnvironment } from "~/state/server";
 import { threadConstitutionEnvironment } from "~/state/threadConstitution";
@@ -112,7 +113,8 @@ export function ThreadConstitutionDrawer({
   const gt = useGT();
   const narrow = useMediaQuery("max-sm");
   // The popup starts below the native window controls, so they never cover Close or the header.
-  const nativeTitlebarHeight = useNativeTitlebarHeight();
+  const view = useContext(OwnerWindowContext);
+  const nativeTitlebarHeight = useNativeTitlebarHeight(view ?? undefined);
   // A very short window keeps only the title in the header. The status strip scrolls with the body.
   const cramped = useMediaQuery("(max-height: 20rem)");
   const m = useMessages();
@@ -617,11 +619,13 @@ export function ThreadConstitutionDrawer({
                       </div>
                     )}
                   </section>
+                </>
+              )}
 
-                  {open && (
-                    <InheritedPolicyBanner environmentId={environmentId} threadId={threadId} />
-                  )}
+              {open && <InheritedPolicyBanner environmentId={environmentId} threadId={threadId} />}
 
+              {!loading && (
+                <>
                   <Separator />
 
                   <section className="flex flex-col gap-2">
@@ -715,20 +719,20 @@ export function ThreadConstitutionDrawer({
                     busy={saving}
                     onSync={handleSyncDefault}
                   />
+                </>
+              )}
 
-                  {open && (
-                    <>
-                      <Separator />
-                      {/* The editor's action row does not wrap, and at 390 px it overflowed the drawer. */}
-                      <div className="min-w-0 [&_.justify-end]:flex-wrap">
-                        <HierarchyPolicyEditor
-                          key={threadKey}
-                          environmentId={environmentId}
-                          target={{ kind: "thread", threadId }}
-                        />
-                      </div>
-                    </>
-                  )}
+              {open && (
+                <>
+                  <Separator />
+                  {/* At minimum width a single child action needs both gutters. */}
+                  <div className="min-w-0 [&_.justify-end]:flex-wrap [@media(max-width:14rem)]:[&_.justify-end]:-mx-3">
+                    <HierarchyPolicyEditor
+                      key={threadKey}
+                      environmentId={environmentId}
+                      target={{ kind: "thread", threadId }}
+                    />
+                  </div>
                 </>
               )}
             </div>

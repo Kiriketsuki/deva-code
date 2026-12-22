@@ -61,20 +61,20 @@ export function syncDocumentWindowControlsOverlayClass(): () => void {
   return onWindowControlsOverlayGeometryChange(update);
 }
 
-function subscribeTitlebarArea(listener: () => void): () => void {
-  const overlay = getWindowControlsOverlay();
-  overlay?.addEventListener("geometrychange", listener);
-  return () => overlay?.removeEventListener("geometrychange", listener);
-}
-
-function getNativeTitlebarHeight(): number {
-  if (isElectron && isMacPlatform(navigator.platform)) return MACOS_TITLEBAR_HEIGHT;
-  const overlay = getWindowControlsOverlay();
+function getNativeTitlebarHeight(view?: Window): number {
+  if (isElectron && isMacPlatform((view?.navigator ?? navigator).platform)) {
+    return MACOS_TITLEBAR_HEIGHT;
+  }
+  const overlay = getWindowControlsOverlay(view);
   return overlay?.visible ? overlay.getTitlebarAreaRect().bottom : 0;
 }
 
-export function useNativeTitlebarHeight(): number {
-  return useSyncExternalStore(subscribeTitlebarArea, getNativeTitlebarHeight, () => 0);
+export function useNativeTitlebarHeight(view?: Window): number {
+  return useSyncExternalStore(
+    (listener) => onWindowControlsOverlayGeometryChange(listener, view),
+    () => getNativeTitlebarHeight(view),
+    () => 0,
+  );
 }
 
 function getElectronPlatformClassNames(

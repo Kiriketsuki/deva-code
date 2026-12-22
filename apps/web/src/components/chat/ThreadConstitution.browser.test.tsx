@@ -218,6 +218,46 @@ describe("Thread constitution UI", () => {
     await screen.getByRole("button", { name: "Clear child instructions" }).click();
     await expect.poll(() => cleared).toEqual([{ target: group, expectedRevision: 3 }]);
   });
+
+  it("keeps a child draft and inherited retry available while the Constitution loads", async () => {
+    const load = Promise.withResolvers<void>();
+    using env = await createConstitutionHarness({
+      onGet: () =>
+        Effect.promise(async () => {
+          await load.promise;
+          return { constitution: makeConstitution() };
+        }),
+      governance: {
+        [WS_METHODS.hierarchyPolicyRead]: () => Effect.succeed({ policy: null, revision: 0 }),
+        [WS_METHODS.hierarchyPolicyInherited]: () =>
+          Effect.fail(new HierarchyRequestError({ message: "Disconnected" })),
+      },
+    });
+    using _inherited = vi
+      .spyOn(hierarchyEnvironment, "inherited")
+      .mockImplementation(env.hierarchyEnvironment.inherited);
+    using _read = vi
+      .spyOn(hierarchyEnvironment, "read")
+      .mockImplementation(env.hierarchyEnvironment.read);
+    using _permission = vi
+      .spyOn(hierarchyEnvironment.set, "permissionAtom")
+      .mockImplementation(env.hierarchyEnvironment.set.permissionAtom);
+    await using _screen = await renderDrawer(env);
+
+    await expect.element(page.getByText("Loading Constitution…")).toBeVisible();
+    const retry = page.getByRole("button", { name: /Could not load inherited instructions/ });
+    await expect.element(retry).toBeVisible();
+    const child = page.getByRole("textbox", { name: "Child instructions for this thread" });
+    await expect.element(child).toBeEnabled();
+    await child.fill("Check the release notes.");
+    load.resolve();
+    await expect
+      .element(page.getByRole("textbox", { name: "Instructions (THREAD.md)" }))
+      .toHaveValue("Write tests first.");
+    await expect.element(child).toHaveValue("Check the release notes.");
+    await expect.element(retry).toBeVisible();
+  });
+
   it("sends only after the updated preview and retries the same frozen broadcast", async () => {
     const sent: HierarchyBroadcastSendInput[] = [];
     const close = vi.fn();

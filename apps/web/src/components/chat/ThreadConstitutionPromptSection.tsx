@@ -91,7 +91,7 @@ export function ThreadConstitutionPromptSection({
               {pendingRolePrompt !== null ? (
                 <p
                   data-pending-role-prompt
-                  className="whitespace-pre-wrap rounded-lg border border-border/70 bg-muted/30 p-3 text-xs leading-relaxed text-muted-foreground"
+                  className="whitespace-pre-wrap wrap-anywhere rounded-lg border border-border/70 bg-muted/30 p-3 text-xs leading-relaxed text-muted-foreground"
                 >
                   {pendingRolePrompt}
                 </p>

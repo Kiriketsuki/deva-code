@@ -502,10 +502,10 @@ export function OwnerMainMergePanel({
                           : gt({ context: "approval state" })`Pending`}
                       </Badge>
                     </div>
-                    <span className="font-mono text-2xs text-muted-foreground">
+                    <span className="wrap-anywhere font-mono text-2xs text-muted-foreground">
                       {approval.headSha.slice(0, 12)} → {approval.baseRef}
                     </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {approval.status === "pending" ? (
                         <>
                           <Button
