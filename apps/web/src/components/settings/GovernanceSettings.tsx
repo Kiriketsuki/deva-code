@@ -39,7 +39,7 @@ function KillSwitchRow({ governanceEnvironment }: GovernanceSettingsProps) {
   return (
     <SettingsRow
       {...setting("governance-kill-switch")}
-      description={gt`Stops every automatic merge into the default branch on this environment. Owner grants stay as they are, so Resume restores the same policy.`}
+      description={gt`Pausing stops automatic merges into the default branch on this machine. Each Owner keeps their saved preset.`}
       control={
         <KillSwitchControl
           savedPaused={savedPaused}
@@ -51,7 +51,7 @@ function KillSwitchRow({ governanceEnvironment }: GovernanceSettingsProps) {
   );
 }
 
-/** The kill switch state badge and its Pause or Resume button. */
+/** The Active or Paused badge of Pause automatic main merges, and its Pause or Resume button. */
 export function KillSwitchControl(props: {
   readonly savedPaused: boolean;
   readonly canSet: boolean;
@@ -83,11 +83,7 @@ export function KillSwitchControl(props: {
         onClick={() => void toggle()}
       >
         {paused ? <PlayIcon aria-hidden /> : <PauseIcon aria-hidden />}
-        {paused ? (
-          <T context="verb, resumes automatic merges">Resume</T>
-        ) : (
-          <T>Pause all main auto-merges</T>
-        )}
+        {paused ? <T>Resume automatic main merges</T> : <T>Pause automatic main merges</T>}
       </Button>
     </div>
   );
@@ -103,11 +99,11 @@ function LocalShellGuardRow() {
       serverScoped
       settingKeys={["governanceLocalShellGuardEnabled"]}
       {...setting("governance-shell-guard")}
-      description={gt`Blocks raw ${{ command: "gh pr merge" }} commands in Claude shell tools, so merges go through the Deva Code merge gate. Other providers do not run this check.`}
+      description={gt`Blocks raw ${{ command: "gh pr merge" }} commands in Claude shell tools, so merges go through the Deva Code Merge rules. Other providers do not run this check.`}
       control={
         <Switch
           checked={enabled}
-          aria-label={gt`Guard local merges`}
+          aria-label={gt`Local merge guard`}
           onCheckedChange={(checked) =>
             updateSettings({ governanceLocalShellGuardEnabled: Boolean(checked) })
           }
