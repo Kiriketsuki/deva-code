@@ -1,0 +1,141 @@
+import { scopeThreadRef } from "@deva/client-runtime/environment";
+import {
+  NEEDS_YOU_CATEGORY_LABELS,
+  NEEDS_YOU_PRIORITY_LABELS,
+  type ScopedCoordinatorNeedsYouItem,
+} from "@deva/client-runtime/state/coordinator-queue-items";
+import { needsYouQuestions, type CoordinatorNeedsYouItem } from "@deva/contracts";
+import { useGT, useMessages } from "gt-react-native";
+import { use } from "react";
+import { useWindowDimensions, View } from "react-native";
+
+import { AppText as Text } from "../../components/ui/AppText";
+import { answerDeliveryLabel, ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
+import { QueueBadge, QueueCard, QueueSteerStatus, type OpenQueueThread } from "./QueueCard";
+import { QueueNoticeContext } from "./queueNotice";
+import { useQueueSteerRetry } from "./useQueueCommand";
+
+function ClosedAnswers({ item }: { readonly item: CoordinatorNeedsYouItem }) {
+  const gt = useGT();
+  const chosen =
+    item.chosenOptionId === null
+      ? null
+      : (item.options.find((option) => option.id === item.chosenOptionId)?.label ??
+        item.chosenOptionId);
+  return (
+    <View className="gap-1">
+      {item.questions?.map((question) => {
+        const answer = item.answers?.find((entry) => entry.questionId === question.id);
+        if (!answer) return null;
+        return (
+          <View key={question.id}>
+            <Text textRole="footnote" className="font-t3-medium">
+              {question.prompt}
+            </Text>
+            {answer.optionIds.map((id) => (
+              <Text key={id} textRole="footnote" className="text-foreground-secondary">
+                {question.options.find((option) => option.id === id)?.label ?? id}
+              </Text>
+            ))}
+            {answer.customText ? (
+              <Text textRole="footnote" className="text-foreground-secondary">
+                {answer.customText}
+              </Text>
+            ) : null}
+          </View>
+        );
+      })}
+      {chosen !== null ? (
+        <Text textRole="footnote" className="font-t3-medium">{gt`Chosen: ${{ chosen }}`}</Text>
+      ) : null}
+      {item.humanNote ? (
+        <Text textRole="footnote" className="text-foreground-secondary">
+          {item.humanNote}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+export function NeedsYouCard(props: {
+  readonly entry: ScopedCoordinatorNeedsYouItem;
+  readonly onOpenThread: OpenQueueThread | null;
+}) {
+  const { environmentId, item } = props.entry;
+  const gt = useGT();
+  const m = useMessages();
+  const notify = use(QueueNoticeContext);
+  const { height } = useWindowDimensions();
+  const { canRetry, retry } = useQueueSteerRetry(environmentId);
+  const retrySteer = (id: CoordinatorNeedsYouItem["id"]) =>
+    void retry({ targetKind: "needs_you", id });
+  const open = item.status === "open";
+  const titleIsPrompt = needsYouQuestions(item)[0]?.prompt === item.title;
+  const urgent = item.priority === "urgent" || item.priority === "high";
+  return (
+    <QueueCard
+      thread={scopeThreadRef(environmentId, item.threadId)}
+      onOpenThread={props.onOpenThread}
+      title={open && titleIsPrompt ? null : item.title}
+      badges={
+        <>
+          <QueueBadge
+            label={m(NEEDS_YOU_PRIORITY_LABELS[item.priority])}
+            tone={urgent ? "warning" : "muted"}
+          />
+          <QueueBadge label={m(NEEDS_YOU_CATEGORY_LABELS[item.category])} />
+          {item.status === "resolved" ? (
+            <QueueBadge label={gt`Resolved`} tone="success" />
+          ) : item.status === "dismissed" ? (
+            <QueueBadge label={gt`Dismissed`} />
+          ) : null}
+        </>
+      }
+    >
+      {item.defaultTaken !== null ? (
+        <Text textRole="footnote" className="text-warning-foreground">
+          {gt`Default already taken: ${{ choice: item.defaultTaken }}`}
+        </Text>
+      ) : null}
+      {open ? (
+        // The question card has its own side margins, so it cancels this card's padding.
+        <View className="-mx-3">
+          <ThreadQuestionsCard
+            environmentId={environmentId}
+            threadId={item.threadId}
+            requestId={item.id}
+            maxHeight={Math.max(300, height * 0.55)}
+            onInputFocusChange={() => {}}
+            onAnswered={(answered) =>
+              notify({
+                message: answerDeliveryLabel(gt, answered.steerStatus, answered.steerDelivery),
+                ...(answered.steerStatus === "failed"
+                  ? {
+                      tone: "danger" as const,
+                      description: answered.steerError ?? undefined,
+                      onRetry: () => retrySteer(answered.id),
+                    }
+                  : {}),
+              })
+            }
+          />
+        </View>
+      ) : (
+        <>
+          {item.summary.trim() ? (
+            <Text textRole="footnote" className="text-foreground-secondary">
+              {item.summary}
+            </Text>
+          ) : null}
+          <ClosedAnswers item={item} />
+        </>
+      )}
+      <QueueSteerStatus
+        status={item.steerStatus}
+        error={item.steerError}
+        canRetry={canRetry}
+        onRetry={() => retrySteer(item.id)}
+      />
+    </QueueCard>
+  );
+}

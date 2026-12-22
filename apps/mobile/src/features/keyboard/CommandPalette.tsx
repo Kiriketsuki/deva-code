@@ -383,6 +383,13 @@ export function CommandPalette(props: {
         run: () => openSettings(navigation, "SettingsScheduledTasks"),
       },
       {
+        key: "coordinatorQueues",
+        kind: "action",
+        title: gt`Coordinator queues`,
+        searchTerms: ["needs you", "waiting for", "waits", "decisions", "questions", "inbox"],
+        run: () => navigation.navigate("CoordinatorQueues", { section: "needs-you" }),
+      },
+      {
         key: "memory",
         kind: "action",
         title: gt`Open Memory Mindmap`,

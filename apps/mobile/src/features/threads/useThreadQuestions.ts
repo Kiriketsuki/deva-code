@@ -37,7 +37,11 @@ export function useThreadQuestions({
   environmentId,
   threadId,
   requestId,
-}: ScopedThreadRef & { requestId?: CoordinatorNeedsYouItem["id"] }) {
+  onAnswered,
+}: ScopedThreadRef & {
+  requestId?: CoordinatorNeedsYouItem["id"];
+  onAnswered?: (item: CoordinatorNeedsYouItem) => void;
+}) {
   const m = useMessages();
   const threadKey = scopedThreadKey(environmentId, threadId);
   const key = requestId ? JSON.stringify([threadKey, requestId]) : threadKey;
@@ -100,7 +104,8 @@ export function useThreadQuestions({
       } else {
         // One steer delivers the whole batch. Retrying any one item retries all of them.
         const first = result.value.items[0];
-        if (first) setDeliveries((all) => [...all, deliveryReceipt(first)]);
+        if (first && onAnswered) onAnswered(first);
+        else if (first) setDeliveries((all) => [...all, deliveryReceipt(first)]);
       }
     } else if (action === "retry" && receipt && canRetry) {
       const result = await retry({
