@@ -3755,7 +3755,7 @@
   "ed960b844ae0a2fb": "Show picture",
   "35c00514b02573d3": "Could not load the picture.",
   "a63c43126ee27f04": ["Show ", ["name"]],
-  "0901c7aad4cc8379": "Static preview. Scripts and links are off.",
+  "0b9bc8abe300e898": "Static preview. Scripts, links and remote files are off.",
   "6bfa4c3ef029e830": "Show full height",
   "6d55f7af5d5b5d2c": "Open",
   "68e16b5a3e698c7a": [["before"], " → ", ["after"]],

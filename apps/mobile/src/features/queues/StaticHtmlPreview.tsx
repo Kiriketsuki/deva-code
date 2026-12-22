@@ -8,12 +8,20 @@ import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import { useHtmlRenderTheme } from "../threads/HtmlRenderWebView";
 
 const DOCUMENT_URL = "about:blank";
-// The page can close its own head early, so these rules go into a head of ours before it.
-// They also stop a form post, which Android does not report to the navigation filter.
+// The card shows the page without a tap, so the page must not contact a server that it names.
+// The policy also stops a form post, which Android does not report to the navigation filter.
+const POLICY =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
+// A policy counts only in the head, and the page can close its own head early. So this head is
+// ours and comes before the page.
 const DOCUMENT_START =
   '<!doctype html><html><head><meta charset="utf-8">' +
-  "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'\">" +
-  "</head><body>";
+  `<meta http-equiv="Content-Security-Policy" content="${POLICY}">` +
+  '<meta name="viewport" content="width=device-width, initial-scale=1"></head><body>';
+/** A policy does not cover connection hints or a refresh. */
+const UNCOVERED_TAGS = /<(?:link|meta|base)(?![a-z0-9-])/gi;
+/** An empty element that shows nothing and does nothing, so the layout of the page stays. */
+const INERT_TAG = "<param";
 
 function themeStyle(theme: HtmlRenderTheme): string {
   const rules = Object.entries(theme.variables)
@@ -25,7 +33,7 @@ function themeStyle(theme: HtmlRenderTheme): string {
 /** The server puts a default theme into each page. A script replaces it in a thread, but not here. */
 export function staticHtmlDocument(html: string, theme: HtmlRenderTheme): string {
   const themed = html.replace(/<style id="t3-theme">[^<]*<\/style>/, () => themeStyle(theme));
-  return DOCUMENT_START + themed;
+  return DOCUMENT_START + themed.replace(UNCOVERED_TAGS, INERT_TAG);
 }
 
 /** Loads the page as text. The web view never gets its signed URL. */

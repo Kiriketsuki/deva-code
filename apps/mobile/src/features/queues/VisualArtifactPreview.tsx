@@ -255,7 +255,7 @@ function HtmlArtifact(props: {
         ) : null}
       </View>
       <Text textRole="footnote" className="text-foreground-secondary">
-        {gt`Static preview. Scripts and links are off.`}
+        {gt`Static preview. Scripts, links and remote files are off.`}
       </Text>
       {screen || (long && !load) ? (
         <View className="flex-row flex-wrap gap-2">

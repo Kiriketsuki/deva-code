@@ -427,8 +427,7 @@ const expectLocked = () => {
   // The page never learns its signed URL, and the library cannot log it.
   expect(JSON.stringify(props)).not.toContain("https://host");
   expect(props.source.baseUrl).toBe("about:blank");
-  for (const rule of ["script-src 'none'", "form-action 'none'", "frame-src 'none'"])
-    expect(props.source.html.split("<body>")[0]).toContain(rule);
+  expect(props.source.html).toContain("default-src 'none'");
 };
 
 it("shows a mock without scripts and offers no live page in a sheet", async () => {
@@ -437,8 +436,37 @@ it("shows a mock without scripts and offers no live page in a sheet", async () =
   expectLocked();
   expect(webView().source.html).toContain("--background:#123456");
   expect(webView().nestedScrollEnabled).toBe(false);
-  expect(screen.text()).toContain("Static preview. Scripts and links are off.");
+  expect(screen.text()).toContain("Static preview. Scripts, links and remote files are off.");
   expect(screen.button("Open Layout")).toBeUndefined();
+});
+
+it.each([
+  "<p>Row</p>",
+  `</head></html><!-- --><head><meta http-equiv="Content-Security-Policy" content="default-src *"><p>Row</p>`,
+  `--></style></title><base href="https://named.test/"><p>Row</p>`,
+  `<META http-equiv=refresh content="0;url=https://named.test/"><p>Row</p>`,
+  `<meta name="viewport" content="width=device-width"><link/rel=preconnect href="https://named.test"><LINK rel="dns-prefetch" href="//named.test"><p>Row</p>`,
+  `<noscript><link rel="stylesheet" href="https://named.test/a.css"></noscript><p>Row</p>`,
+])("puts its own policy before the content of the mock %s", async (html) => {
+  using screen = setup();
+  harness.fetch.mockImplementation(async () => new Response(html));
+  await screen.render(card(mock));
+  const page = new DOMParser().parseFromString(webView().source.html, "text/html");
+  const [charset, policy] = page.head.children;
+  expect(charset?.getAttribute("charset")).toBe("utf-8");
+  expect(policy?.getAttribute("http-equiv")).toBe("Content-Security-Policy");
+  expect(policy?.getAttribute("content")?.split("; ").sort()).toEqual([
+    "base-uri 'none'",
+    "default-src 'none'",
+    "font-src data:",
+    "form-action 'none'",
+    "img-src data:",
+    "style-src 'unsafe-inline'",
+  ]);
+  // A policy does not cover connection hints or a refresh, so no such tag of the mock may stay.
+  expect(page.querySelectorAll("link, base, meta[http-equiv]")).toHaveLength(1);
+  // The content keeps its place in the body, so the layout rules of the mock still apply.
+  expect(page.querySelector("p")?.parentElement).toBe(page.body);
 });
 
 it("opens the live page of a mock from a screen only after a tap", async () => {
