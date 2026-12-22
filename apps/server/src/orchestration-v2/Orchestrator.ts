@@ -8828,6 +8828,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
+  // The check runs under the thread lock, so a Stop or a turn that lands first refuses the
+  // message, and a Stop that lands after it finds the new turn like any other.
+  const refuseUnlessIdleAfterRun = Effect.fnUntraced(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+  ) {
+    const runId = command.requiresIdleAfterRunId;
+    if (runId === undefined) return;
+    const { runs } = yield* loadProjectionForCommand(command, ["runs"], {
+      runStatuses: ["preparing", "starting", "running", "waiting"],
+      includeLatestExecutedRun: true,
+    });
+    const source = latestExecutedRun(runs);
+    if (
+      source?.id === runId &&
+      source.status === "completed" &&
+      !hasLiveRun({ runs }) &&
+      !(yield* projectionStore
+        .hasRunInterruptRequest(command.threadId, runId)
+        .pipe(mapDispatchError(command)))
+    ) {
+      return;
+    }
+    return yield* new OrchestratorCommandRejectedError({
+      commandId: command.commandId,
+      commandType: command.type,
+      cause: `Run ${runId} is no longer the thread's last finished turn.`,
+    });
+  });
+
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -19291,6 +19320,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "message.dispatch": {
         const thread = yield* refuseNativeSubagentMessage(command);
         yield* refuseMovedThread(command, thread.handoff);
+        yield* refuseUnlessIdleAfterRun(command);
         cancelUnsettledEffects = yield* dispatchMessage(command, events, effects);
         yield* recordSubagentFollowup(command, events).pipe(mapDispatchError(command));
         break;
