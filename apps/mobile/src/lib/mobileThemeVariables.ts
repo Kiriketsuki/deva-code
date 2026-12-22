@@ -23,6 +23,13 @@ const CARD_TEXT_ROLES = [
   "--color-primary-text",
 ] as const;
 
+// Neutral fills drawn on a grouped card: a secondary button, its disabled state and an off switch.
+const CARD_FILL_ROLES = [
+  "--color-secondary",
+  "--color-subtle-strong",
+  "--color-switch-inactive-track",
+] as const;
+
 // A selected row in a sidebar sits on the drawer, so it must stay visible there with its labels.
 function withVisibleSelection(variables: MobileThemeVariables): MobileThemeVariables {
   const selected = themeColorWithContrast(
@@ -135,11 +142,20 @@ function platformThemeVariables(
           1.2,
         )
       : variables["--color-grouped-card"];
+  // The lifted dark card can land on its fills, so they lift with it and their labels follow.
+  const cardFills =
+    appearance === "dark"
+      ? CARD_FILL_ROLES.map(
+          (role) => [role, themeColorWithContrast(variables[role], groupedCard, 1.2)] as const,
+        )
+      : [];
+  const textSurfaces = [groupedCard, ...cardFills.map(([, fill]) => fill)];
   const readableOnCard = (role: (typeof CARD_TEXT_ROLES)[number]) =>
-    [role, themeColorWithContrast(variables[role], groupedCard)] as const;
+    [role, themeColorWithContrast(variables[role], textSurfaces)] as const;
   return {
     ...variables,
     ...Object.fromEntries(CARD_TEXT_ROLES.map(readableOnCard)),
+    ...Object.fromEntries(cardFills),
     "--color-header": frame,
     "--color-header-foreground": variables["--color-drawer-foreground"],
     "--color-drawer": screen,

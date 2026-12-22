@@ -128,6 +128,7 @@ import {
   SettingsEnvironmentSourceControlRouteScreen,
 } from "./features/settings/SettingsServerControlsRouteScreen";
 import { SettingsRoutingRouteScreen } from "./features/settings/SettingsRoutingRouteScreen";
+import { SettingsMoneyManagerRouteScreen } from "./features/settings/SettingsMoneyManagerRouteScreen";
 import { SettingsQuotaRouteScreen } from "./features/settings/SettingsQuotaRouteScreen";
 import { SettingsTemplatesRouteScreen } from "./features/settings/SettingsTemplatesRouteScreen";
 import {
@@ -213,6 +214,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsKeyboard: msg("Keyboard"),
   SettingsFollowUp: msg({ context: "noun, settings page title" })`Chat`,
   SettingsRouting: msg("Thread routing"),
+  SettingsMoneyManager: msg("Money Manager"),
   SettingsQuota: msg("Quota and fallback"),
   SettingsTemplates: msg("Templates"),
   SettingsScheduledTasks: msg("Scheduled tasks"),
@@ -400,6 +402,11 @@ const SETTINGS_SCREENS = {
   SettingsRouting: createNativeStackScreen({
     screen: SettingsRoutingRouteScreen,
     linking: "settings/routing",
+    options: settingsPage(),
+  }),
+  SettingsMoneyManager: createNativeStackScreen({
+    screen: SettingsMoneyManagerRouteScreen,
+    linking: "settings/money/:environmentId",
     options: settingsPage(),
   }),
   SettingsQuota: createNativeStackScreen({
