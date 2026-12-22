@@ -1,5 +1,6 @@
 import {
   AVAILABLE_CONNECTION_STATE,
+  type ConnectionCatalogEntry,
   EnvironmentRegistry,
   EnvironmentSupervisor,
   PrimaryConnectionTarget,
@@ -12,6 +13,8 @@ import {
   createCoordinatorQueuesEnvironmentAtoms,
   createCoordinatorQueuesGlobalAtoms,
 } from "@deva/client-runtime/state/coordinator-queues";
+import { createGroupQueueAtoms } from "@deva/client-runtime/state/group-queues";
+import type { EnvironmentThreadShell } from "@deva/client-runtime/state/models";
 import {
   AuthOrchestrationOperateScope,
   CoordinatorDecisionId,
@@ -181,9 +184,19 @@ export function createPanelTestHarness(options: {
   readonly deferResolveNeedsYou?: boolean;
   readonly conflictOnce?: boolean;
   readonly failDelivery?: boolean;
+  /** The host's queues, which `publish` replaces while the subscription stays open. */
+  readonly snapshot?: CoordinatorQueueSnapshot;
+  /** The client lists the host, so the global queues and the group counts read it. */
+  readonly listed?: boolean;
+  /** The thread list that the group counts read. `setThreadShells` replaces it. */
+  readonly threadShells?: ReadonlyArray<EnvironmentThreadShell>;
+  /** Seeds app atoms that a larger tree reads, so the registry starts no live work for them. */
+  readonly initialValues?: NonNullable<Parameters<typeof AtomRegistry.make>[0]>["initialValues"];
 }) {
   const { environmentId, threadId, canOperate = true, deferResolveNeedsYou = false } = options;
-  const snapshot = createFixtureSnapshot(threadId);
+  const snapshot = options.snapshot ?? createFixtureSnapshot(threadId);
+  const liveSnapshot =
+    options.snapshot === undefined ? null : Effect.runSync(SubscriptionRef.make(snapshot));
   const ackCalls: Array<unknown> = [];
   const resolveCalls: Array<unknown> = [];
   const retryCalls: unknown[] = [];
@@ -236,7 +249,8 @@ export function createPanelTestHarness(options: {
         ackCalls.push(payload);
         return Effect.succeed({});
       },
-      [WS_METHODS.coordinatorQueuesSubscribe]: () => Stream.make(snapshot),
+      [WS_METHODS.coordinatorQueuesSubscribe]: () =>
+        liveSnapshot === null ? Stream.make(snapshot) : SubscriptionRef.changes(liveSnapshot),
       [WS_METHODS.coordinatorQueuesResolveNeedsYou]: (payload: unknown) => {
         resolveCalls.push(payload);
         return Effect.succeed({ item: snapshot.needsYou[0]!, decision: snapshot.decisions[0]! });
@@ -325,14 +339,30 @@ export function createPanelTestHarness(options: {
     ),
   );
   const environment = createCoordinatorQueuesEnvironmentAtoms(testRuntime);
+  const entry: ConnectionCatalogEntry = {
+    target,
+    profile: Option.none(),
+    enabled: true,
+    pinned: false,
+  };
   const global = createCoordinatorQueuesGlobalAtoms({
-    catalogValueAtom: Atom.make({ isReady: true, entries: new Map() }),
+    catalogValueAtom: Atom.make({
+      isReady: true,
+      entries: new Map(options.listed ? [[environmentId, entry]] : []),
+    }),
     connectionStateAtom: () => Atom.make(AsyncResult.success(connectedState)),
     serverConfigValueAtom: () => Atom.make(null),
     globalSnapshotAtom: environment.globalSnapshotAtom,
   });
-  const runtimeValue: CoordinatorQueuesRuntimeValue = { environment, global };
-  const registry = AtomRegistry.make();
+  const threadShellsAtom = Atom.make<ReadonlyArray<EnvironmentThreadShell>>(
+    options.threadShells ?? [],
+  );
+  const groups = createGroupQueueAtoms({
+    threadShellsAtom,
+    snapshotsAtom: global.globalSnapshotsAtom,
+  });
+  const runtimeValue: CoordinatorQueuesRuntimeValue = { environment, global, groups };
+  const registry = AtomRegistry.make({ initialValues: options.initialValues });
 
   return {
     registry,
@@ -345,6 +375,13 @@ export function createPanelTestHarness(options: {
     overrideCalls,
     resolveWaitCalls,
     releaseResolve,
+    publish(next: CoordinatorQueueSnapshot) {
+      if (liveSnapshot === null) throw new Error("Pass a snapshot to publish another one.");
+      Effect.runSync(SubscriptionRef.set(liveSnapshot, next));
+    },
+    setThreadShells(next: ReadonlyArray<EnvironmentThreadShell>) {
+      registry.set(threadShellsAtom, next);
+    },
     [Symbol.dispose]() {
       registry.dispose();
     },

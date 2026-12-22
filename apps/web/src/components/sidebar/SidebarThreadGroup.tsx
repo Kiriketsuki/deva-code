@@ -1,6 +1,7 @@
 import { openHierarchyDialog } from "../HierarchyBroadcastDialog";
 import { GroupPriority } from "../PriorityQuota";
 import { scopedThreadKey, scopeThreadRef } from "@deva/client-runtime/environment";
+import { NO_GROUP_QUEUE_COUNTS_ATOM } from "@deva/client-runtime/state/group-queues";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/models";
 import {
   buildThreadGroupTree,
@@ -21,8 +22,9 @@ import {
 import type { TimestampFormat } from "@deva/contracts/settings";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { useAtomValue } from "@effect/atom-react";
 import * as Schema from "effect/Schema";
-import { Fragment, useLayoutEffect, useState } from "react";
+import { Fragment, use, useLayoutEffect, useState } from "react";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { observeResize } from "~/lib/observeResize";
@@ -55,6 +57,7 @@ import {
   UngroupIcon,
 } from "lucide-react";
 import { cn } from "~/lib/utils";
+import { CoordinatorQueuesRuntimeContext } from "~/state/coordinatorQueues";
 import { textDirection } from "~/textDirection";
 import { ThreadGroupIcon } from "../ProjectFavicon";
 import { projectIconTintClassName } from "../../projectIconColors";
@@ -78,6 +81,8 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { CoordinationTooltipContent } from "../topology/coordinationPresentation";
 import { summarizeGroupCoordination } from "./sidebarGroupCoordination";
+import type { CoordinatorQueuesTab } from "../queues/coordinatorQueues.logic";
+import { SidebarGroupQueueCounts, useGroupQueueCountLabels } from "./SidebarGroupQueueCounts";
 import {
   Menu,
   MenuItem,
@@ -338,6 +343,8 @@ export function SidebarThreadGroup(props: {
   /** Index entry: the thread count of the whole top-level group. */
   indexCount?: number | undefined;
   coordinationByThreadKey?: ReadonlyMap<string, ThreadCoordinationState> | undefined;
+  /** Opens the queue sheet of this group and its sub-groups at one tab. */
+  onOpenQueues: (tab: CoordinatorQueuesTab) => void;
 }) {
   const gt = useGT();
   const {
@@ -420,9 +427,28 @@ export function SidebarThreadGroup(props: {
       headingStatus.status === "input" ||
       headingStatus.status === "failed" ||
       headingStatus.status === "limited");
-  const groupCoordination = headingShowsUrgentStatus
+  const { groups: groupQueues } = use(CoordinatorQueuesRuntimeContext);
+  // A Settled heading lists only settled threads, which never count.
+  const queueCounts = useAtomValue(
+    settled ? NO_GROUP_QUEUE_COUNTS_ATOM : groupQueues.countsAtom(group.id),
+  );
+  const queueLabels = useGroupQueueCountLabels(queueCounts);
+  // A narrow heading with counts gives the room of its optional parts to the name, as the mobile
+  // heading does. A screen reader still hears them.
+  const optionalPart =
+    queueLabels.needsYou !== null || queueLabels.waits !== null
+      ? "@max-[14.5rem]/group-heading:sr-only"
+      : undefined;
+  const coordination = headingShowsUrgentStatus
     ? null
     : summarizeGroupCoordination(members, props.coordinationByThreadKey);
+  // A shown count already says that the group needs the user or waits, so the matching indicator
+  // steps back until it clears. Activity of another kind keeps its indicator.
+  const groupCoordination =
+    (coordination?.status === "child_needs_attention" && queueCounts.openNeedsYou > 0) ||
+    (coordination?.status === "waiting_on_children" && queueCounts.openWaits > 0)
+      ? null
+      : coordination;
   const groupCoordinationTooltipHeading =
     groupCoordination?.status === "child_needs_attention"
       ? gt`${plural(
@@ -479,7 +505,7 @@ export function SidebarThreadGroup(props: {
       data-group-index-anchor={indexEntry ? group.id : undefined}
       // The gap above is padding: the drag preview sums row heights and ignores margins.
       className={cn(
-        "group/thread-group relative flex h-9 shrink-0 list-none items-center pt-1",
+        "group/thread-group @container/group-heading relative flex h-9 shrink-0 list-none items-center pt-1",
         indexEntry
           ? cn(
               "isolate h-8 rounded-md border border-sidebar-border pt-0 before:absolute before:inset-0 before:-z-10 before:rounded-md",
@@ -554,174 +580,402 @@ export function SidebarThreadGroup(props: {
           style={{ insetInlineStart: 12 + level * 14 }}
         />
       ))}
-      <button
-        type="button"
-        data-sidebar-row={indexEntry ? undefined : id}
-        data-sidebar-parent={
-          indexEntry
-            ? undefined
-            : props.outline.parentGroupId !== null
-              ? `group:${section}:${props.outline.parentGroupId}`
-              : section === "active" || section === "pinned"
-                ? undefined
-                : `shelf:${section}`
-        }
-        aria-expanded={indexEntry ? undefined : !collapsed}
-        aria-current={indexEntry ? "true" : undefined}
-        data-sidebar-tree-anchor={indexEntry ? id : undefined}
-        onClick={indexEntry ? undefined : props.onToggle}
-        onKeyDown={
-          indexEntry
-            ? (event) => {
-                // The group's rows stay in the list below, so ArrowRight returns to them.
-                if (event.key !== "ArrowRight" || event.altKey || event.ctrlKey) return;
-                if (event.metaKey || event.shiftKey) return;
-                const child = document.querySelector<HTMLElement>(
-                  `[data-sidebar-row][data-sidebar-parent="${globalThis.CSS.escape(id)}"]`,
-                );
-                if (!child) return;
-                event.preventDefault();
-                child.scrollIntoView({ block: "nearest" });
-                child.focus({ preventScroll: true });
-              }
-            : undefined
-        }
-        className={cn(
-          // The count ends where the rows' status icons end. A touch screen shows the menu button beside it.
-          "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md ps-1.5 text-left text-sm font-medium outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-          indexEntry ? "pe-1.5" : "pe-2.5 any-pointer-coarse:pe-9",
-          active
-            ? "text-sidebar-foreground"
-            : "text-sidebar-foreground/75 hover:text-sidebar-foreground",
-        )}
-      >
-        {indexEntry ? null : (
-          <ChevronDownIcon
-            className={cn("size-3 shrink-0 text-icon-muted", collapsed && "-rotate-90")}
-          />
-        )}
-        {group.icon ? <ThreadGroupIcon icon={group.icon} className="size-4 shrink-0" /> : null}
-        <SharedTooltipTrigger
-          render={
-            <span
-              ref={(name) => {
-                if (name === null) return;
-                return observeResize(name, () =>
-                  setCutOffName(name.scrollWidth > name.clientWidth ? group.name : null),
-                );
-              }}
-              className="min-w-0 flex-1 truncate"
-              dir={textDirection(group.name)}
-            />
+      <div className="relative flex h-full min-w-0 flex-1 items-center">
+        <button
+          type="button"
+          data-sidebar-row={indexEntry ? undefined : id}
+          data-sidebar-parent={
+            indexEntry
+              ? undefined
+              : props.outline.parentGroupId !== null
+                ? `group:${section}:${props.outline.parentGroupId}`
+                : section === "active" || section === "pinned"
+                  ? undefined
+                  : `shelf:${section}`
           }
-          label={group.name}
-          align="start"
-          disabled={cutOffName !== group.name || isDragging || menuOpen}
-        >
-          {group.name}
-        </SharedTooltipTrigger>
-        {depth > 0 && group.pinned === true ? (
-          <SharedTooltipTrigger
-            render={
-              <span
-                data-testid="sidebar-group-pinned-indicator"
-                className="inline-flex shrink-0 items-center text-muted-foreground/70"
-              />
-            }
-            label={<T>Pinned to top of parent group</T>}
-          >
-            <PinIcon aria-hidden className="size-3" />
-            <span className="sr-only">{gt`Pinned to top of parent group`}</span>
-          </SharedTooltipTrigger>
-        ) : null}
-        {hosts.map((environmentId) => (
-          <GroupPriority
-            key={environmentId}
-            environmentId={environmentId}
-            group={group}
-            multiple={hosts.length > 1}
-          />
-        ))}
-        {sharedWake ? (
-          <span className="flex shrink-0 items-center gap-1 text-xs font-normal text-info-foreground">
-            <ClockIcon className="size-3" />
-            <SnoozeWakeLabel snoozedUntil={sharedWake} />
-          </span>
-        ) : null}
-        {pullRequestCount > 0 ? (
-          <span className="flex shrink-0 items-center gap-0.5 text-xs font-normal text-secondary-label tabular-nums">
-            <PullRequestGlyph.pullRequest aria-hidden className="size-3" />
-            <span aria-hidden>{pullRequestLabel}</span>
-            <span className="sr-only">{gt`Pull requests: ${{ count: pullRequestLabel }}`}</span>
-          </span>
-        ) : null}
-        {groupCoordination && groupCoordinationTooltipHeading ? (
-          <SharedTooltipTrigger
-            render={
-              <span
-                role="img"
-                aria-label={groupCoordinationTooltipHeading}
-                data-testid="sidebar-group-coordination-indicator"
-                data-coordination-status={groupCoordination.status}
-                className={cn(
-                  "inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-px text-3xs leading-tight font-medium tabular-nums",
-                  groupCoordination.status === "child_needs_attention"
-                    ? "bg-warning/15 text-warning-foreground"
-                    : "bg-info/12 text-info-foreground",
-                )}
-              />
-            }
-            side="top"
-            label={
-              <CoordinationTooltipContent
-                heading={groupCoordinationTooltipHeading}
-                activeChildren={groupCoordination.activeChildren}
-              />
-            }
-          >
-            {groupCoordination.status === "child_needs_attention" ? (
-              <CircleAlertIcon aria-hidden className="size-2.5 shrink-0" />
-            ) : (
-              <ClockIcon aria-hidden className="size-2.5 shrink-0" />
-            )}
-            {groupCoordination.count > 0 ? (
-              <span aria-hidden>{groupCoordination.count}</span>
-            ) : null}
-          </SharedTooltipTrigger>
-        ) : null}
-        <span
+          aria-expanded={indexEntry ? undefined : !collapsed}
+          aria-current={indexEntry ? "true" : undefined}
+          data-sidebar-tree-anchor={indexEntry ? id : undefined}
+          onClick={indexEntry ? undefined : props.onToggle}
+          onKeyDown={
+            indexEntry
+              ? (event) => {
+                  // The group's rows stay in the list below, so ArrowRight returns to them.
+                  if (event.key !== "ArrowRight" || event.altKey || event.ctrlKey) return;
+                  if (event.metaKey || event.shiftKey) return;
+                  const child = document.querySelector<HTMLElement>(
+                    `[data-sidebar-row][data-sidebar-parent="${globalThis.CSS.escape(id)}"]`,
+                  );
+                  if (!child) return;
+                  event.preventDefault();
+                  child.scrollIntoView({ block: "nearest" });
+                  child.focus({ preventScroll: true });
+                }
+              : undefined
+          }
           className={cn(
-            "flex min-w-3 justify-center text-xs font-normal text-secondary-label tabular-nums",
-            // The index entry keeps its count and check beside its own action slot.
-            !indexEntry &&
-              "not-any-pointer-coarse:group-has-[[data-sidebar-action-for]:focus-visible]/thread-group:opacity-0 not-any-pointer-coarse:group-any-hover/thread-group:opacity-0",
-            !indexEntry && menuOpen && "not-any-pointer-coarse:opacity-0",
+            // The count ends where the rows' status icons end. A touch screen shows the menu button beside it.
+            "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md ps-1.5 text-left text-sm font-medium outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            indexEntry ? "pe-1.5" : "pe-2.5 any-pointer-coarse:pe-9",
+            active
+              ? "text-sidebar-foreground"
+              : "text-sidebar-foreground/75 hover:text-sidebar-foreground",
           )}
         >
-          {status ? (
-            <>
-              <TopStatusIcon
-                icon={status.icon}
-                className={status.icon === "waiting" ? "text-info-foreground" : status.className}
-              />
-              <span className="sr-only">{status.label}</span>
-            </>
-          ) : indexEntry && props.indexCount !== undefined ? (
-            props.indexCount
-          ) : (
-            <>
-              {totalMemberCount}
-              {props.outline.partial ? "+" : null}
-            </>
+          {indexEntry ? null : (
+            <ChevronDownIcon
+              className={cn("size-3 shrink-0 text-icon-muted", collapsed && "-rotate-90")}
+            />
           )}
-        </span>
-        {indexEntry ? (
-          <>
-            <CheckIcon aria-hidden className="size-3.5 shrink-0" />
-            <span className="sr-only">{gt`Focused`}</span>
-          </>
-        ) : null}
-      </button>
+          {group.icon ? <ThreadGroupIcon icon={group.icon} className="size-4 shrink-0" /> : null}
+          <SharedTooltipTrigger
+            render={
+              <span
+                ref={(name) => {
+                  if (name === null) return;
+                  return observeResize(name, () =>
+                    setCutOffName(name.scrollWidth > name.clientWidth ? group.name : null),
+                  );
+                }}
+                className="min-w-0 flex-1 truncate"
+                dir={textDirection(group.name)}
+              />
+            }
+            label={group.name}
+            align="start"
+            disabled={cutOffName !== group.name || isDragging || menuOpen}
+          >
+            {group.name}
+          </SharedTooltipTrigger>
+          {queueLabels.needsYou !== null || queueLabels.waits !== null ? (
+            <span className="sr-only">
+              {`, ${[queueLabels.needsYou, queueLabels.waits].filter((label) => label !== null).join(", ")}`}
+            </span>
+          ) : null}
+          {depth > 0 && group.pinned === true ? (
+            <SharedTooltipTrigger
+              render={
+                <span
+                  data-testid="sidebar-group-pinned-indicator"
+                  className={cn(
+                    "inline-flex shrink-0 items-center text-muted-foreground/70",
+                    optionalPart,
+                  )}
+                />
+              }
+              label={<T>Pinned to top of parent group</T>}
+            >
+              <PinIcon aria-hidden className="size-3" />
+              <span className="sr-only">{gt`Pinned to top of parent group`}</span>
+            </SharedTooltipTrigger>
+          ) : null}
+          {hosts.map((environmentId) => (
+            <GroupPriority
+              key={environmentId}
+              environmentId={environmentId}
+              group={group}
+              multiple={hosts.length > 1}
+            />
+          ))}
+          {sharedWake ? (
+            <span
+              className={cn(
+                "flex shrink-0 items-center gap-1 text-xs font-normal text-info-foreground",
+                optionalPart,
+              )}
+            >
+              <ClockIcon className="size-3" />
+              <SnoozeWakeLabel snoozedUntil={sharedWake} />
+            </span>
+          ) : null}
+          {pullRequestCount > 0 ? (
+            <span
+              className={cn(
+                "flex shrink-0 items-center gap-0.5 text-xs font-normal text-secondary-label tabular-nums",
+                optionalPart,
+              )}
+            >
+              <PullRequestGlyph.pullRequest aria-hidden className="size-3" />
+              <span aria-hidden>{pullRequestLabel}</span>
+              <span className="sr-only">{gt`Pull requests: ${{ count: pullRequestLabel }}`}</span>
+            </span>
+          ) : null}
+          {groupCoordination && groupCoordinationTooltipHeading ? (
+            <SharedTooltipTrigger
+              render={
+                <span
+                  role="img"
+                  aria-label={groupCoordinationTooltipHeading}
+                  data-testid="sidebar-group-coordination-indicator"
+                  data-coordination-status={groupCoordination.status}
+                  className={cn(
+                    "inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-px text-3xs leading-tight font-medium tabular-nums",
+                    groupCoordination.status === "child_needs_attention"
+                      ? "bg-warning/15 text-warning-foreground"
+                      : "bg-info/12 text-info-foreground",
+                  )}
+                />
+              }
+              side="top"
+              label={
+                <CoordinationTooltipContent
+                  heading={groupCoordinationTooltipHeading}
+                  activeChildren={groupCoordination.activeChildren}
+                />
+              }
+            >
+              {groupCoordination.status === "child_needs_attention" ? (
+                <CircleAlertIcon aria-hidden className="size-2.5 shrink-0" />
+              ) : (
+                <ClockIcon aria-hidden className="size-2.5 shrink-0" />
+              )}
+              {groupCoordination.count > 0 ? (
+                <span aria-hidden>{groupCoordination.count}</span>
+              ) : null}
+            </SharedTooltipTrigger>
+          ) : null}
+          <span
+            className={cn(
+              "flex min-w-3 justify-center text-xs font-normal text-secondary-label tabular-nums",
+              // The index entry keeps its count and check beside its own action slot.
+              !indexEntry &&
+                "not-any-pointer-coarse:group-has-[[data-sidebar-action-for]:focus-visible]/thread-group:opacity-0 not-any-pointer-coarse:group-any-hover/thread-group:opacity-0",
+              !indexEntry && menuOpen && "not-any-pointer-coarse:opacity-0",
+            )}
+          >
+            {status ? (
+              <>
+                <TopStatusIcon
+                  icon={status.icon}
+                  className={status.icon === "waiting" ? "text-info-foreground" : status.className}
+                />
+                <span className="sr-only">{status.label}</span>
+              </>
+            ) : indexEntry && props.indexCount !== undefined ? (
+              props.indexCount
+            ) : (
+              <>
+                {totalMemberCount}
+                {props.outline.partial ? "+" : null}
+              </>
+            )}
+          </span>
+          {indexEntry ? (
+            <>
+              <CheckIcon aria-hidden className="size-3.5 shrink-0" />
+              <span className="sr-only">{gt`Focused`}</span>
+            </>
+          ) : null}
+        </button>
+        <Menu
+          open={menuOpen}
+          onOpenChange={(open) => {
+            if (open) {
+              setMenuPoint(null);
+              prepareMenu();
+            }
+            setMenuOpen(open);
+          }}
+        >
+          {/* Sits over the count, which hides while this shows. The open menu takes the hover. */}
+          <span
+            className={cn(
+              indexEntry
+                ? "me-0.5 flex shrink-0 items-center"
+                : cn(
+                    "absolute inset-y-0 right-0.5 flex items-center opacity-0 group-any-hover/thread-group:opacity-100 has-[:focus-visible]:opacity-100 any-pointer-coarse:opacity-100 sm:right-1",
+                    menuOpen && "opacity-100",
+                  ),
+            )}
+          >
+            <MenuTrigger
+              render={
+                <Button
+                  data-sidebar-action-for={id}
+                  size="icon-xs"
+                  variant="ghost-muted"
+                  aria-label={gt`Group actions for ${{ name: group.name }}`}
+                />
+              }
+            >
+              <EllipsisIcon />
+            </MenuTrigger>
+          </span>
+          <MenuPopup
+            align={menuPoint ? "start" : "end"}
+            {...(menuPoint
+              ? {
+                  sideOffset: 0,
+                  anchor: {
+                    getBoundingClientRect: () =>
+                      DOMRect.fromRect({ x: menuPoint.x, y: menuPoint.y, width: 0, height: 0 }),
+                  },
+                }
+              : {})}
+          >
+            {destinations.length > 1 ? (
+              <MenuSub>
+                <MenuSubTrigger>
+                  <SquarePenIcon />
+                  <T>New thread in group</T>
+                </MenuSubTrigger>
+                <MenuSubPopup>
+                  {destinations.map(({ projectRef, projectLabel, environmentLabel }) => (
+                    <MenuItem
+                      key={`${projectRef.environmentId}:${projectRef.projectId}`}
+                      onClick={() => props.onNewThread(projectRef)}
+                    >
+                      {projectLabel}
+                      {environmentLabel ? (
+                        <MenuItemDetail>{environmentLabel}</MenuItemDetail>
+                      ) : null}
+                    </MenuItem>
+                  ))}
+                </MenuSubPopup>
+              </MenuSub>
+            ) : (
+              <MenuItem
+                disabled={destinations.length === 0}
+                onClick={() => {
+                  const [destination] = destinations;
+                  if (destination) props.onNewThread(destination.projectRef);
+                }}
+              >
+                <SquarePenIcon />
+                <T>New thread in group</T>
+              </MenuItem>
+            )}
+            {props.onNewSubgroup ? (
+              <MenuItem disabled={!canCreateSubgroup} onClick={props.onNewSubgroup}>
+                <FolderPlusIcon />
+                <T>New sub-group…</T>
+              </MenuItem>
+            ) : null}
+            {Array.from(new Set(members.map((member) => member.environmentId))).map((machine) => {
+              const label = destinations.find(
+                (d) => d.projectRef.environmentId === machine,
+              )?.environmentLabel;
+              const target = {
+                environmentId: machine,
+                root: { kind: "group" as const, groupId: group.id },
+                title: group.name,
+              };
+              return (
+                <Fragment key={machine}>
+                  <MenuItem
+                    disabled={!props.canEdit}
+                    onClick={() => openHierarchyDialog({ ...target, mode: "broadcast" })}
+                  >
+                    <T>Broadcast to active children</T>
+                    {label && <MenuItemDetail>{label}</MenuItemDetail>}
+                  </MenuItem>
+                  <MenuItem onClick={() => openHierarchyDialog({ ...target, mode: "policy" })}>
+                    <T>Policy for descendants</T>
+                    {label && <MenuItemDetail>{label}</MenuItemDetail>}
+                  </MenuItem>
+                </Fragment>
+              );
+            })}
+            {props.onViewInGraph ? (
+              <MenuItem onClick={props.onViewInGraph}>
+                <NetworkIcon />
+                <T>View in graph</T>
+              </MenuItem>
+            ) : null}
+            <MenuSeparator />
+            {depth > 0 && props.onPinInParent ? (
+              <MenuItem disabled={!props.canEdit} onClick={() => props.onPinInParent?.(group.id)}>
+                {group.pinned === true ? <PinOffIcon /> : <PinIcon />}
+                {group.pinned === true ? (
+                  <T>Unpin sub-group from top</T>
+                ) : (
+                  <T>Pin sub-group to top</T>
+                )}
+              </MenuItem>
+            ) : null}
+            {hosts.map((environmentId) => (
+              <GroupPriority
+                key={environmentId}
+                environmentId={environmentId}
+                group={group}
+                multiple={hosts.length > 1}
+                menu
+              />
+            ))}
+            {pinnable ? (
+              <MenuItem disabled={!props.canPin} onClick={() => props.onPin(id)}>
+                {section === "pinned" ? <PinOffIcon /> : <PinIcon />}
+                {section === "pinned" ? <T>Unpin group</T> : <T>Pin group</T>}
+              </MenuItem>
+            ) : null}
+            <MenuItem disabled={!props.canSettle} onClick={props.onSettle}>
+              {settled ? <Undo2Icon /> : <CircleCheckIcon />}
+              {settled ? <T>Reopen group</T> : <T>Settle group</T>}
+            </MenuItem>
+            {snoozed ? (
+              <MenuItem disabled={!props.canSettle} onClick={props.onWake}>
+                <AlarmClockOffIcon />
+                <T>Wake group</T>
+              </MenuItem>
+            ) : (
+              <MenuSub>
+                <MenuSubTrigger
+                  disabled={
+                    !props.canSettle || !members.every((t) => canSnooze(t, { now: snoozeGateNow }))
+                  }
+                >
+                  <ClockIcon />
+                  <T>Snooze group</T>
+                </MenuSubTrigger>
+                <MenuSubPopup>
+                  {presets.map((preset) => (
+                    <MenuItem
+                      key={preset.id}
+                      onClick={() => {
+                        const choice = pickSnoozePreset(
+                          presets,
+                          preset.id,
+                          props.timestampFormat,
+                          environmentId,
+                          m,
+                        );
+                        if (choice) props.onSnooze(choice);
+                      }}
+                    >
+                      {preset.label}
+                      <MenuItemDetail>{preset.whenLabel}</MenuItemDetail>
+                    </MenuItem>
+                  ))}
+                  {presets.length ? <MenuSeparator /> : null}
+                  <MenuItem
+                    onClick={async () => {
+                      const choice = await requestCustomSnooze();
+                      if (choice) props.onSnooze(choice);
+                    }}
+                  >
+                    <T>Custom…</T>
+                  </MenuItem>
+                </MenuSubPopup>
+              </MenuSub>
+            )}
+            <MenuSeparator />
+            <MenuItem disabled={!props.canEdit} onClick={() => props.onEdit("rename")}>
+              <PencilIcon />
+              <T>Edit group</T>
+            </MenuItem>
+            <MenuItem disabled={!props.canEdit} onClick={() => props.onEdit("dissolve")}>
+              <UngroupIcon />
+              <T>Ungroup threads</T>
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
+      </div>
+      {/* Outside the toggle and the menu's area, so the counts take the pointer while it shows. */}
+      <SidebarGroupQueueCounts
+        groupName={group.name}
+        counts={queueCounts}
+        onOpen={props.onOpenQueues}
+      />
       {props.onFocusGroup ? (
         <SharedTooltipTrigger
           render={
@@ -739,208 +993,6 @@ export function SidebarThreadGroup(props: {
           <LocateFixedIcon aria-hidden />
         </SharedTooltipTrigger>
       ) : null}
-      <Menu
-        open={menuOpen}
-        onOpenChange={(open) => {
-          if (open) {
-            setMenuPoint(null);
-            prepareMenu();
-          }
-          setMenuOpen(open);
-        }}
-      >
-        {/* Sits over the count, which hides while this shows. The open menu takes the hover. */}
-        <span
-          className={cn(
-            indexEntry
-              ? "me-0.5 flex shrink-0 items-center"
-              : cn(
-                  "absolute top-1 bottom-0 flex items-center opacity-0 group-any-hover/thread-group:opacity-100 has-[:focus-visible]:opacity-100 any-pointer-coarse:opacity-100",
-                  // The focus button keeps its place, so the menu button covers the count beside it.
-                  props.onFocusGroup ? "right-7 sm:right-8" : "right-0.5 sm:right-1",
-                  menuOpen && "opacity-100",
-                ),
-          )}
-        >
-          <MenuTrigger
-            render={
-              <Button
-                data-sidebar-action-for={id}
-                size="icon-xs"
-                variant="ghost-muted"
-                aria-label={gt`Group actions for ${{ name: group.name }}`}
-              />
-            }
-          >
-            <EllipsisIcon />
-          </MenuTrigger>
-        </span>
-        <MenuPopup
-          align={menuPoint ? "start" : "end"}
-          {...(menuPoint
-            ? {
-                sideOffset: 0,
-                anchor: {
-                  getBoundingClientRect: () =>
-                    DOMRect.fromRect({ x: menuPoint.x, y: menuPoint.y, width: 0, height: 0 }),
-                },
-              }
-            : {})}
-        >
-          {destinations.length > 1 ? (
-            <MenuSub>
-              <MenuSubTrigger>
-                <SquarePenIcon />
-                <T>New thread in group</T>
-              </MenuSubTrigger>
-              <MenuSubPopup>
-                {destinations.map(({ projectRef, projectLabel, environmentLabel }) => (
-                  <MenuItem
-                    key={`${projectRef.environmentId}:${projectRef.projectId}`}
-                    onClick={() => props.onNewThread(projectRef)}
-                  >
-                    {projectLabel}
-                    {environmentLabel ? <MenuItemDetail>{environmentLabel}</MenuItemDetail> : null}
-                  </MenuItem>
-                ))}
-              </MenuSubPopup>
-            </MenuSub>
-          ) : (
-            <MenuItem
-              disabled={destinations.length === 0}
-              onClick={() => {
-                const [destination] = destinations;
-                if (destination) props.onNewThread(destination.projectRef);
-              }}
-            >
-              <SquarePenIcon />
-              <T>New thread in group</T>
-            </MenuItem>
-          )}
-          {props.onNewSubgroup ? (
-            <MenuItem disabled={!canCreateSubgroup} onClick={props.onNewSubgroup}>
-              <FolderPlusIcon />
-              <T>New sub-group…</T>
-            </MenuItem>
-          ) : null}
-          {Array.from(new Set(members.map((member) => member.environmentId))).map((machine) => {
-            const label = destinations.find(
-              (d) => d.projectRef.environmentId === machine,
-            )?.environmentLabel;
-            const target = {
-              environmentId: machine,
-              root: { kind: "group" as const, groupId: group.id },
-              title: group.name,
-            };
-            return (
-              <Fragment key={machine}>
-                <MenuItem
-                  disabled={!props.canEdit}
-                  onClick={() => openHierarchyDialog({ ...target, mode: "broadcast" })}
-                >
-                  <T>Broadcast to active children</T>
-                  {label && <MenuItemDetail>{label}</MenuItemDetail>}
-                </MenuItem>
-                <MenuItem onClick={() => openHierarchyDialog({ ...target, mode: "policy" })}>
-                  <T>Policy for descendants</T>
-                  {label && <MenuItemDetail>{label}</MenuItemDetail>}
-                </MenuItem>
-              </Fragment>
-            );
-          })}
-          {props.onViewInGraph ? (
-            <MenuItem onClick={props.onViewInGraph}>
-              <NetworkIcon />
-              <T>View in graph</T>
-            </MenuItem>
-          ) : null}
-          <MenuSeparator />
-          {depth > 0 && props.onPinInParent ? (
-            <MenuItem disabled={!props.canEdit} onClick={() => props.onPinInParent?.(group.id)}>
-              {group.pinned === true ? <PinOffIcon /> : <PinIcon />}
-              {group.pinned === true ? (
-                <T>Unpin sub-group from top</T>
-              ) : (
-                <T>Pin sub-group to top</T>
-              )}
-            </MenuItem>
-          ) : null}
-          {hosts.map((environmentId) => (
-            <GroupPriority
-              key={environmentId}
-              environmentId={environmentId}
-              group={group}
-              multiple={hosts.length > 1}
-              menu
-            />
-          ))}
-          {pinnable ? (
-            <MenuItem disabled={!props.canPin} onClick={() => props.onPin(id)}>
-              {section === "pinned" ? <PinOffIcon /> : <PinIcon />}
-              {section === "pinned" ? <T>Unpin group</T> : <T>Pin group</T>}
-            </MenuItem>
-          ) : null}
-          <MenuItem disabled={!props.canSettle} onClick={props.onSettle}>
-            {settled ? <Undo2Icon /> : <CircleCheckIcon />}
-            {settled ? <T>Reopen group</T> : <T>Settle group</T>}
-          </MenuItem>
-          {snoozed ? (
-            <MenuItem disabled={!props.canSettle} onClick={props.onWake}>
-              <AlarmClockOffIcon />
-              <T>Wake group</T>
-            </MenuItem>
-          ) : (
-            <MenuSub>
-              <MenuSubTrigger
-                disabled={
-                  !props.canSettle || !members.every((t) => canSnooze(t, { now: snoozeGateNow }))
-                }
-              >
-                <ClockIcon />
-                <T>Snooze group</T>
-              </MenuSubTrigger>
-              <MenuSubPopup>
-                {presets.map((preset) => (
-                  <MenuItem
-                    key={preset.id}
-                    onClick={() => {
-                      const choice = pickSnoozePreset(
-                        presets,
-                        preset.id,
-                        props.timestampFormat,
-                        environmentId,
-                        m,
-                      );
-                      if (choice) props.onSnooze(choice);
-                    }}
-                  >
-                    {preset.label}
-                    <MenuItemDetail>{preset.whenLabel}</MenuItemDetail>
-                  </MenuItem>
-                ))}
-                {presets.length ? <MenuSeparator /> : null}
-                <MenuItem
-                  onClick={async () => {
-                    const choice = await requestCustomSnooze();
-                    if (choice) props.onSnooze(choice);
-                  }}
-                >
-                  <T>Custom…</T>
-                </MenuItem>
-              </MenuSubPopup>
-            </MenuSub>
-          )}
-          <MenuSeparator />
-          <MenuItem disabled={!props.canEdit} onClick={() => props.onEdit("rename")}>
-            <PencilIcon />
-            <T>Edit group</T>
-          </MenuItem>
-          <MenuItem disabled={!props.canEdit} onClick={() => props.onEdit("dissolve")}>
-            <UngroupIcon />
-            <T>Ungroup threads</T>
-          </MenuItem>
-        </MenuPopup>
-      </Menu>
     </li>
   );
 }

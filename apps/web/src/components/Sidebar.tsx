@@ -279,6 +279,8 @@ import {
   type Outline as SidebarGroupOutline,
   useSidebarOutlines,
 } from "./sidebar/SidebarThreadGroup";
+import { GlobalCoordinatorQueuesSheet } from "./queues/GlobalCoordinatorQueuesSheet";
+import type { CoordinatorQueuesTab } from "./queues/coordinatorQueues.logic";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
@@ -1214,6 +1216,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const allProjectConfigsReady = useAtomValue(environmentProjects.projectConfigsReadyAtom);
   // Hold dropped rows until server placement is confirmed; block another pickup from replacing the hold.
   const [optimisticDrop, setOptimisticDrop] = useState<SidebarOptimisticDrop | null>(null);
+  // One sheet for every group heading. It closes with the sidebar, and keeps its group after
+  // close so its text stays while it slides out.
+  const [groupQueuesSheet, setGroupQueuesSheet] = useState<{
+    readonly open: boolean;
+    readonly groupId: string;
+    readonly tab: CoordinatorQueuesTab;
+  } | null>(null);
   const threadSearchInputRef = useRef<HTMLInputElement>(null);
   const clearSearchHistoryRef = useRef<HTMLButtonElement>(null);
   const [searchFocused, setSearchFocused] = useState(false);
@@ -4228,6 +4237,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       });
     return {
       outline: outline,
+      onOpenQueues: (tab: CoordinatorQueuesTab) =>
+        setGroupQueuesSheet({ open: true, groupId: outline.group.id, tab }),
       tint: groupTintEnabled ? groupIconColor(outline.group.icon) : undefined,
       canEdit: canOperateThreads(outline.members),
       canSettle: canOperateThreads(outline.members, true),
@@ -5205,6 +5216,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         />
       ) : null}
       <SidebarChromeFooter isElectron={isElectron} />
+      {groupQueuesSheet ? (
+        <GlobalCoordinatorQueuesSheet
+          open={groupQueuesSheet.open}
+          onOpenChange={(open) =>
+            setGroupQueuesSheet((current) => (current === null ? null : { ...current, open }))
+          }
+          initialTab={groupQueuesSheet.tab}
+          groupId={groupQueuesSheet.groupId}
+        />
+      ) : null}
     </SidebarFolderDrop>
   );
 }
