@@ -13,9 +13,9 @@ import { LegendList } from "@legendapp/list/react-native";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react-native";
-import { useState, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
-import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -26,7 +26,7 @@ import { Notice } from "../../components/ui/Notice";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { cn } from "../../lib/cn";
-import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import {
   coordinatorQueuesEnvironment,
   coordinatorQueuesGlobal,
@@ -61,6 +61,18 @@ type QueueRow =
 
 const rowKey = ({ kind, entry }: QueueRow) =>
   JSON.stringify([kind, entry.environmentId, entry.item.id]);
+
+// Keeps the buttons under a focused card field above the keyboard.
+const KEYBOARD_FIELD_CLEARANCE = 120;
+
+function QueueScrollView(props: ComponentProps<typeof KeyboardAwareScrollView>) {
+  const scrollView = <KeyboardAwareScrollView {...props} bottomOffset={KEYBOARD_FIELD_CLEARANCE} />;
+  return Platform.OS === "ios" ? (
+    <NativeScrollViewMarker style={{ flex: 1 }}>{scrollView}</NativeScrollViewMarker>
+  ) : (
+    scrollView
+  );
+}
 
 export function QueuesScreen({ route }: StaticScreenProps<QueuesRouteParams>) {
   const { section, environmentId, threadId } = route.params;
@@ -185,7 +197,9 @@ function SectionTab(props: {
       >
         {props.label}
       </Text>
-      {badge !== null ? <QueueCountBadge count={badge} urgent={props.urgent === true} /> : null}
+      {badge !== null ? (
+        <QueueCountBadge count={badge} urgent={props.urgent === true} onSelected={props.selected} />
+      ) : null}
     </Pressable>
   );
 }
@@ -220,7 +234,7 @@ function EmptyQueue(props: {
     return (
       <EmptyState
         variant="plain"
-        title={gt`You are offline`}
+        title={gt`Not connected`}
         detail={gt`Items appear here when an environment connects.`}
       />
     );
@@ -303,7 +317,12 @@ function Queues(props: {
         ];
   const header: ReactNode = (
     <View className="gap-3 pb-3">
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} accessibilityRole="tablist">
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        accessibilityRole="tablist"
+      >
         <SectionTab
           label={gt({ context: "coordinator queue section" })`Needs You`}
           count={counts.openNeedsYou}
@@ -337,46 +356,40 @@ function Queues(props: {
     <>
       <SheetHeader title={gt`Coordinator queues`} actions={actions} onClose={props.onClose} />
       <ScreenContent>
-        <KeyboardAvoidingView automaticOffset behavior="padding" className="flex-1">
-          <LegendList
-            key={section}
-            renderScrollComponent={NativeScrollView}
-            data={rows}
-            keyExtractor={rowKey}
-            estimatedItemSize={240}
-            className="flex-1"
-            contentInsetAdjustmentBehavior="automatic"
-            keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-            keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={{
-              paddingHorizontal: 12,
-              paddingTop: 12,
-              paddingBottom: Math.max(insets.bottom, 16) + 72,
-            }}
-            ListHeaderComponent={header}
-            renderItem={({ item: row }) =>
-              row.kind === "needs-you" ? (
-                <NeedsYouCard entry={row.entry} onOpenThread={onOpenThread} />
-              ) : row.kind === "waiting-for" ? (
-                <WaitCard
-                  entry={row.entry}
-                  onOpenThread={onOpenThread}
-                  onOpenTarget={onOpenTarget}
-                />
-              ) : (
-                <MadeDecisionCard entry={row.entry} onOpenThread={onOpenThread} />
-              )
-            }
-            ListEmptyComponent={
-              <EmptyQueue
-                state={emptyQueueState(props.environments, loaded, props.failed)}
-                section={section}
-                showResolved={showResolved}
-              />
-            }
-          />
-        </KeyboardAvoidingView>
+        <LegendList
+          key={section}
+          renderScrollComponent={QueueScrollView}
+          data={rows}
+          keyExtractor={rowKey}
+          estimatedItemSize={240}
+          className="flex-1"
+          contentInsetAdjustmentBehavior="automatic"
+          keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={{
+            paddingHorizontal: 12,
+            paddingTop: 12,
+            paddingBottom: Math.max(insets.bottom, 16) + 72,
+          }}
+          ListHeaderComponent={header}
+          renderItem={({ item: row }) =>
+            row.kind === "needs-you" ? (
+              <NeedsYouCard entry={row.entry} onOpenThread={onOpenThread} />
+            ) : row.kind === "waiting-for" ? (
+              <WaitCard entry={row.entry} onOpenThread={onOpenThread} onOpenTarget={onOpenTarget} />
+            ) : (
+              <MadeDecisionCard entry={row.entry} onOpenThread={onOpenThread} />
+            )
+          }
+          ListEmptyComponent={
+            <EmptyQueue
+              state={emptyQueueState(props.environments, loaded, props.failed)}
+              section={section}
+              showResolved={showResolved}
+            />
+          }
+        />
       </ScreenContent>
     </>
   );

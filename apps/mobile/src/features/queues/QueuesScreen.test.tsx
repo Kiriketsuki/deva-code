@@ -10,7 +10,7 @@ import type { CoordinatorQueuesEnvironmentSnapshot } from "@deva/client-runtime/
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { act, type ReactElement, type ReactNode } from "react";
+import { act, type ComponentType, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -33,8 +33,11 @@ type Children = { children?: ReactNode };
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
   View: ({ children }: Children) => <div>{children}</div>,
-  ScrollView: ({ children }: Children) => <div>{children}</div>,
-  useWindowDimensions: () => ({ width: 400, height: 800 }),
+  ScrollView: (props: Children & { keyboardShouldPersistTaps?: string }) => (
+    <div data-scroll-view data-persist-taps={props.keyboardShouldPersistTaps}>
+      {props.children}
+    </div>
+  ),
   Pressable: (
     props: Children & { disabled?: boolean; accessibilityLabel?: string; onPress: () => void },
   ) => (
@@ -49,7 +52,9 @@ vi.mock("react-native", () => ({
   ),
 }));
 vi.mock("react-native-keyboard-controller", () => ({
-  KeyboardAvoidingView: ({ children }: Children) => <div>{children}</div>,
+  KeyboardAwareScrollView: (props: Children & { bottomOffset: number }) => (
+    <div data-keyboard-clearance={props.bottomOffset}>{props.children}</div>
+  ),
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("@legendapp/list/react-native", () => ({
@@ -59,15 +64,16 @@ vi.mock("@legendapp/list/react-native", () => ({
     renderItem: (row: { item: unknown }) => ReactElement;
     ListHeaderComponent: ReactNode;
     ListEmptyComponent: ReactNode;
+    renderScrollComponent: ComponentType<Children>;
   }) => (
-    <div>
+    <props.renderScrollComponent>
       {props.ListHeaderComponent}
       {props.data.length === 0
         ? props.ListEmptyComponent
         : props.data.map((item) => (
             <section key={props.keyExtractor(item as never)}>{props.renderItem({ item })}</section>
           ))}
-    </div>
+    </props.renderScrollComponent>
   ),
 }));
 vi.mock("@react-navigation/native", () => ({
@@ -77,7 +83,9 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
   useSelectWorkspaceDetail: () => mocks.selectDetail,
 }));
-vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollView: () => null }));
+vi.mock("../../native/NativeScrollViewMarker", () => ({
+  NativeScrollViewMarker: ({ children }: Children) => <div>{children}</div>,
+}));
 vi.mock("../../native/useOpenPullRequest", () => ({
   useNavigateToPullRequest: () => mocks.openPullRequest,
 }));
@@ -459,4 +467,21 @@ it("opens the waits of one thread and returns there from the target", async () =
   await act(async () => screen.publish({}));
   await screen.render(<ThreadWaitsPill environmentId={environmentId} threadId={threadId} />);
   expect(screen.text()).toBe("");
+});
+
+it("keeps the section tabs and the card buttons usable while the keyboard is open", async () => {
+  using screen = setup({ decisions: [decision] });
+  await screen.render(screenFor("made-decisions"));
+  const list = screen.button("Override & steer")!.closest("[data-keyboard-clearance]");
+  expect(Number(list?.getAttribute("data-keyboard-clearance"))).toBeGreaterThanOrEqual(120);
+  const tabs = screen.button("Needs You")!.closest("[data-persist-taps]");
+  expect(tabs?.getAttribute("data-persist-taps")).toBe("handled");
+});
+
+it("leaves the answer field to the keyboard-aware list, without a nested scroll view", async () => {
+  using screen = setup({ needsYou: [{ ...question, allowCustomAnswer: true }] });
+  await screen.render(screenFor("needs-you"));
+  const field = screen.container.querySelector('input[aria-label="Other"]')!;
+  expect(field.closest("[data-keyboard-clearance]")).not.toBeNull();
+  expect(field.closest("[data-scroll-view]")).toBeNull();
 });

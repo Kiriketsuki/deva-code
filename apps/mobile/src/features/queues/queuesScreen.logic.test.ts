@@ -25,7 +25,7 @@ const environment = (
 
 describe("emptyQueueState", () => {
   it("loads until every responding environment has answered", () => {
-    const environments = [environment(A, "connected"), environment(B, "reconnecting")];
+    const environments = [environment(A, "connected"), environment(B, "connecting")];
     expect(emptyQueueState(environments, NONE, NONE)).toBe("loading");
     expect(emptyQueueState(environments, new Set([A]), NONE)).toBe("loading");
     expect(emptyQueueState(environments, new Set([A, B]), NONE)).toBe("clear");
@@ -36,6 +36,15 @@ describe("emptyQueueState", () => {
     expect(emptyQueueState(environments, NONE, NONE)).toBe("offline");
     expect(emptyQueueState(environments, new Set([A]), NONE)).toBe("clear");
     expect(emptyQueueState([], NONE, NONE)).toBe("offline");
+  });
+
+  it("does not load without end for an environment that keeps reconnecting", () => {
+    const unreachable = environment(B, "reconnecting");
+    expect(emptyQueueState([unreachable], NONE, NONE)).toBe("offline");
+    const environments = [environment(A, "connected"), unreachable];
+    expect(emptyQueueState(environments, NONE, NONE)).toBe("loading");
+    expect(emptyQueueState(environments, new Set([A]), NONE)).toBe("clear");
+    expect(disconnectedQueueLabels(environments)).toEqual(["Label env-b"]);
   });
 
   it("reports a failed read instead of an endless load", () => {

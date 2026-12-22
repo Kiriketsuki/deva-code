@@ -10,15 +10,16 @@ export type QueueEnvironment = Pick<
 
 export type EmptyQueueState = "loading" | "failed" | "offline" | "clear";
 
+// An unreachable environment stays in "reconnecting", so waiting for it would never end.
 const RESPONDING_PHASES: ReadonlySet<QueueEnvironment["connectionState"]> = new Set([
   "connected",
   "connecting",
-  "reconnecting",
 ]);
 
 /**
  * What an empty section may claim. "clear" needs an answer from every environment that can still
- * give one, so a slow or failed environment never reads as nothing to do.
+ * give one, so a slow or failed environment never reads as nothing to do. The screen names each
+ * disconnected environment beside "clear".
  */
 export function emptyQueueState(
   environments: ReadonlyArray<QueueEnvironment>,

@@ -7,7 +7,7 @@ import {
 import { needsYouQuestions, type CoordinatorNeedsYouItem } from "@deva/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { use } from "react";
-import { useWindowDimensions, View } from "react-native";
+import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { answerDeliveryLabel, ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
@@ -65,7 +65,6 @@ export function NeedsYouCard(props: {
   const gt = useGT();
   const m = useMessages();
   const notify = use(QueueNoticeContext);
-  const { height } = useWindowDimensions();
   const { canRetry, retry } = useQueueSteerRetry(environmentId);
   const retrySteer = (id: CoordinatorNeedsYouItem["id"]) =>
     void retry({ targetKind: "needs_you", id });
@@ -104,7 +103,6 @@ export function NeedsYouCard(props: {
             environmentId={environmentId}
             threadId={item.threadId}
             requestId={item.id}
-            maxHeight={Math.max(300, height * 0.55)}
             onInputFocusChange={() => {}}
             onAnswered={(answered) =>
               notify({

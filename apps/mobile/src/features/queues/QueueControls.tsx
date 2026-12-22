@@ -13,12 +13,17 @@ import { coordinatorQueuesGlobal } from "../../state/coordinatorQueues";
 
 const CONTROL_SIZE = 44;
 
-export function QueueCountBadge(props: { readonly count: string; readonly urgent: boolean }) {
+export function QueueCountBadge(props: {
+  readonly count: string;
+  readonly urgent: boolean;
+  /** The muted fill matches a selected section, so the badge needs another fill there. */
+  readonly onSelected?: boolean;
+}) {
   return (
     <View
       className={cn(
         "items-center justify-center rounded-full",
-        props.urgent ? "bg-red-600" : "bg-secondary",
+        props.urgent ? "bg-red-600" : props.onSelected ? "bg-card" : "bg-secondary",
       )}
       style={{ minWidth: 16, height: 16, paddingHorizontal: 4 }}
     >

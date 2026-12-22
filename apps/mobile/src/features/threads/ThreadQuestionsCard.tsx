@@ -31,12 +31,15 @@ export function answerDeliveryLabel(
 
 function QuestionBody({
   children,
+  scrolls,
   onInputFocusChange,
   editable,
   value,
   onChange,
 }: {
   children: ReactNode;
+  /** A nested scroll view would hide the input from the list that keeps it above the keyboard. */
+  scrolls: boolean;
   onInputFocusChange: (focused: boolean) => void;
   editable: boolean;
   value: string | undefined;
@@ -53,15 +56,8 @@ function QuestionBody({
   });
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- An unmounted native input does not report blur to the keyboard owner.
   useEffect(() => () => release(), []);
-  return (
-    <ScrollView
-      ref={scroll}
-      className="min-h-0 shrink"
-      contentContainerClassName="gap-2 py-2"
-      keyboardShouldPersistTaps="handled"
-      nestedScrollEnabled
-      onLayout={revealInput}
-    >
+  const content = (
+    <>
       {children}
       {value !== undefined ? (
         <AppTextInput
@@ -82,6 +78,19 @@ function QuestionBody({
           }}
         />
       ) : null}
+    </>
+  );
+  if (!scrolls) return <View className="gap-2 py-2">{content}</View>;
+  return (
+    <ScrollView
+      ref={scroll}
+      className="min-h-0 shrink"
+      contentContainerClassName="gap-2 py-2"
+      keyboardShouldPersistTaps="handled"
+      nestedScrollEnabled
+      onLayout={revealInput}
+    >
+      {content}
     </ScrollView>
   );
 }
@@ -92,7 +101,8 @@ export function ThreadQuestionsCard(
     /** Takes the delivery receipt, for a list that drops the card once its item is answered. */
     onAnswered?: (item: CoordinatorNeedsYouItem) => void;
     working?: boolean;
-    maxHeight: number;
+    /** Omit it inside a scrolling list. There the list scrolls the whole card. */
+    maxHeight?: number;
     onInputFocusChange: (focused: boolean) => void;
   },
 ) {
@@ -172,6 +182,7 @@ export function ThreadQuestionsCard(
         <>
           <QuestionBody
             key={page.key}
+            scrolls={props.maxHeight !== undefined}
             onInputFocusChange={props.onInputFocusChange}
             editable={editable}
             value={
