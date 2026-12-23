@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -99,7 +100,14 @@ class BackgroundAlertsService : Service() {
     private const val NOTIFICATION = 281
     private const val CHANNEL = "background-alerts"
 
-    @Volatile private var instance: BackgroundAlertsService? = null
+    // Each start, stop and reload path writes this on the main thread.
+    @Volatile
+    @VisibleForTesting
+    internal var instance: BackgroundAlertsService? = null
+      set(value) {
+        field = value
+        BackgroundFrames.setServiceRunning(value != null)
+      }
     private var owner: ReactApplication? = null
     private val beforeDestroy: () -> Unit = { stop() }
     private var request = 0
