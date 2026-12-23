@@ -15,7 +15,7 @@ import {
   SirkeStatus,
 } from "./kiokuMemory.ts";
 
-/** Optional machine prefix, such as `kiraext.`, in front of the letter-dash-body ID. */
+/** Optional machine prefix, such as `host-a.`, in front of the letter-dash-body ID. */
 const KIOKU_ID_PREFIX = "(?:[a-z0-9][a-z0-9-]*\\.)?";
 const KIOKU_ID_BODY = "-[0-9A-Za-z_-]+$";
 

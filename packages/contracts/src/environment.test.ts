@@ -17,9 +17,7 @@ describe("ExecutionEnvironmentDescriptor", () => {
   it("decodes old, recognized and future manual installation descriptors", () => {
     expect(decodeDescriptor(descriptor).capabilities.serverInstallation).toBeUndefined();
     for (const installation of [
-      { kind: "npx" },
-      { kind: "npm-global", prefix: "/opt/node" },
-      { kind: "t3-launcher", launcher: "/opt/bin/t3", baseDir: "/data/t3" },
+      { kind: "t3-launcher", launcher: "/opt/bin/deva", baseDir: "/data/deva" },
     ]) {
       expect(
         decodeDescriptor({
@@ -37,7 +35,8 @@ describe("ExecutionEnvironmentDescriptor", () => {
     ).toEqual(spaced);
     for (const installation of [
       { kind: "future-manager" },
-      { kind: "npm-global" },
+      { kind: "npx" },
+      { kind: "npm-global", prefix: "/opt/node" },
       { kind: "t3-launcher", launcher: "t3" },
     ]) {
       expect(

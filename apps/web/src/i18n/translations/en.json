@@ -7833,8 +7833,6 @@
   "f204e3c70fdf5e7f": ["Reconnected on deva@", ["version"], "."],
   "90d7f42565532a9d": "Clipboard API is unavailable while copying update command.",
   "a44c52a5872e5f6a": "Failed to copy update command to the clipboard.",
-  "d301890d58e8e79d": "Clipboard API is unavailable while copying relaunch command.",
-  "2bf4d5fc40e2f0fa": "Failed to copy relaunch command to the clipboard.",
   "ca37138240953f2e": [
     "Update the Deva Code desktop apps on ",
     ["servers"],
@@ -7842,20 +7840,12 @@
   ],
   "4b615738deb70c94": "Update all",
   "fcd997c4fbc229c5": "Update command copied",
-  "8b21f11b7c0996f8": "Relaunch command copied",
   "0ee4cf2a7d026399": [
     "Run `",
     ["command"],
     "` on ",
     ["serverLabel"],
     ", then restart deva with your usual options."
-  ],
-  "eaed2b66ad5a2cd8": [
-    "Stop deva on ",
-    ["serverLabel"],
-    ", then relaunch with `",
-    ["command"],
-    "` using the same subcommand and options. This does not update an installed deva command."
   ],
   "bb3c0629dd10fa7b": "Could not copy update command",
   "77da282fcfd2c1ea": [
@@ -7864,10 +7854,9 @@
     "? It will close and relaunch on that machine."
   ],
   "791034d8f578b489": "Copy update command",
-  "e57d9acafee56822": "Copy relaunch command",
   "bbcecf4812943489": "Update",
   "0f653542ff9c0cae": [["action"], " for ", ["serverLabel"]],
-  "f8725d62bc72896d": "Switch tracks in About → Update track",
+  "2a0813722e732237": "This server is on another update track, so this app cannot update it.",
   "048a22fa4de22f96": "Update the desktop app on that machine to update this server.",
   "8df5e79b235d946a": ["Regenerating… (", ["count"], ")"],
   "d5c00487eb087c4c": ["Regenerate titles (", ["count"], ")"],
