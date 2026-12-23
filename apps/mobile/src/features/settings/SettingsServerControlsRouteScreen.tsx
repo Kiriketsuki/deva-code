@@ -442,8 +442,8 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                 <SettingsSection>
                   <ListActionRow
                     icon={{ ios: "checkmark.shield", android: "lock" }}
-                    label={gt`Roles & governance`}
-                    description={gt`Role prompts, custom roles and the main merge kill switch.`}
+                    label={gt`Rules`}
+                    description={gt`Merge rules and Role defaults.`}
                     onPress={() => navigation.navigate("SettingsGovernance")}
                   />
                 </SettingsSection>

@@ -99,8 +99,8 @@ export function GovernanceRolePromptsSection(props: {
   useEffect(() => () => saveDrafts(), []);
   return (
     <SettingsSection
-      title={gt`Role prompts`}
-      footer={gt`A thread keeps its own copy until you sync it from the default.`}
+      title={gt`Role defaults`}
+      footer={gt`Role prompts give new threads their starting instructions. Each thread keeps its copy until you sync it from the default.`}
     >
       {GOVERNANCE_ROLE_IDS.map((roleId) => {
         const shipped = GOVERNANCE_ROLE_DEFAULT_PROMPTS[roleId];
@@ -197,7 +197,7 @@ export function GovernanceCustomRolesSection(props: {
       {props.roles.map((role) => (
         <SettingsSection
           key={role.id}
-          title={gt`${{ name: role.name }}, extends ${{ role: m(ROLE_LABELS[role.baseRole]) }}`}
+          title={gt`${{ name: role.name }}, Base role: ${{ role: m(ROLE_LABELS[role.baseRole]) }}`}
           footer={gt`Effective: ${{ authority: summarize(resolveEffectiveAuthority(role.baseRole, role)) }}`}
         >
           <View className="gap-2 px-4 py-3">
@@ -258,7 +258,7 @@ export function GovernanceCustomRolesSection(props: {
       ))}
       <SettingsSection
         title={gt`New custom role`}
-        footer={gt`A named role extends one built-in role. Deny toggles can only remove authority, never add it.`}
+        footer={gt`A named role extends one built-in role, its Base role. Deny toggles can only remove authority, never add it.`}
       >
         <View className="px-4 py-3">
           <AppTextInput
@@ -273,7 +273,7 @@ export function GovernanceCustomRolesSection(props: {
         {GOVERNANCE_ROLE_IDS.map((roleId, index) => (
           <ListChoiceRow
             key={roleId}
-            label={m(ROLE_LABELS[roleId])}
+            label={gt`Base role: ${{ role: m(ROLE_LABELS[roleId]) }}`}
             description={summarize(resolveEffectiveAuthority(roleId))}
             selected={baseRole === roleId}
             separated={index > 0}

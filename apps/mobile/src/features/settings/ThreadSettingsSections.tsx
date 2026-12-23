@@ -168,7 +168,7 @@ function LabsWarningPoint(props: {
 const AUTO_SETTLE_DEFAULT_DAYS = DEFAULT_SERVER_SETTINGS.sidebarAutoSettleAfterDays ?? 7;
 
 /**
- * Usage-limit and auto-settle rows. The Threads page owns their writes, so they share its queue
+ * Usage-limit and Settlement rows. The Threads page owns their writes, so they share its queue
  * with the page's other project overrides, and their project override reset.
  */
 export function AutoSettleSettingsRows(props: {
@@ -298,17 +298,17 @@ export function AutoSettleSettingsRows(props: {
           </View>
         </SettingsSection>
       ) : null}
-      <SettingsSection title={gt`Auto-settle`}>
+      <SettingsSection title={gt`Settlement`}>
         <SettingsSwitchRow
           icon="arrow.triangle.branch"
-          label={gt`Auto-settle merged threads`}
+          label={gt`Settle merged threads`}
           value={referenceSettings.sidebarAutoSettleOnMerge}
           disabled={disabledFor("sidebarAutoSettleOnMerge")}
           onValueChange={(value) => writeToAll({ sidebarAutoSettleOnMerge: value })}
         />
         <SettingsSwitchRow
           icon="clock"
-          label={gt`Auto-settle inactive threads`}
+          label={gt`Inactivity timer`}
           value={afterDays !== null}
           disabled={disabledFor("sidebarAutoSettleAfterDays")}
           onValueChange={(value) =>
@@ -319,7 +319,7 @@ export function AutoSettleSettingsRows(props: {
           <View className="flex-row items-center gap-4 px-4 py-4 android:min-h-14 android:py-3">
             <View className="w-[22px] android:w-6" />
             <Text className="flex-1 text-foreground text-lg android:text-base">
-              <T>Inactive days</T>
+              <T>Days of inactivity before settlement</T>
             </Text>
             <AutoSettleDaysField
               value={afterDays}
@@ -333,13 +333,13 @@ export function AutoSettleSettingsRows(props: {
         <SettingsSection title={gt`Across environments`}>
           <View className="gap-3 p-4">
             <Text className="text-base text-foreground">
-              <T>Auto-settle defaults differ</T>
+              <T>Settlement defaults differ</T>
             </Text>
             <Text className="text-sm text-foreground-muted">
               {mismatches.map((mismatch) => mismatch.label).join(", ")}
             </Text>
             <Button
-              label={gt`Apply auto-settle defaults`}
+              label={gt`Apply Settlement defaults`}
               tone="secondary"
               disabled={disabledFor("sidebarAutoSettleOnMerge", "sidebarAutoSettleAfterDays")}
               onPress={() => writeToAll(autoSettlePatch)}
