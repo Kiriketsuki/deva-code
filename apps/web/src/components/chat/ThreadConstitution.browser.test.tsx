@@ -2025,6 +2025,78 @@ describe("Thread constitution UI", () => {
       },
     );
 
+    it.each(["result", "error"] as const)(
+      "keeps a late %s of a merge decision out of the next Owner thread",
+      async (outcome) => {
+        const firstRequest = makePendingApproval("first-request", `${REQUEST_URL_PREFIX}71`);
+        const secondRequest = {
+          ...makePendingApproval("second-request", `${REQUEST_URL_PREFIX}72`),
+          cappingOwnerThreadIds: [second],
+        };
+        const reply = Promise.withResolvers<void>();
+        const decisions: Array<string> = [];
+        let approvals = [firstRequest];
+        const decide = ({ approvalId }: { readonly approvalId: string }) =>
+          Effect.gen(function* () {
+            decisions.push(approvalId);
+            if (approvalId === secondRequest.id) {
+              return { approval: { ...secondRequest, status: "approved" as const } };
+            }
+            yield* Effect.promise(() => reply.promise);
+            if (outcome === "error") {
+              return yield* new HierarchyRequestError({ message: "First decision failed." });
+            }
+            return { approval: { ...firstRequest, status: "approved" as const } };
+          });
+        using env = await createConstitutionHarness({
+          canEdit: true,
+          initial: firstConstitution,
+          governance: {
+            [WS_METHODS.governanceApprovalsList]: () => Effect.sync(() => ({ approvals })),
+            [WS_METHODS.governanceApprovalsDecide]: decide as never,
+          },
+        });
+        env.registry.set(
+          env.constitutionEnvironment.cachedAtom({
+            environmentId: ENVIRONMENT_ID,
+            threadId: second,
+          }),
+          secondConstitution,
+        );
+        await using screen = await renderDrawer(env);
+        await button("Merge requests").click();
+        await button("Approve").click();
+        await expect.poll(() => decisions).toEqual([firstRequest.id]);
+
+        // The second request arrives after the first thread read its list.
+        approvals = [firstRequest, secondRequest];
+        await screen.rerender(drawerElement(env, undefined, undefined, second));
+        await expect.element(page.getByText("1 pending")).toBeVisible();
+        const handled = runAtomCommand(
+          env.registry,
+          env.governanceEnvironment.decideApproval,
+          {
+            environmentId: ENVIRONMENT_ID,
+            input: { approvalId: firstRequest.id, decision: "approved" },
+          },
+          { reportFailure: false },
+        );
+        reply.resolve();
+        await handled;
+        await button("Preview").click();
+        await expect.element(instructions()).not.toBeInTheDocument();
+
+        await expect.element(page.getByText("First decision failed.")).not.toBeInTheDocument();
+        await expect.element(page.getByText("1 pending")).toBeVisible();
+        await button("Merge requests").click();
+        await expect.element(page.getByRole("group", { name: /#72/ })).toBeVisible();
+        await expect.element(page.getByRole("group", { name: /#71/ })).not.toBeInTheDocument();
+        await button("Approve").click();
+        await expect.element(page.getByText("1 approved")).toBeVisible();
+        expect(decisions.at(-1)).toBe(secondRequest.id);
+      },
+    );
+
     it("keeps an edit made after a return to the thread when its earlier Save replies", async () => {
       using threads = await createThreads();
       await using screen = await renderDrawer(threads.env);
