@@ -32,16 +32,35 @@ describe("mergeProviderInstanceEnvironment", () => {
       expected: "1",
     },
     {
+      source: "the host in another letter case on Windows",
+      environment: undefined,
+      host: { Git_Optional_Locks: "1" },
+      platform: "win32" as const,
+      expected: undefined,
+    },
+    {
       source: "the provider instance",
       environment: [{ name: "GIT_OPTIONAL_LOCKS", value: "1", sensitive: false }],
       host: {},
       expected: "1",
     },
-  ])("takes the optional locks of git from $source", ({ environment, host, expected }) =>
+  ])(
+    "takes the optional locks of git from $source",
+    ({ environment, host, platform = "linux", expected }) =>
+      Effect.gen(function* () {
+        const merged = yield* mergeProviderInstanceEnvironment(environment, host);
+        // Windows gives a child the upper-case spelling, so a second entry would win.
+        expect(merged.GIT_OPTIONAL_LOCKS).toBe(expected);
+      }).pipe(
+        Effect.provideService(HostProcess.Platform, platform),
+        Effect.provide(NodeServices.layer),
+      ),
+  );
+
+  it.effect("adds no default to values that go over the host environment", () =>
     Effect.gen(function* () {
-      const merged = yield* mergeProviderInstanceEnvironment(environment, host);
-      expect(merged.GIT_OPTIONAL_LOCKS).toBe(expected);
-    }).pipe(Effect.provide(NodeServices.layer)),
+      expect(yield* mergeProviderInstanceEnvironment(undefined, {}, true)).toEqual({});
+    }),
   );
 
   it.effect.each([{ value: "~/.account", tail: ".account" }])(

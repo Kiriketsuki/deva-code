@@ -2428,6 +2428,8 @@ it.layer(
       });
 
       expect(environment.env[variable]).toBe(path.resolve(expectedHome));
+      // The result goes over the host environment, so a default here would replace the host's value.
+      expect(environment.env).not.toHaveProperty("GIT_OPTIONAL_LOCKS");
     }).pipe(
       Effect.provide(
         ServerSettings.layerTest({
