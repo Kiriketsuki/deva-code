@@ -46,8 +46,8 @@
         "smoke-desktop-app.ts",
         "verify-windows-desktop-artifact.ts",
       ],
-      // Type declaration companion for bump-release-version.mjs (loaded via .mjs import).
-      "ignore": ["bump-release-version.d.mts"],
+      // Type declaration companions of the .mjs scripts (loaded via .mjs import).
+      "ignore": ["bump-release-version.d.mts", "write-release-checksums.d.mts"],
     },
     "apps/server": {
       // Vite+ pack entries and the launcher used by installed background services.

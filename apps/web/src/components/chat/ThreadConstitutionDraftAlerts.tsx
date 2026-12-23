@@ -9,11 +9,7 @@ import { useId } from "react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
 import { MessageCopyButton } from "./MessageCopyButton";
-import {
-  droppedPromptEditKey,
-  type DroppedPromptEdit,
-  type ThreadDroppedPromptEdit,
-} from "./rebaseConstitutionDraft";
+import { droppedPromptEditKey, type DroppedPromptEdit } from "./rebaseConstitutionDraft";
 import { resolveThreadRoleLabel } from "./ThreadRolePicker";
 
 export interface ConstitutionConflictAlertProps {
@@ -91,9 +87,9 @@ export function ConstitutionConflictAlert({
 }
 
 export interface DroppedPromptEditAlertsProps {
-  readonly edits: ReadonlyArray<ThreadDroppedPromptEdit>;
+  readonly edits: ReadonlyArray<DroppedPromptEdit>;
   readonly settings: ThreadRoleSettings | null;
-  readonly onDismiss: (edit: ThreadDroppedPromptEdit) => void;
+  readonly onDismiss: (edit: DroppedPromptEdit) => void;
 }
 
 export function DroppedPromptEditAlerts({

@@ -168,11 +168,8 @@ describe("droppedPromptEdit", () => {
   it("keeps an earlier dropped edit and adds an equal one only once", () => {
     const first = { threadRole: "worker", customRoleId: undefined, text: "First." } as const;
     const second = { threadRole: "reviewer", customRoleId: undefined, text: "Second." } as const;
-    const both = addDroppedPromptEdit(addDroppedPromptEdit([], "a", first), "a", second);
-    expect(both).toEqual([
-      { ...first, threadKey: "a" },
-      { ...second, threadKey: "a" },
-    ]);
-    expect(addDroppedPromptEdit(both, "a", { ...first })).toEqual(both);
+    const both = addDroppedPromptEdit(addDroppedPromptEdit([], first), second);
+    expect(both).toEqual([first, second]);
+    expect(addDroppedPromptEdit(both, { ...first })).toEqual(both);
   });
 });
