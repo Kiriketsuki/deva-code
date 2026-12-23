@@ -1,14 +1,14 @@
-# Installs the T3 Code CLI from a GitHub Release archive on Windows. Needs
+# Installs the Deva Code CLI from a GitHub Release archive on Windows. Needs
 # only PowerShell 5.1+; no Node, npm, or compiler.
 #
-#   irm https://t3.codes/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/Kiriketsuki/deva-code/main/scripts/install.ps1 | iex
 #
 # Environment:
 #   DEVA_CHANNEL           release train to follow: stable, nightly, or preview
 #                            (default: stable; preview is a maintainers' test train)
 #   DEVA_VERSION           exact version to install (overrides DEVA_CHANNEL)
-#   DEVA_HOME              T3 home directory (default: ~\.t3)
-#   DEVA_INSTALL_BIN_DIR   where t3.exe is linked (default: ~\.local\bin)
+#   DEVA_HOME              Deva Code home directory (default: ~\.deva-code)
+#   DEVA_INSTALL_BIN_DIR   where deva.cmd goes (default: ~\.local\bin)
 #   DEVA_RELEASE_BASE_URL  mirror for releases/download (default: GitHub)
 #
 # The archive is unpacked into $DEVA_HOME\runtime\versions\<version>, the
@@ -170,7 +170,7 @@ if (-not $version) {
   $version = $tag.Substring(1)
 }
 if ($version -match '-preview\.') {
-  Write-Warning "t3 $version is a preview build. Preview builds are cut by maintainers from unreleased branches to exercise the release pipeline. They can be broken, receive no fixes, and are never offered as updates. Set DEVA_CHANNEL=stable (the default) for a supported build."
+  Write-Warning "deva $version is a preview build. Preview builds are cut by maintainers from unreleased branches to exercise the release pipeline. They can be broken, receive no fixes, and are never offered as updates. Set DEVA_CHANNEL=stable (the default) for a supported build."
   if ($channel -ne "preview" -and -not $env:DEVA_VERSION) {
     Fail "refusing a preview build that was not explicitly requested"
   }
@@ -197,7 +197,7 @@ if ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $version)) {
     } catch {
       $status = $_.Exception.Response.StatusCode.value__
       if ($status -eq 404) {
-        Fail "t3 $version has no release archive for win32-$arch; releases before the self-contained CLI can only be installed with 'npm install -g deva@$version'"
+        Fail "deva $version has no SHA256SUMS file, so this script cannot verify a download; see https://github.com/$repo/releases/tag/v$version"
       }
       throw
     }

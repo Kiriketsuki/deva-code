@@ -734,7 +734,7 @@ export class BootServiceDowngradeRefusedError extends Schema.TaggedError<BootSer
   },
 ) {
   override get message(): string {
-    return `Refusing to replace t3@${this.installedVersion} with older t3@${this.targetVersion}. Run the command again with --allow-downgrade to continue.`;
+    return `Refusing to replace deva@${this.installedVersion} with older deva@${this.targetVersion}. Run the command again with --allow-downgrade to continue.`;
   }
 }
 

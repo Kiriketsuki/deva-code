@@ -190,7 +190,7 @@ function unavailableReason(
   return null;
 }
 
-/** The latest release on the track a fleet switches to, as npm reports it. */
+/** The latest release on the track a fleet switches to, from the releases of this repository. */
 export interface ChannelSwitchRelease {
   readonly channel: DesktopUpdateChannel;
   readonly version: string;
@@ -211,7 +211,7 @@ export const channelSwitchLabel = (
 const crossesTrack = (fromVersion: string, release: ChannelSwitchRelease) =>
   desktopUpdateChannelOf(fromVersion) !== release.channel;
 
-type ChannelSwitchBlock = "server-predates-checks" | "release-predates-checks" | "unsupported";
+type ChannelSwitchBlock = "server-predates-checks" | "release-unconfirmed" | "unsupported";
 
 function channelSwitchBlock(
   fromVersion: string,
@@ -219,9 +219,9 @@ function channelSwitchBlock(
   currentMigration: number | undefined,
 ): ChannelSwitchBlock | null {
   if (!crossesTrack(fromVersion, release)) return null;
-  // Servers and releases from before this check report no migration number.
+  // An older server reports no migration number, and a GitHub release never does.
   if (currentMigration === undefined) return "server-predates-checks";
-  if (release.databaseMigration === undefined) return "release-predates-checks";
+  if (release.databaseMigration === undefined) return "release-unconfirmed";
   return currentMigration > release.databaseMigration ? "unsupported" : null;
 }
 
@@ -239,9 +239,9 @@ function channelSwitchBlockReason(
   switch (block) {
     case "server-predates-checks":
       return resolve(msg`its server predates database checks; update it on ${{ from }} first`);
-    case "release-predates-checks":
+    case "release-unconfirmed":
       return resolve(
-        msg`${{ version }} predates database checks; wait for a newer ${{ to }} release`,
+        msg`${{ version }} does not say if it supports this database; stay on ${{ from }}`,
       );
     case "unsupported":
       return resolve(
@@ -264,9 +264,9 @@ function localChannelSwitchBlockReason(
       return resolve(
         msg`This app cannot switch: its server predates database checks; update it on ${{ from }} first.`,
       );
-    case "release-predates-checks":
+    case "release-unconfirmed":
       return resolve(
-        msg`This app cannot switch: ${{ version }} predates database checks; wait for a newer ${{ to }} release.`,
+        msg`This app cannot switch: ${{ version }} does not say if it supports this database; stay on ${{ from }}.`,
       );
     case "unsupported":
       return resolve(

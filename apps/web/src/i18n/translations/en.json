@@ -9204,8 +9204,8 @@
   "857a246a038cdef7": "The project did not appear in the desktop app.",
   "004b2b37fbbf025e": ["Managed by ", ["organization"], "."],
   "32fc030f2962f0cf": "Connect to this server to check releases.",
-  "14cba9a2080ebbc9": "This server does not support registry lookups. Update it before switching tracks.",
-  "5d381e48fec89417": "Could not check this environment's npm registry. Check the connection and registry settings.",
+  "284c369cf34c1b85": "This server cannot look up releases. Update it before switching tracks.",
+  "f5c721ef24957501": "Could not check the releases of Deva Code. Check the connection of this environment.",
   "86fc7cdafcf9b958": "Connect to a server to check releases.",
   "b7aedb07ed89a954": "Could not tell whether this environment runs on this computer.",
   "6f0b47519a5e3916": "Port forwarding needs the desktop app.",
@@ -20968,11 +20968,7 @@
   "aa30e856573729b0": "Code blocks, diffs, file previews, and the terminal.",
   "08b028810a47dcf4": "Typography",
   "a1fdf30827883729": [["title"], " family"],
-  "f185179de4cad4e1": [
-    "Could not find the latest ",
-    ["label"],
-    " release in this environment's npm registry."
-  ],
+  "531671ef77b13144": ["Deva Code has no published ", ["label"], " release."],
   "6809d46f90948c8f": "Checking releases…",
   "9009d3dd5fa62bb6": ["Could not switch to ", ["label"]],
   "c92ee2b4eb62994b": ["This app downloaded nothing, not ", ["version"], " or newer."],
@@ -21966,11 +21962,10 @@
   "936b24e87270b744": "Nightly",
   "e0b83984bb26f730": "Stable",
   "7cb1ccf72da24094": ["its server predates database checks; update it on ", ["from"], " first"],
-  "5bf1bff850b56ce0": [
+  "52c334b099148780": [
     ["version"],
-    " predates database checks; wait for a newer ",
-    ["to"],
-    " release"
+    " does not say if it supports this database; stay on ",
+    ["from"]
   ],
   "666705b3d02b63b1": [
     "its database has changes ",
@@ -21986,12 +21981,12 @@
     ["from"],
     " first."
   ],
-  "60e720e394f3ad68": [
+  "f0ea044e9717fa34": [
     "This app cannot switch: ",
     ["version"],
-    " predates database checks; wait for a newer ",
-    ["to"],
-    " release."
+    " does not say if it supports this database; stay on ",
+    ["from"],
+    "."
   ],
   "cd28639518a583e3": [
     "This app cannot switch: its database has changes ",
