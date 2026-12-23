@@ -1515,12 +1515,18 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const activityLabel = phoneRow
     ? threadRowActivityLabel(resolveThreadRowActivity(coordination, ownStatus), gt)
     : null;
+  // A settled row keeps its time, unless something in it needs a word.
+  const showsSlimPhoneStatus = inFolder || (rowState !== null && rowState.kind !== "done");
   const baseAccessibilityLabel = threadListRowAccessibilityLabel(
     {
       title: thread.title,
       variant,
       woke: phoneRow ? rowState?.kind === "woke" : !pendingSync && showsWoke,
       statusLabel: pendingSync ? undefined : (statusLabel?.label ?? undefined),
+      slimStatusLabel:
+        phoneRow && showsSlimPhoneStatus && !pendingSync
+          ? (statusLabel?.label ?? undefined)
+          : undefined,
       timeLabel,
       snoozeWakeLabel: snoozedRow && !pendingSync ? snoozeWakeLabelText : undefined,
       providerNameLabel,
@@ -2636,8 +2642,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     ],
   );
 
-  // A settled row keeps its time, unless something in it needs a word.
-  const showsSlimPhoneStatus = inFolder || (rowState !== null && rowState.kind !== "done");
   const selectionHint = multiSelected ? gt`Deselects this thread.` : gt`Selects this thread.`;
   const rowBackgroundClassName = rowAppearance.className;
   const cardStyle =

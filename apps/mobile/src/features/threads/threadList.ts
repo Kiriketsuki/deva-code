@@ -273,6 +273,8 @@ export function threadListRowAccessibilityLabel(
     readonly variant: ThreadListVariant;
     readonly woke: boolean;
     readonly statusLabel: string | undefined;
+    /** The status that a slim row shows. Unset for a slim row that shows only a time. */
+    readonly slimStatusLabel?: string | undefined;
     readonly timeLabel: string;
     readonly snoozeWakeLabel: string | undefined;
     readonly providerNameLabel: string | null;
@@ -291,6 +293,7 @@ export function threadListRowAccessibilityLabel(
   // Leaves out empty parts, such as a ready row's time label while its Done is hidden.
   return [
     input.title,
+    input.variant === "slim" ? input.slimStatusLabel : null,
     meta,
     input.providerNameLabel,
     input.hasQueuedMessages ? resolve(msg("messages queued to send")) : null,
