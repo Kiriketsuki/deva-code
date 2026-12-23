@@ -84,6 +84,9 @@ const makeRunningProcess = (onKill: () => void) => {
   });
 };
 
+// The answer of a host whose own server still holds the port, for a launch and for the later check.
+const LAUNCHED = '{"remotePort":3783,"ownServer":true}\n';
+
 const testHttpClient = HttpClient.make((request) =>
   Effect.succeed(HttpClientResponse.fromWeb(request, new Response("", { status: 200 }))),
 );
@@ -291,7 +294,7 @@ describe("ssh tunnel scripts", () => {
         yield* SshTunnel.launchOrReuseRemoteServer(target, undefined, ARCHIVE).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, capture),
         );
-        yield* SshTunnel.issueRemotePairingToken(target, undefined, ARCHIVE).pipe(
+        yield* SshTunnel.issueRemotePairingToken(target, 3774, undefined, ARCHIVE).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, capture),
         );
         yield* fs.writeFileString(
@@ -393,7 +396,7 @@ describe("ssh tunnel scripts", () => {
               yield* Deferred.succeed(tunnelSpawned, undefined);
               return makeRunningProcess(() => undefined);
             })
-          : Effect.succeed(makeSuccessfulProcess('{"remotePort":3783}\n')),
+          : Effect.succeed(makeSuccessfulProcess(LAUNCHED)),
       );
       const httpClient = HttpClient.make((request) =>
         forwardListening(LOCAL_PORT).pipe(
@@ -487,7 +490,7 @@ describe("ssh tunnel scripts", () => {
               ),
               Effect.as(makeRunningProcess(() => undefined)),
             )
-          : Effect.succeed(makeSuccessfulProcess('{"remotePort":3783}\n')),
+          : Effect.succeed(makeSuccessfulProcess(LAUNCHED)),
       );
       const httpClient = HttpClient.make((request) =>
         Effect.gen(function* () {
@@ -574,7 +577,7 @@ describe("ssh tunnel scripts", () => {
       const spawner = ChildProcessSpawner.make((command) =>
         Effect.sync(() => {
           if (!commandArgs(command).includes("-N"))
-            return makeSuccessfulProcess('{"remotePort":3783}\n');
+            return makeSuccessfulProcess(LAUNCHED);
           const first = ++forwards === 1;
           return ChildProcessSpawner.makeHandle({
             pid: ChildProcessSpawner.ProcessId(123),
@@ -650,7 +653,7 @@ describe("ssh tunnel scripts", () => {
             const port = Number(args[args.indexOf("-p") + 1]);
             return Effect.succeed(makeRunningProcess(() => killedPorts.push(port)));
           }
-          return Effect.succeed(makeSuccessfulProcess('{"remotePort":3783}\n'));
+          return Effect.succeed(makeSuccessfulProcess(LAUNCHED));
         });
         const layer = Layer.mergeAll(
           NodeServices.layer,
@@ -689,6 +692,52 @@ describe("ssh tunnel scripts", () => {
       }),
   );
 
+  it.effect("keeps the tunnel and fails when the host does not answer the check", () =>
+    Effect.gen(function* () {
+      let hostAnswers = true;
+      let forwards = 0;
+      let killed = 0;
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.sync(() => {
+          const args = commandArgs(command);
+          if (args.includes("-G")) return makeSuccessfulProcess("");
+          if (args.includes("-N")) {
+            forwards += 1;
+            return makeRunningProcess(() => (killed += 1));
+          }
+          if (hostAnswers) return makeSuccessfulProcess(LAUNCHED);
+          return {
+            ...makeSuccessfulProcess(""),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+            stderr: Stream.make(new TextEncoder().encode("Connection timed out\n")),
+          };
+        }),
+      );
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        SshAuth.SshPasswordPrompt.disabledLayer,
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const target = { alias: "devbox", hostname: "devbox", username: null, port: null };
+        const first = yield* manager.ensureEnvironment(target);
+        hostAnswers = false;
+        const refused = yield* Effect.result(manager.ensureEnvironment(target));
+        assert.isTrue(Result.isFailure(refused));
+        assert.equal(killed, 0);
+        hostAnswers = true;
+        const again = yield* manager.ensureEnvironment(target);
+        assert.equal(again.httpBaseUrl, first.httpBaseUrl);
+        assert.equal(forwards, 1);
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
   it.effect("reuses the local port when an idle tunnel is rebuilt", () =>
     Effect.gen(function* () {
       let reservations = 0;
@@ -702,7 +751,7 @@ describe("ssh tunnel scripts", () => {
         if (args.includes("-N")) {
           return Effect.succeed(makeRunningProcess(() => undefined));
         }
-        return Effect.succeed(makeSuccessfulProcess('{"remotePort":3783}\n'));
+        return Effect.succeed(makeSuccessfulProcess(LAUNCHED));
       });
       const layer = Layer.mergeAll(
         NodeServices.layer,
@@ -747,7 +796,7 @@ describe("ssh tunnel scripts", () => {
                 }),
               ),
             )
-          : Effect.succeed(makeSuccessfulProcess('{"remotePort":3783}\n')),
+          : Effect.succeed(makeSuccessfulProcess(LAUNCHED)),
       );
       const layer = Layer.mergeAll(
         NodeServices.layer,
@@ -901,9 +950,9 @@ describe("ssh tunnel scripts", () => {
                 launches += 1;
                 remoteRunning = true;
               }
-              return makeSuccessfulProcess('{"remotePort":3783}\n');
+              return makeSuccessfulProcess(LAUNCHED);
             }
-            const stop = makeSuccessfulProcess('{"stopped":true}\n');
+            const stop = makeSuccessfulProcess('{"stopped":true,"ownServer":true}\n');
             if (!isTarget) return stop;
             const pause = ++stops === 1 && stalledStep === "remote server";
             return {
@@ -1000,7 +1049,7 @@ describe("ssh tunnel scripts", () => {
                 ? makeSuccessfulProcess("")
                 : makeRunningProcess(() => undefined);
             }
-            return makeSuccessfulProcess('{"remotePort":3783}\n');
+            return makeSuccessfulProcess(LAUNCHED);
           }),
         );
         const layer = Layer.mergeAll(
@@ -1460,6 +1509,75 @@ const listen = () => server.listen(Number(flag("--port") ?? 0), host, () => {
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
+  it.live("sends nothing to another process that took the port of a stopped server", () =>
+    Effect.gen(function* () {
+      const { fs, home, fakeServer, sshAsLocalShell, stateDir } =
+        yield* prepare("an unrelated process");
+      let openTunnels = 0;
+      const forwards: Array<string> = [];
+      const sshWithTunnel = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        if (!args.includes("-N")) return sshAsLocalShell.spawn(command);
+        openTunnels += 1;
+        forwards.push(args[args.indexOf("-L") + 1]!.split(":").at(-1)!);
+        return Effect.succeed(makeRunningProcess(() => (openTunnels -= 1)));
+      });
+      const runner = { nodeScriptPath: fakeServer };
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, sshWithTunnel),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        SshAuth.SshPasswordPrompt.disabledLayer,
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(runner) }),
+      );
+      const recordedPid = fs
+        .readFileString(`${stateDir}/pid`)
+        .pipe(Effect.map((pid) => Number(pid.trim())));
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          try {
+            process.kill(Number(NodeFS.readFileSync(`${stateDir}/pid`, "utf8")), "SIGKILL");
+          } catch {}
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const first = yield* manager.ensureEnvironment(target, { issuePairingToken: true });
+        assert.equal(first.pairingToken, "test-credential");
+        const again = yield* manager.ensureEnvironment(target);
+        assert.equal(again.remotePort, first.remotePort);
+        assert.lengthOf(forwards, 1, "a good tunnel was not used again");
+
+        process.kill(yield* recordedPid, "SIGKILL");
+        const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const thief = yield* realSpawner.spawn(
+          ChildProcess.make("node", [fakeServer, "--port", String(first.remotePort)]),
+        );
+        yield* thief.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead);
+
+        const paired = `${home}/.deva-code/userdata/paired`;
+        yield* fs.remove(paired);
+        const refused = yield* Effect.result(
+          SshTunnel.issueRemotePairingToken(target, first.remotePort, undefined, runner),
+        );
+        assert.isTrue(yield* fs.exists(paired), "the pairing command did not run");
+        assert.isTrue(Result.isFailure(refused), "the client got a credential");
+        if (Result.isFailure(refused)) {
+          assert.instanceOf(refused.failure, SshCommandError);
+          assert.include(refused.failure.message, "does not hold port");
+        }
+
+        const restarted = yield* manager.ensureEnvironment(target, { issuePairingToken: true });
+        assert.notEqual(restarted.remotePort, first.remotePort);
+        assert.deepEqual(forwards, [String(first.remotePort), String(restarted.remotePort)]);
+        assert.equal(openTunnels, 1, "the tunnel to the other process is still open");
+        assert.equal(restarted.pairingToken, "test-credential");
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.live("leaves the home and the running server of T3 Code alone", () =>
     Effect.gen(function* () {
       const { fs, home, fakeServer, sshAsLocalShell, stateDir } =
@@ -1509,7 +1627,7 @@ const listen = () => server.listen(Number(flag("--port") ?? 0), host, () => {
       const runtime = yield* fs.readFileString(`${home}/.deva-code/userdata/server-runtime.json`);
       assert.equal(JSON.parse(runtime).pid, serverPid);
 
-      yield* SshTunnel.issueRemotePairingToken(target, undefined, runner).pipe(
+      yield* SshTunnel.issueRemotePairingToken(target, launched.remotePort, undefined, runner).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell),
       );
       assert.isTrue(yield* fs.exists(`${home}/.deva-code/userdata/paired`));

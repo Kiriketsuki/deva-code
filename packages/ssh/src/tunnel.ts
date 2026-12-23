@@ -89,6 +89,8 @@ const REMOTE_PID_EXIT_WAIT_MS = 2_000;
 const REMOTE_RUNTIME_RECORD_WAIT_SECONDS = 10;
 // Another process can take the picked port before the server binds it.
 const REMOTE_START_ATTEMPTS = 3;
+// The check before a tunnel is used again: one sign-in and a few local commands on the host.
+const REMOTE_CHECK_SERVER_TIMEOUT_MS = 20_000;
 // The desktop update wait runs under the home lock. Its last poll and the
 // adoption after it each add a reuse probe, and the poll adds one sleep.
 const REMOTE_UPDATE_WAIT_MS =
@@ -224,6 +226,11 @@ const RemotePairingResult = Schema.Struct({
   credential: Schema.String,
 });
 
+const RemoteServerCheckResult = Schema.Struct({
+  ownServer: Schema.Boolean,
+});
+
+const decodeRemoteServerCheckResult = Schema.decodeEffect(fromLenientJson(RemoteServerCheckResult));
 const decodeRemoteLaunchResult = Schema.decodeEffect(fromLenientJson(RemoteLaunchResult));
 const decodeRemotePairingResult = Schema.decodeEffect(fromLenientJson(RemotePairingResult));
 
@@ -657,6 +664,41 @@ managed_server_running() {
   ! ps -ww -o args= -p "$$" >/dev/null 2>&1
 }`;
 
+// Another process, also of another account, can take a port that a launch picked or recorded, and
+// answer there. The client would then send it a credential. So an answer counts only when the
+// process of our server holds the listener on REMOTE_PORT.
+const REMOTE_SERVER_HOLDS_PORT_SCRIPT = `server_holds_port() {
+  [ -n "$1" ] || return 1
+  if [ -r /proc/net/tcp ]; then
+    OPEN_FILES="$(ls -l "/proc/$1/fd" 2>/dev/null || true)"
+    # Field 8 is the uid of the listener, field 10 is the inode of its socket, and state 0A is LISTEN.
+    for LISTENER in $(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v port=":$(printf '%04X' "$REMOTE_PORT")" '$4 == "0A" && substr($2, length($2) - 4) == port { print $8 ":" $10 }'); do
+      case "$OPEN_FILES" in
+        *"socket:[\${LISTENER#*:}]"*) return 0 ;;
+        *" -> "*) ;;
+        *)
+          # Linux hides the open files of a server that has a capability, or only their targets. No
+          # other account can have a listener with the uid of this one.
+          [ -d "/proc/$1" ] && [ "\${LISTENER%%:*}" = "$(id -u)" ] && return 0
+          ;;
+      esac
+    done
+    return 1
+  fi
+  # macOS
+  PATH="$PATH:/usr/sbin" lsof -nP -a -p "$1" -iTCP:"$REMOTE_PORT" -sTCP:LISTEN -t >/dev/null 2>&1
+}`;
+
+// The runtime record names the server of this home. Until the server writes it, a launch record does.
+const REMOTE_OWN_SERVER_HOLDS_PORT_SCRIPT = `${REMOTE_MANAGED_SERVER_RUNNING_SCRIPT}
+${REMOTE_SERVER_HOLDS_PORT_SCRIPT}
+own_server_holds_port() {
+  for SERVER_PID in $(sed -n 's/.*"pid":[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' "$HOME/.deva-code/userdata/server-runtime.json" 2>/dev/null) $(cat "$HOME"/.deva-code/ssh-launch/*/pid 2>/dev/null); do
+    pid_ours "$SERVER_PID" && server_holds_port "$SERVER_PID" && return 0
+  done
+  return 1
+}`;
+
 // NFS-shared homes can link ~/.deva-code to a directory that does not exist yet, and
 // mkdir -p fails with EEXIST on a dangling symlink, so create its target first.
 const REMOTE_ENSURE_T3_HOME_SCRIPT = `if [ -L "$HOME/.deva-code" ] && [ ! -e "$HOME/.deva-code" ]; then
@@ -925,30 +967,7 @@ try {
 }
 NODE
 }
-# Another process, also of another account, can take a port that this launch picked or recorded, and
-# answer there. The client would then send it a pairing credential. So an answer counts only when
-# the process of our server holds the listener on REMOTE_PORT.
-server_holds_port() {
-  [ -n "$1" ] || return 1
-  if [ -r /proc/net/tcp ]; then
-    OPEN_FILES="$(ls -l "/proc/$1/fd" 2>/dev/null || true)"
-    # Field 8 is the uid of the listener, field 10 is the inode of its socket, and state 0A is LISTEN.
-    for LISTENER in $(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v port=":$(printf '%04X' "$REMOTE_PORT")" '$4 == "0A" && substr($2, length($2) - 4) == port { print $8 ":" $10 }'); do
-      case "$OPEN_FILES" in
-        *"socket:[\${LISTENER#*:}]"*) return 0 ;;
-        *" -> "*) ;;
-        *)
-          # Linux hides the open files of a server that has a capability, or only their targets. No
-          # other account can have a listener with the uid of this one.
-          [ -d "/proc/$1" ] && [ "\${LISTENER%%:*}" = "$(id -u)" ] && return 0
-          ;;
-      esac
-    done
-    return 1
-  fi
-  # macOS
-  PATH="$PATH:/usr/sbin" lsof -nP -a -p "$1" -iTCP:"$REMOTE_PORT" -sTCP:LISTEN -t >/dev/null 2>&1
-}
+@@T3_SERVER_HOLDS_PORT_SCRIPT@@
 # This script ships with the SSH client; older clients do not honor this marker.
 update_remaining() {
   if [ "$T3_ARCHIVE_MODE" = "1" ]; then
@@ -1294,7 +1313,20 @@ cat >"$RUNNER_FILE" <<'SH'
 SH
 chmod 700 "$RUNNER_FILE"
 PAIRING_BASE_DIR="$DEFAULT_SERVER_HOME"
-"$RUNNER_FILE" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json
+PAIRING_RESULT="$("$RUNNER_FILE" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json)"
+REMOTE_PORT="@@T3_REMOTE_PORT@@"
+@@T3_OWN_SERVER_HOLDS_PORT_SCRIPT@@
+if ! own_server_holds_port; then
+  printf 'The Deva Code server of this account does not hold port %s of this host now, so another process can answer there. The client got no credential. Try again.\\n' "$REMOTE_PORT" >&2
+  exit 1
+fi
+printf '%s\\n' "$PAIRING_RESULT"
+`;
+
+const REMOTE_CHECK_SERVER_SCRIPT = `set -eu
+REMOTE_PORT="@@T3_REMOTE_PORT@@"
+@@T3_OWN_SERVER_HOLDS_PORT_SCRIPT@@
+if own_server_holds_port; then printf '{"ownServer":true}\\n'; else printf '{"ownServer":false}\\n'; fi
 `;
 
 const REMOTE_STOP_SCRIPT = `set -eu
@@ -1410,6 +1442,7 @@ export function buildRemoteLaunchScript(input?: RemoteT3RunnerOptions): string {
     T3_PICK_PORT_SCRIPT: stripTrailingNewlines(REMOTE_PICK_PORT_SCRIPT),
     T3_WAIT_READY_SCRIPT: stripTrailingNewlines(REMOTE_WAIT_READY_SCRIPT),
     T3_MANAGED_SERVER_RUNNING_SCRIPT: REMOTE_MANAGED_SERVER_RUNNING_SCRIPT,
+    T3_SERVER_HOLDS_PORT_SCRIPT: REMOTE_SERVER_HOLDS_PORT_SCRIPT,
     T3_ENSURE_T3_HOME_SCRIPT: REMOTE_ENSURE_T3_HOME_SCRIPT,
     T3_DEFAULT_REMOTE_PORT: String(DEFAULT_REMOTE_PORT),
     T3_REMOTE_PORT_SCAN_WINDOW: String(REMOTE_PORT_SCAN_WINDOW),
@@ -1426,11 +1459,24 @@ export function buildRemoteLaunchScript(input?: RemoteT3RunnerOptions): string {
   });
 }
 
-function buildRemotePairingScript(stateKey: string, input?: RemoteT3RunnerOptions): string {
+function buildRemotePairingScript(
+  stateKey: string,
+  remotePort: number,
+  input?: RemoteT3RunnerOptions,
+): string {
   return applyScriptPlaceholders(REMOTE_PAIRING_SCRIPT, {
     T3_STATE_KEY: stateKey,
+    T3_REMOTE_PORT: String(remotePort),
+    T3_OWN_SERVER_HOLDS_PORT_SCRIPT: REMOTE_OWN_SERVER_HOLDS_PORT_SCRIPT,
     T3_ENSURE_T3_HOME_SCRIPT: REMOTE_ENSURE_T3_HOME_SCRIPT,
     T3_RUNNER_SCRIPT: stripTrailingNewlines(buildRemoteT3RunnerScript(input)),
+  });
+}
+
+function buildRemoteCheckServerScript(remotePort: number): string {
+  return applyScriptPlaceholders(REMOTE_CHECK_SERVER_SCRIPT, {
+    T3_REMOTE_PORT: String(remotePort),
+    T3_OWN_SERVER_HOLDS_PORT_SCRIPT: REMOTE_OWN_SERVER_HOLDS_PORT_SCRIPT,
   });
 }
 
@@ -1532,8 +1578,42 @@ export const launchOrReuseRemoteServer = Effect.fn("ssh/tunnel.launchOrReuseRemo
   },
 );
 
+/** False when another process, also of another account, holds the port of our server. */
+const isOwnServerOnRemotePort = Effect.fn("ssh/tunnel.isOwnServerOnRemotePort")(function* (
+  target: DesktopSshEnvironmentTarget,
+  remotePort: number,
+  input?: SshAuth.SshAuthOptions,
+): Effect.fn.Return<
+  boolean,
+  SshCommandError | SshInvalidTargetError | SshReadinessError,
+  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
+> {
+  const result = yield* runSshCommand(target, {
+    remoteCommandArgs: ["sh", "-s"],
+    stdin: buildRemoteCheckServerScript(remotePort),
+    timeoutMs: REMOTE_CHECK_SERVER_TIMEOUT_MS,
+    ...(input?.authSecret === undefined ? {} : { authSecret: input.authSecret }),
+    ...(input?.batchMode === undefined ? {} : { batchMode: input.batchMode }),
+    ...(input?.interactiveAuth === undefined ? {} : { interactiveAuth: input.interactiveAuth }),
+  });
+  const { ownServer } = yield* decodeRemoteJsonOutput(
+    result.stdout,
+    decodeRemoteServerCheckResult,
+  ).pipe(
+    Effect.mapError(
+      (cause) =>
+        new SshReadinessError({
+          message: "The remote host did not say which process answers behind the SSH tunnel.",
+          cause,
+        }),
+    ),
+  );
+  return ownServer;
+});
+
 export const issueRemotePairingToken = Effect.fn("ssh/tunnel.issueRemotePairingToken")(function* (
   target: DesktopSshEnvironmentTarget,
+  remotePort: number,
   input?: SshAuth.SshAuthOptions,
   runner?: RemoteT3RunnerOptions,
 ): Effect.fn.Return<
@@ -1550,7 +1630,7 @@ export const issueRemotePairingToken = Effect.fn("ssh/tunnel.issueRemotePairingT
   });
   const result = yield* runSshCommand(target, {
     remoteCommandArgs: remoteLoginShellArgs(),
-    stdin: buildRemotePairingScript(stateKey, runner),
+    stdin: buildRemotePairingScript(stateKey, remotePort, runner),
     ...(isNodeScriptRunner(runner) ? {} : { timeoutMs: REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS }),
     ...(input?.authSecret === undefined ? {} : { authSecret: input.authSecret }),
     ...(input?.batchMode === undefined ? {} : { batchMode: input.batchMode }),
@@ -2418,7 +2498,17 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         sshRunning &&
         !unverifiedTunnels.has(entry) &&
         (yield* (yield* NetService.NetService).hasListenerOnHost(entry.localPort, "127.0.0.1"));
-      if (keepSlowForward) {
+      // The process that answers can belong to another account if our server is gone. A failed SSH
+      // command proves nothing, so it fails the call and leaves the tunnel open for the next one.
+      const ownServer =
+        (keepSlowForward || Exit.isSuccess(readinessExit)) &&
+        (yield* runWithSshAuth({
+          key,
+          target: entry.target,
+          operation: (authOptions) =>
+            isOwnServerOnRemotePort(entry.target, entry.remotePort, authOptions),
+        }));
+      if (ownServer && keepSlowForward) {
         yield* Effect.logWarning("ssh.environment.tunnel.existing.slow", {
           ...sshTargetLogFields(resolvedTarget),
           key,
@@ -2427,7 +2517,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         });
         return entry;
       }
-      if (Exit.isSuccess(readinessExit)) {
+      if (ownServer) {
         unverifiedTunnels.delete(entry);
         yield* Effect.logDebug("ssh.environment.tunnel.reused", {
           ...sshTargetLogFields(resolvedTarget),
@@ -2442,7 +2532,9 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         key,
         localPort: entry.localPort,
         remotePort: entry.remotePort,
-        cause: readinessExit.cause,
+        ...(Exit.isFailure(readinessExit)
+          ? { cause: readinessExit.cause }
+          : { reason: "another process holds the remote port" }),
       });
       // Closing a stale forward must not run the manager-owned remote stop.
       tunnels.delete(key);
@@ -2520,7 +2612,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
               key,
               target: entry.target,
               operation: (authOptions) =>
-                issueRemotePairingToken(entry.target, authOptions, runner),
+                issueRemotePairingToken(entry.target, entry.remotePort, authOptions, runner),
             }).pipe(
               Effect.onExit((exit) =>
                 Exit.isFailure(exit) && claim !== undefined
