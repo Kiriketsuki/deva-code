@@ -19,6 +19,7 @@ import {
   ThreadId,
   WS_METHODS,
   type GovernanceMergeApproval,
+  type ThreadConstitution,
   type ThreadConstitutionUpdateInput,
 } from "@deva/contracts";
 import { RegistryContext } from "@effect/atom-react";
@@ -32,7 +33,7 @@ import {
 } from "./threadConstitution.test-support";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import { ToastProvider } from "../ui/toast";
@@ -69,25 +70,95 @@ function StatefulRolePicker({
   );
 }
 
-function renderDrawer(
+function drawerElement(
   env: Awaited<ReturnType<typeof createConstitutionHarness>>,
   roleSettings?: Parameters<typeof ThreadConstitutionDrawer>[0]["roleSettings"],
+  shellRevision?: number,
+  threadId = THREAD_ID,
 ) {
-  return render(
+  return (
     <RegistryContext.Provider value={env.registry}>
       <ToastProvider timeout={0}>
         <ThreadConstitutionDrawer
           open
           onOpenChange={() => {}}
           environmentId={ENVIRONMENT_ID}
-          threadId={THREAD_ID}
+          threadId={threadId}
+          shellRevision={shellRevision}
           constitutionEnvironment={env.constitutionEnvironment}
           governanceEnvironment={env.governanceEnvironment}
           roleSettings={roleSettings ?? {}}
         />
       </ToastProvider>
-    </RegistryContext.Provider>,
+    </RegistryContext.Provider>
   );
+}
+
+function renderDrawer(
+  env: Awaited<ReturnType<typeof createConstitutionHarness>>,
+  roleSettings?: Parameters<typeof ThreadConstitutionDrawer>[0]["roleSettings"],
+) {
+  return render(drawerElement(env, roleSettings));
+}
+
+async function narrowViewport() {
+  const original = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(390, 844);
+  return { [Symbol.asyncDispose]: () => page.viewport(original.width, original.height) };
+}
+
+function requireElement(selector: string): HTMLElement {
+  const element = document.querySelector<HTMLElement>(selector);
+  if (element === null) throw new Error(`Missing element: ${selector}`);
+  return element;
+}
+
+function hasHorizontalOverflow(element: HTMLElement) {
+  return element.scrollWidth > element.clientWidth;
+}
+
+const REQUEST_URL_PREFIX =
+  "https://github.com/acme-platform-engineering/constitution-drawer-regression-fixtures/pull/";
+
+function makePendingApproval(id: string, prUrl: string): GovernanceMergeApproval {
+  return {
+    id,
+    threadId: ThreadId.make("thread-orch"),
+    prUrl,
+    headSha: "0123456789abcdef",
+    baseRef: "feature/26-integration",
+    cappingOwnerThreadIds: [THREAD_ID],
+    ownerDecisions: {},
+    status: "pending",
+    decidedByActor: null,
+    decisionNote: null,
+    createdAt: IsoDateTime.make("2026-12-19T00:00:00.000Z"),
+    decidedAt: null,
+  };
+}
+
+function createOwnerWithRequests(
+  approvals: ReadonlyArray<GovernanceMergeApproval>,
+  decisions: Array<unknown>,
+) {
+  return createConstitutionHarness({
+    canEdit: true,
+    initial: makeConstitution({
+      threadRole: "owner",
+      promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner,
+    }),
+    governance: {
+      [WS_METHODS.governanceApprovalsList]: () => Effect.succeed({ approvals }),
+      [WS_METHODS.governanceApprovalsDecide]: (input: never) =>
+        Effect.sync(() => {
+          decisions.push(input);
+          const decided = approvals.find(
+            (approval) => approval.id === (input as { approvalId: string }).approvalId,
+          );
+          return { approval: { ...decided!, status: "approved" as const } };
+        }),
+    },
+  });
 }
 
 describe("Thread constitution UI", () => {
@@ -722,6 +793,87 @@ describe("Thread constitution UI", () => {
       .toBeVisible();
   });
 
+  it("wraps a long Owner scope target inside the drawer at 390 px", async () => {
+    const target = "abcdefghij".repeat(10);
+    using env = await createConstitutionHarness({
+      canEdit: true,
+      initial: makeConstitution({
+        threadRole: "owner",
+        promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner,
+        ownerScope: { kind: "repo", target },
+      }),
+    });
+    await using _screen = await renderDrawer(env);
+    await using _viewport = await narrowViewport();
+
+    await expect
+      .poll(() => document.querySelector("[data-owner-scope-summary]")?.textContent)
+      .toContain(target);
+    const summary = requireElement("[data-owner-scope-summary]");
+    const scrollArea = requireElement('[data-slot="scroll-area-viewport"]');
+    await expect.poll(() => hasHorizontalOverflow(summary)).toBe(false);
+    await expect.poll(() => hasHorizontalOverflow(scrollArea)).toBe(false);
+  });
+
+  it("tells two long merge requests apart at 390 px", async () => {
+    const first = `${REQUEST_URL_PREFIX}1842`;
+    const second = `${REQUEST_URL_PREFIX}2957`;
+    const decisions: Array<unknown> = [];
+    using env = await createOwnerWithRequests(
+      [makePendingApproval("approval-1842", first), makePendingApproval("approval-2957", second)],
+      decisions,
+    );
+    await using _screen = await renderDrawer(env);
+    await using _viewport = await narrowViewport();
+
+    const panel = page.getByRole("region", { name: "Main merges" });
+    await panel.getByRole("button", { name: "Merge requests", exact: true }).click();
+    const firstRow = panel.getByRole("group", { name: `#1842 ${first}`, exact: true });
+    const secondRow = panel.getByRole("group", { name: `#2957 ${second}`, exact: true });
+    await expect.element(firstRow.getByText("#1842", { exact: true })).toBeVisible();
+    await expect.element(secondRow.getByText("#2957", { exact: true })).toBeVisible();
+
+    const urls = [firstRow, secondRow].map((row) => {
+      const url = row.element().querySelector<HTMLElement>("[data-approval-detail]");
+      if (url === null) throw new Error("Missing request URL");
+      return url;
+    });
+    expect(urls.map((url) => url.textContent)).toEqual([first, second]);
+    for (const url of urls) await expect.poll(() => hasHorizontalOverflow(url)).toBe(false);
+    const scrollArea = panel.element().closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
+    if (scrollArea === null) throw new Error("Missing drawer scroll area");
+    await expect.poll(() => hasHorizontalOverflow(scrollArea)).toBe(false);
+
+    panel.getByRole("button", { name: "Merge requests", exact: true }).element().focus();
+    const reached = new Set<Element | null>();
+    for (let press = 0; press < 8; press += 1) {
+      await userEvent.tab();
+      reached.add(document.activeElement);
+    }
+    expect(urls.every((url) => reached.has(url))).toBe(true);
+
+    await secondRow.getByRole("button", { name: "Approve" }).click();
+    await expect
+      .poll(() => decisions)
+      .toEqual([{ approvalId: "approval-2957", decision: "approved" }]);
+  });
+
+  it("names a merge request with no number by its whole URL", async () => {
+    const url = `${REQUEST_URL_PREFIX}new/a-branch-name-without-a-pull-request-number`;
+    using env = await createOwnerWithRequests([makePendingApproval("approval-new", url)], []);
+    await using _screen = await renderDrawer(env);
+    await using _viewport = await narrowViewport();
+
+    const panel = page.getByRole("region", { name: "Main merges" });
+    await panel.getByRole("button", { name: "Merge requests", exact: true }).click();
+    const row = panel.getByRole("group", { name: url, exact: true });
+    await expect.element(row).toBeVisible();
+    expect(row.element().textContent).not.toContain("#");
+    const text = row.element().querySelector<HTMLElement>("[data-approval-detail]");
+    expect(text?.textContent).toBe(url);
+    await expect.poll(() => (text ? hasHorizontalOverflow(text) : true)).toBe(false);
+  });
+
   it("flags a changed default and syncs it after a diff preview", async () => {
     const oldPrompt = "Old worker prompt.";
     const syncCalls: Array<unknown> = [];
@@ -766,6 +918,521 @@ describe("Thread constitution UI", () => {
       .element(page.getByRole("textbox", { name: "Role prompt", exact: true }))
       .toHaveValue(GOVERNANCE_ROLE_DEFAULT_PROMPTS.worker);
     expect(syncCalls).toEqual([{ threadId: THREAD_ID, expectedRevision: 3 }]);
+  });
+
+  describe("with unsaved Instructions and a newer role default", () => {
+    const OLD_PROMPT = "Old worker prompt.";
+    const SHIPPED = GOVERNANCE_ROLE_DEFAULT_PROMPTS.worker;
+    const EDIT = "Unsaved Instructions edit.";
+    const SAVED_DOC = "Write tests first.";
+    const AFTER_SYNC = {
+      promptSnapshot: SHIPPED,
+      promptSourceHash: computePromptSourceHash(SHIPPED),
+      promptRevision: NonNegativeInt.make(2),
+      updatedAt: IsoDateTime.make("2026-12-19T00:20:00.000Z"),
+    };
+
+    function createDriftHarness(
+      updates: Array<ThreadConstitutionUpdateInput>,
+      options: Pick<
+        Parameters<typeof createConstitutionHarness>[0],
+        "onGet" | "onUpdate" | "onSyncDefault"
+      > = {},
+    ) {
+      return createConstitutionHarness({
+        canEdit: true,
+        initial: makeConstitution({
+          promptSnapshot: OLD_PROMPT,
+          promptSourceHash: computePromptSourceHash(OLD_PROMPT),
+          revision: NonNegativeInt.make(3),
+        }),
+        onSyncDefault: () =>
+          Effect.succeed({
+            constitution: makeConstitution({
+              ...AFTER_SYNC,
+              revision: NonNegativeInt.make(4),
+            }),
+          }),
+        onUpdate: (input) =>
+          Effect.sync(() => {
+            updates.push(input);
+            return {
+              constitution: makeConstitution({
+                ...AFTER_SYNC,
+                threadDoc: input.threadDoc ?? "",
+                revision: NonNegativeInt.make((input.expectedRevision ?? 0) + 1),
+                updatedAt: IsoDateTime.make("2026-12-19T00:40:00.000Z"),
+              }),
+            };
+          }),
+        ...options,
+      });
+    }
+
+    async function editThenSync() {
+      const instructions = page.getByRole("textbox", { name: "Instructions (THREAD.md)" });
+      await instructions.fill(EDIT);
+      await expect.element(page.getByText("Unsaved changes")).toBeVisible();
+      await page.getByRole("button", { name: "Role prompt", exact: true }).click();
+      await page.getByRole("button", { name: "Sync from default" }).click();
+      await page
+        .getByRole("alertdialog")
+        .getByRole("button", { name: "Sync", exact: true })
+        .click();
+      await expect.element(page.getByText("rev 4")).toBeVisible();
+      await expect
+        .element(page.getByRole("textbox", { name: "Role prompt", exact: true }))
+        .toHaveValue(SHIPPED);
+      await expect.element(instructions).toHaveValue(EDIT);
+      await expect.element(page.getByText("Unsaved changes")).toBeVisible();
+      return instructions;
+    }
+
+    it("keeps unsaved Instructions through a sync and saves them on the new revision", async () => {
+      const updates: Array<ThreadConstitutionUpdateInput> = [];
+      using env = await createDriftHarness(updates);
+      await using _screen = await renderDrawer(env);
+
+      const instructions = await editThenSync();
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await expect
+        .poll(() => updates)
+        .toEqual([{ threadId: THREAD_ID, threadDoc: EDIT, expectedRevision: 4 }]);
+      await expect.element(page.getByText("rev 5")).toBeVisible();
+      await expect.element(instructions).toHaveValue(EDIT);
+      await expect.element(page.getByText("Saved", { exact: true })).toBeVisible();
+    });
+
+    it("keeps the Instructions when a refresh follows the sync, then saves on that revision", async () => {
+      const updates: Array<ThreadConstitutionUpdateInput> = [];
+      const gets: Array<unknown> = [];
+      using env = await createDriftHarness(updates, {
+        onGet: (input) =>
+          Effect.sync(() => {
+            gets.push(input);
+            return {
+              constitution: makeConstitution({
+                ...AFTER_SYNC,
+                threadDoc: SAVED_DOC,
+                revision: NonNegativeInt.make(5),
+                updatedAt: IsoDateTime.make("2026-12-19T00:30:00.000Z"),
+              }),
+            };
+          }),
+      });
+      await using screen = await renderDrawer(env);
+
+      const instructions = await editThenSync();
+      expect(gets).toEqual([]);
+      await screen.rerender(drawerElement(env, undefined, 5));
+      await expect.poll(() => gets).toEqual([{ threadId: THREAD_ID }]);
+      // The badge reads the cached revision, so rev 5 means the refresh finished.
+      await expect.element(page.getByText("rev 5")).toBeVisible();
+      await expect.element(instructions).toHaveValue(EDIT);
+      await expect.element(page.getByText("Unsaved changes")).toBeVisible();
+
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await expect
+        .poll(() => updates)
+        .toEqual([{ threadId: THREAD_ID, threadDoc: EDIT, expectedRevision: 5 }]);
+      await expect.element(page.getByText("rev 6")).toBeVisible();
+      await expect.element(page.getByText("Saved", { exact: true })).toBeVisible();
+    });
+
+    it("keeps the draft on a revision conflict and discards it on Revert", async () => {
+      const updates: Array<ThreadConstitutionUpdateInput> = [];
+      using env = await createDriftHarness(updates, {
+        onUpdate: (input) =>
+          Effect.sync(() => updates.push(input)).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new ThreadConstitutionRevisionConflictError({
+                  threadId: THREAD_ID,
+                  expectedRevision: NonNegativeInt.make(4),
+                  actualRevision: NonNegativeInt.make(9),
+                }),
+              ),
+            ),
+          ),
+      });
+      await using _screen = await renderDrawer(env);
+
+      const instructions = await editThenSync();
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await expect.element(page.getByText("Revision conflict")).toBeVisible();
+      await expect.element(instructions).toHaveValue(EDIT);
+      expect(updates).toEqual([{ threadId: THREAD_ID, threadDoc: EDIT, expectedRevision: 4 }]);
+
+      await page.getByRole("button", { name: "Revert", exact: true }).click();
+      await expect.element(instructions).toHaveValue(SAVED_DOC);
+      await expect.element(page.getByText("Saved", { exact: true })).toBeVisible();
+      await expect
+        .element(page.getByRole("textbox", { name: "Role prompt", exact: true }))
+        .toHaveValue(SHIPPED);
+    });
+
+    it("keeps the draft and writes nothing when the sync hits a revision conflict", async () => {
+      const updates: Array<ThreadConstitutionUpdateInput> = [];
+      const syncs: Array<unknown> = [];
+      using env = await createDriftHarness(updates, {
+        onSyncDefault: (input) =>
+          Effect.sync(() => syncs.push(input)).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new ThreadConstitutionRevisionConflictError({
+                  threadId: THREAD_ID,
+                  expectedRevision: NonNegativeInt.make(3),
+                  actualRevision: NonNegativeInt.make(9),
+                }),
+              ),
+            ),
+          ),
+      });
+      await using _screen = await renderDrawer(env);
+
+      const instructions = page.getByRole("textbox", { name: "Instructions (THREAD.md)" });
+      await instructions.fill(EDIT);
+      await page.getByRole("button", { name: "Role prompt", exact: true }).click();
+      await page.getByRole("button", { name: "Sync from default" }).click();
+      const dialog = page.getByRole("alertdialog");
+      await dialog.getByRole("button", { name: "Sync", exact: true }).click();
+      await expect.element(page.getByText("Revision conflict")).toBeVisible();
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+
+      expect(syncs).toEqual([{ threadId: THREAD_ID, expectedRevision: 3 }]);
+      expect(updates).toEqual([]);
+      await expect.element(page.getByText("rev 3")).toBeVisible();
+      await expect.element(instructions).toHaveValue(EDIT);
+      await expect.element(page.getByText("Unsaved changes")).toBeVisible();
+      await expect
+        .element(page.getByRole("textbox", { name: "Role prompt", exact: true }))
+        .toHaveValue(OLD_PROMPT);
+    });
+
+    it("takes the new revision for a clean draft on Sync", async () => {
+      const updates: Array<ThreadConstitutionUpdateInput> = [];
+      using env = await createDriftHarness(updates);
+      await using _screen = await renderDrawer(env);
+
+      await page.getByRole("button", { name: "Role prompt", exact: true }).click();
+      await page.getByRole("button", { name: "Sync from default" }).click();
+      await page
+        .getByRole("alertdialog")
+        .getByRole("button", { name: "Sync", exact: true })
+        .click();
+      await expect.element(page.getByText("rev 4")).toBeVisible();
+      await expect
+        .element(page.getByRole("textbox", { name: "Role prompt", exact: true }))
+        .toHaveValue(SHIPPED);
+      await expect.element(page.getByText("Saved", { exact: true })).toBeVisible();
+      await expect.element(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    });
+  });
+
+  describe("Constitution server refresh", () => {
+    const original = "Original instructions.";
+    const edited = "Local instructions.";
+    const originalPrompt = "Original role prompt.";
+    const changedPrompt = "Updated role prompt.";
+    const initial = makeConstitution({
+      threadDoc: original,
+      promptSnapshot: originalPrompt,
+      promptSourceHash: computePromptSourceHash(originalPrompt),
+      revision: NonNegativeInt.make(3),
+    });
+
+    it.each([
+      { label: "takes another writer's edit to an untouched field", changeDoc: false, dirty: true },
+      { label: "keeps the local edit to the same field", changeDoc: true, dirty: true },
+      { label: "refreshes a clean draft", changeDoc: true, dirty: false },
+    ])("$label", async ({ changeDoc, dirty }) => {
+      const updates: Array<ThreadConstitutionUpdateInput> = [];
+      const reads: Array<unknown> = [];
+      const newPrompt = changeDoc && dirty ? originalPrompt : changedPrompt;
+      const latest = makeConstitution({
+        ...initial,
+        revision: NonNegativeInt.make(4),
+        threadDoc: changeDoc ? "Server instructions." : original,
+        promptSnapshot: newPrompt,
+        promptSourceHash: computePromptSourceHash(newPrompt),
+        updatedAt: IsoDateTime.make("2026-12-19T00:40:00.000Z"),
+      });
+      using env = await createConstitutionHarness({
+        canEdit: true,
+        initial,
+        onGet: (input) =>
+          Effect.sync(() => {
+            reads.push(input);
+            return { constitution: latest };
+          }),
+        onUpdate: (input) =>
+          Effect.sync(() => {
+            updates.push(input);
+            return {
+              constitution: makeConstitution({
+                ...latest,
+                threadDoc: input.threadDoc ?? latest.threadDoc,
+                revision: NonNegativeInt.make(5),
+                updatedAt: IsoDateTime.make("2026-12-19T00:50:00.000Z"),
+              }),
+            };
+          }),
+      });
+      await using screen = await renderDrawer(env);
+      const instructions = page.getByRole("textbox", { name: "Instructions (THREAD.md)" });
+      await expect.element(instructions).toHaveValue(original);
+      if (dirty) await instructions.fill(edited);
+      await page.getByRole("button", { name: "Role prompt", exact: true }).click();
+      const prompt = page.getByRole("textbox", { name: "Role prompt", exact: true });
+      await expect.element(prompt).toHaveValue(originalPrompt);
+      await screen.rerender(drawerElement(env, undefined, 4));
+      await expect.element(page.getByText("rev 4")).toBeVisible();
+      expect(reads).toEqual([{ threadId: THREAD_ID }]);
+      expect(updates).toEqual([]);
+      await expect.element(instructions).toHaveValue(dirty ? edited : latest.threadDoc);
+      await expect.element(prompt).toHaveValue(newPrompt);
+      const save = page.getByRole("button", { name: "Save", exact: true });
+      if (dirty) {
+        await expect.element(page.getByText("Unsaved changes")).toBeVisible();
+        await save.click();
+        await expect.element(page.getByText("rev 5")).toBeVisible();
+        expect(updates).toEqual([{ threadId: THREAD_ID, threadDoc: edited, expectedRevision: 4 }]);
+      }
+      await expect.element(page.getByText("Saved", { exact: true })).toBeVisible();
+      await expect.element(save).toBeDisabled();
+      await expect.element(prompt).toHaveValue(newPrompt);
+    });
+
+    it("resets a dirty drawer when the thread changes", async () => {
+      const other = ThreadId.make("other-thread");
+      const reads: Array<unknown> = [];
+      using env = await createConstitutionHarness({
+        canEdit: true,
+        initial,
+        onGet: (input) =>
+          Effect.sync(() => {
+            reads.push(input);
+            return {
+              constitution: makeConstitution({
+                threadId: other,
+                threadDoc: "Other thread instructions.",
+                revision: NonNegativeInt.make(2),
+              }),
+            };
+          }),
+      });
+      await using screen = await renderDrawer(env);
+      const instructions = page.getByRole("textbox", { name: "Instructions (THREAD.md)" });
+      await instructions.fill(edited);
+      await expect.element(page.getByText("Unsaved changes")).toBeVisible();
+      await screen.rerender(drawerElement(env, undefined, 2, other));
+      await expect.element(page.getByText("rev 2")).toBeVisible();
+      expect(reads).toEqual([{ threadId: other }]);
+      await expect.element(instructions).toHaveValue("Other thread instructions.");
+      await expect.element(page.getByText("Saved", { exact: true })).toBeVisible();
+      await expect.element(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    });
+
+    describe("scope and Stakeholder inputs", () => {
+      const owner = makeConstitution({
+        threadRole: "owner",
+        promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner,
+        threadDoc: original,
+        revision: NonNegativeInt.make(3),
+      });
+      const savedScope = { kind: "repo", target: "acme/web", paths: ["src", "docs"] } as const;
+      const target = () => page.getByRole("textbox", { name: "Owner scope target" });
+      const paths = () => page.getByRole("textbox", { name: "Owner scope paths" });
+
+      function createHarness(base: ThreadConstitution, changes: Partial<ThreadConstitution> = {}) {
+        const latest = makeConstitution({
+          ...base,
+          ...changes,
+          revision: NonNegativeInt.make(4),
+          updatedAt: IsoDateTime.make("2026-12-19T00:40:00.000Z"),
+        });
+        return createConstitutionHarness({
+          canEdit: true,
+          initial: base,
+          onGet: () => Effect.succeed({ constitution: latest }),
+        });
+      }
+
+      async function refreshToRevision4(
+        screen: Awaited<ReturnType<typeof renderDrawer>>,
+        env: Awaited<ReturnType<typeof createConstitutionHarness>>,
+      ) {
+        await screen.rerender(drawerElement(env, undefined, 4));
+        await expect.element(page.getByText("rev 4")).toBeVisible();
+      }
+
+      it("keeps typed scope paths, their focus and the next keys across a new revision", async () => {
+        using env = await createHarness(owner, { standingAuthority: "act-and-log" });
+        await using screen = await renderDrawer(env);
+        const instructions = page.getByRole("textbox", { name: "Instructions (THREAD.md)" });
+        await instructions.fill(edited);
+        await paths().fill("src/api");
+        await refreshToRevision4(screen, env);
+        await expect.element(paths()).toHaveValue("src/api");
+        await expect.element(paths()).toHaveFocus();
+        await userEvent.keyboard("/v2");
+        await expect.element(paths()).toHaveValue("src/api/v2");
+        await expect.element(instructions).toHaveValue(edited);
+      });
+
+      it("keeps the scope paths while the target is cleared for retyping", async () => {
+        using env = await createHarness({ ...owner, ownerScope: savedScope });
+        await using screen = await renderDrawer(env);
+        await expect.element(paths()).toHaveValue("src, docs");
+        await target().fill("");
+        await refreshToRevision4(screen, env);
+        await expect.element(target()).toHaveValue("");
+        await expect.element(paths()).toHaveValue("src, docs");
+      });
+
+      it("keeps the focus in the target while the user types across a new revision", async () => {
+        using env = await createHarness(owner);
+        await using screen = await renderDrawer(env);
+        await target().fill("acme/");
+        await refreshToRevision4(screen, env);
+        await expect.element(target()).toHaveFocus();
+        await userEvent.keyboard("web");
+        await expect.element(target()).toHaveValue("acme/web");
+      });
+
+      it("shows a scope that another writer changed and keeps the Instructions", async () => {
+        using env = await createHarness(
+          { ...owner, ownerScope: savedScope },
+          { ownerScope: { kind: "repo", target: "acme/server", paths: ["lib"] } },
+        );
+        await using screen = await renderDrawer(env);
+        const instructions = page.getByRole("textbox", { name: "Instructions (THREAD.md)" });
+        await instructions.fill(edited);
+        await refreshToRevision4(screen, env);
+        await expect.element(target()).toHaveValue("acme/server");
+        await expect.element(paths()).toHaveValue("lib");
+        await expect.element(instructions).toHaveValue(edited);
+      });
+
+      it("restores the saved scope inputs on Revert", async () => {
+        using env = await createHarness({ ...owner, ownerScope: savedScope });
+        await using _screen = await renderDrawer(env);
+        await target().fill("acme/other");
+        await paths().fill("lib");
+        await page.getByRole("button", { name: "Revert", exact: true }).click();
+        await expect.element(target()).toHaveValue("acme/web");
+        await expect.element(paths()).toHaveValue("src, docs");
+      });
+
+      it("keeps a Stakeholder row with no id across a new revision", async () => {
+        const orch = makeConstitution({
+          threadRole: "orch",
+          promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.orch,
+          threadDoc: original,
+          revision: NonNegativeInt.make(3),
+        });
+        using env = await createHarness(orch);
+        await using screen = await renderDrawer(env);
+        await page.getByRole("button", { name: "Add Stakeholder Owner" }).click();
+        await expect.element(page.getByRole("textbox", { name: "Owner thread id" })).toBeVisible();
+        await refreshToRevision4(screen, env);
+        await expect.element(page.getByRole("textbox", { name: "Owner thread id" })).toBeVisible();
+      });
+    });
+  });
+
+  it("keeps unsaved Instructions when an Owner grant change saves", async () => {
+    const updates: Array<ThreadConstitutionUpdateInput> = [];
+    const owner = makeConstitution({
+      threadRole: "owner",
+      promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner,
+      revision: NonNegativeInt.make(5),
+    });
+    using env = await createConstitutionHarness({
+      canEdit: true,
+      initial: owner,
+      onUpdate: (input) =>
+        Effect.sync(() => {
+          updates.push(input);
+          return {
+            constitution: {
+              ...owner,
+              threadDoc: input.threadDoc ?? owner.threadDoc,
+              mainMergeGrant: input.mainMergeGrant
+                ? buildMainMergeGrant(input.mainMergeGrant.preset ?? "human_only", {
+                    updatedAt: "2026-12-19T00:30:00.000Z",
+                    updatedBy: "user",
+                  })
+                : owner.mainMergeGrant,
+              revision: NonNegativeInt.make((input.expectedRevision ?? 0) + 1),
+              updatedAt: IsoDateTime.make("2026-12-19T00:30:00.000Z"),
+            },
+          };
+        }),
+    });
+    await using _screen = await renderDrawer(env);
+
+    const instructions = page.getByRole("textbox", { name: "Instructions (THREAD.md)" });
+    await instructions.fill("Unsaved Owner edit.");
+    await page
+      .getByRole("region", { name: "Main merges" })
+      .getByRole("button", { name: "Standard" })
+      .click();
+    await expect.poll(() => updates.length).toBe(1);
+    await expect.element(page.getByText("rev 6")).toBeVisible();
+    await expect.element(instructions).toHaveValue("Unsaved Owner edit.");
+    await expect.element(page.getByText("Unsaved changes")).toBeVisible();
+
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => updates.length).toBe(2);
+    expect(updates[0]).toEqual({
+      threadId: THREAD_ID,
+      mainMergeGrant: { preset: "standard" },
+      expectedRevision: 5,
+    });
+    expect(updates[1]).toEqual({
+      threadId: THREAD_ID,
+      threadDoc: "Unsaved Owner edit.",
+      expectedRevision: 6,
+    });
+  });
+
+  it("blocks Sync from default while the Role prompt has an unsaved edit", async () => {
+    const oldPrompt = "Old worker prompt.";
+    using env = await createConstitutionHarness({
+      canEdit: true,
+      initial: makeConstitution({
+        promptSnapshot: oldPrompt,
+        promptSourceHash: computePromptSourceHash(oldPrompt),
+      }),
+    });
+    await using _screen = await renderDrawer(env);
+
+    const sync = page.getByRole("button", { name: "Sync from default" });
+    await expect.element(sync).toBeEnabled();
+    await page.getByRole("button", { name: "Role prompt", exact: true }).click();
+    await page
+      .getByRole("textbox", { name: "Role prompt", exact: true })
+      .fill("Edited Role prompt.");
+    await expect.element(sync).toBeDisabled();
+  });
+
+  it("blocks Sync from default while a role selection waits for a save", async () => {
+    const oldPrompt = "Old worker prompt.";
+    using env = await createConstitutionHarness({
+      canEdit: true,
+      initial: makeConstitution({
+        promptSnapshot: oldPrompt,
+        promptSourceHash: computePromptSourceHash(oldPrompt),
+      }),
+    });
+    await using _screen = await renderDrawer(env);
+
+    const sync = page.getByRole("button", { name: "Sync from default" });
+    await expect.element(sync).toBeEnabled();
+    await page.getByRole("combobox", { name: "Role", exact: true }).click();
+    await page.getByRole("option", { name: /Reviewer/ }).click();
+    await expect.element(sync).toBeDisabled();
   });
 
   it("runs the Owner main merge panel: protection warning, preset, approval, integration merge", async () => {

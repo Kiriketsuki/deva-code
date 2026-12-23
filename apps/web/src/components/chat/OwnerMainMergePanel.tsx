@@ -24,7 +24,7 @@ import {
   ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useId, useState } from "react";
 
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 
@@ -39,7 +39,9 @@ import { Switch } from "../ui/switch";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { ApprovalText } from "./ApprovalText";
 import { showGovernanceMergedToast } from "./governanceMergeToast";
+import { pullRequestNumberFromUrl } from "./pullRequestUrlNumber";
 import { ConstitutionDisclosureTrigger } from "./ThreadConstitutionAuthoritySection";
 
 const PRESETS: ReadonlyArray<MainMergeGrantPreset> = [
@@ -103,6 +105,7 @@ export function OwnerMainMergePanel({
   const narrow = useMediaQuery("max-sm");
   const registry = useContext(RegistryContext);
   const preset = grant?.preset ?? "human_only";
+  const requestIdPrefix = useId();
 
   const canCheck = useAtomValue(
     governanceEnvironment.checkBranchProtection.permissionAtom(environmentId),
@@ -483,64 +486,78 @@ export function OwnerMainMergePanel({
           ) : (
             <CollapsiblePanel>
               <div className="flex flex-col gap-1.5">
-                {ownerApprovals.map((approval) => (
-                  <div
-                    key={approval.id}
-                    data-approval-id={approval.id}
-                    className="flex flex-col gap-1 rounded-md border border-border/70 p-2"
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span className="min-w-0 flex-1 truncate font-mono text-xs">
-                        {approval.prUrl}
-                      </span>
-                      <Badge
-                        size="sm"
-                        variant={approval.status === "approved" ? "success" : "warning"}
-                      >
-                        {approval.status === "approved"
-                          ? gt({ context: "approval state" })`Approved`
-                          : gt({ context: "approval state" })`Pending`}
-                      </Badge>
-                    </div>
-                    <span className="wrap-anywhere font-mono text-2xs text-muted-foreground">
-                      {approval.headSha.slice(0, 12)} → {approval.baseRef}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {approval.status === "pending" ? (
-                        <>
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            disabled={!canDecide || pendingApprovalId === approval.id}
-                            onClick={() => void decide(approval.id, "approved")}
-                          >
-                            <CheckIcon aria-hidden />
-                            <T context="verb">Approve</T>
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="ghost-destructive"
-                            disabled={!canDecide || pendingApprovalId === approval.id}
-                            onClick={() => void decide(approval.id, "rejected")}
-                          >
-                            <XIcon aria-hidden />
-                            <T context="verb">Reject</T>
-                          </Button>
-                        </>
-                      ) : (
-                        <Button
-                          size="xs"
-                          variant="default"
-                          disabled={!canExecute || pendingApprovalId === approval.id}
-                          onClick={() => void merge(approval)}
+                {ownerApprovals.map((approval, index) => {
+                  // Two repositories can share a number, so the name holds the number and the URL.
+                  const numberId = `${requestIdPrefix}-request-${index}-number`;
+                  const urlId = `${requestIdPrefix}-request-${index}-url`;
+                  const number = pullRequestNumberFromUrl(approval.prUrl);
+                  return (
+                    <div
+                      key={approval.id}
+                      role="group"
+                      aria-labelledby={number === null ? urlId : `${numberId} ${urlId}`}
+                      data-approval-id={approval.id}
+                      className="flex flex-col gap-1 rounded-md border border-border/70 p-2"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        {number === null ? null : (
+                          <span id={numberId} className="font-mono text-xs font-medium">
+                            #{number}
+                          </span>
+                        )}
+                        <Badge
+                          size="sm"
+                          variant={approval.status === "approved" ? "success" : "warning"}
+                          className="ml-auto"
                         >
-                          <PullRequestGlyph.merged aria-hidden />
-                          <T context="verb, merges a pull request">Merge</T>
-                        </Button>
-                      )}
+                          {approval.status === "approved"
+                            ? gt({ context: "approval state" })`Approved`
+                            : gt({ context: "approval state" })`Pending`}
+                        </Badge>
+                      </div>
+                      <div id={urlId} className="min-w-0">
+                        <ApprovalText text={approval.prUrl} />
+                      </div>
+                      <span className="wrap-anywhere font-mono text-2xs text-muted-foreground">
+                        {approval.headSha.slice(0, 12)} → {approval.baseRef}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {approval.status === "pending" ? (
+                          <>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={!canDecide || pendingApprovalId === approval.id}
+                              onClick={() => void decide(approval.id, "approved")}
+                            >
+                              <CheckIcon aria-hidden />
+                              <T context="verb">Approve</T>
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="ghost-destructive"
+                              disabled={!canDecide || pendingApprovalId === approval.id}
+                              onClick={() => void decide(approval.id, "rejected")}
+                            >
+                              <XIcon aria-hidden />
+                              <T context="verb">Reject</T>
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            size="xs"
+                            variant="default"
+                            disabled={!canExecute || pendingApprovalId === approval.id}
+                            onClick={() => void merge(approval)}
+                          >
+                            <PullRequestGlyph.merged aria-hidden />
+                            <T context="verb, merges a pull request">Merge</T>
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </CollapsiblePanel>
           )}
