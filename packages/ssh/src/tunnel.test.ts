@@ -577,8 +577,7 @@ describe("ssh tunnel scripts", () => {
       let staleRequests = 0;
       const spawner = ChildProcessSpawner.make((command) =>
         Effect.sync(() => {
-          if (!commandArgs(command).includes("-N"))
-            return makeSuccessfulProcess(LAUNCHED);
+          if (!commandArgs(command).includes("-N")) return makeSuccessfulProcess(LAUNCHED);
           const first = ++forwards === 1;
           return ChildProcessSpawner.makeHandle({
             pid: ChildProcessSpawner.ProcessId(123),
