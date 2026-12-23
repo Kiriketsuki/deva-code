@@ -1,10 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { CodexSettings } from "@deva/contracts";
+import { CodexSettings, ProviderDriverKind, ProviderInstanceId } from "@deva/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -23,6 +24,7 @@ import {
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
 } from "./CodexProvider.ts";
+import { mergeProviderSnapshot } from "./ProviderRegistry.ts";
 
 const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
 
@@ -39,6 +41,11 @@ function makeFakeCodexAppServers() {
     polled: Deferred.makeUnsafe<void>(),
     holdAccount: false,
     accountRequested: Deferred.makeUnsafe<void>(),
+  };
+  // An undefined config stands for a failed `config/read`.
+  const replies: { account: unknown; config: unknown } = {
+    account: { account: null, requiresOpenaiAuth: true },
+    config: undefined,
   };
   const spawner = ChildProcessSpawner.make((command) =>
     Effect.gen(function* () {
@@ -74,8 +81,9 @@ function makeFakeCodexAppServers() {
       };
       helpers.push(helper);
       yield* Effect.addFinalizer(() => Effect.sync(() => (helper.closed = true)));
-      const respond = (id: unknown, result: unknown) =>
-        Queue.offer(output, new TextEncoder().encode(`${JSON.stringify({ id, result })}\n`));
+      const send = (frame: unknown) =>
+        Queue.offer(output, new TextEncoder().encode(`${JSON.stringify(frame)}\n`));
+      const respond = (id: unknown, result: unknown) => send({ id, result });
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(900_000_000 + helpers.length),
         exitCode: Deferred.await(exited),
@@ -106,7 +114,15 @@ function makeFakeCodexAppServers() {
               if (frame.method === "account/read") {
                 return startupWork.holdAccount
                   ? Deferred.succeed(startupWork.accountRequested, undefined)
-                  : respond(frame.id, { account: null, requiresOpenaiAuth: true });
+                  : respond(frame.id, replies.account);
+              }
+              if (frame.method === "config/read") {
+                return replies.config === undefined
+                  ? send({ id: frame.id, error: { code: -32603, message: "config unreadable" } })
+                  : respond(frame.id, { config: replies.config, origins: {} });
+              }
+              if (frame.method === "configRequirements/read") {
+                return respond(frame.id, { requirements: null });
               }
               helper.requests.push(frame.params);
               return respond(frame.id, {
@@ -136,7 +152,7 @@ function makeFakeCodexAppServers() {
       });
     }),
   );
-  return { helpers, spawner, startupWork };
+  return { helpers, spawner, startupWork, replies };
 }
 
 it.effect("reuses one Codex skills helper per launch until it idles out", () =>
@@ -209,6 +225,90 @@ it.effect("closing the provider stops a probed Codex during or after the probe",
     yield* Scope.close(duringProbe, Exit.void);
     assert.strictEqual(helpers[1]!.closed, true);
   }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
+);
+
+const apiKeyAccount = { account: { type: "apiKey" }, requiresOpenaiAuth: true };
+const loginFreeAccount = { account: null, requiresOpenaiAuth: false };
+
+it.effect.each([
+  {
+    check: "a timed out probe",
+    account: null,
+    config: undefined,
+    kept: true,
+    status: "error",
+    auth: "unknown",
+  },
+  {
+    check: "a failed config/read",
+    account: apiKeyAccount,
+    config: undefined,
+    kept: true,
+    status: "ready",
+    auth: "authenticated",
+  },
+  {
+    check: "a signed-out probe, which skips config/read",
+    account: { account: null, requiresOpenaiAuth: true },
+    config: undefined,
+    kept: true,
+    status: "error",
+    auth: "unauthenticated",
+  },
+  {
+    check: "a config with no custom endpoint",
+    account: apiKeyAccount,
+    config: {},
+    kept: false,
+    status: "ready",
+    auth: "authenticated",
+  },
+  {
+    check: "a config with no custom endpoint and no OpenAI login",
+    account: loginFreeAccount,
+    config: { model_provider: "ollama" },
+    kept: false,
+    status: "ready",
+    auth: "unknown",
+  },
+])("a known endpoint after $check: kept is $kept", ({ account, config, kept, status, auth }) =>
+  Effect.gen(function* () {
+    const { spawner, startupWork, replies } = makeFakeCodexAppServers();
+    const endpoint = "https://hub.example.test";
+    const check = checkCodexProviderStatus(defaultCodexSettings, undefined, {}).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.map((draft) => ({
+        ...draft,
+        instanceId: ProviderInstanceId.make("codex-hub"),
+        driver: ProviderDriverKind.make("codex"),
+      })),
+    );
+    replies.account = apiKeyAccount;
+    replies.config = {
+      model_provider: "hub",
+      model_providers: { hub: { base_url: `${endpoint}/v1` } },
+    };
+    const known = mergeProviderSnapshot(undefined, yield* check);
+    assert.strictEqual(known.auth.endpoint, endpoint);
+
+    startupWork.holdAccount = account === null;
+    replies.account = account;
+    replies.config = config;
+    const next = yield* Effect.forkChild(check);
+    if (account === null) {
+      yield* Deferred.await(startupWork.accountRequested);
+      yield* TestClock.adjust("20 seconds");
+    }
+    const merged = mergeProviderSnapshot(known, yield* Fiber.join(next));
+
+    assert.strictEqual(merged.auth.endpoint, kept ? endpoint : undefined);
+    assert.strictEqual(merged.status, status);
+    assert.strictEqual(merged.auth.status, auth);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(NodeServices.layer),
+    Effect.provideService(HostProcess.Platform, "linux"),
+  ),
 );
 
 it("maps current Codex model capability fields", () => {

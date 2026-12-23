@@ -6,6 +6,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import { describe, it, assert, expect } from "@effect/vitest";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1972,6 +1973,170 @@ it.layer(
       });
     });
 
+    describe("custom endpoint a check could not read", () => {
+      const instanceId = ProviderInstanceId.make("claude-hub");
+      const driverKind = ProviderDriverKind.make("claudeAgent");
+      const endpoint = "https://hub.example.test";
+      const goodCheck = {
+        instanceId,
+        driver: driverKind,
+        status: "ready",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated", type: "customEndpoint", endpoint },
+        checkedAt: "2026-12-01T00:01:00.000Z",
+        version: "2.1.332",
+        models: [],
+        slashCommands: [],
+        skills: [],
+      } as const satisfies ServerProvider;
+      const pending = {
+        ...goodCheck,
+        status: "warning",
+        installed: false,
+        auth: { status: "unknown" },
+        checkedAt: "2026-12-01T00:00:00.000Z",
+        version: null,
+      } as const satisfies ServerProvider;
+      const failedCheck = {
+        ...goodCheck,
+        status: "warning",
+        auth: { status: "unknown" },
+        checkedAt: "2026-12-01T00:02:00.000Z",
+      } as const satisfies ServerProvider;
+      // Every instance starts on the placeholder, then each refresh returns the next check.
+      const makeDriver = (nextCheck: Ref.Ref<ServerProvider>): AnyProviderDriver<never> => ({
+        driverKind,
+        metadata: { displayName: "Claude", supportsMultipleInstances: true },
+        configSchema: ClaudeSettings,
+        defaultConfig: () => defaultClaudeSettings,
+        create: () =>
+          Effect.gen(function* () {
+            const current = yield* Ref.make<ServerProvider>(pending);
+            return {
+              instanceId,
+              driverKind,
+              continuationIdentity: { driverKind, continuationKey: "claude:endpoint-test" },
+              displayName: undefined,
+              enabled: true,
+              snapshot: {
+                resolveMaintenance: () =>
+                  Effect.succeed(
+                    makeManualOnlyProviderMaintenanceCapabilities({
+                      provider: driverKind,
+                      packageName: null,
+                    }),
+                  ),
+                getSnapshot: Ref.get(current),
+                isAwaitingFirstCheck: Effect.map(Ref.get(current), (value) => value === pending),
+                refresh: Ref.get(nextCheck).pipe(Effect.tap((value) => Ref.set(current, value))),
+                streamChanges: Stream.empty,
+                applyUsageLimits: () => Effect.void,
+              },
+              orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+              textGeneration: {} as ProviderInstance["textGeneration"],
+            } satisfies ProviderInstance;
+          }),
+      });
+      const configFor = (baseUrl: string) => ({
+        [instanceId]: {
+          driver: driverKind,
+          enabled: true,
+          environment: [{ name: "ANTHROPIC_BASE_URL", value: baseUrl, sensitive: false }],
+        },
+      });
+      // Runs one server lifetime over the real instance registry.
+      const withServer = <A, E, R>(
+        nextCheck: Ref.Ref<ServerProvider>,
+        use: (server: {
+          readonly registry: ProviderRegistry.ProviderRegistry["Service"];
+          readonly mutator: ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutatorShape;
+        }) => Effect.Effect<A, E, R>,
+      ) =>
+        Effect.gen(function* () {
+          const { registry: instances, mutator } =
+            yield* ProviderInstanceRegistry.makeProviderInstanceRegistry<never>({
+              drivers: [makeDriver(nextCheck)],
+              configMap: configFor(endpoint),
+            }).pipe(
+              Effect.provide(
+                SecretResolver.layer({ drivers: [], secretProviders: Effect.succeed({}) }),
+              ),
+            );
+          return yield* Effect.gen(function* () {
+            return yield* use({ registry: yield* ProviderRegistry.ProviderRegistry, mutator });
+          }).pipe(
+            Effect.provide(
+              ProviderRegistry.layer.pipe(
+                Layer.provide(
+                  Layer.mergeAll(
+                    Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, instances),
+                    Layer.succeed(
+                      ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator,
+                      mutator,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).pipe(Effect.scoped);
+      const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
+        prefix: "t3-endpoint-cache-",
+      }).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+      it.effect.each([
+        { before: "a good check", checks: [goodCheck] },
+        { before: "a failed check", checks: [goodCheck, failedCheck] },
+      ])("survives a restart after $before and a failed first check", ({ checks }) =>
+        Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const filePath = yield* resolveProviderStatusCachePath({
+            cacheDir: config.providerStatusCacheDir,
+            instanceId,
+          });
+          const nextCheck = yield* Ref.make<ServerProvider>(goodCheck);
+          yield* withServer(nextCheck, ({ registry }) =>
+            Effect.forEach(checks, (check) =>
+              Ref.set(nextCheck, check).pipe(Effect.andThen(registry.refreshInstance(instanceId))),
+            ),
+          );
+          assert.strictEqual((yield* readProviderStatusCache(filePath))?.auth.endpoint, endpoint);
+
+          yield* Ref.set(nextCheck, failedCheck);
+          yield* withServer(nextCheck, ({ registry }) =>
+            Effect.gen(function* () {
+              assert.strictEqual((yield* registry.getProviders)[0]?.auth.endpoint, endpoint);
+              const [provider] = yield* registry.refreshInstance(instanceId);
+              assert.deepStrictEqual(provider?.auth, { status: "unknown", endpoint });
+              assert.strictEqual(provider?.status, "warning");
+            }),
+          );
+          assert.deepStrictEqual((yield* readProviderStatusCache(filePath))?.auth, {
+            status: "unknown",
+            endpoint,
+          });
+        }).pipe(Effect.provide(layerServerConfig)),
+      );
+
+      it.effect("does not return after the instance's base URL changes", () =>
+        Effect.gen(function* () {
+          const nextCheck = yield* Ref.make<ServerProvider>(goodCheck);
+          yield* withServer(nextCheck, ({ registry, mutator }) =>
+            Effect.gen(function* () {
+              const [known] = yield* registry.refreshInstance(instanceId);
+              assert.strictEqual(known?.auth.endpoint, endpoint);
+
+              yield* Ref.set(nextCheck, failedCheck);
+              yield* mutator.reconcile(configFor("https://other.example.test"));
+              const [provider] = yield* registry.refreshInstance(instanceId);
+              assert.deepStrictEqual(provider?.auth, { status: "unknown" });
+            }),
+          );
+        }).pipe(Effect.provide(layerServerConfig)),
+      );
+    });
+
     it("fills missing capabilities from the previous provider snapshot", () => {
       const previousProvider = {
         instanceId: ProviderInstanceId.make("cursor"),
@@ -3603,6 +3768,42 @@ it.layer(
           }),
         ),
       ),
+    );
+
+    it.effect.each([
+      { check: "a failed capabilities probe", versionExit: 0, kept: true },
+      { check: "a failed version check", versionExit: 1, kept: true },
+      { check: "a good check with no custom endpoint", versionExit: 0, kept: false },
+    ])("a known endpoint after $check: kept is $kept", ({ versionExit, kept }) =>
+      Effect.gen(function* () {
+        const endpoint = "https://hub.example.test";
+        const identity = {
+          instanceId: ProviderInstanceId.make("claude-hub"),
+          driver: ProviderDriverKind.make("claudeAgent"),
+        };
+        const signedIn = claudeCapabilities({ tokenSource: "ANTHROPIC_AUTH_TOKEN" });
+        const spawnerExiting = (code: number) =>
+          layerMockSpawner(() => ({ stdout: "1.0.0\n", stderr: "", code }));
+        const known = {
+          ...(yield* checkClaudeProviderStatus(defaultClaudeSettings, signedIn, {
+            ANTHROPIC_BASE_URL: `${endpoint}/api`,
+          }).pipe(Effect.provide(spawnerExiting(0)))),
+          ...identity,
+        };
+        assert.strictEqual(known.auth.endpoint, endpoint);
+
+        const next = yield* checkClaudeProviderStatus(
+          defaultClaudeSettings,
+          kept ? () => Effect.fail(new Cause.TimeoutError()) : signedIn,
+          kept ? { ANTHROPIC_BASE_URL: `${endpoint}/api` } : {},
+        ).pipe(Effect.provide(spawnerExiting(versionExit)));
+        const merged = ProviderRegistry.mergeProviderSnapshot(known, { ...next, ...identity });
+
+        assert.strictEqual(merged.auth.endpoint, kept ? endpoint : undefined);
+        assert.strictEqual(merged.status, next.status);
+        assert.strictEqual(merged.message, next.message);
+        if (kept) assert.deepStrictEqual(merged.auth, { status: "unknown", endpoint });
+      }),
     );
 
     it.effect("uses the settings endpoint before the process endpoint", () =>
