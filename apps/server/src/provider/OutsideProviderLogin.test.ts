@@ -186,16 +186,20 @@ const startInstance = Effect.fn("OutsideProviderLogin.startInstance")(function* 
   if (instance === undefined) return yield* Effect.die("The instance did not start.");
   return {
     instance,
-    logins: fs
-      .readFileString(log)
-      .pipe(Effect.map((text) => text.split("\n").filter(Boolean).map((line) => JSON.parse(line)))),
+    logins: fs.readFileString(log).pipe(
+      Effect.map((text) =>
+        text
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line)),
+      ),
+    ),
   };
 });
 
 const cwd = process.cwd();
 // The agent answers just enough to start, so a later step can fail. Only the process start counts.
-const untilStarted = <A, E>(effect: Effect.Effect<A, E>) =>
-  effect.pipe(Effect.exit, Effect.asVoid);
+const untilStarted = <A, E>(effect: Effect.Effect<A, E>) => effect.pipe(Effect.exit, Effect.asVoid);
 const startPaths: ReadonlyArray<{
   readonly path: string;
   readonly start: (instance: Instance) => Effect.Effect<void>;
@@ -204,30 +208,32 @@ const startPaths: ReadonlyArray<{
     path: "a session",
     start: (instance) =>
       Effect.gen(function* () {
-          const harness = yield* AdapterHarness.open(instance.orchestrationAdapter, { cwd });
-          yield* harness.ensureThread();
-        }).pipe(Effect.scoped, untilStarted),
+        const harness = yield* AdapterHarness.open(instance.orchestrationAdapter, { cwd });
+        yield* harness.ensureThread();
+      }).pipe(Effect.scoped, untilStarted),
   },
   {
     // The importer opens with a policy of its own that holds no environment.
     path: "an import of a native history",
     start: (instance) =>
       Effect.gen(function* () {
-          const harness = yield* AdapterHarness.open(instance.orchestrationAdapter, {
-            cwd,
-            initialNativeThreadId: "session-1",
-          });
-          yield* harness.ensureThread();
-        }).pipe(Effect.scoped, untilStarted),
+        const harness = yield* AdapterHarness.open(instance.orchestrationAdapter, {
+          cwd,
+          initialNativeThreadId: "session-1",
+        });
+        yield* harness.ensureThread();
+      }).pipe(Effect.scoped, untilStarted),
   },
   {
     path: "a generated title",
     start: (instance) =>
-      instance.textGeneration.generateThreadTitle({
-        cwd,
-        message: "Name this",
-        modelSelection: { instanceId: instance.instanceId, model: "default" },
-      }).pipe(untilStarted),
+      instance.textGeneration
+        .generateThreadTitle({
+          cwd,
+          message: "Name this",
+          modelSelection: { instanceId: instance.instanceId, model: "default" },
+        })
+        .pipe(untilStarted),
   },
   { path: "a status probe", start: (instance) => untilStarted(instance.snapshot.refresh) },
   {

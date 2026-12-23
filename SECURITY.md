@@ -50,11 +50,11 @@ An environment is a Deva Code server running as an OS user. It intentionally run
 
 A person can choose a GitHub login for a repository in Settings, Source control. The driver of a provider instance decides what its processes get in `GH_TOKEN` and `GITHUB_TOKEN`.
 
-| Provider                                                       | With a chosen login                 | Without a chosen login             |
-| -------------------------------------------------------------- | ----------------------------------- | ---------------------------------- |
-| Claude, Codex, Antigravity, OpenCode, Pi                       | `GH_TOKEN` holds the token          | The variables of the server, if any |
-| DeepSeek Harness, ACP Registry agents, local ACP agents        | The fixed text `withheld-by-deva-code` | The fixed text `withheld-by-deva-code` |
-| Any instance with its own `GH_TOKEN` or `GITHUB_TOKEN` variable | The own value                       | The own value                      |
+| Provider                                                        | With a chosen login                    | Without a chosen login                 |
+| --------------------------------------------------------------- | -------------------------------------- | -------------------------------------- |
+| Claude, Codex, Antigravity, OpenCode, Pi                        | `GH_TOKEN` holds the token             | The variables of the server, if any    |
+| DeepSeek Harness, ACP Registry agents, local ACP agents         | The fixed text `withheld-by-deva-code` | The fixed text `withheld-by-deva-code` |
+| Any instance with its own `GH_TOKEN` or `GITHUB_TOKEN` variable | The own value                          | The own value                          |
 
 - The second row holds for each process of the instance: sessions, history imports, titles, probes, sign-in, and the terminals that an agent asks for. It also holds for `${GH_TOKEN}` and `${GITHUB_TOKEN}` in the settings of an MCP server.
 - To give an outside provider access, set a token with few rights as a variable of that provider instance. With one own variable, the other name stays unset.
