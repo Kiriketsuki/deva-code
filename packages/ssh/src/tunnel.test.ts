@@ -62,7 +62,7 @@ const makeRunningProcess = (
   onKill: () => void,
   onCheck: () => Effect.Effect<boolean> = () => Effect.succeed(true),
 ) => {
-  const output = Effect.runSync(Queue.unbounded<Uint8Array>());
+  let answer = (_line: string): void => {};
   let finish: ((exitCode: ChildProcessSpawner.ExitCode) => void) | null = null;
   const exitCode = Effect.callback<ChildProcessSpawner.ExitCode>((resume) => {
     finish = (code) => resume(Effect.succeed(code));
@@ -72,7 +72,11 @@ const makeRunningProcess = (
   });
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(123),
-    stdout: Stream.fromQueue(output),
+    stdout: Stream.callback<Uint8Array>((output) =>
+      Effect.sync(() => {
+        answer = (line) => Queue.offerUnsafe(output, new TextEncoder().encode(line));
+      }),
+    ),
     stderr: Stream.empty,
     all: Stream.empty,
     exitCode,
@@ -86,11 +90,8 @@ const makeRunningProcess = (
     stdin: Sink.forEach((script: Uint8Array) => {
       const check = /"check":(\d+)/u.exec(new TextDecoder().decode(script))?.[1];
       return onCheck().pipe(
-        Effect.flatMap((ownServer) =>
-          Queue.offer(
-            output,
-            new TextEncoder().encode(`loaded nvm default\n{"check":${check},"ownServer":${ownServer}}\n`),
-          ),
+        Effect.map((ownServer) =>
+          answer(`loaded nvm default\n{"check":${check},"ownServer":${ownServer}}\n`),
         ),
       );
     }),
