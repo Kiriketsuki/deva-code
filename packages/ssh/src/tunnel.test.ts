@@ -198,7 +198,7 @@ describe("ssh tunnel scripts", () => {
           assert.equal(result.stdout, "host t3 serve\n");
         } else {
           assert.notEqual(result.status, 0);
-          assert.include(result.stderr, "has no t3 release archive.");
+          assert.include(result.stderr, "has no deva release archive.");
         }
       } finally {
         NodeFS.rmSync(root, { recursive: true, force: true });

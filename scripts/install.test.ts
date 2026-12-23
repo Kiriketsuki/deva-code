@@ -433,3 +433,49 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chec
     },
   );
 });
+
+describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+  "a release without checksums",
+  () => {
+    it("names the release page and no npm package", async () => {
+      const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "deva-install-404-"));
+      const server = NodeHttp.createServer((_, response) => response.writeHead(404).end());
+      try {
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
+        const { code, output } = await new Promise<{ code: number | null; output: string }>(
+          (resolve, reject) => {
+            const child = NodeChildProcess.spawn(
+              "sh",
+              [NodePath.resolve(import.meta.dirname, "install.sh")],
+              {
+                env: {
+                  ...process.env,
+                  DEVA_VERSION: "1.2.3",
+                  DEVA_HOME: NodePath.join(root, "home"),
+                  DEVA_INSTALL_BIN_DIR: NodePath.join(root, "bin"),
+                  DEVA_RELEASE_BASE_URL: `http://127.0.0.1:${address.port}`,
+                },
+                stdio: ["ignore", "pipe", "pipe"],
+              },
+            );
+            let output = "";
+            child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
+            child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
+            child.on("error", reject);
+            child.on("close", (code) => resolve({ code, output }));
+          },
+        );
+        expect(code).not.toBe(0);
+        expect(output).toContain("deva 1.2.3 has no SHA256SUMS file");
+        expect(output).toContain("https://github.com/Kiriketsuki/deva-code/releases/tag/v1.2.3");
+        expect(output).not.toContain("npm");
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await NodeFSP.rm(root, { recursive: true, force: true });
+      }
+    });
+  },
+);

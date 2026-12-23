@@ -20,12 +20,10 @@ function unsupportedLookup(config: ServerConfig | null): ServerNpmReleaseError |
       reason: msg("Connect to this server to check releases."),
     });
   }
-  return config.environment.capabilities.npmReleaseLookup === true
+  return config.environment.capabilities.repositoryReleaseLookup === true
     ? null
     : new ServerNpmReleaseError({
-        reason: msg(
-          "This server does not support registry lookups. Update it before switching tracks.",
-        ),
+        reason: msg("This server cannot look up releases. Update it before switching tracks."),
       });
 }
 
@@ -37,9 +35,7 @@ export function npmReleaseFailureMessage(
   return isServerNpmReleaseError(error)
     ? new ServerNpmReleaseError({ reason: resolve(error.reason) }).message
     : resolve(
-        msg(
-          "Could not check this environment's npm registry. Check the connection and registry settings.",
-        ),
+        msg("Could not check the releases of Deva Code. Check the connection of this environment."),
       );
 }
 

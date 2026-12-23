@@ -271,6 +271,11 @@ describe("localSwitchBlockReason", () => {
       "This app cannot switch: its server is not connected, so its database cannot be checked.",
     );
     expect(localSwitchBlockReason("0.1.3", stable, [], 1, true)).toBeNull();
+    // A GitHub release does not name its database version, so nothing proves that the switch is safe.
+    const unknown = { ...stable, databaseMigration: undefined };
+    expect(localSwitchBlockReason(nightly, unknown, [windows], 1, true)).toBe(
+      "This app cannot switch: 0.1.3 does not say if it supports this database; stay on Nightly.",
+    );
     // A primary backend still starting has no entry or bootstrap yet, unless Local environment is off.
     expect(localSwitchBlockReason(nightly, stable, [], 0, true)).toBe(
       "This app cannot switch: its server is not connected, so its database cannot be checked.",

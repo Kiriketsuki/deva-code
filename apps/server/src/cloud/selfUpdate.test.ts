@@ -208,7 +208,7 @@ it.layer(NodeServices.layer)("server self update", (it) => {
         yield* TestClock.adjust("14 seconds");
         const error = yield* Fiber.join(failing);
         expect(error.reason).toBe(
-          `Could not prepare t3@1.1.0 while downloading the t3 release ${asset} (HTTP ${status} from cdn.example).`,
+          `Could not prepare deva@1.1.0 while downloading the deva release ${asset} (HTTP ${status} from cdn.example).`,
         );
         expect(order).toEqual([]);
         const fs = yield* FileSystem.FileSystem;
@@ -290,7 +290,7 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       expect(order).toEqual([]);
       // The mirror lists only 1.1.0's archive.
       expect((yield* selfUpdate.update({ targetVersion: "1.2.0" }).pipe(Effect.flip)).reason).toBe(
-        "Example Corp's update mirror has no t3@1.2.0 for this machine.",
+        "Example Corp's update mirror has no deva@1.2.0 for this machine.",
       );
       expect((yield* selfUpdate.update({ targetVersion: "1.1.0" })).updateId).toBe("launcher-id");
       // The release comes from the policy's mirror, not GitHub.
@@ -579,7 +579,9 @@ it("a host crosses tracks only to a release that knows its whole database", () =
   expect(cross(nightly, "0.1.4", 72)).toBeNull();
   // Another client moved this host to a newer Nightly after the switch was planned.
   expect(cross(nightly, "0.1.4", 72, 73)).toContain("does not support yet");
-  expect(cross(nightly, "0.1.4", undefined)).toContain("Cannot confirm");
+  expect(cross(nightly, "0.1.4", undefined)).toBe(
+    "Cannot confirm this database works with deva@0.1.4; it stays on this release.",
+  );
   // A Stable tag can carry a migration the latest Nightly lacks.
   expect(cross("0.1.4", nightly, 72, 73)).toContain("does not support yet");
   expect(cross("0.1.3", "0.1.4", undefined)).toBeNull();
