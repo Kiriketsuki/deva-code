@@ -50,22 +50,16 @@ export function droppedPromptEdit(
   return { threadRole: previousBase.threadRole, customRoleId: previousBase.customRoleId, text };
 }
 
-export interface ThreadDroppedPromptEdit extends DroppedPromptEdit {
-  readonly threadKey: string;
-}
-
-export function droppedPromptEditKey(edit: ThreadDroppedPromptEdit): string {
-  return JSON.stringify([edit.threadKey, edit.threadRole, edit.customRoleId ?? null, edit.text]);
+export function droppedPromptEditKey(edit: DroppedPromptEdit): string {
+  return JSON.stringify([edit.threadRole, edit.customRoleId ?? null, edit.text]);
 }
 
 /** Two paths can report the same dropped edit after a Save, so an equal entry is not added. */
 export function addDroppedPromptEdit(
-  edits: ReadonlyArray<ThreadDroppedPromptEdit>,
-  threadKey: string,
+  edits: ReadonlyArray<DroppedPromptEdit>,
   edit: DroppedPromptEdit | null,
-): ReadonlyArray<ThreadDroppedPromptEdit> {
+): ReadonlyArray<DroppedPromptEdit> {
   if (edit === null) return edits;
-  const added = { ...edit, threadKey };
-  const key = droppedPromptEditKey(added);
-  return edits.some((entry) => droppedPromptEditKey(entry) === key) ? edits : [...edits, added];
+  const key = droppedPromptEditKey(edit);
+  return edits.some((entry) => droppedPromptEditKey(entry) === key) ? edits : [...edits, edit];
 }
