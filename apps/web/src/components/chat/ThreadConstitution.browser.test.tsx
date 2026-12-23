@@ -214,13 +214,12 @@ function runBehind(
  * shrinks on each frame, so the button can leave the pointer between press and release.
  */
 async function openMergeRequests() {
-  await page.getByRole("button", { name: "Merge requests", exact: true }).click();
-  await expect
-    .poll(() => {
-      const section = requireElement('[data-pending-approvals] [data-slot="collapsible-panel"]');
-      return section.scrollHeight - section.clientHeight;
-    })
-    .toBe(0);
+  const trigger = page.getByRole("button", { name: "Merge requests", exact: true });
+  await trigger.click();
+  await expect.element(trigger).toSatisfy(() => {
+    const section = requireElement('[data-pending-approvals] [data-slot="collapsible-panel"]');
+    return section.clientHeight === section.scrollHeight;
+  });
 }
 
 describe("Thread constitution UI", () => {
