@@ -11,8 +11,7 @@ const LOGIN_VARIABLES = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
 /** Drivers whose model runs at a company the user did not sign in to through a first-party tool. */
 const OUTSIDE_DRIVERS: ReadonlySet<string> = new Set(["acpRegistry", "deepseekHarness"]);
 
-export const withholdsLogin = (driver: string | undefined): boolean =>
-  driver !== undefined && OUTSIDE_DRIVERS.has(driver);
+export const withholdsLogin = (driver: string): boolean => OUTSIDE_DRIVERS.has(driver);
 
 interface LoginInstance {
   readonly driver: string;

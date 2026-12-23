@@ -92,6 +92,9 @@ const providerInstanceFor = (instanceId: ProviderInstanceId) =>
     },
   }) as ProviderInstance;
 
+// The registry does not hold an instance while it rebuilds it.
+const rebuildingInstanceId = ProviderInstanceId.make("rebuilding");
+
 const noWorkspace = { folders: [], extraRoots: [] };
 const trackedWorkspace = {
   folders: [
@@ -172,7 +175,10 @@ const layerWithPolicy = (
     Layer.provide(options?.workspaceFolders ?? layerWorkspaceFoldersTest()),
     Layer.provide(
       Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-        getInstance: (instanceId) => Effect.succeed(providerInstanceFor(instanceId)),
+        getInstance: (instanceId) =>
+          Effect.succeed(
+            instanceId === rebuildingInstanceId ? undefined : providerInstanceFor(instanceId),
+          ),
         listInstances: Effect.succeed([]),
         listUnavailable: Effect.succeed([]),
         streamChanges: Stream.empty,
@@ -285,6 +291,7 @@ it.effect("leaves the chosen login out of each turn that an outside provider run
     assert.deepEqual(yield* variablesOf(parent, "acpRegistry_work"), {});
     assert.deepEqual(yield* variablesOf(parent, "deepseekHarness"), {});
     assert.deepEqual(yield* variablesOf(parent, "codex"), { GH_TOKEN: "work-token" });
+    assert.deepEqual(yield* variablesOf(parent, rebuildingInstanceId), {});
     // A child that a first-party parent delegates to an outside provider.
     assert.deepEqual(yield* variablesOf(child, "deepseekHarness"), {});
 
@@ -297,7 +304,14 @@ it.effect("leaves the chosen login out of each turn that an outside provider run
       ProviderAdapter.runtimePolicyEnvironmentKey(yield* turn),
       ProviderAdapter.runtimePolicyEnvironmentKey(yield* turn),
     );
-  }).pipe(Effect.provide(layerWithPolicy(undefined, { agentEnvironment })));
+  }).pipe(
+    Effect.provide(
+      layerWithPolicy(undefined, {
+        agentEnvironment,
+        settings: { providerInstances: { [rebuildingInstanceId]: { driver: "acpRegistry" } } },
+      }),
+    ),
+  );
 });
 
 it.effect("leaves a provider instance's own GitHub token in charge of its agents", () =>
