@@ -128,6 +128,7 @@ import { CodexProviderCapabilities } from "./orchestration-v2/Adapters/CodexAdap
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
+import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as EventSink from "./orchestration-v2/EventSink.ts";
 import { projectIdentitiesDigest } from "./orchestration-v2/ShellStream.ts";
@@ -2930,12 +2931,14 @@ it.effect("stopping a Git stream interrupts the push and refreshes after cleanup
 // Pruned history cannot be replayed: a cursor below the boundary must resync from a snapshot,
 // or, for a shell client that loads it over HTTP, be told to without the server building one.
 it.effect.each([
-  { scope: "thread", httpSnapshotFallback: false },
-  { scope: "shell", httpSnapshotFallback: false },
-  { scope: "shell", httpSnapshotFallback: true },
+  { scope: "thread", httpSnapshotFallback: false, boundary: "written" },
+  { scope: "shell", httpSnapshotFallback: false, boundary: "written" },
+  { scope: "shell", httpSnapshotFallback: true, boundary: "written" },
+  { scope: "thread", httpSnapshotFallback: false, boundary: "passes" },
+  { scope: "shell", httpSnapshotFallback: false, boundary: "passes" },
 ] as const)(
-  "$scope resume from a cursor below the pruned boundary (HTTP fallback: $httpSnapshotFallback)",
-  ({ scope, httpSnapshotFallback }) =>
+  "$scope resume from a cursor below the pruned boundary (HTTP fallback: $httpSnapshotFallback, boundary from: $boundary)",
+  ({ scope, httpSnapshotFallback, boundary }) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const now = "2026-10-13T00:00:00.000Z";
@@ -2953,11 +2956,27 @@ it.effect.each([
       const [first] = yield* insert(0);
       const [second] = yield* insert(1);
       yield* insert(2);
-      yield* sql`
+      const writeMetadata = (name: string) => sql`
         INSERT INTO orchestration_v2_projection_metadata (
           projection_name, schema_version, last_sequence, updated_at
-        ) VALUES (${OrchestrationEventStore.EVENT_LOG_PRUNED_THROUGH}, 2, ${second!.sequence}, ${now})
+        ) VALUES (${name}, 2, ${second!.sequence}, ${now})
+        ON CONFLICT(projection_name) DO UPDATE SET last_sequence = excluded.last_sequence
       `;
+      if (boundary === "written") {
+        yield* writeMetadata(OrchestrationEventStore.EVENT_LOG_PRUNED_THROUGH);
+      } else {
+        yield* writeMetadata("thread-projections");
+        yield* Effect.gen(function* () {
+          const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+          yield* maintenance.pruneEventStore();
+          yield* TestClock.adjust("1 day");
+          yield* maintenance.pruneEventStore();
+        }).pipe(Effect.provide(ProjectionMaintenance.layer));
+        assert.deepEqual(
+          yield* sql`SELECT sequence FROM orchestration_events WHERE stream_id = ${threadId}`,
+          [{ sequence: second!.sequence + 1 }],
+        );
+      }
       const subscription = Effect.gen(function* () {
         const items: ReadonlyArray<unknown> =
           scope === "thread"
