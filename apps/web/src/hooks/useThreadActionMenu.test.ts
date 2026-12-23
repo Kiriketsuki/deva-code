@@ -87,7 +87,14 @@ vi.mock("../state/entities", () => ({
   readEnvironmentSupportsThreadTopology: () => false,
   readThreadShells: () =>
     state.childEnvironment
-      ? [{ environmentId: state.childEnvironment, id: "child", hierarchyParentThreadId: "thread" }]
+      ? [
+          {
+            environmentId: state.childEnvironment,
+            id: "child",
+            hierarchyParentThreadId: "thread",
+            lineage: { relationshipToParent: null, parentThreadId: null },
+          },
+        ]
       : [],
   readThreadShell: () => ({
     id: "thread",

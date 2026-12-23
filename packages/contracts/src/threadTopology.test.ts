@@ -30,6 +30,7 @@ describe("threadTopology", () => {
     expect(THREAD_GROUP_MAX_DEPTH).toBe(3);
     expect(THREAD_HIERARCHY_MAX_DEPTH).toBe(16);
     expect(THREAD_HIERARCHY_ROLES).toEqual([
+      "answerer",
       "owner",
       "orch",
       "build",
