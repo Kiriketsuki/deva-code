@@ -1512,9 +1512,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         woke: showsWoke,
       })
     : null;
-  const activityLabel = phoneRow
-    ? threadRowActivityLabel(resolveThreadRowActivity(coordination, ownStatus), gt)
-    : null;
+  const activity = phoneRow ? resolveThreadRowActivity(coordination, ownStatus) : null;
+  const activityLabel = threadRowActivityLabel(activity, gt);
   // A settled row keeps its time, unless something in it needs a word.
   const showsSlimPhoneStatus = inFolder || (rowState !== null && rowState.kind !== "done");
   const baseAccessibilityLabel = threadListRowAccessibilityLabel(
@@ -2542,7 +2541,11 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       hidesTime={phoneRow}
       detail={
         phoneRow && (activityLabel !== null || hostPressureIcon !== null)
-          ? { text: activityLabel, trailing: hostPressureIcon }
+          ? {
+              text: activityLabel,
+              besideError: activity?.kind === "children-need-you",
+              trailing: hostPressureIcon,
+            }
           : null
       }
       projectIconReplacement={replacesProjectIcon ? selectionCheckbox : undefined}
@@ -3257,7 +3260,12 @@ export function ThreadRowLines(props: {
   /** A failed run's error, shown on the line under the title. */
   readonly error?: { readonly text: string; readonly className: string } | null;
   /** Follows the machine on the line under the title. A failed run's error takes its place. */
-  readonly detail?: { readonly text: string | null; readonly trailing: ReactNode } | null;
+  readonly detail?: {
+    readonly text: string | null;
+    /** The text asks for the user, so it stands before an error instead of giving way to it. */
+    readonly besideError?: boolean;
+    readonly trailing: ReactNode;
+  } | null;
   /** The row shows a status or nothing where the time goes. */
   readonly hidesTime?: boolean;
   /** The run status. It takes the Time item's place, or ends the top line when Time is hidden. */
@@ -3387,8 +3395,16 @@ export function ThreadRowLines(props: {
             >
               {line === detailLine && props.error ? (
                 <>
+                  {props.detail?.besideError ? (
+                    <Text
+                      className={cn("max-w-[80%] shrink-0 text-xs", content.tone.text)}
+                      numberOfLines={1}
+                    >
+                      {props.detail.text}
+                    </Text>
+                  ) : null}
                   <Text className={cn("flex-1 text-xs", props.error.className)} numberOfLines={1}>
-                    {props.error.text}
+                    {props.detail?.besideError ? `· ${props.error.text}` : props.error.text}
                   </Text>
                   {renderItems(
                     shown.filter((token) => !isTextItem(token) && token.id !== "spacer"),

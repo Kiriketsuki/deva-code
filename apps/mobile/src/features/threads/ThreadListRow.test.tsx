@@ -436,6 +436,16 @@ describe("the phone row", () => {
     expect((await row(quiet, slim)).name).toContain(`${quiet.thread.title}, 3h`);
   });
 
+  it("shows a child that needs the user beside the error of its failed parent", async () => {
+    const child = coordination({ status: "child_needs_attention", attentionChildCount: 1 });
+    const { text } = await row(failed, { ...phone, coordination: child });
+    expect(text).toContain("Child needs you · Broken pipe");
+    // Work of a child does not ask for the user, so the error keeps the line for itself.
+    const working = await row(failed, { ...phone, coordination: waitsOnChildren });
+    expect(working.text).toContain("Broken pipe");
+    expect(working.text).not.toContain("children at work");
+  });
+
   it("keeps the items of a custom layout, with one status at the right", async () => {
     const { text } = await row(withPullRequest, {
       pinned: true,
