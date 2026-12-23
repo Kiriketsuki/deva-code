@@ -30,7 +30,7 @@ class WidgetExpiryReceiverTest {
 
     WidgetExpiryReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
 
-    assertEquals(deadlines[0], shadowOf(alarms).scheduledAlarms.single().triggerAtTime)
+    assertEquals(deadlines[1], shadowOf(alarms).scheduledAlarms.single().triggerAtTime)
   }
 
   @Test

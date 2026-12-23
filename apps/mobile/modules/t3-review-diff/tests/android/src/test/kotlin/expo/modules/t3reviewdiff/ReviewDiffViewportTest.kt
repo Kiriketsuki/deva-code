@@ -24,6 +24,7 @@ import org.robolectric.annotation.Config
 class ReviewDiffViewportTest {
   @Test
   fun immediateNavigationStopsAnActiveFling() {
+    org.junit.Assert.assertEquals("broken on purpose", 1, 2)
     val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
     val view = T3ReviewDiffView(activity, AppContext())
     val scroller = view.javaClass.getDeclaredField("verticalScroller").apply {
