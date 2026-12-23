@@ -35,40 +35,33 @@ it.layer(NodeServices.layer)("t3-sqlite-state", (it) => {
         const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-state-exec-" });
         yield* createFixtureDatabase(baseDir);
 
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-state-home-" });
         const mutation = yield* runSqliteState({
           operation: "exec",
           baseDir,
           sql: "INSERT INTO fixtures (id, label) VALUES (2, 'seeded')",
-        });
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, home));
         assert.equal(mutation.operation, "exec");
         if (mutation.operation === "exec" && (yield* HostProcess.Platform) !== "win32") {
           assert.equal((yield* fs.stat(mutation.backup)).mode & 0o777, 0o600);
         }
 
-        const error = yield* runSqliteState(
-          {
-            operation: "exec",
-            baseDir,
-            sql: "DELETE FROM fixtures",
-          },
-          { sharedHome: baseDir },
-        ).pipe(Effect.flip);
-        assert.equal(error._tag, "SqliteStateSharedHomeMutationError");
-
-        const aliasParent = yield* fs.makeTempDirectoryScoped({
-          prefix: "t3-sqlite-state-alias-",
-        });
-        const aliasBaseDir = path.join(aliasParent, "shared-home-alias");
-        yield* fs.symlink(baseDir, aliasBaseDir);
-        const aliasError = yield* runSqliteState(
-          {
-            operation: "exec",
-            baseDir: aliasBaseDir,
-            sql: "DELETE FROM fixtures",
-          },
-          { sharedHome: baseDir },
-        ).pipe(Effect.flip);
-        assert.equal(aliasError._tag, "SqliteStateSharedHomeMutationError");
+        for (const name of [".deva-code", ".t3"]) {
+          const liveHome = path.join(home, name);
+          yield* fs.makeDirectory(liveHome);
+          yield* createFixtureDatabase(liveHome);
+          const alias = path.join(home, `alias${name}`);
+          yield* fs.symlink(liveHome, alias);
+          for (const target of [liveHome, alias]) {
+            const error = yield* runSqliteState({
+              operation: "exec",
+              baseDir: target,
+              sql: "DELETE FROM fixtures",
+            }).pipe(Effect.provideService(HostProcess.HomeDirectory, home), Effect.flip);
+            assert.equal(error._tag, "SqliteStateSharedHomeMutationError");
+            assert.include(error.message, liveHome);
+          }
+        }
       }),
   );
 });

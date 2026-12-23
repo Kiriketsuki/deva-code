@@ -10669,6 +10669,12 @@
   "ef7dd9afae51bf37": "Enforced, read-only",
   "00a6852b4b59df91": ["Role: ", ["role"], " · Instructions (THREAD.md) set · rev ", ["revision"]],
   "6142ae85408cd155": "Constitution",
+  "3a224f5fd6aa68a4": ["Removed Role prompt text for ", ["role"]],
+  "80759336d5cab429": ["Copy removed text for ", ["role"]],
+  "722745d5aa19fef1": ["Dismiss removed text for ", ["role"]],
+  "ad9665a70b9e54de": "Another change came first",
+  "4b9e63b73e27ca20": "The last change did not go through. This drawer now shows the latest revision. Check it, and try again if you still need the change.",
+  "71cc28d31ab9e89f": "Your unsaved edits are still here. Save writes them over the new version, even in a field that the other change also edited. A Role prompt edit stays only while the role is the same.",
   "898a26ceeafb8419": "Could not load the Constitution.",
   "531480ac75698c23": ["Role: ", ["role"], " · rev ", ["revision"]],
   "7b42018394ffedcb": ["Instructions (THREAD.md) set · rev ", ["revision"]],
@@ -10692,22 +10698,19 @@
   "053c695343093643": "You do not have permission to edit this thread's role or Instructions (THREAD.md).",
   "d6a07ec61cc330cb": "Failed to load Constitution",
   "e9b3848a282b97b3": "Revision conflict",
-  "92a7d9336b2394e0": [
-    "This Constitution changed on the server (revision",
-    " ",
+  "01062b37439681c2": "Another change came first, so the last change did not go through. This drawer still shows an older revision.",
+  "4c20aaf6017a9e13": "Your unsaved edits are still here, and Reload latest keeps them. If you save after the reload, they go over the new version, even in a field that the other change also edited. A Role prompt edit stays only while the role is the same.",
+  "444bf7b568f507b3": "Reload latest",
+  "b5355929e4fdc942": "Role prompt edit removed",
+  "6c6556cb70429011": [
+    "The role changed. Your edit of the Role prompt for ",
     {
       "i": 1,
       "v": "v"
     },
-    " vs your revision",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "). Reload the latest version before saving."
+    " no longer applies."
   ],
-  "444bf7b568f507b3": "Reload latest",
+  "3abcd8877db4b392": "Copy the removed text if you still need it.",
   "d87144ba91f809a9": "Failed to save Constitution",
   "f3dd174c1d536a4f": "Constitution exceeds hard limit",
   "3f1417ad5dfb4659": [

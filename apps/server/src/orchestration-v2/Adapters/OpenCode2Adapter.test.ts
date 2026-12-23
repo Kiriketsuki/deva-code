@@ -1013,6 +1013,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       ]);
       assert.deepEqual((yield* thread.turn("hi")).terminal.failure, {
         class: "usage_limit",
+        quotaKind: "quota_window_exhausted",
         code: "provider.unknown",
         message: weekly,
         retryable: null,
@@ -3677,7 +3678,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         );
         assert.deepInclude(term, {
           status: "failed",
-          failure: { ...retrying, retryable: null },
+          failure: { ...retrying, quotaKind: "quota_window_exhausted", retryable: null },
           failureItemOrdinal: ordinal,
           retry: lastRetry,
           retryStartedAt: startedAt,

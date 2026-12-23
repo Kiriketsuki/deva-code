@@ -31,7 +31,8 @@ export interface ThreadConstitutionPromptSectionProps {
   /** Sync replaces the saved snapshot, so local prompt edits must be saved or reverted first. */
   readonly syncBlocked: boolean;
   readonly busy: boolean;
-  readonly onSync: () => Promise<boolean>;
+  /** Settles after each result. The drawer behind the dialog shows a failure. */
+  readonly onSync: () => Promise<void>;
 }
 
 export function ThreadConstitutionPromptSection({
@@ -53,9 +54,9 @@ export function ThreadConstitutionPromptSection({
 
   const handleConfirm = async () => {
     setSyncing(true);
-    const synced = await onSync();
+    await onSync();
     setSyncing(false);
-    if (synced) setConfirmOpen(false);
+    setConfirmOpen(false);
   };
 
   return (
