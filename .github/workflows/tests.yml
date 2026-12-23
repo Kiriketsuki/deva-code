@@ -159,7 +159,17 @@ jobs:
           path: .robolectric
           key: robolectric-${{ hashFiles('.github/robolectric-runtimes.sha512') }}
 
+      # Gradle tries a dependency 3 times in 3 seconds. This makes it 7 times in 2 minutes.
+      - name: Let Gradle wait longer for a dependency
+        run: |
+          mkdir -p "$HOME/.gradle"
+          {
+            echo systemProp.org.gradle.internal.repository.max.tentatives=7
+            echo systemProp.org.gradle.internal.repository.initial.backoff=2000
+          } >> "$HOME/.gradle/gradle.properties"
+
       - name: Get the downloads that have no retry of their own
+        id: downloads
         run: .github/kotlin-test-downloads.sh "$ROBOLECTRIC_RUNTIMES"
 
       # The folders give the list, so a new module with tests needs no change here.
@@ -183,7 +193,7 @@ jobs:
 
       # These view tests have their own Gradle project, without Expo.
       - name: Run the review diff view tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.downloads.outcome == 'success' }}
         run: |
           GRADLE="$PWD/apps/mobile/android/gradlew" apps/mobile/modules/t3-review-diff/tests/run-android.sh \
             --no-daemon --init-script "$PWD/.github/kotlin-tests.gradle"
