@@ -3,120 +3,105 @@ import {
   ServerNpmReleaseInput,
   type ServerNpmRelease,
 } from "@deva/contracts";
-import { npmReleaseDatabaseMigration } from "@deva/shared/cliRelease";
-import { resolveCommandPath } from "@deva/shared/shell";
+import {
+  cliReleaseIndexPageUrl,
+  cliReleaseTagUrl,
+  newestCliReleaseVersion,
+} from "@deva/shared/cliRelease";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
-import { HttpClient } from "effect/http";
+import { HttpClient, HttpClientRequest } from "effect/http";
 
-import * as ProcessRunner from "../processRunner.ts";
-
-const Version = Schema.String.check(Schema.isPattern(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/));
-const Manifest = Schema.Struct({ version: Version, t3code: Schema.optionalKey(Schema.Unknown) });
-// npm prints a bare version string when the release has no `t3code` field.
-const decodeManifest = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Union([Manifest, Schema.Tuple([Manifest]), Version])),
-);
-const decodeError = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ code: Schema.String }) })),
-);
+const Release = Schema.Struct({
+  tag_name: Schema.String,
+  draft: Schema.optionalKey(Schema.Boolean),
+});
+const decodeRelease = Schema.decodeEffect(Schema.fromJsonString(Release));
+const decodeReleases = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Release)));
 const decodeInput = Schema.decodeUnknownEffect(ServerNpmReleaseInput);
 
-export class NpmRelease extends Context.Service<
-  NpmRelease,
+const PAGE_SIZE = 100;
+const MAX_PAGES = 10;
+const REQUEST_TIMEOUT = Duration.seconds(15);
+
+/**
+ * Finds a published release of this repository. Deva Code has no npm package: `deva` and `t3` on
+ * npm belong to other projects. The RPC keeps its npm name for clients of an older version.
+ */
+export class ReleaseLookup extends Context.Service<
+  ReleaseLookup,
   {
+    /** The newest release of a track, or one exact version. Null when it is not published. */
     readonly get: (
       input: ServerNpmReleaseInput,
     ) => Effect.Effect<ServerNpmRelease | null, ServerNpmReleaseError>;
   }
->()("deva/cloud/npmRelease") {}
+>()("deva/cloud/releaseLookup") {}
 
-function toRelease(spec: string, json: string) {
-  const decoded = Option.getOrUndefined(decodeManifest(json));
-  const manifest =
-    typeof decoded === "string"
-      ? { version: decoded }
-      : decoded && ("version" in decoded ? decoded : decoded[0]);
-  if (!manifest || (spec !== "latest" && spec !== "nightly" && manifest.version !== spec)) {
-    return Effect.fail(
-      new ServerNpmReleaseError({ reason: "npm returned invalid release metadata." }),
-    );
-  }
-  const databaseMigration = npmReleaseDatabaseMigration(manifest);
-  return Effect.succeed({
-    version: manifest.version,
-    ...(databaseMigration === undefined ? {} : { databaseMigration }),
-  });
-}
+const unreachable = () => new ServerNpmReleaseError({ reason: "GitHub could not be reached." });
+const unreadable = () =>
+  new ServerNpmReleaseError({ reason: "GitHub returned an unexpected release list." });
 
-export const make = Effect.fn("NpmRelease.make")(function* () {
-  const runner = yield* ProcessRunner.ProcessRunner;
+export const make = Effect.fn("ReleaseLookup.make")(function* () {
   const http = yield* HttpClient.HttpClient;
-  const lookupPublic = Effect.fn("NpmRelease.lookupPublic")(function* (spec: string) {
-    const unreachable = new ServerNpmReleaseError({
-      reason: "npm is not installed and the public npm registry could not be reached.",
-    });
-    const json = yield* Effect.gen(function* () {
-      const response = yield* http.get(`https://registry.npmjs.org/t3/${spec}`);
-      if (response.status === 404) return Option.none<string>();
-      if (response.status < 200 || response.status >= 300) return yield* unreachable;
-      return Option.some(yield* response.text);
-    }).pipe(
-      Effect.timeout(Duration.seconds(15)),
-      Effect.mapError(() => unreachable),
-    );
-    return Option.isNone(json) ? null : yield* toRelease(spec, json.value);
+
+  /** The response body, or null for a 404. */
+  const read = Effect.fn("ReleaseLookup.read")(function* (url: string) {
+    const response = yield* http
+      .execute(
+        HttpClientRequest.get(url).pipe(
+          HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
+        ),
+      )
+      .pipe(Effect.mapError(unreachable));
+    if (response.status === 404) return null;
+    if (response.status === 403 || response.status === 429) {
+      return yield* new ServerNpmReleaseError({
+        reason: "GitHub refused the request. Its hourly limit can be the cause. Try again later.",
+      });
+    }
+    if (response.status < 200 || response.status >= 300) return yield* unreachable();
+    return yield* response.text.pipe(Effect.mapError(unreachable));
+  }, Effect.timeoutOrElse({ duration: REQUEST_TIMEOUT, orElse: () => Effect.fail(unreachable()) }));
+
+  const findExact = Effect.fn("ReleaseLookup.findExact")(function* (version: string) {
+    const body = yield* read(cliReleaseTagUrl(version));
+    if (body === null) return null;
+    const release = yield* decodeRelease(body).pipe(Effect.mapError(unreadable));
+    if (release.tag_name !== `v${version}`) return yield* unreadable();
+    return release.draft === true ? null : { version };
   });
-  // npm loads the whole package history per lookup, so a burst of specs must not spawn one each.
-  const npmPermits = yield* Semaphore.make(2);
+
+  const findNewest = Effect.fn("ReleaseLookup.findNewest")(function* (
+    channel: "stable" | "nightly",
+  ) {
+    for (let page = 1; page <= MAX_PAGES; page += 1) {
+      const body = yield* read(cliReleaseIndexPageUrl(page, PAGE_SIZE));
+      if (body === null) return null;
+      const releases = yield* decodeReleases(body).pipe(Effect.mapError(unreadable));
+      const version = newestCliReleaseVersion(releases, channel);
+      if (version !== undefined) return { version };
+      if (releases.length < PAGE_SIZE) return null;
+    }
+    return null;
+  });
+
   const cache = yield* Cache.make({
     capacity: 32,
     timeToLive: Duration.minutes(1),
-    lookup: Effect.fn("NpmRelease.lookup")(function* (spec: string) {
-      // Without npm there is no configured registry to honor, so use the public one.
-      const npmPath = yield* resolveCommandPath("npm");
-      if (npmPath === null) return yield* lookupPublic(spec);
-      const output = yield* npmPermits
-        .withPermits(1)(
-          runner.run({
-            command: npmPath,
-            // Named fields keep the output small; the full package document grows with every release.
-            args: ["view", "--global", "--json", `t3@${spec}`, "version", "t3code"],
-            timeout: Duration.seconds(15),
-            maxOutputBytes: 256 * 1024,
-          }),
-        )
-        .pipe(
-          Effect.tapError((error) =>
-            Effect.logInfo("npm release lookup failed", { tag: error._tag }),
-          ),
-          Effect.mapError(
-            () => new ServerNpmReleaseError({ reason: "npm could not complete the lookup." }),
-          ),
-        );
-      if (output.timedOut || output.stdoutTruncated || output.stdoutInvalidUtf8) {
-        return yield* new ServerNpmReleaseError({ reason: "npm returned an incomplete response." });
-      }
-      if (output.code !== 0) {
-        const error = Option.getOrUndefined(decodeError(output.stdout));
-        if (error?.error.code === "E404") return null;
-        yield* Effect.logInfo("npm release lookup failed", {
-          exitCode: output.code,
-          npmErrorCode: error?.error.code,
-        });
-        return yield* new ServerNpmReleaseError({ reason: "npm could not read release metadata." });
-      }
-      return yield* toRelease(spec, output.stdout);
-    }),
+    lookup: (spec: string) =>
+      spec === "latest"
+        ? findNewest("stable")
+        : spec === "nightly"
+          ? findNewest("nightly")
+          : findExact(spec),
   });
-  return NpmRelease.of({
-    get: Effect.fn("NpmRelease.get")(function* (input) {
+  return ReleaseLookup.of({
+    get: Effect.fn("ReleaseLookup.get")(function* (input) {
       const { spec } = yield* decodeInput(input).pipe(
         Effect.mapError(
           // oxlint-disable-next-line deva/require-error-cause -- RPC wire error with no cause field; the reason already names the invalid input
@@ -128,4 +113,4 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
   });
 });
 
-export const layer = Layer.effect(NpmRelease, make()).pipe(Layer.provide(ProcessRunner.layer));
+export const layer = Layer.effect(ReleaseLookup, make());

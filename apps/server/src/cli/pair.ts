@@ -5,6 +5,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
   PortSchema,
 } from "@deva/contracts";
+import { cliReleasePageUrl } from "@deva/shared/cliRelease";
 import { resolveWorktreeT3Home } from "@deva/shared/devHome";
 import * as HostProcess from "@deva/shared/HostProcess";
 import { formatHostForUrl, isWildcardHost } from "@deva/shared/hostClassification";
@@ -93,7 +94,7 @@ export class IncompatibleServerProtocolError extends Schema.TaggedError<Incompat
   override get message(): string {
     return [
       `The running Deva Code server (${this.serverVersion}) speaks orchestration protocol ${String(this.serverProtocolVersion)}, but this CLI speaks protocol ${String(ORCHESTRATION_PROTOCOL_VERSION)}.`,
-      `Pair with the matching CLI instead: \`${this.pairCommand}\`.`,
+      `Install deva ${this.serverVersion} from ${cliReleasePageUrl(this.serverVersion)}, then run \`${this.pairCommand}\`.`,
     ].join("\n");
   }
 }
@@ -585,7 +586,7 @@ export const pairCommand = Command.make("pair", {
         return yield* new IncompatibleServerProtocolError({
           serverVersion: target.descriptor.serverVersion,
           serverProtocolVersion,
-          pairCommand: `npx deva@${target.descriptor.serverVersion} pair${baseDirArgs}`,
+          pairCommand: `deva pair${baseDirArgs}`,
         });
       }
 
