@@ -931,15 +931,18 @@ NODE
 server_holds_port() {
   [ -n "$1" ] || return 1
   if [ -r /proc/net/tcp ]; then
+    OPEN_FILES="$(ls -l "/proc/$1/fd" 2>/dev/null || true)"
     # Field 8 is the uid of the listener, field 10 is the inode of its socket, and state 0A is LISTEN.
     for LISTENER in $(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v port=":$(printf '%04X' "$REMOTE_PORT")" '$4 == "0A" && substr($2, length($2) - 4) == port { print $8 ":" $10 }'); do
-      if [ -r "/proc/$1/fd" ]; then
-        ls -l "/proc/$1/fd" 2>/dev/null | grep -Fq "socket:[\${LISTENER#*:}]" && return 0
-      elif [ -d "/proc/$1" ] && [ "\${LISTENER%%:*}" = "$(id -u)" ]; then
-        # Linux hides the open files of a server whose node has file capabilities. No other account
-        # can have a listener with the uid of this one.
-        return 0
-      fi
+      case "$OPEN_FILES" in
+        *"socket:[\${LISTENER#*:}]"*) return 0 ;;
+        *" -> "*) ;;
+        *)
+          # Linux hides the open files of a server that has a capability, or only their targets. No
+          # other account can have a listener with the uid of this one.
+          [ -d "/proc/$1" ] && [ "\${LISTENER%%:*}" = "$(id -u)" ] && return 0
+          ;;
+      esac
     done
     return 1
   fi
@@ -1203,7 +1206,7 @@ managed_server_holds_port() {
   server_holds_port "$REMOTE_PID" && return 0
   RECORDED_INFO="$(resolve_default_runtime_port 2>/dev/null || true)"
   RECORDED_PID="\${RECORDED_INFO%% *}"
-  [ "$RECORDED_PID" != "$REMOTE_PID" ] && managed_server_running "$RECORDED_PID" && server_holds_port "$RECORDED_PID"
+  [ "$RECORDED_PID" != "$REMOTE_PID" ] && pid_ours "$RECORDED_PID" && server_holds_port "$RECORDED_PID"
 }
 new_server_ready() {
   wait_for_new_server || return 1

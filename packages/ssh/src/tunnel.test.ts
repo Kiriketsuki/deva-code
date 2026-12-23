@@ -1417,6 +1417,22 @@ const listen = () => server.listen(Number(flag("--port") ?? 0), host, () => {
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
+  it.live("starts a server whose open files show no targets", () =>
+    Effect.gen(function* () {
+      const prepared = yield* prepare("an unrelated process");
+      const { fs, home } = prepared;
+      yield* fs.makeDirectory(`${home}/bin`);
+      // Linux does this for a server that a systemd unit gives a capability. A test cannot do that
+      // without root.
+      yield* fs.writeFileString(
+        `${home}/bin/ls`,
+        `#!/bin/sh\ncase "$*" in */proc/*/fd) /bin/ls "$@" | sed 's/ -> .*//' ;; *) exec /bin/ls "$@" ;; esac\n`,
+        { mode: 0o755 },
+      );
+      yield* launchesAndReusesItsServer(prepared);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.live("starts its own server when an old runtime record names the port of another one", () =>
     Effect.gen(function* () {
       const prepared = yield* prepare("an unrelated process");
