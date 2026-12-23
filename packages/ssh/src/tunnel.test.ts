@@ -708,10 +708,51 @@ describe("ssh tunnel scripts", () => {
       }),
   );
 
+  it.effect("closes a new tunnel when another process took the port during the sign-in", () =>
+    Effect.gen(function* () {
+      let forwards = 0;
+      let killed = 0;
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.sync(() => {
+          const args = commandArgs(command);
+          if (args.includes("-G")) return makeSuccessfulProcess("");
+          if (!args.includes("-L")) return makeSuccessfulProcess(LAUNCHED);
+          const ownServer = ++forwards > 1;
+          return makeRunningProcess(
+            () => (killed += 1),
+            () => Effect.succeed(ownServer),
+          );
+        }),
+      );
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        SshAuth.SshPasswordPrompt.disabledLayer,
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const target = { alias: "devbox", hostname: "devbox", username: null, port: null };
+        const refused = yield* Effect.result(manager.ensureEnvironment(target));
+        assert.isTrue(Result.isFailure(refused));
+        if (Result.isFailure(refused)) {
+          assert.instanceOf(refused.failure, SshReadinessError);
+          assert.include(refused.failure.message, "does not hold port 3783");
+        }
+        assert.equal(killed, 1);
+        yield* manager.ensureEnvironment(target);
+        assert.equal(forwards, 2);
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
   it.effect("keeps the tunnel and fails when the host does not answer the check", () =>
     Effect.gen(function* () {
       const checked = yield* Deferred.make<void>();
-      let hostAnswers = false;
+      let hostAnswers = true;
       let forwards = 0;
       let killed = 0;
       const spawner = ChildProcessSpawner.make((command) =>
@@ -742,6 +783,7 @@ describe("ssh tunnel scripts", () => {
         const manager = yield* SshTunnel.SshEnvironmentManager;
         const target = { alias: "devbox", hostname: "devbox", username: null, port: null };
         const first = yield* manager.ensureEnvironment(target);
+        hostAnswers = false;
         const reconnect = yield* Effect.forkChild(Effect.result(manager.ensureEnvironment(target)));
         yield* Deferred.await(checked);
         yield* TestClock.adjust(Duration.seconds(10));

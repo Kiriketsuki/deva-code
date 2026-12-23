@@ -2554,10 +2554,27 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       yield* closeTunnelEntry(entry);
     }
 
-    return yield* createTunnelEntry({
-      key,
-      resolvedTarget,
-      ...(runner === undefined ? {} : { runner }),
+    return yield* Effect.gen(function* () {
+      const created = yield* createTunnelEntry({
+        key,
+        resolvedTarget,
+        ...(runner === undefined ? {} : { runner }),
+      });
+      // The launch checked the port before ssh signed in for the tunnel.
+      yield* created.ownServerHoldsPort.pipe(
+        Effect.filterOrFail(
+          (ownServer) => ownServer,
+          () =>
+            new SshReadinessError({
+              message: `The Deva Code server of this account does not hold port ${created.remotePort} of the remote host now, so another process can answer there. The app sent no credential. Try again.`,
+            }),
+        ),
+        Effect.onError(() => {
+          tunnels.delete(key);
+          return closeTunnelEntry(created);
+        }),
+      );
+      return created;
     }).pipe(
       Effect.tapError((cause) =>
         Effect.logWarning("ssh.environment.tunnel.create.failed", {
