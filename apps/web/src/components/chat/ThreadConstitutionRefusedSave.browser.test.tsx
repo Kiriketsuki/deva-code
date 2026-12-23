@@ -67,7 +67,7 @@ async function createServer(initial: Partial<ThreadConstitution> = {}) {
   const writes: Array<ThreadConstitutionUpdateInput> = [];
   const replies: Array<PromiseWithResolvers<Reply>> = [];
   const syncReply = Promise.withResolvers<Reply>();
-  const state = { readFails: false };
+  const state = { readFails: false, readHangs: false };
   let current = makeConstitution({
     threadDoc: SAVED_DOC,
     revision: NonNegativeInt.make(3),
@@ -148,6 +148,7 @@ async function createServer(initial: Partial<ThreadConstitution> = {}) {
     onGet: ({ threadId }) =>
       Effect.suspend(() => {
         if (threadId === OTHER_THREAD) return Effect.succeed({ constitution: other });
+        if (state.readHangs) return Effect.never;
         return state.readFails
           ? Effect.fail(new ThreadConstitutionOperationError({ threadId, operation: "get" }))
           : Effect.succeed({ constitution: current });
@@ -565,6 +566,43 @@ describe("a refused Save of the Constitution", () => {
     expect(notices()).toEqual([]);
   });
 
+  it("stops the read after a lost reply at its time limit and keeps the edit", async () => {
+    const limit = new AbortController();
+    using timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    using server = await createServer();
+    await using screen = await render(app(server));
+    await saveInstructions(server, EDIT);
+    await showOther(screen, server);
+    server.state.readHangs = true;
+    await server.reply("interrupted");
+    await expect.poll(() => timeout.mock.calls.length).toBe(1);
+    expect(notices()).toEqual([]);
+    limit.abort();
+    await expect.poll(notices).toEqual([MAYBE_NOT_SAVED]);
+    await show(screen, server);
+    await expect.element(instructions()).toHaveValue(EDIT);
+  });
+
+  it("clears the unconfirmed state when a later revision holds the edit", async () => {
+    using server = await createServer();
+    await using screen = await render(app(server));
+    await saveInstructions(server, EDIT);
+    server.state.readFails = true;
+    await server.reply("interrupted after the write");
+    await expect.element(text(UNCONFIRMED)).toBeVisible();
+    server.state.readFails = false;
+    await server.settle();
+    await expect.element(page.getByText("rev 4")).toBeVisible();
+    await expectClean(EDIT);
+
+    await instructions().fill(NEWER);
+    await expect.element(text("Unsaved changes")).toBeVisible();
+    await expect.element(text(UNCONFIRMED)).not.toBeInTheDocument();
+    await showOther(screen, server);
+    await show(screen, server);
+    await expectClean(EDIT);
+  });
+
   it("keeps the edit through a second switch and drops it on Revert", async () => {
     using server = await createServer();
     await using screen = await render(app(server));
@@ -666,6 +704,23 @@ describe("a refused Save of the Constitution", () => {
     expect(refusedTexts()).toEqual([]);
   });
 
+  it("keeps only the last text when a second Save of the same edit is refused", async () => {
+    using server = await createServer();
+    await using screen = await render(app(server));
+    await refuseAfterSwitch(screen, server);
+    await show(screen, server);
+    await expect.element(instructions()).toHaveValue(EDIT);
+    await instructions().fill(NEWER);
+    await button("Save").click();
+    await server.writesSent(2);
+    await showOther(screen, server);
+    await server.reply("server error", 1);
+    await expect.poll(notices).toEqual([NOT_SAVED]);
+    await show(screen, server);
+    await expect.element(instructions()).toHaveValue(NEWER);
+    expect(refusedTexts()).toEqual([]);
+  });
+
   it("drops an edit that the user never saved", async () => {
     using server = await createServer();
     await using screen = await render(app(server));
@@ -755,6 +810,19 @@ describe("a refused Save of the Constitution", () => {
     await expect.poll(notices).toEqual([notice]);
     await show(screen, server);
     await expectClean(SAVED_DOC);
+  });
+
+  it("shows a failed merge setting again when its closed drawer opens", async () => {
+    using server = await createServer(roles.owner);
+    await using screen = await render(app(server));
+    await button("Standard").click();
+    await server.writesSent(1);
+    await show(screen, server, { open: false });
+    await server.reply("server error");
+    await expect.poll(notices).toEqual([`Main merges setting of “${TITLE}” not saved`]);
+    await show(screen, server);
+    await expect.element(text(SAVE_FAILED)).toBeVisible();
+    await expect.element(button("Human only")).toHaveAttribute("aria-pressed", "true");
   });
 
   it("names the thread when Sync from default fails", async () => {

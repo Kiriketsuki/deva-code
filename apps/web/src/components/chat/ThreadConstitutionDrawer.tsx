@@ -277,6 +277,11 @@ export function ThreadConstitutionDrawer({
     setSyncedConstitution(cachedConstitution);
     setDraft(nextDraft);
     setDroppedPromptEdits((edits) => addDroppedPromptEdit(edits, dropped));
+    // The new revision holds the unconfirmed edit, so that Save went through after all.
+    if (saveUnconfirmed && !isConstitutionDraftDirty(nextBase, nextDraft)) {
+      setSaveUnconfirmed(false);
+      setRefused(null);
+    }
     if ("ownerScope" in replaced || "stakeholders" in replaced) {
       setGovernanceFieldsEpoch((epoch) => epoch + 1);
     }
@@ -567,7 +572,7 @@ export function ThreadConstitutionDrawer({
     showWriteResult("role-prompt-sync", result, gt`Could not sync the role prompt.`);
   };
 
-  /** Shows a failed write that has no text to keep: in its open drawer, or else in a notice. */
+  /** Reports a failed write that has no text to keep. A closed drawer also shows it when it opens. */
   const showWriteResult = (
     write: ConstitutionWrite,
     result: AtomCommandResult<unknown, unknown>,
@@ -576,9 +581,8 @@ export function ThreadConstitutionDrawer({
     if (result._tag === "Success") return;
     if (shownVisitRef.current !== visit) {
       notifyFailedWrite(write, isAtomCommandOutcomeUnknown(result));
-      return;
     }
-    if (isAtomCommandInterrupted(result)) return;
+    if (openVisit() !== visit || isAtomCommandInterrupted(result)) return;
     const error = squashAtomCommandFailure(result);
     if (isThreadConstitutionRevisionConflictError(error)) setConflict(error);
     else setSaveError(errorMessage(error, fallback));
