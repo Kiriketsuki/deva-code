@@ -536,6 +536,10 @@
       "types": "./src/state/threadSelection.ts",
       "default": "./src/state/threadSelection.ts"
     },
+    "./state/thread-row-state": {
+      "types": "./src/state/threadRowState.ts",
+      "default": "./src/state/threadRowState.ts"
+    },
     "./state/thread-status": {
       "types": "./src/state/threadStatus.ts",
       "default": "./src/state/threadStatus.ts"

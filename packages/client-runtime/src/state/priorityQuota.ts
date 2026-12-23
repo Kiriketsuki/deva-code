@@ -8,6 +8,7 @@ import {
   type FallbackRerouteEvent,
   type ThreadPriority,
   type ThreadId,
+  type ProviderInstanceId,
   type ThreadGroup,
 } from "@deva/contracts";
 import { resolveEffectivePriority, type GroupParents } from "@deva/shared/priorityQuota";
@@ -110,6 +111,33 @@ export function crunchSummary(snapshot: PriorityQuotaStateSnapshot) {
   return {
     providers: snapshot.providers.filter((provider) => provider.crunchActive),
     allowed: snapshot.crunchPolicy.allowedPriorities.filter((priority) => priority !== "hold"),
+  };
+}
+/**
+ * What the user should know about one machine's quota, or null for nothing. The Usage screen shows
+ * it, and `alert` puts the badge on the Usage tab, so a badge always has a notice behind it.
+ * `withoutCreditPlan` names providers whose spend cap is $0 by choice: no credits is no fault there.
+ */
+export function quotaNotice(
+  snapshot: PriorityQuotaStateSnapshot,
+  withoutCreditPlan: ReadonlySet<ProviderInstanceId>,
+) {
+  const crunch = crunchSummary(snapshot);
+  const suggestions = snapshot.recentReroutes.filter((event) => event.status === "suggested");
+  const atFault = snapshot.providers.filter(
+    ({ quotaStatus, providerInstanceId }) =>
+      quotaStatus === "low" ||
+      quotaStatus === "exhausted" ||
+      (quotaStatus === "credits_empty" && !withoutCreditPlan.has(providerInstanceId)),
+  );
+  if (!crunch && !atFault.length && !suggestions.length) return null;
+  return {
+    alert: atFault.length > 0 || suggestions.length > 0,
+    allowed: crunch?.allowed ?? null,
+    providers: snapshot.providers.filter(
+      (provider) => atFault.includes(provider) || crunch?.providers.includes(provider),
+    ),
+    suggestions,
   };
 }
 export function newReroutes(

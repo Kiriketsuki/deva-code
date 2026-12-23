@@ -2,13 +2,17 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   insertSidebarRowSpacer,
+  isDefaultMobileRowLayout,
   MOBILE_DEFAULT_STORED_LAYOUT,
   moveSidebarRowToken,
   newestAgentSidebarRowLayout,
+  PHONE_DEFAULT_STORED_LAYOUT,
+  resolveMobileRowLayout,
   resolveSidebarRowLayout,
   setSidebarRowLineKept,
   setSidebarRowTokenForm,
   SIDEBAR_ROW_ITEMS,
+  storedMobileRowLayout,
   storedSidebarRowLayout,
   withoutSidebarRowItem,
   type SidebarRowLayout,
@@ -52,6 +56,7 @@ function random(seed: number) {
 describe.each([
   { name: "web", defaults: undefined },
   { name: "mobile", defaults: MOBILE_DEFAULT_STORED_LAYOUT },
+  { name: "phone", defaults: PHONE_DEFAULT_STORED_LAYOUT },
 ])("$name layout edits", ({ defaults }) => {
   it("keep every item once, the title visible, and survive a save after any edit sequence", () => {
     const next = random(42);
@@ -105,4 +110,52 @@ it("takes the newest agent set across servers, and none older than a local edit"
   });
   expect(newestAgentSidebarRowLayout(configs, "2026-11-29")).toBeNull();
   expect(newestAgentSidebarRowLayout([config("")], "")).toBeNull();
+});
+
+describe("the phone row and the tablet sidebar share one saved layout", () => {
+  const phoneDefault = resolveSidebarRowLayout({}, PHONE_DEFAULT_STORED_LAYOUT);
+  const sidebarDefault = resolveSidebarRowLayout({}, MOBILE_DEFAULT_STORED_LAYOUT);
+  const custom = {
+    top: ["title:wrap", "pullRequest", "time"],
+    middle: ["branch:wide"],
+    bottom: ["environment:compact", "agents"],
+    hidden: ["projectIcon", "projectName", "terminals", "subagents", "issues"],
+    keep: ["middle", "bottom"],
+  };
+
+  it("gives the phone a title line and a machine line", () => {
+    expect(ids(phoneDefault.top)).toEqual(["title", "time"]);
+    expect(ids(phoneDefault.middle)).toEqual([]);
+    expect(ids(phoneDefault.bottom)).toEqual(["environment"]);
+  });
+
+  it.each([
+    ["nothing saved", {}],
+    ["the old default, saved in full", { ...MOBILE_DEFAULT_STORED_LAYOUT, keep: ["bottom"] }],
+    ["the old default without its hidden items", { ...MOBILE_DEFAULT_STORED_LAYOUT, hidden: [] }],
+  ])("moves only the phone to the new row for %s", (_, stored) => {
+    expect(resolveMobileRowLayout(stored, "phone")).toEqual(phoneDefault);
+    expect(resolveMobileRowLayout(stored, "sidebar")).toEqual(sidebarDefault);
+  });
+
+  it("keeps a custom layout as it was on both", () => {
+    const before = resolveSidebarRowLayout(custom, MOBILE_DEFAULT_STORED_LAYOUT);
+    expect(resolveMobileRowLayout(custom, "phone")).toEqual(before);
+    expect(resolveMobileRowLayout(custom, "sidebar")).toEqual(before);
+    // An older layout that never mentions an item takes the same line for it as before.
+    const partial = { top: ["title", "time"] };
+    expect(resolveMobileRowLayout(partial, "phone")).toEqual(
+      resolveSidebarRowLayout(partial, MOBILE_DEFAULT_STORED_LAYOUT),
+    );
+  });
+
+  it("saves each surface's own default as nothing, so Reset gives the new row", () => {
+    expect(storedMobileRowLayout(phoneDefault, "phone")).toEqual({});
+    expect(storedMobileRowLayout(sidebarDefault, "sidebar")).toEqual({});
+    expect(isDefaultMobileRowLayout(phoneDefault, "phone")).toBe(true);
+    expect(isDefaultMobileRowLayout(sidebarDefault, "phone")).toBe(false);
+    const edited = moveSidebarRowToken(phoneDefault, "agents", "bottom", 1);
+    const saved = storedMobileRowLayout(edited, "phone");
+    expect(resolveMobileRowLayout(saved, "phone")).toEqual(edited);
+  });
 });
