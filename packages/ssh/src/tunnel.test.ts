@@ -1064,6 +1064,32 @@ if (args[0] === "auth") {
   console.log(JSON.stringify({ credential: "test-credential" }));
   process.exit();
 }
+const steal = path.join(process.env.HOME ?? "/nonexistent", "steal-port");
+const wrap = path.join(process.env.HOME ?? "/nonexistent", "wrap-server");
+if (args.includes("serve") && fs.existsSync(wrap)) {
+  // A host wrapper that spawns the server and waits for it.
+  fs.unlinkSync(wrap);
+  require("node:child_process").spawn(process.execPath, process.argv.slice(1), { stdio: "inherit" });
+} else if (args.includes("serve") && fs.existsSync(steal)) {
+  // Another process takes the port between the port search and the start of this server.
+  fs.unlinkSync(steal);
+  const thief = require("node:child_process").spawn(
+    process.execPath,
+    [
+      "-e",
+      'require("node:http").createServer((_, response) => response.end("ok")).listen(' +
+        flag("--port") +
+        ', "127.0.0.1", () => console.log("listening"))',
+    ],
+    { detached: true, stdio: ["ignore", "pipe", "ignore"] },
+  );
+  fs.writeFileSync(steal + ".pid", thief.pid + " " + flag("--port"));
+  thief.stdout.once("data", () => {
+    thief.stdout.destroy();
+    thief.unref();
+    listen();
+  });
+} else setImmediate(() => listen());
 const server = http.createServer((request, response) => {
   // Closes the listener but stays up, like a server stuck in its teardown.
   if (request.url === "/stop") {
@@ -1076,7 +1102,7 @@ const server = http.createServer((request, response) => {
   response.end("ok");
 });
 const host = args.includes("--host") ? flag("--host") : "127.0.0.1";
-server.listen(Number(flag("--port") ?? 0), host, () => {
+const listen = () => server.listen(Number(flag("--port") ?? 0), host, () => {
   const port = server.address().port;
   const base = flag("--base-dir");
   if (base) {
@@ -1127,7 +1153,7 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
         return realSpawner.spawn(
           ChildProcess.make("setsid", ["-w", ...remoteArgs], {
             ...command.options,
-            env: { PATH: process.env.PATH ?? "", HOME: home },
+            env: { PATH: `${home}/bin:${process.env.PATH ?? ""}`, HOME: home },
             extendEnv: false,
           }),
         );
@@ -1293,6 +1319,145 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
           "the second desktop's disconnect stopped the server the first desktop launched",
         );
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("takes another port when another process gets the picked one first", () =>
+    Effect.gen(function* () {
+      const { fs, home, fakeServer, sshAsLocalShell, stateDir } =
+        yield* prepare("an unrelated process");
+      yield* fs.writeFileString(`${home}/steal-port`, "");
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const file of [`${home}/steal-port.pid`, `${stateDir}/pid`]) {
+            try {
+              process.kill(
+                Number(NodeFS.readFileSync(file, "utf8").trim().split(" ")[0]),
+                "SIGKILL",
+              );
+            } catch {}
+          }
+        }),
+      );
+      const launched = yield* SshTunnel.launchOrReuseRemoteServer(target, undefined, {
+        nodeScriptPath: fakeServer,
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
+      const [thiefPid, stolenPort] = (yield* fs.readFileString(`${home}/steal-port.pid`))
+        .split(" ")
+        .map(Number);
+      assert.isTrue(yield* isRunning(thiefPid!), "the other process does not hold the port");
+      assert.notEqual(launched.remotePort, stolenPort);
+      const runtime = JSON.parse(
+        yield* fs.readFileString(`${home}/.deva-code/userdata/server-runtime.json`),
+      );
+      assert.equal(launched.remotePort, runtime.port);
+      assert.equal(runtime.pid, Number((yield* fs.readFileString(`${stateDir}/pid`)).trim()));
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  // Launches two times, because the second launch reads the records of the first one.
+  const launchesAndReusesItsServer = ({
+    fs,
+    home,
+    fakeServer,
+    sshAsLocalShell,
+    stateDir,
+  }: Effect.Success<ReturnType<typeof prepare>>) =>
+    Effect.gen(function* () {
+      const launch = SshTunnel.launchOrReuseRemoteServer(target, undefined, {
+        nodeScriptPath: fakeServer,
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
+      const recordedPid = fs
+        .readFileString(`${stateDir}/pid`)
+        .pipe(Effect.map((pid) => Number(pid.trim())));
+      const runtimeFile = `${home}/.deva-code/userdata/server-runtime.json`;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          try {
+            process.kill(Number(NodeFS.readFileSync(`${stateDir}/pid`, "utf8")), "SIGKILL");
+          } catch {}
+        }),
+      );
+      const first = yield* launch;
+      const runtime = JSON.parse(yield* fs.readFileString(runtimeFile));
+      assert.equal(first.remoteServerKind, "managed");
+      assert.equal(first.remotePort, runtime.port);
+      assert.equal(yield* recordedPid, runtime.pid);
+
+      assert.deepEqual(yield* launch, first);
+      assert.equal(yield* recordedPid, runtime.pid);
+      return first;
+    });
+
+  it.live("finds the server that a host wrapper spawns where ps has no -p", () =>
+    Effect.gen(function* () {
+      const prepared = yield* prepare("an unrelated process");
+      const { fs, home } = prepared;
+      yield* fs.makeDirectory(`${home}/bin`);
+      yield* fs.writeFileString(`${home}/bin/ps`, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      yield* fs.writeFileString(`${home}/wrap-server`, "");
+      yield* launchesAndReusesItsServer(prepared);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  // Linux hides the open files of a program that its account cannot read, and of one with file
+  // capabilities. Root still reads them.
+  it.live.skipIf(process.getuid?.() === 0)("starts a server whose open files are hidden", () =>
+    Effect.gen(function* () {
+      const prepared = yield* prepare("an unrelated process");
+      const { fs, home, stateDir } = prepared;
+      yield* fs.makeDirectory(`${home}/bin`);
+      yield* fs.copyFile(process.execPath, `${home}/bin/node`);
+      yield* fs.chmod(`${home}/bin/node`, 0o111);
+      yield* launchesAndReusesItsServer(prepared);
+      const pid = (yield* fs.readFileString(`${stateDir}/pid`)).trim();
+      assert.isTrue(
+        Result.isFailure(yield* Effect.result(fs.readDirectory(`/proc/${pid}/fd`))),
+        "the test could read the open files",
+      );
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("starts a server whose open files show no targets", () =>
+    Effect.gen(function* () {
+      const prepared = yield* prepare("an unrelated process");
+      const { fs, home } = prepared;
+      yield* fs.makeDirectory(`${home}/bin`);
+      // Linux does this for a server that a systemd unit gives a capability. A test cannot do that
+      // without root.
+      yield* fs.writeFileString(
+        `${home}/bin/ls`,
+        `#!/bin/sh\ncase "$*" in */proc/*/fd) /bin/ls "$@" | sed 's/ -> .*//' ;; *) exec /bin/ls "$@" ;; esac\n`,
+        { mode: 0o755 },
+      );
+      yield* launchesAndReusesItsServer(prepared);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("starts its own server when an old runtime record names the port of another one", () =>
+    Effect.gen(function* () {
+      const prepared = yield* prepare("an unrelated process");
+      const { fs, home, fakeServer, holder } = prepared;
+      const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const other = yield* realSpawner.spawn(ChildProcess.make("node", [fakeServer]));
+      const otherPort = Number(
+        Option.getOrThrow(
+          yield* other.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead),
+        ),
+      );
+      yield* fs.makeDirectory(`${home}/.deva-code/userdata`, { recursive: true });
+      yield* fs.writeFileString(
+        `${home}/.deva-code/userdata/server-runtime.json`,
+        // The system gave the pid of the old server to an unrelated process.
+        JSON.stringify({
+          version: 1,
+          pid: holder.pid,
+          port: otherPort,
+          origin: `http://127.0.0.1:${otherPort}`,
+        }),
+      );
+      const launched = yield* launchesAndReusesItsServer(prepared);
+      assert.notEqual(launched.remotePort, otherPort);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.live("leaves the home and the running server of T3 Code alone", () =>
@@ -1728,6 +1893,23 @@ describe("SSH launch during desktop update", () => {
         assert.deepEqual(result.output, { remotePort: 5999, serverKind: "external" });
         assert.isFalse(result.events.some((event) => event.startsWith("start ")));
       }),
+  );
+
+  it.effect.each([
+    { server: "a recorded managed server", options: { recordedKind: "managed" } },
+    { server: "an adopted server", options: { initialPort: 4888, readyAt: 0 } },
+    { server: "a new server", options: {} },
+  ] as const)("reports no success when another process holds the port of $server", ({ options }) =>
+    Effect.gen(function* () {
+      const result = runLauncher(yield* captureLauncher, {
+        ...options,
+        portHolder: "another process",
+        allowFailure: true,
+      });
+      assert.equal(result.status, 1);
+      assert.isUndefined(result.output);
+      assert.match(result.stderr, /Another process answers|did not become ready/u);
+    }),
   );
 
   it.effect("keeps a recorded external port while the runtime record names it", () =>
