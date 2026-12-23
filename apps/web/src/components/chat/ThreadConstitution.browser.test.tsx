@@ -1407,6 +1407,7 @@ describe("Thread constitution UI", () => {
     const BEHIND = /This drawer still shows an older revision\./;
     const LATEST = /This drawer now shows the latest revision\./;
     const EDITS_KEPT = /Your unsaved edits are still here/;
+    const SAME_ROLE_ONLY = /A Role prompt edit stays only while the role is the same\./;
     const worker = makeConstitution({ revision: NonNegativeInt.make(3) });
     const owner = makeConstitution({
       threadRole: "owner",
@@ -1530,11 +1531,13 @@ describe("Thread constitution UI", () => {
     ])("explains a conflict from $sender on both revisions", async ({ dirty, send }) => {
       using server = await createServer(owner);
       await using screen = await renderDrawer(server.env);
-      const editsKept = page.getByText(EDITS_KEPT);
-      const expectEditsKept = () =>
-        dirty
-          ? expect.element(editsKept).toBeVisible()
-          : expect.element(editsKept).not.toBeInTheDocument();
+      const expectEditsKept = async () => {
+        for (const sentence of [EDITS_KEPT, SAME_ROLE_ONLY]) {
+          const text = page.getByText(sentence);
+          if (dirty) await expect.element(text).toBeVisible();
+          else await expect.element(text).not.toBeInTheDocument();
+        }
+      };
       await expect.element(instructions()).toBeVisible();
       server.write({ standingAuthority: "act-and-log" });
       await send();
@@ -1634,6 +1637,16 @@ describe("Thread constitution UI", () => {
         .element(page.getByText(/Your edit of the Role prompt for Worker no longer applies/))
         .toBeVisible();
       expect(droppedTexts()).toEqual([PROMPT_EDIT]);
+      await expect
+        .element(page.getByRole("group", { name: "Role prompt edit removed" }))
+        .toBeVisible();
+      const announced = Array.from(
+        document.querySelectorAll("[role=alert]"),
+        (alert) => alert.textContent ?? "",
+      );
+      expect(announced.filter((text) => text.includes("no longer applies"))).toEqual([
+        "The role changed. Your edit of the Role prompt for Worker no longer applies.",
+      ]);
 
       await instructions().fill(EDIT);
       await save().click();
@@ -1641,6 +1654,18 @@ describe("Thread constitution UI", () => {
       expect(server.updates).toEqual([
         { threadId: THREAD_ID, threadDoc: EDIT, expectedRevision: 4 },
       ]);
+    });
+
+    it("warns before Reload latest that a Role prompt edit needs the same role", async () => {
+      using server = await createServer(worker);
+      await using _screen = await renderDrawer(server.env);
+      await editRolePrompt(PROMPT_EDIT);
+      writeReviewer(server);
+      await save().click();
+      await expect.element(reloadLatest()).toBeVisible();
+      await expect.element(page.getByText(SAME_ROLE_ONLY)).toBeVisible();
+      await reloadLatest().click();
+      await expect.poll(droppedTexts).toEqual([PROMPT_EDIT]);
     });
 
     it("shows a long dropped edit in a scroll box and copies it when another writer changes the role", async () => {
@@ -1654,13 +1679,13 @@ describe("Thread constitution UI", () => {
 
       await expect.element(rolePrompt()).toHaveValue(GOVERNANCE_ROLE_DEFAULT_PROMPTS.reviewer);
       await expect
-        .element(page.getByRole("region", { name: "Removed Role prompt text" }))
+        .element(page.getByRole("region", { name: "Removed Role prompt text for Worker" }))
         .toHaveAttribute("tabindex", "0");
       expect(droppedTexts()).toEqual([longEdit]);
       const box = requireElement("[data-dropped-prompt-edit] [role=region]");
       expect(box.scrollHeight).toBeGreaterThan(box.clientHeight);
       expect(hasHorizontalOverflow(box)).toBe(false);
-      await page.getByRole("button", { name: "Copy removed text" }).click();
+      await page.getByRole("button", { name: "Copy removed text for Worker" }).click();
       await expect.poll(() => write.mock.calls).toEqual([[longEdit]]);
     });
 
@@ -1687,7 +1712,7 @@ describe("Thread constitution UI", () => {
       await closeAndReopenDrawer();
       expect(droppedTexts()).toEqual([PROMPT_EDIT]);
 
-      await page.getByRole("button", { name: "Dismiss removed text" }).click();
+      await page.getByRole("button", { name: "Dismiss removed text for Worker" }).click();
       await expect.poll(droppedTexts).toEqual([]);
     });
 

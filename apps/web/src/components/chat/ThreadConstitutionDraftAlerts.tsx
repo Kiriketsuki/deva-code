@@ -4,6 +4,7 @@ import {
 } from "@deva/client-runtime/state/thread-governance";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { AlertTriangleIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { useId } from "react";
 
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -47,7 +48,8 @@ export function ConstitutionConflictAlert({
             <p>
               <T>
                 Your unsaved edits are still here. Save writes them over the new version, even in a
-                field that the other change also edited.
+                field that the other change also edited. A Role prompt edit stays only while the
+                role is the same.
               </T>
             </p>
           ) : null}
@@ -73,7 +75,7 @@ export function ConstitutionConflictAlert({
             <T>
               Your unsaved edits are still here, and Reload latest keeps them. If you save after the
               reload, they go over the new version, even in a field that the other change also
-              edited.
+              edited. A Role prompt edit stays only while the role is the same.
             </T>
           </p>
         ) : null}
@@ -120,15 +122,24 @@ function DroppedPromptEditAlert({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const titleId = useId();
   const role = resolveThreadRoleLabel(edit.threadRole, m, customRoleName);
   return (
-    <Alert variant="warning" size="compact" controlAlignment="first-line" data-dropped-prompt-edit>
+    // Only the first paragraph is an alert, so a screen reader does not announce the whole text.
+    <Alert
+      role="group"
+      aria-labelledby={titleId}
+      variant="warning"
+      size="compact"
+      controlAlignment="first-line"
+      data-dropped-prompt-edit
+    >
       <AlertTriangleIcon aria-hidden />
-      <AlertTitle>
+      <AlertTitle id={titleId}>
         <T>Role prompt edit removed</T>
       </AlertTitle>
       <AlertDescription>
-        <p>
+        <p role="alert">
           <T>
             The role changed. Your edit of the Role prompt for <Var>{role}</Var> no longer applies.
           </T>
@@ -140,7 +151,7 @@ function DroppedPromptEditAlert({
             </p>
             <div
               role="region"
-              aria-label={gt`Removed Role prompt text`}
+              aria-label={gt`Removed Role prompt text for ${{ role }}`}
               tabIndex={0}
               className="max-h-40 overflow-auto whitespace-pre-wrap wrap-anywhere rounded-lg border border-border/70 bg-background p-3 text-xs leading-relaxed text-foreground select-text! focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             >
@@ -151,12 +162,16 @@ function DroppedPromptEditAlert({
       </AlertDescription>
       <AlertAction>
         {edit.text.length > 0 ? (
-          <MessageCopyButton text={edit.text} label={gt`Copy removed text`} size="icon-xs" />
+          <MessageCopyButton
+            text={edit.text}
+            label={gt`Copy removed text for ${{ role }}`}
+            size="icon-xs"
+          />
         ) : null}
         <Button
           size="icon-xs"
           variant="ghost"
-          aria-label={gt`Dismiss removed text`}
+          aria-label={gt`Dismiss removed text for ${{ role }}`}
           onClick={onDismiss}
         >
           <XIcon aria-hidden />
