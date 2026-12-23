@@ -610,6 +610,8 @@ if ! t3_runtime_ready; then
   else
     rm -rf "$T3_RUNTIME_DIR"
     mv "$T3_STAGING" "$T3_RUNTIME_DIR"
+    # If install.sh made the folder just now, mv put the staging folder inside it.
+    rm -rf "$T3_RUNTIME_DIR/\${T3_STAGING##*/}"
   fi
 fi
 if [ -n "\${T3_LOCK:-}" ]; then
@@ -929,9 +931,15 @@ NODE
 server_holds_port() {
   [ -n "$1" ] || return 1
   if [ -r /proc/net/tcp ]; then
-    # Field 10 is the inode of the socket, and state 0A is LISTEN.
-    for LISTENER in $(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v port=":$(printf '%04X' "$REMOTE_PORT")" '$4 == "0A" && substr($2, length($2) - 4) == port { print $10 }'); do
-      ls -l "/proc/$1/fd" 2>/dev/null | grep -Fq "socket:[$LISTENER]" && return 0
+    # Field 8 is the uid of the listener, field 10 is the inode of its socket, and state 0A is LISTEN.
+    for LISTENER in $(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v port=":$(printf '%04X' "$REMOTE_PORT")" '$4 == "0A" && substr($2, length($2) - 4) == port { print $8 ":" $10 }'); do
+      if [ -r "/proc/$1/fd" ]; then
+        ls -l "/proc/$1/fd" 2>/dev/null | grep -Fq "socket:[\${LISTENER#*:}]" && return 0
+      elif [ -d "/proc/$1" ] && [ "\${LISTENER%%:*}" = "$(id -u)" ]; then
+        # Linux hides the open files of a server whose node has file capabilities. No other account
+        # can have a listener with the uid of this one.
+        return 0
+      fi
     done
     return 1
   fi
@@ -992,7 +1000,8 @@ if [ -n "$DEFAULT_REMOTE_PORT" ] && [ "$REMOTE_MANAGED" = "managed" ] && [ "$DEF
   return 0
 elif [ -n "$DEFAULT_REMOTE_PORT" ]; then
   REMOTE_PORT="$DEFAULT_REMOTE_PORT"
-  if wait_ready "@@T3_REUSE_READY_TIMEOUT_MS@@"; then
+  # An old record can name a PID that another process has now, and a port that another server has.
+  if wait_ready "@@T3_REUSE_READY_TIMEOUT_MS@@" && server_holds_port "$DEFAULT_RUNTIME_PID"; then
     ADOPTED_PID="$DEFAULT_RUNTIME_PID"
     if [ "$REMOTE_MANAGED" = "managed" ]; then
       if managed_server_running "$REMOTE_PID"; then
@@ -1102,7 +1111,7 @@ if [ -z "$REMOTE_PORT" ] && [ -z "$DEFAULT_RUNTIME_INFO" ]; then
     managed_server_running "$ADOPTED_PID" || continue
     REMOTE_PORT="$(cat "$SIBLING_DIR/port" 2>/dev/null || true)"
     REMOTE_HOST="127.0.0.1"
-    if [ -n "$REMOTE_PORT" ] && wait_ready "@@T3_REUSE_READY_TIMEOUT_MS@@"; then
+    if [ -n "$REMOTE_PORT" ] && wait_ready "@@T3_REUSE_READY_TIMEOUT_MS@@" && server_holds_port "$ADOPTED_PID"; then
       REMOTE_MANAGED="external"
       rm -f "$PID_FILE"
       printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"
@@ -1184,9 +1193,13 @@ start_managed_server() {
     rm -f "$STATE_DIR/launcher"
   fi
 }
+parent_pid() {
+  # BusyBox ps has no -p.
+  { ps -o ppid= -p "$1" 2>/dev/null || sed -n 's/^PPid://p' "/proc/$1/status" 2>/dev/null; } | tr -d '[:space:]'
+}
 # A host wrapper can spawn the server instead of replacing itself. The runtime record in this home
 # names the server then.
-new_server_holds_port() {
+managed_server_holds_port() {
   server_holds_port "$REMOTE_PID" && return 0
   RECORDED_INFO="$(resolve_default_runtime_port 2>/dev/null || true)"
   RECORDED_PID="\${RECORDED_INFO%% *}"
@@ -1197,7 +1210,7 @@ new_server_ready() {
   # Another process can answer while this server still migrates or has already stopped. The sleep
   # count bounds a host clock that stops.
   HOLD_WAITED=0
-  until new_server_holds_port; do
+  until managed_server_holds_port; do
     server_running "$REMOTE_PID" || return 1
     if [ "$HOLD_WAITED" -ge @@T3_READY_TIMEOUT_SECONDS@@ ]; then
       server_migrating && [ "$HOLD_WAITED" -lt @@T3_MIGRATION_GRACE_SECONDS@@ ] || return 1
@@ -1243,7 +1256,7 @@ if [ -z "$REMOTE_PORT" ]; then
     if [ "\${RUNTIME_PORT%% *}" = "$REMOTE_PORT" ] && managed_server_running "$RUNTIME_PID"; then
       RUNTIME_ANCESTOR="$RUNTIME_PID"
       while [ -n "$RUNTIME_ANCESTOR" ] && [ "$RUNTIME_ANCESTOR" != "1" ] && [ "$RUNTIME_ANCESTOR" != "$REMOTE_PID" ]; do
-        RUNTIME_ANCESTOR="$(ps -o ppid= -p "$RUNTIME_ANCESTOR" 2>/dev/null | tr -d '[:space:]')"
+        RUNTIME_ANCESTOR="$(parent_pid "$RUNTIME_ANCESTOR")"
       done
       if [ "$RUNTIME_ANCESTOR" = "$REMOTE_PID" ]; then
         REMOTE_PID="$RUNTIME_PID"
@@ -1254,10 +1267,10 @@ if [ -z "$REMOTE_PORT" ]; then
     sleep 0.1
   done
 fi
-if ! server_holds_port "\${ADOPTED_PID:-$REMOTE_PID}"; then
+if [ -n "$ADOPTED_PID" ]; then server_holds_port "$ADOPTED_PID"; else managed_server_holds_port; fi || {
   printf 'Another process answers on port %s of this host, not the Deva Code server of this account. The connection stopped before it sent a credential. Try again.\\n' "$REMOTE_PORT" >&2
   exit 1
-fi
+}
 REMOTE_HOST_FIELD=""
 if [ "$REMOTE_HOST" = "::1" ]; then
   REMOTE_HOST_FIELD='"remoteHost":"::1",'
@@ -1475,7 +1488,7 @@ export const launchOrReuseRemoteServer = Effect.fn("ssh/tunnel.launchOrReuseRemo
       // The fixed archive budget must cover migration grace for the lock holder and our launch.
       timeoutMs: isNodeScriptRunner(runner)
         ? REMOTE_LAUNCH_TIMEOUT_MS
-        : REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS + 2 * REMOTE_MIGRATION_GRACE_MS,
+        : REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS + 4 * REMOTE_MIGRATION_GRACE_MS,
       ...(input?.authSecret === undefined ? {} : { authSecret: input.authSecret }),
       ...(input?.batchMode === undefined ? {} : { batchMode: input.batchMode }),
       ...(input?.interactiveAuth === undefined ? {} : { interactiveAuth: input.interactiveAuth }),

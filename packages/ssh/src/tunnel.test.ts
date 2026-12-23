@@ -1065,7 +1065,12 @@ if (args[0] === "auth") {
   process.exit();
 }
 const steal = path.join(process.env.HOME ?? "/nonexistent", "steal-port");
-if (args.includes("serve") && fs.existsSync(steal)) {
+const wrap = path.join(process.env.HOME ?? "/nonexistent", "wrap-server");
+if (args.includes("serve") && fs.existsSync(wrap)) {
+  // A host wrapper that spawns the server and waits for it.
+  fs.unlinkSync(wrap);
+  require("node:child_process").spawn(process.execPath, process.argv.slice(1), { stdio: "inherit" });
+} else if (args.includes("serve") && fs.existsSync(steal)) {
   // Another process takes the port between the port search and the start of this server.
   fs.unlinkSync(steal);
   const thief = require("node:child_process").spawn(
@@ -1148,7 +1153,7 @@ const listen = () => server.listen(Number(flag("--port") ?? 0), host, () => {
         return realSpawner.spawn(
           ChildProcess.make("setsid", ["-w", ...remoteArgs], {
             ...command.options,
-            env: { PATH: process.env.PATH ?? "", HOME: home },
+            env: { PATH: `${home}/bin:${process.env.PATH ?? ""}`, HOME: home },
             extendEnv: false,
           }),
         );
@@ -1346,6 +1351,96 @@ const listen = () => server.listen(Number(flag("--port") ?? 0), host, () => {
       );
       assert.equal(launched.remotePort, runtime.port);
       assert.equal(runtime.pid, Number((yield* fs.readFileString(`${stateDir}/pid`)).trim()));
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  // Launches two times, because the second launch reads the records of the first one.
+  const launchesAndReusesItsServer = ({
+    fs,
+    home,
+    fakeServer,
+    sshAsLocalShell,
+    stateDir,
+  }: Effect.Success<ReturnType<typeof prepare>>) =>
+    Effect.gen(function* () {
+      const launch = SshTunnel.launchOrReuseRemoteServer(target, undefined, {
+        nodeScriptPath: fakeServer,
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
+      const recordedPid = fs
+        .readFileString(`${stateDir}/pid`)
+        .pipe(Effect.map((pid) => Number(pid.trim())));
+      const runtimeFile = `${home}/.deva-code/userdata/server-runtime.json`;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          try {
+            process.kill(Number(NodeFS.readFileSync(`${stateDir}/pid`, "utf8")), "SIGKILL");
+          } catch {}
+        }),
+      );
+      const first = yield* launch;
+      const runtime = JSON.parse(yield* fs.readFileString(runtimeFile));
+      assert.equal(first.remoteServerKind, "managed");
+      assert.equal(first.remotePort, runtime.port);
+      assert.equal(yield* recordedPid, runtime.pid);
+
+      assert.deepEqual(yield* launch, first);
+      assert.equal(yield* recordedPid, runtime.pid);
+      return first;
+    });
+
+  it.live("finds the server that a host wrapper spawns where ps has no -p", () =>
+    Effect.gen(function* () {
+      const prepared = yield* prepare("an unrelated process");
+      const { fs, home } = prepared;
+      yield* fs.makeDirectory(`${home}/bin`);
+      yield* fs.writeFileString(`${home}/bin/ps`, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      yield* fs.writeFileString(`${home}/wrap-server`, "");
+      yield* launchesAndReusesItsServer(prepared);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  // Linux hides the open files of a program that its account cannot read, and of one with file
+  // capabilities. Root still reads them.
+  it.live.skipIf(process.getuid?.() === 0)("starts a server whose open files are hidden", () =>
+    Effect.gen(function* () {
+      const prepared = yield* prepare("an unrelated process");
+      const { fs, home, stateDir } = prepared;
+      yield* fs.makeDirectory(`${home}/bin`);
+      yield* fs.copyFile(process.execPath, `${home}/bin/node`);
+      yield* fs.chmod(`${home}/bin/node`, 0o111);
+      yield* launchesAndReusesItsServer(prepared);
+      const pid = (yield* fs.readFileString(`${stateDir}/pid`)).trim();
+      assert.isTrue(
+        Result.isFailure(yield* Effect.result(fs.readDirectory(`/proc/${pid}/fd`))),
+        "the test could read the open files",
+      );
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("starts its own server when an old runtime record names the port of another one", () =>
+    Effect.gen(function* () {
+      const prepared = yield* prepare("an unrelated process");
+      const { fs, home, fakeServer, holder } = prepared;
+      const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const other = yield* realSpawner.spawn(ChildProcess.make("node", [fakeServer]));
+      const otherPort = Number(
+        Option.getOrThrow(
+          yield* other.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead),
+        ),
+      );
+      yield* fs.makeDirectory(`${home}/.deva-code/userdata`, { recursive: true });
+      yield* fs.writeFileString(
+        `${home}/.deva-code/userdata/server-runtime.json`,
+        // The system gave the pid of the old server to an unrelated process.
+        JSON.stringify({
+          version: 1,
+          pid: holder.pid,
+          port: otherPort,
+          origin: `http://127.0.0.1:${otherPort}`,
+        }),
+      );
+      const launched = yield* launchesAndReusesItsServer(prepared);
+      assert.notEqual(launched.remotePort, otherPort);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
