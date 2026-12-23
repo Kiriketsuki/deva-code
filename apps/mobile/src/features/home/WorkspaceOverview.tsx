@@ -9,13 +9,14 @@ import { AppText as Text } from "../../components/ui/AppText";
 import type { MobileLook } from "../../lib/mobileLook";
 import { pendingDigestsAtom } from "../../state/awayNotifications";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { Dispatch, UpdateDigest } from "./Dispatch";
+import { Dispatch, UpdateDigest, UpdatesLine } from "./Dispatch";
 import { Nexus } from "./Nexus";
 import { Proof } from "./Proof";
 import { summarizeWorkspace, type WorkspaceSections } from "./workspaceOverview.logic";
 
 interface WorkspaceOverviewProps {
   readonly sections: WorkspaceSections;
+  /** The tablet sidebar, which keeps its updates card. The phone has `UpdatesLine` instead. */
   readonly compact: boolean;
   readonly onOpen: (thread: EnvironmentThreadShell) => void;
   readonly onCreate: () => void;
@@ -31,15 +32,16 @@ function WorkspaceViews(props: WorkspaceOverviewProps & { readonly look: MobileL
   const [map, setMap] = useState(props.look === "atlas");
   const summary = useMemo(() => summarizeWorkspace(props.sections), [props.sections]);
   const digests = useAtomValue(pendingDigestsAtom);
+  const showsDigests = props.compact && digests.length > 0;
   if (summary.count === 0)
-    return digests.length ? (
+    return showsDigests ? (
       <View className="android:px-5">
         <UpdateDigest updates={[]} onOpen={props.onOpen} />
       </View>
     ) : null;
   return (
     <View className={props.compact ? "px-3" : "px-5"}>
-      {(map || props.look === "proof") && digests.length ? (
+      {(map || props.look === "proof") && showsDigests ? (
         <UpdateDigest updates={[]} onOpen={props.onOpen} />
       ) : null}
       {!map ? (
@@ -148,4 +150,12 @@ function WorkspaceViews(props: WorkspaceOverviewProps & { readonly look: MobileL
       ) : null}
     </View>
   );
+}
+
+/** The quiet line under the phone's threads: it stands in for the updates card in every look. */
+export function HomeUpdatesLine(
+  props: Pick<WorkspaceOverviewProps, "sections" | "onOpen"> & { readonly onExpanded: () => void },
+) {
+  const { updates } = useMemo(() => summarizeWorkspace(props.sections), [props.sections]);
+  return <UpdatesLine updates={updates} onOpen={props.onOpen} onExpanded={props.onExpanded} />;
 }

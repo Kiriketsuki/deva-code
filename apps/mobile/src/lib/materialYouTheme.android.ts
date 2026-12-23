@@ -1,6 +1,10 @@
 import { Hct, argbFromHex, hexFromArgb } from "@material/material-color-utilities";
 
-import type { MobileThemeAppearance, MobileThemeVariables } from "./mobileTheme";
+import {
+  busyForegroundColor,
+  type MobileThemeAppearance,
+  type MobileThemeVariables,
+} from "./mobileTheme";
 import type { MaterialYouPalette } from "./materialYouPalette";
 
 function withAlpha(color: string, alpha: number): string {
@@ -51,6 +55,11 @@ export function materialYouPaletteToMobileThemeVariables(
     "--color-foreground": palette.onSurface,
     "--color-foreground-secondary": palette.onSurfaceVariant,
     "--color-foreground-muted": palette.onSurfaceVariant,
+    "--color-foreground-busy": busyForegroundColor(
+      palette.onSurfaceVariant,
+      palette.surface,
+      palette.surfaceContainerHigh,
+    ),
     "--color-foreground-tertiary": withAlpha(palette.onSurfaceVariant, 0.58),
     "--color-border": withAlpha(palette.outlineVariant, dark ? 0.5 : 0.65),
     "--color-focus": palette.primary,

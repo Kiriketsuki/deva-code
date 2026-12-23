@@ -138,7 +138,7 @@ import { HomeEmpty } from "./HomeEmpty";
 import { deriveHomeEmptyState } from "./home-empty-state";
 import type { OpenThread } from "./HostPressurePill";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
-import { WorkspaceOverview } from "./WorkspaceOverview";
+import { HomeUpdatesLine, WorkspaceOverview } from "./WorkspaceOverview";
 import {
   useThreadListSelection,
   type BulkThreadListHandlers,
@@ -264,7 +264,6 @@ function renderHomeScrollView(props: ScrollViewProps) {
 
 export function HomeScreen(props: HomeScreenProps) {
   const gt = useGT();
-  const rowLayout = useThreadRowLayout();
   const threadSwipes = useThreadSwipes();
   const m = useMessages();
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
@@ -274,6 +273,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const [scrollAnchor] = useState(createListScrollAnchor);
   const primaryColumn = use(NativePrimaryColumnContext);
   const sidebarSurface = usePaneRole() === "sidebar" && primaryColumn !== null;
+  const rowLayout = useThreadRowLayout(sidebarSurface ? "sidebar" : "phone");
   const contentBackground = sidebarSurface ? "bg-drawer" : "bg-screen";
   const containerClassName = cn(
     "flex-1",
@@ -1005,7 +1005,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const listHeader = (
     <>
       {topSpacer}
-      <QuotaNotices />
+      {sidebarSurface ? <QuotaNotices placement="sidebar" /> : null}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}
@@ -1043,6 +1043,20 @@ export function HomeScreen(props: HomeScreenProps) {
       ) : null}
     </>
   );
+
+  const updatesLine =
+    sidebarSurface || props.searchActive || hasSearchQuery || selectionMode ? null : (
+      <HomeUpdatesLine
+        sections={threadListLayout.workspaceSections}
+        onOpen={onSelectThread}
+        onExpanded={() =>
+          // The opened rows need a layout pass before the end of the list includes them.
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => void listRef.current?.scrollToEnd({ animated: true })),
+          )
+        }
+      />
+    );
 
   const listEmpty =
     hasSearchQuery && threadSearch.isPending ? (
@@ -1093,6 +1107,7 @@ export function HomeScreen(props: HomeScreenProps) {
               style={{ paddingBottom: insets.bottom }}
             >
               {listEmpty}
+              {updatesLine}
             </View>
             {recentSearchesOverlay}
           </View>
@@ -1140,20 +1155,27 @@ export function HomeScreen(props: HomeScreenProps) {
                 // Lifted above the rows so an iOS filter menu's dismissal morph is not covered.
                 ListHeaderComponentStyle={{ zIndex: 1 }}
                 ListFooterComponent={
-                  settledShelfExpanded && threadListLayout.hiddenSettledCount > 0 ? (
-                    <ThreadListShowMoreRow
-                      pane={sidebarSurface ? "sidebar" : "screen"}
-                      hiddenCount={threadListLayout.hiddenSettledCount}
-                      {...(olderSettledShelf.loading
-                        ? { state: "loading" as const }
-                        : olderSettledFailed
-                          ? { state: "failed" as const }
-                          : {})}
-                      onPress={() =>
-                        showMoreOlderSettled(olderSettledShelf, olderSettledFailed, showMoreSettled)
-                      }
-                    />
-                  ) : null
+                  <>
+                    {settledShelfExpanded && threadListLayout.hiddenSettledCount > 0 ? (
+                      <ThreadListShowMoreRow
+                        pane={sidebarSurface ? "sidebar" : "screen"}
+                        hiddenCount={threadListLayout.hiddenSettledCount}
+                        {...(olderSettledShelf.loading
+                          ? { state: "loading" as const }
+                          : olderSettledFailed
+                            ? { state: "failed" as const }
+                            : {})}
+                        onPress={() =>
+                          showMoreOlderSettled(
+                            olderSettledShelf,
+                            olderSettledFailed,
+                            showMoreSettled,
+                          )
+                        }
+                      />
+                    ) : null}
+                    {updatesLine}
+                  </>
                 }
                 ListEmptyComponent={listEmpty}
                 style={{ flex: 1 }}

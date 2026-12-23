@@ -109,22 +109,179 @@ function Decision(props: {
 
 const PAGE_SIZE = 3;
 
+/** The finished threads and digests since the user last looked, and the action that clears them. */
+function useUpdates(updates: ReadonlyArray<EnvironmentThreadShell>) {
+  const clearUpdates = useClearAwayUpdates();
+  const [clearing, setClearing] = useState(false);
+  const digests = useAtomValue(pendingDigestsAtom);
+  return {
+    digests,
+    clearing,
+    count: updates.length + digests.reduce((sum, entry) => sum + entry.count, 0),
+    disabled: clearing || (!updates.length && !digests.some((entry) => entry.canAck)),
+    clear: () => {
+      setClearing(true);
+      void clearUpdates(updates).finally(() => setClearing(false));
+    },
+  };
+}
+
+function UpdateList(props: {
+  readonly updates: ReadonlyArray<EnvironmentThreadShell>;
+  readonly onOpen: OpenThread;
+}) {
+  const gt = useGT();
+  const [page, setPage] = useState(0);
+  const digests = useAtomValue(pendingDigestsAtom);
+  const select = useAtomSet(selectedDigestAtom);
+  const pages = Math.max(1, Math.ceil(props.updates.length / PAGE_SIZE));
+  const current = Math.min(page, pages - 1);
+  return (
+    <View className="px-4">
+      {digests.map((entry) => (
+        <Pressable
+          key={entry.key}
+          accessibilityRole="button"
+          className="min-h-14 flex-row items-center gap-2 border-t border-border py-2 active:opacity-70"
+          onPress={() => select(entry.key)}
+        >
+          <Text textRole="footnote" className="flex-1 font-t3-medium">
+            {gt`Ready for review`} · {entry.count}
+          </Text>
+          <SymbolView name="chevron.right" size={14} tintColorClassName="accent-icon-muted" />
+        </Pressable>
+      ))}
+      {props.updates.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE).map((thread) => (
+        <Pressable
+          key={scopedThreadKey(thread.environmentId, thread.id)}
+          accessibilityRole="button"
+          className="min-h-14 flex-row items-center gap-2 border-t border-border py-2 active:opacity-70"
+          onPress={() => props.onOpen(thread)}
+        >
+          <SymbolView
+            name={
+              thread.latestRun?.status === "failed" ? "exclamationmark.circle" : "checkmark.circle"
+            }
+            size={16}
+            tintColorClassName={
+              thread.latestRun?.status === "failed"
+                ? "accent-danger-foreground"
+                : "accent-update-foreground"
+            }
+          />
+          <View className="min-w-0 flex-1">
+            <Text textRole="footnote" numberOfLines={2} className="font-t3-medium">
+              {thread.title}
+            </Text>
+            <Text textRole="caption" className="text-foreground-muted">
+              {thread.latestRun?.status === "failed" ? gt`Failed` : gt`Finished`}
+            </Text>
+          </View>
+          <SymbolView name="chevron.right" size={14} tintColorClassName="accent-icon-muted" />
+        </Pressable>
+      ))}
+      {pages > 1 ? (
+        <Pressable
+          accessibilityRole="button"
+          className="min-h-11 items-center justify-center active:opacity-70"
+          onPress={() => setPage((current + 1) % pages)}
+        >
+          <Text textRole="label" className="font-t3-medium text-primary-text">
+            {current === pages - 1 ? gt`First updates` : gt`More updates`}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+function ClearUpdates(props: {
+  readonly label: string;
+  readonly state: ReturnType<typeof useUpdates>;
+  readonly quiet?: boolean;
+}) {
+  const gt = useGT();
+  const { clear, clearing, digests, disabled } = props.state;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={gt`Clear all, ${{ label: props.label }}`}
+      accessibilityHint={
+        digests.some((entry) => entry.canAck)
+          ? gt`Mark all reviewed`
+          : gt`Marks every thread in this list as read.`
+      }
+      accessibilityState={{ disabled, busy: clearing }}
+      disabled={disabled}
+      className="min-h-11 min-w-11 flex-row items-center justify-end gap-1.5 active:opacity-70"
+      onPress={clear}
+    >
+      {props.quiet ? null : (
+        <SymbolView name="checkmark" size={14} tintColorClassName="accent-primary-text" />
+      )}
+      <Text textRole="label" className="font-t3-medium text-primary-text">
+        {gt`Clear all`}
+      </Text>
+    </Pressable>
+  );
+}
+
+/** The phone's quiet line under the threads. A tap on its text lists the updates below it. */
+export function UpdatesLine(props: {
+  readonly updates: ReadonlyArray<EnvironmentThreadShell>;
+  readonly onOpen: OpenThread;
+  /** The line ends the list, so the host scrolls the opened updates into view. */
+  readonly onExpanded?: () => void;
+}) {
+  const gt = useGT();
+  const state = useUpdates(props.updates);
+  const [expanded, setExpanded] = useState(false);
+  const { count } = state;
+  if (!count) return null;
+  const label = gt`${plural({ count }, { one: part`${{ count }} finished thread`, other: part`${{ count }} finished threads` })}`;
+  return (
+    <View className="pb-2">
+      <View className="flex-row items-center justify-between gap-3 px-5">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          accessibilityHint={expanded ? gt`Hides the updates.` : gt`Shows the updates.`}
+          accessibilityState={{ expanded }}
+          className="min-h-11 min-w-0 flex-1 flex-row items-center gap-1.5 active:opacity-70"
+          onPress={() => {
+            setExpanded(!expanded);
+            if (!expanded) props.onExpanded?.();
+          }}
+        >
+          <Text textRole="label" className="shrink text-foreground-muted">
+            {label}
+          </Text>
+          <SymbolView
+            name={expanded ? "chevron.up" : "chevron.down"}
+            size={12}
+            tintColorClassName="accent-foreground-muted"
+          />
+        </Pressable>
+        <ClearUpdates label={label} state={state} quiet />
+      </View>
+      {expanded ? (
+        <View className="mx-5 overflow-hidden rounded-xl bg-card">
+          <UpdateList updates={props.updates} onOpen={props.onOpen} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 export function UpdateDigest(props: {
   readonly updates: ReadonlyArray<EnvironmentThreadShell>;
   readonly onOpen: OpenThread;
 }) {
   const gt = useGT();
-  const clearUpdates = useClearAwayUpdates();
+  const state = useUpdates(props.updates);
   const [expanded, setExpanded] = useState(false);
-  const [page, setPage] = useState(0);
-  const [clearing, setClearing] = useState(false);
-  const digests = useAtomValue(pendingDigestsAtom);
-  const select = useAtomSet(selectedDigestAtom);
-  const count = props.updates.length + digests.reduce((sum, entry) => sum + entry.count, 0);
+  const { count } = state;
   if (!count) return null;
-  const disabled = clearing || (!props.updates.length && !digests.some((entry) => entry.canAck));
-  const pages = Math.max(1, Math.ceil(props.updates.length / PAGE_SIZE));
-  const current = Math.min(page, pages - 1);
   const label = gt`${plural({ count }, { one: part`${{ count }} update`, other: part`${{ count }} updates` })}`;
   return (
     <View className="mb-2 overflow-hidden rounded-xl border border-border bg-card">
@@ -133,10 +290,7 @@ export function UpdateDigest(props: {
         accessibilityLabel={gt`While you were away, ${{ label }}`}
         accessibilityState={{ expanded }}
         className="min-h-24 justify-center overflow-hidden bg-user-bubble px-4 py-3 active:opacity-70"
-        onPress={() => {
-          setExpanded(!expanded);
-          setPage(0);
-        }}
+        onPress={() => setExpanded(!expanded)}
       >
         <Image
           source={require("../../../assets/workspace/dispatch.png")}
@@ -167,87 +321,9 @@ export function UpdateDigest(props: {
           </View>
         </View>
       </Pressable>
-      {expanded ? (
-        <View className="px-4">
-          {digests.map((entry) => (
-            <Pressable
-              key={entry.key}
-              accessibilityRole="button"
-              className="min-h-14 flex-row items-center gap-2 border-t border-border py-2 active:opacity-70"
-              onPress={() => select(entry.key)}
-            >
-              <Text textRole="footnote" className="flex-1 font-t3-medium">
-                {gt`Ready for review`} · {entry.count}
-              </Text>
-              <SymbolView name="chevron.right" size={14} tintColorClassName="accent-icon-muted" />
-            </Pressable>
-          ))}
-          {props.updates.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE).map((thread) => (
-            <Pressable
-              key={scopedThreadKey(thread.environmentId, thread.id)}
-              accessibilityRole="button"
-              className="min-h-14 flex-row items-center gap-2 border-t border-border py-2 active:opacity-70"
-              onPress={() => props.onOpen(thread)}
-            >
-              <SymbolView
-                name={
-                  thread.latestRun?.status === "failed"
-                    ? "exclamationmark.circle"
-                    : "checkmark.circle"
-                }
-                size={16}
-                tintColorClassName={
-                  thread.latestRun?.status === "failed"
-                    ? "accent-danger-foreground"
-                    : "accent-update-foreground"
-                }
-              />
-              <View className="min-w-0 flex-1">
-                <Text textRole="footnote" numberOfLines={2} className="font-t3-medium">
-                  {thread.title}
-                </Text>
-                <Text textRole="caption" className="text-foreground-muted">
-                  {thread.latestRun?.status === "failed" ? gt`Failed` : gt`Finished`}
-                </Text>
-              </View>
-              <SymbolView name="chevron.right" size={14} tintColorClassName="accent-icon-muted" />
-            </Pressable>
-          ))}
-          {pages > 1 ? (
-            <Pressable
-              accessibilityRole="button"
-              className="min-h-11 items-center justify-center active:opacity-70"
-              onPress={() => setPage((current + 1) % pages)}
-            >
-              <Text textRole="label" className="font-t3-medium text-primary-text">
-                {current === pages - 1 ? gt`First updates` : gt`More updates`}
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
+      {expanded ? <UpdateList updates={props.updates} onOpen={props.onOpen} /> : null}
       <View className="flex-row justify-end border-t border-border px-4">
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={gt`Clear all, ${{ label }}`}
-          accessibilityHint={
-            digests.some((entry) => entry.canAck)
-              ? gt`Mark all reviewed`
-              : gt`Marks every thread in this list as read.`
-          }
-          accessibilityState={{ disabled, busy: clearing }}
-          disabled={disabled}
-          className="min-h-11 flex-row items-center gap-1.5 active:opacity-70"
-          onPress={() => {
-            setClearing(true);
-            void clearUpdates(props.updates).finally(() => setClearing(false));
-          }}
-        >
-          <SymbolView name="checkmark" size={14} tintColorClassName="accent-primary-text" />
-          <Text textRole="label" className="font-t3-medium text-primary-text">
-            {gt`Clear all`}
-          </Text>
-        </Pressable>
+        <ClearUpdates label={label} state={state} />
       </View>
     </View>
   );
@@ -267,7 +343,9 @@ export function Dispatch(props: {
           onOpen={props.onOpen}
         />
       ) : null}
-      <UpdateDigest updates={props.summary.updates} onOpen={props.onOpen} />
+      {props.compact ? (
+        <UpdateDigest updates={props.summary.updates} onOpen={props.onOpen} />
+      ) : null}
     </>
   );
 }

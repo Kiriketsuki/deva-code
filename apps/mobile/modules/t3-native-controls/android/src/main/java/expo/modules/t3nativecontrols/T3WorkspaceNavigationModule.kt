@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -22,6 +23,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -84,6 +87,13 @@ class T3WorkspaceNavigationModule : Module() {
       }
       Prop("selectedTab") { view: T3WorkspaceNavigationView, value: String ->
         view.selectedTab = value
+      }
+      Prop("badge") { view: T3WorkspaceNavigationView, value: Map<String, String> ->
+        view.badge = value
+      }
+      Prop("badgeColor") { view: T3WorkspaceNavigationView, value: Int -> view.badgeColor = value }
+      Prop("badgeContentColor") { view: T3WorkspaceNavigationView, value: Int ->
+        view.badgeContentColor = value
       }
       Prop("floating") { view: T3WorkspaceNavigationView, value: Boolean ->
         view.floating = value
@@ -158,6 +168,9 @@ class T3WorkspaceNavigationView(
   var unselectedColor by mutableStateOf(0)
   var actionColor by mutableStateOf(0)
   var actionContentColor by mutableStateOf(0)
+  var badge by mutableStateOf(emptyMap<String, String>())
+  var badgeColor by mutableStateOf(0)
+  var badgeContentColor by mutableStateOf(0)
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
     // Fabric measures the replacement bar before attaching it on a fold.
@@ -219,9 +232,15 @@ class T3WorkspaceNavigationView(
           tabs.forEachIndexed { index, tab ->
             Row(Modifier.weight(weights[index])) {
               NavigationBarItem(
+                // The bar silences an icon beside a label, so the item itself says the badge.
+                modifier = if (hasBadge(tab)) {
+                  Modifier.semantics { contentDescription = spokenTitle(tab, tabTitle(tab)) }
+                } else {
+                  Modifier
+                },
                 selected = selectedTab == tab,
                 onClick = { onTabSelected(mapOf("tab" to tab)) },
-                icon = { Icon(tabIconPainter(tab), contentDescription = null) },
+                icon = { badged(tab) { Icon(tabIconPainter(tab), contentDescription = null) } },
                 label = { Text(tabTitle(tab), fontSize = (12 * textScale).sp) },
                 colors = NavigationBarItemDefaults.colors(
                   selectedIconColor = Color(selectedColor),
@@ -310,17 +329,19 @@ class T3WorkspaceNavigationView(
                 role = Role.Tab,
                 onClick = { onTabSelected(mapOf("tab" to tab)) },
               )
-              .semantics { contentDescription = expandedTabTitle(tab) }
+              .semantics { contentDescription = spokenTitle(tab, expandedTabTitle(tab)) }
               .padding(4.dp)
               .background(if (selected) Color(indicatorColor) else Color.Transparent, CircleShape),
             contentAlignment = Alignment.Center,
           ) {
-            Icon(
-              tabIconPainter(tab),
-              contentDescription = null,
-              modifier = Modifier.size((24 * textScale).dp),
-              tint = tint,
-            )
+            badged(tab) {
+              Icon(
+                tabIconPainter(tab),
+                contentDescription = null,
+                modifier = Modifier.size((24 * textScale).dp),
+                tint = tint,
+              )
+            }
           }
         }
       }
@@ -463,13 +484,13 @@ class T3WorkspaceNavigationView(
         .clip(CircleShape)
         .background(if (selected) Color(indicatorColor) else Color.Transparent)
         .selectable(selected = selected, role = Role.Tab, onClick = onClick)
-        .semantics { contentDescription = title },
+        .semantics { contentDescription = spokenTitle(tab, title) },
     ) {
       Row(
         Modifier.fillMaxHeight().padding(start = (ITEM_HEIGHT - ICON_SIZE) / 2).clipToBounds(),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Icon(tabIconPainter(tab), contentDescription = null, tint = tint)
+        badged(tab) { Icon(tabIconPainter(tab), contentDescription = null, tint = tint) }
         Text(
           title,
           Modifier.padding(start = 12.dp).alpha(labelAlpha(fraction)).clearAndSetSemantics {},
@@ -481,6 +502,46 @@ class T3WorkspaceNavigationView(
         )
       }
     }
+  }
+
+  private fun hasBadge(tab: String) = badge["tab"] == tab
+
+  private fun spokenTitle(tab: String, title: String) =
+    if (hasBadge(tab)) "$title, ${badge["label"]}" else title
+
+  /**
+   * The badge lies over the icon and takes no width, so it never moves a label. Its text keeps
+   * one size at every font scale, because a larger badge hides the icon. The round cells of the
+   * floating tabs and the rail would cut a text, so they show a dot.
+   */
+  @Composable
+  private fun badged(tab: String, icon: @Composable () -> Unit) {
+    if (!hasBadge(tab)) {
+      icon()
+      return
+    }
+    BadgedBox(
+      badge = {
+        if (rail || floating) {
+          Badge(containerColor = Color(badgeColor))
+        } else {
+          Badge(
+            modifier = Modifier.offset(x = BADGE_SHIFT),
+            containerColor = Color(badgeColor),
+            contentColor = Color(badgeContentColor),
+          ) {
+            Text(
+              badge["text"].orEmpty(),
+              Modifier.clearAndSetSemantics {},
+              fontSize = with(LocalDensity.current) { BADGE_TEXT.toSp() },
+              lineHeight = with(LocalDensity.current) { BADGE_LINE.toSp() },
+              maxLines = 1,
+              softWrap = false,
+            )
+          }
+        }
+      },
+    ) { icon() }
   }
 
   private fun tabTitle(tab: String) = tabTitles[tab] ?: when (tab) {
@@ -521,6 +582,11 @@ class T3WorkspaceNavigationView(
     val BAR_GAP = 8.dp
     val BAR_INSET = 8.dp
     const val DISABLED_ALPHA = 0.4f
+
+    // Material lays a text badge over half of the icon. The shift leaves the icon readable.
+    val BADGE_SHIFT = 6.dp
+    val BADGE_TEXT = 10.dp
+    val BADGE_LINE = 14.dp
 
     // Labels fade in over the second half of the widening, once there is room for them, and
     // fade out over the first half of the narrowing, before the surface clips them.

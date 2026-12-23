@@ -69,6 +69,7 @@ import {
   useMessages,
   plural,
   part,
+  select,
   type Msg,
 } from "gt-react-native";
 import {
@@ -170,6 +171,11 @@ import {
 } from "./threadList";
 import { ThreadDelegatedTasksPill } from "./thread-list-delegated-tasks";
 import { QueuedMessageIcon } from "./queued-message-icon";
+import { phoneRowStatusLook, threadRowActivityLabel } from "./phone-thread-row";
+import {
+  resolveThreadRowActivity,
+  resolveThreadRowState,
+} from "@deva/client-runtime/state/thread-row-state";
 import { shouldFadeThreadRow } from "./thread-row-emphasis";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
 import {
@@ -178,9 +184,11 @@ import {
   useThreadHostPressureNote,
 } from "./ThreadHostPressureIcon";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
+import { changeRequestTermKind } from "../../lib/changeRequestTerm";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
 import {
+  isDefaultMobileRowLayout,
   resolveSidebarRowLines,
   type SidebarRowLayout,
   type SidebarRowToken,
@@ -486,6 +494,8 @@ type ThreadListShelfHeaderProps = {
 };
 
 const TRIAGE_MENU_ACTION_IDS = new Set(["select", "settle", "snooze", "unsettle", "unsnooze"]);
+/** These only show something, so a connection that may change nothing keeps them. */
+const VIEW_MENU_ACTION_IDS = new Set(["open-pull-requests", "toggle-tasks"]);
 
 const SHELF_COPY = {
   working: {
@@ -1198,6 +1208,33 @@ function ThreadCoordinationBadge(props: {
   );
 }
 
+function SnoozeWakeLabel(props: { readonly label: string; readonly selected: boolean }) {
+  return (
+    <View className="flex-row items-center gap-1">
+      <SymbolView
+        name="alarm"
+        size={12}
+        tintColorClassName={
+          props.selected
+            ? selectedThreadRowColors.mutedIconTintClassName
+            : "accent-adaptive-sky-600-400"
+        }
+        type="monochrome"
+      />
+      <Text
+        className={cn(
+          "font-mono text-sm tabular-nums",
+          props.selected
+            ? selectedThreadRowColors.mutedForegroundClassName
+            : "text-adaptive-sky-600-400",
+        )}
+      >
+        {props.label}
+      </Text>
+    </View>
+  );
+}
+
 export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly outline?: ThreadGroupRow | undefined;
   /** The last row under its group's heading: the connector ends here. */
@@ -1283,6 +1320,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly simultaneousSwipeGesture?: ComponentProps<typeof ThreadSwipeable>["simultaneousWith"];
   /** A sample row in the layout editor: no swipe actions, context menu, or live lookups. */
   readonly preview?: boolean;
+  /** One status at the right and the rest on line two: every row outside the tablet sidebar. */
+  readonly oneStatus?: boolean;
 }) {
   const { width: windowWidth } = useWindowDimensions();
   const metrics = useThreadRowMetrics();
@@ -1349,8 +1388,15 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
 
   const theme = useUniwindTheme();
   const sidebarPane = props.pane === "sidebar";
+  const phoneRow = props.oneStatus ?? !sidebarPane;
+  const phoneDefault = useMemo(
+    () => phoneRow && isDefaultMobileRowLayout(rowLayout, "phone"),
+    [phoneRow, rowLayout],
+  );
   const selected = props.selected === true;
   const grouped = props.outline !== undefined;
+  // A folder's one-line row has no room for line two, so the phone draws it as a card.
+  const cardRow = variant === "card" || grouped || (phoneDefault && inFolder);
   const rowAppearance = getThreadListRowAppearance(theme, sidebarPane, selected);
 
   const swipeContainerStyle =
@@ -1401,7 +1447,16 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     isActive: false,
     isSelected: selected,
   });
-  const fadeCard = shouldFadeThreadRow({ status, selected });
+  const busy = shouldFadeThreadRow({ status, selected });
+  // The sidebar fades a busy row. The phone gives its texts a quieter color instead, which stays
+  // readable, and full contrast on the background of a multi-selected row.
+  const fadeCard = busy && !phoneRow;
+  const busyTone =
+    busy && phoneRow
+      ? multiSelected
+        ? { text: "text-foreground", icon: "accent-foreground" }
+        : { text: "text-foreground-busy", icon: "accent-foreground-busy" }
+      : null;
   const livePendingSync = useAtomValue(
     threadEnvironment.pendingSyncAtom(thread.environmentId),
     (threads) => threads.has(thread.id),
@@ -1447,11 +1502,24 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   );
   const questionLabel =
     questionCount && !props.preview ? gt`Needs you · ${{ count: questionCount }}` : null;
+  const rowState = phoneRow
+    ? resolveThreadRowState({
+        status: ownStatus,
+        openQuestionCount: props.preview ? 0 : questionCount,
+        pendingSync,
+        snoozed: snoozedRow && snoozeWakeLabelText !== undefined,
+        unread: ownStatus === "ready" && threadHasUnseenCompletion(thread) && !syncing,
+        woke: showsWoke,
+      })
+    : null;
+  const activityLabel = phoneRow
+    ? threadRowActivityLabel(resolveThreadRowActivity(coordination, ownStatus), gt)
+    : null;
   const baseAccessibilityLabel = threadListRowAccessibilityLabel(
     {
       title: thread.title,
       variant,
-      woke: !pendingSync && showsWoke,
+      woke: phoneRow ? rowState?.kind === "woke" : !pendingSync && showsWoke,
       statusLabel: pendingSync ? undefined : (statusLabel?.label ?? undefined),
       timeLabel,
       snoozeWakeLabel: snoozedRow && !pendingSync ? snoozeWakeLabelText : undefined,
@@ -1467,6 +1535,18 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     coordinationBadgeLabel,
     breakdown,
     hostPressure?.title ?? null,
+    // The phone row leaves these out, or shows them only as a status that another one can replace.
+    ...(phoneRow
+      ? [
+          coordinationBadgeLabel === null ? activityLabel : null,
+          showsWoke && rowState?.kind !== "woke"
+            ? gt({ context: "thread came back from snooze" })`Woke`
+            : null,
+          snoozedRow && variant !== "slim" ? snoozeWakeLabelText : null,
+          showPinIndicator ? gt({ context: "thread state, pinned to the top" })`Pinned` : null,
+          pr?.accessibilityLabel ?? null,
+        ]
+      : []),
   ]
     .filter(Boolean)
     .join(", ");
@@ -1752,6 +1832,56 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       ...(grouped ? [{ id: "group:remove", title: gt`Remove from group`, image: "minus" }] : []),
     ];
   }, [gt, props.canGroupThreads, props.threadGroups, thread.group]);
+  // The phone row has no pull request badge and no task count to tap, so its menu holds both.
+  const showsPullRequestAction = phoneRow && pr !== null;
+  const opensPullRequestList = pr !== null && resolveThreadPrBadgeAction(pr, m).kind === "list";
+  const pullRequestTerm = pr === null ? "pr" : changeRequestTermKind(pr.changeRequest);
+  const viewMenuItems = useMemo<MenuAction[]>(
+    () => [
+      ...(showsPullRequestAction
+        ? [
+            {
+              id: "open-pull-requests",
+              title: opensPullRequestList
+                ? gt`${select(
+                    { term: pullRequestTerm },
+                    {
+                      mr: "Open merge requests",
+                      cr: "Open change requests",
+                      other: "Open pull requests",
+                    },
+                  )}`
+                : gt`${select(
+                    { term: pullRequestTerm },
+                    {
+                      mr: "Open merge request",
+                      cr: "Open change request",
+                      other: "Open pull request",
+                    },
+                  )}`,
+              image: PullRequestGlyph.pullRequest,
+            },
+          ]
+        : []),
+      ...(phoneRow && toggleDelegatedTasksLabel !== null
+        ? [
+            {
+              id: "toggle-tasks",
+              title: toggleDelegatedTasksLabel,
+              image: "list.bullet.indent",
+            },
+          ]
+        : []),
+    ],
+    [
+      gt,
+      opensPullRequestList,
+      phoneRow,
+      pullRequestTerm,
+      showsPullRequestAction,
+      toggleDelegatedTasksLabel,
+    ],
+  );
   const canMarkUnread = canMarkThreadUnread(thread);
   const secondaryMetaItems = useMemo<MenuAction[]>(
     () => [
@@ -1774,6 +1904,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       title: m(action.title),
     });
     const quickTail: MenuAction[] = [
+      ...viewMenuItems,
       ...(onStartMultiSelect
         ? [
             {
@@ -1937,6 +2068,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     props.settlementSupported,
     reorderMenuItems,
     secondaryMetaItems,
+    viewMenuItems,
     snoozePresetActions,
     snoozedRow,
     gt,
@@ -1955,6 +2087,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         onStartMultiSelect?.(thread);
         return;
       }
+      if (nativeEvent.event === "open-pull-requests") handleOpenPullRequests();
+      if (nativeEvent.event === "toggle-tasks") handleToggleDelegatedTasks();
       if (nativeEvent.event === "new-thread-on-branch") onNewThreadOnBranch(thread);
       if (nativeEvent.event === "group:new") addThreadToNewGroup(thread, m);
       if (nativeEvent.event === "group:remove") removeThreadFromGroup(thread, m);
@@ -2041,6 +2175,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       onStartMultiSelect,
       thread,
       navigation,
+      handleOpenPullRequests,
+      handleToggleDelegatedTasks,
       handleArchive,
       handleDelete,
       handleRegenerateTitle,
@@ -2181,7 +2317,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     ? selectedThreadRowColors.foregroundClassName
     : muteTitle
       ? rowAppearance.mutedForegroundClassName
-      : rowAppearance.foregroundClassName;
+      : (busyTone?.text ?? rowAppearance.foregroundClassName);
   const rowItemContent: ThreadRowItemContent = {
     environmentId: thread.environmentId,
     title: thread.title,
@@ -2190,7 +2326,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       "text-base",
       !recede && "font-t3-medium",
       titleColor,
-      isRegeneratingTitle && "opacity-55",
+      isRegeneratingTitle && !busyTone && "opacity-55",
     ),
     project: props.project,
     projectIconFallbacks,
@@ -2222,14 +2358,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     tone: {
       text: selected
         ? selectedThreadRowColors.mutedForegroundClassName
-        : rowAppearance.tertiaryForegroundClassName,
+        : (busyTone?.text ?? rowAppearance.tertiaryForegroundClassName),
       icon: selected
         ? selectedThreadRowColors.mutedIconTintClassName
-        : rowAppearance.tertiaryIconTintClassName,
+        : (busyTone?.icon ?? rowAppearance.tertiaryIconTintClassName),
       mutedIcon: rowAppearance.mutedIconTintClassName,
       time: selected
         ? selectedThreadRowColors.foregroundClassName
-        : rowAppearance.tertiaryForegroundClassName,
+        : (busyTone?.text ?? rowAppearance.tertiaryForegroundClassName),
       providerSurfaceColor: rowAppearance.providerIconSurfaceColor,
     },
   };
@@ -2259,15 +2395,70 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         onToggle={() => onToggleDelegatedTasks(`${thread.environmentId}:${thread.id}`)}
       />
     ) : null;
-  const hasTopTrailing = Boolean(
-    questionBadge ||
-    coordinationBadge ||
-    delegatedTasksPill ||
-    props.hasQueuedMessages ||
-    showPinIndicator ||
-    hostPressure,
-  );
-  const statusNode = pendingSync ? (
+  const pinIndicator = showPinIndicator ? (
+    <SymbolView
+      name="pin"
+      size={11}
+      tintColorClassName={
+        selected
+          ? selectedThreadRowColors.mutedIconTintClassName
+          : rowAppearance.mutedIconTintClassName
+      }
+      type="monochrome"
+    />
+  ) : null;
+  const hostPressureIcon = hostPressure ? (
+    <ThreadHostPressureIcon
+      note={hostPressure}
+      tintColorClassName={
+        selected ? selectedThreadRowColors.iconTintClassName : "accent-warning-foreground"
+      }
+    />
+  ) : null;
+  const hasTopTrailing =
+    !phoneRow &&
+    Boolean(
+      questionBadge ||
+      coordinationBadge ||
+      delegatedTasksPill ||
+      props.hasQueuedMessages ||
+      pinIndicator ||
+      hostPressureIcon,
+    );
+  const workingStartedAt =
+    status === "preparing" || status === "working" ? resolveThreadWorkingStartedAt(thread) : null;
+  const phoneLook =
+    rowState === null
+      ? undefined
+      : phoneRowStatusLook(rowState, statusEntry ?? undefined, workingStartedAt !== null);
+  const phoneStatusNode =
+    rowState?.kind === "pending" ? (
+      <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
+    ) : rowState?.kind === "snoozed" ? (
+      <SnoozeWakeLabel label={snoozeWakeLabelText ?? ""} selected={selected} />
+    ) : rowState?.kind === "woke" ? (
+      <ThreadRowStatus
+        environmentId={thread.environmentId}
+        selected={selected}
+        value={{ kind: "woke", onDismiss: handleAcknowledgeWoke }}
+      />
+    ) : phoneLook ? (
+      <ThreadRowStatus
+        environmentId={thread.environmentId}
+        selected={selected}
+        value={{
+          kind: "run",
+          label:
+            busyTone && multiSelected
+              ? { ...phoneLook, className: busyTone.text, iconTintClassName: busyTone.icon }
+              : phoneLook,
+          timerStartedAt: rowState?.kind === "working" ? workingStartedAt : null,
+        }}
+      />
+    ) : null;
+  const statusNode = phoneRow ? (
+    phoneStatusNode
+  ) : pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
   ) : showsWoke ? (
     <ThreadRowStatus
@@ -2307,7 +2498,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       importantForAccessibility="no-hide-descendants"
       className="justify-center"
       style={
-        variant === "card" && !replacesProjectIcon ? { height: metrics.titleLineHeight } : undefined
+        (variant === "card" || (phoneDefault && inFolder)) && !replacesProjectIcon
+          ? { height: metrics.titleLineHeight }
+          : undefined
       }
     >
       <View
@@ -2338,7 +2531,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const cardContent = (
     <ThreadRowLines
       content={rowItemContent}
-      layout={props.outline?.differences.layout ?? rowLayout}
+      // A grouped row shows what differs in its group, but the phone's own row is the same everywhere.
+      layout={phoneDefault ? rowLayout : (props.outline?.differences.layout ?? rowLayout)}
+      hidesTime={phoneRow}
+      detail={
+        phoneRow && (activityLabel !== null || hostPressureIcon !== null)
+          ? { text: activityLabel, trailing: hostPressureIcon }
+          : null
+      }
       projectIconReplacement={replacesProjectIcon ? selectionCheckbox : undefined}
       error={
         showsError
@@ -2359,26 +2559,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             {coordinationBadge}
             {delegatedTasksPill}
             {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
-            {showPinIndicator ? (
-              <SymbolView
-                name="pin"
-                size={11}
-                tintColorClassName={
-                  selected
-                    ? selectedThreadRowColors.mutedIconTintClassName
-                    : rowAppearance.mutedIconTintClassName
-                }
-                type="monochrome"
-              />
-            ) : null}
-            {hostPressure ? (
-              <ThreadHostPressureIcon
-                note={hostPressure}
-                tintColorClassName={
-                  selected ? selectedThreadRowColors.iconTintClassName : "accent-warning-foreground"
-                }
-              />
-            ) : null}
+            {pinIndicator}
+            {hostPressureIcon}
           </>
         ) : undefined
       }
@@ -2407,7 +2589,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     <View>
       <View className="pl-2" style={{ marginLeft: metrics.projectIconSize }}>
         {dimmedCardContent}
-        {snoozedRow && snoozeWakeLabelText ? (
+        {!phoneRow && snoozedRow && snoozeWakeLabelText ? (
           <Text className={cn("text-xs", rowItemContent.tone.text)}>{snoozeWakeLabelText}</Text>
         ) : null}
       </View>
@@ -2454,6 +2636,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     ],
   );
 
+  // A settled row keeps its time, unless something in it needs a word.
+  const showsSlimPhoneStatus = inFolder || (rowState !== null && rowState.kind !== "done");
   const selectionHint = multiSelected ? gt`Deselects this thread.` : gt`Selects this thread.`;
   const rowBackgroundClassName = rowAppearance.className;
   const cardStyle =
@@ -2487,14 +2671,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     },
   });
   const rowContent = (close: () => void) =>
-    variant === "card" || props.outline ? (
+    cardRow ? (
       <RowPressable
         key={`${thread.environmentId}:${thread.id}`}
         interactionClassName={rowAppearance.interactionClassName}
         interactionOpacity={rowAppearance.interactionOpacity}
         className={cn(
           rowBackgroundClassName,
-          grouped && "min-h-[44px] justify-center android:min-h-[48px]",
+          (grouped || phoneRow) && "min-h-[44px] justify-center android:min-h-[48px]",
         )}
         accessibilityHint={
           selectionMode ? selectionHint : props.preview ? undefined : swipeAccessibilityHint
@@ -2534,10 +2718,19 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           selectableCardContent
         ) : (
           <View>
-            <View className={THREAD_LIST_ROW_CONTENT_CLASS_NAME}>{selectableCardContent}</View>
+            <View
+              className={
+                inFolder && !grouped
+                  ? cn("py-1.5", THREAD_LIST_FOLDER_ROW_CONTENT_CLASS_NAME)
+                  : THREAD_LIST_ROW_CONTENT_CLASS_NAME
+              }
+            >
+              {selectableCardContent}
+            </View>
             {THREAD_LIST_ROW_DIVIDERS &&
             props.showTrailingDivider !== false &&
-            (!grouped || props.groupEnd) ? (
+            (!grouped || props.groupEnd) &&
+            (grouped || !inFolder) ? (
               <View className="ml-5 h-px bg-border-subtle" />
             ) : null}
           </View>
@@ -2613,7 +2806,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
                 "text-base",
                 inFolder && !recede && "font-t3-medium",
                 inFolder || selected ? titleColor : rowAppearance.mutedForegroundClassName,
-                (isRegeneratingTitle || (inFolder && fadeCard)) && "opacity-55",
+                ((isRegeneratingTitle && !busyTone) || (inFolder && fadeCard)) && "opacity-55",
               )}
               numberOfLines={1}
             >
@@ -2633,6 +2826,11 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
                 {providerNameLabel}
               </Text>
             ) : null}
+            {activityLabel !== null ? (
+              <Text className={cn("text-xs", rowItemContent.tone.text)} numberOfLines={1}>
+                {activityLabel}
+              </Text>
+            ) : null}
             {props.searchMatch ? (
               <ThreadSearchMatchExcerpt
                 sidebar={sidebarPane}
@@ -2642,63 +2840,28 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
               />
             ) : null}
           </View>
-          {questionBadge}
-          {coordinationBadge}
-          {delegatedTasksPill}
-          {showPinIndicator ? (
-            <SymbolView
-              name="pin"
-              size={11}
-              tintColorClassName={
-                selected
-                  ? selectedThreadRowColors.mutedIconTintClassName
-                  : rowAppearance.mutedIconTintClassName
-              }
-              type="monochrome"
-            />
-          ) : null}
-          {hostPressure ? (
-            <ThreadHostPressureIcon
-              note={hostPressure}
-              tintColorClassName={
-                selected ? selectedThreadRowColors.iconTintClassName : "accent-warning-foreground"
-              }
-            />
-          ) : null}
+          {phoneRow ? null : (
+            <>
+              {questionBadge}
+              {coordinationBadge}
+              {delegatedTasksPill}
+              {pinIndicator}
+            </>
+          )}
+          {hostPressureIcon}
           {showsSlimIssues
             ? threadRowItemNode({ id: "issues", form: null, key: "issues" }, rowItemContent, m)
             : null}
-          {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
-          {inFolder && statusNode ? (
+          {props.hasQueuedMessages && !phoneRow ? <QueuedMessageIcon selected={selected} /> : null}
+          {(phoneRow ? showsSlimPhoneStatus : inFolder) && statusNode ? (
             fadeCard ? (
               <View className="opacity-55">{statusNode}</View>
             ) : (
               statusNode
             )
           ) : !pendingSync && snoozedRow && snoozeWakeLabelText !== undefined ? (
-            <View className="flex-row items-center gap-1">
-              <SymbolView
-                name="alarm"
-                size={12}
-                tintColorClassName={
-                  selected
-                    ? selectedThreadRowColors.mutedIconTintClassName
-                    : "accent-adaptive-sky-600-400"
-                }
-                type="monochrome"
-              />
-              <Text
-                className={cn(
-                  "font-mono text-sm tabular-nums",
-                  selected
-                    ? selectedThreadRowColors.mutedForegroundClassName
-                    : "text-adaptive-sky-600-400",
-                )}
-              >
-                {snoozeWakeLabelText}
-              </Text>
-            </View>
-          ) : (
+            <SnoozeWakeLabel label={snoozeWakeLabelText} selected={selected} />
+          ) : phoneRow && inFolder ? null : (
             <Text
               className={cn(
                 inFolder ? "text-xs tabular-nums" : "font-mono text-sm tabular-nums",
@@ -2714,16 +2877,20 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       </RowPressable>
     );
 
-  if (props.preview || selectionMode || !canUseMenu)
+  if (props.preview || selectionMode || (!canUseMenu && viewMenuItems.length === 0))
     return <View style={swipeContainerStyle}>{rowContent(() => {})}</View>;
 
   const withMenu = (close: () => void) => (
     <Menu
       accessibilityLabel={rowAccessibilityLabel}
       actions={
-        triageOnly
-          ? menuActions.filter((action) => TRIAGE_MENU_ACTION_IDS.has(action.id ?? ""))
-          : menuActions
+        !canUseMenu
+          ? viewMenuItems
+          : triageOnly
+            ? menuActions.filter(
+                ({ id = "" }) => TRIAGE_MENU_ACTION_IDS.has(id) || VIEW_MENU_ACTION_IDS.has(id),
+              )
+            : menuActions
       }
       onPressAction={handleMenuAction}
       shouldOpenOnLongPress
@@ -2736,7 +2903,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       {customSnoozeOpen && (
         <CustomSnoozeSheet onClose={() => setCustomSnoozeOpen(false)} onSnooze={handleSnooze} />
       )}
-      {!primaryAction ? (
+      {!primaryAction || !canUseMenu ? (
         <View style={swipeContainerStyle}>{withMenu(() => {})}</View>
       ) : (
         <ThreadSwipeable
@@ -3085,6 +3252,10 @@ export function ThreadRowLines(props: {
   readonly projectIconReplacement?: ReactNode;
   /** A failed run's error, shown on the line under the title. */
   readonly error?: { readonly text: string; readonly className: string } | null;
+  /** Follows the machine on the line under the title. A failed run's error takes its place. */
+  readonly detail?: { readonly text: string | null; readonly trailing: ReactNode } | null;
+  /** The row shows a status or nothing where the time goes. */
+  readonly hidesTime?: boolean;
   /** The run status. It takes the Time item's place, or ends the top line when Time is hidden. */
   readonly status?: ReactNode;
   readonly topTrailing?: ReactNode;
@@ -3102,7 +3273,7 @@ export function ThreadRowLines(props: {
   const itemNode = (token: SidebarRowToken) => {
     if (nodes.has(token)) return nodes.get(token);
     const node =
-      token.id === "time" && status !== null
+      token.id === "time" && (status !== null || props.hidesTime)
         ? status
         : token.id === "projectIcon" &&
             props.projectIconReplacement !== undefined &&
@@ -3114,17 +3285,18 @@ export function ThreadRowLines(props: {
   };
   // A failed run's error takes the line under the title, as it always has, even when that line
   // would fold. It replaces the line's text items and keeps its badges.
-  const errorLine = props.error ? (titleLine === "bottom" ? "middle" : "bottom") : null;
+  const underTitle = titleLine === "bottom" ? "middle" : "bottom";
+  const detailLine = props.error || props.detail ? underTitle : null;
   const resolvedLines = resolveSidebarRowLines({
     lines: layout,
     titleLine,
-    keepLines: errorLine ? [...layout.keepLines, errorLine] : layout.keepLines,
+    keepLines: detailLine ? [...layout.keepLines, detailLine] : layout.keepLines,
     hasContent: (token) => itemNode(token) !== null,
   });
   // A line with no items still folds, so the error gets an empty one.
   const lines =
-    errorLine && resolvedLines[errorLine] === null
-      ? { ...resolvedLines, [errorLine]: [] }
+    detailLine && resolvedLines[detailLine] === null
+      ? { ...resolvedLines, [detailLine]: [] }
       : resolvedLines;
   // A time that ends the top line sits in the trailing slot. Agents from a folded line join
   // after it, so the slot reads the layout, not the resolved line.
@@ -3144,6 +3316,25 @@ export function ThreadRowLines(props: {
     .some((token) => token.id === "projectIcon" && content.project)
     ? metrics.projectIconSize + 8
     : 0;
+  const renderDetail = (tokens: ReadonlyArray<SidebarRowToken>) => {
+    if (!props.detail) return renderItems(tokens, false);
+    const { text, trailing } = props.detail;
+    const machine = tokens.findIndex((token) => token.id === "environment");
+    const followsMachine = machine >= 0 && itemNode(tokens[machine]!) !== null;
+    return (
+      <>
+        {renderItems(tokens.slice(0, machine + 1), false)}
+        {text !== null ? (
+          // The machine name gives way first, so large text does not cut the count.
+          <Text className={cn("max-w-[80%] shrink-0 text-xs", content.tone.text)} numberOfLines={1}>
+            {followsMachine ? `· ${text}` : text}
+          </Text>
+        ) : null}
+        {trailing}
+        {renderItems(tokens.slice(machine + 1), false)}
+      </>
+    );
+  };
   const renderItems = (tokens: ReadonlyArray<SidebarRowToken>, onTitleLine: boolean) =>
     tokens.map((token) => {
       const node = itemNode(token);
@@ -3190,7 +3381,7 @@ export function ThreadRowLines(props: {
                 paddingLeft: lineIndex > titleLineIndex ? titleTextInset : 0,
               }}
             >
-              {line === errorLine && props.error ? (
+              {line === detailLine && props.error ? (
                 <>
                   <Text className={cn("flex-1 text-xs", props.error.className)} numberOfLines={1}>
                     {props.error.text}
@@ -3199,7 +3390,10 @@ export function ThreadRowLines(props: {
                     shown.filter((token) => !isTextItem(token) && token.id !== "spacer"),
                     isTitleLine,
                   )}
+                  {props.detail?.trailing}
                 </>
+              ) : line === detailLine ? (
+                renderDetail(shown)
               ) : (
                 renderItems(shown, isTitleLine)
               )}

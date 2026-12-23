@@ -17,6 +17,8 @@ import {
 import { View, type NativeSyntheticEvent } from "react-native";
 import { Tabs, type TabSelectedEvent, type TabSelectionRejectedEvent } from "react-native-screens";
 
+import { quotaBadgeTab } from "./navigation-tab-order";
+import { useUsageBadge } from "./useUsageBadge";
 import { WorkspaceTabsContext, useWorkspaceTabs } from "./WorkspaceTabsContext";
 import type { NavigationTab } from "./navigation-tab-order";
 import {
@@ -179,6 +181,8 @@ export function WorkspaceNativeTabs(props: {
     workspaceUsesColumns(workspace.state.selectedTab, workspace.settingsOpen) &&
     !panes.primarySidebarVisible;
   const { colors } = useControlTheme();
+  const badge = useUsageBadge();
+  const badgeTab = quotaBadgeTab(primaryTabs);
   const selectedTab = workspace.state.selectedTab;
   const selectedSlot = workspace.settingsOpen ? -1 : primaryTabs.indexOf(selectedTab);
   const selectedScreenKey =
@@ -245,9 +249,15 @@ export function WorkspaceNativeTabs(props: {
                 key={slot}
                 screenKey={slot}
                 title=""
-                tabBarItemAccessibilityLabel={
-                  settings ? gt`Settings` : m(WORKSPACE_TAB_LABELS[tab])
+                badgeValue={
+                  badge && badgeTab === (settings ? "settings" : tab) ? badge.text : undefined
                 }
+                tabBarItemAccessibilityLabel={[
+                  settings ? gt`Settings` : m(WORKSPACE_TAB_LABELS[tab]),
+                  badge && badgeTab === (settings ? "settings" : tab) ? badge.label : null,
+                ]
+                  .filter(Boolean)
+                  .join(", ")}
                 ios={{
                   prewarmRequest: prewarmRequests.get(slot) ?? 0,
                   contentReady: mountedSlots.has(slot),

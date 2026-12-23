@@ -342,6 +342,19 @@ export function themeColorWithAlpha(color: string, alpha: number): string {
   return rgb ? `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${alpha})` : color;
 }
 
+/**
+ * The text of a row whose thread works: a little quieter than an idle row, and still readable.
+ * An opacity on the row cannot do both, because it fades each text below 4.5:1 in some theme.
+ * It also reads on the hover fill, except in a theme where that would make it louder than `idle`.
+ */
+export function busyForegroundColor(idle: string, surface: string, hover: string): string {
+  const quiet = flattenThemeColor(themeColorWithAlpha(idle, 0.85), surface);
+  const readable = themeColorWithContrast(quiet, [surface, flattenThemeColor(hover, surface)], 4.6);
+  return themeColorContrastRatio(readable, surface) < themeColorContrastRatio(idle, surface)
+    ? readable
+    : themeColorWithContrast(quiet, surface, 4.6);
+}
+
 export function createMobileThemeVariables(
   colors: ThemeColors,
   appearance: MobileThemeAppearance,
@@ -359,6 +372,7 @@ export function createMobileThemeVariables(
     c.secondary,
     groupedCard,
   ];
+  const mutedForeground = themeColorWithContrast(c.mutedForeground, textSurfaces);
   return {
     "--color-screen": c.canvas,
     "--color-sheet": withAlpha(c.chrome, 0.98),
@@ -387,7 +401,12 @@ export function createMobileThemeVariables(
     ),
     "--color-foreground": c.text,
     "--color-foreground-secondary": themeColorWithContrast(c.textMuted, textSurfaces),
-    "--color-foreground-muted": themeColorWithContrast(c.mutedForeground, textSurfaces),
+    "--color-foreground-muted": mutedForeground,
+    "--color-foreground-busy": busyForegroundColor(
+      mutedForeground,
+      c.canvas,
+      c.toolbarControlHover,
+    ),
     "--color-foreground-tertiary": c.secondaryLabel,
     "--color-border": c.border,
     "--color-focus": c.focus,

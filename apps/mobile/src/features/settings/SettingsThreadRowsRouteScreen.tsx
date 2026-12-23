@@ -9,18 +9,17 @@ import { SettingsRow } from "./components/SettingsRow";
 import { useAtomValue } from "@effect/atom-react";
 import { resolveThreadActivityTimestamp } from "@deva/client-runtime/state/thread-sort";
 import {
-  MOBILE_DEFAULT_STORED_LAYOUT,
   SIDEBAR_ROW_ITEMS,
   findSidebarRowToken,
   insertSidebarRowSpacer,
-  isDefaultSidebarRowLayout,
+  isDefaultMobileRowLayout,
   moveSidebarRowToken,
-  resolveSidebarRowLayout,
+  resolveMobileRowLayout,
   setSidebarRowLineKept,
   setSidebarRowTokenForm,
   sidebarRowItemForms,
   sidebarRowLayoutEditedAt,
-  storedSidebarRowLayout,
+  storedMobileRowLayout,
   withoutSidebarRowItem,
   type SidebarRowItemForm,
   type SidebarRowLayout,
@@ -57,6 +56,7 @@ import {
   type ThreadRowItemContent,
 } from "../threads/thread-list-items";
 import { resolveThreadProviderInstance } from "../threads/thread-provider-instance";
+import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { ThreadRowLayoutLanes } from "./ThreadRowLayoutLanes";
@@ -270,9 +270,12 @@ export function SettingsThreadRowsRouteScreen() {
       choices: THREAD_SWIPE_ACTIONS.filter((id) => id !== swipes.full),
     },
   ] as const;
-  const layout = resolveSidebarRowLayout(
+  const { layout: workspaceLayout } = useAdaptiveWorkspaceLayout();
+  // A split view shows its threads in the sidebar, so the editor works on the sidebar's row there.
+  const surface = workspaceLayout.usesSplitView ? "sidebar" : "phone";
+  const layout = resolveMobileRowLayout(
     AsyncResult.isSuccess(preferences) ? (preferences.value.threadRowLayout ?? {}) : {},
-    MOBILE_DEFAULT_STORED_LAYOUT,
+    surface,
   );
   // The thread list does not track terminals, so the preview leaves them out as the list does.
   const rowLayout = withoutSidebarRowItem(layout, "terminals");
@@ -280,11 +283,9 @@ export function SettingsThreadRowsRouteScreen() {
   const edit = (change: (current: SidebarRowLayout) => SidebarRowLayout) => {
     void save({
       transform: (current) => ({
-        threadRowLayout: storedSidebarRowLayout(
-          change(
-            resolveSidebarRowLayout(current.threadRowLayout ?? {}, MOBILE_DEFAULT_STORED_LAYOUT),
-          ),
-          MOBILE_DEFAULT_STORED_LAYOUT,
+        threadRowLayout: storedMobileRowLayout(
+          change(resolveMobileRowLayout(current.threadRowLayout ?? {}, surface)),
+          surface,
         ),
         threadRowLayoutSetAt: editedAt(current),
       }),
@@ -374,6 +375,7 @@ export function SettingsThreadRowsRouteScreen() {
                 <ThreadListRow
                   key={sample.thread.id}
                   preview
+                  oneStatus={surface === "phone"}
                   thread={sample.thread}
                   variant="card"
                   pinned={sample.pinned}
@@ -489,7 +491,7 @@ export function SettingsThreadRowsRouteScreen() {
             label={gt`Reset to default`}
             tone="text"
             fullWidth
-            disabled={!ready || isDefaultSidebarRowLayout(layout, MOBILE_DEFAULT_STORED_LAYOUT)}
+            disabled={!ready || isDefaultMobileRowLayout(layout, surface)}
             onPress={() => {
               void save({
                 transform: (current) => ({

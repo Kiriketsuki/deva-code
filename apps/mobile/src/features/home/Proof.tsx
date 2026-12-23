@@ -148,7 +148,9 @@ export function Proof(props: {
   readonly onOpen: OpenThread;
 }) {
   const { fontScale } = useWindowDimensions();
-  const { updates, decisions } = props.summary;
+  const { decisions } = props.summary;
+  // The phone counts its updates in the quiet line under the threads.
+  const updates = props.compact ? props.summary.updates : [];
   if (updates.length === 0 && decisions.length === 0) return null;
   const stacked = props.compact || fontScale > 1.25;
   return (

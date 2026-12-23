@@ -77,13 +77,31 @@ function parseToken(stored: string): Omit<SidebarRowToken, "key"> | null {
   };
 }
 
-/** Mobile's thread list keeps its two-line look until someone edits the layout. */
+/** The tablet sidebar's default, and the phone's before its rows got one status. */
 export const MOBILE_DEFAULT_STORED_LAYOUT: DefaultStoredSidebarRowLayout = {
   top: ["projectIcon", "title:wrap", "time"],
   middle: [],
   bottom: ["environment:wide", "spacer", "pullRequest", "agents"],
   hidden: ["projectName", "branch:wide", "terminals", "subagents", "issues"],
   keep: ["middle", "bottom"],
+};
+
+/** The phone's thread row: the title and one status, with the machine below. */
+export const PHONE_DEFAULT_STORED_LAYOUT: DefaultStoredSidebarRowLayout = {
+  top: ["title:truncate", "time"],
+  middle: [],
+  bottom: ["environment:wide"],
+  hidden: [
+    "projectIcon",
+    "projectName",
+    "branch:wide",
+    "subagents",
+    "pullRequest",
+    "issues",
+    "agents",
+    "terminals",
+  ],
+  keep: [],
 };
 
 export function resolveSidebarRowLayout(
@@ -168,6 +186,39 @@ export function storedSidebarRowLayout(
   defaults: DefaultStoredSidebarRowLayout = DEFAULT_STORED_SIDEBAR_ROW_LAYOUT,
 ): StoredSidebarRowLayout {
   return isDefaultSidebarRowLayout(layout, defaults) ? {} : storedLines(layout);
+}
+
+/** The phone list and the tablet sidebar share one saved layout, but not one default. */
+export type MobileRowSurface = "phone" | "sidebar";
+
+const MOBILE_ROW_DEFAULTS: Record<MobileRowSurface, DefaultStoredSidebarRowLayout> = {
+  phone: PHONE_DEFAULT_STORED_LAYOUT,
+  sidebar: MOBILE_DEFAULT_STORED_LAYOUT,
+};
+
+/**
+ * A saved layout equal to the old mobile default counts as not saved, so the phone gets its new
+ * row. A custom layout resolves as it always has, also for the items it never mentions.
+ */
+export function resolveMobileRowLayout(
+  stored: StoredSidebarRowLayout,
+  surface: MobileRowSurface,
+): SidebarRowLayout {
+  const layout = resolveSidebarRowLayout(stored, MOBILE_DEFAULT_STORED_LAYOUT);
+  return surface === "phone" && isDefaultSidebarRowLayout(layout, MOBILE_DEFAULT_STORED_LAYOUT)
+    ? resolveSidebarRowLayout({}, PHONE_DEFAULT_STORED_LAYOUT)
+    : layout;
+}
+
+export function isDefaultMobileRowLayout(layout: SidebarRowLayout, surface: MobileRowSurface) {
+  return isDefaultSidebarRowLayout(layout, MOBILE_ROW_DEFAULTS[surface]);
+}
+
+export function storedMobileRowLayout(
+  layout: SidebarRowLayout,
+  surface: MobileRowSurface,
+): StoredSidebarRowLayout {
+  return storedSidebarRowLayout(layout, MOBILE_ROW_DEFAULTS[surface]);
 }
 
 export function findSidebarRowToken(layout: SidebarRowLayout, key: string) {

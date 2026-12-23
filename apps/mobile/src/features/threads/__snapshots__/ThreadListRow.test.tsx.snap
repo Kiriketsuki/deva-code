@@ -1,0 +1,45 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`the phone row > shows a title, a machine and one status for each sample thread 1`] = `
+[
+  "TITLE [circle.dashed] 4m [machine] Studio",
+  "TITLE [exclamationmark.circle.fill] Needs you [machine] Studio",
+  "TITLE [checkmark.circle.fill] Done [machine] Studio",
+  "TITLE [exclamationmark.circle.fill] Needs you [machine] Studio",
+  "TITLE [checkmark.circle.fill] Done [machine] Studio",
+  "TITLE [machine] Studio · Waiting",
+  "TITLE [exclamationmark.circle.fill] Failed The build cache could not be restored.",
+  "TITLE [machine] Studio",
+]
+`;
+
+exports[`the tablet sidebar row > still draws every badge, the pin and the time 1`] = `
+[
+  "card: [project] TITLE [pin] [circle.dashed] Working 4m [machine] Studio [arrow.triangle.pull] 18642 [provider]",
+  "card: [project] TITLE [questionmark.circle.fill] Input [machine] Studio [provider]",
+  "card: [project] TITLE [checkmark.circle.fill] Done [machine] Studio [arrow.triangle.merge] 18630 [provider]",
+  "card: [project] TITLE [exclamationmark.shield.fill] Approval [machine] Studio [git.pull-request.draft] 18660 [provider]",
+  "card: [project] TITLE [alarm.fill] Woke [machine] Studio [provider]",
+  "card: [project] TITLE [circle.dashed.inset.filled] Waiting 4m [machine] Studio [provider]",
+  "card: [project] TITLE [exclamationmark.circle.fill] Failed The build cache could not be restored. [git.pull-request.closed] 18501 [provider]",
+  "card: [project] TITLE 3h [machine] Studio [provider]",
+  "slim: [project] TITLE [pin] 3h",
+  "slim: [project] TITLE 3h",
+  "slim: [project] TITLE 3h",
+  "slim: [project] TITLE 3h",
+  "slim: [project] TITLE 3h",
+  "slim: [project] TITLE 3h",
+  "slim: [project] TITLE 3h",
+  "slim: [project] TITLE 3h",
+  "folder: TITLE [pin] [circle.dashed] Working 4m",
+  "folder: TITLE [questionmark.circle.fill] Input",
+  "folder: TITLE [checkmark.circle.fill] Done",
+  "folder: TITLE [exclamationmark.shield.fill] Approval",
+  "folder: TITLE [alarm.fill] Woke",
+  "folder: TITLE [circle.dashed.inset.filled] Waiting 4m",
+  "folder: TITLE [exclamationmark.circle.fill] Failed",
+  "folder: TITLE 3h",
+  "[project] TITLE [clock] Waiting · 3 [tray.and.arrow.up] [pin] [circle.dashed] Working 4m [machine] Studio [arrow.triangle.pull] 18642 [provider]",
+  "[project] TITLE [exclamationmark.circle.fill] Needs you · 2 3h [machine] Studio [provider]",
+]
+`;

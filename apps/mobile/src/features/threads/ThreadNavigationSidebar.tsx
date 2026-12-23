@@ -164,7 +164,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const rememberSearch = useRememberThreadSearch();
   const openQueues = useOpenQueues();
   const [searchActive, setSearchActive] = useState(false);
-  const rowLayout = useThreadRowLayout();
+  const rowLayout = useThreadRowLayout("sidebar");
   const threadSwipes = useThreadSwipes();
   const messages = useMessages();
   const floatingTabsEnabled = useAndroidFloatingTabs();

@@ -1,5 +1,6 @@
 import {
   NAVIGATION_TAB_LABELS,
+  quotaBadgeTab,
   selectedNavigationTab,
   visibleNavigationTabs,
 } from "./navigation-tab-order";
@@ -30,6 +31,7 @@ import { useSoftKeyboardShowing } from "../../keyboard/useSoftKeyboardShowing";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 import { useAndroidWorkspaceRoot } from "./AndroidWorkspaceTabsProvider";
 import { useNavigationTabOrder, useHiddenNavigationTabs } from "./navigation-tabs";
+import { useUsageBadge } from "./useUsageBadge";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import {
   FLOATING_TABS,
@@ -48,6 +50,8 @@ interface NativeNavigationProps extends ViewProps {
   readonly expandedTabTitles: Readonly<Record<string, string>>;
   readonly newThreadTitle: string;
   readonly selectedTab: AndroidWorkspaceNavigationTab;
+  /** Empty for no badge; otherwise the tab, the text in the badge and its spoken label. */
+  readonly badge: Readonly<Record<string, string>>;
   readonly dark: boolean;
   readonly textScale: number;
   readonly newEnabled: boolean;
@@ -60,6 +64,8 @@ interface NativeNavigationProps extends ViewProps {
   readonly unselectedColor: number;
   readonly actionColor: number;
   readonly actionContentColor: number;
+  readonly badgeColor: number;
+  readonly badgeContentColor: number;
   readonly onTabSelected: (
     event: NativeSyntheticEvent<{ readonly tab: AndroidWorkspaceNavigationTab }>,
   ) => void;
@@ -108,6 +114,7 @@ export function AndroidWorkspaceNavigation(props: {
   const rail = Boolean(props.rail);
   const floating = !rail && Boolean(props.floating);
   const tabs = [...visibleNavigationTabs(order, hidden, rail ? 5 : 4), "settings" as const];
+  const badge = useUsageBadge();
   const { containerColor, indicatorColor, selectedColor, unselectedColor } =
     androidWorkspaceNavigationColors(colors, rail, floating);
   const selectedTab = selectedNavigationTab(
@@ -142,6 +149,7 @@ export function AndroidWorkspaceNavigation(props: {
         expandedTabTitles={{ pullRequests: gt`Pull requests` }}
         newThreadTitle={gt`New thread`}
         selectedTab={selectedTab}
+        badge={badge ? { tab: quotaBadgeTab(tabs), text: badge.text, label: badge.label } : {}}
         dark={themeAppearance === "dark"}
         textScale={scale}
         newEnabled={connectionState.hasConnections}
@@ -154,6 +162,8 @@ export function AndroidWorkspaceNavigation(props: {
         unselectedColor={nativeColor(unselectedColor)}
         actionColor={nativeColor(colors["--color-primary"])}
         actionContentColor={nativeColor(colors["--color-primary-foreground"])}
+        badgeColor={nativeColor(colors["--color-warning-foreground"])}
+        badgeContentColor={nativeColor(colors["--color-screen"])}
         onTabSelected={(event) => {
           Keyboard.dismiss();
           const tab = event.nativeEvent.tab;

@@ -14,6 +14,8 @@ import {
   groupPriorityInput,
   threadPriority,
   crunchSummary,
+  quotaAlert,
+  quotaNotice,
   newReroutes,
   priorityFromAction,
 } from "./priorityQuota.ts";
@@ -90,6 +92,113 @@ describe("priority quota presentation", () => {
     };
     expect(crunchSummary(snapshot)).toEqual({ providers: [provider], allowed: ["P1"] });
     expect(crunchSummary({ ...snapshot, crunchActive: false })).toBeNull();
+  });
+  describe("quota notice", () => {
+    const healthy: ProviderQuotaSnapshot = {
+      providerInstanceId: from,
+      driverKind: ProviderDriverKind.make("codex"),
+      displayName: null,
+      quotaStatus: "healthy",
+      remainingPct: 90,
+      resetsAt: null,
+      healthyPoolAccounts: 0,
+      totalPoolAccounts: 0,
+      source: "direct",
+      crunchActive: false,
+      groups: [],
+      checkedAt: now,
+    };
+    const suggestion: FallbackRerouteEvent = {
+      id: "1",
+      threadId: v2ThreadShell.id,
+      runId: null,
+      fromProviderInstanceId: from,
+      toProviderInstanceId: to,
+      fromModel: null,
+      toModel: null,
+      mode: "suggest",
+      status: "suggested",
+      quotaKind: "quota_window_exhausted",
+      reason: "Exhausted",
+      decisionId: null,
+      createdAt: now,
+    };
+    const snapshot = {
+      crunchActive: false,
+      crunchPolicy: DEFAULT_QUOTA_CRUNCH_POLICY,
+      providers: [healthy],
+      groupPriorities: [],
+      recentReroutes: [] as readonly FallbackRerouteEvent[],
+      updatedAt: now,
+    };
+    const none = new Set<ProviderInstanceId>();
+
+    it.each(["low", "exhausted", "credits_empty"] as const)(
+      "alerts for a %s provider outside crunch mode too",
+      (quotaStatus) => {
+        const provider = { ...healthy, quotaStatus };
+        expect(quotaNotice({ ...snapshot, providers: [provider] }, none)).toEqual({
+          alert: true,
+          lowestPct: 90,
+          allowed: null,
+          providers: [provider],
+          suggestions: [],
+        });
+      },
+    );
+
+    it.each(["healthy", "unknown"] as const)("stays quiet for a %s provider", (quotaStatus) => {
+      const providers = [{ ...healthy, quotaStatus }];
+      expect(quotaNotice({ ...snapshot, providers }, none)).toBeNull();
+    });
+
+    it("alerts for an open suggestion, and not for a finished one", () => {
+      expect(quotaNotice({ ...snapshot, recentReroutes: [suggestion] }, none)).toMatchObject({
+        alert: true,
+        suggestions: [suggestion],
+      });
+      const recentReroutes = [{ ...suggestion, status: "dismissed" as const }];
+      expect(quotaNotice({ ...snapshot, recentReroutes }, none)).toBeNull();
+    });
+
+    it("does not alert for a provider that has no credit plan", () => {
+      const provider = { ...healthy, quotaStatus: "credits_empty" as const, crunchActive: true };
+      const withoutPlan = new Set([from]);
+      expect(quotaNotice({ ...snapshot, providers: [provider] }, withoutPlan)).toBeNull();
+      // Crunch mode still holds threads back, so Usage explains it without a badge.
+      expect(
+        quotaNotice({ ...snapshot, crunchActive: true, providers: [provider] }, withoutPlan),
+      ).toEqual({
+        alert: false,
+        lowestPct: null,
+        allowed: ["P0", "P1"],
+        providers: [provider],
+        suggestions: [],
+      });
+    });
+
+    it("puts the lowest quota of all machines on one badge", () => {
+      const at = (remainingPct: number | null) =>
+        quotaNotice(
+          { ...snapshot, providers: [{ ...healthy, quotaStatus: "low", remainingPct }] },
+          none,
+        );
+      const suggested = quotaNotice({ ...snapshot, recentReroutes: [suggestion] }, none);
+      expect(quotaAlert([null, at(18), at(10.6), suggested])).toEqual({ lowestPct: 11 });
+      expect(quotaAlert([suggested, at(null)])).toEqual({ lowestPct: null });
+      expect(quotaAlert([null, quotaNotice(snapshot, none)])).toBeNull();
+    });
+
+    it("alerts in crunch mode and never lists held work as allowed", () => {
+      const provider = { ...healthy, quotaStatus: "low" as const, crunchActive: true };
+      const crunchPolicy = {
+        ...DEFAULT_QUOTA_CRUNCH_POLICY,
+        allowedPriorities: ["P1", "hold"] as const,
+      };
+      expect(
+        quotaNotice({ ...snapshot, crunchActive: true, crunchPolicy, providers: [provider] }, none),
+      ).toMatchObject({ alert: true, allowed: ["P1"] });
+    });
   });
   it("restores outstanding suggestions without replaying history or repeating a toast", () => {
     const suggestion: FallbackRerouteEvent = {
