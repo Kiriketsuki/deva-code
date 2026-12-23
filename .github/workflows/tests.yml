@@ -1,0 +1,128 @@
+name: Tests
+
+# Runs every Vitest suite and the Rust tests. ci-deva.yml runs format, lint, types, i18n and knip.
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  schedule:
+    # 02:17 in Singapore, away from the full hour, when GitHub delays scheduled runs.
+    - cron: "17 18 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  # Each push to main has its own group. In a shared group a newer push cancels a run that waits.
+  group: tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  server:
+    name: Server tests (${{ matrix.shard }} of 4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        # The server runs one test file at a time, so only shards make it faster.
+        shard: [1, 2, 3, 4]
+    steps:
+      - &checkout
+        name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      # The Check job of ci-deva.yml has the same install and saves the pnpm store.
+      - &setup
+        name: Setup Vite+ and dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Run server tests
+        working-directory: apps/server
+        run: vp test run --shard=${{ matrix.shard }}/4
+
+  web-browser:
+    name: Web browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - *checkout
+      - *setup
+
+      - name: Install Chromium
+        working-directory: apps/web
+        run: vp exec playwright install --only-shell chromium
+
+      - name: Run web browser tests
+        working-directory: apps/web
+        run: vp test run --project browser
+
+  web-unit:
+    name: Web unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - *checkout
+      - *setup
+
+      - name: Run web unit tests
+        working-directory: apps/web
+        run: vp test run --project unit
+
+  mobile:
+    name: Mobile tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - *checkout
+      - *setup
+
+      - name: Run mobile tests
+        working-directory: apps/mobile
+        run: vp test run --project unit --project react
+
+  desktop-and-packages:
+    name: Desktop, package, script and Rust tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - *checkout
+      - *setup
+
+      # apps/desktop/scripts/browser-secret-native.test.mjs compiles a helper against libsecret.
+      - name: Install libsecret
+        run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config
+
+      # Each suite runs even when an earlier one failed, so one run shows every failure.
+      - name: Run desktop tests
+        if: ${{ !cancelled() }}
+        working-directory: apps/desktop
+        run: vp test run
+
+      - name: Run client runtime tests
+        if: ${{ !cancelled() }}
+        working-directory: packages/client-runtime
+        run: vp test run
+
+      # The root project holds each workspace that has no test config of its own, so a new
+      # package needs no change here.
+      - name: Run tests of the other packages, scripts, evals and lint rules
+        if: ${{ !cancelled() }}
+        run: vp test run --project root
+
+      - name: Run resource monitor tests (Rust)
+        if: ${{ !cancelled() }}
+        run: vp run test:resource-monitor
