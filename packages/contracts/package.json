@@ -1,6 +1,6 @@
 {
   "name": "@deva/contracts",
-  "version": "0.36.47",
+  "version": "0.36.48",
   "private": true,
   "files": [
     "dist"
