@@ -2,36 +2,36 @@
 
 Report security vulnerabilities through GitHub Security Advisories or issues on `Kiriketsuki/deva-code`.
 
-This document defines who is trusted with what, which boundaries a valid security finding crosses, and what behavior is intentional. See [04_environment-auth.md](docs/internals/04_environment-auth.md), [05_remote.md](docs/internals/05_remote.md), and [remote-access.md](docs/remote-access.md) before auditing or triaging reports in those areas.
+This document defines whom Deva Code trusts with what, which boundaries a valid security finding crosses, and what behavior is intentional. See [04_environment-auth.md](docs/internals/04_environment-auth.md), [05_remote.md](docs/internals/05_remote.md), and [remote-access.md](docs/remote-access.md) before auditing or triaging reports in those areas.
 
 ## Trust Model Summary
 
-An environment is a Deva Code server running as an OS user. It intentionally runs agents and terminals with that user's OS privileges. Clients obtain authority by pairing or token exchange, which issues a scoped session. A full-scope session equals a shell as the server's OS user (`terminal:operate` opens a PTY; `orchestration:operate` starts full-access agents). Security focuses on who obtains a session, what each grant can reach, and whether revocations and ceilings hold.
+An environment is a Deva Code server running as an OS user. It intentionally runs agents and terminals with that user's OS privileges. Clients get authority by pairing or token exchange, which issues a scoped session. A full-scope session equals a shell as the server's OS user (`terminal:operate` opens a PTY, and `orchestration:operate` starts full-access agents). Security focuses on who gets a session, what each grant can reach, and whether revocations and ceilings hold.
 
 ## Principals
 
 | Principal                                                                                       | How it enters                                   | Allowed capabilities                                                                                                                                                                               |
 | ----------------------------------------------------------------------------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Unauthenticated caller                                                                          | Network                                         | Read the environment descriptor, redeem a one-time pairing credential, or run OAuth flows. Nothing else.                                                                                           |
-| Full-scope client (desktop, paired browser/phone, `t3 auth session issue`, relay-linked device) | Pairing, token exchange, relay mint             | Everything the server's OS user can do (default grant).                                                                                                                                            |
+| Full-scope client (desktop, paired browser/phone, `deva auth session issue`, relay-linked device) | Pairing, token exchange, relay mint             | Everything the server's OS user can do (default grant).                                                                                                                                            |
 | Narrow client                                                                                   | Pairing link with explicit scopes               | Only the RPCs and routes its granted scopes permit. Cannot widen its grant.                                                                                                                        |
 | MCP client (`mcp-client`)                                                                       | OAuth on `/mcp`                                 | Only `/mcp`, within a read-only grant or a runtime-mode ceiling.                                                                                                                                   |
 | Linked environment (peer link)                                                                  | OAuth client `t3code-peer-link`                 | Carries `linkOrigin` and never exceeds paired access. Only a local user of the receiving environment can adopt a moved thread.                                                                     |
 | Agent run by Deva Code                                                                          | Thread runtime mode and thread credential       | Within thread runtime mode, managed policy, and per-tool MCP access rules.                                                                                                                         |
 | Signed asset URL                                                                                | Minted with `filesystem:read`                   | Single file, bound by device and inode identity until expiry.                                                                                                                                      |
 | Webhook sender                                                                                  | Task webhook URL (plus optional signing secret) | Triggers that single task run. Request input stays untrusted beyond signature validation.                                                                                                          |
-| Self-hosted / Cloudflare relay                                                                  | Environment link                                | Trusted broker for mint requests; never holds environment session tokens. With `requireConnectDeviceApproval` enabled, new device keys also require approval from a client holding `access:write`. |
-| Host enrollment request                                                                         | `t3 connect --for`, signed by environment key   | Files, polls, and cancels its own request. Becomes linked only after an approved user accepts its exact key.                                                                                       |
+| Self-hosted / Cloudflare relay                                                                  | Environment link                                | Trusted broker for mint requests. Never holds environment session tokens. With `requireConnectDeviceApproval` enabled, new device keys also require approval from a client holding `access:write`. |
+| Host enrollment request                                                                         | `deva connect --for`, signed by environment key   | Files, polls, and cancels its own request. Becomes linked only after an approved user accepts its exact key.                                                                                       |
 | Managed policy                                                                                  | Admin policy file read at startup               | Enforces global ceilings and locks across clients.                                                                                                                                                 |
-| Preview pages, HTML renders, file previews, agent output                                        | Rendered by clients                             | Untrusted content; isolated from app-origin script execution, preload APIs, and Electron IPC.                                                                                                      |
+| Preview pages, HTML renders, file previews, agent output                                        | Rendered by clients                             | Untrusted content. Isolated from app-origin script execution, preload APIs, and Electron IPC.                                                                                                      |
 
 ## Security Boundaries
 
 1. **Unauthenticated session grant:** Any route or socket granting access without a valid credential, or a pairing credential redeemable more than once.
-2. **Scope escalation:** An RPC, HTTP route, or MCP tool running without its declared scope; pairing/token exchange widening a grant; or a read-only MCP grant calling a write tool.
+2. **Scope escalation:** An RPC, HTTP route, or MCP tool running without its declared scope. Also a pairing or token exchange that widens a grant, or a read-only MCP grant that calls a write tool.
 3. **Mode or policy escalation:** An agent, MCP client, or peer link acting above its runtime-mode ceiling, `linkOrigin`, `T3-Mode-Limit`, or managed policy.
-4. **Failed revocation:** A revoked session, device key, pairing link, or peer link that continues to authorize requests (signed asset URLs intentionally remain valid until expiry; a relay isolate may cache an accepted environment credential briefly up to 30 seconds).
-5. **Credential leakage:** Session tokens or signing keys written to logs, traces, the relay, query strings (outside short-lived tickets), or error output; tokens sent over plain HTTP to unverified hosts.
+4. **Failed revocation:** A revoked session, device key, pairing link, or peer link that continues to authorize requests. Two cases are intentional. Signed asset URLs remain valid until expiry. A relay isolate can cache an accepted environment credential for up to 30 seconds.
+5. **Credential leakage:** Session tokens or signing keys written to logs, traces, the relay, query strings (outside short-lived tickets), or error output. Also tokens sent over plain HTTP to unverified hosts.
 6. **Impersonation and egress (SSRF):** Another process or relay impersonating an environment, or endpoint discovery, previews, or webhooks reaching unintended internal hosts.
 7. **Client-side script execution:** Untrusted content running scripts in the web origin, desktop renderer, or reaching preload/IPC.
 8. **Workspace path escapes:** Filesystem writes escaping workspace path guards (`filesystem:read` intentionally covers the OS user's readable paths).
@@ -39,12 +39,12 @@ An environment is a Deva Code server running as an OS user. It intentionally run
 ## Intentional Behavior (Non-Vulnerabilities)
 
 - Full-scope or `terminal:operate` / `orchestration:operate` sessions already confer OS-user shell access. Boundaries stop only at separate device keys, name-guarded secret references, managed-policy locks, and post-revocation access.
-- Plain HTTP on a LAN or tailnet is an explicit user transport choice. `t3 serve` warns before binding a non-loopback HTTP address.
+- Plain HTTP on a LAN or tailnet is an explicit user transport choice. `deva serve` warns before binding a non-loopback HTTP address.
 - `access-control-allow-origin: *` on environment APIs carries no cookie risk because authentication uses bearer headers.
 - External images/media inside rendered Markdown and preview tabs load directly from their referenced host, so use only trusted hosts when confidentiality matters. Requests must never attach environment credentials or leak environment identity.
-- A compromised relay signing key can mint for linked environments; enable device approval to mitigate relay-side key exposure.
-- `DEVA_DEV_AUTH_TOKEN` and dev startup URLs apply only to local development servers and are ignored in production builds.
-- Local user configuration (launch args, provider env vars, binaries, custom desktop frontend builds explicitly chosen in the menu) belongs to the OS user account and is trusted as user intent.
+- A compromised relay signing key can mint for linked environments. Enable device approval to mitigate relay-side key exposure.
+- `DEVA_DEV_AUTH_TOKEN` and dev startup URLs apply only to local development servers. Production builds ignore them.
+- Local user configuration (launch args, provider env vars, binaries, custom desktop frontend builds explicitly chosen in the menu) belongs to the OS user account. Deva Code trusts it as user intent.
 
 ## Where Enforcement Lives
 
@@ -58,4 +58,4 @@ An environment is a Deva Code server running as an OS user. It intentionally run
 
 ## Verification Note
 
-Never test PoCs against live user data (`~/.deva-code` or `~/.t3/userdata`); run against isolated test state or unit/integration layers as described in [AGENTS.md](AGENTS.md#verifying).
+Never test PoCs against live user data (`~/.deva-code` or `~/.t3/userdata`). Run against isolated test state or unit/integration layers as described in [AGENTS.md](AGENTS.md#verifying).
