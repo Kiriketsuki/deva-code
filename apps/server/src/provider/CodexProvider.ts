@@ -156,7 +156,8 @@ const CODEX_PRESENTATION = {
 
 export interface CodexAppServerProviderSnapshot {
   readonly account: CodexSchema.V2GetAccountResponse;
-  readonly endpoint?: string | undefined;
+  /** Null when the config names no custom endpoint; undefined when the probe did not read it. */
+  readonly endpoint?: string | null | undefined;
   readonly nativeUsage?: boolean;
   readonly rateLimits?: CodexRateLimitsProbe;
   readonly version: string | undefined;
@@ -853,7 +854,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   const cyberAccess = Option.getOrUndefined(decodeCodexCyberAccessConfig(config));
   return {
     account: accountResponse,
-    endpoint: config ? codexCustomEndpoint(config) : undefined,
+    endpoint: config ? (codexCustomEndpoint(config) ?? null) : undefined,
     nativeUsage,
     ...(rateLimits ? { rateLimits } : {}),
     version,
@@ -1358,7 +1359,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
             checkedAt,
           });
 
-  return buildServerProvider({
+  const provider = buildServerProvider({
     presentation: snapshot.supportedRuntimeModes
       ? { ...CODEX_PRESENTATION, supportedRuntimeModes: snapshot.supportedRuntimeModes }
       : CODEX_PRESENTATION,
@@ -1387,6 +1388,8 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       ...(managedAuth ? {} : { usageLimits }),
     },
   });
+  // Auth status cannot say this: a custom provider without an OpenAI login reports unknown auth.
+  return { ...provider, endpointRead: snapshot.endpoint !== undefined };
 });
 
 // Each check starts a codex app-server whose startup work outlives the probe. Healthy and
