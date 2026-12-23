@@ -103,7 +103,9 @@ export async function createConstitutionHarness(options: {
   readonly onUpdate?: (
     input: ThreadConstitutionUpdateInput,
   ) => Effect.Effect<ThreadConstitutionUpdateResult, ThreadConstitutionError>;
-  readonly onSyncDefault?: (input: unknown) => Effect.Effect<ThreadConstitutionUpdateResult>;
+  readonly onSyncDefault?: (
+    input: unknown,
+  ) => Effect.Effect<ThreadConstitutionUpdateResult, ThreadConstitutionError>;
   readonly governance?: Readonly<
     Record<
       string,

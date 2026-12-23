@@ -62,7 +62,7 @@ export const findOwnedLauncher = Effect.fn("cli.uninstall.find_launcher")(functi
   return yield* findPosixLauncher({ launchedAs: input.launchedAs, versionsDir: input.versionsDir });
 });
 
-/** Whether `launcher` is a link, unedited `t3` script, or unedited `t3.cmd` into this home's runtime/versions. */
+/** Whether `launcher` is a link, unedited `deva` script, or unedited `deva.cmd` into this home's runtime/versions. */
 const ownsLauncher = Effect.fn("cli.uninstall.owns_launcher")(function* (
   launcher: string,
   versionsDir: string,
@@ -126,33 +126,34 @@ export const findRecordedLaunchers = Effect.fn("cli.uninstall.find_recorded_laun
 });
 
 /**
- * The `t3` launchers in the install bin dir and on PATH that point into this home's
+ * The `deva` launchers in the install bin dir and on PATH that point into this home's
  * runtime/versions. Installs from before launchers were recorded left them unrecorded.
+ * A `t3` launcher can belong to T3 Code on the same machine, so no search names it.
  */
-const findUnrecordedLaunchers = Effect.fn("cli.uninstall.find_unrecorded_launchers")(function* (
-  versionsDir: string,
-) {
-  const path = yield* Path.Path;
-  const platform = yield* HostProcess.Platform;
-  const environment = yield* HostProcess.Environment;
-  const home = yield* HostProcess.HomeDirectory;
-  const candidates = [
-    // Resolved as `deva install` resolves it.
-    path.resolve(environment["DEVA_INSTALL_BIN_DIR"]?.trim() || path.join(home, ".local", "bin")),
-    // A relative PATH entry names a different folder in every working directory.
-    ...(environment["PATH"] ?? environment["Path"] ?? "")
-      .split(platform === "win32" ? ";" : ":")
-      .filter((directory) => path.isAbsolute(directory)),
-  ]
-    .map((directory) => path.join(directory, platform === "win32" ? "t3.cmd" : "t3"))
-    // A version's own entry on PATH goes with the runtime directory.
-    .filter((candidate) => !launcherOwnsVersionsDir(path, versionsDir, candidate));
-  const owned: Array<string> = [];
-  for (const launcher of new Set(candidates)) {
-    if (yield* ownsLauncher(launcher, versionsDir)) owned.push(launcher);
-  }
-  return owned;
-});
+export const findUnrecordedLaunchers = Effect.fn("cli.uninstall.find_unrecorded_launchers")(
+  function* (versionsDir: string) {
+    const path = yield* Path.Path;
+    const platform = yield* HostProcess.Platform;
+    const environment = yield* HostProcess.Environment;
+    const home = yield* HostProcess.HomeDirectory;
+    const candidates = [
+      // Resolved as `deva install` resolves it.
+      path.resolve(environment["DEVA_INSTALL_BIN_DIR"]?.trim() || path.join(home, ".local", "bin")),
+      // A relative PATH entry names a different folder in every working directory.
+      ...(environment["PATH"] ?? environment["Path"] ?? "")
+        .split(platform === "win32" ? ";" : ":")
+        .filter((directory) => path.isAbsolute(directory)),
+    ]
+      .map((directory) => path.join(directory, platform === "win32" ? "deva.cmd" : "deva"))
+      // A version's own entry on PATH goes with the runtime directory.
+      .filter((candidate) => !launcherOwnsVersionsDir(path, versionsDir, candidate));
+    const owned: Array<string> = [];
+    for (const launcher of new Set(candidates)) {
+      if (yield* ownsLauncher(launcher, versionsDir)) owned.push(launcher);
+    }
+    return owned;
+  },
+);
 
 // cmd.exe needs verbatim quoting and literal paths, with delayed expansion disabled. The shell
 // starts in System32 and runs ping from there, whatever directory `deva uninstall` was run in.

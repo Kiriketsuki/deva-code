@@ -83,7 +83,7 @@ export function ThreadConstitutionAuthoritySection({
             {capability("spawn", authority.canSpawn, gt({ context: "capability" })`Spawn`)}
           </div>
           {threadRole === "owner" && ownerScope !== null ? (
-            <p className="text-xs text-muted-foreground" data-owner-scope-summary>
+            <p className="wrap-anywhere text-xs text-muted-foreground" data-owner-scope-summary>
               {gt`Owner of ${{ kind: ownerScope.kind }} ${{ target: ownerScope.target }}`}
             </p>
           ) : null}

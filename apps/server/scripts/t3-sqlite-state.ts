@@ -2,7 +2,6 @@
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NodeOS from "node:os";
 import { fromJsonStringPretty } from "@deva/shared/schemaJson";
 import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
@@ -15,6 +14,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { Argument, Command, Flag } from "effect/cli";
 
 import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
+import { findLiveHome } from "./liveHomeGuard.ts";
 
 export const SqliteStateOperation = Schema.Literals(["query", "exec"]);
 export type SqliteStateOperation = typeof SqliteStateOperation.Type;
@@ -59,10 +59,10 @@ export class SqliteStateDatabaseMissingError extends Schema.TaggedError<SqliteSt
 
 export class SqliteStateSharedHomeMutationError extends Schema.TaggedError<SqliteStateSharedHomeMutationError>()(
   "SqliteStateSharedHomeMutationError",
-  {},
+  { liveHome: Schema.String },
 ) {
   override get message(): string {
-    return "Refusing to mutate the shared ~/.t3 database. Use an isolated --base-dir.";
+    return `Refusing to change the live database in '${this.liveHome}'. Use an isolated --base-dir.`;
   }
 }
 
@@ -123,10 +123,6 @@ export interface RunSqliteStateInput {
   readonly file?: string | undefined;
 }
 
-export interface RunSqliteStateOptions {
-  readonly sharedHome?: string | undefined;
-}
-
 const resolveSqlSource = Effect.fn("resolveSqliteStateSqlSource")(function* (
   sql: string | undefined,
   file: string | undefined,
@@ -177,28 +173,19 @@ function normalizeSqliteRow(row: RawSqliteRow): typeof SqliteStateRow.Type {
   );
 }
 
-export const runSqliteState = Effect.fn("runSqliteState")(function* (
-  input: RunSqliteStateInput,
-  options: RunSqliteStateOptions = {},
-) {
+export const runSqliteState = Effect.fn("runSqliteState")(function* (input: RunSqliteStateInput) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const baseDir = path.resolve(input.baseDir);
-  const sharedHome = path.resolve(options.sharedHome ?? path.join(NodeOS.homedir(), ".t3"));
   const databasePath = path.join(baseDir, "userdata", "statev2.sqlite");
   const source = yield* resolveSqlSource(input.sql, input.file);
 
+  if (input.operation === "exec") {
+    const liveHome = yield* findLiveHome(databasePath);
+    if (liveHome !== undefined) return yield* new SqliteStateSharedHomeMutationError({ liveHome });
+  }
   if (!(yield* fs.exists(databasePath))) {
     return yield* new SqliteStateDatabaseMissingError({ databasePath });
-  }
-  if (input.operation === "exec") {
-    const [canonicalBaseDir, canonicalSharedHome] = yield* Effect.all([
-      fs.realPath(baseDir),
-      fs.realPath(sharedHome).pipe(Effect.orElseSucceed(() => sharedHome)),
-    ]);
-    if (canonicalBaseDir === canonicalSharedHome) {
-      return yield* new SqliteStateSharedHomeMutationError();
-    }
   }
 
   const program = Effect.gen(function* () {

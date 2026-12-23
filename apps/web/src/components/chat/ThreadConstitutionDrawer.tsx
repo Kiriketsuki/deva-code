@@ -71,6 +71,7 @@ import {
   isRoleSelectionChanged,
   type ConstitutionDraft,
 } from "@deva/client-runtime/state/thread-constitution";
+import { rebaseConstitutionDraft } from "./rebaseConstitutionDraft";
 import { ThreadConstitutionPromptSection } from "./ThreadConstitutionPromptSection";
 import { ThreadGovernanceFields } from "./ThreadGovernanceFields";
 import { resolveThreadRoleDescription, ThreadRolePicker } from "./ThreadRolePicker";
@@ -149,11 +150,13 @@ export function ThreadConstitutionDrawer({
   const [reloading, setReloading] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<ThreadConstitutionRevisionConflictError | null>(null);
+  // The scope and Stakeholder inputs keep their own text. This counter remounts them when
+  // something other than typing replaces the draft value.
+  const [governanceFieldsEpoch, setGovernanceFieldsEpoch] = useState(0);
 
   const fetchCounterRef = useRef(0);
 
   const syncedBase = constitutionDraftFrom(syncedConstitution);
-  const hasLocalEdits = syncedConstitution !== null && isConstitutionDraftDirty(syncedBase, draft);
 
   const currentSeedKey = constitutionSeedKey(cachedConstitution);
   const syncedSeedKey = constitutionSeedKey(syncedConstitution);
@@ -166,13 +169,18 @@ export function ThreadConstitutionDrawer({
     setSaveError(null);
     setConflict(null);
     setLoadedRequestKey(null);
-  } else if (
-    cachedConstitution !== null &&
-    currentSeedKey !== syncedSeedKey &&
-    (syncedConstitution === null || !hasLocalEdits)
-  ) {
+  } else if (cachedConstitution !== null && currentSeedKey !== syncedSeedKey) {
+    // A newer revision arrived from a sync, a grant change or a refresh. A field the user edited
+    // keeps its draft value. Every other field takes the new revision.
+    const nextBase = constitutionDraftFrom(cachedConstitution);
+    const nextDraft =
+      syncedConstitution === null ? nextBase : rebaseConstitutionDraft(syncedBase, nextBase, draft);
+    const replaced = buildConstitutionPatch(draft, nextDraft);
     setSyncedConstitution(cachedConstitution);
-    setDraft(constitutionDraftFrom(cachedConstitution));
+    setDraft(nextDraft);
+    if ("ownerScope" in replaced || "stakeholders" in replaced) {
+      setGovernanceFieldsEpoch((epoch) => epoch + 1);
+    }
   }
 
   const serverBase = constitutionDraftFrom(cachedConstitution);
@@ -262,6 +270,7 @@ export function ThreadConstitutionDrawer({
     setConflict(null);
     setSaveError(null);
     setLoadError(null);
+    setGovernanceFieldsEpoch((epoch) => epoch + 1);
   };
 
   const handleReloadLatest = async () => {
@@ -286,6 +295,7 @@ export function ThreadConstitutionDrawer({
     setDraft(serverBase);
     setConflict(null);
     setSaveError(null);
+    setGovernanceFieldsEpoch((epoch) => epoch + 1);
   };
 
   /** Sends one patch. Returns the saved constitution, or null after it shows the error. */
@@ -319,12 +329,8 @@ export function ThreadConstitutionDrawer({
   const handleGrantChange = async (mainMergeGrant: MainMergeGrantInput) => {
     if (!canEdit || saving) return;
     setGrantPreview(mainMergeGrant);
-    const saved = await sendUpdate({ mainMergeGrant });
+    await sendUpdate({ mainMergeGrant });
     setGrantPreview(null);
-    if (saved === null) return;
-    // Keep unsaved edits. The seed check above refreshes the draft only when it is clean.
-    setSyncedConstitution(saved);
-    if (!hasLocalEdits) setDraft(constitutionDraftFrom(saved));
   };
 
   const handleSyncDefault = async () => {
@@ -336,7 +342,10 @@ export function ThreadConstitutionDrawer({
       },
     });
     if (result._tag === "Success") {
-      applyServerConstitution(result.value.constitution);
+      // The cache already holds the new revision. The seed check above rebases the draft onto it.
+      setConflict(null);
+      setSaveError(null);
+      setLoadError(null);
       return true;
     }
     if (isAtomCommandInterrupted(result)) return false;
@@ -385,7 +394,7 @@ export function ThreadConstitutionDrawer({
       ) : null}
     </div>
   );
-  const governanceFieldsKey = `${threadKey}:${draft.threadRole}:${syncedSeedKey ?? "none"}`;
+  const governanceFieldsKey = `${threadKey}:${draft.threadRole}:${governanceFieldsEpoch}`;
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
