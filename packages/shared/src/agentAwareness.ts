@@ -98,6 +98,8 @@ export interface AgentAwarenessState {
   readonly modelTitle: string;
   readonly updatedAt: string;
   readonly deepLink: string;
+  /** Opaque id of the event that this state alerts on. */
+  readonly eventId?: string;
 }
 
 function buildAgentAwarenessDeepLink(input: {
@@ -133,8 +135,11 @@ export interface ProjectThreadAwarenessV2Input {
         readonly title: string;
         readonly detail: string;
         readonly at: DateTime.Utc;
+        readonly eventId?: string | undefined;
       }
     | undefined;
+  /** Id of the latest run's failure, used only when the state shows that failure. */
+  readonly failureEventId?: string | undefined;
   /** What a live subagent below this thread is waiting on the user for. */
   readonly pendingSubagentRequest?: SubagentRequestAwareness | null;
 }
@@ -186,6 +191,11 @@ export function projectThreadAwarenessV2(
         ? "The agent run failed."
         : awayAlert?.detail;
   const requestTime = subagentRequest?.updatedAt ?? awayAlert?.at;
+  const eventId = awayAlert
+    ? awayAlert.eventId
+    : phase === "failed"
+      ? input.failureEventId
+      : undefined;
   return {
     environmentId,
     threadId: thread.id,
@@ -201,6 +211,7 @@ export function projectThreadAwarenessV2(
       requestTime ? DateTime.max(thread.updatedAt, requestTime) : thread.updatedAt,
     ),
     deepLink: buildAgentAwarenessDeepLink({ environmentId, threadId: thread.id }),
+    ...(eventId === undefined ? {} : { eventId }),
   };
 }
 

@@ -14,6 +14,7 @@ import * as StorageCleanup from "./storageCleanup.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
+import * as AlertEventIds from "./notifications/AlertEventIds.ts";
 import * as AwayAlertOverlay from "./notifications/AwayAlertOverlay.ts";
 import * as AwayAlertService from "./notifications/AwayAlertService.ts";
 import * as AwayDigestService from "./notifications/AwayDigestService.ts";
@@ -826,7 +827,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       ),
     ),
   ),
-  AgentAwarenessRelay.layer.pipe(Layer.provideMerge(AwayAlertOverlay.layer)),
+  AgentAwarenessRelay.layer.pipe(
+    Layer.provideMerge(Layer.merge(AwayAlertOverlay.layer, AlertEventIds.layer)),
+  ),
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,

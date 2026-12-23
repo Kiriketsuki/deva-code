@@ -39,6 +39,7 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as AlertEventIds from "../notifications/AlertEventIds.ts";
 import * as Overlay from "../notifications/AwayAlertOverlay.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
 
@@ -276,6 +277,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
   const relay = yield* AgentAwarenessRelay.makeWithSource({ threads, projects }).pipe(
     Effect.provide(
       Layer.mergeAll(
+        AlertEventIds.layer,
         EnvironmentKeys.layer,
         ServerEnvironment.layerIdentity,
         FetchHttpClient.layer,
@@ -668,6 +670,80 @@ describe("AgentAwarenessRelay", () => {
         publications.map((p) => p.state?.phase),
         ["running", "waiting_for_input", "waiting_for_input", "running"],
       );
+    }).pipe(Effect.provide(Overlay.layer)),
+  );
+
+  it.effect("publishes a failure once, with the event id of the live alert for that run", () =>
+    Effect.gen(function* () {
+      let reachable = false;
+      const { relay, currentShell, publications, secrets } = yield* makeTestRelay({
+        respond: () =>
+          reachable
+            ? Response.json({ ok: true, deliveries: [] })
+            : new Response("unavailable", { status: 503 }),
+      });
+      const live = yield* AlertEventIds.AlertEventIds.pipe(
+        Effect.provide(
+          AlertEventIds.layer.pipe(
+            Layer.provide(Layer.succeed(ServerSecretStore.ServerSecretStore, secrets)),
+            Layer.provide(NodeCrypto.layer),
+          ),
+        ),
+      );
+      const failed = (run: string, seconds: number) => {
+        const at = DateTime.add(DateTime.makeUnsafe(NOW), { seconds });
+        return shell({
+          status: "failed",
+          latestRunId: RunId.make(run),
+          latestRunCompletedAt: at,
+          updatedAt: at,
+        });
+      };
+      yield* Ref.set(currentShell, failed("run-1", 1));
+      yield* relay.publishThread(THREAD_ID);
+      reachable = true;
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
+      const first = yield* live.forFailedRun(RunId.make("run-1"));
+      assert.isDefined(first);
+      // The retry keeps the id of the rejected attempt.
+      assert.deepStrictEqual(
+        publications.map((p) => p.state?.eventId),
+        [first, first],
+      );
+      // A later thread event about the same failure publishes nothing.
+      yield* Ref.set(currentShell, failed("run-1", 30));
+      yield* relay.publishThread(THREAD_ID);
+      assert.lengthOf(publications, 2);
+
+      yield* Ref.set(currentShell, failed("run-2", 60));
+      yield* relay.publishThread(THREAD_ID);
+      const second = yield* live.forFailedRun(RunId.make("run-2"));
+      assert.notStrictEqual(second, first);
+      assert.strictEqual(publications.at(-1)?.state?.eventId, second);
+      assert.lengthOf(publications, 3);
+    }),
+  );
+
+  it.effect("leaves the publish identity of a wait unchanged by its event id", () =>
+    Effect.gen(function* () {
+      const overlays = yield* Overlay.AwayAlertOverlay;
+      const { relay, publications } = yield* makeTestRelay();
+      const card = { title: "Plan", detail: "Plan", at: DateTime.makeUnsafe(NOW) };
+      overlays.set(THREAD_ID, card);
+      yield* relay.publishThread(THREAD_ID);
+      assert.isFalse("eventId" in publications[0]!.state!);
+      // The same wait with an id, or with another id, is not a new state.
+      for (const eventId of ["card-event-id-1", "card-event-id-2"]) {
+        overlays.set(THREAD_ID, { ...card, eventId });
+        yield* relay.publishThread(THREAD_ID);
+      }
+      assert.lengthOf(publications, 1);
+      const at = DateTime.add(card.at, { seconds: 5 });
+      overlays.set(THREAD_ID, { ...card, at, eventId: "card-event-id-3" });
+      yield* relay.publishThread(THREAD_ID);
+      assert.lengthOf(publications, 2);
+      assert.strictEqual(publications[1]?.state?.eventId, "card-event-id-3");
     }).pipe(Effect.provide(Overlay.layer)),
   );
 

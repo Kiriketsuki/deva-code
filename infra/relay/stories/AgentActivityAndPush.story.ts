@@ -391,6 +391,41 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
     },
   );
 
+  it.effect("accepts activity that carries fields it does not know or does not deliver", () => {
+    const alice = Story.User.ref("user_event_id");
+    const box = Story.Host.ref("env-event-id-1");
+    const eventId = "abcdefghijklmnop";
+    // A newer server can sign a field that this relay does not know.
+    const newerFields = { eventId, fieldFromANewerServer: "value" };
+    return story(
+      Story.User.link(alice, box, { managedTunnelsEnabled: false }),
+      Story.User.registerDevice(alice, Story.Device.android("android-event-id")),
+      Story.ok(),
+      Story.User.registerDevice(
+        alice,
+        Story.Device.ios("ios-event-id", { preferences: { liveActivitiesEnabled: false } }),
+      ),
+      Story.ok(),
+      Story.Host.publishActivity(box, "thread-1"),
+      Story.ok(),
+      Story.drainFcm(),
+      Story.drainApns(),
+      Story.External.clearRecorded("fcm"),
+      Story.External.clearRecorded("apns"),
+      Story.advance("5 seconds"),
+      Story.Host.publishActivity(box, "thread-1", { phase: "failed", ...newerFields }),
+      Story.ok(),
+      Story.drainFcm(),
+      Story.drainApns(),
+      Story.expect("both phones get the failure without the event id", ({ ctx }) => {
+        for (const requests of [ctx.http.fcmRequests, ctx.http.apnsRequests]) {
+          expect(requests.length).toBeGreaterThan(0);
+          for (const request of requests) expect(request.bodyText).not.toContain(eventId);
+        }
+      }),
+    );
+  });
+
   it.effect(
     "prunes expired activity rows, abandoned Live Activities, 30-day tokenless devices, and 30-day revoked links on cron",
     () => {

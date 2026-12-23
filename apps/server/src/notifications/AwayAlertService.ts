@@ -22,6 +22,7 @@ import * as HumanPresenceService from "../orchestration-v2/HumanPresenceService.
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as AgentAwarenessRelay from "../relay/AgentAwarenessRelay.ts";
 import * as Settings from "../serverSettings.ts";
+import { AlertEventIds } from "./AlertEventIds.ts";
 import { AwayAlertOverlay } from "./AwayAlertOverlay.ts";
 
 export class AwayAlertService extends Context.Service<
@@ -55,6 +56,7 @@ const backoff = Schedule.exponential("1 second").pipe(
 
 const make = Effect.gen(function* () {
   const overlays = yield* AwayAlertOverlay;
+  const eventIds = yield* AlertEventIds;
   const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
   const presence = yield* HumanPresenceService.HumanPresence;
   const settings = yield* Settings.ServerSettingsService;
@@ -94,6 +96,7 @@ const make = Effect.gen(function* () {
         detail: item.kind === "needs-you" ? "Needs your input" : "Sirke escalation",
         at: now,
         needsYouId: item.deepLink.needsYouId,
+        eventId: item.eventId,
       });
     }
     yield* PubSub.publish(batches, { items, emittedAt: DateTime.formatIso(now) });
@@ -135,6 +138,7 @@ const make = Effect.gen(function* () {
     }
     for (const card of cards) {
       if (previous.get(card.id) === (card.revision ?? 1)) continue;
+      const eventId = yield* eventIds.forNeedsYou(card);
       yield* enqueue({
         kind: "needs-you",
         threadId: card.threadId,
@@ -143,6 +147,7 @@ const make = Effect.gen(function* () {
         urgency: card.priority,
         deepLink: { threadId: card.threadId, needsYouId: card.id },
         createdAt: (card.revision ?? 1) > 1 ? card.updatedAt : card.createdAt,
+        ...(eventId === undefined ? {} : { eventId }),
       });
     }
   });
@@ -225,6 +230,7 @@ const make = Effect.gen(function* () {
           )
         )
           return;
+        const eventId = yield* eventIds.forFailedRun(event.payload.id);
         const queued = yield* enqueue({
           kind: "failure",
           threadId,
@@ -233,6 +239,7 @@ const make = Effect.gen(function* () {
           urgency: "high",
           deepLink: { threadId },
           createdAt: DateTime.formatIso(event.occurredAt),
+          ...(eventId === undefined ? {} : { eventId }),
         });
         if (queued) {
           failedRuns.add(event.payload.id);

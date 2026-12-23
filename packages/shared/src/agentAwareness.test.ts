@@ -83,6 +83,34 @@ describe("projectThreadAwarenessV2", () => {
     expect(failed?.updatedAt).toBe(DateTime.formatIso(updatedAt));
   });
 
+  it("carries the id of the event that the alert describes", () => {
+    const at = DateTime.add(updatedAt, { seconds: 10 });
+    const environment = { environmentId: "env-1" as EnvironmentId, project };
+    const failure = { ...v2Thread({ status: "failed" }), latestRunCompletedAt: updatedAt };
+    const awayAlert = { title: "Question", detail: "Needs your input", at, eventId: "card" };
+    const failureEventId = "failure";
+    const idOf = (input: Partial<Parameters<typeof projectThreadAwarenessV2>[0]>) =>
+      projectThreadAwarenessV2({ ...environment, thread: failure, failureEventId, ...input })
+        ?.eventId;
+
+    expect(idOf({})).toBe("failure");
+    expect(idOf({ awayAlert })).toBe("card");
+    // A failure after the card replaces the card.
+    const newer = { ...failure, latestRunCompletedAt: DateTime.add(at, { seconds: 1 }) };
+    expect(idOf({ thread: newer, awayAlert })).toBe("failure");
+    // An escalation has no id, and must not borrow the id of the failure under it.
+    expect(idOf({ awayAlert: { ...awayAlert, eventId: undefined } })).toBeUndefined();
+    expect(idOf({ thread: v2Thread() })).toBeUndefined();
+    const approval = v2Thread({
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("approval"),
+        kind: "command",
+        createdAt: updatedAt,
+      },
+    });
+    expect(idOf({ thread: approval, awayAlert })).toBeUndefined();
+  });
+
   it("shows a newer away request over an earlier failure", () => {
     const at = DateTime.add(updatedAt, { seconds: 10 });
     expect(
