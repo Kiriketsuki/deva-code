@@ -42,7 +42,7 @@ See [docs/development.md](docs/development.md) for setup, ports, seeding (`vp ru
 
 ## Verification
 
-- Before pushing, run `vp run check:changed`. It runs the changed test files and the tests beside changed files. `.github/workflows/tests.yml` runs every Vitest suite and the Rust tests. It runs on each PR to `main`, on `main` and each night. Leave the full suites to it unless asked. No workflow runs the scenarios in `scripts/scenarios` or the Kotlin and Swift tests of the mobile modules.
+- Before pushing, run `vp run check:changed`. It runs the changed test files and the tests beside changed files. `.github/workflows/tests.yml` runs every Vitest suite, the Rust tests and the Kotlin tests of the mobile modules. It runs on each PR to `main`, on `main` and each night. Leave the full suites to it unless asked. No workflow runs the scenarios in `scripts/scenarios` or the Swift tests of the mobile modules.
 - Iterate with `vp test run <files>` and `vp run check <paths>` (which runs `effect-tsgo vp check` for format, lint, type checks, and Effect rules). Stock `vp lint` / `vp check` fail on `effecttsgo`.
 - Follow [15_testing.md](docs/internals/15_testing.md) for deterministic async draining, browser tests, and scenario checks.
 - Verify user-visible UI changes directly (`test-t3-app` for web, `test-t3-mobile` for mobile from the primary agent) using `Replay (dev)` unless a real provider is required.
