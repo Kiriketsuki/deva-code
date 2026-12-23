@@ -30,6 +30,21 @@ jobs:
             !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
           sparse-checkout-cone-mode: false
 
+      # A pull request compares with its base commit, and a push to main with the commit
+      # before the push. A database that ran a higher id never runs a lower new one.
+      - name: Check migration ids
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
+            echo "::warning::This event has no base commit. Skipping the migration id check."
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          node scripts/check-migration-ids.mjs --base "$BASE_SHA" --head HEAD
+
       - name: Setup Vite+ and dependencies
         uses: ./.github/actions/setup-ci-deps
 

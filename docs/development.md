@@ -64,6 +64,53 @@ Restart `vp run dev --share` and open its printed pairing URL once per browser p
 - `apps/web` uses real Chromium (`*.browser.test.{ts,tsx}`) for DOM/React tests and Node for `*.test.ts`.
 - `vp run check` runs `effect-tsgo vp check` across the workspace (format, lint, type checks, Effect rules). Stock `vp lint` and `vp check` fail on the `effecttsgo` plugin.
 
+## Migration Ids
+
+A new server migration takes the next id above the highest id on `main`. The server runs only the ids above the highest id that a database recorded. So a lower id that merges later never runs there.
+
+`scripts/check-migration-ids.mjs` compares the migration ids of a head commit with a base commit. It treats a commented-out entry in `migrationEntries` as absent. It exits with code 2 when `migrationEntries` holds anything other than plain entries, such as a conditional spread. It runs in three places:
+
+- Pull requests and pushes to `main` compare with the base commit. A new id at or below the highest base id fails. A new file that reuses a base id fails. A dropped base id, or a new manifest name for an unchanged file, prints a warning and passes. So you can renumber an id that no release has.
+- The `migration-ids` job of Build Platforms compares with the built commit of every published release. Here a dropped or renamed id also fails.
+- The publish job runs the release check again before the release becomes public. One publish job runs at a time across all versions.
+
+To check a branch by hand, run `node scripts/check-migration-ids.mjs --base origin/main`. To check it against every published release, run `bash scripts/check-released-migration-ids.sh` with `GITHUB_REPOSITORY` set.
+
+The server refuses a database with a `BadState` migration error in two cases. In both cases the server did not change the database. Do not edit the `effect_sql_migrations` table by hand. A row for a migration that did not run hides missing tables and columns.
+
+### "does not support database migration N"
+
+The database recorded migration N, and this build does not have N. You started an older build than the one that wrote the database.
+
+1. Stop the server.
+2. Copy `statev2.sqlite`, with its `-wal` and `-shm` files, to a backup folder.
+3. Update to a release that includes migration N, or start the build that wrote the database.
+4. If N came from a development branch that later renumbered N, start that branch again. For test data, copy in a fresh `statev2.sqlite` instead.
+
+### "would skip N"
+
+The database recorded an id at or above N, and its row for N does not match migration N of this build. The error ends with `(recorded: ...)`. It names the recorded name for N, or `nothing` when the database has no row for N. The migrator never runs N on this database.
+
+1. Stop the server.
+2. Copy `statev2.sqlite`, with its `-wal` and `-shm` files, to a backup folder.
+3. Read the recorded history: `SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id`.
+4. To keep working now, start the build that wrote the database.
+5. If the row for N has a name, the database ran a different migration under id N. Do not renumber. A renumber can run that migration again under its new id. Open an issue with the recorded history.
+6. If the database has no row for N, migration N merged after a higher id ran. Give migration N a new id above the highest id of every published release. Remove its old id.
+7. Run `bash scripts/check-released-migration-ids.sh`. It fails with "drops migration N" when a published release has N. In that case, do not merge the renumber. Open an issue with the recorded history.
+8. Publish a release with the renumber, then update. The server runs the renumbered migration.
+
+An issue from step 5 or step 7 needs an upgrade path in `apps/server/src/persistence/Migrations.ts`, like the one for the V2 preview ids. A renumber cannot fix these cases, because it strands databases or runs a migration twice.
+
+## Release Publish
+
+Run Build Platforms from the Actions tab to publish a release. The publish job makes the tag at the commit of the run, uploads the assets to a draft release, and then publishes the draft. If a step fails, a rerun continues with the draft.
+
+- A failed platform build stops the publish, and a skipped platform does not. At least one platform build and the JS bundle build must pass.
+- A public release is final. If a dispatch run finds the release of the tag already public, the job changes no asset and fails. To ship a new build, publish a new version.
+- A release that a person publishes by hand also starts Build Platforms. That run uploads only the assets that the release does not have yet. It never deletes or replaces an asset.
+- That release event path makes the release public before its assets exist. An update check on that release fails until the run ends. The dispatch path above is the safe path.
+
 ## Desktop Artifacts
 
 Unsigned local builds write to `release/`:

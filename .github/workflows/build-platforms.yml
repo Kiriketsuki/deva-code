@@ -77,9 +77,33 @@ jobs:
             echo "should_publish=$should_publish"
           } >> "$GITHUB_OUTPUT"
 
+  # A database that ran a higher migration id never runs a lower one, and the server then
+  # refuses it. So every new id must be above the ids of each published release. This job
+  # fails early, and publish-release runs the same check again before it publishes.
+  migration-ids:
+    name: Check Migration Ids
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout migration check
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            scripts/check-migration-ids.mjs
+            scripts/check-released-migration-ids.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Check migration ids against every published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check-released-migration-ids.sh
+
   build-bundle:
     name: Build JS Bundle
-    needs: [meta]
+    needs: [meta, migration-ids]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -416,7 +440,7 @@ jobs:
 
   build-android:
     name: Build Android arm64 APK
-    needs: [meta]
+    needs: [meta, migration-ids]
     if: github.event_name == 'release' || inputs.build_android
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -480,8 +504,18 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [meta, build-linux, build-windows, build-macos, build-android]
-    if: always() && needs.meta.outputs.should_publish == 'true' && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success')
+    needs:
+      [meta, migration-ids, build-bundle, build-linux, build-windows, build-macos, build-android]
+    # A failed platform build stops the publish, and a skipped platform does not. At least
+    # one build must pass. A failed needed job also skips the jobs after it, so build-bundle
+    # must pass. Then only an input skips a platform. A cancel stops the publish.
+    if: ${{ !cancelled() && needs.migration-ids.result == 'success' && needs.build-bundle.result == 'success' && needs.meta.outputs.should_publish == 'true' && (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') && (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') && (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success') }}
+    # One publish job runs at a time across all versions, so no other version can publish
+    # between the migration check below and the publish. A newer pending job cancels an
+    # older pending one, and the cancelled run publishes nothing.
+    concurrency:
+      group: publish-release-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -496,6 +530,8 @@ jobs:
           sparse-checkout: |
             packaging/arch
             LICENSE
+            scripts/check-migration-ids.mjs
+            scripts/check-released-migration-ids.sh
           sparse-checkout-cone-mode: false
 
       - name: Download built artifacts
@@ -532,18 +568,121 @@ jobs:
 
           ls -lh release-assets
 
-      - name: Upload assets to GitHub Release
+      - name: Check migration ids against every published release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check-released-migration-ids.sh
+
+      # Order: tag at RUN_SHA, proof, draft release, upload, proof, publish. Every failure
+      # before the last command leaves no public release, and a rerun continues from there.
+      # The job never deletes or replaces an asset of a public release. A dispatch run stops
+      # at a public release, and a release event run adds only the missing assets.
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Deva Code $TAG" --generate-notes
-          fi
+          shopt -s inherit_errexit
           mapfile -t assets < <(find release-assets -maxdepth 1 -type f | sort)
           if (( ${#assets[@]} == 0 )); then
-            echo "No release assets found to upload." >&2
+            echo "::error::Found no release assets. The job published nothing."
             exit 1
           fi
-          gh release upload "$TAG" "${assets[@]}" --clobber
+          # A release event run works only on the public release that started it. If a person
+          # deleted it or returned it to draft, the job makes, uploads and publishes nothing.
+          if [[ "$EVENT_NAME" == release ]]; then
+            if ! state="$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2> view.err)"; then
+              grep -qx "release not found" view.err || { cat view.err >&2; exit 1; }
+              echo "::error::Release $TAG no longer exists. A person deleted it during this run. The job created nothing."
+              exit 1
+            fi
+            if [[ "$state" == true ]]; then
+              echo "::error::Release $TAG is a draft again. A person withdrew it during this run. The job changed nothing."
+              exit 1
+            fi
+          fi
+          # Prints the commit that the tag names, or nothing when the tag does not exist.
+          tag_commit() {
+            local ref
+            ref="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
+              --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | "\(.object.type) \(.object.sha)"')"
+            if [[ "$ref" == "tag "* ]]; then
+              gh api "repos/$GITHUB_REPOSITORY/git/tags/${ref#tag }" --jq '.object.sha'
+            else
+              echo "${ref#commit }"
+            fi
+          }
+          require_tag() {
+            local named
+            named="$(tag_commit)"
+            if [[ "$named" != "$RUN_SHA" ]]; then
+              echo "::error::Tag $TAG names ${named:-nothing}, but this run built $RUN_SHA. $1"
+              exit 1
+            fi
+          }
+
+          # The job makes the tag itself. gh release create would make a missing tag at
+          # the tip of main, and it ignores --target for a tag that exists.
+          existing="$(tag_commit)"
+          if [[ -z "$existing" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$TAG" -f sha="$RUN_SHA" > /dev/null
+          fi
+          require_tag "The job published nothing."
+
+          # A draft is not public, so the updater never reads a release without latest.yml.
+          # gh release view also finds a draft from an earlier attempt by its tag.
+          if ! draft="$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2> view.err)"; then
+            grep -qx "release not found" view.err || { cat view.err >&2; exit 1; }
+            gh release create "$TAG" --verify-tag --draft --title "Deva Code $TAG" --generate-notes
+            draft=true
+          fi
+          # gh release upload --clobber deletes an asset before it uploads the new one, so a
+          # failed upload removes a working asset. Only a draft gets --clobber.
+          if [[ "$draft" == true ]]; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          elif [[ "$EVENT_NAME" == release ]]; then
+            # A person published the release before this run. The job adds only the assets
+            # that the release does not have, and it leaves each asset that it has. A failed
+            # upload can leave an empty asset in the starter state, so that one counts as
+            # incomplete. The job names it and stops, and a person removes it.
+            listing="$(gh release view "$TAG" --json assets \
+              --jq '.assets[] | [.name, .state, (.size | tostring)] | @tsv')"
+            declare -A present=()
+            incomplete=()
+            while IFS=$'\t' read -r name state size; do
+              [[ -n "$name" ]] || continue
+              if [[ "$state" == uploaded && "$size" =~ ^[0-9]+$ ]] && (( size > 0 )); then
+                present["$name"]=1
+              else
+                incomplete+=("$name")
+              fi
+            done <<< "$listing"
+            if (( ${#incomplete[@]} > 0 )); then
+              echo "::error::Release $TAG has an incomplete asset: ${incomplete[*]}. Remove it from the release, then run the job again. The job changed nothing."
+              exit 1
+            fi
+            upload=()
+            for asset in "${assets[@]}"; do
+              if [[ -n "${present["${asset##*/}"]:-}" ]]; then
+                echo "::notice::Release $TAG already has ${asset##*/}. The job left that asset unchanged."
+              else
+                upload+=("$asset")
+              fi
+            done
+            if (( ${#upload[@]} > 0 )); then
+              gh release upload "$TAG" "${upload[@]}"
+            fi
+          else
+            echo "::error::Release $TAG is public, and a public release is final. The job changed no asset. To publish this build, use a new version."
+            exit 1
+          fi
+
+          require_tag "The release stays a draft."
+          if [[ "$draft" == true ]]; then
+            gh release edit "$TAG" --draft=false
+          fi
