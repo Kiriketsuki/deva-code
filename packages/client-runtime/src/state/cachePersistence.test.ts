@@ -75,22 +75,19 @@ it.effect("completes a slow save while a row changes each second", () =>
       }),
     ).pipe(Effect.forkScoped);
 
-    let snapshot: OrchestrationV2ShellSnapshot = {
+    const initial: OrchestrationV2ShellSnapshot = {
       schemaVersion: 1,
       snapshotSequence: 0,
       projects: [],
       threads: Array.from({ length: 1_500 }, (_, index) => threadRow(index)),
       archivedThreads: [],
     };
-    yield* Queue.offer(queue, snapshot);
+    yield* Queue.offer(queue, initial);
+    let { threads } = initial;
     for (let second = 1; second <= 40; second++) {
       yield* TestClock.adjust("1 second");
-      snapshot = {
-        ...snapshot,
-        snapshotSequence: second,
-        threads: snapshot.threads.with(second, { ...threadRow(second), title: `Turn ${second}` }),
-      };
-      yield* Queue.offer(queue, snapshot);
+      threads = threads.with(second, { ...threadRow(second), title: `Turn ${second}` });
+      yield* Queue.offer(queue, { ...initial, snapshotSequence: second, threads });
     }
 
     // 500 ms before the first save, then 47 yields for 1,500 new rows.
