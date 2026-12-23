@@ -2569,7 +2569,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
           // A slow connection also gives no answer. So the first time this fails and keeps the
           // tunnel. The next call replaces the tunnel if there is still no answer.
           unverifiedTunnels.add(entry);
-          return yield* checkExit;
+          return yield* Effect.failCause(checkExit.cause);
         }
       } else {
         yield* Fiber.interrupt(serverCheck);

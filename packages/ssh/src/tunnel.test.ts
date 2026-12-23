@@ -330,9 +330,7 @@ describe("ssh tunnel scripts", () => {
           { remotePort: 3774, remoteHost: "127.0.0.1" },
           undefined,
           ARCHIVE,
-        ).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, capture),
-        );
+        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, capture));
         yield* fs.writeFileString(
           `${directory}/.zprofile`,
           "if [[ -o login ]]; then export DEVA_SSH_LOGIN_ENV=loaded; fi\n",
@@ -1784,9 +1782,7 @@ const listen = () => server.listen(Number(flag("--port") ?? 0), host, () => {
         { remotePort: launched.remotePort, remoteHost: "127.0.0.1" },
         undefined,
         runner,
-      ).pipe(
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell),
-      );
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
       assert.isTrue(yield* fs.exists(`${home}/.deva-code/userdata/paired`));
 
       const layer = Layer.mergeAll(
