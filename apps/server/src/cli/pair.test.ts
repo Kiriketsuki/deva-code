@@ -470,7 +470,8 @@ describe("t3 pair", () => {
           assert.isTrue(Exit.isFailure(exit));
           if (Exit.isFailure(exit)) {
             const message = String(Cause.squash(exit.cause));
-            assert.include(message, "deva@0.0.45 pair --base-dir ");
+            assert.include(message, "/releases/tag/v0.0.45, then run `deva pair --base-dir ");
+            assert.notInclude(message, "npx");
             assert.include(message, baseDir);
           }
         }),
