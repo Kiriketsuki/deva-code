@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 /** What an outside provider gets in place of a GitHub token. A change restarts live agents. */
-export const WITHHELD_LOGIN = "withheld-by-deva-code";
+const WITHHELD_LOGIN = "withheld-by-deva-code";
 
 const LOGIN_VARIABLES = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
 
@@ -19,7 +19,7 @@ interface LoginInstance {
   readonly environment?: ProviderInstanceEnvironment | undefined;
 }
 
-export interface WithheldLogin {
+interface WithheldLogin {
   readonly set: Readonly<Record<string, string>>;
   readonly unset: ReadonlyArray<string>;
 }

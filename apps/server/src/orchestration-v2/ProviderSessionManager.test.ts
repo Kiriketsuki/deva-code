@@ -2003,7 +2003,7 @@ it.effect.each([
           type: "stdio",
           command: "forge-mcp",
           args: [],
-          env: [{ name: "TOKEN", value: expected }],
+          env: [{ name: "TOKEN", value: expected, sensitive: false }],
         });
       });
 

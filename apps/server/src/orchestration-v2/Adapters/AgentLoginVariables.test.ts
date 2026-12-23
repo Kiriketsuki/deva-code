@@ -57,6 +57,15 @@ const CHOSEN = "made-up-chosen";
 const WITHHELD = "withheld-by-deva-code";
 const NAMES = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
 
+const decodeAcpSettings = Schema.decodeSync(AcpRegistrySettings);
+const ACP_SETTINGS = decodeAcpSettings({ source: "local", commandPath: "agent" });
+// Devin runs its commands in terminals of the client.
+const DEVIN_SETTINGS = decodeAcpSettings({ agentId: "devin" });
+const CLAUDE_SETTINGS = Schema.decodeSync(ClaudeSettings)({});
+const CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
+const OPENCODE_SETTINGS = Schema.decodeSync(OpenCodeSettings)({});
+const PI_SETTINGS = Schema.decodeSync(PiSettings)({});
+
 type Variables = Readonly<Record<string, string | undefined>>;
 interface Start {
   readonly instanceId: ProviderInstanceId;
@@ -64,6 +73,13 @@ interface Start {
   readonly host: NodeJS.ProcessEnv;
   readonly policy: ProviderAdapter.ProviderAdapterRuntimePolicy;
 }
+
+const plainVariables = (environment: ChildProcess.CommandOptions["env"]): Variables =>
+  Object.fromEntries(
+    Object.entries(environment ?? {}).flatMap(([name, value]) =>
+      typeof value === "string" ? [[name, value]] : [],
+    ),
+  );
 
 const open = Effect.fn("AgentLoginVariables.open")(function* (
   adapter: ProviderAdapter.ProviderAdapter["Service"],
@@ -90,7 +106,7 @@ const startOutside = Effect.fn("AgentLoginVariables.startOutside")(function* (in
   let started: Variables = {};
   const adapter = yield* makeAcpRegistryAdapter({
     instanceId: input.instanceId,
-    settings: Schema.decodeSync(AcpRegistrySettings)({ source: "local", commandPath: "agent" }),
+    settings: ACP_SETTINGS,
     environment: input.host,
     selfInvocation: yield* resolveSelfInvocation(),
     makeRuntime: (runtime) =>
@@ -101,7 +117,7 @@ const startOutside = Effect.fn("AgentLoginVariables.startOutside")(function* (in
   }).pipe(Effect.provide(emptyCatalog));
   yield* open(adapter, input);
   return started;
-});
+}, Effect.orDie);
 
 const starts = {
   claudeAgent: Effect.fn("AgentLoginVariables.claude")(function* (input: Start) {
@@ -109,7 +125,7 @@ const starts = {
     const fake = yield* makeFakeClaudeQueryRunner();
     const adapter = yield* ClaudeAdapter.makeClaudeAdapter({
       instanceId: input.instanceId,
-      settings: Schema.decodeSync(ClaudeSettings)({}),
+      settings: CLAUDE_SETTINGS,
       environment: input.host,
       attachmentsDir: yield* fileSystem.makeTempDirectoryScoped({ prefix: "login-claude-" }),
       fileSystem,
@@ -121,7 +137,7 @@ const starts = {
     // Claude starts its process with the first turn.
     yield* (yield* open(adapter, input)).startTurn("go");
     return fake.controller.latestOptions()?.env ?? {};
-  }),
+  }, Effect.orDie),
   codex: Effect.fn("AgentLoginVariables.codex")(function* (input: Start) {
     const fake = yield* makeFakeCodexClient();
     const adapter = yield* CodexAdapter.createCodexAdapter({
@@ -129,7 +145,7 @@ const starts = {
       displayName: undefined,
       environment: [],
       enabled: true,
-      config: Schema.decodeSync(CodexSettings)({}),
+      config: CODEX_SETTINGS,
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
@@ -155,7 +171,7 @@ const starts = {
         }),
       ),
     };
-  }),
+  }, Effect.orDie),
   antigravity: Effect.fn("AgentLoginVariables.antigravity")(function* (input: Start) {
     const fake = yield* makeFakeAcpRuntime({
       configOptions: [AcpScript.selectOption("model", "model", "test-model", ["test-model"])],
@@ -175,7 +191,7 @@ const starts = {
     });
     yield* open(adapter, input);
     return started;
-  }),
+  }, Effect.orDie),
   opencode: Effect.fn("AgentLoginVariables.opencode")(function* (input: Start) {
     let started: Variables = {};
     const adapter = yield* OpenCodeAdapterDriver.create({
@@ -183,7 +199,7 @@ const starts = {
       displayName: undefined,
       environment: [],
       enabled: true,
-      config: Schema.decodeSync(OpenCodeSettings)({}),
+      config: OPENCODE_SETTINGS,
     }).pipe(
       Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
         connectToOpenCodeServer: ({ environment }: { readonly environment: Variables }) =>
@@ -200,7 +216,7 @@ const starts = {
     );
     yield* open(adapter, input).pipe(Effect.exit);
     return started;
-  }),
+  }, Effect.orDie),
   pi: Effect.fn("AgentLoginVariables.pi")(function* (input: Start) {
     let started: Variables = {};
     const adapter = yield* PiAdapterDriver.create({
@@ -208,12 +224,14 @@ const starts = {
       displayName: undefined,
       environment: [],
       enabled: true,
-      config: Schema.decodeSync(PiSettings)({}),
+      config: PI_SETTINGS,
     }).pipe(
       Effect.provideService(
         ChildProcessSpawner.ChildProcessSpawner,
         ChildProcessSpawner.make((command) => {
-          if (ChildProcess.isStandardCommand(command)) started = command.options.env ?? {};
+          if (ChildProcess.isStandardCommand(command)) {
+            started = plainVariables(command.options.env);
+          }
           return Effect.die("The test ends at the process start.");
         }),
       ),
@@ -221,7 +239,7 @@ const starts = {
     );
     yield* open(adapter, input).pipe(Effect.exit);
     return started;
-  }),
+  }, Effect.orDie),
   acpRegistry: startOutside,
   deepseekHarness: startOutside,
 };
@@ -310,11 +328,11 @@ describe("the login variables of an agent session", () => {
         const instanceId = ProviderInstanceId.make(driver);
         const { host } = yield* instanceHostEnvironment(
           { driver: ProviderDriverKind.make(driver) },
-          { PATH: process.env.PATH, GH_TOKEN: SERVER, GITHUB_TOKEN: SERVER },
+          { PATH: (yield* HostProcess.Environment).PATH, GH_TOKEN: SERVER, GITHUB_TOKEN: SERVER },
         );
         const start: (
           input: Start,
-        ) => Effect.Effect<Variables, unknown, AdapterHarness.TestServices | Scope.Scope> =
+        ) => Effect.Effect<Variables, never, AdapterHarness.TestServices | Scope.Scope> =
           starts[driver];
         const variables = yield* start({
           instanceId,
@@ -334,14 +352,13 @@ describe("the login variables of an agent session", () => {
       const instanceId = ProviderInstanceId.make(driver);
       const { host } = yield* instanceHostEnvironment(
         { driver: ProviderDriverKind.make(driver) },
-        { PATH: process.env.PATH, GH_TOKEN: SERVER, GITHUB_TOKEN: SERVER },
+        { PATH: (yield* HostProcess.Environment).PATH, GH_TOKEN: SERVER, GITHUB_TOKEN: SERVER },
         yield* HostProcess.Platform,
       );
       const fake = yield* makeFakeAcpRuntime();
       const adapter = yield* makeAcpRegistryAdapter({
         instanceId,
-        // Devin runs its commands in terminals of the client.
-        settings: Schema.decodeSync(AcpRegistrySettings)({ agentId: "devin" }),
+        settings: DEVIN_SETTINGS,
         environment: host,
         selfInvocation: yield* resolveSelfInvocation(),
         makeRuntime: (runtime) => Effect.succeed(fake.attach(runtime)),
