@@ -3313,7 +3313,8 @@ export function ThreadRowLines(props: {
       <>
         {renderItems(tokens.slice(0, machine + 1), false)}
         {text !== null ? (
-          <Text className={cn("shrink text-xs", content.tone.text)} numberOfLines={1}>
+          // The machine name gives way first, so large text does not cut the count.
+          <Text className={cn("max-w-[80%] shrink-0 text-xs", content.tone.text)} numberOfLines={1}>
             {followsMachine ? `· ${text}` : text}
           </Text>
         ) : null}

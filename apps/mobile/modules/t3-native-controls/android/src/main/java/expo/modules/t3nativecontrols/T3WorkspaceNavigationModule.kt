@@ -534,6 +534,7 @@ class T3WorkspaceNavigationView(
               badge["text"].orEmpty(),
               Modifier.clearAndSetSemantics {},
               fontSize = with(LocalDensity.current) { BADGE_TEXT.toSp() },
+              lineHeight = with(LocalDensity.current) { BADGE_LINE.toSp() },
               maxLines = 1,
               softWrap = false,
             )
@@ -585,6 +586,7 @@ class T3WorkspaceNavigationView(
     // Material lays a text badge over half of the icon. The shift leaves the icon readable.
     val BADGE_SHIFT = 6.dp
     val BADGE_TEXT = 10.dp
+    val BADGE_LINE = 14.dp
 
     // Labels fade in over the second half of the widening, once there is room for them, and
     // fade out over the first half of the narrowing, before the surface clips them.
