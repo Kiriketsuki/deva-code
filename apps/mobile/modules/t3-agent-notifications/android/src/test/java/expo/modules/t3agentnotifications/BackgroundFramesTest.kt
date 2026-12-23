@@ -22,9 +22,11 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [24, 36], manifest = Config.NONE)
 class BackgroundFramesTest {
   private val display = FakeDisplay()
   private val clock = FakeClock()
