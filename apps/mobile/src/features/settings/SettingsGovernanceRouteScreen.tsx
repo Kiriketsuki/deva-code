@@ -32,7 +32,7 @@ import {
 import { useSettingsWriter } from "./useSettingsWriter";
 
 /**
- * Roles and governance edit one environment at a time. A patch replaces the custom role list
+ * Rules edit one environment at a time. A patch replaces the custom role list
  * whole, so a write to several environments would copy one list over the others.
  */
 export function SettingsGovernanceRouteScreen() {
@@ -78,7 +78,9 @@ export function SettingsGovernanceRouteScreen() {
     if (isAtomCommandInterrupted(result)) return;
     const error = squashAtomCommandFailure(result);
     Dialog.alert(
-      gt`Could not change the kill switch`,
+      paused
+        ? gt`Could not pause automatic main merges`
+        : gt`Could not resume automatic main merges`,
       error instanceof Error ? error.message : gt`Try again.`,
     );
   };
@@ -87,7 +89,7 @@ export function SettingsGovernanceRouteScreen() {
   const paused = pendingPaused ?? savedPaused;
 
   return (
-    <SettingsScreen title={gt`Roles & governance`} menus={[environmentMenu]}>
+    <SettingsScreen title={gt`Rules`} menus={[environmentMenu]}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
@@ -107,26 +109,38 @@ export function SettingsGovernanceRouteScreen() {
               </Text>
             ) : null}
             <SettingsSection
-              title={gt`Global kill switch`}
-              footer={gt`Stops every automatic merge into the default branch on this environment. Owner grants stay as they are, so Resume restores the same policy.`}
+              title={gt`Merge rules`}
+              footer={gt`Pausing stops automatic merges into the default branch on ${{ environment: target.environment.label }}. Each Owner keeps their saved preset.`}
             >
               <View className="gap-3 px-4 py-3">
                 <Text className="text-base text-foreground">
-                  {paused ? gt`Main auto-merges are paused.` : gt`Main auto-merges are active.`}
+                  {paused
+                    ? gt`Paused on ${{ environment: target.environment.label }}`
+                    : gt`Active on ${{ environment: target.environment.label }}`}
                 </Text>
                 <Button
-                  label={paused ? gt`Resume` : gt`Pause all main auto-merges`}
+                  label={
+                    paused ? gt`Resume automatic main merges` : gt`Pause automatic main merges`
+                  }
+                  accessibilityLabel={
+                    paused
+                      ? gt`Resume automatic main merges on ${{ environment: target.environment.label }}`
+                      : gt`Pause automatic main merges on ${{ environment: target.environment.label }}`
+                  }
                   tone={paused ? "primary" : "danger"}
                   loading={killSwitchBusy}
+                  fullWidth
                   disabled={!canSetKillSwitch || killSwitchBusy}
                   onPress={() => void setPaused(!paused)}
                 />
               </View>
             </SettingsSection>
-            <SettingsSection>
+            <SettingsSection
+              footer={gt`Local merge guard applies to ${{ environment: target.environment.label }}.`}
+            >
               <SettingsSwitchRow
-                label={gt`Guard local merges`}
-                subtitle={gt`Blocks raw ${{ command: "gh pr merge" }} commands in Claude shell tools, so merges go through the Deva Code merge gate. Other providers do not run this check.`}
+                label={gt`Local merge guard`}
+                subtitle={gt`Blocks raw ${{ command: "gh pr merge" }} commands in Claude shell tools, so merges go through the Deva Code Merge rules. Other providers do not run this check.`}
                 disabled={disabled}
                 value={target.settings.governanceLocalShellGuardEnabled}
                 onValueChange={(enabled) => write({ governanceLocalShellGuardEnabled: enabled })}

@@ -10,17 +10,29 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-const { Children, mocks } = vi.hoisted(() => ({
-  Children: ({ children }: { children?: ReactNode }) => children,
-  mocks: {
+const { Children, mocks } = vi.hoisted(() => {
+  const permissionAtom = { permission: "set kill switch" };
+  const mocks = {
     branchNaming: { onChange: (_patch: ServerSettingsPatch) => {} },
     updateSettings: vi.fn(),
+    setKillSwitch: vi.fn(),
+    navigate: vi.fn(),
     alert: vi.fn(),
     targets: [] as ReturnType<typeof environment>[],
     readOnly: new Set<string>(),
     projectSelected: false,
-  },
-}));
+    canSetKillSwitch: true,
+    permissionAtom,
+    permissionChecks: [] as (string | null)[],
+    killSwitchCommand: {
+      permissionAtom: (environmentId: string | null) => {
+        mocks.permissionChecks.push(environmentId);
+        return permissionAtom;
+      },
+    },
+  };
+  return { Children: ({ children }: { children?: ReactNode }) => children, mocks };
+});
 
 vi.mock("react-native", () => ({
   View: Children,
@@ -42,20 +54,22 @@ vi.mock("react-native", () => ({
   ),
 }));
 vi.mock("@effect/atom-react", () => ({
-  useAtomValue: () => AsyncResult.success({}),
+  useAtomValue: (atom: unknown) =>
+    atom === mocks.permissionAtom ? mocks.canSetKillSwitch : AsyncResult.success({}),
   useAtomSet: () => () => {},
 }));
 vi.mock("../../state/preferences", () => ({
   mobilePreferencesAtom: {},
   saveMobilePreferences: {},
 }));
-vi.mock("./components/AutoSettleDaysField", () => ({ AutoSettleDaysField: () => null }));
 vi.mock("./components/IssueTrackerSection", () => ({ IssueTrackerSection: () => null }));
 vi.mock("./components/SourceControlProvidersSection", () => ({
   SourceControlProvidersSection: () => null,
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
-vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({}) }));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ navigate: mocks.navigate }),
+}));
 vi.mock("../../state/session", () => ({
   readEnvironmentScope: () => true,
   useEnvironmentsWithScope: () =>
@@ -66,34 +80,73 @@ vi.mock("../../state/session", () => ({
     ),
 }));
 vi.mock("../../state/server", () => ({ serverEnvironment: { updateSettings: {} } }));
+vi.mock("../../state/threadGovernance", () => ({
+  threadGovernanceEnvironment: { setKillSwitch: mocks.killSwitchCommand },
+}));
 vi.mock("../../state/workspace", () => ({ useWorkspaceEnvironments: () => [] }));
 vi.mock("../../state/environments", () => ({ useEnvironments: () => ({ environments: [] }) }));
 vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: () => mocks.updateSettings,
+  useAtomCommand: (command: unknown) =>
+    command === mocks.killSwitchCommand ? mocks.setKillSwitch : mocks.updateSettings,
 }));
 vi.mock("../threads/thread-settings-options", () => ({
   RUNTIME_MODE_CHOICES: [],
   withManagedRuntimeModeLimits: (choices: readonly unknown[]) => choices,
 }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
-vi.mock("../../components/ui/AppText", () => ({ AppText: Children }));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: Children,
+  AppTextInput: (props: {
+    accessibilityLabel?: string;
+    defaultValue?: string;
+    value?: string;
+    placeholder?: string;
+    editable?: boolean;
+    onChangeText?: (text: string) => void;
+    onEndEditing?: () => void;
+  }) => (
+    <input
+      aria-label={props.accessibilityLabel}
+      placeholder={props.placeholder}
+      disabled={props.editable === false}
+      {...(props.value === undefined
+        ? { defaultValue: props.defaultValue }
+        : { value: props.value })}
+      onChange={(event) => props.onChangeText?.(event.target.value)}
+      onBlur={() => props.onEndEditing?.()}
+    />
+  ),
+}));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/Button", () => ({
   Button: ({
     label,
+    accessibilityLabel,
     disabled,
+    fullWidth,
     onPress,
   }: {
     label: string;
+    accessibilityLabel?: string;
     disabled?: boolean;
+    fullWidth?: boolean;
     onPress: () => void;
   }) => (
-    <button disabled={disabled} onClick={onPress}>
+    <button
+      aria-label={accessibilityLabel}
+      data-full-width={fullWidth ? "true" : undefined}
+      disabled={disabled}
+      onClick={onPress}
+    >
       {label}
     </button>
   ),
 }));
-vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: Children }));
+vi.mock("./components/SettingsScreen", () => ({
+  SettingsScreen: ({ title, children }: { title: string; children?: ReactNode }) => (
+    <div data-screen-title={title}>{children}</div>
+  ),
+}));
 vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
   useSettingsEnvironmentMenu: () => ({
     title: "Filter",
@@ -102,25 +155,101 @@ vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
   }),
 }));
 vi.mock("./components/DatabaseStorageNotice", () => ({ DatabaseStorageNotice: () => null }));
-vi.mock("./components/SettingsSection", () => ({ SettingsSection: Children }));
-vi.mock("../../components/ui/ListChoiceRow", () => ({ ListChoiceRow: () => null }));
-vi.mock("../../components/ui/ListActionRow", () => ({ ListActionRow: () => null }));
+vi.mock("./components/SettingsSection", () => ({
+  SettingsSection: ({
+    title,
+    footer,
+    children,
+  }: {
+    title?: string;
+    footer?: string;
+    children?: ReactNode;
+  }) => (
+    <section data-title={title} data-footer={footer}>
+      {children}
+    </section>
+  ),
+}));
+vi.mock("../../components/ui/ListChoiceRow", () => ({
+  ListChoiceRow: ({
+    label,
+    selected,
+    disabled,
+    onPress,
+  }: {
+    label: string;
+    selected: boolean;
+    disabled?: boolean;
+    onPress: () => void;
+  }) => (
+    <button
+      role="radio"
+      aria-checked={selected}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onPress}
+    >
+      {label}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/ListActionRow", () => ({
+  ListActionRow: ({
+    label,
+    description,
+    onPress,
+  }: {
+    label: string;
+    description?: string;
+    onPress: () => void;
+  }) => (
+    <button data-action-row={label} data-description={description} onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
 vi.mock("../../components/ui/ListRow", () => ({ ListRow: () => null }));
-vi.mock("../../components/ui/NumberField", () => ({ NumberField: () => null }));
+vi.mock("../../components/ui/NumberField", () => ({
+  NumberField: ({
+    label,
+    value,
+    disabled,
+    formatValue,
+    onValueChange,
+  }: {
+    label: string;
+    value: number;
+    disabled?: boolean;
+    formatValue?: (value: number) => string;
+    onValueChange: (value: number) => void;
+  }) => (
+    <button
+      role="spinbutton"
+      aria-label={label}
+      aria-valuenow={value}
+      aria-valuetext={formatValue?.(value)}
+      disabled={disabled}
+      onClick={() => onValueChange(value + 1)}
+    />
+  ),
+}));
 vi.mock("./components/SettingsSwitchRow", () => ({
   SettingsSwitchRow: ({
     label,
+    subtitle,
     value,
     disabled,
     onValueChange,
   }: {
     label: string;
+    subtitle?: string;
     value: boolean | null;
     disabled?: boolean;
     onValueChange: (value: boolean) => void;
   }) => (
     <button
       role="switch"
+      data-subtitle={subtitle}
       aria-checked={value ?? "mixed"}
       disabled={disabled}
       onClick={() => onValueChange(!value)}
@@ -158,10 +287,12 @@ vi.mock("./settings-environment-filter", () => ({
   }),
 }));
 
+import { SettingsGovernanceRouteScreen } from "./SettingsGovernanceRouteScreen";
 import {
   SettingsThreadsRouteScreen,
   SettingsWorktreesRouteScreen,
 } from "./SettingsServerControlsRouteScreen";
+import { filterSettingsSections } from "./settings-search";
 
 function environment(environmentId: string, label: string) {
   return {
@@ -191,9 +322,14 @@ beforeEach(() => {
   mocks.targets = [environment("local", "Local")];
   mocks.projectSelected = false;
   mocks.readOnly = new Set();
+  mocks.canSetKillSwitch = true;
+  mocks.permissionChecks.length = 0;
   mocks.alert.mockReset();
+  mocks.navigate.mockReset();
   mocks.updateSettings.mockReset();
   mocks.updateSettings.mockResolvedValue(AsyncResult.success(undefined));
+  mocks.setKillSwitch.mockReset();
+  mocks.setKillSwitch.mockResolvedValue(AsyncResult.success(undefined));
 });
 
 afterEach(() => {
@@ -237,7 +373,7 @@ describe("SettingsServerControlsRouteScreen", () => {
     act(() => root.render(<SettingsThreadsRouteScreen />));
 
     const autoSettle = [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find(
-      (button) => button.textContent === "Auto-settle merged threads",
+      (button) => button.textContent === "Settle merged threads",
     )!;
     expect(autoSettle.disabled).toBe(true);
   });
@@ -304,6 +440,270 @@ describe("SettingsServerControlsRouteScreen", () => {
     expect(mocks.updateSettings).toHaveBeenCalledWith({
       environmentId: "remote",
       input: { patch: { revokeCodexMcpToolApprovals: [schedule] } },
+    });
+  });
+  describe("Rules and settlement labels", () => {
+    const section = (title: string) =>
+      container.querySelector<HTMLElement>(`section[data-title="${title}"]`);
+    const control = (selector: string) => container.querySelector<HTMLButtonElement>(selector)!;
+    const switchLabelled = (label: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find(
+        (button) => button.textContent === label,
+      )!;
+    const sectionTitles = () =>
+      [...container.querySelectorAll("section")].flatMap((element) => {
+        const title = element.getAttribute("data-title");
+        return title === null ? [] : [title];
+      });
+    const type = (input: HTMLInputElement, text: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          text,
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+
+    it("opens Rules from the Threads page", () => {
+      act(() => root.render(<SettingsThreadsRouteScreen />));
+      const row = control('[data-action-row="Rules"]');
+      expect(row.dataset.description).toBe("Merge rules and Role defaults.");
+      act(() => row.click());
+      expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("SettingsGovernance");
+    });
+
+    it("names the Rules screen, its sections and the selected machine", () => {
+      mocks.targets = [environment("local", "Local"), environment("remote", "Remote")];
+      mocks.targets[0]!.serverConfig.settings.threadCustomRoles = [
+        { id: "release-orch", name: "Release Orch", baseRole: "worker", deny: [], prompt: "" },
+      ];
+      act(() => root.render(<SettingsGovernanceRouteScreen />));
+
+      expect(
+        container.querySelector("[data-screen-title]")?.getAttribute("data-screen-title"),
+      ).toBe("Rules");
+      expect(container.textContent).toContain("Changes here apply to Local only.");
+      expect(sectionTitles()).toEqual([
+        "Merge rules",
+        "Role defaults",
+        "Release Orch, Base role: Worker",
+        "New custom role",
+      ]);
+      const mergeRules = section("Merge rules")!;
+      expect(mergeRules.dataset.footer).toBe(
+        "Pausing stops automatic merges into the default branch on Local. Each Owner keeps their saved preset.",
+      );
+      expect(mergeRules.textContent).toContain("Active on Local");
+      expect(section("Role defaults")!.dataset.footer).toBe(
+        "Role prompts give new threads their starting instructions. Each thread keeps its copy until you sync it from the default.",
+      );
+      expect(container.querySelector('input[aria-label="Owner default prompt"]')).not.toBeNull();
+      expect(container.querySelector('input[aria-label="Release Orch prompt"]')).not.toBeNull();
+      expect(container.querySelector('input[aria-label="Custom role name"]')).not.toBeNull();
+    });
+
+    it("pauses and resumes automatic main merges on the selected machine", async () => {
+      mocks.targets = [environment("local", "Local"), environment("remote", "Remote")];
+      act(() => root.render(<SettingsGovernanceRouteScreen />));
+      expect(mocks.permissionChecks).toContain("local");
+      expect(mocks.permissionChecks).not.toContain("remote");
+
+      const pause = control('button[aria-label="Pause automatic main merges on Local"]');
+      expect(pause.textContent).toBe("Pause automatic main merges");
+      expect(pause.dataset.fullWidth).toBe("true");
+      await act(async () => pause.click());
+      expect(mocks.setKillSwitch).toHaveBeenCalledExactlyOnceWith({
+        environmentId: "local",
+        input: { paused: true },
+      });
+      expect(container.textContent).toContain("Paused on Local");
+
+      const resume = control('button[aria-label="Resume automatic main merges on Local"]');
+      expect(resume.textContent).toBe("Resume automatic main merges");
+      await act(async () => resume.click());
+      expect(mocks.setKillSwitch).toHaveBeenCalledTimes(2);
+      expect(mocks.setKillSwitch).toHaveBeenLastCalledWith({
+        environmentId: "local",
+        input: { paused: false },
+      });
+      expect(container.textContent).toContain("Active on Local");
+      expect(mocks.updateSettings).not.toHaveBeenCalled();
+    });
+
+    it("shows a saved pause and resumes it", async () => {
+      mocks.targets[0]!.serverConfig.settings.governanceMainAutoMergePaused = true;
+      act(() => root.render(<SettingsGovernanceRouteScreen />));
+      expect(container.textContent).toContain("Paused on Local");
+      await act(async () =>
+        control('button[aria-label="Resume automatic main merges on Local"]').click(),
+      );
+      expect(mocks.setKillSwitch).toHaveBeenCalledExactlyOnceWith({
+        environmentId: "local",
+        input: { paused: false },
+      });
+    });
+
+    it("keeps the pause control off without permission", async () => {
+      mocks.canSetKillSwitch = false;
+      act(() => root.render(<SettingsGovernanceRouteScreen />));
+      const pause = control('button[aria-label="Pause automatic main merges on Local"]');
+      expect(pause.disabled).toBe(true);
+      await act(async () => pause.click());
+      expect(mocks.setKillSwitch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { saved: false, title: "Could not pause automatic main merges" },
+      { saved: true, title: "Could not resume automatic main merges" },
+    ])("reports $title", async ({ saved, title }) => {
+      mocks.targets[0]!.serverConfig.settings.governanceMainAutoMergePaused = saved;
+      mocks.setKillSwitch.mockResolvedValueOnce(AsyncResult.fail(new Error("Server refused")));
+      act(() => root.render(<SettingsGovernanceRouteScreen />));
+      const verb = saved ? "Resume" : "Pause";
+      await act(async () =>
+        control(`button[aria-label="${verb} automatic main merges on Local"]`).click(),
+      );
+      expect(mocks.alert).toHaveBeenCalledExactlyOnceWith(title, "Server refused");
+      expect(mocks.setKillSwitch).toHaveBeenCalledExactlyOnceWith({
+        environmentId: "local",
+        input: { paused: !saved },
+      });
+    });
+
+    it("labels the Local merge guard and keeps its setting", async () => {
+      mocks.targets[0]!.serverConfig.settings.governanceLocalShellGuardEnabled = false;
+      act(() => root.render(<SettingsGovernanceRouteScreen />));
+      const guard = switchLabelled("Local merge guard");
+      expect(guard.dataset.subtitle).toBe(
+        "Blocks raw gh pr merge commands in Claude shell tools, so merges go through the Deva Code Merge rules. Other providers do not run this check.",
+      );
+      expect(
+        container.querySelector('section[data-footer="Local merge guard applies to Local."]'),
+      ).not.toBeNull();
+      await act(async () => guard.click());
+      expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({
+        environmentId: "local",
+        input: { patch: { governanceLocalShellGuardEnabled: true } },
+      });
+    });
+
+    it("names the Base role choices and saves the chosen role", async () => {
+      act(() => root.render(<SettingsGovernanceRouteScreen />));
+      expect(
+        [...container.querySelectorAll('[role="radio"]')].map((radio) =>
+          radio.getAttribute("aria-label"),
+        ),
+      ).toEqual([
+        "Base role: None",
+        "Base role: Owner",
+        "Base role: Orch",
+        "Base role: Worker",
+        "Base role: Reviewer",
+        "Base role: Answerer",
+      ]);
+      expect(section("New custom role")!.dataset.footer).toBe(
+        "A named role extends one built-in role, its Base role. Deny toggles can only remove authority, never add it.",
+      );
+      type(
+        container.querySelector<HTMLInputElement>('input[aria-label="New custom role name"]')!,
+        "Release Manager",
+      );
+      act(() => control('[role="radio"][aria-label="Base role: Owner"]').click());
+      await act(async () =>
+        [...container.querySelectorAll<HTMLButtonElement>("button")]
+          .find((button) => button.textContent === "Add custom role")!
+          .click(),
+      );
+      expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({
+        environmentId: "local",
+        input: {
+          patch: {
+            threadCustomRoles: [
+              {
+                id: expect.any(String),
+                name: "Release Manager",
+                baseRole: "owner",
+                deny: [],
+                prompt: "",
+              },
+            ],
+          },
+        },
+      });
+    });
+
+    it("names the Settlement rows and the day input", async () => {
+      mocks.targets[0]!.serverConfig.settings.sidebarAutoSettleAfterDays = 7;
+      act(() => root.render(<SettingsThreadsRouteScreen />));
+      expect(section("Settlement")).not.toBeNull();
+      expect(container.textContent).toContain("Days of inactivity before settlement");
+      const days = control(
+        '[role="spinbutton"][aria-label="Days of inactivity before settlement"]',
+      );
+      expect(days.getAttribute("aria-valuetext")).toBe("7 days");
+
+      await act(async () => switchLabelled("Settle merged threads").click());
+      await act(async () => switchLabelled("Inactivity timer").click());
+      await act(async () => days.click());
+      expect(mocks.updateSettings.mock.calls.map(([call]) => call.input.patch)).toEqual([
+        { sidebarAutoSettleOnMerge: true },
+        { sidebarAutoSettleAfterDays: null },
+        { sidebarAutoSettleAfterDays: 8 },
+      ]);
+    });
+
+    it("names the Settlement defaults that differ between environments", () => {
+      const remote = environment("remote", "Remote");
+      remote.serverConfig.settings.sidebarAutoSettleOnMerge = true;
+      mocks.targets = [environment("local", "Local"), remote];
+      act(() => root.render(<SettingsThreadsRouteScreen />));
+      expect(section("Across environments")?.textContent).toContain("Settlement defaults differ");
+      expect(container.textContent).toContain("Apply Settlement defaults");
+    });
+
+    const SEARCH_ROWS = [
+      { id: "SettingsThreads", label: "Threads" },
+      { id: "SettingsAppearance", label: "Appearance" },
+      { id: "SettingsArchive", label: "Archive" },
+    ];
+    const searchResults = (query: string) =>
+      filterSettingsSections([{ rows: SEARCH_ROWS }], query).flatMap((entry) =>
+        entry.rows.map((row) => row.label),
+      );
+
+    it.each([
+      // Web names for the fields on this page.
+      "Rules",
+      "Merge rules",
+      "Role defaults",
+      "Base role",
+      "Local merge guard",
+      "Pause automatic main merges",
+      "Resume automatic main merges",
+      "Settlement",
+      "Settle merged threads",
+      "Inactivity timer",
+      "Days of inactivity before settlement",
+      // Words and full phrases that found these fields under their old names.
+      "governance",
+      "Roles & governance",
+      "kill switch",
+      "Global kill switch",
+      "Pause all main auto-merges",
+      "auto-merge",
+      "merge guard",
+      "Guard local merges",
+      "Auto-settle",
+      "Auto-settle merged threads",
+      "Auto-settle inactive threads",
+      "Inactive days",
+      "Days before auto-settle",
+      "settle",
+      "role prompts",
+      "custom roles",
+      "thread roles",
+    ])("finds the Threads page for %s", (query) => {
+      expect(searchResults(query)).toEqual(["Threads"]);
     });
   });
 });
