@@ -46,7 +46,7 @@ export function AndroidWorkspaceSidebar() {
   const context = { ...controls, bottomClearance };
   if (enabled.length === 0) return <WorkspaceNoTabs />;
   return (
-    <AndroidHomeFabLayout sidebar disabled={coveredByPage} onStartNewTask={startNewTask}>
+    <AndroidHomeFabLayout disabled={coveredByPage} onStartNewTask={startNewTask}>
       <WorkspaceAppBarScope>
         <WorkspaceTabPanes
           tabs={NAVIGATION_TAB_ORDER}

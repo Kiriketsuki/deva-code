@@ -169,7 +169,7 @@ function EnvironmentNotices({ environmentId }: { environmentId: EnvironmentId })
     if (response._tag === "Failure") Dialog.alert(gt`Could not update reroute`, gt`Try again.`);
   };
   return (
-    <View className="mx-3 my-1 gap-1 rounded-xl bg-grouped-card p-3">
+    <View className="mx-3 my-1 gap-1 rounded-xl bg-grouped-card p-3 android:mx-5 android:mb-2 android:mt-0">
       <Text className="font-t3-medium text-foreground">
         {config?.environment.label ?? environmentId}
       </Text>

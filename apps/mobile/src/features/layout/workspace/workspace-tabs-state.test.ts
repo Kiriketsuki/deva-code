@@ -197,7 +197,7 @@ vi.mock("../../../components/ui/ScreenContent", () => ({
   ScreenContent: ({ children }: { children: ReactNode }) => createElement("div", null, children),
 }));
 vi.mock("../../../components/ui/useAndroidControlSizing", () => ({
-  useAndroidControlSizing: () => ({ fabClearance: 64, iconSize: 24, scale: 1, fabSize: 56 }),
+  useAndroidControlSizing: () => ({ iconSize: 24, scale: 1, fabSize: 56 }),
 }));
 vi.mock("../../home/HomeRouteScreen", () => ({ HomeRouteScreen: () => null }));
 vi.mock("../../pull-requests/PullRequestFilterMenuContext", () => ({
@@ -266,6 +266,36 @@ it("Back from the Pulls tab returns to Threads instead of leaving the app", asyn
   expect(opened).toEqual(["threads"]);
 });
 
+it("leaves New thread and the clearance to the bottom bar without floating tabs", async () => {
+  using _actEnvironment = setup(false, false, selected("threads"));
+  let observed: { clearance?: number; bottomInset?: number } = {};
+  function Probe() {
+    observed = {
+      clearance: useContext(WorkspaceTabsContext)?.bottomClearance,
+      bottomInset: useContext(SafeAreaInsetsContext)?.bottom,
+    };
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  await act(async () =>
+    root.render(
+      createElement(
+        WorkspaceTabsContext,
+        { value: { dispatch: () => undefined, bottomClearance: 16 } as never },
+        createElement(
+          AndroidHomeFabLayout,
+          { reserveSafeAreaBottom: true, onStartNewTask: () => undefined },
+          createElement(Probe),
+        ),
+      ),
+    ),
+  );
+
+  expect(mocks.renderedPressables).toHaveLength(0);
+  expect(observed).toEqual({ clearance: 16, bottomInset: 24 });
+});
+
 it("aligns split-view floating compose FAB with listPaneWidth and avoids doubling bottomClearance when nested disabled", async () => {
   using _actEnvironment = setup(true, true, selected("usage"));
 
@@ -289,7 +319,6 @@ it("aligns split-view floating compose FAB with listPaneWidth and avoids doublin
       createElement(
         AndroidHomeFabLayout,
         {
-          sidebar: true,
           paneWidth,
           reserveSafeAreaBottom: true,
           onStartNewTask: () => undefined,
@@ -357,7 +386,6 @@ it("hides the Android compose FAB while the soft keyboard is visible without dro
       createElement(
         AndroidHomeFabLayout,
         {
-          sidebar: true,
           paneWidth,
           reserveSafeAreaBottom: true,
           onStartNewTask: () => undefined,

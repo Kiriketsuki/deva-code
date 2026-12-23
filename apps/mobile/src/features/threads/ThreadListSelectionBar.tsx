@@ -36,7 +36,7 @@ import {
   DEFAULT_THREAD_ROW_PERMISSIONS,
   type ThreadRowPermissions,
 } from "../../state/thread-row-permissions";
-import { useSuppressAndroidHomeFab } from "../home/FabScrollContext";
+import { useSuppressAndroidHomeFab } from "../home/FabSuppressionContext";
 import {
   useHardwareKeyboardCommand,
   type HardwareKeyboardCommand,

@@ -7,6 +7,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -54,7 +55,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
@@ -191,34 +195,83 @@ class T3WorkspaceNavigationView(
             } else if (floating) {
               floatingTabs()
             } else {
-              NavigationBar(
-                modifier = Modifier.fillMaxSize(),
-                containerColor = Color(containerColor),
-                tonalElevation = androidx.compose.ui.unit.Dp(0f),
-                windowInsets = WindowInsets(0),
-              ) {
-                tabs.forEach { tab ->
-                  NavigationBarItem(
-                    selected = selectedTab == tab,
-                    onClick = { onTabSelected(mapOf("tab" to tab)) },
-                    icon = { Icon(tabIconPainter(tab), contentDescription = null) },
-                    label = { Text(tabTitle(tab), fontSize = (12 * textScale).sp) },
-                    colors = NavigationBarItemDefaults.colors(
-                      selectedIconColor = Color(selectedColor),
-                      selectedTextColor = Color(selectedColor),
-                      indicatorColor = Color(indicatorColor),
-                      unselectedIconColor = Color(unselectedColor),
-                      unselectedTextColor = Color(unselectedColor),
-                    ),
-                  )
-                }
-              }
+              bottomBar()
             }
           }
         }
       },
       LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     )
+  }
+
+  @Composable
+  private fun bottomBar() {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+      val weights = tabWeights(maxWidth)
+      NavigationBar(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = Color(containerColor),
+        tonalElevation = 0.dp,
+        windowInsets = WindowInsets(0),
+      ) {
+        tabs.forEachIndexed { index, tab ->
+          Row(Modifier.weight(weights[index])) {
+            NavigationBarItem(
+              selected = selectedTab == tab,
+              onClick = { onTabSelected(mapOf("tab" to tab)) },
+              icon = { Icon(tabIconPainter(tab), contentDescription = null) },
+              label = { Text(tabTitle(tab), fontSize = (12 * textScale).sp) },
+              colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = Color(selectedColor),
+                selectedTextColor = Color(selectedColor),
+                indicatorColor = Color(indicatorColor),
+                unselectedIconColor = Color(unselectedColor),
+                unselectedTextColor = Color(unselectedColor),
+              ),
+            )
+          }
+        }
+        newThreadBarButton()
+      }
+    }
+  }
+
+  /** Tabs share the bar equally until a label needs more. Then each tab gets width for its label. */
+  @Composable
+  private fun tabWeights(barWidth: Dp): List<Float> {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val style = MaterialTheme.typography.labelMedium.copy(fontSize = (12 * textScale).sp)
+    val labels = tabs.map { tab ->
+      val label = measurer.measure(tabTitle(tab), style, softWrap = false, maxLines = 1)
+      with(density) { label.size.width.toDp() }
+    }
+    val room = barWidth - BAR_GAP * tabs.size - FAB_SIZE - BAR_INSET
+    val fits = labels.all { it <= room / tabs.size }
+    return labels.map { if (fits) 1f else maxOf(it, ITEM_HEIGHT).value }
+  }
+
+  @Composable
+  private fun newThreadBarButton() {
+    Surface(
+      onClick = { onNewThread(emptyMap<String, Any>()) },
+      enabled = newEnabled,
+      shape = MaterialTheme.shapes.large,
+      color = Color(actionColor),
+      contentColor = Color(actionContentColor),
+      modifier = Modifier
+        .padding(end = BAR_INSET)
+        .size(FAB_SIZE)
+        .alpha(if (newEnabled) 1f else DISABLED_ALPHA)
+        .semantics {
+          contentDescription = newThreadTitle
+          role = Role.Button
+        },
+    ) {
+      Box(contentAlignment = Alignment.Center) {
+        Icon(painterResource(R.drawable.t3_new_thread), contentDescription = null)
+      }
+    }
   }
 
   @Composable
@@ -452,6 +505,10 @@ class T3WorkspaceNavigationView(
     val FAB_SIZE = 48.dp
     val ICON_SIZE = 24.dp
     val RAIL_SHADOW = 6.dp
+
+    // The space that Material's NavigationBar puts between its items.
+    val BAR_GAP = 8.dp
+    val BAR_INSET = 8.dp
     const val DISABLED_ALPHA = 0.4f
 
     // Labels fade in over the second half of the widening, once there is room for them, and
