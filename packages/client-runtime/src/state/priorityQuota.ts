@@ -133,12 +133,28 @@ export function quotaNotice(
   if (!crunch && !atFault.length && !suggestions.length) return null;
   return {
     alert: atFault.length > 0 || suggestions.length > 0,
+    lowestPct: atFault.reduce<number | null>(
+      (lowest, { remainingPct }) =>
+        remainingPct === null ? lowest : Math.min(lowest ?? 100, Math.round(remainingPct)),
+      null,
+    ),
     allowed: crunch?.allowed ?? null,
     providers: snapshot.providers.filter(
       (provider) => atFault.includes(provider) || crunch?.providers.includes(provider),
     ),
     suggestions,
   };
+}
+/** The Usage badge for all machines: the lowest quota left, or null `lowestPct` when none is known. */
+export function quotaAlert(notices: Iterable<ReturnType<typeof quotaNotice>>) {
+  let alert = false;
+  let lowestPct: number | null = null;
+  for (const notice of notices) {
+    if (!notice?.alert) continue;
+    alert = true;
+    if (notice.lowestPct !== null) lowestPct = Math.min(lowestPct ?? 100, notice.lowestPct);
+  }
+  return alert ? { lowestPct } : null;
 }
 export function newReroutes(
   previous: readonly FallbackRerouteEvent[] | null,

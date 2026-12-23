@@ -8,6 +8,7 @@ import {
 import { currentWorkspaceSelections } from "../layout/workspace/workspace-selection-store";
 import { rememberedSettingsPage } from "../layout/workspace/workspace-tab-navigation";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
+import { useUsageBadge } from "../layout/workspace/useUsageBadge";
 import {
   useWorkspaceTabControls,
   useWorkspaceTabsSelector,
@@ -330,10 +331,16 @@ function useOverflowRows(): SettingsListRow[] {
   const tabs =
     Platform.OS === "android" && layout.usesSplitView ? [] : overflowNavigationTabs(order, hidden);
   const selectTab = useSelectWorkspaceTab();
-  return tabs.map((tab) => ({
+  const badge = useUsageBadge();
+  const row = (tab: (typeof tabs)[number]) => ({
     id: tab,
     icon: NAVIGATION_TAB_ICONS[tab],
     label: m(WORKSPACE_TAB_LABELS[tab]),
-    onPress: () => selectTab(tab),
-  }));
+    ...(tab === "usage" && badge ? { value: badge.label } : {}),
+  });
+  return [
+    ...tabs.map((tab) => ({ ...row(tab), onPress: () => selectTab(tab) })),
+    // A hidden Usage tab keeps its page and its badge here.
+    ...(hidden.includes("usage") ? [{ ...row("usage"), target: "SettingsUsage" as const }] : []),
+  ];
 }

@@ -21,10 +21,10 @@ import {
   priorityChoices,
   threadPriority,
   priorityLabel,
-  crunchSummary,
   quotaStatus,
 } from "@deva/client-runtime/state/priority-quota";
-import { priorityQuota } from "../../state/priorityQuota";
+import { priorityQuota, quotaNoticeAtom } from "../../state/priorityQuota";
+import { cn } from "../../lib/cn";
 import { serverEnvironment } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -152,40 +152,51 @@ export function ProviderQuota({ provider }: { provider: ProviderQuotaSnapshot })
   );
 }
 
-function EnvironmentNotices({ environmentId }: { environmentId: EnvironmentId }) {
+function EnvironmentNotices(props: {
+  readonly environmentId: EnvironmentId;
+  readonly placement: "usage" | "sidebar";
+}) {
+  const { environmentId } = props;
   const gt = useGT();
-  const snapshot = useAtomValue(priorityQuota.snapshotAtom(environmentId));
+  const notice = useAtomValue(quotaNoticeAtom(environmentId));
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const canApply = useAtomValue(priorityQuota.applyReroute.permissionAtom(environmentId));
   const canDismiss = useAtomValue(priorityQuota.dismissReroute.permissionAtom(environmentId));
   const apply = useAtomCommand(priorityQuota.applyReroute);
   const dismiss = useAtomCommand(priorityQuota.dismissReroute);
-  const summary = snapshot && crunchSummary(snapshot);
-  const suggestions =
-    snapshot?.recentReroutes.filter((event) => event.status === "suggested") ?? [];
-  if (!summary && !suggestions.length) return null;
+  if (notice === null) return null;
+  const { allowed, suggestions } = notice;
+  // The sidebar has no Usage badge to explain, so it stays with crunch mode and suggestions.
+  const providers =
+    props.placement === "usage"
+      ? notice.providers
+      : notice.providers.filter((provider) => allowed !== null && provider.crunchActive);
+  if (props.placement === "sidebar" && allowed === null && !suggestions.length) return null;
   const run = async (command: typeof apply, eventId: string) => {
     const response = await command({ environmentId, input: { eventId } });
     if (response._tag === "Failure") Dialog.alert(gt`Could not update reroute`, gt`Try again.`);
   };
   return (
-    <View className="mx-3 my-1 gap-1 rounded-xl bg-grouped-card p-3 android:mx-5 android:mb-2 android:mt-0">
+    <View
+      className={cn(
+        "gap-1 rounded-xl bg-grouped-card p-3",
+        props.placement === "sidebar" && "mx-3 my-1 android:mx-5 android:mb-2 android:mt-0",
+      )}
+    >
       <Text className="font-t3-medium text-foreground">
         {config?.environment.label ?? environmentId}
       </Text>
-      {summary ? (
-        <>
-          <Text className="text-sm text-foreground">
-            {gt`Crunch mode`} ·{" "}
-            {summary.allowed.length
-              ? gt`Allowed priorities: ${{ priorities: summary.allowed.join(", ") }}`
-              : gt`All resumes paused`}
-          </Text>
-          {summary.providers.map((provider) => (
-            <ProviderQuota key={provider.providerInstanceId} provider={provider} />
-          ))}
-        </>
+      {allowed ? (
+        <Text className="text-sm text-foreground">
+          {gt`Crunch mode`} ·{" "}
+          {allowed.length
+            ? gt`Allowed priorities: ${{ priorities: allowed.join(", ") }}`
+            : gt`All resumes paused`}
+        </Text>
       ) : null}
+      {providers.map((provider) => (
+        <ProviderQuota key={provider.providerInstanceId} provider={provider} />
+      ))}
       {suggestions.map((event) => (
         <View key={event.id} className="gap-1">
           <Text className="text-sm text-foreground">
@@ -214,9 +225,13 @@ function EnvironmentNotices({ environmentId }: { environmentId: EnvironmentId })
     </View>
   );
 }
-export function QuotaNotices() {
+export function QuotaNotices(props: { readonly placement: "usage" | "sidebar" }) {
   const ids = useAtomValue(priorityQuota.environmentIdsAtom);
   return ids.map((environmentId) => (
-    <EnvironmentNotices key={environmentId} environmentId={environmentId} />
+    <EnvironmentNotices
+      key={environmentId}
+      environmentId={environmentId}
+      placement={props.placement}
+    />
   ));
 }

@@ -121,3 +121,11 @@ export function resolveSelectedNavigationTab(
   const enabled = enabledNavigationTabs(saved, hidden);
   return enabled.includes(selected) ? selected : enabled[0];
 }
+
+/**
+ * Where the quota badge goes: on Usage, or on Settings while the bar leaves Usage out, because the
+ * Settings list then has the Usage row.
+ */
+export function quotaBadgeTab(visible: readonly (NavigationTab | "settings")[]) {
+  return visible.includes("usage") ? "usage" : "settings";
+}

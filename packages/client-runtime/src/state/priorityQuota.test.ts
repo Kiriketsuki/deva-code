@@ -14,6 +14,7 @@ import {
   groupPriorityInput,
   threadPriority,
   crunchSummary,
+  quotaAlert,
   quotaNotice,
   newReroutes,
   priorityFromAction,
@@ -138,6 +139,7 @@ describe("priority quota presentation", () => {
         const provider = { ...healthy, quotaStatus };
         expect(quotaNotice({ ...snapshot, providers: [provider] }, none)).toEqual({
           alert: true,
+          lowestPct: 90,
           allowed: null,
           providers: [provider],
           suggestions: [],
@@ -166,7 +168,25 @@ describe("priority quota presentation", () => {
       // Crunch mode still holds threads back, so Usage explains it without a badge.
       expect(
         quotaNotice({ ...snapshot, crunchActive: true, providers: [provider] }, withoutPlan),
-      ).toEqual({ alert: false, allowed: ["P0", "P1"], providers: [provider], suggestions: [] });
+      ).toEqual({
+        alert: false,
+        lowestPct: null,
+        allowed: ["P0", "P1"],
+        providers: [provider],
+        suggestions: [],
+      });
+    });
+
+    it("puts the lowest quota of all machines on one badge", () => {
+      const at = (remainingPct: number | null) =>
+        quotaNotice(
+          { ...snapshot, providers: [{ ...healthy, quotaStatus: "low", remainingPct }] },
+          none,
+        );
+      const suggested = quotaNotice({ ...snapshot, recentReroutes: [suggestion] }, none);
+      expect(quotaAlert([null, at(18), at(10.6), suggested])).toEqual({ lowestPct: 11 });
+      expect(quotaAlert([suggested, at(null)])).toEqual({ lowestPct: null });
+      expect(quotaAlert([null, quotaNotice(snapshot, none)])).toBeNull();
     });
 
     it("alerts in crunch mode and never lists held work as allowed", () => {

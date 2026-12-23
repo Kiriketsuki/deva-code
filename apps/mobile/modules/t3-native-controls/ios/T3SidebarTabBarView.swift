@@ -40,10 +40,13 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
   private let composeButton = UIButton(type: .system)
   private lazy var tabBarTrailing = tabBar.trailingAnchor.constraint(equalTo: trailingAnchor)
   private var itemsByTab: [String: UITabBarItem] = [:]
+  private var labelsByTab: [String: String] = [:]
   var tabs = ["threads", "pullRequests", "issues", "usage", "settings"] {
     didSet { if tabs != oldValue { updateItems() } }
   }
   var selectedTab = "threads" { didSet { updateSelection() } }
+  /// Empty for no badge; otherwise the tab, the text in the badge and its spoken label.
+  var badge: [String: String] = [:] { didSet { if badge != oldValue { updateBadge() } } }
   var selectedColor: UIColor = .systemBlue { didSet { tabBar.tintColor = selectedColor } }
   var compact = false {
     didSet {
@@ -115,6 +118,7 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
       "threads": "Chats", "pullRequests": "PRs", "issues": "Issues", "workflows": "Workflows",
       "usage": "Usage", "settings": "Settings",
     ]
+    labelsByTab = labels
     let issueIcon = UIImage(named: "issue", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
     let symbols = [
       "threads": "text.bubble", "workflows": "point.3.connected.trianglepath.dotted",
@@ -127,6 +131,15 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
       item.accessibilityIdentifier = "workspace-tab-\(tab)"
       if tab == "threads" { item.selectedImage = tabIcon(UIImage(systemName: "text.bubble.fill")) }
       itemsByTab[tab] = item
+    }
+  }
+
+  private func updateBadge() {
+    for (tab, item) in itemsByTab {
+      let badged = badge["tab"] == tab
+      item.badgeValue = badged ? badge["text"] : nil
+      item.accessibilityLabel = [labelsByTab[tab], badged ? badge["label"] : nil]
+        .compactMap { $0 }.joined(separator: ", ")
     }
   }
 

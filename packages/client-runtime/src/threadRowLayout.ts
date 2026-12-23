@@ -95,11 +95,11 @@ export const PHONE_DEFAULT_STORED_LAYOUT: DefaultStoredSidebarRowLayout = {
     "projectIcon",
     "projectName",
     "branch:wide",
-    "terminals",
     "subagents",
     "pullRequest",
     "issues",
     "agents",
+    "terminals",
   ],
   keep: [],
 };
