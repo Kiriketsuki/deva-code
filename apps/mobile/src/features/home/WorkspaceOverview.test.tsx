@@ -4,11 +4,9 @@ import { expect, it, vi } from "vite-plus/test";
 
 type NativeProps = { children?: ReactNode; accessibilityLabel?: string };
 
-const platform = vi.hoisted(() => ({ OS: "android" }));
-
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views. Keep the real header. */
 vi.mock("react-native", () => ({
-  Platform: platform,
+  Platform: { OS: "ios" },
   View: ({ children }: NativeProps) => <div>{children}</div>,
   Pressable: ({ children, accessibilityLabel }: NativeProps) => (
     <button aria-label={accessibilityLabel}>{children}</button>
@@ -33,28 +31,25 @@ vi.mock("./workspaceOverview.logic", () => ({
 
 import { WorkspaceOverview } from "./WorkspaceOverview";
 
-it("leaves the New thread button to the navigation on Android only", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const newThreadButtons = async (os: string) => {
-    platform.OS = os;
-    const container = document.createElement("div");
-    const root = createRoot(container);
-    await act(async () =>
-      root.render(
-        <WorkspaceOverview
-          sections={{} as never}
-          compact={false}
-          onOpen={() => undefined}
-          onCreate={() => undefined}
-        />,
-      ),
-    );
-    const count = container.querySelectorAll('[aria-label="New thread"]').length;
-    await act(async () => root.unmount());
-    return count;
-  };
+// The test build fixes Platform.OS from this variable, as Metro does for each app.
+const android = process.env.T3_MOBILE_TEST_PLATFORM === "android";
 
-  expect(await newThreadButtons("android")).toBe(0);
-  expect(await newThreadButtons("ios")).toBe(1);
+it("shows a New thread button in the header only where the navigation has none", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () =>
+    root.render(
+      <WorkspaceOverview
+        sections={{} as never}
+        compact={false}
+        onOpen={() => undefined}
+        onCreate={() => undefined}
+      />,
+    ),
+  );
+  expect(container.textContent).toContain("Threads");
+  expect(container.querySelectorAll('[aria-label="New thread"]')).toHaveLength(android ? 0 : 1);
+  await act(async () => root.unmount());
   vi.unstubAllGlobals();
 });
