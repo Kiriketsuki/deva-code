@@ -39,18 +39,32 @@ export const withVendorCliInstallPath = Effect.fnUntraced(function* (
   return { ...env, [key]: [current, ...missing].join(delimiter) };
 });
 
+/**
+ * An idle agent CLI polls `git status`, which holds `index.lock` during its scan. A session stop ends
+ * the process tree, and on Windows git then leaves the empty lock file. With "0" the poll takes no
+ * lock. Commands that must write the index still do.
+ */
+const OPTIONAL_LOCKS = "GIT_OPTIONAL_LOCKS";
+
 export const mergeProviderInstanceEnvironment = Effect.fn(function* (
   environment: ProviderInstanceEnvironment | undefined,
   baseEnv: NodeJS.ProcessEnv = process.env,
+  /** `baseEnv` is no host environment, and the caller puts the result over the host's own values. */
+  overlay = false,
 ) {
   // Commands the agent runs inherit this env; the AppImage mount's libraries would shadow the system's.
-  const hostEnv = stripAppImageRuntimeEnv(baseEnv);
+  const inheritedEnv = stripAppImageRuntimeEnv(baseEnv);
+  const windows = (yield* HostProcess.Platform) === "win32";
+  const hostSetsLocks = Object.keys(inheritedEnv).some(
+    (name) => (windows ? name.toUpperCase() : name) === OPTIONAL_LOCKS,
+  );
+  const hostEnv: NodeJS.ProcessEnv =
+    overlay || hostSetsLocks ? inheritedEnv : { ...inheritedEnv, [OPTIONAL_LOCKS]: "0" };
   if (!environment || environment.length === 0) {
     return hostEnv;
   }
 
   const home = yield* HostProcess.HomeDirectory;
-  const windows = (yield* HostProcess.Platform) === "win32";
   const next: NodeJS.ProcessEnv = { ...hostEnv };
   for (const variable of environment) {
     // Windows reads names without regard to case, and a child gets the first spelling in sort
