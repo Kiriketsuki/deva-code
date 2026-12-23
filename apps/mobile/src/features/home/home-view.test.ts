@@ -3,6 +3,7 @@ import { expect, it } from "vite-plus/test";
 import { resolveHomeView } from "./home-view";
 
 const base = {
+  loaded: true,
   stored: undefined,
   look: "dispatch",
   hasGroups: true,
@@ -27,6 +28,12 @@ it("shows the list while there is no group, and leaves Nexus as it is", () => {
   expect(resolveHomeView({ ...base, hasGroups: false })).toBe("threads");
   expect(resolveHomeView({ ...base, stored: "groups", hasGroups: false })).toBe("threads");
   expect(resolveHomeView({ ...base, stored: "nexus", hasGroups: false })).toBe("nexus");
+});
+
+it("names no view until the device has read the stored one", () => {
+  expect(resolveHomeView({ ...base, loaded: false })).toBeNull();
+  expect(resolveHomeView({ ...base, loaded: false, look: "atlas" })).toBeNull();
+  expect(resolveHomeView({ ...base, loaded: false, hasGroups: false })).toBeNull();
 });
 
 it("shows the list for a shelf that a group screen asked for", () => {

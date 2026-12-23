@@ -146,9 +146,10 @@ import {
   homeTileColumns,
   homeTileItems,
   homeTilesItemsAreEqual,
+  listsOpenSettledShelf,
   type HomeTilesItem,
 } from "./home-group-items";
-import { homeScrollOffsets } from "./home-scroll-offsets";
+import { homeScrollOffsets, useTabScrollOffset } from "./home-scroll-offsets";
 import type { ParkedShelf } from "./home-view";
 import { ParkedThreadsLine } from "./ParkedThreadsLine";
 import { ThreadGroupTiles } from "./ThreadGroupTiles";
@@ -610,7 +611,9 @@ export function HomeScreen(props: HomeScreenProps) {
     layout: threadListLayout,
   });
   // The sidebar and a group screen hold one list, whatever view the phone's Home shows.
-  const view = group || sidebarSurface ? "threads" : homeView.view;
+  const phoneHome = !group && !sidebarSurface;
+  const view = phoneHome ? (homeView.view ?? "threads") : "threads";
+  const awaitsView = phoneHome && homeView.view === null;
   const shelfRequest = group ? null : homeView.shelfRequest;
   const showsTiles = view === "groups" && !hasSearchQuery;
   const rollup = useThreadGroupRollup({
@@ -705,7 +708,9 @@ export function HomeScreen(props: HomeScreenProps) {
         : Math.max(insets.bottom, 16),
   );
   const listMounted =
-    (hasAnyThreads || group !== undefined) && (Platform.OS !== "android" || shownItems.length > 0);
+    !awaitsView &&
+    (hasAnyThreads || group !== undefined) &&
+    (Platform.OS !== "android" || shownItems.length > 0);
   // Android unmounts the list for an empty search. A remount measures rows afresh, so a pixel
   // offset drifts; anchor on the row that was at the top when returning to the unfiltered list.
   const [lastListMounted, setLastListMounted] = useState(listMounted);
@@ -731,6 +736,7 @@ export function HomeScreen(props: HomeScreenProps) {
     setRemountScrollIndex(index < 0 ? undefined : { index, viewOffset: 0 });
     setInitialScrollOffset(homeScrollOffsets.get(view));
   }
+  useTabScrollOffset(view, workspace?.recordScrollOffset ?? null);
   const shelfAnchor = useThreadListShelfAnchor({
     listRef,
     listMounted,
@@ -1083,6 +1089,8 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     ) : null;
 
+  // The launch splash covers this. The list mounts once, in the view that the user left.
+  if (awaitsView) return <View className={containerClassName} />;
   if (!hasAnyThreads && !group) {
     return (
       <View className={containerClassName}>
@@ -1287,7 +1295,8 @@ export function HomeScreen(props: HomeScreenProps) {
                 ListHeaderComponentStyle={{ zIndex: 1 }}
                 ListFooterComponent={
                   <>
-                    {settledShelfExpanded && threadListLayout.hiddenSettledCount > 0 ? (
+                    {listsOpenSettledShelf(shownItems) &&
+                    threadListLayout.hiddenSettledCount > 0 ? (
                       <ThreadListShowMoreRow
                         pane={sidebarSurface ? "sidebar" : "screen"}
                         hiddenCount={threadListLayout.hiddenSettledCount}

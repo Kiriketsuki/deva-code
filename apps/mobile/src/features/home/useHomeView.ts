@@ -17,6 +17,7 @@ export function useHomeView(input: {
   readonly layout: Pick<ThreadListLayout, "workspaceSections">;
 }) {
   const { mobileLook } = useAppearancePreferences();
+  const loaded = useAtomValue(mobilePreferencesAtom, AsyncResult.isSuccess);
   const stored = useAtomValue(mobilePreferencesAtom, (preferences) =>
     AsyncResult.isSuccess(preferences) ? preferences.value.homeView : undefined,
   );
@@ -26,6 +27,7 @@ export function useHomeView(input: {
     input.offersGroups &&
     input.layout.workspaceSections.some((section) => section.some((thread) => thread.group));
   const current = resolveHomeView({
+    loaded,
     stored,
     look: mobileLook,
     hasGroups: showsGroups,

@@ -41,6 +41,13 @@ export function homeTileItems(
   ];
 }
 
+/** Whether these rows end with the open Settled shelf, the only place for more settled threads. */
+export function listsOpenSettledShelf(items: ReadonlyArray<{ readonly type: string }>) {
+  return items.some(
+    (item) => item.type === "list-settled-shelf" && "expanded" in item && item.expanded === true,
+  );
+}
+
 const sameTile = (left: ThreadGroupTile, right: ThreadGroupTile | undefined) =>
   right !== undefined &&
   left.groupId === right.groupId &&

@@ -14,6 +14,7 @@ import {
   homeTileColumns,
   homeTileItems,
   homeTilesItemsAreEqual,
+  listsOpenSettledShelf,
   type HomeTilesItem,
 } from "./home-group-items";
 
@@ -49,7 +50,7 @@ const running: Partial<EnvironmentThreadShell> = {
 };
 
 /** The list as a group screen asks for it: nothing folded away. */
-function build(threads: ReadonlyArray<EnvironmentThreadShell>) {
+function build(threads: ReadonlyArray<EnvironmentThreadShell>, settledShelfExpanded = false) {
   const layout = buildThreadListItems({
     threads,
     environmentId: null,
@@ -58,7 +59,7 @@ function build(threads: ReadonlyArray<EnvironmentThreadShell>) {
     workingShelfEnabled: true,
     workingShelfExpanded: true,
     snoozedShelfExpanded: false,
-    settledShelfExpanded: false,
+    settledShelfExpanded,
   });
   const rows = buildThreadListRowItems({
     items: layout.items,
@@ -69,7 +70,7 @@ function build(threads: ReadonlyArray<EnvironmentThreadShell>) {
     snoozedCount: layout.snoozedCount,
     snoozedShelfHeaderIndex: layout.snoozedShelfHeaderIndex,
     settledCount: layout.settledCount,
-    settledShelfExpanded: false,
+    settledShelfExpanded,
     settledShelfHeaderIndex: layout.settledShelfHeaderIndex,
     ...(layout.groupHeadings ? { groupHeadings: layout.groupHeadings } : {}),
   });
@@ -174,6 +175,15 @@ describe("homeTileItems", () => {
     );
     expect(homeTilesItemsAreEqual(before, line(busy))).toBe(false);
   });
+});
+
+it("offers more settled threads only under a list that shows the open shelf", () => {
+  const open = build(threads, true);
+  expect(listsOpenSettledShelf(open.rows)).toBe(true);
+  expect(listsOpenSettledShelf(build(threads).rows)).toBe(false);
+  // The shelf stays open in the preferences after a tap on "4 settled".
+  expect(listsOpenSettledShelf(homeTileItems(open.rows, open.rollup.tiles, 2))).toBe(false);
+  expect(listsOpenSettledShelf(open.screen("farm"))).toBe(false);
 });
 
 it("uses one column for large text and for a narrow screen", () => {

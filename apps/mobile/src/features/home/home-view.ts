@@ -14,13 +14,18 @@ export const homeShelfRequestAtom = Atom.make<{
   readonly shelf: ParkedShelf;
 } | null>(null).pipe(Atom.keepAlive, Atom.withLabel("mobile-home-shelf-request"));
 
-/** The stored view stays as it is while there is no group to show. Home then shows the list. */
+/**
+ * The stored view stays as it is while there is no group to show. Home then shows the list. Null
+ * until the device has read the stored view, so a cold start never shows another view first.
+ */
 export function resolveHomeView(input: {
+  readonly loaded: boolean;
   readonly stored: HomeView | undefined;
   readonly look: MobileLook;
   readonly hasGroups: boolean;
   readonly shelfRequested: boolean;
-}): HomeView {
+}): HomeView | null {
+  if (!input.loaded) return null;
   if (input.shelfRequested) return "threads";
   const view = input.stored ?? (input.look === "atlas" ? "nexus" : "groups");
   return view === "groups" && !input.hasGroups ? "threads" : view;
