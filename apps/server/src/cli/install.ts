@@ -67,7 +67,7 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
   // cmd.exe expands `%` and reads the shim in the OEM code page, so such a path would not run.
   if (windows && /[%\u0080-\uffff]/.test(executable)) {
     return yield* new CliInstallError({
-      reason: `A deva.cmd cannot run ${executable}, because the path has % or non-ASCII characters. Keep using npx deva.`,
+      reason: `A deva.cmd cannot run ${executable}, because the path has % or non-ASCII characters. Set DEVA_HOME to a folder without them. Then run scripts/install.ps1 of https://github.com/Kiriketsuki/deva-code to download the release there.`,
     });
   }
   // Absolute, so the PATH hint never adds a folder that changes with the working directory.
