@@ -33,6 +33,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ParentRunNotice from "../orchestration-v2/ParentRunNotice.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -1074,7 +1075,12 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
                   threadId: input.threadId,
                 }),
               ),
-        sendToThread: (input) => Effect.succeed(makeSendResult(input, RunId.make("run-foreign"))),
+        sendToThread: (input) =>
+          Effect.sync(() => {
+            // The run notice finds a report by the command id that it derives from the message id.
+            expect(ParentRunNotice.threadSendCommandId(input.messageId)).toBe(input.commandId);
+            return makeSendResult(input, RunId.make("run-foreign"));
+          }),
       });
 
       yield* Effect.gen(function* () {
