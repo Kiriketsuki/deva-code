@@ -1,7 +1,7 @@
 import type { ThreadGroupTile } from "@deva/client-runtime/state/thread-group-rollup";
 import { part, plural, useGT } from "gt-react-native";
 import { memo } from "react";
-import { Pressable, View } from "react-native";
+import { Pressable, useWindowDimensions, View } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -77,6 +77,7 @@ function GroupTile(props: {
 }) {
   const gt = useGT();
   const { tile, onOpen } = props;
+  const { fontScale } = useWindowDimensions();
   const states = useTileStates(tile);
   const name = tile.group?.name ?? gt({ context: "tile of threads in no group" })`No group`;
   const count = gt`${plural(
@@ -98,7 +99,7 @@ function GroupTile(props: {
       <View className="flex-row items-start gap-2">
         {tile.group?.icon ? (
           <View className="pt-0.5">
-            <ThreadGroupIcon icon={tile.group.icon} size={18} />
+            <ThreadGroupIcon icon={tile.group.icon} size={18 * fontScale} />
           </View>
         ) : null}
         <Text textRole="footnote" numberOfLines={2} className="min-w-0 flex-1 font-t3-semibold">
@@ -111,7 +112,7 @@ function GroupTile(props: {
             <View key={state.key} className="flex-row items-center gap-1">
               <SymbolView
                 name={state.icon}
-                size={13}
+                size={13 * fontScale}
                 tintColorClassName={state.iconTintClassName}
                 type="monochrome"
               />
@@ -141,7 +142,8 @@ export const ThreadGroupTiles = memo(
         {tiles.map((tile) => (
           <GroupTile key={tile.groupId ?? ""} tile={tile} onOpen={props.onOpen} />
         ))}
-        {tiles.length < columns ? <View className="flex-1" /> : null}
+        {/* The padding of a tile counts in its width, so the empty place has the same. */}
+        {tiles.length < columns ? <View className="flex-1 border border-transparent p-3" /> : null}
       </View>
     );
   },

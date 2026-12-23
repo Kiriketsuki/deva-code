@@ -11,6 +11,7 @@ type NativeProps = { children?: ReactNode; accessibilityLabel?: string; onPress?
 
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views. Keep the real tiles and lines. */
 vi.mock("react-native", () => ({
+  useWindowDimensions: () => ({ width: 411, height: 900, fontScale: 1 }),
   View: ({ children }: NativeProps) => <div>{children}</div>,
   Pressable: ({ children, accessibilityLabel, onPress }: NativeProps) => (
     <button type="button" aria-label={accessibilityLabel} onClick={onPress}>
