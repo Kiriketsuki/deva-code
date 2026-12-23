@@ -464,7 +464,8 @@ describe("ssh tunnel scripts", () => {
           }),
         );
         yield* Deferred.await(tunnelSpawned);
-        yield* TestClock.adjust(Duration.seconds(60));
+        // The forward listens now. A longer step would also end the server check after it.
+        yield* TestClock.adjust(Duration.millis(SSH_CONNECT_MS + 5_000));
         const environment = yield* Fiber.join(ensure);
         assert.equal(environment.httpBaseUrl, `http://127.0.0.1:${LOCAL_PORT}/`);
       }).pipe(Effect.provide(layer), Effect.scoped);
@@ -490,6 +491,8 @@ describe("ssh tunnel scripts", () => {
     Effect.gen(function* () {
       const { reconnectResponseMs, serverGone, portTaken, resumed } = scenario;
       const RESPONSE_MS = 2_500;
+      // Longer than a probe, and shorter than the time limit of the server check after it.
+      const PROBE_ENDS = Duration.seconds(6);
       const tunnelSpawned = yield* Deferred.make<void>();
       const reconnectProbed = yield* Deferred.make<void>();
       const forwardReplaced = yield* Deferred.make<void>();
@@ -555,7 +558,7 @@ describe("ssh tunnel scripts", () => {
           ),
         );
         yield* Deferred.await(tunnelSpawned);
-        yield* TestClock.adjust(Duration.seconds(60));
+        yield* TestClock.adjust(PROBE_ENDS);
         const result = yield* Fiber.join(ensure);
         assert.isTrue(
           Result.isSuccess(result),
@@ -567,8 +570,7 @@ describe("ssh tunnel scripts", () => {
         if (resumed) yield* manager.markTunnelsUnverified;
         const reconnect = yield* Effect.forkChild(manager.ensureEnvironment(result.success.target));
         yield* Deferred.await(reconnectProbed);
-        // This ends the probe, but not the time limit of the server check after it.
-        yield* TestClock.adjust(Duration.seconds(6));
+        yield* TestClock.adjust(PROBE_ENDS);
         const outcome = yield* Effect.raceFirst(
           Fiber.join(reconnect).pipe(Effect.map((environment) => environment.httpBaseUrl)),
           Deferred.await(forwardReplaced).pipe(Effect.as("replaced the forward")),
@@ -580,7 +582,7 @@ describe("ssh tunnel scripts", () => {
             "41773:127.0.0.1:3783",
             `${portTaken ? 41774 : 41773}:127.0.0.1:3783`,
           ]);
-          yield* TestClock.adjust(Duration.seconds(60));
+          yield* TestClock.adjust(PROBE_ENDS);
           const restored = yield* Fiber.join(reconnect);
           assert.equal(restored.httpBaseUrl, `http://127.0.0.1:${portTaken ? 41774 : 41773}/`);
         }
