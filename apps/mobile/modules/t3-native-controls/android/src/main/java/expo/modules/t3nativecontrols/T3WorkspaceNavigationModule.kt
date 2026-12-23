@@ -207,28 +207,31 @@ class T3WorkspaceNavigationView(
   @Composable
   private fun bottomBar() {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-      val weights = tabWeights(maxWidth)
+      val weights = tabWeights(maxWidth - BAR_GAP - FAB_SIZE - BAR_INSET)
       NavigationBar(
         modifier = Modifier.fillMaxSize(),
         containerColor = Color(containerColor),
         tonalElevation = 0.dp,
         windowInsets = WindowInsets(0),
       ) {
-        tabs.forEachIndexed { index, tab ->
-          Row(Modifier.weight(weights[index])) {
-            NavigationBarItem(
-              selected = selectedTab == tab,
-              onClick = { onTabSelected(mapOf("tab" to tab)) },
-              icon = { Icon(tabIconPainter(tab), contentDescription = null) },
-              label = { Text(tabTitle(tab), fontSize = (12 * textScale).sp) },
-              colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = Color(selectedColor),
-                selectedTextColor = Color(selectedColor),
-                indicatorColor = Color(indicatorColor),
-                unselectedIconColor = Color(unselectedColor),
-                unselectedTextColor = Color(unselectedColor),
-              ),
-            )
+        // One row for all tabs leaves out the bar's gaps between them, so large labels fit.
+        Row(Modifier.weight(1f)) {
+          tabs.forEachIndexed { index, tab ->
+            Row(Modifier.weight(weights[index])) {
+              NavigationBarItem(
+                selected = selectedTab == tab,
+                onClick = { onTabSelected(mapOf("tab" to tab)) },
+                icon = { Icon(tabIconPainter(tab), contentDescription = null) },
+                label = { Text(tabTitle(tab), fontSize = (12 * textScale).sp) },
+                colors = NavigationBarItemDefaults.colors(
+                  selectedIconColor = Color(selectedColor),
+                  selectedTextColor = Color(selectedColor),
+                  indicatorColor = Color(indicatorColor),
+                  unselectedIconColor = Color(unselectedColor),
+                  unselectedTextColor = Color(unselectedColor),
+                ),
+              )
+            }
           }
         }
         newThreadBarButton()
@@ -236,9 +239,12 @@ class T3WorkspaceNavigationView(
     }
   }
 
-  /** Tabs share the bar equally until a label needs more. Then each tab gets width for its label. */
+  /**
+   * Tabs share the room equally until a label needs more. Then each tab gets width for its label.
+   * When the labels need more than the room, only the longest one wraps.
+   */
   @Composable
-  private fun tabWeights(barWidth: Dp): List<Float> {
+  private fun tabWeights(room: Dp): List<Float> {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val style = MaterialTheme.typography.labelMedium.copy(fontSize = (12 * textScale).sp)
@@ -246,9 +252,14 @@ class T3WorkspaceNavigationView(
       val label = measurer.measure(tabTitle(tab), style, softWrap = false, maxLines = 1)
       with(density) { label.size.width.toDp() }
     }
-    val room = barWidth - BAR_GAP * tabs.size - FAB_SIZE - BAR_INSET
-    val fits = labels.all { it <= room / tabs.size }
-    return labels.map { if (fits) 1f else maxOf(it, ITEM_HEIGHT).value }
+    if (labels.all { it <= room / tabs.size }) return labels.map { 1f }
+    val widths = labels.map { maxOf(it, ITEM_HEIGHT) }
+    val excess = widths.fold(0.dp) { sum, width -> sum + width } - room
+    val longest = widths.indexOf(widths.max())
+    return widths.mapIndexed { index, width ->
+      val cut = if (index == longest) maxOf(excess, 0.dp) else 0.dp
+      maxOf(width - cut, ITEM_HEIGHT).value
+    }
   }
 
   @Composable
@@ -506,7 +517,7 @@ class T3WorkspaceNavigationView(
     val ICON_SIZE = 24.dp
     val RAIL_SHADOW = 6.dp
 
-    // The space that Material's NavigationBar puts between its items.
+    // The space that Material's NavigationBar puts before the New thread button.
     val BAR_GAP = 8.dp
     val BAR_INSET = 8.dp
     const val DISABLED_ALPHA = 0.4f
