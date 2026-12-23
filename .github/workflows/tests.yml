@@ -1,6 +1,6 @@
 name: Tests
 
-# Runs every test suite. ci-deva.yml runs format, lint, types, i18n and knip.
+# Runs every Vitest suite and the Rust tests. ci-deva.yml runs format, lint, types, i18n and knip.
 
 on:
   pull_request:
@@ -17,7 +17,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.event_name }}-${{ github.ref }}
+  # Each push to main has its own group. In a shared group a newer push cancels a run that waits.
+  group: tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
