@@ -1,7 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as HostProcess from "@deva/shared/HostProcess";
 import * as NetService from "@deva/shared/Net";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -396,38 +395,8 @@ export function runCli() {
   extendConnectionAttemptTimeout();
   keepOutboundFetchOnHttp1();
   const args = process.argv.slice(2);
-  // A child started over IPC (a service launcher) has no one to answer.
-  const interactive =
-    Boolean(process.stdin.isTTY && process.stdout.isTTY) && process.send === undefined;
-  const maybeOfferInstall = !interactive
-    ? Effect.succeed(true)
-    : Effect.flatMap(HostProcess.Environment, (env) =>
-        env.CI || env.SUDO_USER
-          ? Effect.succeed(true)
-          : Effect.promise(() => import("./cli/install.ts")).pipe(
-              Effect.flatMap(({ confirmCliInstall, inTerminalForeground, offerCliInstall }) =>
-                offerCliInstall({
-                  args,
-                  interactive,
-                  foreground: inTerminalForeground,
-                  confirm: confirmCliInstall,
-                }),
-              ),
-            ),
-      );
-
-  maybeOfferInstall.pipe(
-    // The offer handles its own errors; even an unexpected defect must not stop the command.
-    Effect.catchDefect(() => Effect.succeed(true)),
-    Effect.flatMap((proceed) =>
-      proceed
-        ? makeCli({ args }).pipe(
-            Effect.flatMap((command) => Command.run(command, { version: packageJson.version })),
-          )
-        : Effect.sync(() => {
-            process.exitCode = 130;
-          }),
-    ),
+  makeCli({ args }).pipe(
+    Effect.flatMap((command) => Command.run(command, { version: packageJson.version })),
     Effect.scoped,
     Effect.provide(layerCliRuntime),
     // runMain reports a fatal error with console.log, which corrupts `--json` output on stdout.

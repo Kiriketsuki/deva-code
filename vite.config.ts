@@ -653,14 +653,6 @@ export default defineConfig({
         rules: { "deva/no-global-process-runtime": "off" },
       },
       {
-        // The `t3` npm launcher is published as plain, dependency-free Node.
-        files: ["scripts/npm-launcher/**"],
-        rules: {
-          "deva/no-global-process-runtime": "off",
-          "deva/namespace-node-imports": "off",
-        },
-      },
-      {
         files: ["apps/server/src/mcp/McpHttpServer.ts"],
         rules: { "deva/no-raw-mcp-registration": "off" },
       },

@@ -5,7 +5,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
-import packageJson from "../../package.json" with { type: "json" };
 import { posixLauncherScript } from "../cloud/pinnedRuntime.ts";
 import { resolveRootCliCommand, resolveServerInstallation } from "./invocation.ts";
 
@@ -36,13 +35,11 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
 
   it.effect("keeps a user-installed Node reachable when the command runs under sudo", () =>
     Effect.gen(function* () {
-      const npx = "/home/theo/.npm/_npx/abc/node_modules/deva/dist/bin.mjs";
-      expect(yield* rootCommand({ node: "/usr/bin/node", entry: npx })).toBe(
-        "sudo npx deva browser setup",
-      );
+      const entry = "/home/theo/deva-code/apps/server/dist/bin.mjs";
+      expect(yield* rootCommand({ node: "/usr/bin/node", entry })).toBe("sudo deva browser setup");
       expect(
-        yield* rootCommand({ node: "/home/theo/.nvm/versions/node/v24/bin/node", entry: npx }),
-      ).toBe('sudo env "PATH=$PATH" npx deva browser setup');
+        yield* rootCommand({ node: "/home/theo/.nvm/versions/node/v24/bin/node", entry }),
+      ).toBe('sudo env "PATH=$PATH" deva browser setup');
       expect(
         yield* rootCommand({
           node: "/home/theo/.local/node/bin/node",
@@ -99,27 +96,6 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
         }),
       ).toBe("sudo /opt/deva/deva browser setup");
 
-      // A global npm launcher runs the downloaded executable; PATH's `t3` is that launcher.
-      const prefix = path.join(home, "npm");
-      const npmLauncher = path.join(prefix, "lib/node_modules/deva/bin/deva.mjs");
-      yield* fs.makeDirectory(path.dirname(npmLauncher), { recursive: true });
-      yield* fs.makeDirectory(path.join(prefix, "bin"));
-      yield* fs.writeFileString(npmLauncher, "", { mode: 0o755 });
-      yield* fs.writeFileString(
-        path.join(prefix, "lib/node_modules/deva/package.json"),
-        `{"name":"deva","version":"${packageJson.version}"}`,
-      );
-      yield* fs.symlink(npmLauncher, path.join(prefix, "bin/deva"));
-      expect(
-        yield* rootCommand({
-          node: "/home/theo/.t3/runtime/versions/1.0.0/deva",
-          entry: "/home/theo/.t3/runtime/versions/1.0.0/deva",
-          executable: true,
-          path: path.join(prefix, "bin"),
-          env: { DEVA_NPM_LAUNCHER_PATH: npmLauncher },
-        }),
-      ).toBe('sudo env "PATH=$PATH" deva browser setup');
-
       expect(
         yield* rootCommand({ ...desktop, env: { DEVA_CLI_PATH: path.join(home, "gone") } }),
       ).toBe('sudo env "PATH=$PATH" deva browser setup');
@@ -128,70 +104,25 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
 });
 
 it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
-  it.effect("recognizes runner caches for script packages and the npm launcher", () =>
+  it.effect("claims no install for a file that no launcher started", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* fs.makeTempDirectoryScoped();
-      const executable = path.join(root, ".t3/runtime/versions/1.0.0/deva");
-      yield* fs.makeDirectory(path.dirname(executable), { recursive: true });
-      yield* fs.writeFileString(executable, "");
-      for (const [relative, kind] of [
-        ["npm/_npx/hash/node_modules/deva/dist/bin.mjs", "npx"],
-        ["npm/_npx/hash/node_modules/deva/bin/deva.mjs", "npx"],
-        ["pnpm/dlx/hash/node_modules/deva/dist/bin.mjs", "pnpm-dlx"],
-        [".bun/install/cache/deva/dist/bin.mjs", "bunx"],
-      ] as const) {
+      for (const relative of [
+        "npm/_npx/hash/node_modules/deva/dist/bin.mjs",
+        "prefix/lib/node_modules/deva/dist/bin.mjs",
+      ]) {
         const entry = path.join(root, relative);
         yield* fs.makeDirectory(path.dirname(entry), { recursive: true });
         yield* fs.writeFileString(entry, "");
-        yield* fs.writeFileString(
-          path.join(path.dirname(entry), "../package.json"),
-          `{"name":"deva","version":"${packageJson.version}","bin":{"deva":"./bin/deva.mjs"}}`,
-        );
-        const launchedBy = entry.endsWith("deva.mjs");
         const installation = yield* resolveServerInstallation.pipe(
-          Effect.provideService(HostProcess.Arguments, [launchedBy ? executable : "node", entry]),
-          Effect.provideService(HostProcess.ExecutablePath, executable),
-          Effect.provideService(HostProcess.IsExecutable, launchedBy),
-          Effect.provideService(
-            HostProcess.Environment,
-            launchedBy ? { DEVA_NPM_LAUNCHER_PATH: entry } : {},
-          ),
+          Effect.provideService(HostProcess.Arguments, ["node", entry]),
+          Effect.provideService(HostProcess.IsExecutable, false),
+          Effect.provideService(HostProcess.Platform, "linux"),
         );
-        expect(installation).toEqual({ kind });
+        expect(installation).toBeNull();
       }
-    }),
-  );
-
-  it.effect("requires the npm prefix's bin to point to the running package", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped();
-      const prefix = path.join(root, "bunx-tools");
-      const packageRoot = path.join(prefix, "lib/node_modules/deva");
-      const entry = path.join(packageRoot, "dist/bin.mjs");
-      const globalBin = path.join(prefix, "bin/deva");
-      yield* fs.makeDirectory(path.dirname(entry), { recursive: true });
-      yield* fs.makeDirectory(path.dirname(globalBin), { recursive: true });
-      yield* fs.writeFileString(entry, "");
-      yield* fs.writeFileString(
-        path.join(packageRoot, "package.json"),
-        '{"name":"deva","version":"0.0.45","bin":{"deva":"./dist/bin.mjs"}}',
-      );
-      const resolve = resolveServerInstallation.pipe(
-        Effect.provideService(HostProcess.Arguments, ["node", entry]),
-        Effect.provideService(HostProcess.IsExecutable, false),
-        Effect.provideService(HostProcess.Platform, "linux"),
-      );
-      expect(yield* resolve).toBeNull();
-      yield* fs.symlink(entry, globalBin);
-      expect(yield* resolve).toEqual({ kind: "npm-global", prefix });
-      yield* fs.remove(globalBin);
-      yield* fs.writeFileString(globalBin, "an unrelated t3 command");
-      expect(yield* resolve).toBeNull();
-      expect(yield* resolve.pipe(Effect.provideService(HostProcess.Platform, "win32"))).toBeNull();
     }),
   );
 
