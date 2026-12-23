@@ -548,7 +548,8 @@ describe("ssh tunnel scripts", () => {
         if (resumed) yield* manager.markTunnelsUnverified;
         const reconnect = yield* Effect.forkChild(manager.ensureEnvironment(result.success.target));
         yield* Deferred.await(reconnectProbed);
-        yield* TestClock.adjust(Duration.seconds(60));
+        // This ends the probe, but not the time limit of the SSH check after it.
+        yield* TestClock.adjust(Duration.seconds(15));
         const outcome = yield* Effect.raceFirst(
           Fiber.join(reconnect).pipe(Effect.map((environment) => environment.httpBaseUrl)),
           Deferred.await(forwardReplaced).pipe(Effect.as("replaced the forward")),
@@ -952,9 +953,10 @@ describe("ssh tunnel scripts", () => {
               }
               return makeSuccessfulProcess(LAUNCHED);
             }
-            const stop = makeSuccessfulProcess('{"stopped":true,"ownServer":true}\n');
-            if (!isTarget) return stop;
-            const pause = ++stops === 1 && stalledStep === "remote server";
+            // The disconnect stops the server. The next command is the check of the open tunnel.
+            if (!isTarget || ++stops > 1) return makeSuccessfulProcess(LAUNCHED);
+            const stop = makeSuccessfulProcess('{"stopped":true}\n');
+            const pause = stalledStep === "remote server";
             return {
               ...stop,
               exitCode: (pause ? pauseShutdown : Effect.void).pipe(
@@ -1545,6 +1547,7 @@ const listen = () => server.listen(Number(flag("--port") ?? 0), host, () => {
       yield* Effect.gen(function* () {
         const manager = yield* SshTunnel.SshEnvironmentManager;
         const first = yield* manager.ensureEnvironment(target, { issuePairingToken: true });
+        assert(first.remotePort !== undefined);
         assert.equal(first.pairingToken, "test-credential");
         const again = yield* manager.ensureEnvironment(target);
         assert.equal(again.remotePort, first.remotePort);
