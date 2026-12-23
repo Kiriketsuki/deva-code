@@ -3267,7 +3267,7 @@ describe("AntigravityAdapter session system prompt", () => {
       const agy = yield* openAgyHarness({ agentVersion: "1.5.1" });
       yield* agy.thread.turn("open a PR");
       const sent = encodeJson(agy.controller().prompts()[0]?.prompt);
-      assert.include(sent, "through the Antigravity harness, as gemini-test-low");
+      assert.include(sent, "via the Antigravity harness, as gemini-test-low");
       assert.notInclude(sent, "<pull_request_linking>");
       assert.isUndefined(agy.controller().attachedInput().sessionMeta?.(agyInit("1.5.1")));
     }).pipe(Effect.provide(layerSession)),
