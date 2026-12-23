@@ -30,6 +30,7 @@ import {
 } from "../testkit/ProviderReplayFixtures.ts";
 import { makeProviderReplayGate } from "@deva/provider-testing/replayGate";
 import { layerProviderReplay, layerWithRegistry } from "../testkit/ProviderReplayHarness.ts";
+import { layerWithoutTurnEnvelopes } from "../testkit/turnEnvelope.ts";
 import { materializeReplayTranscriptRuntimeInstructions } from "../testkit/ReplayRuntimeInstructions.ts";
 
 describe("ACP registry replay fixtures", () => {
@@ -331,10 +332,12 @@ describe("ACP registry replay fixtures", () => {
         Effect.provide(
           layerWithRegistry(
             scenario,
-            layerAcpRegistryProviderAdapterRegistryReplay(scenario.transcript, {
-              replayGate: gate,
-              continuationRequests: { offer: () => Effect.void },
-            }),
+            layerWithoutTurnEnvelopes(
+              layerAcpRegistryProviderAdapterRegistryReplay(scenario.transcript, {
+                replayGate: gate,
+                continuationRequests: { offer: () => Effect.void },
+              }),
+            ),
           ),
         ),
       );

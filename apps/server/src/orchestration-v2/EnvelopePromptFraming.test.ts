@@ -9,6 +9,7 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
+  formatTurnMessageWithEnvelopeDetails,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2RunAttempt,
 } from "@deva/contracts";
@@ -23,6 +24,7 @@ import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
+import { withoutTurnEnvelopes } from "../../testkit/turnEnvelope.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
   buildCodexAdditionalContext,
@@ -257,6 +259,54 @@ describe("Envelope and presence prompt framing", () => {
     assert.include(item!.text, "origin: inter_thread");
     assert.include(item!.text, "human_presence: unknown");
     assert.include(item!.text, "Check status");
+  });
+
+  describe("the replay kit removes envelopes", () => {
+    const framed = (messageId: string, text: string) =>
+      formatTurnMessageWithEnvelopeDetails({
+        text,
+        envelope: { origin: "human", channel: "web" },
+        presence: null,
+        messageId,
+      });
+    const turnOf = (text: string, inlineContextLength?: number) => ({
+      message: { messageId: MessageId.make("msg:replay"), text, attachments: [] },
+      ...(inlineContextLength === undefined ? {} : { inlineContextLength }),
+    });
+
+    it("keeps the end of the inline context at the first word of the user", () => {
+      const current = framed("msg:current", "Use $deploy now please");
+      const history = framed("msg:old", "An older message").promptText;
+      for (const [context, plain] of [
+        ["", ""],
+        ["Context handoff:\n\nUser message:\n", "Context handoff:\n\nUser message:\n"],
+        [`Context handoff:\n${history}\n\n`, "Context handoff:\nAn older message\n\n"],
+      ] as const) {
+        const turn = withoutTurnEnvelopes(
+          turnOf(`${context}${current.promptText}`, context.length + current.prefixLength),
+        );
+        assert.strictEqual(turn.message.text, `${plain}Use $deploy now please`);
+        assert.strictEqual(
+          turn.message.text.slice(turn.inlineContextLength),
+          "Use $deploy now please",
+        );
+      }
+    });
+
+    it("removes the envelope that follows a slash command", () => {
+      const command = framed("msg:command", "/review main");
+      assert.strictEqual(command.prefixLength, 0);
+      const turn = withoutTurnEnvelopes(turnOf(command.promptText));
+      assert.strictEqual(turn.message.text, "/review main");
+      assert.isUndefined(turn.inlineContextLength);
+    });
+
+    it("throws when the current message has no envelope", () => {
+      const history = framed("msg:old", "An older message").promptText;
+      for (const text of ["Hello", `Context handoff:\n${history}\n\nUser message:\nHello`]) {
+        assert.throws(() => withoutTurnEnvelopes(turnOf(text)), /Expected a deva_envelope/);
+      }
+    });
   });
 
   it("keeps Codex additionalContext entries below 4,000 bytes with provenance rules included", () => {
