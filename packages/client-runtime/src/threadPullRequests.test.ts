@@ -77,6 +77,18 @@ describe("applyThreadPullRequestLinkUpdate", () => {
       updated,
     ]);
   });
+
+  it("folds two stored links of one pull request into the update", () => {
+    const updated = link(2, { snapshot: snapshot() });
+    const stored = [link(2), link(1), link(2, { repository: "PingDotGG/T3Code" })];
+    const thread = { pullRequests: stored } as unknown as Parameters<
+      typeof applyThreadPullRequestLinkUpdate
+    >[0];
+    expect(applyThreadPullRequestLinkUpdate(thread, updated).pullRequests).toEqual([
+      updated,
+      link(1),
+    ]);
+  });
 });
 
 describe("resolveThreadCurrentPullRequest", () => {
