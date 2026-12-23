@@ -69,6 +69,7 @@ it.layer(NodeServices.layer)("makeKimiPromptOutcomeWatch", (it) => {
       yield* TestClock.adjust("50 millis");
       assert.deepStrictEqual(yield* Fiber.join(pending), {
         class: "provider_error",
+        quotaKind: "transient_overload",
         message: "upstream overloaded",
         code: "provider.overloaded",
         retryable: true,
