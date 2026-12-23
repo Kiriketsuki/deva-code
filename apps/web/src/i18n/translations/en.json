@@ -10281,6 +10281,7 @@
   ],
   "99ceceeceaa95d5a": "Could not check branch protection.",
   "d16869af9542c9a5": "Could not load approvals.",
+  "7c8bd23fb87f192d": "The server did not confirm the request. Refresh the list before you try again.",
   "d0e9c1761938a95c": "Could not record the decision.",
   "0a330163cd51ba90": "The revert failed.",
   "a542fb9f1bf0b2ca": ["Merged into ", ["branch"]],

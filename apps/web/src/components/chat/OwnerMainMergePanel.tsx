@@ -231,14 +231,27 @@ export function OwnerMainMergePanel({
         isAtomCommandInterrupted(result) ? approvalsFallback : errorText(result, approvalsFallback),
       );
     }
+    return result;
   };
 
-  const decide = async (approvalId: string, decision: "approved" | "rejected") => {
+  /** The server can hold an action although its reply was lost, so the list tells the state. */
+  const readAfterLostReply = async (before: GovernanceMergeApproval) => {
+    const result = await reloadApprovals();
+    if (result._tag !== "Success") return;
+    const after = result.value.approvals.find((entry) => entry.id === before.id);
+    if (after?.status === before.status) {
+      setApprovalsError(
+        gt`The server did not confirm the request. Refresh the list before you try again.`,
+      );
+    }
+  };
+
+  const decide = async (approval: GovernanceMergeApproval, decision: "approved" | "rejected") => {
+    const approvalId = approval.id;
     setPendingApprovalId(approvalId);
     const result = await decideApproval({ environmentId, input: { approvalId, decision } });
-    // The server can hold the decision although its reply was lost, so the list tells the state.
     const outcomeUnknown = isAtomCommandOutcomeUnknown(result);
-    if (outcomeUnknown) await reloadApprovals();
+    if (outcomeUnknown) await readAfterLostReply(approval);
     setPendingApprovalId(null);
     if (outcomeUnknown) return;
     if (result._tag === "Success") {
@@ -266,7 +279,7 @@ export function OwnerMainMergePanel({
       },
     });
     const outcomeUnknown = isAtomCommandOutcomeUnknown(result);
-    if (outcomeUnknown) await reloadApprovals();
+    if (outcomeUnknown) await readAfterLostReply(approval);
     setPendingApprovalId(null);
     if (outcomeUnknown) return;
     if (result._tag === "Success" && result.value.merged) {
@@ -568,7 +581,7 @@ export function OwnerMainMergePanel({
                               size="xs"
                               variant="outline"
                               disabled={!canDecide || pendingApprovalId === approval.id}
-                              onClick={() => void decide(approval.id, "approved")}
+                              onClick={() => void decide(approval, "approved")}
                             >
                               <CheckIcon aria-hidden />
                               <T context="verb">Approve</T>
@@ -577,7 +590,7 @@ export function OwnerMainMergePanel({
                               size="xs"
                               variant="ghost-destructive"
                               disabled={!canDecide || pendingApprovalId === approval.id}
-                              onClick={() => void decide(approval.id, "rejected")}
+                              onClick={() => void decide(approval, "rejected")}
                             >
                               <XIcon aria-hidden />
                               <T context="verb">Reject</T>

@@ -2367,12 +2367,13 @@ describe("Thread constitution UI", () => {
 
     /** Each reply holds what the server had at the request. `hold` keeps back the next replies. */
     async function createServer(requests: ReadonlyArray<GovernanceMergeApproval>) {
-      const server = { requests };
+      const server = { requests, keepsStatuses: false };
       const received: Array<Operation> = [];
       const held: Partial<Record<Operation, Promise<void>>> = {};
       const lost: Partial<Record<Operation, Effect.Effect<never, RpcClientError.RpcClientError>>> =
         {};
       const setStatus = (id: string, status: GovernanceMergeApproval["status"]) => {
+        if (server.keepsStatuses) return;
         server.requests = server.requests.map((entry) =>
           entry.id === id ? { ...entry, status } : entry,
         );
@@ -2514,7 +2515,7 @@ describe("Thread constitution UI", () => {
       await expect.element(count("2 approved")).toBeVisible();
     });
 
-    it.each([
+    const losses = [
       { loss: "an interrupt", effect: Effect.interrupt },
       {
         loss: "a dropped socket",
@@ -2524,7 +2525,14 @@ describe("Thread constitution UI", () => {
           }),
         ),
       },
-    ])("reads the list again when $loss loses a reply", async ({ effect }) => {
+    ];
+    const unconfirmed = () =>
+      page.getByText(
+        "The server did not confirm the request. Refresh the list before you try again.",
+        { exact: true },
+      );
+
+    it.each(losses)("reads the list again when $loss loses a reply", async ({ effect }) => {
       using merges = await createServer([first]);
       await using _screen = await renderDrawer(merges.env);
       await openMergeRequests();
@@ -2546,6 +2554,64 @@ describe("Thread constitution UI", () => {
       await expect.element(row(81)).not.toBeInTheDocument();
       await expect.element(page.getByText("Socket closed.")).not.toBeInTheDocument();
     });
+
+    it.each(
+      losses.flatMap((loss) => [
+        { ...loss, action: "Approve", status: "pending" as const },
+        { ...loss, action: "Merge", status: "approved" as const },
+      ]),
+    )(
+      "asks for a Refresh when $loss loses $action and the list is unchanged",
+      async ({ action, status, effect }) => {
+        using merges = await createServer([{ ...first, status }]);
+        await using _screen = await renderDrawer(merges.env);
+        await openMergeRequests();
+        merges.server.keepsStatuses = true;
+        merges.lost.decide = effect;
+        merges.lost.merge = effect;
+        await press(81, action);
+        await expect.element(unconfirmed()).toBeVisible();
+        await expect
+          .element(row(81).getByRole("button", { name: action, exact: true }))
+          .toBeEnabled();
+        await refresh();
+        await expect.element(unconfirmed()).not.toBeInTheDocument();
+      },
+    );
+
+    it.each(losses)(
+      "shows no text when $loss loses a reply and the list changed",
+      async ({ effect }) => {
+        using merges = await createServer([first, second, third]);
+        await using _screen = await renderDrawer(merges.env);
+        await openMergeRequests();
+        merges.lost.decide = effect;
+        merges.lost.merge = effect;
+        await press(81, "Approve");
+        // The panel turns the button on after it decided about the text.
+        await expect
+          .element(row(81).getByRole("button", { name: "Merge", exact: true }))
+          .toBeEnabled();
+        await expect.element(unconfirmed()).not.toBeInTheDocument();
+        await press(81, "Merge");
+        await expect.element(row(81)).not.toBeInTheDocument();
+        // A confirmed decision keeps an earlier text, so a text for the merge would still show.
+        delete merges.lost.decide;
+        await press(83, "Approve");
+        await expect.element(count("1 approved")).toBeVisible();
+        await expect.element(unconfirmed()).not.toBeInTheDocument();
+
+        // The list no longer has the request.
+        merges.lost.decide = effect;
+        merges.server.requests = merges.server.requests.filter((entry) => entry.id === third.id);
+        await press(82, "Approve");
+        await expect.element(row(82)).not.toBeInTheDocument();
+        delete merges.lost.merge;
+        await press(83, "Merge");
+        await expect.element(row(83)).not.toBeInTheDocument();
+        await expect.element(unconfirmed()).not.toBeInTheDocument();
+      },
+    );
   });
 
   it.each(actions)("handles a pending Owner merge: %s", async (action) => {
