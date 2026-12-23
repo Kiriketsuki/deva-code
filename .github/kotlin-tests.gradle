@@ -1,0 +1,18 @@
+// Prints each failed test with its stack trace, and a count for each module. Gradle prints no count
+// when all tests pass.
+allprojects {
+  tasks.withType(Test).configureEach {
+    // Robolectric reads its Android runtimes from this folder and downloads nothing.
+    systemProperty 'robolectric.offline', 'true'
+    systemProperty 'robolectric.dependency.dir', System.getenv('ROBOLECTRIC_RUNTIMES')
+    testLogging {
+      events 'failed'
+      exceptionFormat 'full'
+    }
+    afterSuite { suite, result ->
+      if (suite.parent == null) {
+        println "${path}: ${result.testCount} tests, ${result.failedTestCount} failed, ${result.skippedTestCount} skipped"
+      }
+    }
+  }
+}

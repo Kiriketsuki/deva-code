@@ -131,6 +131,8 @@ jobs:
     name: Android module tests (Kotlin)
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      ROBOLECTRIC_RUNTIMES: ${{ github.workspace }}/.robolectric
     steps:
       - *checkout
       - *setup
@@ -151,6 +153,15 @@ jobs:
           EXPO_NO_GIT_STATUS: "1"
         run: ./node_modules/.bin/expo prebuild --clean --platform android
 
+      - name: Restore the Android runtimes of Robolectric
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .robolectric
+          key: robolectric-${{ hashFiles('.github/robolectric-runtimes.sha512') }}
+
+      - name: Get the downloads that have no retry of their own
+        run: .github/kotlin-test-downloads.sh "$ROBOLECTRIC_RUNTIMES"
+
       # The folders give the list, so a new module with tests needs no change here.
       - name: Run the module tests
         working-directory: apps/mobile/android
@@ -167,7 +178,7 @@ jobs:
             tasks+=(":$name:testDebugUnitTest")
           done
           printf '%s\n' "${tasks[@]}"
-          ./gradlew --no-daemon --continue --init-script "$GITHUB_WORKSPACE/.github/log-failed-tests.gradle" \
+          ./gradlew --no-daemon --continue --init-script "$GITHUB_WORKSPACE/.github/kotlin-tests.gradle" \
             "${tasks[@]}" -PreactNativeArchitectures=x86_64
 
       # These view tests have their own Gradle project, without Expo.
@@ -175,4 +186,4 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           GRADLE="$PWD/apps/mobile/android/gradlew" apps/mobile/modules/t3-review-diff/tests/run-android.sh \
-            --no-daemon --init-script "$PWD/.github/log-failed-tests.gradle"
+            --no-daemon --init-script "$PWD/.github/kotlin-tests.gradle"
