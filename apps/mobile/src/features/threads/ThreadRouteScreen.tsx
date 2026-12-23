@@ -1614,7 +1614,7 @@ function ThreadRouteContent(
   if (selectedThread && selectedThreadCreation === null) {
     activityItems.push({
       id: "thread-constitution",
-      title: gt`Persistent prompt`,
+      title: gt`Constitution`,
       icon: "doc.text",
       onPress: () =>
         navigation.navigate("ThreadConstitution", {

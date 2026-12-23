@@ -33,7 +33,7 @@ export function useStandingAuthority(environmentId: EnvironmentId, threadId: Thr
     if (!threadId) return;
     const result = await get({ environmentId, input: { threadId } });
     if (result._tag !== "Success") {
-      Dialog.alert(gt`Could not load Standing Authority.`);
+      Dialog.alert(gt`Could not load Decision authority.`);
       return;
     }
     const { standingAuthority, revision } = result.value.constitution;
@@ -42,7 +42,7 @@ export function useStandingAuthority(environmentId: EnvironmentId, threadId: Thr
   return {
     action: {
       id: "standing-authority",
-      title: gt`Standing Authority`,
+      title: gt`Decision authority`,
       icon: "checkmark.shield",
       disabled: !canRead || !canWrite,
       onPress: () => void open(),
@@ -75,8 +75,8 @@ function StandingAuthoritySheet({
     ["act-and-log", gt`Act on routine and log`, gt`Handle routine work and record each choice.`],
     [
       "autonomous",
-      gt`Autonomous within scope`,
-      gt`Make decisions within the assigned scope and permissions.`,
+      gt`Decide within limits`,
+      gt`Make decisions within the assigned scope and permissions. This never grants permission to merge.`,
     ],
   ] as const;
   const done = async () => {
@@ -97,12 +97,12 @@ function StandingAuthoritySheet({
     if (result._tag === "Success") close();
     else
       Dialog.alert(
-        gt`Could not save Standing Authority.`,
+        gt`Could not save Decision authority.`,
         gt`Reopen the sheet to load the latest settings.`,
       );
   };
   return (
-    <Sheet title={gt`Standing Authority`} onClose={close} dismissDisabled={saving}>
+    <Sheet title={gt`Decision authority`} onClose={close} dismissDisabled={saving}>
       <SheetScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, gap: 16 }}>
         <ListSection>
           {options.map(([value, label, description]) => (

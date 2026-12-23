@@ -26,12 +26,19 @@ const commands = vi.hoisted(() => ({
 type ButtonProps = {
   children?: ReactNode;
   label?: string;
+  accessibilityLabel?: string;
   disabled?: boolean;
   onPress: () => void;
 };
-function Button({ children, label, disabled, onPress }: ButtonProps) {
+// The real Button names itself with accessibilityLabel and falls back to its label.
+function Button({ children, label, accessibilityLabel, disabled, onPress }: ButtonProps) {
   return (
-    <button type="button" disabled={disabled} onClick={() => onPress()}>
+    <button
+      type="button"
+      aria-label={accessibilityLabel ?? label}
+      disabled={disabled}
+      onClick={() => onPress()}
+    >
       {label ?? children}
     </button>
   );
@@ -57,20 +64,29 @@ vi.mock("../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/Button", () => ({ Button }));
 vi.mock("../../components/ui/Menu", () => ({
-  Menu: ({ children }: { children: ReactNode }) => children,
+  Menu: ({
+    accessibilityLabel,
+    children,
+  }: {
+    accessibilityLabel?: string;
+    children: ReactNode;
+  }) => <div aria-label={accessibilityLabel}>{children}</div>,
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
   AppTextInput: ({
+    accessibilityLabel,
     editable,
     value,
     onChangeText,
   }: {
+    accessibilityLabel?: string;
     editable: boolean;
     value: string;
     onChangeText: (text: string) => void;
   }) => (
     <textarea
+      aria-label={accessibilityLabel}
       readOnly={!editable}
       value={value}
       onInput={(event) => onChangeText(event.currentTarget.value)}
@@ -131,9 +147,14 @@ function setup(initial: ThreadConstitution | null, canEdit = true) {
     });
   const button = (label: string) =>
     [...container.querySelectorAll("button")].find((item) => item.textContent?.endsWith(label));
+  const named = (name: string) =>
+    [...container.querySelectorAll("[aria-label]")].find(
+      (item) => item.getAttribute("aria-label") === name,
+    );
   return {
     container,
     button,
+    named,
     respond,
     card: (summary?: ThreadConstitutionSummary) =>
       render(
@@ -161,11 +182,11 @@ function setup(initial: ThreadConstitution | null, canEdit = true) {
 
 describe("ThreadPersistentPromptCard", () => {
   it.each([true, false])(
-    "gates an empty prompt without fetching it (canEdit=%s)",
+    "gates an empty Constitution without fetching it (canEdit=%s)",
     async (canEdit) => {
       using screen = setup(null, canEdit);
       await screen.card();
-      const label = canEdit ? "Add persistent prompt" : "No persistent prompt";
+      const label = canEdit ? "Add Constitution" : "No Constitution";
       expect(screen.button(label)?.disabled).toBe(!canEdit);
       await screen.press(label);
       if (canEdit) expect(commands.navigate).toHaveBeenCalledWith("ThreadConstitution", params);
@@ -177,9 +198,34 @@ describe("ThreadPersistentPromptCard", () => {
   it("shows short text without an expansion action", async () => {
     using screen = setup(original);
     await screen.card();
+    expect(screen.container.textContent).toContain("Constitution");
     expect(screen.container.textContent).toContain(original.threadDoc);
+    expect(screen.container.textContent).not.toContain("Role prompt");
     expect(screen.button("Show more")).toBeUndefined();
     expect(screen.container.querySelectorAll("button")).toHaveLength(1);
+    expect(screen.named("Edit Constitution")?.textContent).toBe("Edit");
+  });
+
+  it("names the saved role text Role prompt only when it replaces an empty document", async () => {
+    using screen = setup({ ...original, threadDoc: "", promptSnapshot: "Review every change." });
+    await screen.card();
+    expect(screen.container.textContent).toContain("Role prompt");
+    expect(screen.container.textContent).toContain("Review every change.");
+  });
+
+  it("does not infer a Role prompt from the presence of a role", async () => {
+    using screen = setup({ ...original, threadDoc: "", promptSnapshot: "" });
+    await screen.card();
+    expect(screen.container.textContent).toContain("Worker");
+    expect(screen.container.textContent).not.toContain("Role prompt");
+  });
+
+  it("keeps the document unlabeled when a role prompt also exists", async () => {
+    using screen = setup({ ...original, promptSnapshot: "Review every change." });
+    await screen.card();
+    expect(screen.container.textContent).toContain(original.threadDoc);
+    expect(screen.container.textContent).not.toContain("Role prompt");
+    expect(screen.container.textContent).not.toContain("Review every change.");
   });
 
   it("expands and collapses a truncated document", async () => {
@@ -198,7 +244,7 @@ describe("ThreadPersistentPromptCard", () => {
       .mockReturnValueOnce(screen.respond(original))
       .mockReturnValue(screen.respond(latest));
     await screen.card(summarizeThreadConstitution(latest));
-    expect(screen.container.textContent).toContain("Could not load persistent prompt.");
+    expect(screen.container.textContent).toContain("Could not load the Constitution.");
     expect(screen.container.textContent).not.toContain(original.threadDoc);
     await screen.press("Retry");
     expect(screen.container.textContent).toContain(latest.threadDoc);
@@ -210,15 +256,19 @@ describe("ThreadPersistentPromptCard", () => {
 describe("ThreadConstitutionSheet", () => {
   it("keeps the shell role name on both read-only surfaces without a local role definition", async () => {
     const doc = { ...original, customRoleId: "missing" };
-    const summary = { ...summarizeThreadConstitution(doc), customRoleName: "Planner" };
+    const longName = "Planner of very long translated role names ".repeat(3).trim();
+    const summary = { ...summarizeThreadConstitution(doc), customRoleName: longName };
     using screen = setup(doc, false);
     commands.shell.mockReturnValue({ constitutionSummary: summary });
     await screen.card(summary);
-    expect(screen.container.textContent).toContain("Planner");
+    expect(screen.container.textContent).toContain(longName);
+    expect(screen.named("View Constitution")?.textContent).toBe("View");
     await screen.press("View");
     expect(commands.navigate).toHaveBeenCalledWith("ThreadConstitution", params);
     await screen.sheet();
-    expect(screen.container.textContent).toContain("Planner");
+    expect(screen.container.textContent).toContain(longName);
+    expect(screen.named(`Role: ${longName}`)).toBeDefined();
+    expect(screen.container.textContent).toContain("This Constitution is read-only.");
     expect(screen.container.querySelector("textarea")?.readOnly).toBe(true);
     expect(screen.button("Save")).toBeUndefined();
     expect(commands.update).not.toHaveBeenCalled();
@@ -227,7 +277,9 @@ describe("ThreadConstitutionSheet", () => {
   it("previews the Owner policy and saves Autonomous", async () => {
     using screen = setup({ ...original, threadRole: "owner" });
     await screen.sheet();
-    expect(screen.container.textContent).toContain("Owner main-branch merge policy");
+    expect(screen.container.textContent).toContain("Main merges");
+    expect(screen.container.textContent).toContain("Main merges preset");
+    expect(screen.container.textContent).toContain("Effective permissions");
     await screen.press("Autonomous");
     expect(screen.container.textContent).toContain("CI checks passing");
     expect(screen.container.textContent).toContain("Daily merge limit: Unlimited");
@@ -236,6 +288,34 @@ describe("ThreadConstitutionSheet", () => {
       preset: "autonomous",
     });
   });
+  it("names the editor, its document field and the separate Role prompt", async () => {
+    using screen = setup({ ...original, promptSnapshot: "Review every change." });
+    await screen.sheet();
+    expect(screen.named("Role: Worker")).toBeDefined();
+    expect(screen.container.textContent).toContain("Instructions (THREAD.md)");
+    expect(screen.named("Instructions (THREAD.md)")?.tagName).toBe("TEXTAREA");
+    expect(screen.container.textContent).toContain("Role prompt");
+    expect(screen.container.textContent).toContain("Review every change.");
+  });
+
+  it("reports a failed load as a Constitution error", async () => {
+    using screen = setup(null);
+    commands.get.mockReturnValue(Effect.fail("offline"));
+    await screen.sheet();
+    expect(screen.container.textContent).toContain("Could not load the Constitution.");
+    expect(screen.container.querySelector("textarea")).toBeNull();
+  });
+
+  it("reports a failed save and keeps the edit", async () => {
+    using screen = setup(original);
+    commands.update.mockReturnValue(Effect.fail({ reason: "offline" }));
+    await screen.sheet();
+    screen.edit("Unsent changes");
+    await screen.press("Save");
+    expect(screen.container.textContent).toContain("Could not save the Constitution.");
+    expect(screen.container.querySelector("textarea")?.value).toBe("Unsent changes");
+  });
+
   it("saves only the changed document against the original revision", async () => {
     using screen = setup(original);
     await screen.sheet();

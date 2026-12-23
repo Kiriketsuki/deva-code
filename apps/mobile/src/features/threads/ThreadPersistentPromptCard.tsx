@@ -83,7 +83,7 @@ export function ThreadPersistentPromptCard({
       >
         <SymbolView name="doc.text" size={16} tintColorClassName="text-foreground-muted" />
         <Text className="text-sm text-foreground-muted">
-          {canEdit ? gt`Add persistent prompt` : gt`No persistent prompt`}
+          {canEdit ? gt`Add Constitution` : gt`No Constitution`}
         </Text>
       </Pressable>
     );
@@ -93,8 +93,14 @@ export function ThreadPersistentPromptCard({
   return (
     <View className="mb-3 rounded-2xl bg-grouped-card px-4 pb-3 pt-1">
       <View className="flex-row items-center justify-between">
-        <Text className="shrink font-t3-semibold text-foreground">{gt`Persistent prompt`}</Text>
-        <Button label={canEdit ? gt`Edit` : gt`View`} size="compact" tone="text" onPress={open} />
+        <Text className="shrink font-t3-semibold text-foreground">{gt`Constitution`}</Text>
+        <Button
+          label={canEdit ? gt`Edit` : gt`View`}
+          accessibilityLabel={canEdit ? gt`Edit Constitution` : gt`View Constitution`}
+          size="compact"
+          tone="text"
+          onPress={open}
+        />
       </View>
       <View className="flex-row flex-wrap gap-1">
         {preview.hasRole ? (
@@ -113,11 +119,14 @@ export function ThreadPersistentPromptCard({
           </Text>
         ) : null}
       </View>
+      {!preview.needsHydration && preview.source === "promptSnapshot" ? (
+        <Text className="pt-2 font-t3-semibold text-xs text-foreground">{gt`Role prompt`}</Text>
+      ) : null}
       {preview.needsHydration ? (
         failedRequest === requestKey ? (
           <View className="flex-row items-center gap-2 pt-2">
             <Text accessibilityRole="alert" className="shrink text-sm text-danger-foreground">
-              {gt`Could not load persistent prompt.`}
+              {gt`Could not load the Constitution.`}
             </Text>
             <Button
               label={gt`Retry`}
