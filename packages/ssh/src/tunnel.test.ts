@@ -62,7 +62,9 @@ const makeRunningProcess = (
   onKill: () => void,
   onCheck: () => Effect.Effect<boolean> = () => Effect.succeed(true),
 ) => {
-  let answer = (_line: string): void => {};
+  // Like a pipe, this keeps an answer until somebody reads the output.
+  const unread: Array<string> = [];
+  let answer = (line: string): void => void unread.push(line);
   let finish: ((exitCode: ChildProcessSpawner.ExitCode) => void) | null = null;
   const exitCode = Effect.callback<ChildProcessSpawner.ExitCode>((resume) => {
     finish = (code) => resume(Effect.succeed(code));
@@ -74,7 +76,8 @@ const makeRunningProcess = (
     pid: ChildProcessSpawner.ProcessId(123),
     stdout: Stream.callback<Uint8Array>((output) =>
       Effect.sync(() => {
-        answer = (line) => Queue.offerUnsafe(output, new TextEncoder().encode(line));
+        answer = (line) => void Queue.offerUnsafe(output, new TextEncoder().encode(line));
+        unread.forEach(answer);
       }),
     ),
     stderr: Stream.empty,
