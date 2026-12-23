@@ -138,10 +138,14 @@ export interface SshEnvironmentManagerOptions {
   readonly resolveLauncherId?: Effect.Effect<string | null>;
 }
 
-interface SshTunnelEntry {
+interface RemoteServerAddress {
+  readonly remotePort: number;
+  readonly remoteHost: "127.0.0.1" | "::1";
+}
+
+interface SshTunnelEntry extends RemoteServerAddress {
   readonly key: string;
   readonly target: DesktopSshEnvironmentTarget;
-  readonly remotePort: number;
   readonly remoteServerKind: "external" | "managed" | null;
   readonly localPort: number;
   readonly httpBaseUrl: string;
@@ -671,13 +675,22 @@ managed_server_running() {
 
 // Another process, also of another account, can take a port that a launch picked or recorded, and
 // answer there. The client would then send it a credential. So an answer counts only when the
-// process of our server holds the listener on REMOTE_PORT.
+// process of our server holds the listener on REMOTE_PORT. Two processes can hold one port on
+// 127.0.0.1 and ::1, so the listener must also be on REMOTE_HOST or on each address.
 const REMOTE_SERVER_HOLDS_PORT_SCRIPT = `server_holds_port() {
   [ -n "$1" ] || return 1
+  # /proc/net/tcp writes an address in the byte order of the host.
+  if [ "$REMOTE_HOST" = "::1" ]; then
+    LISTEN_NAME="[::1]"
+    LISTEN_HEX=" 00000000000000000000000001000000 00000000000000000000000000000001 00000000000000000000000000000000 "
+  else
+    LISTEN_NAME="127.0.0.1"
+    LISTEN_HEX=" 0100007F 7F000001 0000000000000000FFFF00000100007F 00000000 00000000000000000000000000000000 "
+  fi
   if [ -r /proc/net/tcp ]; then
     OPEN_FILES="$(ls -l "/proc/$1/fd" 2>/dev/null || true)"
     # Field 8 is the uid of the listener, field 10 is the inode of its socket, and state 0A is LISTEN.
-    for LISTENER in $(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v port=":$(printf '%04X' "$REMOTE_PORT")" '$4 == "0A" && substr($2, length($2) - 4) == port { print $8 ":" $10 }'); do
+    for LISTENER in $(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v port=":$(printf '%04X' "$REMOTE_PORT")" -v hosts="$LISTEN_HEX" '$4 == "0A" && substr($2, length($2) - 4) == port && index(hosts, " " substr($2, 1, length($2) - 5) " ") { print $8 ":" $10 }'); do
       case "$OPEN_FILES" in
         *"socket:[\${LISTENER#*:}]"*) return 0 ;;
         *" -> "*) ;;
@@ -691,7 +704,8 @@ const REMOTE_SERVER_HOLDS_PORT_SCRIPT = `server_holds_port() {
     return 1
   fi
   # macOS
-  PATH="$PATH:/usr/sbin" lsof -nP -a -p "$1" -iTCP:"$REMOTE_PORT" -sTCP:LISTEN -t >/dev/null 2>&1
+  PATH="$PATH:/usr/sbin" lsof -nP -a -p "$1" -iTCP:"$REMOTE_PORT" -sTCP:LISTEN -Fn 2>/dev/null |
+    grep -Fxq -e "n$LISTEN_NAME:$REMOTE_PORT" -e "n*:$REMOTE_PORT"
 }`;
 
 // The runtime record names the server of this home. Until the server writes it, a launch record does.
@@ -1318,8 +1332,13 @@ cat >"$RUNNER_FILE" <<'SH'
 SH
 chmod 700 "$RUNNER_FILE"
 PAIRING_BASE_DIR="$DEFAULT_SERVER_HOME"
-PAIRING_RESULT="$("$RUNNER_FILE" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json)"
+PAIRING_RESULT="$("$RUNNER_FILE" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json)" || {
+  PAIRING_STATUS=$?
+  case "$PAIRING_RESULT" in *credential*) ;; *) printf '%s\\n' "$PAIRING_RESULT" >&2 ;; esac
+  exit "$PAIRING_STATUS"
+}
 REMOTE_PORT="@@T3_REMOTE_PORT@@"
+REMOTE_HOST="@@T3_REMOTE_HOST@@"
 @@T3_OWN_SERVER_HOLDS_PORT_SCRIPT@@
 if ! own_server_holds_port; then
   printf 'The Deva Code server of this account does not hold port %s of this host now, so another process can answer there. The client got no credential. Try again.\\n' "$REMOTE_PORT" >&2
@@ -1329,12 +1348,14 @@ printf '%s\\n' "$PAIRING_RESULT"
 `;
 
 // `sh -s` runs a command as soon as it is complete, so one session answers many checks. The subshell
-// reads nothing from the session, and an error in it does not end the session.
+// reads nothing from the session, and an error in it does not end the session. The answer starts with
+// a newline, because a startup file can print text without one.
 const REMOTE_CHECK_SERVER_SCRIPT = `(
 REMOTE_PORT="@@T3_REMOTE_PORT@@"
+REMOTE_HOST="@@T3_REMOTE_HOST@@"
 @@T3_OWN_SERVER_HOLDS_PORT_SCRIPT@@
 if own_server_holds_port; then OWN_SERVER=true; else OWN_SERVER=false; fi
-printf '{"check":@@T3_CHECK@@,"ownServer":%s}\\n' "$OWN_SERVER"
+printf '\\n{"check":@@T3_CHECK@@,"ownServer":%s}\\n' "$OWN_SERVER"
 ) </dev/null
 `;
 
@@ -1470,22 +1491,24 @@ export function buildRemoteLaunchScript(input?: RemoteT3RunnerOptions): string {
 
 function buildRemotePairingScript(
   stateKey: string,
-  remotePort: number,
+  server: RemoteServerAddress,
   input?: RemoteT3RunnerOptions,
 ): string {
   return applyScriptPlaceholders(REMOTE_PAIRING_SCRIPT, {
     T3_STATE_KEY: stateKey,
-    T3_REMOTE_PORT: String(remotePort),
+    T3_REMOTE_PORT: String(server.remotePort),
+    T3_REMOTE_HOST: server.remoteHost,
     T3_OWN_SERVER_HOLDS_PORT_SCRIPT: REMOTE_OWN_SERVER_HOLDS_PORT_SCRIPT,
     T3_ENSURE_T3_HOME_SCRIPT: REMOTE_ENSURE_T3_HOME_SCRIPT,
     T3_RUNNER_SCRIPT: stripTrailingNewlines(buildRemoteT3RunnerScript(input)),
   });
 }
 
-function buildRemoteCheckServerScript(remotePort: number, check: number): string {
+function buildRemoteCheckServerScript(server: RemoteServerAddress, check: number): string {
   return applyScriptPlaceholders(REMOTE_CHECK_SERVER_SCRIPT, {
     T3_CHECK: String(check),
-    T3_REMOTE_PORT: String(remotePort),
+    T3_REMOTE_PORT: String(server.remotePort),
+    T3_REMOTE_HOST: server.remoteHost,
     T3_OWN_SERVER_HOLDS_PORT_SCRIPT: REMOTE_OWN_SERVER_HOLDS_PORT_SCRIPT,
   });
 }
@@ -1590,7 +1613,7 @@ export const launchOrReuseRemoteServer = Effect.fn("ssh/tunnel.launchOrReuseRemo
 
 export const issueRemotePairingToken = Effect.fn("ssh/tunnel.issueRemotePairingToken")(function* (
   target: DesktopSshEnvironmentTarget,
-  remotePort: number,
+  server: RemoteServerAddress,
   input?: SshAuth.SshAuthOptions,
   runner?: RemoteT3RunnerOptions,
 ): Effect.fn.Return<
@@ -1607,7 +1630,7 @@ export const issueRemotePairingToken = Effect.fn("ssh/tunnel.issueRemotePairingT
   });
   const result = yield* runSshCommand(target, {
     remoteCommandArgs: remoteLoginShellArgs(),
-    stdin: buildRemotePairingScript(stateKey, remotePort, runner),
+    stdin: buildRemotePairingScript(stateKey, server, runner),
     ...(isNodeScriptRunner(runner) ? {} : { timeoutMs: REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS }),
     ...(input?.authSecret === undefined ? {} : { authSecret: input.authSecret }),
     ...(input?.batchMode === undefined ? {} : { batchMode: input.batchMode }),
@@ -1803,7 +1826,8 @@ const TUNNEL_SESSION_COMMAND = "sh -s";
 
 const makeOwnServerCheck = Effect.fn("ssh/tunnel.makeOwnServerCheck")(function* (input: {
   readonly process: ChildProcessSpawner.ChildProcessHandle;
-  readonly remotePort: number;
+  readonly target: DesktopSshEnvironmentTarget;
+  readonly server: RemoteServerAddress;
   readonly scope: Scope.Closeable;
 }): Effect.fn.Return<SshTunnelEntry["ownServerHoldsPort"]> {
   const lines = yield* Queue.unbounded<string>();
@@ -1817,7 +1841,7 @@ const makeOwnServerCheck = Effect.fn("ssh/tunnel.makeOwnServerCheck")(function* 
   let lastCheck = 0;
   return Effect.gen(function* () {
     const check = ++lastCheck;
-    const script = buildRemoteCheckServerScript(input.remotePort, check);
+    const script = buildRemoteCheckServerScript(input.server, check);
     yield* Stream.make(new TextEncoder().encode(script)).pipe(Stream.run(input.process.stdin));
     while (true) {
       // A startup file of the shell can print here too, and an earlier check can answer late.
@@ -1832,9 +1856,20 @@ const makeOwnServerCheck = Effect.fn("ssh/tunnel.makeOwnServerCheck")(function* 
     Effect.mapError(
       (cause) =>
         new SshReadinessError({
-          message: `The remote host did not say which process holds port ${input.remotePort} behind the SSH tunnel.`,
+          message: `The SSH connection to ${input.target.alias} gave no answer for ${REMOTE_CHECK_SERVER_TIMEOUT_MS / 1000} seconds, so it can be lost. Try again.`,
           cause,
         }),
+    ),
+    Effect.raceFirst(
+      Effect.exit(input.process.exitCode).pipe(
+        Effect.andThen(
+          Effect.fail(
+            new SshReadinessError({
+              message: `The SSH connection to ${input.target.alias} ended. Try again.`,
+            }),
+          ),
+        ),
+      ),
     ),
   );
 });
@@ -1995,6 +2030,7 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
     key: input.key,
     target: input.resolvedTarget,
     remotePort: input.remotePort,
+    remoteHost: input.remoteHost,
     remoteServerKind: input.remoteServerKind,
     localPort: input.localPort,
     httpBaseUrl: input.httpBaseUrl,
@@ -2002,7 +2038,8 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
     process: child,
     ownServerHoldsPort: yield* makeOwnServerCheck({
       process: child,
-      remotePort: input.remotePort,
+      target: input.resolvedTarget,
+      server: input,
       scope,
     }),
     scope,
@@ -2489,6 +2526,8 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       // Once ssh exits, its local port is free and another OS account may listen there, so
       // whatever answers on a forward whose ssh is gone is never probed or reused.
       const sshRunning = yield* entry.process.isRunning.pipe(Effect.orElseSucceed(() => false));
+      // A dead connection answers neither the check nor the probe, so both wait at the same time.
+      const serverCheck = yield* Effect.forkChild(Effect.exit(entry.ownServerHoldsPort));
       const readinessExit = sshRunning
         ? yield* Effect.exit(
             waitForHttpReady({
@@ -2517,10 +2556,24 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         sshRunning &&
         !unverifiedTunnels.has(entry) &&
         (yield* (yield* NetService.NetService).hasListenerOnHost(entry.localPort, "127.0.0.1"));
-      // The process that answers can belong to another account if our server is gone. No answer to
-      // the check proves nothing, so it fails this call and leaves the tunnel open for the next one.
-      const ownServer =
-        (keepSlowForward || Exit.isSuccess(readinessExit)) && (yield* entry.ownServerHoldsPort);
+      // The process that answers can belong to another account if our server is gone.
+      let ownServer = false;
+      if (keepSlowForward || Exit.isSuccess(readinessExit)) {
+        const checkExit = yield* Fiber.join(serverCheck);
+        if (Exit.isSuccess(checkExit)) {
+          ownServer = checkExit.value;
+        } else if (
+          !unverifiedTunnels.has(entry) &&
+          (yield* entry.process.isRunning.pipe(Effect.orElseSucceed(() => false)))
+        ) {
+          // A slow connection also gives no answer. So the first time this fails and keeps the
+          // tunnel. The next call replaces the tunnel if there is still no answer.
+          unverifiedTunnels.add(entry);
+          return yield* checkExit;
+        }
+      } else {
+        yield* Fiber.interrupt(serverCheck);
+      }
       if (ownServer && keepSlowForward) {
         yield* Effect.logWarning("ssh.environment.tunnel.existing.slow", {
           ...sshTargetLogFields(resolvedTarget),
@@ -2547,7 +2600,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         remotePort: entry.remotePort,
         ...(Exit.isFailure(readinessExit)
           ? { cause: readinessExit.cause }
-          : { reason: "another process holds the remote port" }),
+          : { reason: "our server does not hold the remote port, or the SSH connection is lost" }),
       });
       // Closing a stale forward must not run the manager-owned remote stop.
       tunnels.delete(key);
@@ -2642,7 +2695,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
               key,
               target: entry.target,
               operation: (authOptions) =>
-                issueRemotePairingToken(entry.target, entry.remotePort, authOptions, runner),
+                issueRemotePairingToken(entry.target, entry, authOptions, runner),
             }).pipe(
               Effect.onExit((exit) =>
                 Exit.isFailure(exit) && claim !== undefined
