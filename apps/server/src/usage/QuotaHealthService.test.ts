@@ -178,21 +178,24 @@ it.effect(
     ),
 );
 
+// The server names an http source by its endpoint only. It never sets an origin on one.
+const { origin: _origin, ...withoutOrigin } = hub(limits(10));
+
 it.effect.each([
   {
-    name: "without a reading of its own",
+    name: "a direct instance without a reading of its own",
     own: undefined,
     pool: hub(limits(10)),
     expected: { source: "unknown", quotaStatus: "unknown", remainingPct: null, resetsAt: null },
   },
   {
-    name: "with room beside a spent pool",
+    name: "a direct instance with room beside a spent pool",
     own: limits(60),
     pool: hub(limits(100)),
     expected: { source: "direct", quotaStatus: "healthy", remainingPct: 40, resetsAt: null },
   },
   {
-    name: "low beside a healthy pool",
+    name: "a direct instance that is low beside a healthy pool",
     own: { checkedAt, windows: [{ ...windowFor(95), resetsAt: "2026-01-01T03:00:00.000Z" }] },
     pool: hub(limits(10)),
     expected: {
@@ -202,7 +205,14 @@ it.effect.each([
       resetsAt: "2026-01-01T03:00:00.000Z",
     },
   },
-])("reads no pool account for a direct instance $name", ({ own, pool, expected }) =>
+  {
+    name: "an instance whose endpoint an http source shares",
+    own: undefined,
+    auth: { status: "authenticated" as const, endpoint },
+    pool: { ...withoutOrigin, kind: "http" as const, endpoint },
+    expected: { source: "unknown", quotaStatus: "unknown", remainingPct: null, resetsAt: null },
+  },
+])("reads no pool account for $name", ({ own, auth, pool, expected }) =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse(checkedAt));
     const service = yield* QuotaHealthService.QuotaHealthService;
@@ -211,7 +221,7 @@ it.effect.each([
       healthyPoolAccounts: 0,
       totalPoolAccounts: 0,
     });
-  }).pipe(Effect.provide(testLayer([provider(own)], [pool]))),
+  }).pipe(Effect.provide(testLayer([{ ...provider(own), ...(auth && { auth }) }], [pool]))),
 );
 
 it.effect("reports the first routed account to refill when all are spent", () =>
