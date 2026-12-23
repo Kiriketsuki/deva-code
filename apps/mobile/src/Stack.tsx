@@ -22,6 +22,7 @@ import { AppText as Text } from "./components/ui/AppText";
 import { androidWorkspaceDestinationAnimation } from "./lib/android-workspace-navigation";
 import { FILE_PATH_LINK_PARAM } from "./lib/appLinking";
 import { getCompactBrandHeaderOptions } from "./features/layout/workspace/brand-header-options";
+import { HomeGroupRouteScreen } from "./features/home/HomeGroupRouteScreen";
 import { WorkspaceConnectionStatusProvider } from "./features/home/WorkspaceConnectionTitle";
 import { WorkspaceRootScreen } from "./features/layout/workspace/WorkspaceRootScreen";
 import {
@@ -649,6 +650,12 @@ const RootStackConfig = createWorkspaceStackNavigator({
         contentStyle: { backgroundColor: "transparent" },
         ...compactBrandHeaderOptions,
       },
+    }),
+    HomeGroup: createNativeStackScreen({
+      screen: HomeGroupRouteScreen,
+      // No id opens the threads that have no group.
+      linking: "groups/:groupId?",
+      options: pageRoute({ duoMinimize: "never" }),
     }),
     PullRequest: createNativeStackScreen({
       screen: PullRequestRouteScreen,

@@ -52,6 +52,7 @@ const reactTests = [
   "src/features/home/WorkspaceOverview.test.tsx",
   "src/features/threads/ThreadRowLines.test.tsx",
   "src/features/threads/ThreadListRow.test.tsx",
+  "src/features/home/ThreadGroupTiles.test.tsx",
   "src/features/home/UpdatesLine.test.tsx",
   "src/features/threads/ThreadListGroupHeader.test.tsx",
   "src/features/home/HomeEmpty.test.tsx",

@@ -175,6 +175,7 @@ import { phoneRowStatusLook, threadRowActivityLabel } from "./phone-thread-row";
 import {
   resolveThreadRowActivity,
   resolveThreadRowState,
+  threadRowStateInput,
 } from "@deva/client-runtime/state/thread-row-state";
 import { shouldFadeThreadRow } from "./thread-row-emphasis";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
@@ -1504,11 +1505,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     questionCount && !props.preview ? gt`Needs you · ${{ count: questionCount }}` : null;
   const rowState = phoneRow
     ? resolveThreadRowState({
-        status: ownStatus,
-        openQuestionCount: props.preview ? 0 : questionCount,
-        pendingSync,
+        ...threadRowStateInput({
+          thread,
+          coordination,
+          openQuestionCount: props.preview ? 0 : questionCount,
+          pendingSync,
+          syncing,
+        }),
         snoozed: snoozedRow && snoozeWakeLabelText !== undefined,
-        unread: ownStatus === "ready" && threadHasUnseenCompletion(thread) && !syncing,
         woke: showsWoke,
       })
     : null;

@@ -130,6 +130,15 @@ describe("mobile connection storage", () => {
     });
   });
 
+  it("keeps the view of Home on the device, and drops one that this version does not know", async () => {
+    expect((await loadPreferences()).homeView).toBeUndefined();
+    await savePreferencesPatch({ homeView: "threads" });
+    await savePreferencesPatch({ baseFontSize: 19 });
+    expect((await loadPreferences()).homeView).toBe("threads");
+    await savePreferencesPatch({ homeView: "board" as never });
+    expect((await loadPreferences()).homeView).toBeUndefined();
+  });
+
   it("falls back to secure storage when SQLite cannot save preferences", async () => {
     mocks.setDatabaseFailures(true, true);
     await expect(savePreferencesPatch({ baseFontSize: 19 })).resolves.toEqual({ baseFontSize: 19 });

@@ -556,6 +556,8 @@
   "2451a27fb2dd15e8": "No threads yet",
   "d9f2653c30769c69": "Create a task to start a new coding session.",
   "8b479a8cc85ec5d8": "Search threads",
+  "8df6f0ccb9718b2c": "No open threads",
+  "0d7b8643a01c0ce5": "Settled and snoozed threads stay in Threads.",
   "83a993efc8920684": "Pair your phone with a computer that runs Deva Code. Your projects stay on the computer.",
   "151bdbc3fd1566aa": "Add environment",
   "e60e7f5616c29fb3": "The linked computer is no longer available. Go back to the thread and choose the computer again.",
@@ -685,6 +687,8 @@
       }
     ]
   ],
+  "839e60c3680e1461": [["title"], " needs you"],
+  "0a2d2c2ed88f3a05": [["count"], " threads need you"],
   "9448b8e9f5008fb6": "Reporting loop",
   "5292d9747d2ea318": "Outside this view",
   "980e076b0bd7db94": "No parent",
@@ -974,6 +978,9 @@
   "b36c9a25b2565d47": "Checked out in another worktree",
   "63017a5a1c6eb4e8": "Offline",
   "5d91deb6e6c5cb88": "Ready",
+  "00937ca0718471c1": "Shows them in Threads.",
+  "4af26deafc330aa9": [["count"], " settled"],
+  "62580a33fad60aa7": [["count"], " snoozed"],
   "bf637c24e34fd627": "New results",
   "cd510d9826cff631": "Question",
   "a400c4040bb2a105": "Approval",
@@ -2219,6 +2226,17 @@
   "10cef7320fb0d0e9": "Unarchive",
   "da15b6249d6f5e8c": ["Unarchive ", ["title"]],
   "3f60320bf9dc8087": "Delete",
+  "d95855c349d15cb6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread"],
+        "other": [["count"], " threads"]
+      }
+    ]
+  ],
+  "2f75970cf1dfc849": "Opens the threads of this group.",
   "bf9237df788d3b3c": "Sort by archived date",
   "d17f0d32825215a6": "Newest first",
   "fec209115d4b4c5c": "Oldest first",
@@ -11367,6 +11385,7 @@
   "52df2c66071357de": "Filter threads by project",
   "e0b74d6b4e32d3af": "Reset thread filters",
   "f046283284b14165": "Opens environment settings",
+  "2c2d706634c79e85": "Groups",
   "70adbcda44286953": ["Needs you · ", ["count"]],
   "3de01f3d8c2e9df7": "Nexus",
   "90b137eec8ff314c": "Explore the reporting map",
@@ -13513,6 +13532,8 @@
   "612d4933262f05d8": "Opens the thread. Swipe left to settle.",
   "b24786c2d168ef2b": "Opens the thread. Swipe left for settle and snooze actions.",
   "898d04352debc06e": "Opens the thread",
+  "d6c55aefcf329f7c": "Hides the threads that need you.",
+  "bbea3181b2efbeea": "Shows the threads that need you.",
   "a94f4f487f873c7c": "Draft",
   "79e1c2414afe8ab5": "Sends on reconnect",
   "b0ee53f27b5d15c8": ["New thread on ", ["branch"]],
@@ -14206,6 +14227,8 @@
   "016a8894ec3445da": "Ungroup threads",
   "3142a6397a47397d": "Choose a machine",
   "0d3c18666db35887": ["Group actions for ", ["name"]],
+  "103c5ae5fb8d2bbe": "No group",
+  "ff2c7bb0ac36a493": "Group",
   "f5deed8066f7edd5": "Move to group",
   "56b266bf0bdd0a1c": "Add to group",
   "6ff85e37dabd8eab": [

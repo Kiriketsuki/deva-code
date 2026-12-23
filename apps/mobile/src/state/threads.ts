@@ -6,6 +6,7 @@ import {
   threadCoordinationNowAtom,
   threadCoordinationStatesEqual,
 } from "@deva/client-runtime/state/thread-topology";
+import { enabledEnvironmentIds } from "@deva/client-runtime/state/connections";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   createEnvironmentThreadDetailAtoms,
@@ -46,6 +47,22 @@ export const threadEnvironment = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
   environmentShell.commandHistoryAtom,
+);
+/** By thread key, for all machines: a change that this device still holds. Rows read it by machine. */
+export const pendingSyncThreadKeysAtom = Atom.make(
+  (get): ReadonlySet<string> =>
+    new Set(
+      enabledEnvironmentIds(get(environmentCatalog.catalogValueAtom)).flatMap((environmentId) =>
+        [...get(threadEnvironment.pendingSyncAtom(environmentId))].map((threadId) =>
+          scopedThreadKey(environmentId, threadId),
+        ),
+      ),
+    ),
+).pipe(
+  Atom.withEquality<ReadonlySet<string>>(
+    (left, right) => left.size === right.size && [...left].every((key) => right.has(key)),
+  ),
+  Atom.withLabel("mobile-pending-sync-thread-keys"),
 );
 export const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
