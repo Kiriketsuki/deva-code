@@ -1274,7 +1274,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     }),
   );
 
-  it.effect("puts the custom home's runtime on PATH when the runtime of another home installs it", () =>
+  it.effect("puts the custom home's runtime on PATH when another home's CLI installs it", () =>
     Effect.gen(function* () {
       const { makeService, fs, home, runtime } = yield* makeHarness("darwin");
       const path = yield* Path.Path;
