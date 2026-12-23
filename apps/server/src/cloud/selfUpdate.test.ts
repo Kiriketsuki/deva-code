@@ -579,7 +579,9 @@ it("a host crosses tracks only to a release that knows its whole database", () =
   expect(cross(nightly, "0.1.4", 72)).toBeNull();
   // Another client moved this host to a newer Nightly after the switch was planned.
   expect(cross(nightly, "0.1.4", 72, 73)).toContain("does not support yet");
-  expect(cross(nightly, "0.1.4", undefined)).toContain("Cannot confirm");
+  expect(cross(nightly, "0.1.4", undefined)).toBe(
+    "Cannot confirm this database works with deva@0.1.4; it stays on this release.",
+  );
   // A Stable tag can carry a migration the latest Nightly lacks.
   expect(cross("0.1.4", nightly, 72, 73)).toContain("does not support yet");
   expect(cross("0.1.3", "0.1.4", undefined)).toBeNull();

@@ -88,7 +88,7 @@ export const make = Effect.fn("ReleaseLookup.make")(function* () {
       const releases = yield* decodeReleases(body).pipe(Effect.mapError(unreadable));
       const version = newestCliReleaseVersion(releases, channel);
       if (version !== undefined) return { version };
-      if (releases.length < PAGE_SIZE) return null;
+      if (releases.length === 0) return null;
     }
     return null;
   });

@@ -61,6 +61,16 @@ it.effect("reads further pages until the track has a release", () =>
   }),
 );
 
+it.effect("reads past a short page, and stops at an empty one", () =>
+  Effect.gen(function* () {
+    const { service, urls } = yield* makeService((url) =>
+      Response.json(url.searchParams.get("page") === "3" ? [] : [{ tag_name: "v0.36.1" }]),
+    );
+    expect(yield* service.get({ spec: "nightly" })).toBeNull();
+    expect(urls).toHaveLength(3);
+  }),
+);
+
 it.effect("finds one exact version, and reports an unpublished one as missing", () =>
   Effect.gen(function* () {
     const { service, urls } = yield* makeService((url) =>

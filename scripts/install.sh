@@ -1,15 +1,15 @@
 #!/bin/sh
-# Installs the T3 Code CLI from a GitHub Release archive. Needs only sh, tar,
+# Installs the Deva Code CLI from a GitHub Release archive. Needs only sh, tar,
 # sha256sum or shasum, and curl or wget; no Node, npm, or compiler.
 #
-#   curl -fsSL https://t3.codes/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Kiriketsuki/deva-code/main/scripts/install.sh | sh
 #
 # Environment:
 #   DEVA_CHANNEL           release train to follow: stable, nightly, or preview
 #                            (default: stable; preview is a maintainers' test train)
 #   DEVA_VERSION           exact version to install (overrides DEVA_CHANNEL)
-#   DEVA_HOME              T3 home directory (default: ~/.t3)
-#   DEVA_INSTALL_BIN_DIR   where the `t3` command goes (default: ~/.local/bin)
+#   DEVA_HOME              Deva Code home directory (default: ~/.deva-code)
+#   DEVA_INSTALL_BIN_DIR   where the `deva` command goes (default: ~/.local/bin)
 #   DEVA_RELEASE_BASE_URL  mirror for releases/download (default: GitHub)
 #
 # The archive is unpacked into $DEVA_HOME/runtime/versions/<version>, the
@@ -211,7 +211,7 @@ fi
 case "$version" in
   *-preview.*)
     printf '%s\n' \
-      "t3 ${version} is a preview build." \
+      "deva ${version} is a preview build." \
       "  Preview builds are cut by maintainers from unreleased branches to exercise the release" \
       "  pipeline. They can be broken, receive no fixes, and are never offered as updates." \
       "  Set DEVA_CHANNEL=stable (the default) for a supported build." >&2
@@ -242,12 +242,12 @@ else
   fetch_status=0
   fetch "${base_url}/v${version}/SHA256SUMS" "${staging}/SHA256SUMS" || fetch_status=$?
   if [ "$fetch_status" -eq 44 ]; then
-    fail "t3 ${version} has no release archive for ${platform}-${arch}; releases before the self-contained CLI can only be installed with \`npm install -g deva@${version}\`"
+    fail "deva ${version} has no SHA256SUMS file, so this script cannot verify a download; see https://github.com/${repo}/releases/tag/v${version}"
   elif [ "$fetch_status" -ne 0 ]; then
     fail "could not download the release checksums"
   fi
   expected="$(grep " \*\{0,1\}${archive}\$" "${staging}/SHA256SUMS" | cut -d' ' -f1)"
-  [ -n "$expected" ] || fail "t3 ${version} has no release archive for ${platform}-${arch}"
+  [ -n "$expected" ] || fail "deva ${version} has no release archive for ${platform}-${arch}"
   download "${base_url}/v${version}/${archive}" "${staging}/${archive}" || fail "could not download ${archive}"
 
   step "Verifying the download..."

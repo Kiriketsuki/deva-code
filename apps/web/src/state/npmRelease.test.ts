@@ -35,7 +35,9 @@ const configFor = (environmentId: EnvironmentId | null, supported = true) =>
       serverVersion: version,
       capabilities: {
         repositoryIdentity: true,
-        ...(supported ? { npmReleaseLookup: true } : {}),
+        // An older server has only this flag, and it answers with a version of T3 Code from npm.
+        npmReleaseLookup: true,
+        ...(supported ? { repositoryReleaseLookup: true } : {}),
       },
     },
     auth: {
@@ -103,4 +105,23 @@ it.effect(
         registry.dispose();
       }
     }),
+);
+
+it.effect("does not ask an older server, whose answer comes from npm", () =>
+  Effect.gen(function* () {
+    const query = setup(false);
+    const registry = AtomRegistry.make();
+    const release = npmReleaseAtom("latest");
+    const unmount = registry.mount(release);
+    try {
+      const error = yield* AtomRegistry.getResult(registry, release).pipe(Effect.flip);
+      expect(error).toMatchObject({
+        reason: "This server cannot look up releases. Update it before switching tracks.",
+      });
+      expect(query).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+      registry.dispose();
+    }
+  }),
 );

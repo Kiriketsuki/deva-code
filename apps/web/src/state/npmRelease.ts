@@ -20,7 +20,7 @@ function unsupportedLookup(config: ServerConfig | null): ServerNpmReleaseError |
       reason: msg("Connect to this server to check releases."),
     });
   }
-  return config.environment.capabilities.npmReleaseLookup === true
+  return config.environment.capabilities.repositoryReleaseLookup === true
     ? null
     : new ServerNpmReleaseError({
         reason: msg("This server cannot look up releases. Update it before switching tracks."),

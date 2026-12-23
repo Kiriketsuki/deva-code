@@ -174,8 +174,10 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadPullRequestWatch: Schema.optionalKey(Schema.Boolean),
   pullRequestStackActions: Schema.optionalKey(Schema.Boolean),
   serverSelfUpdate: Schema.optionalKey(ServerSelfUpdateCapability),
-  /** Server answers server.getNpmRelease from the releases of this repository. */
+  /** Server answers server.getNpmRelease. Older clients read this flag. */
   npmReleaseLookup: Schema.optionalKey(Schema.Boolean),
+  /** That answer comes from the releases of this repository. An older server asked npm for `t3`. */
+  repositoryReleaseLookup: Schema.optionalKey(Schema.Boolean),
   /** Manual commands must update this install, not the host's default global prefix. */
   serverInstallation: ForwardCompatibleOptional(ServerInstallation),
   serverSelfUpdateProgress: Schema.optionalKey(Schema.Boolean),

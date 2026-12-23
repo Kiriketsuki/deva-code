@@ -120,7 +120,7 @@ export const pruneRuntimes = Effect.fn("cloud.server_self_update.prune")(functio
     references,
   });
   if (removed.length > 0) {
-    yield* Effect.logInfo("Removed unused t3 runtimes.", { versions: removed });
+    yield* Effect.logInfo("Removed unused deva runtimes.", { versions: removed });
   }
   return removed;
 });
@@ -138,7 +138,7 @@ export function trackSwitchBlockReason(input: {
   if (!crossesReleaseTrack(input.serverVersion, input.targetVersion)) return null;
   const databaseMigration = input.databaseMigration();
   if (input.targetDatabaseMigration === undefined || databaseMigration === undefined) {
-    return `Cannot confirm this database works with deva@${input.targetVersion}. Switch tracks from Settings → About → Update track, which checks it first.`;
+    return `Cannot confirm this database works with deva@${input.targetVersion}; it stays on this release.`;
   }
   return input.targetDatabaseMigration < databaseMigration
     ? `This database has changes deva@${input.targetVersion} does not support yet; it stays on this release.`

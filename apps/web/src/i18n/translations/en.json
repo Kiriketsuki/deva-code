@@ -21962,11 +21962,10 @@
   "936b24e87270b744": "Nightly",
   "e0b83984bb26f730": "Stable",
   "7cb1ccf72da24094": ["its server predates database checks; update it on ", ["from"], " first"],
-  "5bf1bff850b56ce0": [
+  "52c334b099148780": [
     ["version"],
-    " predates database checks; wait for a newer ",
-    ["to"],
-    " release"
+    " does not say if it supports this database; stay on ",
+    ["from"]
   ],
   "666705b3d02b63b1": [
     "its database has changes ",
@@ -21982,12 +21981,12 @@
     ["from"],
     " first."
   ],
-  "60e720e394f3ad68": [
+  "f0ea044e9717fa34": [
     "This app cannot switch: ",
     ["version"],
-    " predates database checks; wait for a newer ",
-    ["to"],
-    " release."
+    " does not say if it supports this database; stay on ",
+    ["from"],
+    "."
   ],
   "cd28639518a583e3": [
     "This app cannot switch: its database has changes ",
