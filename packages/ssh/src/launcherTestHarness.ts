@@ -87,6 +87,8 @@ export function runLauncher(
     // A boot service between two servers holds the home with no runtime record yet.
     readonly serviceServing?: boolean;
     readonly allowFailure?: boolean;
+    // The fake servers open no port, so the test decides which process holds it.
+    readonly portHolder?: "server" | "another process";
     // The desktop publishes runtime and removes the marker right after the first runtime read.
     readonly publishAfterFirstRuntimeRead?: boolean;
     // Writing a lock owner fails after the file is created (a full disk) until this clock time.
@@ -99,6 +101,12 @@ export function runLauncher(
     };
   },
 ) {
+  const holdsPort = "\nserver_holds_port() {\n";
+  if (!script.includes(holdsPort)) throw new Error("server_holds_port missing");
+  const testScript = script.replace(
+    holdsPort,
+    `\nserver_holds_port() { return ${options.portHolder === "another process" ? 1 : 0}; }\nreal_server_holds_port() {\n`,
+  );
   const root = NodeURL.fileURLToPath(new URL("../../../", import.meta.url));
   const home = NodeFS.mkdtempSync(NodePath.join(root, "packages/ssh/.ssh-launcher-test-"));
   try {
@@ -269,7 +277,7 @@ printf() {
   fi
   command printf "$@"
 }
-${script}`,
+${testScript}`,
       encoding: "utf8",
       timeout: 30_000,
       env: {
