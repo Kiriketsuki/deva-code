@@ -681,9 +681,11 @@ const REMOTE_SERVER_HOLDS_PORT_SCRIPT = `server_holds_port() {
   [ -n "$1" ] || return 1
   # /proc/net/tcp writes an address in the byte order of the host.
   if [ "$REMOTE_HOST" = "::1" ]; then
+    LISTEN_FAMILY=6
     LISTEN_NAME="[::1]"
     LISTEN_HEX=" 00000000000000000000000001000000 00000000000000000000000000000001 00000000000000000000000000000000 "
   else
+    LISTEN_FAMILY=""
     LISTEN_NAME="127.0.0.1"
     LISTEN_HEX=" 0100007F 7F000001 0000000000000000FFFF00000100007F 00000000 00000000000000000000000000000000 "
   fi
@@ -703,8 +705,8 @@ const REMOTE_SERVER_HOLDS_PORT_SCRIPT = `server_holds_port() {
     done
     return 1
   fi
-  # macOS
-  PATH="$PATH:/usr/sbin" lsof -nP -a -p "$1" -iTCP:"$REMOTE_PORT" -sTCP:LISTEN -Fn 2>/dev/null |
+  # macOS. lsof prints * for 0.0.0.0 and for ::, but only :: also answers on ::1.
+  PATH="$PATH:/usr/sbin" lsof -nP -a -p "$1" -i"$LISTEN_FAMILY"TCP:"$REMOTE_PORT" -sTCP:LISTEN -Fn 2>/dev/null |
     grep -Fxq -e "n$LISTEN_NAME:$REMOTE_PORT" -e "n*:$REMOTE_PORT"
 }`;
 
