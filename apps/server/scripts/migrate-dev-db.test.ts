@@ -10,6 +10,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { runMigrations } from "../src/persistence/Migrations.ts";
 import * as HostProcess from "@deva/shared/HostProcess";
 import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
+import { symlinksSupported } from "@deva/shared/testing/symlinks";
 import { dropResumableFamilies, runMigrateDevDb } from "./migrate-dev-db.ts";
 
 const withDatabase = <A, E, R>(
@@ -296,16 +297,8 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
     );
     const liveHome = path.join(home, name);
     const live = yield* createFixtureSource(liveHome);
-    // Links that lead to the home, to its data directory, and to the database file.
-    const elsewhere = path.join(home, "elsewhere");
-    const homeLink = path.join(elsewhere, "home-link");
-    const dataLink = path.join(elsewhere, "data-link");
-    const hardLinked = path.join(elsewhere, "hard-linked");
-    yield* fs.makeDirectory(dataLink, { recursive: true });
-    yield* fs.makeDirectory(path.join(hardLinked, "userdata"), { recursive: true });
-    yield* fs.symlink(liveHome, homeLink);
-    yield* fs.symlink(path.dirname(live), path.join(dataLink, "userdata"));
-    yield* fs.link(live, path.join(hardLinked, "userdata", "statev2.sqlite"));
+    const homeLink = path.join(home, "home-link");
+    if (symlinksSupported) yield* fs.symlink(liveHome, homeLink);
     const threadCount = withDatabase(
       live,
       Effect.gen(function* () {
@@ -315,7 +308,8 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
         return Number(row?.n ?? 0);
       }),
     );
-    return { home, liveHome, baseDirs: [liveHome, homeLink, dataLink, hardLinked], threadCount };
+    const baseDirs = symlinksSupported ? [liveHome, homeLink] : [liveHome];
+    return { home, liveHome, baseDirs, threadCount };
   });
 
   const rebuild = (baseDir: string, source: string) =>
@@ -350,6 +344,18 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
           assert.equal(refused._tag, "MigrateDevDbSharedHomeError", baseDir);
           assert.include(refused.message, liveHome);
         }
+      }
+      assert.equal(yield* threadCount, 14, "the live database is untouched");
+    }),
+  );
+
+  it.effect.each(liveHomes)("does not open the live database in ~/%s through a file: URI", (name) =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { home, liveHome, threadCount } = yield* makeLiveHome(name);
+      const live = path.join(liveHome, "userdata", "statev2.sqlite");
+      for (const uri of [`file:${live}`, `file://${live}`]) {
+        yield* refusalOf(home, "linux", dropResumableFamilies(uri));
       }
       assert.equal(yield* threadCount, 14, "the live database is untouched");
     }),

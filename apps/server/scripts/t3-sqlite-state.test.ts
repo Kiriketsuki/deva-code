@@ -35,17 +35,17 @@ it.layer(NodeServices.layer)("t3-sqlite-state", (it) => {
         const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-state-exec-" });
         yield* createFixtureDatabase(baseDir);
 
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-state-home-" });
         const mutation = yield* runSqliteState({
           operation: "exec",
           baseDir,
           sql: "INSERT INTO fixtures (id, label) VALUES (2, 'seeded')",
-        });
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, home));
         assert.equal(mutation.operation, "exec");
         if (mutation.operation === "exec" && (yield* HostProcess.Platform) !== "win32") {
           assert.equal((yield* fs.stat(mutation.backup)).mode & 0o777, 0o600);
         }
 
-        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-state-home-" });
         for (const name of [".deva-code", ".t3"]) {
           const liveHome = path.join(home, name);
           yield* fs.makeDirectory(liveHome);

@@ -378,9 +378,11 @@ export const dropResumableFamilies = Effect.fn("dropResumableDevDbFamilies")(fun
   databasePath: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const liveHome = yield* findLiveHome(databasePath);
+  // SQLite reads a raw `file:` text as a URI, so only an absolute path may reach it.
+  const file = (yield* Path.Path).resolve(databasePath);
+  const liveHome = yield* findLiveHome(file);
   if (liveHome !== undefined) return yield* new MigrateDevDbSharedHomeError({ liveHome });
-  const target = yield* fs.realPath(databasePath).pipe(Effect.orElseSucceed(() => databasePath));
+  const target = yield* fs.realPath(file).pipe(Effect.orElseSucceed(() => file));
   // Beside the real file, where a running server keeps its runtime state.
   yield* ensureNotInUse(target);
   return yield* Effect.gen(function* () {

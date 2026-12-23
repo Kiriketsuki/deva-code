@@ -7,6 +7,9 @@ import * as Path from "effect/Path";
 /** The homes of installed apps: Deva Code, and T3 Code on the same machine. */
 const LIVE_HOME_NAMES = [".deva-code", ".t3"] as const;
 
+/** The limit of Linux. It ends a loop of links. */
+const MAX_LINKS = 40;
+
 /**
  * The live home that holds `databasePath`, or undefined when no installed app uses that database.
  * A symlink, a hard link, `..` or another letter case can name a live database, so this compares
@@ -19,19 +22,22 @@ export const findLiveHome = Effect.fn("liveHomeGuard.findLiveHome")(function* (
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
   const home = yield* HostProcess.HomeDirectory;
-  // The database, or a directory above it, can be missing. Then the nearest directory that exists
-  // still shows where a link leads.
-  const resolve = (file: string): Effect.Effect<string> =>
-    fs.realPath(file).pipe(
-      Effect.catch(() => {
-        const parent = path.dirname(file);
-        return parent === file
-          ? Effect.succeed(file)
-          : resolve(parent).pipe(
-              Effect.map((directory) => path.join(directory, path.basename(file))),
-            );
-      }),
-    );
+  // The database, or a directory above it, can be missing. A link to a missing file still names it,
+  // and the nearest directory that exists shows where the rest of the path leads.
+  const resolve: (file: string, linksLeft?: number) => Effect.Effect<string> = Effect.fnUntraced(
+    function* (file, linksLeft = MAX_LINKS) {
+      const real = yield* Effect.option(fs.realPath(file));
+      if (Option.isSome(real)) return real.value;
+      const parent = path.dirname(file);
+      const link = yield* Effect.option(fs.readLink(file));
+      if (Option.isSome(link) && linksLeft > 0) {
+        return yield* resolve(path.resolve(parent, link.value), linksLeft - 1);
+      }
+      return parent === file
+        ? file
+        : path.join(yield* resolve(parent, linksLeft), path.basename(file));
+    },
+  );
   const comparable = (resolved: string) =>
     platform === "linux" ? resolved : resolved.toLowerCase();
   const identity = (file: string) =>
