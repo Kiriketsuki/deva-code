@@ -55,8 +55,10 @@ const make = Effect.gen(function* () {
       ),
     );
   return AlertEventIds.of({
-    forFailedRun: (runId) => idFor(["failure", runId]),
-    forNeedsYou: (card) => idFor(["needs-you", card.id, card.revision ?? 1]),
+    forFailedRun: Effect.fn("AlertEventIds.forFailedRun")((runId) => idFor(["failure", runId])),
+    forNeedsYou: Effect.fn("AlertEventIds.forNeedsYou")((card) =>
+      idFor(["needs-you", card.id, card.revision ?? 1]),
+    ),
   });
 });
 

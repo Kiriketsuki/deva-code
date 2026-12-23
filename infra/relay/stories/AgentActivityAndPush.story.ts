@@ -395,6 +395,8 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
     const alice = Story.User.ref("user_event_id");
     const box = Story.Host.ref("env-event-id-1");
     const eventId = "abcdefghijklmnop";
+    // A newer server can sign a field that this relay does not know.
+    const newerFields = { eventId, fieldFromANewerServer: "value" };
     return story(
       Story.User.link(alice, box, { managedTunnelsEnabled: false }),
       Story.User.registerDevice(alice, Story.Device.android("android-event-id")),
@@ -411,12 +413,7 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
       Story.External.clearRecorded("fcm"),
       Story.External.clearRecorded("apns"),
       Story.advance("5 seconds"),
-      // A newer server can sign a field that this relay does not know.
-      Story.Host.publishActivity(box, "thread-1", {
-        phase: "failed",
-        eventId,
-        ...{ fieldFromANewerServer: "value" },
-      }),
+      Story.Host.publishActivity(box, "thread-1", { phase: "failed", ...newerFields }),
       Story.ok(),
       Story.drainFcm(),
       Story.drainApns(),
