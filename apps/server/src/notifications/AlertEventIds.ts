@@ -36,9 +36,7 @@ const make = Effect.gen(function* () {
     const root = yield* PayloadSigner.fromSecret(
       yield* secrets.getOrCreateRandom(SERVER_SIGNING_SECRET_NAME, 32),
     );
-    signer = yield* PayloadSigner.fromSecret(
-      new TextEncoder().encode(yield* root.sign(KEY_LABEL)),
-    );
+    signer = yield* PayloadSigner.fromSecret(new TextEncoder().encode(yield* root.sign(KEY_LABEL)));
     return signer;
   }).pipe(Effect.provideService(Mac.Mac, mac));
   // Read the key now, so that no alert waits on a file read. A failed read runs again on use.
@@ -49,9 +47,7 @@ const make = Effect.gen(function* () {
       Effect.map((tag): string | undefined => tag.slice(0, ID_LENGTH)),
       // An alert without an id still shows. A failed key read must not lose it.
       Effect.catch((error) =>
-        Effect.logWarning("Could not make an alert event id", { error }).pipe(
-          Effect.as(undefined),
-        ),
+        Effect.logWarning("Could not make an alert event id", { error }).pipe(Effect.as(undefined)),
       ),
     );
   return AlertEventIds.of({

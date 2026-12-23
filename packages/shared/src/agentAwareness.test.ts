@@ -90,7 +90,8 @@ describe("projectThreadAwarenessV2", () => {
     const awayAlert = { title: "Question", detail: "Needs your input", at, eventId: "card" };
     const failureEventId = "failure";
     const idOf = (input: Partial<Parameters<typeof projectThreadAwarenessV2>[0]>) =>
-      projectThreadAwarenessV2({ ...environment, thread: failure, failureEventId, ...input })?.eventId;
+      projectThreadAwarenessV2({ ...environment, thread: failure, failureEventId, ...input })
+        ?.eventId;
 
     expect(idOf({})).toBe("failure");
     expect(idOf({ awayAlert })).toBe("card");
