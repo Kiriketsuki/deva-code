@@ -127,7 +127,6 @@ import {
 } from "./homeThreadList";
 import { createSwipeRowActivation } from "./swipe-row-activation";
 import { SwipeableScrollGateProvider, useSwipeableScrollGate } from "./thread-swipe-actions";
-import { FabTopContext, useFabScroll } from "./FabScrollContext";
 import { useAndroidFloatingTabs } from "../settings/appearance/AppearancePreferencesProvider";
 import { holdLaunchSplashForHomeRows, settleLaunchSplashHomeRows } from "./home-launch-splash";
 import {
@@ -294,7 +293,6 @@ export function HomeScreen(props: HomeScreenProps) {
   const insets = useSafeAreaInsets();
   const contentTopInset = useContentTopInset();
   const emptyTopInset = useWorkspaceListEmptyTopInset();
-  const fabTop = use(FabTopContext);
   const floatingTabsEnabled = useAndroidFloatingTabs();
   const screenMetrics = useNativeLayoutMetrics();
   const contentSideInsets = usesNativeWorkspaceColumns
@@ -351,7 +349,6 @@ export function HomeScreen(props: HomeScreenProps) {
     openSwipeableRef.current?.close();
     openThreadPullRequests(thread, pr);
   };
-  const onFabScroll = useFabScroll();
   const listRef = useRef<LegendListRef>(null);
   const searchMode = threadsTab?.searchMode;
   const restoredOffset = threadsTab?.scrollOffset;
@@ -376,7 +373,6 @@ export function HomeScreen(props: HomeScreenProps) {
   useEffect(() => () => clearTimeout(activationTimerRef.current), []);
   const hasSearchQuery = props.searchQuery.trim().length > 0;
   const handleListScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    onFabScroll?.(event);
     // A shrinking result list clamps the offset; keep the pre-search position for the list's remount.
     if (!hasSearchQuery) {
       workspace?.recordScrollOffset(
@@ -636,7 +632,7 @@ export function HomeScreen(props: HomeScreenProps) {
       ? iosBottomClearance
       : floatingTabsEnabled && workspace
         ? workspace.bottomClearance
-        : Math.max(insets.bottom, 16, (fabTop ?? 0) + 12),
+        : Math.max(insets.bottom, 16),
   );
   const listMounted = hasAnyThreads && (Platform.OS !== "android" || threadListItems.length > 0);
   // Android unmounts the list for an empty search. A remount measures rows afresh, so a pixel
