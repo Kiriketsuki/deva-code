@@ -1,3 +1,5 @@
+import * as NodeFS from "node:fs";
+
 import { describe, expect, it } from "vite-plus/test";
 import {
   BUILT_IN_THEMES,
@@ -24,6 +26,7 @@ import {
   themeColorWithAlpha,
   themeColorWithContrast,
   themeColorToNativeColor,
+  themeColorContrastRatio,
 } from "./mobileTheme";
 
 function relativeLuminance(hex: string): number {
@@ -311,6 +314,51 @@ describe("mobile themes", () => {
       }
     },
   );
+
+  it("keeps each text of a working thread row readable, and no louder than an idle row", () => {
+    const stylesheet = NodeFS.readFileSync(
+      new URL("../../generated-uniwind-themes.css", import.meta.url),
+      "utf8",
+    );
+    for (const themeId of MOBILE_THEME_IDS) {
+      for (const appearance of ["light", "dark"] as const) {
+        const theme = themeId === DEFAULT_MOBILE_THEME_ID ? appearance : `${themeId}-${appearance}`;
+        const status = new RegExp(
+          `@variant ${theme} \\{[\\s\\S]*?--color-adaptive-sky-700-400: ([^;]+);`,
+          "u",
+        )
+          .exec(stylesheet)![1]!
+          // The palette parser reads the lightness as a fraction.
+          .replace(/([\d.]+)%/u, (_, percent: string) => String(Number(percent) / 100));
+        for (const platform of ["ios", "android"]) {
+          const variables = getMobileThemeRuntimeVariables(themeId, appearance, platform);
+          const on = (
+            color: string,
+            surface: "--color-screen" | "--color-thread-hover" | "--color-row-hover",
+          ) =>
+            themeColorContrastRatio(
+              themeColorToNativeColor(color),
+              flattenThemeColor(variables[surface], variables["--color-screen"]),
+            );
+          const busy = on(variables["--color-foreground-busy"], "--color-screen");
+          expect(busy, `${theme}: title and line two`).toBeGreaterThanOrEqual(4.5);
+          expect(busy, `${theme}: quieter than an idle title`).toBeLessThan(
+            on(variables["--color-foreground-muted"], "--color-screen"),
+          );
+          if (themeId === DEFAULT_MOBILE_THEME_ID) {
+            for (const color of [variables["--color-foreground-busy"], status]) {
+              expect(on(color, "--color-row-hover"), `${theme}: hover`).toBeGreaterThanOrEqual(4.5);
+            }
+          }
+          expect(on(status, "--color-screen"), `${theme}: status`).toBeGreaterThanOrEqual(4.5);
+          expect(
+            on(variables["--color-foreground"], "--color-thread-hover"),
+            `${theme}: multi-selected`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
 
   it("restores a look independently of migrated light and dark palettes", () => {
     expect(resolveMobileLook(undefined)).toBe("dispatch");

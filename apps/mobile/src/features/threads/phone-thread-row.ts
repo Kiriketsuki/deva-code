@@ -15,6 +15,12 @@ const NEEDS_YOU_STATUS = {
   iconTintClassName: "accent-warning-foreground",
 };
 
+/** The sidebar's blue is too light for small text on a light screen. */
+const WORKING_COLORS = {
+  className: "text-adaptive-sky-700-400",
+  iconTintClassName: "accent-adaptive-sky-700-400",
+};
+
 interface StatusLook {
   readonly label: string | Msg | null;
   readonly icon: AppSymbolName;
@@ -32,7 +38,8 @@ export function phoneRowStatusLook<Look extends StatusLook>(
   hasTimer: boolean,
 ): StatusLook | undefined {
   if (state.kind === "needs-you") return NEEDS_YOU_STATUS;
-  return state.kind === "working" && hasTimer && look ? { ...look, label: null } : look;
+  if (state.kind !== "working" || !look) return look;
+  return { ...look, ...WORKING_COLORS, label: hasTimer ? null : look.label };
 }
 
 /** The words on line two after the machine. */

@@ -1447,7 +1447,16 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     isActive: false,
     isSelected: selected,
   });
-  const fadeCard = shouldFadeThreadRow({ status, selected });
+  const busy = shouldFadeThreadRow({ status, selected });
+  // The sidebar fades a busy row. The phone gives its texts a quieter color instead, which stays
+  // readable, and full contrast on the background of a multi-selected row.
+  const fadeCard = busy && !phoneRow;
+  const busyTone =
+    busy && phoneRow
+      ? multiSelected
+        ? { text: "text-foreground", icon: "accent-foreground" }
+        : { text: "text-foreground-busy", icon: "accent-foreground-busy" }
+      : null;
   const livePendingSync = useAtomValue(
     threadEnvironment.pendingSyncAtom(thread.environmentId),
     (threads) => threads.has(thread.id),
@@ -2308,7 +2317,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     ? selectedThreadRowColors.foregroundClassName
     : muteTitle
       ? rowAppearance.mutedForegroundClassName
-      : rowAppearance.foregroundClassName;
+      : (busyTone?.text ?? rowAppearance.foregroundClassName);
   const rowItemContent: ThreadRowItemContent = {
     environmentId: thread.environmentId,
     title: thread.title,
@@ -2317,7 +2326,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       "text-base",
       !recede && "font-t3-medium",
       titleColor,
-      isRegeneratingTitle && "opacity-55",
+      isRegeneratingTitle && !busyTone && "opacity-55",
     ),
     project: props.project,
     projectIconFallbacks,
@@ -2349,14 +2358,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     tone: {
       text: selected
         ? selectedThreadRowColors.mutedForegroundClassName
-        : rowAppearance.tertiaryForegroundClassName,
+        : (busyTone?.text ?? rowAppearance.tertiaryForegroundClassName),
       icon: selected
         ? selectedThreadRowColors.mutedIconTintClassName
-        : rowAppearance.tertiaryIconTintClassName,
+        : (busyTone?.icon ?? rowAppearance.tertiaryIconTintClassName),
       mutedIcon: rowAppearance.mutedIconTintClassName,
       time: selected
         ? selectedThreadRowColors.foregroundClassName
-        : rowAppearance.tertiaryForegroundClassName,
+        : (busyTone?.text ?? rowAppearance.tertiaryForegroundClassName),
       providerSurfaceColor: rowAppearance.providerIconSurfaceColor,
     },
   };
@@ -2439,7 +2448,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         selected={selected}
         value={{
           kind: "run",
-          label: phoneLook,
+          label:
+            busyTone && multiSelected
+              ? { ...phoneLook, className: busyTone.text, iconTintClassName: busyTone.icon }
+              : phoneLook,
           timerStartedAt: rowState?.kind === "working" ? workingStartedAt : null,
         }}
       />
@@ -2794,7 +2806,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
                 "text-base",
                 inFolder && !recede && "font-t3-medium",
                 inFolder || selected ? titleColor : rowAppearance.mutedForegroundClassName,
-                (isRegeneratingTitle || (inFolder && fadeCard)) && "opacity-55",
+                ((isRegeneratingTitle && !busyTone) || (inFolder && fadeCard)) && "opacity-55",
               )}
               numberOfLines={1}
             >

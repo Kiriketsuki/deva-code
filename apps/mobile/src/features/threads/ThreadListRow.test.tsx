@@ -13,6 +13,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 type NativeProps = {
   children?: ReactNode;
+  className?: string;
+  style?: { readonly opacity?: number };
   accessibilityLabel?: string;
   onPress?: () => void;
 };
@@ -29,7 +31,9 @@ const state = vi.hoisted(() => ({
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views. Keep the real row, its layout, status and menu. */
 vi.mock("react-native", () => ({
   Platform: { OS: "android", select: () => undefined },
-  View: ({ children }: NativeProps) => <div>{children}</div>,
+  View: ({ children, style }: NativeProps) => (
+    <div style={{ opacity: style?.opacity }}>{children}</div>
+  ),
   Text: ({ children }: NativeProps) => <span>{children}</span>,
   Pressable: ({ children, onPress }: NativeProps) => (
     <button type="button" onClick={onPress}>
@@ -47,7 +51,7 @@ vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: () => {}, dispatch: () => {} }),
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: NativeProps) => <span>{children}</span>,
+  AppText: ({ children, className }: NativeProps) => <span className={className}>{children}</span>,
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: ({ name }: { name: string }) => <i data-symbol={name} />,
@@ -343,6 +347,29 @@ describe("the phone row", () => {
     expect(text).toContain("Needs you");
     expect(text).not.toContain("4m");
     expect(name).toContain("Needs you · 2");
+  });
+
+  it("quiets a working row by color, without an opacity that fades its text", async () => {
+    const working = samples.find(({ thread }) => thread.runtime?.status === "running")!;
+    const look = async (props: Partial<RowProps>) => {
+      await row(working, props);
+      return {
+        opacities: [...container.querySelectorAll("div")].map((div) => div.style.opacity).join(""),
+        colors: [...container.querySelectorAll("span[class]")].map(
+          (text) => /\btext-(?:adaptive|foreground|drawer)[\w-]*/.exec(text.className)?.[0],
+        ),
+      };
+    };
+    expect(await look(phone)).toEqual({
+      opacities: "",
+      colors: ["text-foreground-busy", "text-adaptive-sky-700-400", "text-foreground-busy"],
+    });
+    const picked = await look({ ...phone, selectionMode: true, multiSelected: true });
+    expect(picked).toEqual({
+      opacities: "",
+      colors: ["text-foreground", "text-foreground", "text-foreground"],
+    });
+    expect((await look({ pane: "sidebar" })).opacities).toBe("0.55");
   });
 
   it("shows Pending for a message that waits to send", async () => {
