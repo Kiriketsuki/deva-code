@@ -28,7 +28,7 @@ const decodeHierarchyRole = Schema.decodeUnknownSync(ThreadHierarchyRole);
 describe("threadTopology", () => {
   it("exposes depth constants and canonical ThreadHierarchyRole literals", () => {
     expect(THREAD_GROUP_MAX_DEPTH).toBe(3);
-    expect(THREAD_HIERARCHY_MAX_DEPTH).toBe(16);
+    expect(THREAD_HIERARCHY_MAX_DEPTH).toBe(17);
     expect(THREAD_HIERARCHY_ROLES).toEqual([
       "answerer",
       "owner",

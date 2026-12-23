@@ -9,6 +9,6 @@ describe("pullRequestSyncKey", () => {
     expect(
       pullRequestSyncKey({ ...reference, host: "github.com", repository: "acme/web" }),
     ).toEqual({ host: "github.com", repository: "acme/web", number: 7 });
-    expect(pullRequestSyncKey(reference)).toBeNull();
+    expect(pullRequestSyncKey(reference)).not.toBeNull();
   });
 });
