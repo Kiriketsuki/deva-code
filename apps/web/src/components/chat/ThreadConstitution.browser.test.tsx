@@ -101,6 +101,22 @@ function renderDrawer(
   return render(drawerElement(env, roleSettings));
 }
 
+async function narrowViewport() {
+  const original = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(390, 844);
+  return { [Symbol.asyncDispose]: () => page.viewport(original.width, original.height) };
+}
+
+function requireElement(selector: string): HTMLElement {
+  const element = document.querySelector<HTMLElement>(selector);
+  if (element === null) throw new Error(`Missing element: ${selector}`);
+  return element;
+}
+
+function hasHorizontalOverflow(element: HTMLElement) {
+  return element.scrollWidth > element.clientWidth;
+}
+
 describe("Thread constitution UI", () => {
   it("keeps a cleared policy revision and preserves edits until a conflict is reloaded", async () => {
     const target = { kind: "thread" as const, threadId: THREAD_ID };
@@ -731,6 +747,28 @@ describe("Thread constitution UI", () => {
     await expect
       .element(page.getByText(/merges directly only if its role allows merges/))
       .toBeVisible();
+  });
+
+  it("wraps a long Owner scope target inside the drawer at 390 px", async () => {
+    const target = "abcdefghij".repeat(10);
+    using env = await createConstitutionHarness({
+      canEdit: true,
+      initial: makeConstitution({
+        threadRole: "owner",
+        promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner,
+        ownerScope: { kind: "repo", target },
+      }),
+    });
+    await using _screen = await renderDrawer(env);
+    await using _viewport = await narrowViewport();
+
+    await expect
+      .poll(() => document.querySelector("[data-owner-scope-summary]")?.textContent)
+      .toContain(target);
+    const summary = requireElement("[data-owner-scope-summary]");
+    const scrollArea = requireElement('[data-slot="scroll-area-viewport"]');
+    await expect.poll(() => hasHorizontalOverflow(summary)).toBe(false);
+    await expect.poll(() => hasHorizontalOverflow(scrollArea)).toBe(false);
   });
 
   it("flags a changed default and syncs it after a diff preview", async () => {
