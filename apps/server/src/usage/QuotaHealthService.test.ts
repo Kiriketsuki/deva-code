@@ -178,6 +178,42 @@ it.effect(
     ),
 );
 
+it.effect.each([
+  {
+    name: "without a reading of its own",
+    own: undefined,
+    pool: hub(limits(10)),
+    expected: { source: "unknown", quotaStatus: "unknown", remainingPct: null, resetsAt: null },
+  },
+  {
+    name: "with room beside a spent pool",
+    own: limits(60),
+    pool: hub(limits(100)),
+    expected: { source: "direct", quotaStatus: "healthy", remainingPct: 40, resetsAt: null },
+  },
+  {
+    name: "low beside a healthy pool",
+    own: { checkedAt, windows: [{ ...windowFor(95), resetsAt: "2026-01-01T03:00:00.000Z" }] },
+    pool: hub(limits(10)),
+    expected: {
+      source: "direct",
+      quotaStatus: "low",
+      remainingPct: 5,
+      resetsAt: "2026-01-01T03:00:00.000Z",
+    },
+  },
+])("reads no pool account for a direct instance $name", ({ own, pool, expected }) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(checkedAt));
+    const service = yield* QuotaHealthService.QuotaHealthService;
+    expect(yield* service.getProviderSnapshot(id)).toMatchObject({
+      ...expected,
+      healthyPoolAccounts: 0,
+      totalPoolAccounts: 0,
+    });
+  }).pipe(Effect.provide(testLayer([provider(own)], [pool]))),
+);
+
 it.effect("reports the first routed account to refill when all are spent", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse(checkedAt));
@@ -193,7 +229,7 @@ it.effect("reports the first routed account to refill when all are spent", () =>
   }).pipe(
     Effect.provide(
       testLayer(
-        [provider()],
+        [{ ...provider(), auth: { status: "authenticated", endpoint } }],
         [
           hub(limits(100), {
             checkedAt,
@@ -304,6 +340,29 @@ it.effect("expires signals by time or a fresh healthy probe and supports explici
     expect((yield* service.getProviderSnapshot(id))?.quotaStatus).toBe("unknown");
   }).pipe(Effect.provide(testLayer(providers)));
 });
+
+it.effect(
+  "keeps a direct instance's model cooldown through a fresh probe of a pool account",
+  () => {
+    const model = "gpt-5.5";
+    const providers = [provider(limits(10))];
+    const probed = hub({ ...limits(10), checkedAt: "2026-01-01T00:00:01Z" });
+    const hubs = [
+      { ...probed, accounts: probed.accounts.map((account) => ({ ...account, models: [model] })) },
+    ];
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(checkedAt));
+      const service = yield* QuotaHealthService.QuotaHealthService;
+      yield* service.recordFailureSignal(id, "pool_saturated", resetsAt, model);
+      yield* TestClock.adjust("1 second");
+      // The own reading is fresh and healthy, so only the pool probe could end the cooldown.
+      providers[0] = provider({ ...limits(5), checkedAt: "2026-01-01T00:00:01Z" });
+      expect((yield* service.getProviderSnapshot(id, model))?.quotaStatus).toBe("exhausted");
+      providers[0] = { ...providers[0]!, auth: { status: "authenticated", endpoint } };
+      expect((yield* service.getProviderSnapshot(id, model))?.quotaStatus).toBe("healthy");
+    }).pipe(Effect.provide(testLayer(providers, hubs)));
+  },
+);
 
 it.effect("only warns coordinators with delegation tools when quota is constrained", () =>
   Effect.gen(function* () {
