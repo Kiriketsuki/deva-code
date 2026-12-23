@@ -129,6 +129,7 @@ export function SettingsGovernanceRouteScreen() {
                   }
                   tone={paused ? "primary" : "danger"}
                   loading={killSwitchBusy}
+                  fullWidth
                   disabled={!canSetKillSwitch || killSwitchBusy}
                   onPress={() => void setPaused(!paused)}
                 />

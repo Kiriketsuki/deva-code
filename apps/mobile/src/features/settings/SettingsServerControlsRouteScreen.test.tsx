@@ -123,14 +123,21 @@ vi.mock("../../components/ui/Button", () => ({
     label,
     accessibilityLabel,
     disabled,
+    fullWidth,
     onPress,
   }: {
     label: string;
     accessibilityLabel?: string;
     disabled?: boolean;
+    fullWidth?: boolean;
     onPress: () => void;
   }) => (
-    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
+    <button
+      aria-label={accessibilityLabel}
+      data-full-width={fullWidth ? "true" : undefined}
+      disabled={disabled}
+      onClick={onPress}
+    >
       {label}
     </button>
   ),
@@ -503,6 +510,7 @@ describe("SettingsServerControlsRouteScreen", () => {
 
       const pause = control('button[aria-label="Pause automatic main merges on Local"]');
       expect(pause.textContent).toBe("Pause automatic main merges");
+      expect(pause.dataset.fullWidth).toBe("true");
       await act(async () => pause.click());
       expect(mocks.setKillSwitch).toHaveBeenCalledExactlyOnceWith({
         environmentId: "local",
