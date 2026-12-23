@@ -1062,8 +1062,9 @@ const make = Effect.gen(function* () {
         const sourceThread = yield* projections
           .findThread(sourceThreadId)
           .pipe(Effect.orElseSucceed(() => null));
-        // A parent that sent this run's work gets one notice for it, unless a subscription or the
-        // failure callback already reaches it. The key names subscriber, child and run.
+        // A parent that sent this run's work gets one notice for it, unless the child reported to it,
+        // or a subscription or the failure callback already reaches it. The key names subscriber,
+        // child and run.
         const noticeParents =
           sourceThread === null
             ? []

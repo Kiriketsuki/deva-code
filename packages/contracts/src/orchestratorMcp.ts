@@ -682,7 +682,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   read: Schema.optional(Schema.Boolean),
   completionNotice: Schema.optional(Schema.Literals(["event", "task", "none"])).annotate({
     description:
-      "How you hear that this run ended. event: one wake when it ends. task: the task's result wakes you. none: no wake, so read or wait on the thread.",
+      "How you hear that this run ended. event: one wake when it ends, unless it completes after that thread messages you back. task: the task's result wakes you. none: no wake, so read or wait on the thread.",
   }),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;

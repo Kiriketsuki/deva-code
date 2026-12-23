@@ -1,7 +1,9 @@
 import {
+  CommandId,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   IsoDateTime,
+  type MessageId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
@@ -14,6 +16,7 @@ import {
   monitorHoldsWakeCompletion,
   turnItemUpdateCanEndBackgroundWork,
 } from "@deva/shared/orchestrationV2PendingBackgroundWork";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -46,6 +49,13 @@ const directMessageSender = (
   }
   return message.senderThreadId;
 };
+
+/**
+ * The command that stored a `deva_thread_send` message. The two ids share one key, so the event of
+ * the send stays findable after the server moves the message and gives it a new `createdAt`.
+ */
+export const threadSendCommandId = (messageId: MessageId): CommandId =>
+  CommandId.make(messageId.replace(/^message:/, "command:"));
 
 /**
  * A stored event after which background work on its thread can have ended. A thread wait that a
@@ -122,8 +132,55 @@ export const make = Effect.gen(function* () {
   });
 
   /**
+   * True when the child sent this parent a direct message after `askedAt` and before `endedAt`,
+   * and the parent still has it. A stored message names no sender run, so the times decide. Equal
+   * times and a missing send event give false, because an extra notice loses nothing.
+   */
+  const reportedTo = Effect.fn("ParentRunNotice.reportedTo")(function* (input: {
+    readonly parentId: ThreadId;
+    readonly childId: ThreadId;
+    readonly askedAt: DateTime.Utc;
+    readonly endedAt: DateTime.Utc;
+  }) {
+    const askedAt = DateTime.formatIso(input.askedAt);
+    // A move only makes `created_at` later, so this range holds each report.
+    const rows = yield* sql<{ readonly messageId: MessageId }>`
+      SELECT message_id AS "messageId"
+      FROM orchestration_v2_projection_messages
+      WHERE thread_id = ${input.parentId}
+        AND created_at > ${askedAt}
+        AND role = 'user'
+        AND json_extract(payload_json, '$.senderThreadId') = ${input.childId}
+    `;
+    const messages = yield* projections.getMessagesById(
+      input.parentId,
+      rows.map((row) => row.messageId),
+    );
+    for (const message of messages.values()) {
+      if (directMessageSender(message) !== input.childId) continue;
+      const sent = yield* sql`
+        SELECT 1 FROM orchestration_events
+        WHERE command_id = ${threadSendCommandId(message.id)}
+          AND stream_id = ${input.parentId}
+          AND event_type = 'message.updated'
+          AND occurred_at > ${askedAt}
+          AND occurred_at <= ${DateTime.formatIso(input.endedAt)}
+        LIMIT 1
+      `;
+      if (sent.length === 0) continue;
+      const carrier =
+        message.runId === null ? undefined : yield* getRun(input.parentId, message.runId);
+      // A run that ended before it started never gave the report to the parent.
+      if (carrier?.startedAt === null && carrier.completedAt !== null) continue;
+      return true;
+    }
+    return false;
+  });
+
+  /**
    * The parents that asked for this run with a send. A continuation answers for the runs it
-   * continues, so their sends count too. The task route owns a delegated run.
+   * continues, so their sends count too. The task route owns a delegated run. A completed run
+   * leaves out a parent that has the child's report on its last message.
    */
   const noticeParents = Effect.fn("ParentRunNotice.noticeParents")(function* (
     sourceThread: OrchestrationV2AppThread,
@@ -132,7 +189,7 @@ export const make = Effect.gen(function* () {
     if (isProviderNativeSubagentThread(sourceThread)) return [];
     const run = yield* getRun(sourceThread.id, runId);
     if (run === undefined || run.delegatedTaskId !== undefined) return [];
-    const runIds: Array<RunId> = [run.id];
+    const runs: Array<OrchestrationV2Run> = [run];
     let current = run;
     for (let hops = 0; hops < MAX_CONTINUATION_HOPS; hops += 1) {
       const previousId =
@@ -142,13 +199,13 @@ export const make = Effect.gen(function* () {
       if (previousId === undefined) break;
       const previous = yield* getRun(sourceThread.id, previousId);
       if (previous === undefined || previous.delegatedTaskId !== undefined) break;
-      runIds.push(previous.id);
+      runs.push(previous);
       current = previous;
     }
     const { messages } = yield* projections
       .getThreadRecords(sourceThread.id, ["messages"], {
         messageRoles: ["user"],
-        messageRunIds: runIds,
+        messageRunIds: runs.map((entry) => entry.id),
       })
       .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
     // The message that opened the first run is the launch's. Its notice stays opt-in through
@@ -161,7 +218,9 @@ export const make = Effect.gen(function* () {
       LIMIT 1
     `;
     const launchMessageId = firstRun[0]?.userMessageId ?? null;
-    const senders = new Set<ThreadId>();
+    // The time from which the child can answer the last message of each parent. A queued message
+    // waits for its run, and a report on the run before it is no answer.
+    const askedAtBySender = new Map<ThreadId, DateTime.Utc>();
     for (const message of messages) {
       if (
         message.id === launchMessageId ||
@@ -170,17 +229,36 @@ export const make = Effect.gen(function* () {
       )
         continue;
       const sender = directMessageSender(message);
-      if (sender !== null && sender !== sourceThread.id) senders.add(sender);
+      if (sender === null || sender === sourceThread.id) continue;
+      const askedRun = runs.find((entry) => entry.id === message.runId);
+      const askedAt = DateTime.max(
+        message.createdAt,
+        askedRun?.startedAt ?? run.startedAt ?? message.createdAt,
+      );
+      const earlier = askedAtBySender.get(sender);
+      askedAtBySender.set(
+        sender,
+        earlier === undefined ? askedAt : DateTime.max(earlier, askedAt),
+      );
     }
-    if (senders.size === 0) return [];
+    if (askedAtBySender.size === 0) return [];
     // A cut run hands its request to the continuation, which sends the notice when it ends.
     if (yield* continuationPending(run)) return [];
     const parents: Array<ThreadId> = [];
-    for (const sender of senders) {
+    for (const [sender, askedAt] of askedAtBySender) {
       const parent = yield* projections.findThread(sender).pipe(Effect.orElseSucceed(() => null));
-      if (parent !== null && parent.archivedAt === null && parent.deletedAt === null) {
-        parents.push(sender);
-      }
+      if (parent === null || parent.archivedAt !== null || parent.deletedAt !== null) continue;
+      const reported =
+        run.status === "completed" &&
+        run.startedAt !== null &&
+        run.completedAt !== null &&
+        (yield* reportedTo({
+          parentId: sender,
+          childId: sourceThread.id,
+          askedAt,
+          endedAt: run.completedAt,
+        }).pipe(Effect.orElseSucceed(() => false)));
+      if (!reported) parents.push(sender);
     }
     return parents;
   });
