@@ -114,7 +114,14 @@ export interface ServerProviderPresentation {
   readonly supportsConversationRollback?: boolean;
 }
 
-export type ServerProviderDraft = Omit<ServerProvider, "instanceId" | "driver">;
+/** What a check says about itself. The provider registry removes it before it publishes. */
+export interface ProviderCheckFacts {
+  /** Whether the check read the endpoint. Unset, a check with unknown auth did not read it. */
+  readonly endpointRead?: boolean;
+}
+
+export type ServerProviderDraft = Omit<ServerProvider, "instanceId" | "driver"> &
+  ProviderCheckFacts;
 
 export function nonEmptyTrimmed(value: string | undefined): string | undefined {
   if (!value) return undefined;

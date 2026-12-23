@@ -108,6 +108,24 @@ it.effect.each(["signal", "direct", "pool"] as const)(
     ),
 );
 
+it.effect("keeps a spent hub's reading through a check that could not read the endpoint", () => {
+  const known: ServerProvider = { ...provider(), auth: { status: "authenticated", endpoint } };
+  const failed: ServerProvider = { ...provider(), status: "error", auth: { status: "unknown" } };
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(checkedAt));
+    const health = yield* QuotaHealthService.QuotaHealthService;
+    expect(yield* health.getProviderSnapshot(id)).toMatchObject({
+      quotaStatus: "exhausted",
+      totalPoolAccounts: 1,
+    });
+    expect(yield* health.isFallbackAvailable(id, "gpt-test")).toBe(false);
+  }).pipe(
+    Effect.provide(
+      testLayer([ProviderRegistry.mergeProviderSnapshot(known, failed)], [hub(limits(100))]),
+    ),
+  );
+});
+
 it.effect("reschedules expiry when a signal arrives after subscription", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse(checkedAt));

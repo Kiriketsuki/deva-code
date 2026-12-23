@@ -54,6 +54,7 @@ import type {
   ProviderInstance,
   ProviderWorkspaceSnapshot,
 } from "@deva/provider-core/server/driver";
+import type { ProviderCheckFacts } from "@deva/provider-core/server/snapshotProbe";
 import {
   makeManualOnlyProviderMaintenanceCapabilities,
   type ProviderMaintenanceCapabilities,
@@ -417,6 +418,18 @@ const carrySavedAntigravityAccount = (
   return { auth, status };
 };
 
+/** Quota finds an instance's hub by endpoint, so a check that could not read it keeps the last one. */
+const carryKnownEndpoint = (
+  previousProvider: ServerProvider,
+  nextProvider: ServerProvider,
+  endpointRead: boolean,
+): Pick<ServerProvider, "auth"> | undefined => {
+  const { endpoint } = previousProvider.auth;
+  return endpoint === undefined || endpointRead || nextProvider.driver !== previousProvider.driver
+    ? undefined
+    : { auth: { endpoint, ...nextProvider.auth } };
+};
+
 /** One failed check after a ready one is often transient, so its retained catalog stays offered. */
 const retainsReadyCatalog = (
   previousProvider: ServerProvider,
@@ -436,8 +449,10 @@ const retainsReadyCatalog = (
 
 export const mergeProviderSnapshot = (
   previousProvider: ServerProvider | undefined,
-  nextProvider: ServerProvider,
+  checkedProvider: ServerProvider & ProviderCheckFacts,
 ): ServerProvider => {
+  const { endpointRead = checkedProvider.auth.status !== "unknown", ...nextProvider } =
+    checkedProvider;
   if (!previousProvider) {
     return nextProvider;
   }
@@ -467,7 +482,7 @@ export const mergeProviderSnapshot = (
         ].slice(-MAX_WORKSPACE_SNAPSHOTS_PER_PROVIDER);
   return {
     ...(savedAccount?.status === "ready" ? nextWithoutMessage : nextProvider),
-    ...savedAccount,
+    ...(savedAccount ?? carryKnownEndpoint(previousProvider, nextProvider, endpointRead)),
     models,
     ...(retainsReadyCatalog(
       previousProvider,
@@ -1208,7 +1223,9 @@ export const layer = Layer.effect(
               const providers = previousProviders.map((provider) => {
                 if (!rebuiltInstanceIds.has(provider.instanceId)) return provider;
                 const { workspaceSnapshots: _workspaceSnapshots, ...machineSnapshot } = provider;
-                return machineSnapshot;
+                // The new configuration may name another endpoint, so only its own check can tell.
+                const { endpoint: _endpoint, ...auth } = provider.auth;
+                return { ...machineSnapshot, auth };
               });
               return [[previousProviders, providers] as const, providers];
             },
