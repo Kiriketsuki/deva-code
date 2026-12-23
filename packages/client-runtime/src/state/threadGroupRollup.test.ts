@@ -441,12 +441,15 @@ describe("the states of a tile", () => {
   it("counts the request of a subagent on its parent, and of a listed child on the child", () => {
     const request: Fields = { pendingSubagentRequest: "approval" };
     expect(rollUp([shell("farm-1", FARM, request)]).tiles[0]!.needsYou).toBe(1);
-    const child = shell("child", BARN, {
-      ...asks,
-      delegatedFrom: { environmentId: DESK, threadId: ThreadId.make("farm-1") },
-    } as unknown as Fields);
+    const childOfFarm: Fields = { hierarchyParentThreadId: ThreadId.make("farm-1") };
+    const child = shell("child", BARN, { ...asks, ...childOfFarm });
     const rollup = rollUp([shell("farm-1", FARM, request), child]);
     expect(ids(rollup.needsYou)).toEqual(["child"]);
-    expect(rollup.tiles[0]!.needsYou).toBe(1);
+    expect(rollup.tiles).toMatchObject([{ groupId: "farm", count: 2, needsYou: 1 }]);
+    // A listed child that failed does not ask, so it cannot stand in for the request.
+    const failedChild = shell("child", BARN, { ...failed, ...childOfFarm });
+    const both = rollUp([shell("farm-1", FARM, request), failedChild]);
+    expect(ids(both.needsYou)).toEqual(["farm-1"]);
+    expect(both.tiles).toMatchObject([{ groupId: "farm", needsYou: 1, failed: 1 }]);
   });
 });

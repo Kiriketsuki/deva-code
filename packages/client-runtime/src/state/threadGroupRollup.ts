@@ -327,8 +327,11 @@ export function rollUpThreadGroups(input: ThreadGroupRollupInput): ThreadGroupRo
     // A child without a row, such as a subagent, can ask only through this row.
     const status = resolveThreadListRowStatus(thread);
     const copied = status === "approval" || status === "input" || status === "action";
+    // A failed or limited child needs attention too, but it does not ask.
     const listedChildAsks = coordination?.activeChildren.some(
-      (child) => child.status === "needs_attention" && openKeys.has(child.threadKey),
+      ({ reason, threadKey }) =>
+        (reason === "approval" || reason === "input" || reason === "action") &&
+        openKeys.has(threadKey),
     );
     return copied && !listedChildAsks ? "needs-you" : state?.kind;
   };
