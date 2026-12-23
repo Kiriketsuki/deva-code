@@ -1,0 +1,14 @@
+// Names each failed test and prints a count, because Gradle puts both only in its HTML report.
+allprojects {
+  tasks.withType(Test).configureEach {
+    testLogging {
+      events 'failed'
+      exceptionFormat 'full'
+    }
+    afterSuite { suite, result ->
+      if (suite.parent == null) {
+        println "${path}: ${result.testCount} tests, ${result.failedTestCount} failed, ${result.skippedTestCount} skipped"
+      }
+    }
+  }
+}
