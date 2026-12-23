@@ -140,7 +140,6 @@ import { HomeEmpty } from "./HomeEmpty";
 import { deriveHomeEmptyState } from "./home-empty-state";
 import type { OpenThread } from "./HostPressurePill";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
-import type { HomeView } from "../../persistence/mobile-preferences";
 import { GroupScreenHeader } from "./GroupScreenHeader";
 import {
   groupScreenItems,
@@ -149,6 +148,7 @@ import {
   homeTilesItemsAreEqual,
   type HomeTilesItem,
 } from "./home-group-items";
+import { homeScrollOffsets } from "./home-scroll-offsets";
 import type { ParkedShelf } from "./home-view";
 import { ParkedThreadsLine } from "./ParkedThreadsLine";
 import { ThreadGroupTiles } from "./ThreadGroupTiles";
@@ -262,16 +262,6 @@ function createListScrollAnchor() {
   };
 }
 
-/** How far each view of Home is scrolled, so a switch back returns to the same place. */
-function createViewOffsets(first: number | undefined) {
-  const offsets = new Map<HomeView, number>();
-  return {
-    record: (view: HomeView, offset: number) => void offsets.set(view, offset),
-    // The tab holds one offset, for the view that Home opens with.
-    get: (view: HomeView) => offsets.get(view) ?? (offsets.size === 0 ? (first ?? 0) : 0),
-  };
-}
-
 function HomeTopContentSpacer() {
   return <View style={{ height: ANDROID_LIST_TOP_SPACER_HEIGHT }} />;
 }
@@ -309,7 +299,6 @@ export function HomeScreen(props: HomeScreenProps) {
   const workspace = group ? null : tabControls;
   const homeTab = useWorkspaceTabsSelector((state) => state.tabs.threads);
   const threadsTab = group ? undefined : homeTab;
-  const [viewOffsets] = useState(() => createViewOffsets(workspace?.getScrollOffset("threads")));
   const [scrollAnchor] = useState(createListScrollAnchor);
   const primaryColumn = use(NativePrimaryColumnContext);
   const sidebarSurface = usePaneRole() === "sidebar" && primaryColumn !== null;
@@ -417,7 +406,7 @@ export function HomeScreen(props: HomeScreenProps) {
     if (!hasSearchQuery) {
       const offset = Math.max(0, event.nativeEvent.contentOffset.y + contentTopInset);
       workspace?.recordScrollOffset("threads", offset);
-      viewOffsets.record(view, offset);
+      if (!group) homeScrollOffsets.record(view, offset);
       if (Platform.OS === "android") scrollAnchor.record(listRef.current?.getState());
     }
     clearTimeout(activationTimerRef.current);
@@ -732,13 +721,15 @@ export function HomeScreen(props: HomeScreenProps) {
   // Each view is a list of its own. A shelf request opens the list at the heading of that shelf.
   const listKey = `${view}:${shelfRequest?.id ?? 0}`;
   const [lastListKey, setLastListKey] = useState(listKey);
-  const [initialScrollOffset, setInitialScrollOffset] = useState(() => viewOffsets.get(view));
+  const [initialScrollOffset, setInitialScrollOffset] = useState(() =>
+    group ? 0 : homeScrollOffsets.get(view),
+  );
   if (lastListKey !== listKey) {
     setLastListKey(listKey);
     const shelfKey = shelfRequest && `list-${shelfRequest.shelf}-shelf`;
     const index = homeListItems.findIndex((item) => item.key === shelfKey);
     setRemountScrollIndex(index < 0 ? undefined : { index, viewOffset: 0 });
-    setInitialScrollOffset(viewOffsets.get(view));
+    setInitialScrollOffset(homeScrollOffsets.get(view));
   }
   const shelfAnchor = useThreadListShelfAnchor({
     listRef,
