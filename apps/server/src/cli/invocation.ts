@@ -2,13 +2,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
 
 import type { ServerInstallation } from "@deva/contracts";
 import * as HostProcess from "@deva/shared/HostProcess";
 import { resolveCommandPath } from "@deva/shared/shell";
 
-import packageJson from "../../package.json" with { type: "json" };
 import {
   findPosixLauncher,
   readPosixLauncherTarget,
@@ -17,138 +15,43 @@ import {
 
 const PINNED_RUNTIME_ENTRY = /^(.*)\/runtime\/versions\/[^/]+\/deva$/;
 
-export type CliRunner = "npx" | "pnpm dlx" | "bunx";
-
-/** Detection is best-effort; callers must fail closed to a plain `t3` command. */
-export function detectCliRunner(entryPath: string): CliRunner | null {
-  const path = entryPath.replaceAll("\\", "/");
-  if (path.includes("/_npx/")) {
-    return "npx";
-  }
-  if (
-    path.includes("/pnpm/dlx/") ||
-    path.includes("/.pnpm/dlx/") ||
-    path.includes("/pnpm-cache/dlx/")
-  ) {
-    return "pnpm dlx";
-  }
-  if (path.includes("/.bun/install/cache/") || path.includes("/bunx-")) {
-    return "bunx";
-  }
-  return null;
-}
-
-const InstallManifest = Schema.Struct({
-  name: Schema.String,
-  version: Schema.String,
-  bin: Schema.optionalKey(Schema.Struct({ deva: Schema.String })),
-});
-const decodeInstallManifest = Schema.decodeUnknownEffect(Schema.fromJsonString(InstallManifest));
-
-/**
- * `DEVA_NPM_LAUNCHER_PATH` is inherited by child shells, so accept it only for this package
- * version to avoid claiming another `t3` invocation is the npm install.
- */
+/** The file that runs this server: the standalone executable, or the script of a source checkout. */
 export const resolveEntryPath = Effect.gen(function* () {
-  const npmLauncher = (yield* HostProcess.Environment).DEVA_NPM_LAUNCHER_PATH?.trim();
-  if (npmLauncher) {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const manifest = yield* fs
-      .readFileString(path.join(path.dirname(npmLauncher), "../package.json"))
-      .pipe(Effect.flatMap(decodeInstallManifest), Effect.option);
-    if (
-      Option.isSome(manifest) &&
-      manifest.value.name === "deva" &&
-      manifest.value.version === packageJson.version
-    ) {
-      return npmLauncher;
-    }
-  }
   if (yield* HostProcess.IsExecutable) return yield* HostProcess.ExecutablePath;
   return (yield* HostProcess.Arguments)[1] ?? "";
 });
 
+/** The launcher that started a downloaded runtime. Null for each other install. */
 export const resolveServerInstallation = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const platform = yield* HostProcess.Platform;
   const entry = yield* fs.realPath(yield* resolveEntryPath);
   const runtime = PINNED_RUNTIME_ENTRY.exec(entry);
-  if (runtime) {
-    const launchedAs = yield* resolveLauncherPath;
-    if (launchedAs === undefined) return null;
-    const link = yield* fs.readLink(launchedAs).pipe(Effect.option);
-    // A launcher script execs the runtime itself, so look for the script that runs it.
-    const launcher = Option.isSome(link)
-      ? launchedAs
-      : yield* findPosixLauncher({
-          launchedAs,
-          versionsDir: path.join(runtime[1] || "/", "runtime/versions"),
-        });
-    // None for a runtime started directly, as SSH launches do, or through a copy.
-    if (launcher === undefined) return null;
-    const target = Option.isSome(link)
-      ? path.resolve(path.dirname(launcher), link.value)
-      : yield* readPosixLauncherTarget(launcher);
-    // Keep the home as the launcher spells it; `deva update` only repoints launchers into that spelling.
-    const linked = target === undefined ? null : PINNED_RUNTIME_ENTRY.exec(target);
-    if (!linked || (yield* fs.realPath(linked[1] || "/")) !== (runtime[1] || "/")) return null;
-    return {
-      kind: "t3-launcher",
-      launcher,
-      baseDir: linked[1] || "/",
-    } satisfies ServerInstallation;
-  }
-  const match = /^(.*)\/lib\/node_modules\/deva\/(?:dist\/bin\.mjs|bin\/deva\.mjs)$/.exec(entry);
-  if (!match) {
-    const runner = detectCliRunner(entry);
-    return runner === null
-      ? null
-      : ({ kind: runner === "pnpm dlx" ? "pnpm-dlx" : runner } satisfies ServerInstallation);
-  }
-  if (platform === "win32") return null;
-  const prefix = match[1] || "/";
-  if (
-    prefix.includes("/node_modules/") ||
-    /\/(?:Cellar|Caskroom)\//i.test(prefix) ||
-    /\/mise\/installs\/(?!node\/)[^/]+\//.test(prefix)
-  )
-    return null;
-
-  const packageRoot = path.join(prefix, "lib/node_modules/deva");
-  const manifest = yield* fs
-    .readFileString(path.join(packageRoot, "package.json"))
-    .pipe(Effect.flatMap(decodeInstallManifest));
-  if (manifest.name !== "deva" || !manifest.bin) return null;
-  const bin = yield* fs.realPath(path.join(packageRoot, manifest.bin.deva));
-  const globalBin = yield* fs.realPath(path.join(prefix, "bin/deva"));
-  if (globalBin !== bin || bin !== entry) return null;
-  return { kind: "npm-global", prefix } satisfies ServerInstallation;
+  if (!runtime) return null;
+  const launchedAs = yield* resolveLauncherPath;
+  if (launchedAs === undefined) return null;
+  const link = yield* fs.readLink(launchedAs).pipe(Effect.option);
+  // A launcher script execs the runtime itself, so look for the script that runs it.
+  const launcher = Option.isSome(link)
+    ? launchedAs
+    : yield* findPosixLauncher({
+        launchedAs,
+        versionsDir: path.join(runtime[1] || "/", "runtime/versions"),
+      });
+  // None for a runtime started directly, as SSH launches do, or through a copy.
+  if (launcher === undefined) return null;
+  const target = Option.isSome(link)
+    ? path.resolve(path.dirname(launcher), link.value)
+    : yield* readPosixLauncherTarget(launcher);
+  // Keep the home as the launcher spells it; `deva update` only repoints launchers into that spelling.
+  const linked = target === undefined ? null : PINNED_RUNTIME_ENTRY.exec(target);
+  if (!linked || (yield* fs.realPath(linked[1] || "/")) !== (runtime[1] || "/")) return null;
+  return {
+    kind: "t3-launcher",
+    launcher,
+    baseDir: linked[1] || "/",
+  } satisfies ServerInstallation;
 }).pipe(Effect.orElseSucceed(() => null));
-
-/** The original package spec is unavailable at startup; infer its channel from the version. */
-function suggestedPackageSpec(version: string): string {
-  const channel = /^[^-+]+-(nightly|preview)\./.exec(version)?.[1];
-  return channel === undefined ? "deva" : `deva@${channel}`;
-}
-
-function formatCliCommand(input: {
-  readonly subcommand: string;
-  readonly entryPath: string;
-  readonly version: string;
-}): string {
-  const runner = detectCliRunner(input.entryPath);
-  if (runner === null) {
-    return `deva ${input.subcommand}`;
-  }
-  return `${runner} ${suggestedPackageSpec(input.version)} ${input.subcommand}`;
-}
-
-export const resolveCliCommand = (subcommand: string) =>
-  Effect.map(resolveEntryPath, (entryPath) =>
-    formatCliCommand({ subcommand, entryPath, version: packageJson.version }),
-  );
 
 const shellWord = (value: string) =>
   /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'"'"'`)}'`;
@@ -176,7 +79,7 @@ const resolveInstallLauncher = Effect.gen(function* () {
 });
 
 /**
- * Uses this install's `t3` on PATH, the originating runner, or its absolute launcher path.
+ * Uses this install's `deva` on PATH, or its absolute launcher path.
  * Arguments are quoted for POSIX shells or PowerShell on Windows.
  */
 export const resolveHostCliCommand = Effect.fn("invocation.resolveHostCliCommand")(function* (
@@ -188,8 +91,7 @@ export const resolveHostCliCommand = Effect.fn("invocation.resolveHostCliCommand
   const withArgs = (prefix: string) =>
     // An empty subcommand names the root `t3` command.
     [prefix.trimEnd(), ...args.map((arg) => hostShellWord(platform, arg))].join(" ");
-  const command = yield* resolveCliCommand(subcommand);
-  if (command !== `deva ${subcommand}`) return { command: withArgs(command), launcher: false };
+  const command = `deva ${subcommand}`;
   const onPath = yield* resolveCommandPath("deva");
   if (onPath !== null) {
     const shim = (yield* HostProcess.Environment).DEVA_CLI_PATH?.trim();
@@ -242,7 +144,7 @@ export const resolveHostCliHint = (
 
 /**
  * `sudo` resets PATH on most distributions, which drops a user-installed Node
- * (nvm, fnm, a tarball) and with it `npx` or a global `t3`, so the command
+ * (nvm, fnm, a tarball) and with it a `deva` that runs on that Node, so the command
  * carries PATH through unless Node is on root's PATH too. An absolute launcher
  * needs neither.
  */

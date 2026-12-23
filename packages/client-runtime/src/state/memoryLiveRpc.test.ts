@@ -22,7 +22,7 @@ const emptyGraph198 = {
   scope: { account: "personal", repo: "demo", allScopes: false },
   facts: [
     {
-      id: "kiraext.F-01MA6J9N5QPZSCVP",
+      id: "host-a.F-01MA6J9N5QPZSCVP",
       type: "project",
       name: "Lock rule",
       description: "",
@@ -44,7 +44,7 @@ const emptyGraph198 = {
 };
 
 const fact46 = {
-  id: "kiraext.F-01MA6J9N5QPZSCVP",
+  id: "host-a.F-01MA6J9N5QPZSCVP",
   type: "project",
   name: "Lock rule",
   description: "",
@@ -66,7 +66,7 @@ const snapshot46 = {
   scope: { account: "personal", repo: "demo", allScopes: false },
   facts: [
     {
-      id: "kiraext.F-01MA6J9N5QPZSCVP",
+      id: "host-a.F-01MA6J9N5QPZSCVP",
       type: "decision",
       name: "Lock rule",
       description: "",
@@ -75,7 +75,7 @@ const snapshot46 = {
       repo: "demo",
       status: "retired",
       retired: "Superseded",
-      actor: "agent@kiraext",
+      actor: "agent@host-a",
       created: TS,
       updated: TS,
       source: { path: "facts/lock.md", sha256: "ab12", frontmatter: "---" },
@@ -83,7 +83,7 @@ const snapshot46 = {
   ],
   problems: [
     {
-      id: "kiraext.P-01MA6KA113DEXFMT",
+      id: "host-a.P-01MA6KA113DEXFMT",
       name: "Wire drift",
       slug: "wire-drift",
       notes: "",
@@ -94,7 +94,7 @@ const snapshot46 = {
       status: "open",
       statusReason: "",
       cites: 2,
-      actor: "agent@kiraext",
+      actor: "agent@host-a",
       created: TS,
       updated: TS,
       source: null,
@@ -102,9 +102,9 @@ const snapshot46 = {
   ],
   attempts: [
     {
-      id: "kiraext.A-01MA6KB000000001",
-      problem: "kiraext.P-01MA6KA113DEXFMT",
-      author: "builder@kiraext",
+      id: "host-a.A-01MA6KB000000001",
+      problem: "host-a.P-01MA6KA113DEXFMT",
+      author: "builder@host-a",
       round: "",
       sample: "",
       accepted: false,
@@ -133,32 +133,32 @@ const snapshot46 = {
   ],
   factLinks: [
     {
-      fromId: "kiraext.F-01MA6J9N5QPZSCVP",
-      toId: "kiraext.P-01MA6KA113DEXFMT",
+      fromId: "host-a.F-01MA6J9N5QPZSCVP",
+      toId: "host-a.P-01MA6KA113DEXFMT",
       edgeType: "belongs_to",
       note: "",
       weight: 1,
       account: "personal",
       repo: "demo",
-      actor: "agent@kiraext",
+      actor: "agent@host-a",
       created: TS,
       updated: TS,
     },
   ],
   sirkeLoops: [
     {
-      sirkeId: "kiraext.S-01MA6KC000000001",
+      sirkeId: "host-a.S-01MA6KC000000001",
       title: "Wire loop",
       slug: "wire-loop",
       status: "running",
       depth: 1,
       maxDepth: 3,
       budget: 6,
-      author: "orch@kiraext",
+      author: "orch@host-a",
       summary: "",
       account: "personal",
       repo: "demo",
-      problemId: "kiraext.P-01MA6KA113DEXFMT",
+      problemId: "host-a.P-01MA6KA113DEXFMT",
       attemptId: null,
       winnerRecordId: null,
       bestRecordId: null,
@@ -166,11 +166,11 @@ const snapshot46 = {
       axesUsedByDepth: { "0": ["A"] },
       spokes: [
         {
-          id: "kiraext.R-01MA6KD000000001",
+          id: "host-a.R-01MA6KD000000001",
           depth: 1,
           axis: "C",
           status: "running",
-          author: "probe@kiraext",
+          author: "probe@host-a",
           summary: "scope probe",
           branch: null,
           threadId: null,
@@ -184,14 +184,14 @@ const snapshot46 = {
   ],
   sirkeRecords: [
     {
-      id: "kiraext.R-01MA6KD000000001",
-      sirkeId: "kiraext.S-01MA6KC000000001",
+      id: "host-a.R-01MA6KD000000001",
+      sirkeId: "host-a.S-01MA6KC000000001",
       parentRecordId: null,
       kind: "spoke",
       depth: 1,
       axis: "C",
       status: "running",
-      author: "probe@kiraext",
+      author: "probe@host-a",
       summary: "scope probe",
       findings: [],
       evidence: [],
@@ -245,7 +245,7 @@ describe("live memory RPC dispatch", () => {
         memory.graph({ environmentId: envId, input: { repo: "demo", allScopes: false } }),
       );
       expect(snapshot.source).toBe("server");
-      expect(snapshot.facts[0]?.id).toBe("kiraext.F-01MA6J9N5QPZSCVP");
+      expect(snapshot.facts[0]?.id).toBe("host-a.F-01MA6J9N5QPZSCVP");
       expect(calls).toEqual([
         { method: "memory.graph.get", payload: { repo: "demo", allScopes: false } },
       ]);
@@ -270,13 +270,13 @@ describe("live memory RPC dispatch", () => {
       expect(snapshot.facts[0]).toMatchObject({ type: "decision", retired: "Superseded" });
       expect(snapshot.attempts[0]).toMatchObject({ status: "observed" });
       expect(snapshot.sirkeLoops[0]).toMatchObject({
-        id: "kiraext.S-01MA6KC000000001",
+        id: "host-a.S-01MA6KC000000001",
         maxDepthSeen: 1,
         spokeCount: 1,
         recordCount: 1,
       });
       expect(snapshot.sirkeRecords[0]).toMatchObject({
-        sirkeId: "kiraext.S-01MA6KC000000001",
+        sirkeId: "host-a.S-01MA6KC000000001",
         created: TS,
         op: "spoke",
         axisLabel: "scope",

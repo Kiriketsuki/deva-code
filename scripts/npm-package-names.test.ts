@@ -22,18 +22,10 @@ const FOREIGN_PACKAGE = [
   /\bt3@(?:\$|\d)/,
 ];
 
-// These parts belong to the npm launcher, which no workflow publishes.
-const NPM_LAUNCHER = [
-  "apps/server/src/cli/invocation.ts",
-  "scripts/build-npm-launcher.ts",
-  "scripts/npm-launcher/",
-];
-
 const isSource = (file: string) =>
   (/^(?:apps|packages)\/.*\/src\/.*\.tsx?$/.test(file) ||
-    /^scripts\/.*\.(?:ts|mjs|sh|ps1)$/.test(file)) &&
-  !/\.(?:test|testkit)\.tsx?$/.test(file) &&
-  !NPM_LAUNCHER.some((path) => file.startsWith(path));
+    /^(?:apps\/server\/)?scripts\/.*\.(?:ts|mjs|sh|ps1)$/.test(file)) &&
+  !/\.(?:test|testkit)\.tsx?$/.test(file);
 
 /** The line without its comments. A comment in a shell script can hold a command to copy. */
 const codeOf = (file: string, line: string) =>
@@ -89,7 +81,9 @@ it("names no npm package of another project in a message or a request", () => {
     .split("\n")
     .filter(isSource);
   expect(files.length).toBeGreaterThan(1_000);
-  expect(files).toContain("scripts/install.sh");
+  expect(files).toEqual(
+    expect.arrayContaining(["scripts/install.sh", "apps/server/scripts/cli.ts"]),
+  );
 
   const found = files.flatMap((file) =>
     NodeFS.readFileSync(NodePath.join(root, file), "utf8")

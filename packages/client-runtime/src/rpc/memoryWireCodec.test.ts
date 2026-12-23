@@ -9,7 +9,7 @@ import {
 } from "./memoryWireCodec.ts";
 
 const TS = "2026-12-19T08:00:00.123456Z";
-const HOST = "kiraext";
+const HOST = "host-a";
 
 /** Shape of `kioku graph --json` (`sirke.graph_payload`): snake_case row dictionaries. */
 const graph198 = {
@@ -27,7 +27,7 @@ const graph198 = {
       repo: "demo",
       status: "active",
       retired: null,
-      actor: "builder@kiraext",
+      actor: "builder@host-a",
       source: null,
       created: TS,
       updated: TS,
@@ -43,7 +43,7 @@ const graph198 = {
       repo: "*",
       status: "active",
       retired: "replaced by lock rule",
-      actor: "builder@kiraext",
+      actor: "builder@host-a",
       source: null,
       created: TS,
       updated: TS,
@@ -64,7 +64,7 @@ const graph198 = {
       aliases: [`${HOST}.P-01MA6J9N5QPZSCVA`],
       account: "personal",
       repo: "demo",
-      actor: "builder@kiraext",
+      actor: "builder@host-a",
       source: null,
       created: TS,
       updated: TS,
@@ -74,7 +74,7 @@ const graph198 = {
     {
       id: `${HOST}.A-01MA6J9N5QPZSCVP`,
       problem: `${HOST}.P-01MA6J9N5QPZSCVP`,
-      author: "builder@kiraext",
+      author: "builder@host-a",
       round: "2026-12-19",
       sample: "",
       accepted: true,
@@ -87,7 +87,7 @@ const graph198 = {
       repo: "demo",
       created: TS,
       observation: {
-        judge: "reviewer@kiraext",
+        judge: "reviewer@host-a",
         evidence: "pytest: 6 passed",
         fixed: ["F1"],
         missed: [],
@@ -103,7 +103,7 @@ const graph198 = {
     {
       id: `${HOST}.A-01MA6J9N5QPZSCVQ`,
       problem: `${HOST}.P-01MA6J9N5QPZSCVP`,
-      author: "builder@kiraext",
+      author: "builder@host-a",
       round: "2026-12-19",
       sample: "",
       accepted: true,
@@ -130,7 +130,7 @@ const graph198 = {
       weight: 0.9,
       account: "personal",
       repo: "demo",
-      actor: "builder@kiraext",
+      actor: "builder@host-a",
       created: TS,
       updated: TS,
     },
@@ -142,7 +142,7 @@ const graph198 = {
       weight: 1,
       account: "personal",
       repo: "demo",
-      actor: "builder@kiraext",
+      actor: "builder@host-a",
       created: TS,
       updated: TS,
     },
@@ -155,7 +155,7 @@ const graph198 = {
       status: "running",
       account: "personal",
       repo: "demo",
-      author: "orch@kiraext",
+      author: "orch@host-a",
       summary: "Start Spoke 0",
       problem_id: `${HOST}.P-01MA6J9N5QPZSCVP`,
       attempt_id: null,
@@ -182,7 +182,7 @@ const graph198 = {
       axis: "",
       axis_label: "",
       status: "no-go",
-      author: "reviewer@kiraext",
+      author: "reviewer@host-a",
       summary: "F1 still fails under load",
       findings: ["F1", "F2"],
       evidence: ["pytest: 1 failed, 5 passed"],
@@ -207,7 +207,7 @@ const graph198 = {
       axis: "B",
       axis_label: "approach",
       status: "closed",
-      author: "judge@kiraext",
+      author: "judge@host-a",
       summary: "B wins",
       findings: [],
       evidence: ["pytest"],
@@ -247,21 +247,21 @@ describe("memoryWireCodec", () => {
       const decoded = yield* decodeKiokuGraphPayload(graph198);
 
       expect(decoded.facts[0]).toMatchObject({
-        id: "kiraext.F-01MA6J9N5QPZSCVP",
+        id: "host-a.F-01MA6J9N5QPZSCVP",
         name: "Lock rule",
         description: "",
         retired: null,
       });
       expect(decoded.facts[1]?.retired).toBe("replaced by lock rule");
       expect(decoded.problems[0]).toMatchObject({
-        id: "kiraext.P-01MA6J9N5QPZSCVP",
+        id: "host-a.P-01MA6J9N5QPZSCVP",
         notes: "Writers compete for the lock",
         openedRound: "2026-12-19",
-        aliases: ["kiraext.P-01MA6J9N5QPZSCVA"],
+        aliases: ["host-a.P-01MA6J9N5QPZSCVA"],
       });
-      expect(decoded.attempts[0]?.problem).toBe("kiraext.P-01MA6J9N5QPZSCVP");
+      expect(decoded.attempts[0]?.problem).toBe("host-a.P-01MA6J9N5QPZSCVP");
       expect(decoded.attempts[0]?.observation).toEqual({
-        judge: "reviewer@kiraext",
+        judge: "reviewer@host-a",
         evidence: "pytest: 6 passed",
         fixed: ["F1"],
         missed: [],
@@ -272,26 +272,26 @@ describe("memoryWireCodec", () => {
       });
       expect(decoded.attempts[1]?.observation).toBeNull();
       expect(decoded.factLinks[0]).toMatchObject({
-        fromId: "kiraext.F-01MA6J9N5QPZSCVP",
-        toId: "kiraext.F-01MA6J9N5QPZSCVQ",
+        fromId: "host-a.F-01MA6J9N5QPZSCVP",
+        toId: "host-a.F-01MA6J9N5QPZSCVQ",
         edgeType: "supersedes",
         weight: 0.9,
       });
       expect(decoded.factLinks[1]?.note).toBe("");
       expect(decoded.sirkeLoops[0]).toMatchObject({
-        problemId: "kiraext.P-01MA6J9N5QPZSCVP",
+        problemId: "host-a.P-01MA6J9N5QPZSCVP",
         attemptId: null,
         maxDepthSeen: 1,
         winnerRecordId: null,
       });
       expect(decoded.sirkeRecords[0]).toMatchObject({
-        sirkeId: "kiraext.S-01MA6J9N5QPZSCVP",
+        sirkeId: "host-a.S-01MA6J9N5QPZSCVP",
         parentRecordId: null,
         axisLabel: "",
         scores: null,
       });
       expect(decoded.sirkeRecords[1]).toMatchObject({
-        parentRecordId: "kiraext.R-01MA6J9N5QPZSCVP",
+        parentRecordId: "host-a.R-01MA6J9N5QPZSCVP",
         axis: "B",
         axisLabel: "approach",
         scores: { B: { failing_tests: 0 } },
