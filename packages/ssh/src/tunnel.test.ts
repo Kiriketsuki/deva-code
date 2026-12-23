@@ -1043,6 +1043,11 @@ describe("ssh tunnel scripts", () => {
   );
 });
 
+it("names the home of T3 Code in no remote script", () => {
+  const source = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "tunnel.ts"), "utf8");
+  assert.notMatch(source, /\.t3\b/u);
+});
+
 // On Linux kill -0 accepts a thread ID and kill <tid> signals its whole process,
 // but ps lists only thread-group leaders. After a reboot the managed pid file can
 // name a thread or a whole process that is not our server.
@@ -1052,6 +1057,13 @@ const http = require("node:http");
 const path = require("node:path");
 const args = process.argv.slice(2);
 const flag = (name) => args[args.indexOf(name) + 1];
+if (args[0] === "auth") {
+  // The real command opens the database of this home.
+  fs.mkdirSync(path.join(flag("--base-dir"), "userdata"), { recursive: true });
+  fs.writeFileSync(path.join(flag("--base-dir"), "userdata", "paired"), "");
+  console.log(JSON.stringify({ credential: "test-credential" }));
+  process.exit();
+}
 const server = http.createServer((request, response) => {
   // Closes the listener but stays up, like a server stuck in its teardown.
   if (request.url === "/stop") {
@@ -1104,10 +1116,14 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
         }
         if (command.args.includes("-G")) return Effect.succeed(makeSuccessfulProcess(""));
         const stateKey = launchStateKey(command);
+        const remoteCommand = command.args.slice(command.args.indexOf("--") + 2);
+        // The pairing script goes to a login shell, whose profile would reset PATH here.
         const remoteArgs =
-          stateKey === undefined
-            ? command.args.slice(command.args.indexOf("--") + 2)
-            : ["sh", "-s", "--", ...stateKey.split(" ")];
+          stateKey !== undefined
+            ? ["sh", "-s", "--", ...stateKey.split(" ")]
+            : String(remoteCommand.at(-1)).includes("exec sh -l -s")
+              ? ["sh", "-s"]
+              : remoteCommand;
         return realSpawner.spawn(
           ChildProcess.make("setsid", ["-w", ...remoteArgs], {
             ...command.options,
@@ -1136,7 +1152,7 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
         holderPort,
         sshAsLocalShell,
         staleId: staleId === "an unrelated process" ? holder.pid : tid,
-        stateDir: `${home}/.t3/ssh-launch/${yield* remoteStateKey(target)}`,
+        stateDir: `${home}/.deva-code/ssh-launch/${yield* remoteStateKey(target)}`,
       };
     });
 
@@ -1188,7 +1204,7 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
           "--port",
           "0",
           "--base-dir",
-          `${home}/.t3`,
+          `${home}/.deva-code`,
         ]),
       );
       const externalPort = Number(
@@ -1207,7 +1223,7 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
               process.kill(
                 Number(
                   JSON.parse(
-                    NodeFS.readFileSync(`${home}/.t3/userdata/server-runtime.json`, "utf8"),
+                    NodeFS.readFileSync(`${home}/.deva-code/userdata/server-runtime.json`, "utf8"),
                   ).pid,
                 ),
                 "SIGKILL",
@@ -1237,7 +1253,7 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
             launcherId,
           ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
         const runtimePid = fs
-          .readFileString(`${home}/.t3/userdata/server-runtime.json`)
+          .readFileString(`${home}/.deva-code/userdata/server-runtime.json`)
           .pipe(Effect.map((runtime) => Number(JSON.parse(runtime).pid)));
 
         assert.equal((yield* launch("a".repeat(32))).remoteServerKind, "managed");
@@ -1277,6 +1293,78 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
           "the second desktop's disconnect stopped the server the first desktop launched",
         );
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("leaves the home and the running server of T3 Code alone", () =>
+    Effect.gen(function* () {
+      const { fs, home, fakeServer, sshAsLocalShell, stateDir } =
+        yield* prepare("an unrelated process");
+      const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const t3CodeHome = `${home}/.t3`;
+      const t3Code = yield* realSpawner.spawn(
+        ChildProcess.make("node", [fakeServer, "--port", "0", "--base-dir", t3CodeHome]),
+      );
+      const t3CodePort = Number(
+        Option.getOrThrow(
+          yield* t3Code.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead),
+        ),
+      );
+      // An older version of this app recorded that server as its own.
+      const oldRecord = `${t3CodeHome}/ssh-launch/${yield* remoteStateKey(target)}`;
+      yield* fs.makeDirectory(oldRecord, { recursive: true });
+      yield* fs.writeFileString(`${oldRecord}/pid`, `${t3Code.pid}\n`);
+      yield* fs.writeFileString(`${oldRecord}/port`, `${t3CodePort}\n`);
+      yield* fs.writeFileString(`${oldRecord}/managed`, "managed\n");
+      yield* fs.writeFileString(`${t3CodeHome}/userdata/statev2.sqlite`, "T3 Code data");
+      const snapshot = () =>
+        (NodeFS.readdirSync(t3CodeHome, { recursive: true }) as Array<string>)
+          .sort()
+          .map((name) => {
+            const file = NodePath.join(t3CodeHome, name);
+            const stat = NodeFS.statSync(file);
+            return [name, stat.mtimeMs, stat.isFile() ? NodeFS.readFileSync(file, "utf8") : null];
+          });
+      const before = snapshot();
+
+      const runner = { nodeScriptPath: fakeServer };
+      const launched = yield* SshTunnel.launchOrReuseRemoteServer(target, undefined, runner).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell),
+      );
+      const serverPid = Number((yield* fs.readFileString(`${stateDir}/pid`)).trim());
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          try {
+            process.kill(serverPid, "SIGKILL");
+          } catch {}
+        }),
+      );
+      assert.equal(launched.remoteServerKind, "managed");
+      assert.notEqual(launched.remotePort, t3CodePort);
+      assert.equal(stateDir, `${home}/.deva-code/ssh-launch/${yield* remoteStateKey(target)}`);
+      const runtime = yield* fs.readFileString(`${home}/.deva-code/userdata/server-runtime.json`);
+      assert.equal(JSON.parse(runtime).pid, serverPid);
+
+      yield* SshTunnel.issueRemotePairingToken(target, undefined, runner).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell),
+      );
+      assert.isTrue(yield* fs.exists(`${home}/.deva-code/userdata/paired`));
+
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        SshAuth.SshPasswordPrompt.disabledLayer,
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      yield* Effect.flatMap(SshTunnel.SshEnvironmentManager, (manager) =>
+        manager.disconnectEnvironment(target),
+      ).pipe(Effect.provide(layer));
+      assert.isFalse(yield* isRunning(serverPid));
+
+      assert.isTrue(yield* isRunning(t3Code.pid), "the server of T3 Code was stopped");
+      assert.deepEqual(snapshot(), before);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.live.each(staleIds)("disconnecting does not signal %s named by the managed pid file", (kind) =>
@@ -1364,7 +1452,7 @@ const canBind = (port) =>
   } else if (helper === "wait-ready") {
     const timeout = path.join(process.env.HOME, "migration-timeouts");
     if (fs.existsSync(timeout)) {
-      const log = path.join(process.env.HOME, ".t3/ssh-launch/test-state/server.log");
+      const log = path.join(process.env.HOME, ".deva-code/ssh-launch/test-state/server.log");
       fs.appendFileSync(log, "${DATABASE_MIGRATION_PROGRESS_MESSAGE} (4 of 14, long step)\\n");
       const remaining = Number(fs.readFileSync(timeout, "utf8")) - 1;
       if (remaining > 0) fs.writeFileSync(timeout, String(remaining));
@@ -1437,13 +1525,13 @@ const canBind = (port) =>
       const fs = yield* FileSystem.FileSystem;
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-archive-launch-" });
       const home = `${root}/home`;
-      const stateDir = `${home}/.t3/ssh-launch/test-state`;
+      const stateDir = `${home}/.deva-code/ssh-launch/test-state`;
       const fakeT3 = `${root}/fake-t3.cjs`;
       yield* fs.makeDirectory(stateDir, { recursive: true });
       yield* fs.writeFileString(`${stateDir}/port`, `${yield* freeLoopbackPort}\n`);
       yield* fs.writeFileString(fakeT3, FAKE_T3);
       for (const version of versions) {
-        const runtimeDir = `${home}/.t3/runtime/versions/${version}`;
+        const runtimeDir = `${home}/.deva-code/runtime/versions/${version}`;
         yield* fs.makeDirectory(runtimeDir, { recursive: true });
         // The runner gets only HOME, so `node` would resolve on sh's default PATH, which may not have it.
         yield* fs.writeFileString(
@@ -1457,7 +1545,7 @@ const canBind = (port) =>
         .readFileString(`${stateDir}/pid`)
         .pipe(Effect.map((pid) => Number(pid.trim())));
       const readServerVersion = fs
-        .readFileString(`${home}/.t3/userdata/server-runtime.json`)
+        .readFileString(`${home}/.deva-code/userdata/server-runtime.json`)
         .pipe(Effect.map((raw) => (JSON.parse(raw) as { serverVersion: string }).serverVersion));
       // Launched servers outlive the script, so stop each PID it recorded.
       const launchedPids = new Set<number>();
@@ -1739,7 +1827,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote stop sc
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-stop-zombie-" });
       const home = `${root}/home`;
       const target = { alias: "devbox", hostname: "devbox", username: null, port: null } as const;
-      const stateDir = `${home}/.t3/ssh-launch/${yield* remoteStateKey(target)}`;
+      const stateDir = `${home}/.deva-code/ssh-launch/${yield* remoteStateKey(target)}`;
       yield* fs.makeDirectory(stateDir, { recursive: true });
       // The shell starts the server, then becomes a sleep that never waits for it.
       const parent = yield* realSpawner.spawn(

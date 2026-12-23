@@ -668,13 +668,13 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
       if (githubToken === undefined) {
         return Effect.fail(
           new CliUpdateError({
-            reason: `No release archive was found for deva@${targetVersion}. If it's behind auth, run \`${retryCommand}\`.`,
+            reason: `Could not find the archive of deva@${targetVersion} for this machine, or the SHA256SUMS file that verifies it. If it's behind auth, run \`${retryCommand}\`.`,
           }),
         );
       }
       return Effect.fail(
         new CliUpdateError({
-          reason: `No release archive was found for deva@${targetVersion}. Make sure the release exists and your GitHub token has access to Kiriketsuki/deva-code.`,
+          reason: `Could not find the archive of deva@${targetVersion} for this machine, or the SHA256SUMS file that verifies it. Make sure the release exists and your GitHub token has access to Kiriketsuki/deva-code.`,
         }),
       );
     }),

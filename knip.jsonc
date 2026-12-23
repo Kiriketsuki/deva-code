@@ -47,8 +47,8 @@
         "verify-windows-desktop-artifact.ts",
       ],
       // The `t3` npm package's files: copied into the package, never imported.
-      // Type declaration companion for bump-release-version.mjs (loaded via .mjs import).
-      "ignore": ["npm-launcher/**", "bump-release-version.d.mts"],
+      // Type declaration companions of the .mjs scripts (loaded via .mjs import).
+      "ignore": ["npm-launcher/**", "bump-release-version.d.mts", "write-release-checksums.d.mts"],
     },
     "apps/server": {
       // Vite+ pack entries and the launcher used by installed background services.

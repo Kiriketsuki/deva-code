@@ -495,6 +495,7 @@ jobs:
         with:
           sparse-checkout: |
             packaging/arch
+            scripts/write-release-checksums.mjs
             LICENSE
           sparse-checkout-cone-mode: false
 
@@ -531,6 +532,22 @@ jobs:
             release-assets/PKGBUILD
 
           ls -lh release-assets
+
+      # `deva update` and the install scripts read this file first. A build job that passed must
+      # have its CLI archive, or this step stops the job before it makes the release.
+      - name: Write the checksums of the CLI archives
+        shell: bash
+        env:
+          LINUX_RESULT: ${{ needs.build-linux.result }}
+          WINDOWS_RESULT: ${{ needs.build-windows.result }}
+          MACOS_RESULT: ${{ needs.build-macos.result }}
+        run: |
+          set -euo pipefail
+          required=()
+          if [[ "$LINUX_RESULT" == "success" ]]; then required+=(linux-x64); fi
+          if [[ "$WINDOWS_RESULT" == "success" ]]; then required+=(win32-x64); fi
+          if [[ "$MACOS_RESULT" == "success" ]]; then required+=(darwin-arm64); fi
+          node scripts/write-release-checksums.mjs release-assets "$VERSION" "${required[@]}"
 
       - name: Upload assets to GitHub Release
         shell: bash

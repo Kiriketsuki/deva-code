@@ -32,6 +32,7 @@ import {
   THREAD_ID,
   makeConstitution,
 } from "./threadConstitution.test-support";
+import { runAtomCommand } from "@deva/client-runtime/state/runtime";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -187,6 +188,24 @@ function createOwnerWithRequests(
         }),
     },
   });
+}
+
+/**
+ * Joins the queue of the pending command of the first thread. The result settles after the drawer
+ * handled the reply of that command.
+ */
+function runBehind(
+  { registry, constitutionEnvironment }: Awaited<ReturnType<typeof createConstitutionHarness>>,
+  command: "get" | "update" | "syncDefault",
+) {
+  const target = { environmentId: ENVIRONMENT_ID, input: { threadId: THREAD_ID } };
+  const quiet = { reportFailure: false };
+  if (command === "get") {
+    return runAtomCommand(registry, constitutionEnvironment.get, target, quiet);
+  }
+  return command === "update"
+    ? runAtomCommand(registry, constitutionEnvironment.update, target, quiet)
+    : runAtomCommand(registry, constitutionEnvironment.syncDefault, target, quiet);
 }
 
 describe("Thread constitution UI", () => {
@@ -1750,10 +1769,11 @@ describe("Thread constitution UI", () => {
 
       await screen.rerender(drawerElement(server.env, undefined, 2, otherThread));
       await expect.element(page.getByText("rev 2")).toBeVisible();
-      // The inputs stay disabled until the reply arrives, so they show when it did.
-      await expect.element(instructions()).toBeDisabled();
-      reply.resolve();
+      // The pending Save belongs to the first thread, so the inputs of this thread stay enabled.
       await expect.element(instructions()).toBeEnabled();
+      const replyHandled = runBehind(server.env, "syncDefault");
+      reply.resolve();
+      await replyHandled;
       await expect.element(page.getByText("Saved", { exact: true })).toBeVisible();
       await expect
         .element(page.getByRole("combobox", { name: "Role", exact: true }))
@@ -1766,6 +1786,354 @@ describe("Thread constitution UI", () => {
         .element(page.getByText("Another change came first", { exact: true }))
         .not.toBeInTheDocument();
     });
+  });
+
+  describe("with a reply or a load that did not arrive", () => {
+    const EDIT = "First thread edit.";
+    const NEW_EDIT = "Edit after the reply.";
+    const SECOND_DOC = "Second thread instructions.";
+    const second = ThreadId.make("second-thread");
+    const firstConstitution = makeConstitution({
+      threadRole: "owner",
+      promptSnapshot: "Old Owner prompt.",
+      promptSourceHash: computePromptSourceHash("Old Owner prompt."),
+      revision: NonNegativeInt.make(3),
+    });
+    const secondConstitution = makeConstitution({
+      threadId: second,
+      threadRole: "owner",
+      promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner,
+      threadDoc: SECOND_DOC,
+      revision: NonNegativeInt.make(2),
+    });
+
+    const instructions = () => page.getByRole("textbox", { name: "Instructions (THREAD.md)" });
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const loadAlert = () => page.getByText("Failed to load Constitution");
+
+    /** Holds each reply for the first thread until `release`. The second thread replies at once. */
+    async function createThreads(
+      options: {
+        readonly initial?: ThreadConstitution | null;
+        readonly firstFails?: boolean;
+        readonly secondLoad?: "succeeds" | "fails" | "is interrupted";
+      } = {},
+    ) {
+      const { initial = firstConstitution, firstFails = false } = options;
+      const reply = Promise.withResolvers<void>();
+      const server = { secondLoad: options.secondLoad ?? "succeeds" };
+      const writes: Array<ThreadConstitutionUpdateInput> = [];
+      const failure = (threadId: ThreadId, operation: "get" | "update" | "syncDefault") =>
+        Effect.fail(new ThreadConstitutionOperationError({ threadId, operation }));
+      const firstReply = (
+        operation: "get" | "update" | "syncDefault",
+        changes: Partial<ThreadConstitution> = {},
+      ) =>
+        Effect.promise(() => reply.promise).pipe(
+          Effect.andThen(
+            firstFails
+              ? failure(THREAD_ID, operation)
+              : Effect.succeed({
+                  constitution: {
+                    ...firstConstitution,
+                    ...changes,
+                    revision: NonNegativeInt.make(4),
+                  },
+                }),
+          ),
+        );
+      const env = await createConstitutionHarness({
+        canEdit: true,
+        initial,
+        onGet: ({ threadId }) => {
+          if (threadId === THREAD_ID) return firstReply("get");
+          if (server.secondLoad === "is interrupted") return Effect.interrupt;
+          return server.secondLoad === "fails"
+            ? failure(second, "get")
+            : Effect.succeed({ constitution: secondConstitution });
+        },
+        onUpdate: (input) =>
+          Effect.suspend(() => {
+            writes.push(input);
+            const { threadDoc = firstConstitution.threadDoc } = input;
+            return input.threadId === THREAD_ID
+              ? firstReply("update", { threadDoc })
+              : Effect.succeed({
+                  constitution: {
+                    ...secondConstitution,
+                    threadDoc,
+                    revision: NonNegativeInt.make(3),
+                  },
+                });
+          }),
+        onSyncDefault: () => firstReply("syncDefault"),
+      });
+      return {
+        env,
+        server,
+        writes,
+        writesToSecond: () => writes.filter((write) => write.threadId === second),
+        async release(command: Parameters<typeof runBehind>[1]) {
+          const handled = runBehind(env, command);
+          reply.resolve();
+          await handled;
+          // The mode switch renders after the reply, so a check that follows sees its effect.
+          await button("Preview").click();
+          await expect.element(instructions()).not.toBeInTheDocument();
+          await button("Edit").click();
+          await expect.element(instructions()).toBeInTheDocument();
+        },
+        [Symbol.dispose]: () => env[Symbol.dispose](),
+      };
+    }
+
+    async function pressSaveShortcut() {
+      (button("Reload").element() as HTMLElement).focus();
+      await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    }
+
+    async function expectFieldsOff() {
+      await expect.element(instructions()).toBeDisabled();
+      await expect.element(instructions()).toHaveValue("");
+      await expect
+        .element(page.getByRole("combobox", { name: "Role", exact: true }))
+        .toBeDisabled();
+      for (const name of ["Ask first", "Sync from default", "Revert", "Save"]) {
+        await expect.element(button(name)).toBeDisabled();
+      }
+      await expect
+        .element(page.getByRole("region", { name: "Main merges" }))
+        .not.toBeInTheDocument();
+      await expect.element(loadAlert()).toBeVisible();
+      await expect.element(page.getByText("Read-only access")).not.toBeInTheDocument();
+      await expect.element(button("Retry")).toBeEnabled();
+      await expect.element(button("Reload")).toBeEnabled();
+    }
+
+    async function retryThenSave(threads: Awaited<ReturnType<typeof createThreads>>) {
+      threads.server.secondLoad = "succeeds";
+      await button("Retry").click();
+      await expect.element(instructions()).toHaveValue(SECOND_DOC);
+      await expect.element(loadAlert()).not.toBeInTheDocument();
+      await saveSecond(threads);
+    }
+
+    async function saveSecond(threads: Awaited<ReturnType<typeof createThreads>>) {
+      await instructions().fill(NEW_EDIT);
+      await button("Save").click();
+      await expect.element(page.getByText("rev 3")).toBeVisible();
+      await expect.element(instructions()).toHaveValue(NEW_EDIT);
+      expect(threads.writesToSecond()).toEqual([
+        { threadId: second, threadDoc: NEW_EDIT, expectedRevision: 2 },
+      ]);
+    }
+
+    const senders = [
+      {
+        sender: "Save",
+        behind: "syncDefault" as const,
+        send: async () => {
+          await instructions().fill(EDIT);
+          await button("Save").click();
+          await expect.element(button("Saving…")).toBeVisible();
+        },
+      },
+      {
+        sender: "Reload",
+        behind: "get" as const,
+        send: async () => {
+          await button("Reload").click();
+          await expect.element(button("Reload")).toBeDisabled();
+        },
+      },
+      {
+        sender: "the merge setting",
+        behind: "syncDefault" as const,
+        send: async () => {
+          await button("Standard").click();
+          await expect.element(button("Standard")).toHaveAttribute("aria-pressed", "true");
+        },
+      },
+      {
+        sender: "Sync from default",
+        behind: "update" as const,
+        send: async () => {
+          await button("Sync from default").click();
+          await button("Sync").click();
+          await expect.element(button("Syncing…")).toBeVisible();
+        },
+      },
+    ];
+
+    it.each(senders)(
+      "keeps a late reply to $sender out of a thread that did not load",
+      async ({ behind, send }) => {
+        using threads = await createThreads({ secondLoad: "fails" });
+        await using screen = await renderDrawer(threads.env);
+        await send();
+        await screen.rerender(drawerElement(threads.env, undefined, undefined, second));
+        await expectFieldsOff();
+
+        await threads.release(behind);
+        await pressSaveShortcut();
+        expect(threads.writesToSecond()).toEqual([]);
+        await expectFieldsOff();
+        await retryThenSave(threads);
+      },
+    );
+
+    it.each([
+      ...senders.map((sender) => ({ ...sender, initial: firstConstitution })),
+      {
+        sender: "the first load",
+        behind: "get" as const,
+        send: () => expect.element(page.getByText("Loading Constitution…")).toBeVisible(),
+        initial: null,
+      },
+    ])(
+      "keeps a late error from $sender out of a thread in the cache",
+      async ({ behind, send, initial }) => {
+        using threads = await createThreads({ initial, firstFails: true });
+        threads.env.registry.set(
+          threads.env.constitutionEnvironment.cachedAtom({
+            environmentId: ENVIRONMENT_ID,
+            threadId: second,
+          }),
+          secondConstitution,
+        );
+        await using screen = await renderDrawer(threads.env);
+        const expectSecondUnchanged = async () => {
+          await expect.element(page.getByText("rev 2")).toBeVisible();
+          await expect.element(instructions()).toHaveValue(SECOND_DOC);
+          await expect.element(instructions()).toBeEnabled();
+          await expect.element(button("Reload")).toBeEnabled();
+          await expect.element(button("Human only")).toHaveAttribute("aria-pressed", "true");
+          await expect.element(button("Human only")).toBeEnabled();
+          await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
+          await expect.element(loadAlert()).not.toBeInTheDocument();
+          await expect
+            .element(page.getByText("Failed to save Constitution"))
+            .not.toBeInTheDocument();
+        };
+        await send();
+        await screen.rerender(drawerElement(threads.env, undefined, undefined, second));
+        await expectSecondUnchanged();
+
+        await threads.release(behind);
+        await expectSecondUnchanged();
+        await saveSecond(threads);
+      },
+    );
+
+    it.each(["result", "error"] as const)(
+      "keeps a late %s of a merge decision out of the next Owner thread",
+      async (outcome) => {
+        const firstRequest = makePendingApproval("first-request", `${REQUEST_URL_PREFIX}71`);
+        const secondRequest = {
+          ...makePendingApproval("second-request", `${REQUEST_URL_PREFIX}72`),
+          cappingOwnerThreadIds: [second],
+        };
+        const reply = Promise.withResolvers<void>();
+        const decisions: Array<string> = [];
+        let approvals = [firstRequest];
+        const decide = ({ approvalId }: { readonly approvalId: string }) =>
+          Effect.gen(function* () {
+            decisions.push(approvalId);
+            if (approvalId === secondRequest.id) {
+              return { approval: { ...secondRequest, status: "approved" as const } };
+            }
+            yield* Effect.promise(() => reply.promise);
+            if (outcome === "error") {
+              return yield* new HierarchyRequestError({ message: "First decision failed." });
+            }
+            return { approval: { ...firstRequest, status: "approved" as const } };
+          });
+        using env = await createConstitutionHarness({
+          canEdit: true,
+          initial: firstConstitution,
+          governance: {
+            [WS_METHODS.governanceApprovalsList]: () => Effect.sync(() => ({ approvals })),
+            [WS_METHODS.governanceApprovalsDecide]: decide as never,
+          },
+        });
+        env.registry.set(
+          env.constitutionEnvironment.cachedAtom({
+            environmentId: ENVIRONMENT_ID,
+            threadId: second,
+          }),
+          secondConstitution,
+        );
+        await using screen = await renderDrawer(env);
+        await button("Merge requests").click();
+        await button("Approve").click();
+        await expect.poll(() => decisions).toEqual([firstRequest.id]);
+
+        // The second request arrives after the first thread read its list.
+        approvals = [firstRequest, secondRequest];
+        await screen.rerender(drawerElement(env, undefined, undefined, second));
+        await expect.element(page.getByText("1 pending")).toBeVisible();
+        const handled = runAtomCommand(
+          env.registry,
+          env.governanceEnvironment.decideApproval,
+          {
+            environmentId: ENVIRONMENT_ID,
+            input: { approvalId: firstRequest.id, decision: "approved" },
+          },
+          { reportFailure: false },
+        );
+        reply.resolve();
+        await handled;
+        await button("Preview").click();
+        await expect.element(instructions()).not.toBeInTheDocument();
+
+        await expect.element(page.getByText("First decision failed.")).not.toBeInTheDocument();
+        await expect.element(page.getByText("1 pending")).toBeVisible();
+        await button("Merge requests").click();
+        await expect.element(page.getByRole("group", { name: /#72/ })).toBeVisible();
+        await expect.element(page.getByRole("group", { name: /#71/ })).not.toBeInTheDocument();
+        await button("Approve").click();
+        await expect.element(page.getByText("1 approved")).toBeVisible();
+        expect(decisions.at(-1)).toBe(secondRequest.id);
+      },
+    );
+
+    it("keeps an edit made after a return to the thread when its earlier Save replies", async () => {
+      using threads = await createThreads();
+      await using screen = await renderDrawer(threads.env);
+      await instructions().fill(EDIT);
+      await button("Save").click();
+      await expect.poll(() => threads.writes.length).toBe(1);
+      await screen.rerender(drawerElement(threads.env, undefined, undefined, second));
+      await expect.element(instructions()).toHaveValue(SECOND_DOC);
+      await screen.rerender(drawerElement(threads.env));
+      await expect.element(instructions()).toHaveValue(firstConstitution.threadDoc);
+      await instructions().fill(NEW_EDIT);
+
+      await threads.release("get");
+      await expect.element(page.getByText("rev 4")).toBeVisible();
+      await expect.element(instructions()).toHaveValue(NEW_EDIT);
+      await button("Save").click();
+      await expect
+        .poll(() => threads.writes)
+        .toEqual([
+          { threadId: THREAD_ID, threadDoc: EDIT, expectedRevision: 3 },
+          { threadId: THREAD_ID, threadDoc: NEW_EDIT, expectedRevision: 4 },
+        ]);
+    });
+
+    it.each(["fails", "is interrupted"] as const)(
+      "keeps the fields off when the load %s, until Retry succeeds",
+      async (secondLoad) => {
+        using threads = await createThreads({ secondLoad });
+        await using _screen = await render(
+          drawerElement(threads.env, undefined, undefined, second),
+        );
+        await expectFieldsOff();
+        await pressSaveShortcut();
+        expect(threads.writes).toEqual([]);
+        await retryThenSave(threads);
+      },
+    );
   });
 
   it("keeps unsaved Instructions when an Owner grant change saves", async () => {
