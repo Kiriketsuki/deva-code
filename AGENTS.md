@@ -1,6 +1,6 @@
 # Deva Code
 
-Deva Code is a personal control plane for coding agents. A Node WebSocket server wraps installed provider CLIs and agents (Claude Code, Codex, Antigravity, OpenCode, Pi, and local ACP agents) and serves web, Electron desktop, and mobile clients.
+Deva Code is a personal control plane for coding agents. A Node WebSocket server wraps installed provider CLIs and agents (Claude Code, Codex, Antigravity, OpenCode, Pi, and local ACP agents). It serves web, Electron desktop, and mobile clients.
 
 ## Architecture Principles
 
@@ -14,8 +14,8 @@ Note: Development of Deva Code often runs from inside Deva Code itself. Avoid ki
 ## Guardrails
 
 1. **Never kill by pattern.** Never run `pkill -f`, `pgrep | kill`, or match a path/name to terminate processes. Kill only a PID captured at spawn, or confirm the owner PID matches your worktree.
-2. **Never write to live user data.** `~/.deva-code` (and legacy `~/.t3/userdata`) holds active runtime state. Reading or copying from it is fine; never start a dev server against it, open it read-write, or clean it up.
-3. **Never bake origins in dev.** Never set `VITE_HTTP_URL` or `VITE_WS_URL` during development. Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known` on a single origin; baking origins breaks remote browsers.
+2. **Never write to live user data.** `~/.deva-code` (and legacy `~/.t3/userdata`) holds active runtime state. Reading or copying from it is fine. Never start a dev server against it, open it read-write, or clean it up.
+3. **Never bake origins in dev.** Never set `VITE_HTTP_URL` or `VITE_WS_URL` during development. Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known` on a single origin. Baking origins breaks remote browsers.
 
 ## Multi-surface Checklist
 
@@ -28,13 +28,13 @@ Before finishing user-facing changes, check what applies:
 - **Contracts:** Put wire schema changes in `packages/contracts`.
 - **Reverse states:** Pair every state transition with an inverse action and visible status (snooze/unsnooze, close/reopen).
 - **Connection modes:** Local, Tailscale, Cloudflare Tunnel, self-hosted relay, and peer links.
-- **Translations:** Update user-facing copy in `apps/{web,mobile}/src/i18n/translations` (`vp run i18n:generate` / `vp run i18n:check`); see [14_i18n.md](docs/internals/14_i18n.md).
+- **Translations:** Update user-facing copy in `apps/{web,mobile}/src/i18n/translations` (`vp run i18n:generate` / `vp run i18n:check`). See [14_i18n.md](docs/internals/14_i18n.md).
 
 ## Dev Servers and Test Data
 
 See [docs/development.md](docs/development.md) for setup, ports, seeding (`vp run migrate-dev-db`), and reusable dev credentials.
 
-- **Worktree setup:** Wait if `.t3/setup-running` names a live PID; do not run `vp i` concurrently.
+- **Worktree setup:** Wait if `.t3/setup-running` names a live PID. Do not run `vp i` concurrently.
 - **Process lifecycle:** Start dev servers, Metro, and builds from your own shell so they exit with the session. Do not detach with `nohup`, `setsid`, `systemd-run`, or `tmux` unless asked.
 - **Sharing (`vp run dev --share`):** Wait for `pairingUrl:` and hand the full URL to the user without consuming the one-time pairing token.
 - **Test data:** Always copy in (never symlink) and refresh `statev2.sqlite`.
@@ -90,11 +90,11 @@ Read the relevant internal doc before modifying code in that area:
 
 ## Style and Conventions
 
-- Put complexity at adapter boundaries; keep orchestration pure and UI components thin.
+- Put complexity at adapter boundaries. Keep orchestration pure and UI components thin.
 - Client mutations use `createEnvironmentRpcCommand`, declare protected methods in `CLIENT_GUARDED_RPC_SCOPES`, and gate UI with `permissionAtom`. Keep raw RPC clients inside `rpc/`.
 - Server features use Effect services with `Effect.fn("Service.operation")` and thin transport handlers ([02_effect-services.md](docs/internals/02_effect-services.md)).
-- `apps/web/src/components/ui` owns its styling (`shadcn/no-restyle`); see [10_web-ui.md](docs/internals/10_web-ui.md).
+- `apps/web/src/components/ui` owns its styling (`shadcn/no-restyle`). See [10_web-ui.md](docs/internals/10_web-ui.md).
 - Prefer inferred types over annotations and avoid `any`.
-- Write comments only when a constraint or invariant is not clear from the code (`1-4` lines max; `t3code/no-low-value-comments`).
+- Write comments only when a constraint or invariant is not clear from the code (`1-4` lines max, `t3code/no-low-value-comments`).
 - Use React effects only to synchronize with external systems (`t3code/no-unreasoned-state-sync`).
 - Avoid continuously repainting animations that peg high-refresh GPUs.
