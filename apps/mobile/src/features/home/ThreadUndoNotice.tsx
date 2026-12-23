@@ -1,5 +1,5 @@
 import { useAndroidFloatingTabs } from "../settings/appearance/AppearancePreferencesProvider";
-import { type ReactNode, use, useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { Platform, View } from "react-native";
 import { part, plural, useGT } from "gt-react-native";
@@ -16,7 +16,6 @@ import {
   useWorkspaceTabControls,
   useWorkspaceTabsSelector,
 } from "../layout/workspace/WorkspaceTabsContext";
-import { FabTopContext } from "./FabScrollContext";
 import { HostPressurePill, type OpenThread } from "./HostPressurePill";
 import {
   dismissThreadUndoNotice,
@@ -46,7 +45,6 @@ export function ThreadUndoNotice(props: {
   const threadsTab = useWorkspaceTabsSelector((state) => state.tabs.threads);
   const deviceType = useDeviceType();
   const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
-  const fabTop = use(FabTopContext);
   const horizontalInsets =
     Platform.OS === "ios"
       ? deviceType === "phone"
@@ -95,7 +93,7 @@ export function ThreadUndoNotice(props: {
             ) + 8
       : floatingTabsEnabled && keyboardHeight === 0
         ? Math.max(insets.bottom + 12, workspace?.bottomClearance ?? 0)
-        : Math.max(insets.bottom, fabTop ?? 0) + 12;
+        : insets.bottom + 12;
   const reportClearance = (measuredHeight?: number) => {
     const height = measuredHeight ?? pillHeight.current;
     props.onClearanceChange(height === null ? 0 : bottom + height + 8);

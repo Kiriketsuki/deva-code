@@ -51,7 +51,7 @@ function WorkspaceRoot() {
   );
   const enabled = useEnabledNavigationTabs();
   const insets = useSafeAreaInsets();
-  const { fabClearance, fabSize } = useAndroidControlSizing();
+  const { fabSize } = useAndroidControlSizing();
   const paneInsets = useMemo(
     () => (layout.usesSplitView || floatingTabsEnabled ? insets : { ...insets, bottom: 0 }),
     [layout.usesSplitView, floatingTabsEnabled, insets],
@@ -62,9 +62,9 @@ function WorkspaceRoot() {
       ? controls.bottomClearance
       : floatingTabsEnabled
         ? insets.bottom + FLOATING_TABS.bottom + FLOATING_TABS.edge + fabSize
-        : fabClearance + 16;
+        : 16;
     return { ...controls, bottomClearance };
-  }, [controls, layout.usesSplitView, floatingTabsEnabled, insets.bottom, fabClearance, fabSize]);
+  }, [controls, layout.usesSplitView, floatingTabsEnabled, insets.bottom, fabSize]);
   const selectTab = useSelectWorkspaceTab();
   // Tabs are panes of Home, not routes, so Back has nothing to pop and would leave the app.
   // An open search keeps Back for itself.
