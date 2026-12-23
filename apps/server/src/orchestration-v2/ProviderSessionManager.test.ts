@@ -1976,7 +1976,8 @@ it.effect.each([
       const mcpConfigs = yield* Ref.make<
         ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
       >([]);
-      const instanceId = ProviderInstanceId.make("login_mcp");
+      // The fake adapter answers for this instance. The settings name the driver behind it.
+      const { instanceId } = modelSelection;
       const effect = Effect.gen(function* () {
         const eventSink = yield* EventSink.EventSinkV2;
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -1993,7 +1994,7 @@ it.effect.each([
             providerInstanceId: instanceId,
             threadId,
           }),
-          modelSelection: { instanceId, model: "test-model" },
+          modelSelection,
           runtimePolicy,
         });
 

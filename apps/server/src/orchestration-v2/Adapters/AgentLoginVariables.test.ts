@@ -9,7 +9,7 @@ import {
 import { makeAcpRegistryAdapter } from "@deva/provider-acp-registry/server";
 import * as AcpRegistrySupport from "@deva/provider-acp-registry/server/AcpRegistrySupport";
 import { AcpRegistrySettings } from "@deva/provider-acp-registry/settings";
-import { makeFakeAcpRuntime } from "@deva/provider-acp/testing";
+import { AcpScript, makeFakeAcpRuntime } from "@deva/provider-acp/testing";
 import type { ProviderInstance } from "@deva/provider-core/server/driver";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
@@ -157,7 +157,9 @@ const starts = {
     };
   }),
   antigravity: Effect.fn("AgentLoginVariables.antigravity")(function* (input: Start) {
-    const fake = yield* makeFakeAcpRuntime();
+    const fake = yield* makeFakeAcpRuntime({
+      configOptions: [AcpScript.selectOption("model", "model", "test-model", ["test-model"])],
+    });
     let started: Variables = {};
     const adapter = yield* makeAntigravityAdapter({
       instanceId: input.instanceId,

@@ -46,6 +46,22 @@ An environment is a Deva Code server running as an OS user. It intentionally run
 - `DEVA_DEV_AUTH_TOKEN` and dev startup URLs apply only to local development servers. Production builds ignore them.
 - Local user configuration (launch args, provider env vars, binaries, custom desktop frontend builds explicitly chosen in the menu) belongs to the OS user account. Deva Code trusts it as user intent.
 
+## GitHub Login of an Agent
+
+A person can choose a GitHub login for a repository in Settings, Source control. The driver of a provider instance decides what its processes get in `GH_TOKEN` and `GITHUB_TOKEN`.
+
+| Provider                                                       | With a chosen login                 | Without a chosen login             |
+| -------------------------------------------------------------- | ----------------------------------- | ---------------------------------- |
+| Claude, Codex, Antigravity, OpenCode, Pi                       | `GH_TOKEN` holds the token          | The variables of the server, if any |
+| DeepSeek Harness, ACP Registry agents, local ACP agents        | The fixed text `withheld-by-deva-code` | The fixed text `withheld-by-deva-code` |
+| Any instance with its own `GH_TOKEN` or `GITHUB_TOKEN` variable | The own value                       | The own value                      |
+
+- The second row holds for each process of the instance: sessions, history imports, titles, probes, sign-in, and the terminals that an agent asks for. It also holds for `${GH_TOKEN}` and `${GITHUB_TOKEN}` in the settings of an MCP server.
+- To give an outside provider access, set a token with few rights as a variable of that provider instance. With one own variable, the other name stays unset.
+- This stops an accident, such as an agent that prints its environment. It does not stop an intent. An agent runs as the OS user, so it can still ask `gh`, `git`, or the key store of the system for a login.
+- Only these two names are withheld. A provider inherits each other variable of the server, such as `GH_ENTERPRISE_TOKEN` or the token of another forge. Deva Code never adds one of those itself.
+- The pull request tools and the merge tools of the server use their own login, not the environment of the agent.
+
 ## Where Enforcement Lives
 
 - Auth, pairing, token exchange, DPoP: [`apps/server/src/auth/http.ts`](apps/server/src/auth/http.ts), [`apps/server/src/auth/EnvironmentAuth.ts`](apps/server/src/auth/EnvironmentAuth.ts), [`apps/server/src/auth/dpop.ts`](apps/server/src/auth/dpop.ts)
@@ -54,6 +70,7 @@ An environment is a Deva Code server running as an OS user. It intentionally run
 - Workspace & asset access: [`apps/server/src/workspace/WorkspaceFileSystem.ts`](apps/server/src/workspace/WorkspaceFileSystem.ts), [`apps/server/src/assets/AssetAccess.ts`](apps/server/src/assets/AssetAccess.ts)
 - Managed policy: [`apps/server/src/policy`](apps/server/src/policy)
 - Remote links & relay connector: [`apps/server/src/cloud/CloudLink.ts`](apps/server/src/cloud/CloudLink.ts), [`infra/relay/src/environments/EnvironmentConnector.ts`](infra/relay/src/environments/EnvironmentConnector.ts)
+- GitHub login of outside providers: [`apps/server/src/provider/withheldLogin.ts`](apps/server/src/provider/withheldLogin.ts), applied where [`ProviderInstanceRegistry.ts`](apps/server/src/provider/ProviderInstanceRegistry.ts) creates a driver
 - Desktop preview isolation: [`apps/desktop/src/preview/WebviewPreferences.ts`](apps/desktop/src/preview/WebviewPreferences.ts)
 
 ## Verification Note
