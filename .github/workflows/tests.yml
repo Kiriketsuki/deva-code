@@ -1,6 +1,6 @@
 name: Tests
 
-# Runs every Vitest suite and the Rust tests. ci-deva.yml runs format, lint, types, i18n and knip.
+# Runs every Vitest suite, the Rust tests and the Kotlin tests. ci-deva.yml runs format, lint, types, i18n and knip.
 
 on:
   pull_request:
@@ -126,3 +126,53 @@ jobs:
       - name: Run resource monitor tests (Rust)
         if: ${{ !cancelled() }}
         run: vp run test:resource-monitor
+
+  android-modules:
+    name: Android module tests (Kotlin)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - *checkout
+      - *setup
+
+      # Gradle builds the modules with Java 17. Robolectric runs their tests with Java 21.
+      - name: Setup Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: |
+            21
+            17
+
+      - name: Make the Android project
+        working-directory: apps/mobile
+        env:
+          APP_VARIANT: development
+          EXPO_NO_GIT_STATUS: "1"
+        run: ./node_modules/.bin/expo prebuild --clean --platform android
+
+      # The folders give the list, so a new module with tests needs no change here.
+      - name: Run the module tests
+        working-directory: apps/mobile/android
+        run: |
+          set -euo pipefail
+          tasks=()
+          for tests in ../modules/*/android/src/test; do
+            module=${tests%/android/src/test}
+            # Expo names a module by its package, or by its folder when it has no package.json.
+            name=$(basename "$module")
+            if [ -f "$module/package.json" ]; then
+              name=$(jq -r '.name | sub("^@"; "") | gsub("\\W+"; "-")' "$module/package.json")
+            fi
+            tasks+=(":$name:testDebugUnitTest")
+          done
+          printf '%s\n' "${tasks[@]}"
+          ./gradlew --no-daemon --continue --init-script "$GITHUB_WORKSPACE/.github/log-failed-tests.gradle" \
+            "${tasks[@]}" -PreactNativeArchitectures=x86_64
+
+      # These view tests have their own Gradle project, without Expo.
+      - name: Run the review diff view tests
+        if: ${{ !cancelled() }}
+        run: |
+          GRADLE="$PWD/apps/mobile/android/gradlew" apps/mobile/modules/t3-review-diff/tests/run-android.sh \
+            --no-daemon --init-script "$PWD/.github/log-failed-tests.gradle"
