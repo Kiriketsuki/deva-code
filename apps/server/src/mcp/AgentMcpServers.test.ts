@@ -134,11 +134,6 @@ it.effect("lists a server several agents share once, with each file", () =>
               driver: ProviderDriverKind.make("claudeAgent"),
               file: "~/.claude.json",
             },
-            {
-              agent: "Grok Build",
-              driver: ProviderDriverKind.make("cursor"),
-              file: "~/.cursor/mcp.json",
-            },
           ],
         },
         {

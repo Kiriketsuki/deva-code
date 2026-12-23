@@ -27,7 +27,7 @@ it.each([1])("blocks legacy launcher protocol %i with exact recovery steps", (la
   expect(reason).toContain("https://github.com/Kiriketsuki/deva-code/releases");
   expect(reason).toContain(`v9.8.7`);
   expect(reason).toContain("~/.local/bin/t3 service install");
-  expect(reason).toContain("t3 --version");
+  expect(reason).toContain("deva --version");
   expect(reason).toContain("which -a t3");
 });
 

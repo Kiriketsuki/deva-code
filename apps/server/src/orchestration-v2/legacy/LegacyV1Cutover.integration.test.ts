@@ -44,6 +44,7 @@ import * as EventStore from "../EventStore.ts";
 import * as LegacyV1ThreadImporter from "./LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "../Orchestrator.ts";
 import * as ProjectionReplay from "../../../testkit/ProjectionReplay.ts";
+import { messageBody } from "../../../testkit/turnEnvelope.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
@@ -970,7 +971,7 @@ describe("orchestration v2 legacy v1 cutover", () => {
             const turns = yield* Ref.get(capturedTurns);
             assert.equal(turns.length, 1);
             assert.include(turns[0]!.text, "Context handoff (manual_context):");
-            assert.include(turns[0]!.text, `User message:\n${CONTINUATION_PROMPT}`);
+            assert.include(messageBody(turns[0]!.text), `User message:\n${CONTINUATION_PROMPT}`);
 
             const continuedAgain = yield* dispatchMessageAwaitingRun({
               threadId: longThreadId,

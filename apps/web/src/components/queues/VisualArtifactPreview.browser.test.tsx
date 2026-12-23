@@ -71,7 +71,8 @@ function createSeededVisualRegistry(input: {
   const mountedAtoms: Array<Atom.Atom<unknown>> = [];
   const seed = <A,>(atom: Atom.Atom<A>, value: A) => {
     mountedAtoms.push(atom);
-    return Atom.initialValue(atom, value);
+    // Without this option the real atom runs on mount and replaces the seed.
+    return Atom.initialValue(atom, value, { skipInitialRun: true });
   };
 
   const initialValues = [
@@ -80,9 +81,10 @@ function createSeededVisualRegistry(input: {
       environmentSession.sessionStateAtom(input.environmentId),
       AsyncResult.success(AUTH_SESSION),
     ),
+    // The value atom derives from this one and has no effect to skip, so the seed goes here.
     seed(
-      environmentSession.preparedConnectionValueAtom(input.environmentId),
-      Option.some(prepared),
+      environmentSession.preparedConnectionAtom(input.environmentId),
+      AsyncResult.success(Option.some(prepared)),
     ),
     ...(input.resource !== undefined && input.relativeUrl !== undefined
       ? [

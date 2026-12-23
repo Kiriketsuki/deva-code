@@ -34,6 +34,7 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import { makePersistenceLayers, makeProviderSession } from "../../testkit/PersistenceFixtures.ts";
+import { messageBody } from "../../testkit/turnEnvelope.ts";
 
 const threadId = ThreadId.make("thread:control-reads");
 const providerThreadId = ProviderThreadId.make("provider-thread:control-reads");
@@ -214,7 +215,7 @@ function makeControlSession(
     steerTurn: (input) =>
       Effect.sync(() => {
         assert.equal(input.runId, runId);
-        calls.push(input.message.text);
+        calls.push(messageBody(input.message.text));
       }),
     interruptTurn: () =>
       Effect.sync(() => {

@@ -18,6 +18,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { messageBody } from "../../testkit/turnEnvelope.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
 import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
@@ -206,11 +207,11 @@ it.layer(layerTest)("ContextHandoffService token cap", (it) => {
           '\n[Reply plan: deva_thread_read({"threadId":"thread:legacy-context","environmentId":"local","itemId":"turn-item:long-reply"})]',
       ];
       assert.deepEqual(
-        handoff.history?.messages.map((message) => message.text),
+        handoff.history?.messages.map((message) => messageBody(message.text)),
         expected,
       );
       assert.deepEqual(
-        mergeBack.history?.messages.map((message) => message.text),
+        mergeBack.history?.messages.map((message) => messageBody(message.text)),
         expected,
       );
       assert.equal(handoff.history?.omittedItems, 0);
@@ -286,11 +287,11 @@ it.layer(layerTest)("ContextHandoffService token cap", (it) => {
             `\n[Thread ${contextId}: deva_thread_read({"threadId":"${attachedThreadId}","environmentId":"env-remote"})]`,
         ];
         assert.deepEqual(
-          handoff.history?.messages.map((message) => message.text),
+          handoff.history?.messages.map((message) => messageBody(message.text)),
           expected,
         );
         assert.deepEqual(
-          mergeBack.history?.messages.map((message) => message.text),
+          mergeBack.history?.messages.map((message) => messageBody(message.text)),
           expected,
         );
         assert.include(handoff.summaryText, expected[0]!);

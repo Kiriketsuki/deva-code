@@ -4186,7 +4186,7 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
   const allowanceResetAt = "2033-05-19T07:20:00.000Z";
 
   it.effect.each([
-    { name: "account-unavailable", account: null, expectedClass: "provider_error" as const },
+    { name: "account-unavailable", account: null, expectedClass: "usage_limit" as const },
     {
       name: "exhausted-account",
       account: exhaustedAllowance,
@@ -4326,7 +4326,7 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
         message: "Too many requests",
         codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
       },
-      expectedClass: "provider_error" as const,
+      expectedClass: "usage_limit" as const,
     },
     {
       name: "disconnected-transport",
