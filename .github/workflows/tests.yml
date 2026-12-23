@@ -172,28 +172,18 @@ jobs:
         id: downloads
         run: .github/kotlin-test-downloads.sh "$ROBOLECTRIC_RUNTIMES"
 
-      # The folders give the list, so a new module with tests needs no change here.
-      - name: Run the module tests
-        working-directory: apps/mobile/android
+      # This runs no test and does not decide the result. If a file is missing, the test steps get it
+      # from the mirror. If the code does not compile, the test steps fail with the same error.
+      - name: Get the Gradle dependencies, or change to the mirror
         run: |
-          set -euo pipefail
-          tasks=()
-          for tests in ../modules/*/android/src/test; do
-            module=${tests%/android/src/test}
-            # Expo names a module by its package, or by its folder when it has no package.json.
-            name=$(basename "$module")
-            if [ -f "$module/package.json" ]; then
-              name=$(jq -r '.name | sub("^@"; "") | gsub("\\W+"; "-")' "$module/package.json")
-            fi
-            tasks+=(":$name:testDebugUnitTest")
-          done
-          printf '%s\n' "${tasks[@]}"
-          ./gradlew --no-daemon --continue --init-script "$GITHUB_WORKSPACE/.github/kotlin-tests.gradle" \
-            "${tasks[@]}" -PreactNativeArchitectures=x86_64
+          if ! { .github/kotlin-tests.sh modules Downloads && .github/kotlin-tests.sh views Downloads; }; then
+            echo "::warning::This step failed. The tests now use the mirror of Maven Central."
+            echo USE_MAVEN_MIRROR=true >> "$GITHUB_ENV"
+          fi
 
-      # These view tests have their own Gradle project, without Expo.
+      - name: Run the module tests
+        run: .github/kotlin-tests.sh modules
+
       - name: Run the review diff view tests
         if: ${{ !cancelled() && steps.downloads.outcome == 'success' }}
-        run: |
-          GRADLE="$PWD/apps/mobile/android/gradlew" apps/mobile/modules/t3-review-diff/tests/run-android.sh \
-            --no-daemon --init-script "$PWD/.github/kotlin-tests.gradle"
+        run: .github/kotlin-tests.sh views

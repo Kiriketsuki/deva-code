@@ -1,6 +1,36 @@
+// Gradle asks no other repository after a 429, and it takes a jar only from the repository that gave
+// its POM file. A second repository is no help then, so this moves all requests to the mirror.
+def useMirror = { repositories ->
+  if (System.getenv('USE_MAVEN_MIRROR') != 'true') return
+  repositories.withType(MavenArtifactRepository).configureEach { repository ->
+    if (repository.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+      repository.url = 'https://maven-central.storage-download.googleapis.com/maven2'
+    }
+  }
+}
+beforeSettings { settings ->
+  useMirror(settings.buildscript.repositories)
+  useMirror(settings.pluginManagement.repositories)
+  useMirror(settings.dependencyResolutionManagement.repositories)
+}
+
 // Prints each failed test with its stack trace, and a count for each module. Gradle prints no count
 // when all tests pass.
 allprojects {
+  useMirror(buildscript.repositories)
+  useMirror(repositories)
+
+  // "<test task>Downloads" gets and builds all that the test task needs, but runs no test.
+  tasks.addRule('Pattern: <test task>Downloads') { String name ->
+    if (!name.endsWith('Downloads')) return
+    def test = tasks.named(name - 'Downloads', Test).get()
+    tasks.register(name) {
+      dependsOn test.taskDependencies
+      def classpath = test.classpath
+      doLast { println "${path}: ${classpath.files.size()} files" }
+    }
+  }
+
   tasks.withType(Test).configureEach {
     // Robolectric reads its Android runtimes from this folder and downloads nothing.
     systemProperty 'robolectric.offline', 'true'
