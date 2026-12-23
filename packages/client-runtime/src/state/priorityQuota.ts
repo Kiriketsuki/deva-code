@@ -9,9 +9,12 @@ import {
   type ThreadPriority,
   type ThreadId,
   type ProviderInstanceId,
+  type ServerProvider,
   type ThreadGroup,
+  type UsageLimitSourceSnapshots,
 } from "@deva/contracts";
 import { resolveEffectivePriority, type GroupParents } from "@deva/shared/priorityQuota";
+import { hubRoutes, instanceHubs } from "@deva/shared/usageLimits";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
@@ -112,6 +115,30 @@ export function crunchSummary(snapshot: PriorityQuotaStateSnapshot) {
     providers: snapshot.providers.filter((provider) => provider.crunchActive),
     allowed: snapshot.crunchPolicy.allowedPriorities.filter((priority) => priority !== "hold"),
   };
+}
+/**
+ * The providers whose spend cap is $0 by choice: their own cap, or the cap of every pool account
+ * that serves them. The server reads both cases as `credits_empty` with 0% left.
+ */
+export function providersWithoutCreditPlan(
+  providers: ReadonlyArray<ServerProvider>,
+  sources: UsageLimitSourceSnapshots,
+): ReadonlySet<ProviderInstanceId> {
+  return new Set(
+    providers
+      .filter((provider) => {
+        if (provider.usageLimits?.zeroSpendCap === true) return true;
+        const hubs = instanceHubs(provider, sources);
+        const accounts = hubs
+          .flatMap((hub) => hub.accounts)
+          .filter(hubRoutes(hubs, provider.driver, null));
+        return (
+          accounts.length > 0 &&
+          accounts.every((account) => account.usageLimits.zeroSpendCap === true)
+        );
+      })
+      .map((provider) => provider.instanceId),
+  );
 }
 /**
  * What the user should know about one machine's quota, or null for nothing. The Usage screen shows
