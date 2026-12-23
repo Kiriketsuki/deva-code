@@ -94,7 +94,8 @@ export interface ThreadGovernanceFieldsProps {
 
 /**
  * Owner scope for an Owner, stakeholder Owners for an Orch. The parent remounts it with a new
- * `key` when the saved values change, because the inputs keep their own text while typing.
+ * `key` when something other than typing replaces the value, because the inputs keep their own
+ * text while typing.
  */
 export function ThreadGovernanceFields(props: ThreadGovernanceFieldsProps) {
   if (props.threadRole === "owner") return <OwnerScopeFields {...props} />;
