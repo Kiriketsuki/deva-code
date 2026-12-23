@@ -32,6 +32,7 @@ import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
 
+import * as HostProcess from "@deva/shared/HostProcess";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
@@ -1958,6 +1959,81 @@ it.effect(
             mcpConfigs,
           }),
         ),
+      );
+    }),
+);
+
+it.effect.each([
+  { driver: "codex", own: undefined, expected: "made-up-server" },
+  { driver: "acpRegistry", own: undefined, expected: "withheld-by-deva-code" },
+  { driver: "deepseekHarness", own: undefined, expected: "withheld-by-deva-code" },
+  { driver: "acpRegistry", own: "made-up-own", expected: "made-up-own" },
+])(
+  "ProviderSessionManagerV2 fills a login reference of an MCP server for $driver with $expected",
+  ({ driver, own, expected }) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const mcpConfigs = yield* Ref.make<
+        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+      >([]);
+      const instanceId = ProviderInstanceId.make("login_mcp");
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const threadId = ThreadId.make("thread-provider-session-manager-login");
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+          ],
+        });
+        yield* manager.open({
+          threadId,
+          providerSessionId: yield* idAllocator.allocate.providerSession({
+            providerInstanceId: instanceId,
+            threadId,
+          }),
+          modelSelection: { instanceId, model: "test-model" },
+          runtimePolicy,
+        });
+
+        const server = (yield* Ref.get(mcpConfigs))[0]?.tools?.servers[0];
+        assert.deepEqual(server?.transport, {
+          type: "stdio",
+          command: "forge-mcp",
+          args: [],
+          env: [{ name: "TOKEN", value: expected }],
+        });
+      });
+
+      yield* effect.pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            mcpConfigs,
+            serverSettingsLayer: ServerSettings.layerTest({
+              providerInstances: {
+                [instanceId]: {
+                  driver: ProviderDriverKind.make(driver),
+                  environment:
+                    own === undefined ? [] : [{ name: "GH_TOKEN", value: own, sensitive: true }],
+                },
+              },
+              mcpServers: {
+                forge: {
+                  enabled: true,
+                  transport: {
+                    type: "stdio",
+                    command: "forge-mcp",
+                    args: [],
+                    env: [{ name: "TOKEN", value: "${GH_TOKEN}" }],
+                  },
+                },
+              },
+            }),
+          }),
+        ),
+        Effect.provideService(HostProcess.Environment, { GH_TOKEN: "made-up-server" }),
       );
     }),
 );

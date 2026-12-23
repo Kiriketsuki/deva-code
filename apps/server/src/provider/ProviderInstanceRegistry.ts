@@ -28,8 +28,10 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as SecretResolver from "@deva/secret-provider-core/server/SecretResolver";
+import * as HostProcess from "@deva/shared/HostProcess";
 
 import { buildUnavailableProviderSnapshot } from "./unavailableProviderSnapshot.ts";
+import { hostEnvironmentForInstance } from "./withheldLogin.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import type { AnyProviderDriver, ProviderInstance } from "@deva/provider-core/server/driver";
 import { ProviderAdapterOpenSessionError } from "@deva/provider-core/server/ProviderAdapter";
@@ -401,6 +403,12 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
 
   const childScope = yield* Scope.fork(parentScope);
   let usageAccess = entry.usageAccess === "allowed";
+  // Every process of an instance starts from this environment: sessions, titles, probes, sign-in.
+  const hostEnvironment = hostEnvironmentForInstance(
+    entry,
+    yield* HostProcess.Environment,
+    yield* HostProcess.Platform,
+  );
 
   const createResult = yield* driver
     .create({
@@ -415,7 +423,11 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
           ? typedConfig
           : withSettingsSecrets(typedConfig, secrets.config),
     })
-    .pipe(Effect.provideService(Scope.Scope, childScope), Effect.result);
+    .pipe(
+      Effect.provideService(Scope.Scope, childScope),
+      Effect.provideService(HostProcess.Environment, hostEnvironment),
+      Effect.result,
+    );
   if (createResult._tag === "Failure") {
     yield* Effect.logError("Failed to create provider instance", {
       instanceId: rawInstanceId,

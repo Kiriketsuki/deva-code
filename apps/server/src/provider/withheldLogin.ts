@@ -1,0 +1,101 @@
+import type { ProviderInstanceEnvironment } from "@deva/contracts";
+import * as HostProcess from "@deva/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+/** What an outside provider gets in place of a GitHub token. A change restarts live agents. */
+export const WITHHELD_LOGIN = "withheld-by-deva-code";
+
+const LOGIN_VARIABLES = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
+
+/** Drivers whose model runs at a company the user did not sign in to through a first-party tool. */
+const OUTSIDE_DRIVERS: ReadonlySet<string> = new Set(["acpRegistry", "deepseekHarness"]);
+
+export const withholdsLogin = (driver: string | undefined): boolean =>
+  driver !== undefined && OUTSIDE_DRIVERS.has(driver);
+
+interface LoginInstance {
+  readonly driver: string;
+  readonly environment?: ProviderInstanceEnvironment | undefined;
+}
+
+export interface WithheldLogin {
+  readonly set: Readonly<Record<string, string>>;
+  readonly unset: ReadonlyArray<string>;
+}
+
+// Windows reads variable names without regard to case.
+const canonicalName = (name: string, platform: NodeJS.Platform): string =>
+  platform === "win32" ? name.toUpperCase() : name;
+
+const isLoginVariable = (name: string, platform: NodeJS.Platform): boolean =>
+  LOGIN_VARIABLES.some((variable) => variable === canonicalName(name, platform));
+
+/**
+ * The login variables of an outside provider, or undefined for a provider that keeps the server's.
+ * With an own token on the instance the other name stays unset, because `gh` reads `GH_TOKEN` first
+ * and the fixed text would then hide an own `GITHUB_TOKEN`.
+ */
+export function withheldLogin(
+  instance: LoginInstance,
+  platform: NodeJS.Platform,
+): WithheldLogin | undefined {
+  if (!withholdsLogin(instance.driver)) return undefined;
+  const own = new Set(
+    (instance.environment ?? [])
+      .map((variable) => canonicalName(variable.name, platform))
+      .filter((name) => isLoginVariable(name, platform)),
+  );
+  return own.size === 0
+    ? { set: Object.fromEntries(LOGIN_VARIABLES.map((name) => [name, WITHHELD_LOGIN])), unset: [] }
+    : { set: {}, unset: LOGIN_VARIABLES.filter((name) => !own.has(name)) };
+}
+
+/** The server environment that the processes of an instance start from. */
+export function hostEnvironmentForInstance(
+  instance: LoginInstance,
+  hostEnvironment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): NodeJS.ProcessEnv {
+  const login = withheldLogin(instance, platform);
+  if (login === undefined) return hostEnvironment;
+  return {
+    ...Object.fromEntries(
+      Object.entries(hostEnvironment).filter(([name]) => !isLoginVariable(name, platform)),
+    ),
+    ...login.set,
+  };
+}
+
+/**
+ * The lookup for `${NAME}` in a user's MCP server settings. An agent gets the expanded text, so a
+ * login variable reads as the instance's own value or as the fixed text, never as the server's.
+ */
+export function environmentLookupForInstance(
+  instance: LoginInstance,
+  lookup: (name: string) => string | undefined,
+  platform: NodeJS.Platform,
+): (name: string) => string | undefined {
+  const login = withheldLogin(instance, platform);
+  if (login === undefined) return lookup;
+  return (name) => {
+    if (!isLoginVariable(name, platform)) return lookup(name);
+    const canonical = canonicalName(name, platform);
+    const own = instance.environment?.findLast(
+      (variable) => canonicalName(variable.name, platform) === canonical,
+    )?.value;
+    return typeof own === "string" ? own : login.set[canonical];
+  };
+}
+
+/** For the package installs of the ACP Registry, which run scripts of an outside provider. */
+export const layerOutsideHostEnvironment = Layer.effect(
+  HostProcess.Environment,
+  Effect.gen(function* () {
+    return hostEnvironmentForInstance(
+      { driver: "acpRegistry" },
+      yield* HostProcess.Environment,
+      yield* HostProcess.Platform,
+    );
+  }),
+);

@@ -7,6 +7,7 @@ import {
   type ModelSelection,
   type OrchestrationV2AppThread,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   type RuntimeMode,
   type ServerProvider,
@@ -82,6 +83,8 @@ const supportedRuntimeModesByInstance = new Map<ProviderInstanceId, ReadonlyArra
 ]);
 const providerInstanceFor = (instanceId: ProviderInstanceId) =>
   ({
+    // `acpRegistry_work` is an instance of `acpRegistry`.
+    driverKind: ProviderDriverKind.make(instanceId.split("_")[0]!),
     snapshot: {
       getSnapshot: Effect.succeed({
         supportedRuntimeModes: supportedRuntimeModesByInstance.get(instanceId),
@@ -249,6 +252,53 @@ it.effect(
     }).pipe(Effect.provide(layerWithPolicy(undefined, { agentEnvironment })));
   },
 );
+
+it.effect("leaves the chosen login out of each turn that an outside provider runs", () => {
+  const agentEnvironment = Layer.succeed(
+    AgentSourceControlEnvironment.AgentSourceControlEnvironment,
+    AgentSourceControlEnvironment.AgentSourceControlEnvironment.of({
+      forCheckout: () => Effect.succeed({ GH_TOKEN: Redacted.make("work-token") }),
+    }),
+  );
+  return Effect.gen(function* () {
+    const policy = yield* RuntimePolicy.RuntimePolicyV2;
+    const parent = makeThread({ now: yield* DateTime.now, worktreePath: null });
+    const child: OrchestrationV2AppThread = {
+      ...parent,
+      id: ThreadId.make("thread:runtime-policy:child"),
+      lineage: {
+        parentThreadId: parent.id,
+        relationshipToParent: "subagent",
+        rootThreadId: parent.id,
+      },
+    };
+    const variablesOf = (thread: OrchestrationV2AppThread, instanceId: string) =>
+      policy
+        .resolve({
+          thread,
+          modelSelection: { instanceId: ProviderInstanceId.make(instanceId), model: "test-model" },
+        })
+        .pipe(Effect.map(ProviderAdapter.runtimePolicyEnvironment));
+
+    // A thread that changes its provider, and changes back.
+    assert.deepEqual(yield* variablesOf(parent, "codex"), { GH_TOKEN: "work-token" });
+    assert.deepEqual(yield* variablesOf(parent, "acpRegistry_work"), {});
+    assert.deepEqual(yield* variablesOf(parent, "deepseekHarness"), {});
+    assert.deepEqual(yield* variablesOf(parent, "codex"), { GH_TOKEN: "work-token" });
+    // A child that a first-party parent delegates to an outside provider.
+    assert.deepEqual(yield* variablesOf(child, "deepseekHarness"), {});
+
+    // The key of a live process stays the same between two turns, so background work goes on.
+    const turn = policy.resolve({
+      thread: parent,
+      modelSelection: { instanceId: ProviderInstanceId.make("acpRegistry"), model: "test-model" },
+    });
+    assert.equal(
+      ProviderAdapter.runtimePolicyEnvironmentKey(yield* turn),
+      ProviderAdapter.runtimePolicyEnvironmentKey(yield* turn),
+    );
+  }).pipe(Effect.provide(layerWithPolicy(undefined, { agentEnvironment })));
+});
 
 it.effect("leaves a provider instance's own GitHub token in charge of its agents", () =>
   Effect.gen(function* () {
