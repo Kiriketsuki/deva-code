@@ -1101,8 +1101,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               {jitSkills.map((skillName) => {
                 const isSaving = pinningSkill === skillName;
                 return (
-                  <View key={skillName} className="flex-row items-center justify-between gap-2">
-                    <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+                  <View key={skillName} className="flex-row flex-wrap items-center gap-x-2 gap-y-1">
+                    <View className="min-w-0 max-w-full shrink flex-row items-center gap-1.5">
                       <SymbolView
                         name="bolt.circle"
                         size={13}
@@ -1115,13 +1115,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       >
                         {`$${skillName}`}
                       </Text>
-                      <Text className="shrink-0 text-xs text-foreground-muted" numberOfLines={1}>
-                        <T>One-turn unlock</T>
-                      </Text>
                     </View>
+                    <Text className="text-xs text-foreground-muted">
+                      <T>Unlocked for this turn</T>
+                    </Text>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={gt`Keep ${{ skill: `$${skillName}` }} for thread`}
+                      accessibilityLabel={gt`Keep ${{ skill: `$${skillName}` }} for this thread`}
                       accessibilityHint={keepSkillAccessibilityHint}
                       accessibilityState={{
                         disabled: keepSkillDisabled,
@@ -1130,7 +1130,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       disabled={keepSkillDisabled}
                       hitSlop={6}
                       onPress={() => handleKeepSkillForThread(skillName)}
-                      className="shrink-0 flex-row items-center gap-1 rounded-full border border-border-subtle bg-subtle px-2.5 py-1 active:opacity-70"
+                      className="ml-auto max-w-full flex-row items-center gap-1 rounded-full border border-border-subtle bg-subtle px-2.5 py-1 active:opacity-70"
                       style={{ opacity: keepSkillDisabled ? 0.45 : 1 }}
                     >
                       <SymbolView
@@ -1142,12 +1142,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       <Text
                         className={
                           keepSkillDisabled
-                            ? "text-xs font-t3-medium text-foreground-muted"
-                            : "text-xs font-t3-medium text-foreground"
+                            ? "shrink text-xs font-t3-medium text-foreground-muted"
+                            : "shrink text-xs font-t3-medium text-foreground"
                         }
-                        numberOfLines={1}
                       >
-                        {isSaving ? <T>Keeping…</T> : <T>Keep for thread</T>}
+                        {isSaving ? <T>Keeping…</T> : <T>Keep for this thread</T>}
                       </Text>
                     </Pressable>
                   </View>

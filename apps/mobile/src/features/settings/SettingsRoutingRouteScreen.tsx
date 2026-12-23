@@ -291,6 +291,7 @@ function RoutingForm({
               key={dekideProvider}
               size="compact"
               label={providers[dekideProvider]}
+              accessibilityLabel={gt`Routing provider: ${{ name: providers[dekideProvider] }}`}
               tone={values.dekideProvider === dekideProvider ? "primary" : "secondary"}
               disabled={providerDisabled}
               onPress={() => patch({ dekideProvider })}

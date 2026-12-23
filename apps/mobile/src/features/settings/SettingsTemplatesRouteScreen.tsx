@@ -696,7 +696,7 @@ function TemplateInspectorBody(props: {
     template.allowChildTemplates === "all"
       ? gt`All templates`
       : template.allowChildTemplates === "attenuated"
-        ? gt`Attenuated (equal or narrower)`
+        ? gt`Attenuated only (same or narrower)`
         : template.allowChildTemplates.length === 0
           ? gt`None`
           : template.allowChildTemplates.join(", ");
@@ -836,7 +836,7 @@ function TemplateInspectorBody(props: {
       <SettingsSection title={gt`MCP servers & skills`}>
         <View className="gap-2 px-4 py-3">
           <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
-            <T>MCP servers</T>
+            <T>Allowed MCP servers</T>
           </Text>
           <Text textRole="body" className="text-foreground">
             {template.mode === "inherit"
@@ -847,8 +847,8 @@ function TemplateInspectorBody(props: {
           </Text>
           <Text textRole="footnote" className="text-foreground-muted">
             {template.suppressNativeMcps
-              ? gt`Native provider MCPs: Suppressed where supported`
-              : gt`Native provider MCPs: Allowed`}
+              ? gt`Native provider MCP servers: Suppressed where supported`
+              : gt`Native provider MCP servers: Allowed`}
           </Text>
         </View>
         <View className="gap-1.5 border-t border-border-subtle px-4 py-3">
@@ -857,11 +857,11 @@ function TemplateInspectorBody(props: {
           </Text>
           <Text textRole="footnote" className="text-foreground">
             {template.skills.includeNativeSkills
-              ? gt`Native skills: Included`
-              : gt`Native skills: Suppressed where supported`}
+              ? gt`Native provider skills: Included`
+              : gt`Native provider skills: Suppressed where supported`}
           </Text>
           <Text textRole="footnote" className="text-foreground-muted">
-            {gt`Allowlist: ${{
+            {gt`Allowed skill names: ${{
               list:
                 template.skills.allowlist.length > 0
                   ? template.skills.allowlist.join(", ")
@@ -869,14 +869,14 @@ function TemplateInspectorBody(props: {
             }}`}
           </Text>
           <Text textRole="footnote" className="text-foreground-muted">
-            {gt`Tags: ${{
+            {gt`Allowed skill tags: ${{
               list: template.skills.tags.length > 0 ? template.skills.tags.join(", ") : gt`None`,
             }}`}
           </Text>
         </View>
         <View className="gap-1 border-t border-border-subtle px-4 py-3">
           <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
-            <T>Child templates</T>
+            <T>Child template spawning</T>
           </Text>
           <Text textRole="body" className="text-foreground">
             {childPolicyLabel}
@@ -1140,10 +1140,10 @@ function TemplateEditorBody(props: {
         ))}
       </SettingsSection>
 
-      <SettingsSection title={gt`MCP servers`}>
+      <SettingsSection title={gt`Allowed MCP servers`}>
         <SettingsSwitchRow
           icon="cable.connector"
-          label={gt`Suppress native MCPs`}
+          label={gt`Suppress native provider MCP servers`}
           subtitle={gt`Disable provider-native MCP servers where supported.`}
           value={draft.suppressNativeMcps}
           disabled={props.disabled}
@@ -1183,7 +1183,7 @@ function TemplateEditorBody(props: {
       <SettingsSection title={gt`Skills`}>
         <SettingsSwitchRow
           icon="wrench.and.screwdriver"
-          label={gt`Include native skills`}
+          label={gt`Include native provider skills`}
           subtitle={gt`Allow provider-discovered user and workspace skills.`}
           value={draft.includeNativeSkills}
           disabled={props.disabled}
@@ -1192,7 +1192,7 @@ function TemplateEditorBody(props: {
           }
         />
         <FormInputRow
-          label={gt`Allowed skills (comma-separated)`}
+          label={gt`Allowed skill names (comma-separated)`}
           value={draft.skillsAllowlistText}
           placeholder="test-t3-app, agent-browser"
           autoCapitalize="none"
@@ -1203,7 +1203,7 @@ function TemplateEditorBody(props: {
           }
         />
         <FormInputRow
-          label={gt`Skill tags (comma-separated)`}
+          label={gt`Allowed skill tags (comma-separated)`}
           value={draft.skillsTagsText}
           // oxlint-disable-next-line deva/no-untranslated-copy -- skill tag examples
           placeholder="coding, testing"
@@ -1216,14 +1216,14 @@ function TemplateEditorBody(props: {
         />
       </SettingsSection>
 
-      <SettingsSection title={gt`Child templates`}>
+      <SettingsSection title={gt`Child template spawning`}>
         <View className="gap-3 px-4 py-3">
           <SegmentedControl<ChildTemplatePolicyMode>
             selected={draft.childPolicyMode}
             options={[
-              { value: "attenuated", label: gt`Attenuated` },
-              { value: "all", label: gt`All` },
-              { value: "specific", label: gt`Specific` },
+              { value: "attenuated", label: gt`Attenuated only` },
+              { value: "all", label: gt`All templates` },
+              { value: "specific", label: gt`Explicit template list` },
             ]}
             onSelect={(childPolicyMode) =>
               props.onChangeDraft((current) => ({ ...current, childPolicyMode }))

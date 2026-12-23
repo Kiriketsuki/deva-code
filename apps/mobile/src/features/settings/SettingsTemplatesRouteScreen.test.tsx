@@ -16,7 +16,10 @@ import {
   findJitUnlockableComposerSkills,
   listEnvironmentTemplates,
 } from "@deva/shared/environmentTemplates";
-import { describe, expect, it } from "vite-plus/test";
+import type { ReactNode } from "react";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { pinSkillInToolOverrides } from "../../lib/threadToolOverrides";
 
 import {
@@ -41,6 +44,135 @@ import {
   resolveMobileSettingsTargets,
   uniformMobileSetting,
 } from "./settings-scoped-server";
+
+const { Children, mocks } = vi.hoisted(() => ({
+  Children: ({ children }: { children?: ReactNode }) => children,
+  mocks: { targets: [] as unknown[], writeSettings: vi.fn() },
+}));
+
+/* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views (react-native, the symbol, chip, menu, scroll and segmented controls), navigation (the Settings screen, the environment filter and menu) or device state (environment scopes and the settings writer). The screen, the template editor and inspector, the draft rules, Button, SettingsSection, SettingsSwitchRow, AppText and the settings writer input stay real. */
+vi.mock("react-native", () => {
+  const Box = (tag: "div" | "span") =>
+    function Box(props: { children?: ReactNode; className?: string; accessibilityLabel?: string }) {
+      const Tag = tag;
+      return (
+        <Tag className={props.className} aria-label={props.accessibilityLabel}>
+          {props.children}
+        </Tag>
+      );
+    };
+  return {
+    View: Box("div"),
+    Text: Box("span"),
+    ActivityIndicator: () => null,
+    StyleSheet: { hairlineWidth: 1, create: (styles: unknown) => styles },
+    Platform: {
+      OS: "ios",
+      select: (o: { ios?: unknown; default?: unknown }) => o.ios ?? o.default,
+    },
+    I18nManager: { isRTL: false },
+    useWindowDimensions: () => ({ width: 390, height: 800, fontScale: 1 }),
+    Pressable: (props: {
+      children?: ReactNode;
+      accessibilityLabel?: string;
+      accessibilityRole?: string;
+      disabled?: boolean;
+      onPress?: () => void;
+    }) => (
+      <button
+        role={props.accessibilityRole}
+        aria-label={props.accessibilityLabel}
+        disabled={props.disabled}
+        onClick={props.onPress}
+      >
+        {props.children}
+      </button>
+    ),
+    Switch: (props: {
+      accessibilityLabel?: string;
+      value: boolean;
+      disabled?: boolean;
+      onValueChange: (value: boolean) => void;
+    }) => (
+      <input
+        type="checkbox"
+        role="switch"
+        aria-label={props.accessibilityLabel}
+        checked={props.value}
+        disabled={props.disabled}
+        onChange={(event) => props.onValueChange(event.target.checked)}
+      />
+    ),
+    TextInput: (props: {
+      accessibilityLabel?: string;
+      value?: string;
+      editable?: boolean;
+      onChangeText?: (text: string) => void;
+    }) => (
+      <input
+        aria-label={props.accessibilityLabel}
+        value={props.value}
+        disabled={props.editable === false}
+        onChange={(event) => props.onChangeText?.(event.target.value)}
+      />
+    ),
+  };
+});
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/Chip", () => ({
+  Chip: (props: { label: string; selected: boolean; onPress: () => void }) => (
+    <button role="checkbox" aria-checked={props.selected} onClick={props.onPress}>
+      {props.label}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/Menu", () => ({ Menu: Children }));
+vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
+vi.mock("../../components/ui/SegmentedControl", () => ({
+  SegmentedControl: (props: {
+    selected: string;
+    options: ReadonlyArray<{ value: string; label: string }>;
+    onSelect: (value: string) => void;
+  }) => (
+    <div role="radiogroup">
+      {props.options.map((option) => (
+        <button
+          key={option.value}
+          role="radio"
+          aria-checked={option.value === props.selected}
+          onClick={() => props.onSelect(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  ),
+}));
+vi.mock("../../state/session", () => ({
+  readEnvironmentScope: () => true,
+  useEnvironmentsWithScope: () => new Set(["local"]),
+}));
+vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: Children }));
+vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
+  useSettingsEnvironmentMenu: () => ({
+    title: "Filter",
+    icon: "line.3.horizontal.decrease",
+    items: [],
+  }),
+}));
+vi.mock("./settings-environment-filter", () => ({
+  useSettingsEnvironmentFilter: () => ({
+    selectedTargets: mocks.targets,
+    projectGroups: [],
+    selectedProjectKey: null,
+  }),
+}));
+vi.mock("./useSettingsWriter", () => ({ useSettingsWriter: () => mocks.writeSettings }));
+/* oxlint-enable deva/no-mock-soup-in-tests */
+
+import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
+import { SettingsTemplatesRouteScreen } from "./SettingsTemplatesRouteScreen";
 
 const localEnvId = "local" as EnvironmentId;
 const remoteEnvId = "remote" as EnvironmentId;
@@ -81,11 +213,12 @@ describe("SettingsTemplatesRouteScreen logic", () => {
     expect(formatTemplateCompactBudget(minimalBudget)).toMatch(/^~[\d,]+ tok$/);
   });
 
-  it("exposes all 6 providers in the native suppression enforcement matrix", () => {
+  it("exposes all 7 providers in the native suppression enforcement matrix", () => {
     expect(PROVIDER_SUPPRESSION_ORDER).toEqual([
       "claudeAgent",
       "codex",
       "pi",
+      "deepseekHarness",
       "opencode",
       "antigravity",
       "acpRegistry",
@@ -518,4 +651,208 @@ it("round trips naming through clones, edits, and preview and checks length limi
     const invalid = { ...draft, [field]: "x".repeat(max + 1) };
     expect(validateCustomTemplateDraft(invalid, new Set()).ok).toBe(false);
   }
+});
+
+describe("SettingsTemplatesRouteScreen field labels", () => {
+  let root: Root;
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    root = createRoot(container);
+    mocks.writeSettings.mockReset();
+    mocks.writeSettings.mockResolvedValue(undefined);
+    mocks.targets = [
+      makeSettingsTarget(localEnvId, {
+        ...DEFAULT_SERVER_SETTINGS,
+        mcpServers: { github: { enabled: true } },
+      } as unknown as ServerSettings),
+    ];
+    act(() => root.render(<SettingsTemplatesRouteScreen />));
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+  });
+
+  const texts = () =>
+    [...container.querySelectorAll("span, button")].map((node) => node.textContent ?? "");
+  const named = (name: string) => {
+    const node = container.querySelector(`[aria-label="${name}"]`);
+    if (node === null) throw new Error(`No control named ${name}. Found: ${texts().join(" | ")}`);
+    return node as HTMLInputElement;
+  };
+  const button = (label: string) => {
+    const node = [...container.querySelectorAll("button")].find(
+      (candidate) =>
+        candidate.textContent === label || candidate.getAttribute("aria-label") === label,
+    );
+    if (node === undefined) throw new Error(`No button ${label}. Found: ${texts().join(" | ")}`);
+    return node;
+  };
+  const type = (name: string, value: string) => {
+    const input = named(name);
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    act(() => {
+      setter?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+
+  it("names the allowed MCP servers, native provider switches and child spawning in the editor", () => {
+    act(() => button("New custom template").click());
+
+    expect(texts()).toEqual(
+      expect.arrayContaining(["Allowed MCP servers", "Skills", "Child template spawning"]),
+    );
+    expect(named("Suppress native provider MCP servers").checked).toBe(true);
+    expect(named("Include native provider skills").checked).toBe(false);
+    expect(named("github").checked).toBe(false);
+    named("Additional allowed MCP servers");
+    named("Allowed skill names (comma-separated)");
+    named("Allowed skill tags (comma-separated)");
+    expect(button("Attenuated only").getAttribute("aria-checked")).toBe("true");
+    button("All templates");
+    button("Explicit template list");
+  });
+
+  it("saves the same values under the new labels", async () => {
+    act(() => button("New custom template").click());
+    type("Name", "Reviewer");
+    act(() => named("Include native provider skills").click());
+    act(() => named("Suppress native provider MCP servers").click());
+    act(() => named("github").click());
+    type("Additional allowed MCP servers", "playwright");
+    type("Allowed skill names (comma-separated)", "test-t3-app, agent-browser");
+    type("Allowed skill tags (comma-separated)", "ui, review");
+    act(() => button("Explicit template list").click());
+    act(() => button("Coder").click());
+    await act(async () => button("Create template").click());
+
+    expect(mocks.writeSettings).toHaveBeenCalledTimes(1);
+    const [, writes] = mocks.writeSettings.mock.calls[0] as [unknown, Array<{ patch: unknown }>];
+    expect(writes).toEqual([
+      {
+        environmentId: localEnvId,
+        patch: {
+          environmentTemplates: {
+            reviewer: expect.objectContaining({
+              mcpServers: ["github", "playwright"],
+              suppressNativeMcps: false,
+              skills: {
+                allowlist: ["test-t3-app", "agent-browser"],
+                tags: ["ui", "review"],
+                includeNativeSkills: true,
+              },
+              allowChildTemplates: ["coder"],
+            }),
+          },
+        },
+      },
+    ]);
+  });
+
+  it.each([
+    { option: "Attenuated only", saved: "attenuated" },
+    { option: "All templates", saved: "all" },
+  ])("saves allowChildTemplates $saved from the $option option", async ({ option, saved }) => {
+    act(() => button("New custom template").click());
+    type("Name", "Wide");
+    act(() => button(option).click());
+    await act(async () => button("Create template").click());
+
+    const [, writes] = mocks.writeSettings.mock.calls[0] as [unknown, Array<{ patch: unknown }>];
+    expect(writes).toEqual([
+      {
+        environmentId: localEnvId,
+        patch: {
+          environmentTemplates: { wide: expect.objectContaining({ allowChildTemplates: saved }) },
+        },
+      },
+    ]);
+  });
+
+  it("uses the editor names in the template details", () => {
+    const row = [...container.querySelectorAll("button")].find((candidate) =>
+      candidate.getAttribute("aria-label")?.startsWith("Coder, Allowlist, "),
+    );
+    if (row === undefined) throw new Error("The Coder preset row is missing.");
+    act(() => row.click());
+    expect(texts()).toEqual(
+      expect.arrayContaining([
+        "Allowed MCP servers",
+        "Native provider MCP servers: Suppressed where supported",
+        "Native provider skills: Suppressed where supported",
+        "Allowed skill names: None",
+        "Child template spawning",
+        "Attenuated only (same or narrower)",
+      ]),
+    );
+    expect(texts().some((text) => text.startsWith("Allowed skill tags: "))).toBe(true);
+  });
+});
+
+describe("SettingsSwitchRow accessible names", () => {
+  let root: Root;
+  let container: HTMLDivElement;
+  const onValueChange = vi.fn();
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    root = createRoot(container);
+    onValueChange.mockReset();
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+  });
+
+  const renderRow = (props: { value: boolean | null; accessibilityLabel?: string }) =>
+    act(() =>
+      root.render(
+        <SettingsSwitchRow
+          label="Local merge guard"
+          value={props.value}
+          onValueChange={onValueChange}
+          accessibilityLabel={props.accessibilityLabel}
+        />,
+      ),
+    );
+  const switchControl = () => container.querySelector<HTMLInputElement>('[role="switch"]')!;
+  const mixedButton = () => container.querySelector<HTMLButtonElement>('button[role="button"]')!;
+
+  it("names the switch by its label when the caller passes no name", () => {
+    renderRow({ value: true });
+
+    expect(switchControl().getAttribute("aria-label")).toBe("Local merge guard");
+  });
+
+  it("names the switch by the passed name and keeps the visible label", () => {
+    renderRow({ value: true, accessibilityLabel: "Enable Local merge guard now" });
+
+    expect(switchControl().getAttribute("aria-label")).toBe("Enable Local merge guard now");
+    expect(container.textContent).toBe("Local merge guard");
+    act(() => switchControl().click());
+    expect(onValueChange).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("keeps both names of the mixed action, with or without a passed name", () => {
+    for (const accessibilityLabel of [undefined, "Enable Local merge guard now"]) {
+      renderRow({ value: null, accessibilityLabel });
+
+      expect(mixedButton().getAttribute("aria-label")).toBe(
+        "Set Local merge guard on for selected environments",
+      );
+      expect(container.textContent).toContain("Mixed · Set on");
+      act(() => mixedButton().click());
+      expect(mixedButton().getAttribute("aria-label")).toBe(
+        "Set Local merge guard off for selected environments",
+      );
+      expect(container.textContent).toContain("Mixed · Set off");
+      expect(container.textContent).toContain("Local merge guard");
+      act(() => root.render(null));
+    }
+  });
 });

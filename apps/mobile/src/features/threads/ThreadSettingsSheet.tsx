@@ -240,6 +240,7 @@ function ProviderHeader(props: {
 
 function OptionMenu(props: {
   readonly label: string;
+  readonly accessibilityName?: string;
   readonly value: string | undefined;
   readonly choices: ReadonlyArray<{
     id: string;
@@ -250,12 +251,15 @@ function OptionMenu(props: {
     onPress: () => void;
   }>;
   readonly isLast?: boolean;
+  readonly wrapText?: boolean;
 }) {
   return (
     <Menu
       accessible
       accessibilityRole="button"
-      accessibilityLabel={[props.label, props.value].filter(Boolean).join(", ")}
+      accessibilityLabel={[props.accessibilityName ?? props.label, props.value]
+        .filter(Boolean)
+        .join(", ")}
       actions={props.choices.map((item) => ({
         id: item.id,
         title: item.label,
@@ -277,11 +281,20 @@ function OptionMenu(props: {
           !props.isLast && "border-b border-border-subtle",
         )}
       >
-        <Text className="shrink text-base text-foreground" numberOfLines={1}>
+        <Text
+          className={cn(
+            "text-base text-foreground",
+            props.wrapText ? "max-w-[50%] shrink-0" : "shrink",
+          )}
+          numberOfLines={props.wrapText ? undefined : 1}
+        >
           {props.label}
         </Text>
         <View className="grow" />
-        <Text className="shrink text-[15px] text-foreground-muted" numberOfLines={1}>
+        <Text
+          className={cn("shrink text-[15px] text-foreground-muted", props.wrapText && "text-right")}
+          numberOfLines={props.wrapText ? undefined : 1}
+        >
           {props.value}
         </Text>
         <SymbolView
@@ -1001,7 +1014,8 @@ function ThreadSettingsOptionsItem(props: {
         <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
           <OptionMenu
             isLast
-            label={gt({ context: "agent permission mode setting" })`Runtime`}
+            wrapText
+            label={gt`Permissions`}
             value={(() => {
               const label = session.runtimeModeChoices.find(
                 (choice) => choice.mode === session.runtimeMode,
@@ -1039,6 +1053,7 @@ function ThreadSettingsOptionsItem(props: {
         <OptionMenu
           isLast={session.onResetTemplateToDefault === undefined}
           label={gt({ context: "environment template picker label" })`Template`}
+          accessibilityName={gt`Environment template`}
           value={`${session.activeTemplate.name} · ${activeTemplateCompactBudget}`}
           choices={session.availableTemplates.map((template) => {
             const estimate = estimateTemplateStartupBudget({

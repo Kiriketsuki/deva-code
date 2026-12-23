@@ -16,6 +16,8 @@ const { Children, mocks } = vi.hoisted(() => {
     branchNaming: { onChange: (_patch: ServerSettingsPatch) => {} },
     updateSettings: vi.fn(),
     setKillSwitch: vi.fn(),
+    setPresence: vi.fn(),
+    presenceCommand: { permissionAtom: () => ({ permission: "set presence" }) },
     navigate: vi.fn(),
     alert: vi.fn(),
     targets: [] as ReturnType<typeof environment>[],
@@ -79,7 +81,9 @@ vi.mock("../../state/session", () => ({
         .filter((environmentId) => !mocks.readOnly.has(environmentId)),
     ),
 }));
-vi.mock("../../state/server", () => ({ serverEnvironment: { updateSettings: {} } }));
+vi.mock("../../state/server", () => ({
+  serverEnvironment: { updateSettings: {}, setHumanPresence: mocks.presenceCommand },
+}));
 vi.mock("../../state/threadGovernance", () => ({
   threadGovernanceEnvironment: { setKillSwitch: mocks.killSwitchCommand },
 }));
@@ -87,7 +91,11 @@ vi.mock("../../state/workspace", () => ({ useWorkspaceEnvironments: () => [] }))
 vi.mock("../../state/environments", () => ({ useEnvironments: () => ({ environments: [] }) }));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: unknown) =>
-    command === mocks.killSwitchCommand ? mocks.setKillSwitch : mocks.updateSettings,
+    command === mocks.killSwitchCommand
+      ? mocks.setKillSwitch
+      : command === mocks.presenceCommand
+        ? mocks.setPresence
+        : mocks.updateSettings,
 }));
 vi.mock("../threads/thread-settings-options", () => ({
   RUNTIME_MODE_CHOICES: [],
@@ -289,6 +297,7 @@ vi.mock("./settings-environment-filter", () => ({
 
 import { SettingsGovernanceRouteScreen } from "./SettingsGovernanceRouteScreen";
 import {
+  SettingsEnvironmentMaintenanceRouteScreen,
   SettingsThreadsRouteScreen,
   SettingsWorktreesRouteScreen,
 } from "./SettingsServerControlsRouteScreen";
@@ -312,6 +321,15 @@ function environment(environmentId: string, label: string) {
   };
 }
 
+function presenceEnvironment() {
+  const local = environment("local", "Local");
+  Object.assign(local.serverConfig.environment.capabilities, { humanPresence: true });
+  Object.assign(local.serverConfig, {
+    humanPresence: { mode: "auto", status: "present", autoAwayMinutes: 5 },
+  });
+  return local;
+}
+
 let root: Root;
 let container: HTMLDivElement;
 
@@ -329,6 +347,8 @@ beforeEach(() => {
   mocks.updateSettings.mockReset();
   mocks.updateSettings.mockResolvedValue(AsyncResult.success(undefined));
   mocks.setKillSwitch.mockReset();
+  mocks.setPresence.mockReset();
+  mocks.setPresence.mockResolvedValue(AsyncResult.success(undefined));
   mocks.setKillSwitch.mockResolvedValue(AsyncResult.success(undefined));
 });
 
@@ -337,6 +357,50 @@ afterEach(() => {
 });
 
 describe("SettingsServerControlsRouteScreen", () => {
+  it("titles the submodule choices Submodules", () => {
+    act(() => root.render(<SettingsWorktreesRouteScreen />));
+
+    const titles = [...container.querySelectorAll("section")].map((node) => node.dataset.title);
+    expect(titles).toContain("Submodules");
+    expect(titles).not.toContain("Worktree submodules");
+  });
+
+  it("saves none when Skip is chosen under Submodules", async () => {
+    act(() => root.render(<SettingsWorktreesRouteScreen />));
+
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Skip"]')!.click(),
+    );
+
+    expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "local",
+      input: { patch: { worktreeSubmodules: "none" } },
+    });
+  });
+
+  it("titles the presence choices Presence mode and keeps the Auto-away after row", () => {
+    mocks.targets = [presenceEnvironment()];
+    act(() => root.render(<SettingsEnvironmentMaintenanceRouteScreen />));
+
+    const section = container.querySelector<HTMLElement>("section[data-title='Presence mode']");
+    expect(section).not.toBeNull();
+    expect(container.querySelector("section[data-title='Presence']")).toBeNull();
+    expect(section!.textContent).toContain("Auto-away after");
+  });
+
+  it("saves away when Away is chosen under Presence mode", async () => {
+    mocks.targets = [presenceEnvironment()];
+    act(() => root.render(<SettingsEnvironmentMaintenanceRouteScreen />));
+
+    const section = container.querySelector<HTMLElement>("section[data-title='Presence mode']")!;
+    await act(async () => section.querySelector<HTMLButtonElement>('[aria-label="Away"]')!.click());
+
+    expect(mocks.setPresence).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "local",
+      input: { mode: "away" },
+    });
+  });
+
   it("links thread settings to the routing screen", () => {
     act(() => root.render(<SettingsThreadsRouteScreen />));
     expect(container.querySelector('[data-target="SettingsRouting"]')?.textContent).toBe(
