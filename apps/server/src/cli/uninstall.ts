@@ -107,8 +107,8 @@ const ownsLauncher = Effect.fn("cli.uninstall.owns_launcher")(function* (
 
 /**
  * Launchers recorded in `runtime/launchers` by the install scripts and `deva install` that still
- * point into this home's runtime/versions. npx can run a different version than the installed
- * one, so the launcher this process started from does not always name them.
+ * point into this home's runtime/versions. The running version can differ from the installed one,
+ * so the launcher this process started from does not always name them.
  */
 export const findRecordedLaunchers = Effect.fn("cli.uninstall.find_recorded_launchers")(function* (
   versionsDir: string,
@@ -272,7 +272,7 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
     yield* Console.log(`Nothing to remove: deva is not installed for ${input.baseDir}.`);
     if (!(yield* HostProcess.IsExecutable)) {
       yield* Console.log(
-        "  This deva runs from a Node script, so it was installed by npm or built from source. Remove it the same way (`npm uninstall -g deva`, or delete the checkout).",
+        "  This deva runs from a Node script, so it was built from source. Delete the checkout to remove it.",
       );
     }
     yield* logLeftService(plan);
