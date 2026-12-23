@@ -26,9 +26,9 @@ it.each([1])("blocks legacy launcher protocol %i with exact recovery steps", (la
   expect(reason).toMatch(new RegExp(`\\b${SERVICE_LAUNCHER_PROTOCOL}\\b`));
   expect(reason).toContain("https://github.com/Kiriketsuki/deva-code/releases");
   expect(reason).toContain(`v9.8.7`);
-  expect(reason).toContain("~/.local/bin/t3 service install");
+  expect(reason).toContain("~/.local/bin/deva service install");
   expect(reason).toContain("deva --version");
-  expect(reason).toContain("which -a t3");
+  expect(reason).toContain("which -a deva");
 });
 
 // regression: #34502 every installed launcher was protocol 3, so protocol 4 blocked every remote update

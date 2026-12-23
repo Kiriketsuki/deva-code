@@ -158,16 +158,19 @@ it("opens the next menu item's tooltip when the menu moves focus to it", async (
 it("keeps a held side popup in place when its trigger moves as the pointer enters the popup", async () => {
   await using screen = await render(
     <SharedTooltipProvider>
-      <div className="group flex w-64 justify-end p-2">
+      <div className="tooltip-row flex w-64 justify-end p-2">
         {/* Like a sidebar row whose hover actions push its badge aside, then hide when the row loses hover.
             The badge moves less than half its width, so the pointer stays on it and off the popup. */}
+        {/* A style element, because Tailwind makes no CSS for a class that only a test uses when an
+            earlier test file loaded the style sheet. */}
+        <style>{".tooltip-row:hover button { margin-right: 2rem; }"}</style>
         <SharedTooltipTrigger
           label="Linked pull request"
           side="right"
           align="start"
           sideOffset={0}
           holdPositionOnExit
-          render={<button type="button" className="w-24 group-hover:mr-8" />}
+          render={<button type="button" className="w-24" />}
         >
           Badge
         </SharedTooltipTrigger>

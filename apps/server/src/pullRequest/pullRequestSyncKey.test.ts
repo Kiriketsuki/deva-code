@@ -1,4 +1,4 @@
-import { ProjectId, SourceControlProviderKind, type RepositoryIdentity } from "@deva/contracts";
+import { ProjectId } from "@deva/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { pullRequestSyncKey } from "./pullRequestSyncKey.ts";

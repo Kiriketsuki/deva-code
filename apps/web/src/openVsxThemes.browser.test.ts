@@ -92,9 +92,7 @@ describe("Open VSX themes", () => {
 });
 
 it("explains a failed search", async () => {
-  using _fetch = vi
-    .spyOn(window, "fetch")
-    .mockResolvedValue(new Response(null, { status: 503 }));
+  using _fetch = vi.spyOn(window, "fetch").mockResolvedValue(new Response(null, { status: 503 }));
 
   const failure = await searchOpenVsxThemes("dark").catch((cause: unknown) => cause);
 

@@ -4,22 +4,28 @@ import * as Layer from "effect/Layer";
 
 import * as ProviderAdapterRegistry from "../src/orchestration-v2/ProviderAdapterRegistry.ts";
 
-const FRAMED_BODY =
-  /(<deva_envelope id="([^"]+)">\n[^<]*<\/deva_envelope>\n<deva_body id="\2">\n)([\s\S]*?)\n<\/deva_body>/g;
-const TRAILING_ENVELOPE = /\n<deva_envelope id="[^"]+">\n[^<]*<\/deva_envelope>$/;
+// The two forms that `formatTurnMessageWithEnvelope` writes. A slash command keeps offset 0, so its
+// envelope follows it.
+const ENVELOPE = String.raw`<deva_envelope id="([^"]+)">\n[^<]*</deva_envelope>`;
+const FRAMED_BODY = new RegExp(
+  String.raw`(${ENVELOPE}\n<deva_body id="\2">\n)([\s\S]*?)\n</deva_body>`,
+  "g",
+);
+const TRAILING_ENVELOPE = new RegExp(String.raw`\n${ENVELOPE}$`);
 
-/** The text a turn carried before the server added its provenance envelope. */
-export const messageBody = (text: string): string =>
-  text.replace(FRAMED_BODY, "$3").replace(TRAILING_ENVELOPE, "");
+/** The text of a turn without its provenance envelope. Throws when the text has no envelope. */
+export function withoutTurnEnvelope(text: string): string {
+  const body = text.replace(FRAMED_BODY, "$3").replace(TRAILING_ENVELOPE, "");
+  if (body === text) {
+    throw new Error(`Expected a turn message with a deva_envelope, got: ${text.slice(0, 200)}`);
+  }
+  return body;
+}
 
-type FramedTurn = Pick<
-  ProviderAdapter.ProviderAdapterTurnInput,
-  "message" | "inlineContextLength"
->;
+type FramedTurn = Pick<ProviderAdapter.ProviderAdapterTurnInput, "message" | "inlineContextLength">;
 
-function withoutEnvelope<Turn extends FramedTurn>(turn: Turn): Turn {
-  const text = messageBody(turn.message.text);
-  if (text === turn.message.text) return turn;
+function unframed<Turn extends FramedTurn>(turn: Turn): Turn {
+  const text = withoutTurnEnvelope(turn.message.text);
   const { inlineContextLength, ...rest } = turn;
   // A leading envelope counts as inline context. One after a handoff does not.
   const leading = [...turn.message.text.matchAll(FRAMED_BODY)].find(({ index }) => index === 0);
@@ -33,7 +39,7 @@ function withoutEnvelope<Turn extends FramedTurn>(turn: Turn): Turn {
 
 /**
  * Recordings hold prompts without the envelope, whose id and presence line change on each run.
- * `EnvelopePromptFraming.test.ts` covers the envelope itself.
+ * `ProviderTurnStart.story.ts` proves that the provider gets the envelope.
  */
 export const layerWithoutTurnEnvelopes = <E, R>(
   registryLayer: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2, E, R>,
@@ -50,8 +56,8 @@ export const layerWithoutTurnEnvelopes = <E, R>(
               adapter.openSession(input).pipe(
                 Effect.map((session) => ({
                   ...session,
-                  startTurn: (turn) => session.startTurn(withoutEnvelope(turn)),
-                  steerTurn: (turn) => session.steerTurn(withoutEnvelope(turn)),
+                  startTurn: (turn) => session.startTurn(unframed(turn)),
+                  steerTurn: (turn) => session.steerTurn(unframed(turn)),
                 })),
               ),
           })),

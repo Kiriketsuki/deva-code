@@ -312,19 +312,23 @@ it.layer(NodeServices.layer)("t3 update launcher", (it) => {
       const root = yield* fs.makeTempDirectoryScoped();
       const baseDir = path.join(root, "home");
       const runtimeDir = path.join(baseDir, "runtime");
-      const launcher = path.join(root, "custom bin", "t3.cmd");
-      const launchedAs = path.join(runtimeDir, "versions", "1.0.0", "t3.exe");
-      const targetEntryPath = path.join(runtimeDir, "versions", "2.0.0", "t3.exe");
+      const launcher = path.join(root, "custom bin", "deva.cmd");
+      const launchedAs = path.join(runtimeDir, "versions", "1.0.0", "deva.exe");
+      const targetEntryPath = path.join(runtimeDir, "versions", "2.0.0", "deva.exe");
       yield* fs.makeDirectory(runtimeDir, { recursive: true });
       yield* fs.makeDirectory(path.dirname(launcher), { recursive: true });
       yield* fs.writeFileString(launcher, `@echo off\r\n"${launchedAs}" %*`);
       yield* fs.writeFileString(path.join(runtimeDir, "launchers"), `${launcher}\r\n`);
       // The shim on PATH runs the same runtime and moves with it.
-      const onPath = path.join(root, "path bin", "t3.cmd");
+      const onPath = path.join(root, "path bin", "deva.cmd");
       yield* fs.makeDirectory(path.dirname(onPath), { recursive: true });
       yield* fs.writeFileString(onPath, `@echo off\r\n"${launchedAs}" %*`);
+      // T3 Code on the same machine has its own shim.
+      const t3Shim = path.join(root, "path bin", "t3.cmd");
+      const t3Contents = `@echo off\r\n"${path.join(root, ".t3/runtime/versions/1.0.0/t3.exe")}" %*`;
+      yield* fs.writeFileString(t3Shim, t3Contents);
       // An edited shim is the user's own wrapper.
-      const wrapper = path.join(root, "wrapper bin", "t3.cmd");
+      const wrapper = path.join(root, "wrapper bin", "deva.cmd");
       const wrapped = `@echo off\r\nset T3_FLAG=1\r\n"${launchedAs}" %*`;
       yield* fs.makeDirectory(path.dirname(wrapper), { recursive: true });
       yield* fs.writeFileString(wrapper, wrapped);
@@ -340,6 +344,7 @@ it.layer(NodeServices.layer)("t3 update launcher", (it) => {
         assert.equal(yield* fs.readFileString(shim), `@echo off\r\n"${targetEntryPath}" %*`);
       }
       assert.equal(yield* fs.readFileString(wrapper), wrapped);
+      assert.equal(yield* fs.readFileString(t3Shim), t3Contents);
     }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "win32")),
   );
 
@@ -355,9 +360,9 @@ it.layer(NodeServices.layer)("t3 update launcher", (it) => {
         const physicalVersions = path.join(physicalHome, "runtime", "versions");
         yield* fs.makeDirectory(physicalVersions, { recursive: true });
         yield* fs.symlink(physicalHome, linkedHome);
-        const launchedAs = path.join(physicalVersions, "1.0.0", "t3.exe");
-        const targetEntryPath = path.join(linkedHome, "runtime", "versions", "2.0.0", "t3.exe");
-        const shim = path.join(root, "bin", "t3.cmd");
+        const launchedAs = path.join(physicalVersions, "1.0.0", "deva.exe");
+        const targetEntryPath = path.join(linkedHome, "runtime", "versions", "2.0.0", "deva.exe");
+        const shim = path.join(root, "bin", "deva.cmd");
         yield* fs.makeDirectory(path.dirname(shim), { recursive: true });
         yield* fs.writeFileString(shim, `@echo off\r\n"${launchedAs}" %*`);
 
@@ -383,11 +388,11 @@ it.layer(NodeServices.layer)("t3 update launcher", (it) => {
         const linkedHome = path.join(root, "linked");
         const physicalVersions = path.join(physicalHome, "runtime", "versions");
         yield* fs.makeDirectory(path.join(physicalVersions, "1.0.0"), { recursive: true });
-        yield* fs.writeFileString(path.join(physicalVersions, "1.0.0", "t3.exe"), "");
+        yield* fs.writeFileString(path.join(physicalVersions, "1.0.0", "deva.exe"), "");
         yield* fs.symlink(physicalHome, linkedHome);
-        const launchedAs = path.join(linkedHome, "runtime", "versions", "1.0.0", "t3.exe");
-        const targetEntryPath = path.join(physicalVersions, "2.0.0", "t3.exe");
-        const shim = path.join(root, "bin", "t3.cmd");
+        const launchedAs = path.join(linkedHome, "runtime", "versions", "1.0.0", "deva.exe");
+        const targetEntryPath = path.join(physicalVersions, "2.0.0", "deva.exe");
+        const shim = path.join(root, "bin", "deva.cmd");
         yield* fs.makeDirectory(path.dirname(shim), { recursive: true });
         yield* fs.writeFileString(shim, `@echo off\r\n"${launchedAs}" %*`);
 
@@ -486,7 +491,7 @@ it.layer(NodeServices.layer)("t3 update launcher", (it) => {
     { name: "no launcher records", recorded: undefined },
     { name: "an empty launcher record", recorded: "" },
     { name: "whole launcher records", recorded: "/opt/t3\n" },
-    { name: "Windows launcher records", recorded: "C:\\t3.cmd\r\n" },
+    { name: "Windows launcher records", recorded: "C:\\deva.cmd\r\n" },
     // An interrupted append cut this record short.
     { name: "an unterminated launcher record", recorded: "/opt/t" },
     // Another process's append is cut short after t3 update reads the records.

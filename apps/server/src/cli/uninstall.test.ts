@@ -101,23 +101,29 @@ it.layer(layerTest)("t3 uninstall command", (it) => {
   );
 
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-    "removes a pre-recording install's command when run through npx",
+    "removes a pre-recording install's command when run through npx, and keeps T3 Code",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-uninstall-cli-test-" });
-        const baseDir = path.join(home, ".t3");
-        const entry = (version: string) => path.join(baseDir, "runtime/versions", version, "t3");
+        const baseDir = path.join(home, ".deva-code");
+        const entry = (version: string) => path.join(baseDir, "runtime/versions", version, "deva");
         const installed = entry("0.1.0");
         for (const executable of [installed, entry(packageJson.version)]) {
           yield* fs.makeDirectory(path.dirname(executable), { recursive: true });
           yield* fs.writeFileString(executable, "", { mode: 0o755 });
         }
         const binDir = path.join(home, ".local/bin");
-        const launcher = path.join(binDir, "t3");
+        const launcher = path.join(binDir, "deva");
         yield* fs.makeDirectory(binDir, { recursive: true });
         yield* fs.symlink(installed, launcher);
+        // T3 Code can be installed on the same machine, in its own home.
+        const t3Entry = path.join(home, ".t3/runtime/versions/0.1.0/t3");
+        const t3Launcher = path.join(binDir, "t3");
+        yield* fs.makeDirectory(path.dirname(t3Entry), { recursive: true });
+        yield* fs.writeFileString(t3Entry, "", { mode: 0o755 });
+        yield* fs.symlink(t3Entry, t3Launcher);
         const bootServiceLayer = BootService.layer({
           baseDir,
           logsDir: path.join(baseDir, "userdata", "logs"),
@@ -149,6 +155,8 @@ it.layer(layerTest)("t3 uninstall command", (it) => {
         assert.isFalse(yield* fs.exists(path.join(baseDir, "runtime")));
         assert.isFalse(yield* fs.exists(path.join(baseDir, "userdata")));
         assert.isFalse(yield* fs.readLink(launcher).pipe(Effect.isSuccess));
+        assert.equal(yield* fs.readLink(t3Launcher), t3Entry);
+        assert.isTrue(yield* fs.exists(t3Entry));
       }),
   );
 });
@@ -197,7 +205,7 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
 
       // On Windows, only the shim exactly as written is ours; a user's wrapper stays.
       const shimDir = path.join(root, "win-bin");
-      const shim = path.join(shimDir, "t3.cmd");
+      const shim = path.join(shimDir, "deva.cmd");
       yield* fs.makeDirectory(shimDir);
       const windowsOwner = (contents: string) =>
         fs

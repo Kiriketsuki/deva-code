@@ -2,7 +2,7 @@ import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react-native";
 import { useMemo, useState } from "react";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -32,7 +32,11 @@ function WorkspaceViews(props: WorkspaceOverviewProps & { readonly look: MobileL
   const summary = useMemo(() => summarizeWorkspace(props.sections), [props.sections]);
   const digests = useAtomValue(pendingDigestsAtom);
   if (summary.count === 0)
-    return digests.length ? <UpdateDigest updates={[]} onOpen={props.onOpen} /> : null;
+    return digests.length ? (
+      <View className="android:px-5">
+        <UpdateDigest updates={[]} onOpen={props.onOpen} />
+      </View>
+    ) : null;
   return (
     <View className={props.compact ? "px-3" : "px-5"}>
       {(map || props.look === "proof") && digests.length ? (
@@ -113,25 +117,28 @@ function WorkspaceViews(props: WorkspaceOverviewProps & { readonly look: MobileL
             </View>
           </Pressable>
         </View>
-        <Pressable
-          className="min-h-11 min-w-11 flex-row items-center justify-center gap-1 active:opacity-70"
-          accessibilityRole="button"
-          accessibilityLabel={gt`New thread`}
-          onPress={props.onCreate}
-        >
-          <View className="min-h-9 flex-row items-center justify-center gap-1.5 rounded-lg bg-prominent-action px-2.5 py-1.5">
-            <SymbolView
-              name="plus"
-              size={15}
-              tintColorClassName="accent-prominent-action-foreground"
-            />
-            {!props.compact ? (
-              <Text textRole="label" className="font-t3-medium text-prominent-action-foreground">
-                {gt`New thread`}
-              </Text>
-            ) : null}
-          </View>
-        </Pressable>
+        {/* The Android bottom bar, rail and floating tabs hold the New thread button. */}
+        {Platform.OS === "android" ? null : (
+          <Pressable
+            className="min-h-11 min-w-11 flex-row items-center justify-center gap-1 active:opacity-70"
+            accessibilityRole="button"
+            accessibilityLabel={gt`New thread`}
+            onPress={props.onCreate}
+          >
+            <View className="min-h-9 flex-row items-center justify-center gap-1.5 rounded-lg bg-prominent-action px-2.5 py-1.5">
+              <SymbolView
+                name="plus"
+                size={15}
+                tintColorClassName="accent-prominent-action-foreground"
+              />
+              {!props.compact ? (
+                <Text textRole="label" className="font-t3-medium text-prominent-action-foreground">
+                  {gt`New thread`}
+                </Text>
+              ) : null}
+            </View>
+          </Pressable>
+        )}
       </View>
       {map ? <Nexus sections={props.sections} onOpen={props.onOpen} /> : null}
       {summary.working > 0 ? (
