@@ -1216,8 +1216,6 @@ const listen = () => server.listen(Number(flag("--port") ?? 0), host, () => {
       assert.notEqual(newPid, stuckPid);
       assert.isFalse(yield* isRunning(stuckPid), "the stuck server was left running");
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-    // The script waits 2 seconds for an answer and 2 seconds for the exit.
-    15_000,
   );
 
   it.live("adopts a running server bound to IPv6 loopback", () =>
