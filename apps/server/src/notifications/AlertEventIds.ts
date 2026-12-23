@@ -41,6 +41,8 @@ const make = Effect.gen(function* () {
     );
     return signer;
   }).pipe(Effect.provideService(Mac.Mac, mac));
+  // Read the key now, so that no alert waits on a file read. A failed read runs again on use.
+  yield* Effect.ignore(loadSigner);
   const idFor = (parts: ReadonlyArray<string | number>) =>
     loadSigner.pipe(
       Effect.flatMap((loaded) => loaded.sign(JSON.stringify(parts))),
