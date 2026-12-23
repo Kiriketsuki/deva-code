@@ -71,7 +71,16 @@ import {
   isRoleSelectionChanged,
   type ConstitutionDraft,
 } from "@deva/client-runtime/state/thread-constitution";
-import { rebaseConstitutionDraft } from "./rebaseConstitutionDraft";
+import {
+  addDroppedPromptEdit,
+  droppedPromptEdit,
+  rebaseConstitutionDraft,
+  type ThreadDroppedPromptEdit,
+} from "./rebaseConstitutionDraft";
+import {
+  ConstitutionConflictAlert,
+  DroppedPromptEditAlerts,
+} from "./ThreadConstitutionDraftAlerts";
 import { ThreadConstitutionPromptSection } from "./ThreadConstitutionPromptSection";
 import { ThreadGovernanceFields } from "./ThreadGovernanceFields";
 import { resolveThreadRoleDescription, ThreadRolePicker } from "./ThreadRolePicker";
@@ -150,6 +159,9 @@ export function ThreadConstitutionDrawer({
   const [reloading, setReloading] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<ThreadConstitutionRevisionConflictError | null>(null);
+  const [droppedPromptEdits, setDroppedPromptEdits] = useState<
+    ReadonlyArray<ThreadDroppedPromptEdit>
+  >([]);
   // The scope and Stakeholder inputs keep their own text. This counter remounts them when
   // something other than typing replaces the draft value.
   const [governanceFieldsEpoch, setGovernanceFieldsEpoch] = useState(0);
@@ -168,6 +180,7 @@ export function ThreadConstitutionDrawer({
     setLoadError(null);
     setSaveError(null);
     setConflict(null);
+    setDroppedPromptEdits([]);
     setLoadedRequestKey(null);
   } else if (cachedConstitution !== null && currentSeedKey !== syncedSeedKey) {
     // A newer revision arrived from a sync, a grant change or a refresh. A field the user edited
@@ -176,8 +189,11 @@ export function ThreadConstitutionDrawer({
     const nextDraft =
       syncedConstitution === null ? nextBase : rebaseConstitutionDraft(syncedBase, nextBase, draft);
     const replaced = buildConstitutionPatch(draft, nextDraft);
+    const dropped =
+      syncedConstitution === null ? null : droppedPromptEdit(syncedBase, nextBase, draft);
     setSyncedConstitution(cachedConstitution);
     setDraft(nextDraft);
+    setDroppedPromptEdits((edits) => addDroppedPromptEdit(edits, threadKey, dropped));
     if ("ownerScope" in replaced || "stakeholders" in replaced) {
       setGovernanceFieldsEpoch((epoch) => epoch + 1);
     }
@@ -188,6 +204,9 @@ export function ThreadConstitutionDrawer({
   const isDirty = syncedConstitution !== null && isConstitutionDraftDirty(serverBase, draft);
   const promptDirty = draft.promptSnapshot !== serverBase.promptSnapshot;
   const roleChanging = isRoleSelectionChanged(serverBase, draft);
+  // A reply can arrive after a thread switch, so its alerts show only on their own thread.
+  const activeConflict = conflict?.threadId === threadId ? conflict : null;
+  const activeDroppedEdits = droppedPromptEdits.filter((edit) => edit.threadKey === threadKey);
 
   const fetchTargetKey = `${threadKey}:${shellRevision ?? "none"}`;
   const loadFallbackError = gt`Could not load the Constitution.`;
@@ -264,9 +283,13 @@ export function ThreadConstitutionDrawer({
       ? resolveThreadRoleDescription(draft.threadRole, m)
       : gt`Custom role ${{ name: customRole.name }}.`;
 
-  const applyServerConstitution = (next: ThreadConstitution) => {
-    setSyncedConstitution(next);
-    setDraft(constitutionDraftFrom(next));
+  const applySavedConstitution = (saved: ThreadConstitution) => {
+    const savedDraft = constitutionDraftFrom(saved);
+    // The seed check may not have run on this revision yet, so this path reports the edit too.
+    const dropped = droppedPromptEdit(serverBase, savedDraft, draft);
+    setDroppedPromptEdits((edits) => addDroppedPromptEdit(edits, threadKey, dropped));
+    setSyncedConstitution(saved);
+    setDraft(savedDraft);
     setConflict(null);
     setSaveError(null);
     setLoadError(null);
@@ -278,11 +301,13 @@ export function ThreadConstitutionDrawer({
     setReloading(true);
     const requestId = ++fetchCounterRef.current;
     const result = await getConstitution({ environmentId, input: { threadId } });
-    if (fetchCounterRef.current !== requestId) return;
     setReloading(false);
+    if (fetchCounterRef.current !== requestId) return;
     setLoadedRequestKey(fetchTargetKey);
     if (result._tag === "Success") {
-      applyServerConstitution(result.value.constitution);
+      // The cache already holds the new revision. The seed check above rebases the draft onto it.
+      setLoadError(null);
+      setSaveError(null);
       return;
     }
     if (!isAtomCommandInterrupted(result)) {
@@ -323,7 +348,7 @@ export function ThreadConstitutionDrawer({
   const handleSave = async () => {
     if (!canEdit || !isDirty || saving || loading) return;
     const saved = await sendUpdate(buildConstitutionPatch(serverBase, draft));
-    if (saved !== null) applyServerConstitution(saved);
+    if (saved !== null) applySavedConstitution(saved);
   };
 
   const handleGrantChange = async (mainMergeGrant: MainMergeGrantInput) => {
@@ -334,6 +359,8 @@ export function ThreadConstitutionDrawer({
   };
 
   const handleSyncDefault = async () => {
+    setSaveError(null);
+    setConflict(null);
     const result = await syncDefault({
       environmentId,
       input: {
@@ -343,16 +370,19 @@ export function ThreadConstitutionDrawer({
     });
     if (result._tag === "Success") {
       // The cache already holds the new revision. The seed check above rebases the draft onto it.
-      setConflict(null);
-      setSaveError(null);
       setLoadError(null);
-      return true;
+      return;
     }
-    if (isAtomCommandInterrupted(result)) return false;
+    if (isAtomCommandInterrupted(result)) return;
     const error = squashAtomCommandFailure(result);
     if (isThreadConstitutionRevisionConflictError(error)) setConflict(error);
     else setSaveError(errorMessage(error, gt`Could not sync the role prompt.`));
-    return false;
+  };
+
+  // The drawer stays mounted after a close, so the banner would outlive the visit.
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) setConflict(null);
+    onOpenChange(nextOpen);
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -397,7 +427,7 @@ export function ThreadConstitutionDrawer({
   const governanceFieldsKey = `${threadKey}:${draft.threadRole}:${governanceFieldsEpoch}`;
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet open={open} onOpenChange={handleOpenChange}>
       <SheetPopup
         side="right"
         size="lg"
@@ -466,33 +496,22 @@ export function ThreadConstitutionDrawer({
                 </Alert>
               ) : null}
 
-              {conflict ? (
-                <Alert variant="warning" size="compact">
-                  <AlertTriangleIcon aria-hidden />
-                  <AlertTitle>
-                    <T>Revision conflict</T>
-                  </AlertTitle>
-                  <AlertDescription>
-                    <T>
-                      This Constitution changed on the server (revision{" "}
-                      <Var>{conflict.actualRevision}</Var> vs your revision{" "}
-                      <Var>{conflict.expectedRevision}</Var>). Reload the latest version before
-                      saving.
-                    </T>
-                  </AlertDescription>
-                  <AlertAction>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={reloading}
-                      onClick={() => void handleReloadLatest()}
-                    >
-                      <RefreshCwIcon aria-hidden />
-                      <T>Reload latest</T>
-                    </Button>
-                  </AlertAction>
-                </Alert>
+              {activeConflict ? (
+                <ConstitutionConflictAlert
+                  behind={(cachedConstitution?.revision ?? -1) < activeConflict.actualRevision}
+                  dirty={isDirty}
+                  reloading={reloading}
+                  onReload={() => void handleReloadLatest()}
+                />
               ) : null}
+
+              <DroppedPromptEditAlerts
+                edits={activeDroppedEdits}
+                settings={settings}
+                onDismiss={(edit) =>
+                  setDroppedPromptEdits((edits) => edits.filter((entry) => entry !== edit))
+                }
+              />
 
               {saveError ? (
                 <Alert variant="error" size="compact">
