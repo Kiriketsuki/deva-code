@@ -249,7 +249,9 @@ export function WorkspaceNativeTabs(props: {
                 key={slot}
                 screenKey={slot}
                 title=""
-                badgeValue={badge && badgeTab === (settings ? "settings" : tab) ? badge.text : undefined}
+                badgeValue={
+                  badge && badgeTab === (settings ? "settings" : tab) ? badge.text : undefined
+                }
                 tabBarItemAccessibilityLabel={[
                   settings ? gt`Settings` : m(WORKSPACE_TAB_LABELS[tab]),
                   badge && badgeTab === (settings ? "settings" : tab) ? badge.label : null,

@@ -37,6 +37,7 @@ export const quotaAlertAtom = Atom.make((get) =>
   quotaAlert(get(priorityQuota.environmentIdsAtom).map((id) => get(quotaNoticeAtom(id)))),
 ).pipe(
   Atom.withEquality(
-    (a, b) => (a === null) === (b === null) && (a?.lowestPct ?? null) === (b?.lowestPct ?? null),
+    (a: ReturnType<typeof quotaAlert>, b: ReturnType<typeof quotaAlert>) =>
+      a?.lowestPct === b?.lowestPct,
   ),
 );

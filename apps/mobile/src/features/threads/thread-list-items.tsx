@@ -2487,7 +2487,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       className="justify-center"
       style={
         (variant === "card" || (phoneDefault && inFolder)) && !replacesProjectIcon
-          ? { height: metrics.titleLineHeight } : undefined
+          ? { height: metrics.titleLineHeight }
+          : undefined
       }
     >
       <View

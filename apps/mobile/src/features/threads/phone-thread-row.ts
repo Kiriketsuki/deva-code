@@ -1,4 +1,7 @@
-import type { ThreadRowActivity, ThreadRowState } from "@deva/client-runtime/state/thread-row-state";
+import type {
+  ThreadRowActivity,
+  ThreadRowState,
+} from "@deva/client-runtime/state/thread-row-state";
 import { msg, part, plural, type Msg, type useGT } from "gt-react-native";
 
 import type { AppSymbolName } from "../../components/ui/AppSymbol";

@@ -160,9 +160,7 @@ function UpdateList(props: {
         >
           <SymbolView
             name={
-              thread.latestRun?.status === "failed"
-                ? "exclamationmark.circle"
-                : "checkmark.circle"
+              thread.latestRun?.status === "failed" ? "exclamationmark.circle" : "checkmark.circle"
             }
             size={16}
             tintColorClassName={

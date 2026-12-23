@@ -65,6 +65,8 @@
   "c73d016420bae71c": "Filter by assignee",
   "b7593803ebac3aeb": "Filter by author",
   "d203713c8ff65b1e": "PRs",
+  "fac8948ca9610db6": "Quota notice",
+  "00785b84ada0e910": ["Low quota, ", ["percent"], "% left"],
   "307416b42698c471": "Issues",
   "9549028c19657d3b": "Workflow",
   "f080d6e3b4b5fd44": ["Remove attachments until there are at most ", ["max"], "."],
@@ -478,6 +480,18 @@
   "4d3e220cd7bdce69": ["Clear all, ", ["label"]],
   "77bd27a6bfdea965": "Marks every thread in this list as read.",
   "cdaab21b8bdf92d7": "Clear all",
+  "bfdff07ddfc73226": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " finished thread"],
+        "other": [["count"], " finished threads"]
+      }
+    ]
+  ],
+  "b7a727923ab03e58": "Hides the updates.",
+  "674ce321f6481be5": "Shows the updates.",
   "d39f4427827563b3": "Load more",
   "e97a2d246812a23c": "Image unavailable",
   "4349281c5fbbf97e": "Couldn't save the reaction",
@@ -13463,6 +13477,7 @@
   "436a67f9af336f99": "Waiting on PR",
   "f6d86e60d4084b09": [["direct"], " direct · ", ["nested"], " nested"],
   "670aeac26ee3750d": [["direct"], " direct"],
+  "6cbe59ca7a47ac22": "Pinned",
   "fdd6a5f1e20d56d1": [
     [
       "count",
@@ -14193,6 +14208,28 @@
   "0d3c18666db35887": ["Group actions for ", ["name"]],
   "f5deed8066f7edd5": "Move to group",
   "56b266bf0bdd0a1c": "Add to group",
+  "6ff85e37dabd8eab": [
+    [
+      "term",
+      "select",
+      {
+        "cr": "Open change requests",
+        "mr": "Open merge requests",
+        "other": "Open pull requests"
+      }
+    ]
+  ],
+  "fb581dbaf544ca9c": [
+    [
+      "term",
+      "select",
+      {
+        "cr": "Open change request",
+        "mr": "Open merge request",
+        "other": "Open pull request"
+      }
+    ]
+  ],
   "f5abe37d221769d7": "New group…",
   "78b96e6088c4cb45": "Remove from group",
   "e94e473de6830d10": "Group",
@@ -14529,6 +14566,16 @@
   ],
   "aee6ee218f9a6d73": "Deselects this thread.",
   "7e2ae05570ad9a39": "Selects this thread.",
+  "707682451f5b83f2": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": [["count"], " child at work"],
+        "other": [["count"], " children at work"]
+      }
+    ]
+  ],
   "2a304a174e21b6dd": "Settle policy",
   "51f99ab2634f317e": "Pins, open child threads, open waits and Needs You cards also keep it open.",
   "083b1f6fc7a2c30b": "Inherit from role",

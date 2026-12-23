@@ -146,7 +146,9 @@ export function quotaNotice(
   };
 }
 /** The Usage badge for all machines: the lowest quota left, or null `lowestPct` when none is known. */
-export function quotaAlert(notices: Iterable<ReturnType<typeof quotaNotice>>) {
+export function quotaAlert(
+  notices: Iterable<ReturnType<typeof quotaNotice>>,
+): { readonly lowestPct: number | null } | null {
   let alert = false;
   let lowestPct: number | null = null;
   for (const notice of notices) {
