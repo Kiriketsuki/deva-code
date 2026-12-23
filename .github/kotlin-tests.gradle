@@ -1,24 +1,29 @@
 // Gradle asks no other repository after a 429, and it takes a jar only from the repository that gave
-// its POM file. A second repository is no help then, so this moves all requests to the mirror.
-def useMirror = { repositories ->
-  if (System.getenv('USE_MAVEN_MIRROR') != 'true') return
-  repositories.withType(MavenArtifactRepository).configureEach { repository ->
-    if (repository.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
-      repository.url = 'https://maven-central.storage-download.googleapis.com/maven2'
-    }
+// its POM file. A second repository is no help then, so the mirror takes the place of Maven Central.
+def mirror = System.getenv('USE_MAVEN_MIRROR') == 'true' ? 'https://maven-central.storage-download.googleapis.com/maven2' : null
+def replaceMavenCentral = { repositories ->
+  if (mirror) repositories.withType(MavenArtifactRepository).configureEach { repository ->
+    if (repository.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) repository.url = mirror
   }
 }
+// The plugin portal redirects to Maven Central for a library, so the mirror goes before it.
+def putMirrorFirst = { repositories ->
+  if (mirror) repositories.maven { url = mirror }
+  replaceMavenCentral(repositories)
+}
 beforeSettings { settings ->
-  useMirror(settings.buildscript.repositories)
-  useMirror(settings.pluginManagement.repositories)
-  useMirror(settings.dependencyResolutionManagement.repositories)
+  putMirrorFirst(settings.buildscript.repositories)
+  putMirrorFirst(settings.pluginManagement.repositories)
+  // Gradle adds the portal itself only when a build names no other repository.
+  if (mirror) settings.pluginManagement.repositories.gradlePluginPortal()
+  replaceMavenCentral(settings.dependencyResolutionManagement.repositories)
 }
 
 // Prints each failed test with its stack trace, and a count for each module. Gradle prints no count
 // when all tests pass.
 allprojects {
-  useMirror(buildscript.repositories)
-  useMirror(repositories)
+  putMirrorFirst(buildscript.repositories)
+  replaceMavenCentral(repositories)
 
   // "<test task>Downloads" gets and builds all that the test task needs, but runs no test.
   tasks.addRule('Pattern: <test task>Downloads') { String name ->
