@@ -14,7 +14,7 @@ const ID_LENGTH = 16;
 
 /**
  * Opaque ids that let a phone match the live alert and the push of one event. An id only says
- * "same event". Never accept it as proof of anything.
+ * "same event". Never accept it as proof of anything. See docs/internals/17_push-data.md.
  */
 export class AlertEventIds extends Context.Service<
   AlertEventIds,
