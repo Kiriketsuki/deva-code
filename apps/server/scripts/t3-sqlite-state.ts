@@ -173,9 +173,7 @@ function normalizeSqliteRow(row: RawSqliteRow): typeof SqliteStateRow.Type {
   );
 }
 
-export const runSqliteState = Effect.fn("runSqliteState")(function* (
-  input: RunSqliteStateInput,
-) {
+export const runSqliteState = Effect.fn("runSqliteState")(function* (input: RunSqliteStateInput) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const baseDir = path.resolve(input.baseDir);

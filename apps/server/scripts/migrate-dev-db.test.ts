@@ -196,9 +196,12 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
       const destDir = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-dest-" });
       const source = yield* createFixtureSource(sourceDir);
 
-      const result = yield* runMigrateDevDb(
-        { baseDir: destDir, source, projects: 5, threadsPerProject: 2 },
-      );
+      const result = yield* runMigrateDevDb({
+        baseDir: destDir,
+        source,
+        projects: 5,
+        threadsPerProject: 2,
+      });
 
       assert.equal(result.databasePath, path.join(destDir, "userdata", "statev2.sqlite"));
       const kept = yield* withDatabase(
@@ -292,9 +295,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
       yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-home-" }),
     );
     const liveHome = path.join(home, name);
-    const live = path.join(liveHome, "userdata", "statev2.sqlite");
-    yield* fs.makeDirectory(path.dirname(live), { recursive: true });
-    yield* fs.rename(yield* createFixtureSource(liveHome), live);
+    const live = yield* createFixtureSource(liveHome);
     // Links that lead to the home, to its data directory, and to the database file.
     const elsewhere = path.join(home, "elsewhere");
     const homeLink = path.join(elsewhere, "home-link");
@@ -320,6 +321,17 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
   const rebuild = (baseDir: string, source: string) =>
     runMigrateDevDb({ baseDir, source, projects: 5, threadsPerProject: 10 }).pipe(Effect.scoped);
 
+  const refusalOf = <A, E, R>(
+    home: string,
+    platform: NodeJS.Platform,
+    change: Effect.Effect<A, E, R>,
+  ) =>
+    change.pipe(
+      Effect.provideService(HostProcess.HomeDirectory, home),
+      Effect.provideService(HostProcess.Platform, platform),
+      Effect.flip,
+    );
+
   it.effect.each(liveHomes)("refuses to change the live database in ~/%s", (name) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -330,11 +342,11 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
       );
       for (const baseDir of baseDirs) {
         const database = path.join(baseDir, "userdata", "statev2.sqlite");
-        for (const change of [rebuild(baseDir, source), dropResumableFamilies(database)]) {
-          const refused = yield* change.pipe(
-            Effect.provideService(HostProcess.HomeDirectory, home),
-            Effect.flip,
-          );
+        const refusals = [
+          yield* refusalOf(home, "linux", rebuild(baseDir, source)),
+          yield* refusalOf(home, "linux", dropResumableFamilies(database)),
+        ];
+        for (const refused of refusals) {
           assert.equal(refused._tag, "MigrateDevDbSharedHomeError", baseDir);
           assert.include(refused.message, liveHome);
         }
@@ -352,12 +364,11 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
         const baseDir = path.join(home, ".Deva-Code");
         const database = path.join(baseDir, "userdata", "statev2.sqlite");
         const source = path.join(liveHome, "userdata", "statev2.sqlite");
-        for (const change of [rebuild(baseDir, source), dropResumableFamilies(database)]) {
-          const refused = yield* change.pipe(
-            Effect.provideService(HostProcess.HomeDirectory, home),
-            Effect.provideService(HostProcess.Platform, platform),
-            Effect.flip,
-          );
+        const refusals = [
+          yield* refusalOf(home, platform, rebuild(baseDir, source)),
+          yield* refusalOf(home, platform, dropResumableFamilies(database)),
+        ];
+        for (const refused of refusals) {
           assert.equal(refused._tag, "MigrateDevDbSharedHomeError");
         }
       }),
