@@ -54,6 +54,22 @@ it("filters scoped pull request refresh events, handles reconnect gaps, and surv
   expect(pullRequestRefreshMatchesList(pr1Mutation, { projectId: p1 })).toBe(true);
   expect(pullRequestRefreshMatchesList(pr1Mutation, { projectId: p2 })).toBe(false);
 
+  // The server names each alias of the repository, such as the name before a rename.
+  const renamed = {
+    ...pr1Mutation,
+    scope: {
+      ...pr1Mutation.scope,
+      repositories: [
+        ...pr1Mutation.scope.repositories,
+        { host: "github.com", repository: "acme/old-web" },
+      ],
+    },
+  };
+  const byOldName = { ...pr1, repository: "acme/old-web" };
+  expect(pullRequestRefreshMatchesRef(renamed, byOldName)).toBe(true);
+  expect(pullRequestRefreshMatchesRef(renamed, { ...byOldName, number: 2 })).toBe(false);
+  expect(pullRequestRefreshMatchesRef(pr1Mutation, byOldName)).toBe(false);
+
   // Two checkouts (p1, p2) sharing github.com/acme/web: both lists refresh on mutation and pushed turn,
   // while an unrelated third project p3 is excluded.
   const p3 = ProjectId.make("project-3");
