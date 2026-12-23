@@ -117,6 +117,50 @@ function hasHorizontalOverflow(element: HTMLElement) {
   return element.scrollWidth > element.clientWidth;
 }
 
+const REQUEST_URL_PREFIX =
+  "https://github.com/acme-platform-engineering/constitution-drawer-regression-fixtures/pull/";
+
+function makePendingApproval(id: string, prUrl: string): GovernanceMergeApproval {
+  return {
+    id,
+    threadId: ThreadId.make("thread-orch"),
+    prUrl,
+    headSha: "0123456789abcdef",
+    baseRef: "feature/26-integration",
+    cappingOwnerThreadIds: [THREAD_ID],
+    ownerDecisions: {},
+    status: "pending",
+    decidedByActor: null,
+    decisionNote: null,
+    createdAt: IsoDateTime.make("2026-12-19T00:00:00.000Z"),
+    decidedAt: null,
+  };
+}
+
+function createOwnerWithRequests(
+  approvals: ReadonlyArray<GovernanceMergeApproval>,
+  decisions: Array<unknown>,
+) {
+  return createConstitutionHarness({
+    canEdit: true,
+    initial: makeConstitution({
+      threadRole: "owner",
+      promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner,
+    }),
+    governance: {
+      [WS_METHODS.governanceApprovalsList]: () => Effect.succeed({ approvals }),
+      [WS_METHODS.governanceApprovalsDecide]: (input: never) =>
+        Effect.sync(() => {
+          decisions.push(input);
+          const decided = approvals.find(
+            (approval) => approval.id === (input as { approvalId: string }).approvalId,
+          );
+          return { approval: { ...decided!, status: "approved" as const } };
+        }),
+    },
+  });
+}
+
 describe("Thread constitution UI", () => {
   it("keeps a cleared policy revision and preserves edits until a conflict is reloaded", async () => {
     const target = { kind: "thread" as const, threadId: THREAD_ID };
@@ -769,6 +813,65 @@ describe("Thread constitution UI", () => {
     const scrollArea = requireElement('[data-slot="scroll-area-viewport"]');
     await expect.poll(() => hasHorizontalOverflow(summary)).toBe(false);
     await expect.poll(() => hasHorizontalOverflow(scrollArea)).toBe(false);
+  });
+
+  it("tells two long merge requests apart at 390 px", async () => {
+    const first = `${REQUEST_URL_PREFIX}1842`;
+    const second = `${REQUEST_URL_PREFIX}2957`;
+    const decisions: Array<unknown> = [];
+    using env = await createOwnerWithRequests(
+      [makePendingApproval("approval-1842", first), makePendingApproval("approval-2957", second)],
+      decisions,
+    );
+    await using _screen = await renderDrawer(env);
+    await using _viewport = await narrowViewport();
+
+    const panel = page.getByRole("region", { name: "Main merges" });
+    await panel.getByRole("button", { name: "Merge requests", exact: true }).click();
+    const firstRow = panel.getByRole("group", { name: `#1842 ${first}`, exact: true });
+    const secondRow = panel.getByRole("group", { name: `#2957 ${second}`, exact: true });
+    await expect.element(firstRow.getByText("#1842", { exact: true })).toBeVisible();
+    await expect.element(secondRow.getByText("#2957", { exact: true })).toBeVisible();
+
+    const urls = [firstRow, secondRow].map((row) => {
+      const url = row.element().querySelector<HTMLElement>("[data-approval-detail]");
+      if (url === null) throw new Error("Missing request URL");
+      return url;
+    });
+    expect(urls.map((url) => url.textContent)).toEqual([first, second]);
+    for (const url of urls) await expect.poll(() => hasHorizontalOverflow(url)).toBe(false);
+    const scrollArea = panel.element().closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
+    if (scrollArea === null) throw new Error("Missing drawer scroll area");
+    await expect.poll(() => hasHorizontalOverflow(scrollArea)).toBe(false);
+
+    panel.getByRole("button", { name: "Merge requests", exact: true }).element().focus();
+    const reached = new Set<Element | null>();
+    for (let press = 0; press < 8; press += 1) {
+      await userEvent.tab();
+      reached.add(document.activeElement);
+    }
+    expect(urls.every((url) => reached.has(url))).toBe(true);
+
+    await secondRow.getByRole("button", { name: "Approve" }).click();
+    await expect
+      .poll(() => decisions)
+      .toEqual([{ approvalId: "approval-2957", decision: "approved" }]);
+  });
+
+  it("names a merge request with no number by its whole URL", async () => {
+    const url = `${REQUEST_URL_PREFIX}new/a-branch-name-without-a-pull-request-number`;
+    using env = await createOwnerWithRequests([makePendingApproval("approval-new", url)], []);
+    await using _screen = await renderDrawer(env);
+    await using _viewport = await narrowViewport();
+
+    const panel = page.getByRole("region", { name: "Main merges" });
+    await panel.getByRole("button", { name: "Merge requests", exact: true }).click();
+    const row = panel.getByRole("group", { name: url, exact: true });
+    await expect.element(row).toBeVisible();
+    expect(row.element().textContent).not.toContain("#");
+    const text = row.element().querySelector<HTMLElement>("[data-approval-detail]");
+    expect(text?.textContent).toBe(url);
+    await expect.poll(() => (text ? hasHorizontalOverflow(text) : true)).toBe(false);
   });
 
   it("flags a changed default and syncs it after a diff preview", async () => {
