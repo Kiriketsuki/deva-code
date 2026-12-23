@@ -326,6 +326,8 @@ export type ClaudeCapabilitiesProbe = {
   readonly effortCapSources?: ReadonlyArray<ClaudeEffortCapSource>;
   /** `ANTHROPIC_BASE_URL` in Claude Code's merged settings (or the launch --settings one when unavailable), so launch and managed settings rank as the CLI ranks them. */
   readonly settingsBaseUrl?: string;
+  /** Claude Code can report its merged settings but did not in time, unlike an older CLI that rejects. */
+  readonly settingsTimedOut?: true;
 };
 
 function claudeEffectiveBaseUrl(settings: { readonly effective?: unknown } | undefined) {
@@ -668,6 +670,10 @@ const probeClaudeCapabilities = (
             : undefined;
         const settings =
           settingsResult && Result.isSuccess(settingsResult) ? settingsResult.success : undefined;
+        const settingsTimedOut =
+          settingsResult !== undefined &&
+          Result.isFailure(settingsResult) &&
+          Cause.isTimeoutError(settingsResult.failure);
         const effortCapSources = parseClaudeEffortCapSources(settings);
         // Without the CLI's merged settings, the launch endpoint still outranks user files and env.
         const settingsBaseUrl = settings ? claudeEffectiveBaseUrl(settings) : launchBaseUrl;
@@ -691,6 +697,7 @@ const probeClaudeCapabilities = (
           ...(usage ? { usage, usageCheckedAt } : {}),
           ...(effortCapSources ? { effortCapSources } : {}),
           ...(settingsBaseUrl === undefined ? {} : { settingsBaseUrl }),
+          ...(settingsTimedOut ? { settingsTimedOut } : {}),
         } satisfies ClaudeCapabilitiesProbe;
       }).pipe(
         Effect.tap(() =>
@@ -930,13 +937,15 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     capabilities.settingsBaseUrl ??
     (yield* readClaudeSettingsEnv(claudeSettings, cwd, resolvedEnvironment)).ANTHROPIC_BASE_URL ??
     resolvedEnvironment.ANTHROPIC_BASE_URL;
+  // The files read here miss some of the CLI's sources, so finding nothing in them proves nothing.
+  const endpointRead = baseUrl !== undefined || !capabilities.settingsTimedOut;
   const customApiEndpoint = customClaudeApiEndpointHost(baseUrl) !== undefined;
   const endpoint = customApiEndpoint ? URL.parse(baseUrl?.trim() ?? "")?.origin : undefined;
   if (!customApiEndpoint && claudeAuthStatus(capabilities) === "unauthenticated") {
     const path = yield* Path.Path;
     const configDir = (yield* makeClaudeEnvironment(claudeSettings, resolvedEnvironment))
       .CLAUDE_CONFIG_DIR;
-    return buildServerProvider({
+    const signedOut = buildServerProvider({
       presentation: CLAUDE_PRESENTATION,
       enabled: claudeSettings.enabled,
       checkedAt,
@@ -955,6 +964,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
             : claudeSignedOutMessage({ configDir, cwd: path.resolve(cwd ?? ".") }),
       },
     });
+    return { ...signedOut, endpointRead };
   }
 
   // A proxy's ANTHROPIC_AUTH_TOKEN reads as an API key; the endpoint is what the token is for.
@@ -1013,8 +1023,8 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   // then all of them, including those already configured as custom models. First-party
   // Anthropic has no gateway cache, so its list is complete.
   return customApiEndpoint && !hasNonCatalogModels
-    ? { ...provider, modelsIncomplete: true }
-    : provider;
+    ? { ...provider, endpointRead, modelsIncomplete: true }
+    : { ...provider, endpointRead };
 });
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);

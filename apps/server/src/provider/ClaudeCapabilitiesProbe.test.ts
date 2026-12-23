@@ -56,6 +56,7 @@ function makeFakeClaudeCliSource(options: {
   readonly initializeError?: string;
   readonly getSettings?: unknown;
   readonly getSettingsError?: string;
+  readonly getSettingsHangs?: boolean;
   readonly capturePath?: string;
 }): string {
   return [
@@ -87,6 +88,7 @@ function makeFakeClaudeCliSource(options: {
     "    return;",
     "  }",
     '  if (subtype === "get_settings") {',
+    "    if (config.getSettingsHangs) return;",
     "    if (config.getSettingsError) {",
     '      process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: config.getSettingsError } }) + "\\n");',
     "      return;",
@@ -250,5 +252,25 @@ it.effect("keeps the launch --settings endpoint when Claude Code cannot report i
       getSettingsError: "Unsupported control request subtype: get_settings",
     });
     assert.equal(rejected.settingsBaseUrl, "http://127.0.0.1:1");
+    // An older CLI rejects on every check, so this must not keep a removed endpoint forever.
+    assert.strictEqual(rejected.settingsTimedOut, undefined);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("says when Claude Code did not report its settings in time", () =>
+  Effect.gen(function* () {
+    const workspace = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+    const binaryPath = yield* writeFakeClaudeCli(
+      workspace,
+      "claude-settings-hang",
+      makeFakeClaudeCliSource({ getSettingsHangs: true }),
+    );
+    const capabilities = yield* probeClaudeCapabilities(
+      yield* decodeClaudeSettings({ binaryPath }),
+      { PATH: hostPath, HOME: workspace },
+      workspace,
+    ).pipe(Effect.provideService(HostProcess.HomeDirectory, workspace));
+    assert.strictEqual(capabilities.settingsTimedOut, true);
+    assert.strictEqual(capabilities.settingsBaseUrl, undefined);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

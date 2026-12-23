@@ -330,6 +330,7 @@ type TestClaudeCapabilities = {
   readonly apiProvider: string | undefined;
   readonly slashCommands: ReadonlyArray<ServerProviderSlashCommand>;
   readonly models?: ReadonlyArray<ModelInfo>;
+  readonly settingsTimedOut?: true;
 };
 
 function claudeCapabilities(overrides: Partial<TestClaudeCapabilities> = {}) {
@@ -3770,39 +3771,66 @@ it.layer(
       ),
     );
 
+    const hubToken = { tokenSource: "ANTHROPIC_AUTH_TOKEN" };
+    const probeTimeout = () => Effect.fail(new Cause.TimeoutError());
     it.effect.each([
-      { check: "a failed capabilities probe", versionExit: 0, kept: true },
-      { check: "a failed version check", versionExit: 1, kept: true },
-      { check: "a good check with no custom endpoint", versionExit: 0, kept: false },
-    ])("a known endpoint after $check: kept is $kept", ({ versionExit, kept }) =>
+      {
+        check: "a failed capabilities probe",
+        probe: probeTimeout,
+        versionExit: 0,
+        kept: true,
+        auth: "unknown",
+      },
+      {
+        check: "a failed version check",
+        probe: probeTimeout,
+        versionExit: 1,
+        kept: true,
+        auth: "unknown",
+      },
+      {
+        check: "a timed out settings request",
+        probe: claudeCapabilities({ ...hubToken, settingsTimedOut: true }),
+        versionExit: 0,
+        kept: true,
+        auth: "authenticated",
+      },
+      {
+        check: "a good check with no custom endpoint",
+        probe: claudeCapabilities(hubToken),
+        versionExit: 0,
+        kept: false,
+        auth: "authenticated",
+      },
+    ])("a known endpoint after $check: kept is $kept", ({ probe, versionExit, kept, auth }) =>
       Effect.gen(function* () {
         const endpoint = "https://hub.example.test";
+        // An empty home, so the developer's own Claude settings cannot name an endpoint.
+        const homePath = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+        const settings = { ...defaultClaudeSettings, homePath };
         const identity = {
           instanceId: ProviderInstanceId.make("claude-hub"),
           driver: ProviderDriverKind.make("claudeAgent"),
         };
-        const signedIn = claudeCapabilities({ tokenSource: "ANTHROPIC_AUTH_TOKEN" });
         const spawnerExiting = (code: number) =>
           layerMockSpawner(() => ({ stdout: "1.0.0\n", stderr: "", code }));
         const known = {
-          ...(yield* checkClaudeProviderStatus(defaultClaudeSettings, signedIn, {
+          ...(yield* checkClaudeProviderStatus(settings, claudeCapabilities(hubToken), {
             ANTHROPIC_BASE_URL: `${endpoint}/api`,
           }).pipe(Effect.provide(spawnerExiting(0)))),
           ...identity,
         };
         assert.strictEqual(known.auth.endpoint, endpoint);
 
-        const next = yield* checkClaudeProviderStatus(
-          defaultClaudeSettings,
-          kept ? () => Effect.fail(new Cause.TimeoutError()) : signedIn,
-          kept ? { ANTHROPIC_BASE_URL: `${endpoint}/api` } : {},
-        ).pipe(Effect.provide(spawnerExiting(versionExit)));
+        const next = yield* checkClaudeProviderStatus(settings, probe, {}).pipe(
+          Effect.provide(spawnerExiting(versionExit)),
+        );
         const merged = ProviderRegistry.mergeProviderSnapshot(known, { ...next, ...identity });
 
-        assert.strictEqual(merged.auth.endpoint, kept ? endpoint : undefined);
+        assert.deepStrictEqual(merged.auth, kept ? { ...next.auth, endpoint } : next.auth);
         assert.strictEqual(merged.status, next.status);
         assert.strictEqual(merged.message, next.message);
-        if (kept) assert.deepStrictEqual(merged.auth, { status: "unknown", endpoint });
+        assert.strictEqual(merged.auth.status, auth);
       }),
     );
 
