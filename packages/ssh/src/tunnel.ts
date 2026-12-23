@@ -28,7 +28,9 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -89,8 +91,8 @@ const REMOTE_PID_EXIT_WAIT_MS = 2_000;
 const REMOTE_RUNTIME_RECORD_WAIT_SECONDS = 10;
 // Another process can take the picked port before the server binds it.
 const REMOTE_START_ATTEMPTS = 3;
-// The check before a tunnel is used again: one sign-in and a few local commands on the host.
-const REMOTE_CHECK_SERVER_TIMEOUT_MS = 20_000;
+// The check before the app uses a tunnel again: one round trip and a few local commands on the host.
+const REMOTE_CHECK_SERVER_TIMEOUT_MS = 10_000;
 // The desktop update wait runs under the home lock. Its last poll and the
 // adoption after it each add a reuse probe, and the poll adds one sleep.
 const REMOTE_UPDATE_WAIT_MS =
@@ -145,6 +147,8 @@ interface SshTunnelEntry {
   readonly httpBaseUrl: string;
   readonly wsBaseUrl: string;
   readonly process: ChildProcessSpawner.ChildProcessHandle;
+  /** False when our server is gone, so another process can answer behind the tunnel. */
+  readonly ownServerHoldsPort: Effect.Effect<boolean, SshReadinessError>;
   readonly scope: Scope.Closeable;
 }
 
@@ -227,6 +231,7 @@ const RemotePairingResult = Schema.Struct({
 });
 
 const RemoteServerCheckResult = Schema.Struct({
+  check: Schema.Number,
   ownServer: Schema.Boolean,
 });
 
@@ -1323,10 +1328,14 @@ fi
 printf '%s\\n' "$PAIRING_RESULT"
 `;
 
-const REMOTE_CHECK_SERVER_SCRIPT = `set -eu
+// `sh -s` runs a command as soon as it is complete, so one session answers many checks. The subshell
+// reads nothing from the session, and an error in it does not end the session.
+const REMOTE_CHECK_SERVER_SCRIPT = `(
 REMOTE_PORT="@@T3_REMOTE_PORT@@"
 @@T3_OWN_SERVER_HOLDS_PORT_SCRIPT@@
-if own_server_holds_port; then printf '{"ownServer":true}\\n'; else printf '{"ownServer":false}\\n'; fi
+if own_server_holds_port; then OWN_SERVER=true; else OWN_SERVER=false; fi
+printf '{"check":@@T3_CHECK@@,"ownServer":%s}\\n' "$OWN_SERVER"
+) </dev/null
 `;
 
 const REMOTE_STOP_SCRIPT = `set -eu
@@ -1473,8 +1482,9 @@ function buildRemotePairingScript(
   });
 }
 
-function buildRemoteCheckServerScript(remotePort: number): string {
+function buildRemoteCheckServerScript(remotePort: number, check: number): string {
   return applyScriptPlaceholders(REMOTE_CHECK_SERVER_SCRIPT, {
+    T3_CHECK: String(check),
     T3_REMOTE_PORT: String(remotePort),
     T3_OWN_SERVER_HOLDS_PORT_SCRIPT: REMOTE_OWN_SERVER_HOLDS_PORT_SCRIPT,
   });
@@ -1577,39 +1587,6 @@ export const launchOrReuseRemoteServer = Effect.fn("ssh/tunnel.launchOrReuseRemo
     };
   },
 );
-
-/** False when another process, also of another account, holds the port of our server. */
-const isOwnServerOnRemotePort = Effect.fn("ssh/tunnel.isOwnServerOnRemotePort")(function* (
-  target: DesktopSshEnvironmentTarget,
-  remotePort: number,
-  input?: SshAuth.SshAuthOptions,
-): Effect.fn.Return<
-  boolean,
-  SshCommandError | SshInvalidTargetError | SshReadinessError,
-  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
-> {
-  const result = yield* runSshCommand(target, {
-    remoteCommandArgs: ["sh", "-s"],
-    stdin: buildRemoteCheckServerScript(remotePort),
-    timeoutMs: REMOTE_CHECK_SERVER_TIMEOUT_MS,
-    ...(input?.authSecret === undefined ? {} : { authSecret: input.authSecret }),
-    ...(input?.batchMode === undefined ? {} : { batchMode: input.batchMode }),
-    ...(input?.interactiveAuth === undefined ? {} : { interactiveAuth: input.interactiveAuth }),
-  });
-  const { ownServer } = yield* decodeRemoteJsonOutput(
-    result.stdout,
-    decodeRemoteServerCheckResult,
-  ).pipe(
-    Effect.mapError(
-      (cause) =>
-        new SshReadinessError({
-          message: "The remote host did not say which process answers behind the SSH tunnel.",
-          cause,
-        }),
-    ),
-  );
-  return ownServer;
-});
 
 export const issueRemotePairingToken = Effect.fn("ssh/tunnel.issueRemotePairingToken")(function* (
   target: DesktopSshEnvironmentTarget,
@@ -1820,6 +1797,48 @@ const waitForTunnelForward = Effect.fn("ssh/tunnel.waitForTunnelForward")(functi
   );
 });
 
+// Holds a session open on stdin. The app sends its checks there, and the exit of ssh means that the
+// tunnel is gone. A mux client would exit at once with -N.
+const TUNNEL_SESSION_COMMAND = "sh -s";
+
+const makeOwnServerCheck = Effect.fn("ssh/tunnel.makeOwnServerCheck")(function* (input: {
+  readonly process: ChildProcessSpawner.ChildProcessHandle;
+  readonly remotePort: number;
+  readonly scope: Scope.Closeable;
+}): Effect.fn.Return<SshTunnelEntry["ownServerHoldsPort"]> {
+  const lines = yield* Queue.unbounded<string>();
+  yield* input.process.stdout.pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.runForEach((line) => Queue.offer(lines, line)),
+    Effect.ignore,
+    Effect.forkIn(input.scope),
+  );
+  let lastCheck = 0;
+  return Effect.gen(function* () {
+    const check = ++lastCheck;
+    const script = buildRemoteCheckServerScript(input.remotePort, check);
+    yield* Stream.make(new TextEncoder().encode(script)).pipe(Stream.run(input.process.stdin));
+    while (true) {
+      // A startup file of the shell can print here too, and an earlier check can answer late.
+      const answer = yield* Queue.take(lines).pipe(
+        Effect.flatMap(decodeRemoteServerCheckResult),
+        Effect.option,
+      );
+      if (Option.isSome(answer) && answer.value.check === check) return answer.value.ownServer;
+    }
+  }).pipe(
+    Effect.timeout(Duration.millis(REMOTE_CHECK_SERVER_TIMEOUT_MS)),
+    Effect.mapError(
+      (cause) =>
+        new SshReadinessError({
+          message: `The remote host did not say which process holds port ${input.remotePort} behind the SSH tunnel.`,
+          cause,
+        }),
+    ),
+  );
+});
+
 const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: {
   readonly key: string;
   readonly resolvedTarget: DesktopSshEnvironmentTarget;
@@ -1880,38 +1899,33 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
     "ServerAliveInterval=15",
     "-o",
     "ServerAliveCountMax=3",
-    "-n",
-    "-N",
+    "-T",
     "-L",
     `${input.localPort}:${remoteForwardTarget}`,
     "--",
     hostSpec,
+    TUNNEL_SESSION_COMMAND,
   ];
   const { controlPath, scope } = input;
   // The master's own GatewayPorts would otherwise decide the bind address.
   const controlMasterForward = `127.0.0.1:${input.localPort}:${remoteForwardTarget}`;
-  const { args, stdin } =
+  const args =
     controlPath === null
-      ? { args: directArgs, stdin: { stream: Stream.empty, endOnDone: true } }
-      : {
-          // A mux client with -N exits once the master takes the forward, so hold a session
-          // open on stdin to keep a process whose exit means the tunnel is gone.
-          args: [
-            ...baseSshArgs(input.resolvedTarget, { batchMode: "yes" }),
-            ...controlMasterArgs(controlPath),
-            "-o",
-            "ExitOnForwardFailure=yes",
-            "-o",
-            "ControlMaster=no",
-            "-T",
-            "-L",
-            controlMasterForward,
-            "--",
-            hostSpec,
-            "sh -c 'exec cat >/dev/null'",
-          ],
-          stdin: "pipe" as const,
-        };
+      ? directArgs
+      : [
+          ...baseSshArgs(input.resolvedTarget, { batchMode: "yes" }),
+          ...controlMasterArgs(controlPath),
+          "-o",
+          "ExitOnForwardFailure=yes",
+          "-o",
+          "ControlMaster=no",
+          "-T",
+          "-L",
+          controlMasterForward,
+          "--",
+          hostSpec,
+          TUNNEL_SESSION_COMMAND,
+        ];
   const sshCommand = yield* resolveSshCommand;
   const tunnelCommand = [sshCommand, ...args];
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -1950,7 +1964,7 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
       ChildProcess.make(sshCommand, args, {
         env: childEnvironment,
         extendEnv: true,
-        stdin,
+        stdin: { stream: "pipe", endOnDone: false },
       }),
     )
     .pipe(
@@ -1986,6 +2000,11 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
     httpBaseUrl: input.httpBaseUrl,
     wsBaseUrl: input.wsBaseUrl,
     process: child,
+    ownServerHoldsPort: yield* makeOwnServerCheck({
+      process: child,
+      remotePort: input.remotePort,
+      scope,
+    }),
     scope,
   };
   // Readiness cancels the exit waiter, but diagnostics must drain until the tunnel closes.
@@ -2498,16 +2517,10 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         sshRunning &&
         !unverifiedTunnels.has(entry) &&
         (yield* (yield* NetService.NetService).hasListenerOnHost(entry.localPort, "127.0.0.1"));
-      // The process that answers can belong to another account if our server is gone. A failed SSH
-      // command proves nothing, so it fails the call and leaves the tunnel open for the next one.
+      // The process that answers can belong to another account if our server is gone. No answer to
+      // the check proves nothing, so it fails this call and leaves the tunnel open for the next one.
       const ownServer =
-        (keepSlowForward || Exit.isSuccess(readinessExit)) &&
-        (yield* runWithSshAuth({
-          key,
-          target: entry.target,
-          operation: (authOptions) =>
-            isOwnServerOnRemotePort(entry.target, entry.remotePort, authOptions),
-        }));
+        (keepSlowForward || Exit.isSuccess(readinessExit)) && (yield* entry.ownServerHoldsPort);
       if (ownServer && keepSlowForward) {
         yield* Effect.logWarning("ssh.environment.tunnel.existing.slow", {
           ...sshTargetLogFields(resolvedTarget),

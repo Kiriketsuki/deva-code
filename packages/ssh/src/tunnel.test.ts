@@ -21,6 +21,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
 import * as Sink from "effect/Sink";
@@ -56,7 +57,12 @@ const makeSuccessfulProcess = (stdout: string) => {
   });
 };
 
-const makeRunningProcess = (onKill: () => void) => {
+/** A tunnel. Its shell session answers each check, after a line from a startup file. */
+const makeRunningProcess = (
+  onKill: () => void,
+  onCheck: () => Effect.Effect<boolean> = () => Effect.succeed(true),
+) => {
+  const output = Effect.runSync(Queue.unbounded<Uint8Array>());
   let finish: ((exitCode: ChildProcessSpawner.ExitCode) => void) | null = null;
   const exitCode = Effect.callback<ChildProcessSpawner.ExitCode>((resume) => {
     finish = (code) => resume(Effect.succeed(code));
@@ -66,7 +72,7 @@ const makeRunningProcess = (onKill: () => void) => {
   });
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(123),
-    stdout: Stream.empty,
+    stdout: Stream.fromQueue(output),
     stderr: Stream.empty,
     all: Stream.empty,
     exitCode,
@@ -77,15 +83,24 @@ const makeRunningProcess = (onKill: () => void) => {
         onKill();
         finish?.(ChildProcessSpawner.ExitCode(143));
       }),
-    stdin: Sink.drain,
+    stdin: Sink.forEach((script: Uint8Array) => {
+      const check = /"check":(\d+)/u.exec(new TextDecoder().decode(script))?.[1];
+      return onCheck().pipe(
+        Effect.flatMap((ownServer) =>
+          Queue.offer(
+            output,
+            new TextEncoder().encode(`loaded nvm default\n{"check":${check},"ownServer":${ownServer}}\n`),
+          ),
+        ),
+      );
+    }),
     getInputFd: () => Sink.drain,
     getOutputFd: () => Stream.empty,
     unref: Effect.succeed(Effect.void),
   });
 };
 
-// The answer of a host whose own server still holds the port, for a launch and for the later check.
-const LAUNCHED = '{"remotePort":3783,"ownServer":true}\n';
+const LAUNCHED = '{"remotePort":3783}\n';
 
 const testHttpClient = HttpClient.make((request) =>
   Effect.succeed(HttpClientResponse.fromWeb(request, new Response("", { status: 200 }))),
@@ -390,7 +405,7 @@ describe("ssh tunnel scripts", () => {
           Effect.map((now) => port === LOCAL_PORT && now >= forwardListensAt),
         );
       const spawner = ChildProcessSpawner.make((command) =>
-        commandArgs(command).includes("-N")
+        commandArgs(command).includes("-L")
           ? Effect.gen(function* () {
               forwardListensAt = (yield* Clock.currentTimeMillis) + SSH_CONNECT_MS;
               yield* Deferred.succeed(tunnelSpawned, undefined);
@@ -479,7 +494,7 @@ describe("ssh tunnel scripts", () => {
       let reservations = 0;
       const forwardPorts: string[] = [];
       const spawner = ChildProcessSpawner.make((command) =>
-        commandArgs(command).includes("-N")
+        commandArgs(command).includes("-L")
           ? Effect.sync(() => {
               const args = commandArgs(command);
               forwardPorts.push(args[args.indexOf("-L") + 1]!);
@@ -548,8 +563,8 @@ describe("ssh tunnel scripts", () => {
         if (resumed) yield* manager.markTunnelsUnverified;
         const reconnect = yield* Effect.forkChild(manager.ensureEnvironment(result.success.target));
         yield* Deferred.await(reconnectProbed);
-        // This ends the probe, but not the time limit of the SSH check after it.
-        yield* TestClock.adjust(Duration.seconds(15));
+        // This ends the probe, but not the time limit of the server check after it.
+        yield* TestClock.adjust(Duration.seconds(6));
         const outcome = yield* Effect.raceFirst(
           Fiber.join(reconnect).pipe(Effect.map((environment) => environment.httpBaseUrl)),
           Deferred.await(forwardReplaced).pipe(Effect.as("replaced the forward")),
@@ -577,7 +592,7 @@ describe("ssh tunnel scripts", () => {
       let staleRequests = 0;
       const spawner = ChildProcessSpawner.make((command) =>
         Effect.sync(() => {
-          if (!commandArgs(command).includes("-N")) return makeSuccessfulProcess(LAUNCHED);
+          if (!commandArgs(command).includes("-L")) return makeSuccessfulProcess(LAUNCHED);
           const first = ++forwards === 1;
           return ChildProcessSpawner.makeHandle({
             pid: ChildProcessSpawner.ProcessId(123),
@@ -649,7 +664,7 @@ describe("ssh tunnel scripts", () => {
               makeSuccessfulProcess(`hostname 127.0.0.1\nuser developer\nport ${configPort}\n`),
             );
           }
-          if (args.includes("-N")) {
+          if (args.includes("-L")) {
             const port = Number(args[args.indexOf("-p") + 1]);
             return Effect.succeed(makeRunningProcess(() => killedPorts.push(port)));
           }
@@ -694,23 +709,23 @@ describe("ssh tunnel scripts", () => {
 
   it.effect("keeps the tunnel and fails when the host does not answer the check", () =>
     Effect.gen(function* () {
-      let hostAnswers = true;
+      const checked = yield* Deferred.make<void>();
+      let hostAnswers = false;
       let forwards = 0;
       let killed = 0;
       const spawner = ChildProcessSpawner.make((command) =>
         Effect.sync(() => {
           const args = commandArgs(command);
           if (args.includes("-G")) return makeSuccessfulProcess("");
-          if (args.includes("-N")) {
-            forwards += 1;
-            return makeRunningProcess(() => (killed += 1));
-          }
-          if (hostAnswers) return makeSuccessfulProcess(LAUNCHED);
-          return {
-            ...makeSuccessfulProcess(""),
-            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
-            stderr: Stream.make(new TextEncoder().encode("Connection timed out\n")),
-          };
+          if (!args.includes("-L")) return makeSuccessfulProcess(LAUNCHED);
+          forwards += 1;
+          return makeRunningProcess(
+            () => (killed += 1),
+            () =>
+              hostAnswers
+                ? Effect.succeed(true)
+                : Deferred.succeed(checked, undefined).pipe(Effect.andThen(Effect.never)),
+          );
         }),
       );
       const layer = Layer.mergeAll(
@@ -726,10 +741,14 @@ describe("ssh tunnel scripts", () => {
         const manager = yield* SshTunnel.SshEnvironmentManager;
         const target = { alias: "devbox", hostname: "devbox", username: null, port: null };
         const first = yield* manager.ensureEnvironment(target);
-        hostAnswers = false;
-        const refused = yield* Effect.result(manager.ensureEnvironment(target));
+        const reconnect = yield* Effect.forkChild(Effect.result(manager.ensureEnvironment(target)));
+        yield* Deferred.await(checked);
+        yield* TestClock.adjust(Duration.seconds(10));
+        const refused = yield* Fiber.join(reconnect);
         assert.isTrue(Result.isFailure(refused));
+        if (Result.isFailure(refused)) assert.instanceOf(refused.failure, SshReadinessError);
         assert.equal(killed, 0);
+
         hostAnswers = true;
         const again = yield* manager.ensureEnvironment(target);
         assert.equal(again.httpBaseUrl, first.httpBaseUrl);
@@ -748,7 +767,7 @@ describe("ssh tunnel scripts", () => {
             makeSuccessfulProcess(`hostname 127.0.0.1\nuser developer\nport 22\n`),
           );
         }
-        if (args.includes("-N")) {
+        if (args.includes("-L")) {
           return Effect.succeed(makeRunningProcess(() => undefined));
         }
         return Effect.succeed(makeSuccessfulProcess(LAUNCHED));
@@ -788,7 +807,7 @@ describe("ssh tunnel scripts", () => {
       const tunnelSpawned = yield* Deferred.make<void>();
       let tunnelKilled = false;
       const spawner = ChildProcessSpawner.make((command) =>
-        commandArgs(command).includes("-N")
+        commandArgs(command).includes("-L")
           ? Deferred.succeed(tunnelSpawned, undefined).pipe(
               Effect.as(
                 makeRunningProcess(() => {
@@ -934,7 +953,7 @@ describe("ssh tunnel scripts", () => {
               }
               return makeSuccessfulProcess("");
             }
-            if (args.includes("-N")) {
+            if (args.includes("-L")) {
               const tunnel = makeRunningProcess(() => undefined);
               if (isTarget && ++tunnels === 1 && stalledStep === "local tunnel") {
                 return {
@@ -952,10 +971,9 @@ describe("ssh tunnel scripts", () => {
               }
               return makeSuccessfulProcess(LAUNCHED);
             }
-            // The disconnect stops the server. The next command is the check of the open tunnel.
-            if (!isTarget || ++stops > 1) return makeSuccessfulProcess(LAUNCHED);
             const stop = makeSuccessfulProcess('{"stopped":true}\n');
-            const pause = stalledStep === "remote server";
+            if (!isTarget) return stop;
+            const pause = ++stops === 1 && stalledStep === "remote server";
             return {
               ...stop,
               exitCode: (pause ? pauseShutdown : Effect.void).pipe(
@@ -1516,12 +1534,26 @@ const listen = () => server.listen(Number(flag("--port") ?? 0), host, () => {
         yield* prepare("an unrelated process");
       let openTunnels = 0;
       const forwards: Array<string> = [];
+      const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const sshWithTunnel = ChildProcessSpawner.make((command) => {
         const args = commandArgs(command);
-        if (!args.includes("-N")) return sshAsLocalShell.spawn(command);
+        if (command._tag !== "StandardCommand" || !args.includes("-L")) {
+          return sshAsLocalShell.spawn(command);
+        }
         openTunnels += 1;
         forwards.push(args[args.indexOf("-L") + 1]!.split(":").at(-1)!);
-        return Effect.succeed(makeRunningProcess(() => (openTunnels -= 1)));
+        // The session of the tunnel is a real shell. No request goes through the forward here.
+        return Effect.addFinalizer(() => Effect.sync(() => (openTunnels -= 1))).pipe(
+          Effect.andThen(
+            realSpawner.spawn(
+              ChildProcess.make("sh", ["-c", args.at(-1)!], {
+                ...command.options,
+                env: { PATH: process.env.PATH ?? "", HOME: home },
+                extendEnv: false,
+              }),
+            ),
+          ),
+        );
       });
       const runner = { nodeScriptPath: fakeServer };
       const layer = Layer.mergeAll(
@@ -1548,12 +1580,13 @@ const listen = () => server.listen(Number(flag("--port") ?? 0), host, () => {
         const first = yield* manager.ensureEnvironment(target, { issuePairingToken: true });
         assert(first.remotePort !== undefined);
         assert.equal(first.pairingToken, "test-credential");
-        const again = yield* manager.ensureEnvironment(target);
-        assert.equal(again.remotePort, first.remotePort);
-        assert.lengthOf(forwards, 1, "a good tunnel was not used again");
+        for (let reconnect = 0; reconnect < 2; reconnect += 1) {
+          const again = yield* manager.ensureEnvironment(target);
+          assert.equal(again.remotePort, first.remotePort);
+          assert.lengthOf(forwards, 1, "a good tunnel was not used again");
+        }
 
         process.kill(yield* recordedPid, "SIGKILL");
-        const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const thief = yield* realSpawner.spawn(
           ChildProcess.make("node", [
             fakeServer,
