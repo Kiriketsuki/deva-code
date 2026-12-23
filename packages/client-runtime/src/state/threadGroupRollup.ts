@@ -1,0 +1,366 @@
+import type { EnvironmentId, ThreadGroup } from "@deva/contracts";
+import { copySorted } from "@deva/shared/Array";
+
+import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
+import { resolveThreadGroupIndex } from "./groupQueues.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
+import type { ThreadCoordinationState } from "./threadCoordination.ts";
+import { threadGroupIcons, threadGroupPullRequestCount } from "./threadGroups.ts";
+import { resolveProjectFolderDot, type ThreadListGroupHeading } from "./threadListLayout.ts";
+import { resolveThreadRowState, threadRowStateInput } from "./threadRowState.ts";
+import { resolveThreadListRowStatus } from "./threadStatus.ts";
+import { buildThreadGroupTree } from "./threadTopology.ts";
+
+type Threads = ReadonlyArray<EnvironmentThreadShell>;
+
+export interface ThreadGroupRollupInput {
+  /** Every thread that the client holds, without a filter, so a parked thread can name a parent. */
+  readonly threads: Threads;
+  /** The rows of the list outside its shelves for parked threads, by section, in list order. */
+  readonly open: ReadonlyArray<Threads>;
+  readonly snoozed: Threads;
+  readonly settled: Threads;
+  readonly coordination: ReadonlyMap<string, ThreadCoordinationState>;
+  readonly openQuestionCounts: ReadonlyMap<string, number>;
+  /** Threads with a message that still waits to reach its machine. */
+  readonly pendingSyncKeys: ReadonlySet<string>;
+  readonly staleEnvironmentIds: ReadonlySet<EnvironmentId>;
+}
+
+export interface ThreadGroupStateCounts {
+  readonly needsYou: number;
+  readonly failed: number;
+  readonly working: number;
+  /** Finished, and not yet seen. */
+  readonly done: number;
+}
+
+export interface ThreadGroupTile extends ThreadGroupStateCounts {
+  /** Null for the tile of the threads with no group. */
+  readonly groupId: string | null;
+  readonly group: ThreadGroup | null;
+  /** The open threads of the group and all its sub-groups. */
+  readonly count: number;
+}
+
+export interface ThreadGroupSection {
+  readonly group: ThreadGroup;
+  /** 1 for a sub-group of the top-level group. */
+  readonly depth: number;
+  readonly ancestorIds: ReadonlyArray<string>;
+  /** The rows of this sub-group alone. */
+  readonly threads: Threads;
+  /** With all levels below. */
+  readonly count: number;
+  readonly heading: ThreadListGroupHeading;
+}
+
+export interface ThreadGroupContent {
+  readonly group: ThreadGroup | null;
+  readonly heading: ThreadListGroupHeading | null;
+  /** The rows of the group itself, before the rows of its sub-groups. */
+  readonly threads: Threads;
+  readonly sections: ReadonlyArray<ThreadGroupSection>;
+  readonly settled: number;
+  readonly snoozed: number;
+}
+
+export interface ThreadGroupRollup {
+  readonly tiles: ReadonlyArray<ThreadGroupTile>;
+  /** False when no open thread has a group. */
+  readonly hasGroups: boolean;
+  /** The rows that ask for the user, in the order of the tiles. */
+  readonly needsYou: Threads;
+  readonly contentByGroupId: ReadonlyMap<string | null, ThreadGroupContent>;
+}
+
+const EMPTY_CONTENT: ThreadGroupContent = Object.freeze({
+  group: null,
+  heading: null,
+  threads: [],
+  sections: [],
+  settled: 0,
+  snoozed: 0,
+});
+
+const keyOf = (thread: EnvironmentThreadShell) =>
+  scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+
+const compareText = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
+
+// Hermes on Android makes a new collator for each `localeCompare` with options, so share one.
+let nameCollator: Intl.Collator | undefined;
+function compareNames(left: string, right: string) {
+  nameCollator ??= new Intl.Collator(undefined, { numeric: true, sensitivity: "accent" });
+  return nameCollator.compare(left, right) || compareText(left, right);
+}
+
+/** The lowest key wins, and a group with a key goes before a group with none. */
+function compareKeys(left: string | null, right: string | null) {
+  if (left === null || right === null) return Number(left === null) - Number(right === null);
+  return compareText(left, right);
+}
+
+function lowestKey(
+  threads: Threads,
+  keyOfThread: (thread: EnvironmentThreadShell) => string | null | undefined,
+) {
+  let lowest: string | null = null;
+  for (const thread of threads) {
+    const key = keyOfThread(thread);
+    if (key != null && (lowest === null || key < lowest)) lowest = key;
+  }
+  return lowest;
+}
+
+function groupBy(threads: Threads, idOf: (thread: EnvironmentThreadShell) => string | null) {
+  const groups = new Map<string | null, EnvironmentThreadShell[]>();
+  for (const thread of threads) {
+    const id = idOf(thread);
+    const members = groups.get(id);
+    if (members) members.push(thread);
+    else groups.set(id, [thread]);
+  }
+  return groups;
+}
+
+/**
+ * One name for each group, also when two machines give it two names. The first name in the
+ * alphabet wins, so neither activity nor the order of the threads can change it. A settled or
+ * archived thread can hold an old name. It speaks only for a group with no other thread.
+ */
+function namedGroups(threads: Threads, rows: Threads): ReadonlyMap<string, ThreadGroup> {
+  const icons = threadGroupIcons(threads);
+  const groups = new Map<string, ThreadGroup>();
+  for (const source of [rows, threads]) {
+    const named = new Set(groups.keys());
+    for (const { group } of source) {
+      if (!group || named.has(group.id)) continue;
+      const known = groups.get(group.id);
+      if (known && compareNames(known.name, group.name) <= 0) continue;
+      const icon = icons.get(group.id) ?? group.icon ?? known?.icon;
+      groups.set(group.id, { id: group.id, name: group.name, ...(icon ? { icon } : {}) });
+    }
+  }
+  return groups;
+}
+
+function headingOf(
+  group: ThreadGroup,
+  depth: number,
+  members: Threads,
+  machines: Threads = members,
+): ThreadListGroupHeading {
+  return {
+    key: `group:active:${group.id}`,
+    group,
+    section: "active",
+    depth,
+    parentGroupId: group.parentGroupId ?? null,
+    count: members.length,
+    partial: false,
+    collapsed: false,
+    active: false,
+    dot: resolveProjectFolderDot(members),
+    pullRequestCount: threadGroupPullRequestCount(members),
+    sharedWakeAt: null,
+    environmentIds: [...new Set(machines.map((thread) => thread.environmentId))].sort(),
+  };
+}
+
+/**
+ * The top-level groups of the phone's Home and the content of the screen behind each one. Both
+ * come from this one computation, so a tile always counts the rows that its screen lists.
+ */
+export function rollUpThreadGroups(input: ThreadGroupRollupInput): ThreadGroupRollup {
+  const { threads } = input;
+  const index = resolveThreadGroupIndex(threads);
+  const groups = namedGroups(threads, index.rows);
+  const pathCache = new Map<string, ReadonlyArray<string>>();
+  // A parent that nothing names cannot have a tile, so the path ends below it.
+  const pathOf = (groupId: string) => {
+    let path = pathCache.get(groupId);
+    if (path === undefined) {
+      const full = index.pathOf(groupId);
+      const unnamed = full.findIndex((id) => !groups.has(id));
+      path = unnamed < 0 ? full : full.slice(0, unnamed);
+      pathCache.set(groupId, path);
+    }
+    return path;
+  };
+  const rootOf = (thread: EnvironmentThreadShell) =>
+    thread.group ? pathOf(thread.group.id).at(-1)! : null;
+
+  const open = input.open.flat();
+  const openByRoot = groupBy(open, rootOf);
+  const openGroupIds = new Set(open.flatMap(({ group }) => (group ? [group.id] : [])));
+  // The tree joins a group to its nearest ancestor with an open thread, so a level between with
+  // only parked threads neither breaks the tree nor shows an empty section.
+  const tree = buildThreadGroupTree(
+    open.flatMap((thread) => {
+      const { group } = thread;
+      if (!group) return [];
+      const parentGroupId = pathOf(group.id)
+        .slice(1)
+        .find((id) => openGroupIds.has(id));
+      return [
+        {
+          thread,
+          groupPinnedAt: thread.groupPinnedAt,
+          pinnedAt: thread.pinnedAt,
+          pinOrderKey: thread.pinOrderKey,
+          group: {
+            id: group.id,
+            name: groups.get(group.id)!.name,
+            ...(parentGroupId ? { parentGroupId } : {}),
+            ...(group.pinned ? { pinned: true } : {}),
+          },
+        },
+      ];
+    }),
+  );
+  const groupOf = (groupId: string): ThreadGroup => {
+    const parentGroupId = index.pathOf(groupId)[1];
+    return {
+      ...groups.get(groupId)!,
+      ...(parentGroupId ? { parentGroupId } : {}),
+      ...(tree.nodesById.get(groupId)?.pinned ? { pinned: true } : {}),
+    };
+  };
+
+  const snoozedByRoot = groupBy(input.snoozed, rootOf);
+  const settledByRoot = groupBy(input.settled, rootOf);
+  const contentByGroupId = new Map<string | null, ThreadGroupContent>();
+  for (const id of new Set([
+    ...openByRoot.keys(),
+    ...snoozedByRoot.keys(),
+    ...settledByRoot.keys(),
+    // A link can name a group whose threads are all archived or on a hidden machine.
+    ...[...groups.keys()].filter((groupId) => pathOf(groupId).length === 1),
+  ])) {
+    const members = openByRoot.get(id) ?? [];
+    const snoozed = snoozedByRoot.get(id) ?? [];
+    const settled = settledByRoot.get(id) ?? [];
+    const parked = { settled: settled.length, snoozed: snoozed.length };
+    if (id === null) {
+      contentByGroupId.set(id, { ...EMPTY_CONTENT, threads: members, ...parked });
+      continue;
+    }
+    const group = groupOf(id);
+    // The level of the top-level group is 0, also when it has no open thread of its own.
+    const lift = openGroupIds.has(id) ? 0 : 1;
+    const sectionIds = tree.rootGroupIds.flatMap((rootId) => {
+      if (pathOf(rootId).at(-1) !== id) return [];
+      const below = tree.nodesById.get(rootId)!.descendantGroupIds;
+      return rootId === id ? below : [rootId, ...below];
+    });
+    contentByGroupId.set(id, {
+      group,
+      heading: headingOf(group, 0, members, [...members, ...snoozed, ...settled]),
+      threads: tree.nodesById.get(id)?.directMembers.map(({ thread }) => thread) ?? [],
+      sections: sectionIds.map((groupId): ThreadGroupSection => {
+        const node = tree.nodesById.get(groupId)!;
+        const section = groupOf(groupId);
+        const depth = node.depth + lift;
+        const all = node.allMembers.map(({ thread }) => thread);
+        return {
+          group: section,
+          depth,
+          ancestorIds: node.ancestorIds,
+          threads: node.directMembers.map(({ thread }) => thread),
+          count: all.length,
+          heading: headingOf(section, depth, all),
+        };
+      }),
+      ...parked,
+    });
+  }
+
+  // A sub-group has a tile only until a thread names its parent. Its open screen then shows the
+  // top-level group, not an empty state.
+  for (const id of groups.keys()) {
+    const content = contentByGroupId.get(pathOf(id).at(-1)!);
+    if (content && !contentByGroupId.has(id)) contentByGroupId.set(id, content);
+  }
+
+  // The order must not follow activity or a late load, so it reads only a pin, an order that the
+  // user set, and the name. The server drops the first two when a thread settles.
+  const rowsByRoot = groupBy(index.rows, rootOf);
+  const tileIds = copySorted(
+    [...openByRoot.keys()]
+      .filter((id) => id !== null)
+      .map((id) => {
+        const rows = rowsByRoot.get(id) ?? [];
+        const pins = rows.filter((thread) => thread.pinnedAt != null);
+        return {
+          id,
+          name: groups.get(id)!.name,
+          pinned: pins.length > 0,
+          key: pins.length
+            ? lowestKey(pins, (thread) => thread.pinOrderKey)
+            : lowestKey(rows, (thread) => thread.activeOrderKey),
+        };
+      }),
+    (left, right) =>
+      Number(right.pinned) - Number(left.pinned) ||
+      compareKeys(left.key, right.key) ||
+      compareNames(left.name.toLowerCase(), right.name.toLowerCase()) ||
+      compareText(left.id, right.id),
+  ).map(({ id }) => id);
+
+  const openKeys = new Set(open.map(keyOf));
+  const stateOf = (thread: EnvironmentThreadShell) => {
+    const key = keyOf(thread);
+    const coordination = input.coordination.get(key);
+    const state = resolveThreadRowState({
+      ...threadRowStateInput({
+        thread,
+        coordination,
+        openQuestionCount: input.openQuestionCounts.get(key) ?? 0,
+        pendingSync: input.pendingSyncKeys.has(key),
+        syncing: input.staleEnvironmentIds.has(thread.environmentId),
+      }),
+      snoozed: false,
+      woke: false,
+    });
+    if (state?.kind === "needs-you") return state.kind;
+    // A child without a row, such as a subagent, can ask only through this row.
+    const status = resolveThreadListRowStatus(thread);
+    const copied = status === "approval" || status === "input" || status === "action";
+    // A failed or limited child needs attention too, but it does not ask.
+    const listedChildAsks = coordination?.activeChildren.some(
+      ({ reason, threadKey }) =>
+        (reason === "approval" || reason === "input" || reason === "action") &&
+        openKeys.has(threadKey),
+    );
+    return copied && !listedChildAsks ? "needs-you" : state?.kind;
+  };
+  const needsYou: EnvironmentThreadShell[] = [];
+  const tiles = [...tileIds, ...(openByRoot.has(null) ? [null] : [])].map(
+    (groupId): ThreadGroupTile => {
+      const members = openByRoot.get(groupId)!;
+      const states = members.map(stateOf);
+      const count = (kind: (typeof states)[number]) =>
+        states.filter((state) => state === kind).length;
+      needsYou.push(...members.filter((_, position) => states[position] === "needs-you"));
+      return {
+        groupId,
+        group: contentByGroupId.get(groupId)?.group ?? null,
+        count: members.length,
+        needsYou: count("needs-you"),
+        failed: count("failed"),
+        working: count("working"),
+        done: count("done"),
+      };
+    },
+  );
+  return { tiles, hasGroups: tileIds.length > 0, needsYou, contentByGroupId };
+}
+
+/** The screen of a group. A group that the client does not know has an empty one. */
+export function threadGroupContent(
+  rollup: ThreadGroupRollup,
+  groupId: string | null,
+): ThreadGroupContent {
+  return rollup.contentByGroupId.get(groupId) ?? EMPTY_CONTENT;
+}

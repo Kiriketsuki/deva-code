@@ -37,6 +37,78 @@ const GROUP_MENU_ACTION_IDS = {
   ungroup: "group:ungroup",
 } as const;
 
+/** The actions of a thread group, for its heading in a list and for its own screen. */
+export function useThreadGroupMenu(heading: ThreadListGroupHeading, canEdit: boolean) {
+  const gt = useGT();
+  const m = useMessages();
+  const navigation = useNavigation();
+  const priorityMenu = useGroupPriorityMenu(heading.group, heading.environmentIds);
+  const menuActions: MenuAction[] = [
+    ...(heading.depth > 0
+      ? [
+          {
+            id: GROUP_MENU_ACTION_IDS.pinSubgroup,
+            title:
+              heading.group.pinned === true
+                ? gt`Unpin sub-group from top`
+                : gt`Pin sub-group to top`,
+            image: heading.group.pinned === true ? "pin.slash" : "pin",
+            attributes: { disabled: !canEdit },
+          } satisfies MenuAction,
+        ]
+      : []),
+    ...priorityMenu.actions,
+    {
+      id: GROUP_MENU_ACTION_IDS.broadcast,
+      title: gt`Broadcast to active children`,
+      image: "megaphone",
+      attributes: { disabled: !canEdit },
+    },
+    {
+      id: GROUP_MENU_ACTION_IDS.edit,
+      title: gt`Edit group`,
+      image: "pencil",
+      attributes: { disabled: !canEdit },
+    },
+    {
+      id: GROUP_MENU_ACTION_IDS.ungroup,
+      title: gt`Ungroup threads`,
+      image: "list.bullet.indent",
+      attributes: { disabled: !canEdit, destructive: true },
+    },
+  ];
+  const select = (id: string) => {
+    if (id === GROUP_MENU_ACTION_IDS.broadcast) {
+      const open = (environmentId: EnvironmentId) =>
+        navigation.navigate("HierarchyBroadcast", {
+          environmentId,
+          root: { kind: "group", groupId: heading.group.id },
+          title: heading.group.name,
+        });
+      const [first, ...others] = heading.environmentIds;
+      if (first && others.length === 0) open(first);
+      else {
+        const configs = appAtomRegistry.get(environmentServerConfigsAtom);
+        void Dialog.choose(
+          gt`Choose a machine`,
+          heading.environmentIds.map((id) => ({
+            text: configs.get(id)?.environment.label ?? id,
+            onPress: () => open(id),
+          })),
+        );
+      }
+      return;
+    }
+    if (id === GROUP_MENU_ACTION_IDS.pinSubgroup) {
+      toggleSubgroupPin(heading.group, m);
+    }
+    if (id.startsWith("group-priority:")) return void priorityMenu.run(id);
+    if (id === GROUP_MENU_ACTION_IDS.edit) navigation.navigate("ThreadGroupEdit", heading.group);
+    if (id === GROUP_MENU_ACTION_IDS.ungroup) ungroupThreadGroup(heading.group, m);
+  };
+  return { actions: menuActions, select };
+}
+
 /** A long press or ⋯ opens the group actions. */
 export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: {
   readonly heading: ThreadListGroupHeading;
@@ -47,7 +119,6 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
   readonly onToggle: (heading: ThreadListGroupHeading) => void;
 }) {
   const gt = useGT();
-  const m = useMessages();
   const { heading } = props;
   const navigation = useNavigation();
   const queueCountLabels = useQueueCountLabels();
@@ -81,72 +152,12 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
   );
   const countLabel = `${heading.count}${heading.partial ? "+" : ""}`;
   const pullRequestLabel = `${heading.pullRequestCount}${heading.partial ? "+" : ""}`;
-  const priorityMenu = useGroupPriorityMenu(heading.group, heading.environmentIds);
-  const menuActions: MenuAction[] = [
-    ...(heading.depth > 0
-      ? [
-          {
-            id: GROUP_MENU_ACTION_IDS.pinSubgroup,
-            title:
-              heading.group.pinned === true
-                ? gt`Unpin sub-group from top`
-                : gt`Pin sub-group to top`,
-            image: heading.group.pinned === true ? "pin.slash" : "pin",
-            attributes: { disabled: !props.canEdit },
-          } satisfies MenuAction,
-        ]
-      : []),
-    ...priorityMenu.actions,
-    {
-      id: GROUP_MENU_ACTION_IDS.broadcast,
-      title: gt`Broadcast to active children`,
-      image: "megaphone",
-      attributes: { disabled: !props.canEdit },
-    },
-    {
-      id: GROUP_MENU_ACTION_IDS.edit,
-      title: gt`Edit group`,
-      image: "pencil",
-      attributes: { disabled: !props.canEdit },
-    },
-    {
-      id: GROUP_MENU_ACTION_IDS.ungroup,
-      title: gt`Ungroup threads`,
-      image: "list.bullet.indent",
-      attributes: { disabled: !props.canEdit, destructive: true },
-    },
-  ];
-  const onMenuAction = ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
-    if (nativeEvent.event === GROUP_MENU_ACTION_IDS.broadcast) {
-      const open = (environmentId: EnvironmentId) =>
-        navigation.navigate("HierarchyBroadcast", {
-          environmentId,
-          root: { kind: "group", groupId: heading.group.id },
-          title: heading.group.name,
-        });
-      const [first, ...others] = heading.environmentIds;
-      if (first && others.length === 0) open(first);
-      else {
-        const configs = appAtomRegistry.get(environmentServerConfigsAtom);
-        void Dialog.choose(
-          gt`Choose a machine`,
-          heading.environmentIds.map((id) => ({
-            text: configs.get(id)?.environment.label ?? id,
-            onPress: () => open(id),
-          })),
-        );
-      }
-      return;
-    }
-    if (nativeEvent.event === GROUP_MENU_ACTION_IDS.pinSubgroup) {
-      toggleSubgroupPin(heading.group, m);
-    }
-    if (nativeEvent.event.startsWith("group-priority:"))
-      return void priorityMenu.run(nativeEvent.event);
-    if (nativeEvent.event === GROUP_MENU_ACTION_IDS.edit)
-      navigation.navigate("ThreadGroupEdit", heading.group);
-    if (nativeEvent.event === GROUP_MENU_ACTION_IDS.ungroup) ungroupThreadGroup(heading.group, m);
-  };
+  const { actions: menuActions, select: selectMenuAction } = useThreadGroupMenu(
+    heading,
+    props.canEdit,
+  );
+  const onMenuAction = ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) =>
+    selectMenuAction(nativeEvent.event);
   const accessibilityLabel = [
     heading.group.name,
     ...(queueCounts.openNeedsYou > 0 ? [queueCountLabels.needsYou(queueCounts.openNeedsYou)] : []),

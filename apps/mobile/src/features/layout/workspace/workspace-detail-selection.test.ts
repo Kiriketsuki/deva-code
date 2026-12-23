@@ -25,6 +25,7 @@ const router = { ...base, ...workspaceDetailRouter(base) };
 const options = {
   routeNames: [
     "Home",
+    "HomeGroup",
     "Thread",
     "ThreadFiles",
     "PullRequest",
@@ -72,6 +73,23 @@ const page = (state: State) => ({
 });
 
 describe("selectWorkspaceDetail", () => {
+  it("keeps the open group screen below the thread, for a row and for a notification", () => {
+    const group = push(home(), "HomeGroup", { groupId: "farm" });
+    const first = select(group, threadA);
+    expect(page(first)).toEqual({ names: ["Home", "HomeGroup", "Thread"], index: 2 });
+    // A second thread, such as one that a notification opens, takes the place of the first.
+    const second = select(first, threadB);
+    expect(page(second)).toEqual({ names: ["Home", "HomeGroup", "Thread"], index: 2 });
+    expect(second.routes[2]?.key).toBe(first.routes[2]?.key);
+    const back = apply(second, StackActions.pop());
+    expect(page(back)).toEqual({ names: ["Home", "HomeGroup"], index: 1 });
+    expect(back.routes[1]).toMatchObject({
+      key: group.routes[1]?.key,
+      params: { groupId: "farm" },
+    });
+    expect(page(apply(back, StackActions.pop()))).toEqual({ names: ["Home"], index: 0 });
+  });
+
   it("swaps the open thread in place instead of pushing another", () => {
     const first = select(home(), threadA);
     const second = select(first, threadB);

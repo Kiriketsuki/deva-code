@@ -1,5 +1,10 @@
-import type { ThreadCoordinationState } from "./threadCoordination.ts";
-import type { ThreadListStatus } from "./threadStatus.ts";
+import { coordinationOwnStatusThread, type ThreadCoordinationState } from "./threadCoordination.ts";
+import {
+  hasUnseenCompletion,
+  resolveThreadListRowStatus,
+  type ThreadListRowStatusInput,
+  type ThreadListStatus,
+} from "./threadStatus.ts";
 
 export interface ThreadRowStateInput {
   /** The thread's own status, without a request or work that a child's shell copied onto it. */
@@ -42,6 +47,27 @@ export function resolveThreadRowState(input: ThreadRowStateInput): ThreadRowStat
   if (status === "waiting") return null;
   if (input.unread) return { kind: "done" };
   return input.woke ? { kind: "woke" } : null;
+}
+
+/** The status input that a list knows for one of its rows. The row and its group tile share it. */
+export function threadRowStateInput(input: {
+  readonly thread: ThreadListRowStatusInput & Parameters<typeof hasUnseenCompletion>[0];
+  readonly coordination: ThreadCoordinationState | null | undefined;
+  readonly openQuestionCount: number;
+  readonly pendingSync: boolean;
+  /** The machine still checks in, so a completion can be old news. */
+  readonly syncing: boolean;
+}): Omit<ThreadRowStateInput, "snoozed" | "woke"> {
+  const { thread, openQuestionCount, pendingSync } = input;
+  const status = resolveThreadListRowStatus(
+    coordinationOwnStatusThread(thread, input.coordination),
+  );
+  return {
+    status,
+    openQuestionCount,
+    pendingSync,
+    unread: status === "ready" && hasUnseenCompletion(thread) && !input.syncing,
+  };
 }
 
 export type ThreadRowActivity =

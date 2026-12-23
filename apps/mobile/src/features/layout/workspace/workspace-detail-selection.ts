@@ -64,7 +64,8 @@ export function setNativelyPoppingWorkspaceRoute(key: string | null) {
 }
 
 /**
- * The root stack after selecting `detail`: Home, then the detail alone. The route already showing
+ * The root stack after selecting `detail`: Home, the open group screen if there is one, then the
+ * detail alone. So Back from a thread returns to the group that listed it. The route already showing
  * it, or else the detail column's current page of the same kind, keeps its key, so the column
  * updates in place instead of pushing.
  */
@@ -75,12 +76,16 @@ function workspaceDetailState<
   const leaving = workspace.findIndex((route) => route.key !== undefined && route.key === popping);
   const live = leaving < 0 ? workspace : workspace.slice(0, leaving);
   const home = live.find((route) => route.name === "Home") ?? { name: "Home" };
-  const page = live.find((route) => route.name !== "Home" && route.name !== "Settings");
+  const group = live.find((route) => route.name === "HomeGroup");
+  const page = live.find(
+    (route) => route.name !== "Home" && route.name !== "Settings" && route !== group,
+  );
   const reused =
     live.findLast((route) => showsDetail(route, detail)) ??
     (page?.name === detail.name ? page : undefined);
   const routes = [
     home,
+    ...(group ? [group] : []),
     reused ? { ...reused, params: detail.params } : { name: detail.name, params: detail.params },
     ...(sheet ? [sheet] : []),
   ];

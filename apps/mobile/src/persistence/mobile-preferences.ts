@@ -131,6 +131,9 @@ const ThreadProject = Schema.Struct({
 });
 const isThreadProject = Schema.is(ThreadProject);
 
+export const HOME_VIEWS = ["groups", "threads", "nexus"] as const;
+export type HomeView = (typeof HOME_VIEWS)[number];
+
 export interface Preferences {
   readonly navigationTabOrder?: readonly string[];
   readonly hiddenNavigationTabs?: readonly string[];
@@ -150,6 +153,8 @@ export interface Preferences {
   readonly darkThemeId?: MobileThemeId;
   readonly themeMode?: MobileThemeMode;
   readonly mobileLook?: MobileLook;
+  /** The view that Home shows. Unset means the default of the workspace look. */
+  readonly homeView?: HomeView;
   readonly androidNavigationStyle?: AndroidNavigationStyle;
   readonly baseFontSize?: number;
   readonly fontId?: MobileFontId;
@@ -276,6 +281,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     darkThemeId?: MobileThemeId;
     themeMode?: MobileThemeMode;
     mobileLook?: MobileLook;
+    homeView?: HomeView;
     androidNavigationStyle?: AndroidNavigationStyle;
     baseFontSize?: number;
     fontId?: MobileFontId;
@@ -397,6 +403,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (isMobileLook(parsed.mobileLook)) {
     preferences.mobileLook = parsed.mobileLook;
   }
+  const homeView = HOME_VIEWS.find((view) => view === parsed.homeView);
+  if (homeView) preferences.homeView = homeView;
   if (parsed.androidNavigationStyle === "one-ui" || parsed.androidNavigationStyle === "material") {
     preferences.androidNavigationStyle = parsed.androidNavigationStyle;
   }

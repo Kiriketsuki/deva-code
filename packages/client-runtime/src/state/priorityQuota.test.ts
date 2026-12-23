@@ -7,6 +7,8 @@ import {
   DEFAULT_SERVER_SETTINGS,
   type FallbackRerouteEvent,
   type ProviderQuotaSnapshot,
+  type ServerProvider,
+  type UsageLimitSourceSnapshots,
 } from "@deva/contracts";
 import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import {
@@ -17,6 +19,7 @@ import {
   quotaAlert,
   quotaNotice,
   newReroutes,
+  providersWithoutCreditPlan,
   priorityFromAction,
 } from "./priorityQuota.ts";
 import { quotaDraft, quotaPatch, quotaSections } from "./quotaEditor.ts";
@@ -175,6 +178,35 @@ describe("priority quota presentation", () => {
         providers: [provider],
         suggestions: [],
       });
+    });
+
+    it("does not alert when every account of its pool has a $0 cap", () => {
+      const provider = {
+        instanceId: from,
+        driver: "claudeAgent",
+        auth: { endpoint: "http://pool.test" },
+      } as unknown as ServerProvider;
+      const pool = (...caps: boolean[]) =>
+        [
+          {
+            origin: "http://pool.test",
+            accounts: caps.map((zeroSpendCap) => ({
+              driver: "claudeAgent",
+              usageLimits: { windows: [], ...(zeroSpendCap ? { zeroSpendCap } : {}) },
+            })),
+          },
+        ] as unknown as UsageLimitSourceSnapshots;
+      // What the server sends for such a pool.
+      const empty = { ...healthy, quotaStatus: "credits_empty" as const, remainingPct: 0 };
+      const notice = (sources: UsageLimitSourceSnapshots) =>
+        quotaNotice(
+          { ...snapshot, providers: [empty] },
+          providersWithoutCreditPlan([provider], sources),
+        );
+      expect(quotaAlert([notice(pool(true, true))])).toBeNull();
+      expect(quotaAlert([notice(pool(true, false))])).toEqual({ lowestPct: 0 });
+      expect(quotaAlert([notice(pool())])).toEqual({ lowestPct: 0 });
+      expect(quotaAlert([notice([])])).toEqual({ lowestPct: 0 });
     });
 
     it("puts the lowest quota of all machines on one badge", () => {

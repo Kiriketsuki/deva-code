@@ -154,6 +154,20 @@ const quiet = samples.find(
     thread.pullRequests?.length === 0 &&
     thread.lastVisitedAt != null,
 )!;
+const failed = {
+  ...quiet,
+  thread: {
+    ...quiet.thread,
+    runtime: {
+      status: "failed" as const,
+      activeRunId: null,
+      providerInstanceId: quiet.thread.providerInstanceId,
+      providerName: null,
+      lastError: "Broken pipe",
+      updatedAt: quiet.thread.updatedAt,
+    },
+  },
+};
 const withPullRequest = samples.find(({ thread }) => thread.pullRequests?.length === 1)!;
 const layoutOf = (stored: Parameters<typeof resolveSidebarRowLayout>[1]) =>
   withoutSidebarRowItem(resolveSidebarRowLayout({}, stored), "terminals");
@@ -404,6 +418,32 @@ describe("the phone row", () => {
     const settled = await row(quiet, slim);
     expect(settled.text).toBe("[project] TITLE 3h");
     expect(settled.name).toContain("Pinned");
+  });
+
+  it("names the status of a settled or snoozed row that shows one", async () => {
+    const slim = { ...phone, variant: "slim" as const };
+    const waitsForApproval = {
+      ...quiet,
+      thread: { ...quiet.thread, hasPendingApprovals: true },
+    };
+    const settled = await row(waitsForApproval, slim);
+    expect(settled.text).toContain("Needs you");
+    expect(settled.name).toContain("Approval");
+    const snoozed = await row(failed, { ...slim, snoozed: true, snoozeWakeLabelText: "in 2h" });
+    expect(snoozed.text).toContain("Failed");
+    expect(snoozed.name).toContain("Failed");
+    expect(snoozed.name).toContain("in 2h");
+    expect((await row(quiet, slim)).name).toContain(`${quiet.thread.title}, 3h`);
+  });
+
+  it("shows a child that needs the user beside the error of its failed parent", async () => {
+    const child = coordination({ status: "child_needs_attention", attentionChildCount: 1 });
+    const { text } = await row(failed, { ...phone, coordination: child });
+    expect(text).toContain("Child needs you · Broken pipe");
+    // Work of a child does not ask for the user, so the error keeps the line for itself.
+    const working = await row(failed, { ...phone, coordination: waitsOnChildren });
+    expect(working.text).toContain("Broken pipe");
+    expect(working.text).not.toContain("children at work");
   });
 
   it("keeps the items of a custom layout, with one status at the right", async () => {

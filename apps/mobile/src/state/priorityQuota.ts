@@ -1,5 +1,6 @@
 import {
   createPriorityQuotaAtoms,
+  providersWithoutCreditPlan,
   quotaAlert,
   quotaNotice,
 } from "@deva/client-runtime/state/priority-quota";
@@ -20,14 +21,10 @@ export const quotaNoticeAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
     const snapshot = get(priorityQuota.snapshotAtom(environmentId));
     if (!snapshot) return null;
-    const providers = get(serverEnvironment.configValueAtom(environmentId))?.providers ?? [];
+    const config = get(serverEnvironment.configValueAtom(environmentId));
     return quotaNotice(
       snapshot,
-      new Set(
-        providers
-          .filter((provider) => provider.usageLimits?.zeroSpendCap === true)
-          .map((provider) => provider.instanceId),
-      ),
+      providersWithoutCreditPlan(config?.providers ?? [], config?.usageLimitSources ?? []),
     );
   }),
 );
