@@ -87,6 +87,8 @@ const REMOTE_PID_EXIT_WAIT_MS = 2_000;
 // The server answers HTTP before it writes server-runtime.json, which is how
 // a launch for another alias finds it.
 const REMOTE_RUNTIME_RECORD_WAIT_SECONDS = 10;
+// Another process can take the picked port before the server binds it.
+const REMOTE_START_ATTEMPTS = 3;
 // The desktop update wait runs under the home lock. Its last poll and the
 // adoption after it each add a reuse probe, and the poll adds one sleep.
 const REMOTE_UPDATE_WAIT_MS =
@@ -97,12 +99,13 @@ const REMOTE_UPDATE_WAIT_MS =
 // last poll adds a reuse probe.
 const REMOTE_OWNER_WAIT_MS =
   REMOTE_READY_TIMEOUT_MS + REMOTE_REUSE_READY_TIMEOUT_MS + SSH_READY_PROBE_TIMEOUT_MS;
-// The lock covers two reuse probes, readiness, migration grace, three server exit waits,
+// The lock covers two reuse probes, readiness, migration grace, the same grace again when another
+// process answers on the port of a migrating server, three server exit waits,
 // the runtime record wait, the update wait and the owner wait. Each probe can overrun
 // its deadline by one request.
 const REMOTE_LAUNCH_LOCK_WAIT_SECONDS = Math.ceil(
   (REMOTE_READY_TIMEOUT_MS +
-    REMOTE_MIGRATION_GRACE_MS +
+    2 * REMOTE_MIGRATION_GRACE_MS +
     2 * REMOTE_REUSE_READY_TIMEOUT_MS +
     3 * REMOTE_PID_EXIT_WAIT_MS +
     REMOTE_RUNTIME_RECORD_WAIT_SECONDS * 1000 +
@@ -115,7 +118,7 @@ const REMOTE_LAUNCH_TIMEOUT_MS =
   REMOTE_LAUNCH_LOCK_WAIT_SECONDS * 1000 +
   REMOTE_UPDATE_WAIT_MS +
   REMOTE_OWNER_WAIT_MS +
-  REMOTE_MIGRATION_GRACE_MS +
+  2 * REMOTE_MIGRATION_GRACE_MS +
   REMOTE_LAUNCH_BASE_TIMEOUT_MS;
 
 export interface RemoteT3RunnerOptions {
@@ -600,8 +603,16 @@ if ! t3_runtime_ready; then
     printf 'The deva %s executable does not run on this host.\\n' "$T3_ARCHIVE_VERSION" >&2; exit 1
   fi
   printf '%s\\n' "$T3_ARCHIVE_VERSION" > "$T3_STAGING/.install-complete"
-  rm -rf "$T3_RUNTIME_DIR"
-  mv "$T3_STAGING" "$T3_RUNTIME_DIR"
+  # install.sh takes no lock, so it can finish this version during the download. A server can run
+  # from that folder already.
+  if t3_runtime_ready; then
+    rm -rf "$T3_STAGING"
+  else
+    rm -rf "$T3_RUNTIME_DIR"
+    mv "$T3_STAGING" "$T3_RUNTIME_DIR"
+    # If install.sh made the folder just now, mv put the staging folder inside it.
+    rm -rf "$T3_RUNTIME_DIR/\${T3_STAGING##*/}"
+  fi
 fi
 if [ -n "\${T3_LOCK:-}" ]; then
   rm -rf "$T3_LOCK"
@@ -914,6 +925,30 @@ try {
 }
 NODE
 }
+# Another process, also of another account, can take a port that this launch picked or recorded, and
+# answer there. The client would then send it a pairing credential. So an answer counts only when
+# the process of our server holds the listener on REMOTE_PORT.
+server_holds_port() {
+  [ -n "$1" ] || return 1
+  if [ -r /proc/net/tcp ]; then
+    OPEN_FILES="$(ls -l "/proc/$1/fd" 2>/dev/null || true)"
+    # Field 8 is the uid of the listener, field 10 is the inode of its socket, and state 0A is LISTEN.
+    for LISTENER in $(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v port=":$(printf '%04X' "$REMOTE_PORT")" '$4 == "0A" && substr($2, length($2) - 4) == port { print $8 ":" $10 }'); do
+      case "$OPEN_FILES" in
+        *"socket:[\${LISTENER#*:}]"*) return 0 ;;
+        *" -> "*) ;;
+        *)
+          # Linux hides the open files of a server that has a capability, or only their targets. No
+          # other account can have a listener with the uid of this one.
+          [ -d "/proc/$1" ] && [ "\${LISTENER%%:*}" = "$(id -u)" ] && return 0
+          ;;
+      esac
+    done
+    return 1
+  fi
+  # macOS
+  PATH="$PATH:/usr/sbin" lsof -nP -a -p "$1" -iTCP:"$REMOTE_PORT" -sTCP:LISTEN -t >/dev/null 2>&1
+}
 # This script ships with the SSH client; older clients do not honor this marker.
 update_remaining() {
   if [ "$T3_ARCHIVE_MODE" = "1" ]; then
@@ -968,7 +1003,8 @@ if [ -n "$DEFAULT_REMOTE_PORT" ] && [ "$REMOTE_MANAGED" = "managed" ] && [ "$DEF
   return 0
 elif [ -n "$DEFAULT_REMOTE_PORT" ]; then
   REMOTE_PORT="$DEFAULT_REMOTE_PORT"
-  if wait_ready "@@T3_REUSE_READY_TIMEOUT_MS@@"; then
+  # An old record can name a PID that another process has now, and a port that another server has.
+  if wait_ready "@@T3_REUSE_READY_TIMEOUT_MS@@" && server_holds_port "$DEFAULT_RUNTIME_PID"; then
     ADOPTED_PID="$DEFAULT_RUNTIME_PID"
     if [ "$REMOTE_MANAGED" = "managed" ]; then
       if managed_server_running "$REMOTE_PID"; then
@@ -1074,10 +1110,11 @@ fi
 if [ -z "$REMOTE_PORT" ] && [ -z "$DEFAULT_RUNTIME_INFO" ]; then
   for SIBLING_DIR in "$DEFAULT_SERVER_HOME"/ssh-launch/*; do
     [ "$SIBLING_DIR" != "$STATE_DIR" ] && [ "$(cat "$SIBLING_DIR/managed" 2>/dev/null || true)" = "managed" ] || continue
-    managed_server_running "$(cat "$SIBLING_DIR/pid" 2>/dev/null || true)" || continue
+    ADOPTED_PID="$(cat "$SIBLING_DIR/pid" 2>/dev/null || true)"
+    managed_server_running "$ADOPTED_PID" || continue
     REMOTE_PORT="$(cat "$SIBLING_DIR/port" 2>/dev/null || true)"
     REMOTE_HOST="127.0.0.1"
-    if [ -n "$REMOTE_PORT" ] && wait_ready "@@T3_REUSE_READY_TIMEOUT_MS@@"; then
+    if [ -n "$REMOTE_PORT" ] && wait_ready "@@T3_REUSE_READY_TIMEOUT_MS@@" && server_holds_port "$ADOPTED_PID"; then
       REMOTE_MANAGED="external"
       rm -f "$PID_FILE"
       printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"
@@ -1131,7 +1168,8 @@ while [ -z "$REMOTE_PORT" ] && ! managed_server_running "$(cat "$PID_FILE" 2>/de
   sleep 1
   OWNER_WAITED=$((OWNER_WAITED + 1))
 done
-if [ -z "$REMOTE_PORT" ]; then
+start_managed_server() {
+  ADOPTED_PID=""
   REMOTE_HOST="127.0.0.1"
   REMOTE_PORT="$(pick_port)" || true
   if [ -z "$REMOTE_PORT" ]; then
@@ -1157,7 +1195,43 @@ if [ -z "$REMOTE_PORT" ]; then
   else
     rm -f "$STATE_DIR/launcher"
   fi
-  if ! wait_for_new_server; then
+}
+parent_pid() {
+  # BusyBox ps has no -p.
+  { ps -o ppid= -p "$1" 2>/dev/null || sed -n 's/^PPid://p' "/proc/$1/status" 2>/dev/null; } | tr -d '[:space:]'
+}
+# A host wrapper can spawn the server instead of replacing itself. The runtime record in this home
+# names the server then.
+managed_server_holds_port() {
+  server_holds_port "$REMOTE_PID" && return 0
+  RECORDED_INFO="$(resolve_default_runtime_port 2>/dev/null || true)"
+  RECORDED_PID="\${RECORDED_INFO%% *}"
+  [ "$RECORDED_PID" != "$REMOTE_PID" ] && pid_ours "$RECORDED_PID" && server_holds_port "$RECORDED_PID"
+}
+new_server_ready() {
+  wait_for_new_server || return 1
+  # Another process can answer while this server still migrates or has already stopped. The sleep
+  # count bounds a host clock that stops.
+  HOLD_WAITED=0
+  until managed_server_holds_port; do
+    server_running "$REMOTE_PID" || return 1
+    if [ "$HOLD_WAITED" -ge @@T3_READY_TIMEOUT_SECONDS@@ ]; then
+      server_migrating && [ "$HOLD_WAITED" -lt @@T3_MIGRATION_GRACE_SECONDS@@ ] || return 1
+    fi
+    sleep 1
+    HOLD_WAITED=$((HOLD_WAITED + 1))
+  done
+}
+if [ -z "$REMOTE_PORT" ]; then
+  START_ATTEMPT=1
+  start_managed_server
+  while ! new_server_ready; do
+    if [ "$START_ATTEMPT" -lt @@T3_START_ATTEMPTS@@ ] && ! server_running "$REMOTE_PID" && grep -Fq EADDRINUSE "$LOG_FILE"; then
+      # Another process took the port after pick_port found it free. pick_port skips it now.
+      START_ATTEMPT=$((START_ATTEMPT + 1))
+      start_managed_server
+      continue
+    fi
     if server_migrating; then
       printf 'The remote T3 server is still upgrading its database. It was left running. Retry the connection later.\\n' >&2
       exit 1
@@ -1172,7 +1246,7 @@ if [ -z "$REMOTE_PORT" ]; then
     wait_for_pid_exit "$REMOTE_PID"
     rm -f "$PID_FILE" "$PORT_FILE" "$MANAGED_FILE"
     exit 1
-  fi
+  done
   # Keep the lock until another alias's launch can find this server, or it
   # would start a second one that loses the home's owner lock.
   RECORD_DEADLINE=$(($(date +%s) + @@T3_RUNTIME_RECORD_WAIT_SECONDS@@))
@@ -1185,7 +1259,7 @@ if [ -z "$REMOTE_PORT" ]; then
     if [ "\${RUNTIME_PORT%% *}" = "$REMOTE_PORT" ] && managed_server_running "$RUNTIME_PID"; then
       RUNTIME_ANCESTOR="$RUNTIME_PID"
       while [ -n "$RUNTIME_ANCESTOR" ] && [ "$RUNTIME_ANCESTOR" != "1" ] && [ "$RUNTIME_ANCESTOR" != "$REMOTE_PID" ]; do
-        RUNTIME_ANCESTOR="$(ps -o ppid= -p "$RUNTIME_ANCESTOR" 2>/dev/null | tr -d '[:space:]')"
+        RUNTIME_ANCESTOR="$(parent_pid "$RUNTIME_ANCESTOR")"
       done
       if [ "$RUNTIME_ANCESTOR" = "$REMOTE_PID" ]; then
         REMOTE_PID="$RUNTIME_PID"
@@ -1196,6 +1270,10 @@ if [ -z "$REMOTE_PORT" ]; then
     sleep 0.1
   done
 fi
+if [ -n "$ADOPTED_PID" ]; then server_holds_port "$ADOPTED_PID"; else managed_server_holds_port; fi || {
+  printf 'Another process answers on port %s of this host, not the Deva Code server of this account. The connection stopped before it sent a credential. Try again.\\n' "$REMOTE_PORT" >&2
+  exit 1
+}
 REMOTE_HOST_FIELD=""
 if [ "$REMOTE_HOST" = "::1" ]; then
   REMOTE_HOST_FIELD='"remoteHost":"::1",'
@@ -1343,6 +1421,8 @@ export function buildRemoteLaunchScript(input?: RemoteT3RunnerOptions): string {
     T3_PID_EXIT_WAIT_TICKS: String(REMOTE_PID_EXIT_WAIT_MS / 100),
     T3_LAUNCH_LOCK_WAIT_SECONDS: String(REMOTE_LAUNCH_LOCK_WAIT_SECONDS),
     T3_RUNTIME_RECORD_WAIT_SECONDS: String(REMOTE_RUNTIME_RECORD_WAIT_SECONDS),
+    T3_MIGRATION_GRACE_SECONDS: String(REMOTE_MIGRATION_GRACE_MS / 1000),
+    T3_START_ATTEMPTS: String(REMOTE_START_ATTEMPTS),
   });
 }
 
@@ -1411,7 +1491,7 @@ export const launchOrReuseRemoteServer = Effect.fn("ssh/tunnel.launchOrReuseRemo
       // The fixed archive budget must cover migration grace for the lock holder and our launch.
       timeoutMs: isNodeScriptRunner(runner)
         ? REMOTE_LAUNCH_TIMEOUT_MS
-        : REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS + 2 * REMOTE_MIGRATION_GRACE_MS,
+        : REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS + 4 * REMOTE_MIGRATION_GRACE_MS,
       ...(input?.authSecret === undefined ? {} : { authSecret: input.authSecret }),
       ...(input?.batchMode === undefined ? {} : { batchMode: input.batchMode }),
       ...(input?.interactiveAuth === undefined ? {} : { interactiveAuth: input.interactiveAuth }),
