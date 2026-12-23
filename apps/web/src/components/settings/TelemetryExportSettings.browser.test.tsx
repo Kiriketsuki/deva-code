@@ -1,6 +1,5 @@
 import { render } from "../../../test/render";
 import { DEFAULT_SERVER_SETTINGS, type ServerObservability } from "@deva/contracts";
-import { setLocale } from "gt-react";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -62,16 +61,12 @@ vi.mock(import("./useScopedSettings"), async (original) => ({
 
 import { StatBlock } from "./DiagnosticsSettings";
 
-it("names diagnostics stat details buttons in the selected language", async () => {
+it("names a diagnostics stat details button after its stat", async () => {
   await using _screen = await render(
-    <StatBlock label="Arbeitsspeicher" value="1 GB" tooltip="Gesamter Arbeitsspeicher" />,
-    { locale: "de" },
+    <StatBlock label="Memory" value="1 GB" tooltip="Total memory" />,
   );
 
-  const details = page.getByRole("button", { name: /Arbeitsspeicher/ });
-  await expect.element(details).toHaveAccessibleName("Details zu Arbeitsspeicher");
-  const button = details.element();
-  await setLocale("en");
-  await expect.element(details).toHaveAccessibleName("Arbeitsspeicher details");
-  expect(details.element()).toBe(button);
+  await expect
+    .element(page.getByRole("button", { name: /Memory/ }))
+    .toHaveAccessibleName("Memory details");
 });

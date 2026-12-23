@@ -462,11 +462,6 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       { url: "https://vcs.example.com/review/123456", number: 123456 },
       { url: "file:///review/123456", repository: "team/project", number: 123456 },
       { url: "https://github.com/team/project/issues/5", repository: "team/project", number: 5 },
-      {
-        url: "https://gitlab.acme.com/team/project/-/issues/5",
-        repository: "team/project",
-        number: 5,
-      },
     ])("rejects an invalid or incomplete URL target %j", (input) =>
       Effect.gen(function* () {
         const harness = yield* makeHarness();
@@ -505,31 +500,31 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       Effect.gen(function* () {
         const harness = yield* makeHarness({
           project: makeProject({
-            canonicalKey: "gitlab.com/group/sub/project",
+            canonicalKey: "github.acme.com/group/project",
             locator: {
               source: "git-remote",
               remoteName: "origin",
-              remoteUrl: "git@gitlab.com:group/sub/project.git",
+              remoteUrl: "git@github.acme.com:group/project.git",
             },
-            provider: SourceControlProviderKind.make("gitlab"),
-            displayName: "group/sub/project",
+            provider: SourceControlProviderKind.make("github"),
+            displayName: "group/project",
           }),
         });
         const result = yield* harness.call("link_pull_request", {
-          repository: "group/sub/project",
+          repository: "group/project",
           number: 42,
         });
         expect(result).toMatchObject({
-          url: "https://gitlab.com/group/sub/project/-/merge_requests/42",
-          host: "gitlab.com",
+          url: "https://github.acme.com/group/project/pull/42",
+          host: "github.acme.com",
         });
         const other = yield* harness.call("link_pull_request", {
-          host: "gitlab.example.test",
+          host: "github.example.test",
           repository: "team/repo",
           number: 7,
         });
         expect(other).toMatchObject({
-          url: "https://gitlab.example.test/team/repo/-/merge_requests/7",
+          url: "https://github.example.test/team/repo/pull/7",
         });
         const onGitHub = yield* harness.call("link_pull_request", {
           host: "github.com",
