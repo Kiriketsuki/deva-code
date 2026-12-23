@@ -337,7 +337,8 @@ describe("a refused Save of the Constitution", () => {
       await expect.element(instructions()).toHaveValue(OTHER_DOC);
       expect(document.body.textContent).not.toContain(EDIT);
 
-      await server.settle();
+      // The page reads the revision that won, before the user returns.
+      await expect.poll(() => server.revision()).toBe(reply === "server error" ? 3 : 4);
       await show(screen, server);
       await expect.element(instructions()).toHaveValue(EDIT);
       await expect.element(text("Unsaved changes")).toBeVisible();
@@ -721,6 +722,22 @@ describe("a refused Save of the Constitution", () => {
     expect(refusedTexts()).toEqual([]);
   });
 
+  it("shows no old failure while the next Save of the edit is on its way", async () => {
+    using server = await createServer();
+    await using screen = await render(app(server));
+    await refuseAfterSwitch(screen, server);
+    await show(screen, server);
+    await expect.element(text(SAVE_FAILED)).toBeVisible();
+    await button("Save").click();
+    await server.writesSent(2);
+    await showOther(screen, server);
+    await show(screen, server);
+    await expectClean(SAVED_DOC);
+    await server.reply("saves", 1);
+    await expect.element(page.getByText("rev 4")).toBeVisible();
+    await expectClean(EDIT);
+  });
+
   it("drops an edit that the user never saved", async () => {
     using server = await createServer();
     await using screen = await render(app(server));
@@ -884,7 +901,10 @@ describe("a Constitution drawer that closes", () => {
   it("takes no key and gives the focus back to the opener", async () => {
     using server = await createServer();
     await using closing = await closeDuringSwitch(server);
+    // The browser takes the focus from an inert field at its next frame.
+    await expect.poll(() => document.activeElement === field()).toBe(false);
     field().focus();
+    expect(document.activeElement).not.toBe(field());
     await userEvent.keyboard("x");
     expect(field().value).toBe(EDIT);
     await closing.reopen();
