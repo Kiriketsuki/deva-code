@@ -193,6 +193,7 @@ describe("watchAntigravityPromptOutcome", () => {
         ]),
         reusable({
           class: "usage_limit",
+          quotaKind: "quota_window_exhausted",
           message: "You have reached your Antigravity quota for this period.",
           code: "RESOURCE_EXHAUSTED",
           retryable: true,
@@ -220,6 +221,7 @@ describe("watchAntigravityPromptOutcome", () => {
           ]),
           reusable({
             class: "usage_limit",
+            quotaKind: "quota_window_exhausted",
             message: "You have reached your Antigravity quota for this period.",
             code: "RESOURCE_EXHAUSTED",
             retryable: true,
@@ -262,6 +264,7 @@ describe("watchAntigravityPromptOutcome", () => {
         ]),
         reusable({
           class: "usage_limit",
+          quotaKind: "quota_window_exhausted",
           message: "Resource has been exhausted (e.g. check quota).",
           code: "RESOURCE_EXHAUSTED",
           retryable: true,
@@ -538,6 +541,7 @@ describe("watchAntigravityPromptOutcome", () => {
         yield* turn([], { stopReason: "refusal" }),
         reusable({
           class: "usage_limit",
+          quotaKind: "quota_window_exhausted",
           message: "You have reached your Antigravity quota for this period.",
           code: "QUOTA_EXHAUSTED",
           retryable: true,

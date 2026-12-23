@@ -211,7 +211,7 @@ describe("Kioku provider native-memory kill switch and context injection", () =>
   });
 
   describe("buildKiokuProviderMemoryPolicies", () => {
-    it("covers all 6 kept providers with expected modes and active states", () => {
+    it("covers every kept provider with expected modes and active states", () => {
       const expectedDrivers = [
         "claudeAgent",
         "codex",
@@ -219,13 +219,13 @@ describe("Kioku provider native-memory kill switch and context injection", () =>
         "opencode",
         "pi",
         "acpRegistry",
+        "deepseekHarness",
       ];
 
       const full = buildKiokuProviderMemoryPolicies({
         kiokuMemoryEnabled: true,
         disableNativeProviderMemory: true,
       });
-      NodeAssert.equal(full.length, 6);
       NodeAssert.deepEqual(
         full.map((entry) => entry.driverKind).toSorted(),
         [...expectedDrivers].toSorted(),
@@ -243,6 +243,7 @@ describe("Kioku provider native-memory kill switch and context injection", () =>
       NodeAssert.equal(byDriver.get("acpRegistry")?.active, true);
       NodeAssert.equal(byDriver.get("antigravity")?.mode, "advisory");
       NodeAssert.equal(byDriver.get("antigravity")?.active, true);
+      NodeAssert.equal(byDriver.get("deepseekHarness")?.mode, "advisory");
 
       const withoutSuppress = new Map(
         buildKiokuProviderMemoryPolicies({

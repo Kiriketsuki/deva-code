@@ -39,6 +39,23 @@ describe("Spec: Provider turn startup", () => {
     },
   );
 
+  // The replay suites remove this envelope, because their recordings do not have it.
+  it.effect("gives the provider the message inside its provenance envelope", () => {
+    const thread = Thread.ref("envelope");
+    return story(
+      Story.when(Thread.create(thread)),
+      Story.when(Thread.send(thread, "Original request")),
+      Story.call(Provider.startTurn, {
+        threadId: thread,
+        promptText:
+          /^<deva_envelope id="([^"]+)">\norigin: human [^<]*\nhuman_presence: [^<]*\n<\/deva_envelope>\n<deva_body id="\1">\nOriginal request\n<\/deva_body>$/,
+      }),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(thread)),
+      Story.runs(thread, ["running"]),
+    );
+  });
+
   it.effect("gives actionable guidance when native resume needs a new message", () => {
     const thread = Thread.ref("resume-unsupported");
     return Story.make({ name: "resume-unsupported" })(

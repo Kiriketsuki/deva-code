@@ -61,6 +61,7 @@ import {
   type OrchestratorV2Scenario,
   type OrchestratorV2ScenarioResult,
 } from "./OrchestratorScenario.ts";
+import { layerWithoutTurnEnvelopes } from "./turnEnvelope.ts";
 import { makeProviderReplayGate, type ProviderReplayGate } from "@deva/provider-testing/replayGate";
 
 export function makeReplayServerConfig(
@@ -271,9 +272,11 @@ export function layerProviderReplay<Transcript extends ProviderReplayTranscript,
   | ProviderSessionManager.ProviderSessionManagerV2,
   Error | MigrationError | PlatformError.PlatformError | SqlError
 > {
-  const layerRegistry = harness.makeProviderAdapterRegistryLayer(
-    scenario.transcript,
-    options.replayGate === undefined ? {} : { replayGate: options.replayGate },
+  const layerRegistry = layerWithoutTurnEnvelopes(
+    harness.makeProviderAdapterRegistryLayer(
+      scenario.transcript,
+      options.replayGate === undefined ? {} : { replayGate: options.replayGate },
+    ),
   );
   return layerWithRegistry(scenario, layerRegistry, options);
 }

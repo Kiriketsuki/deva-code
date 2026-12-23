@@ -62,7 +62,12 @@ describe("PR agent tasks", () => {
       "Resolve this pull request's conflicts with its base branch. First confirm this thread is on the PR's branch; if it isn't, prepare the PR in its own worktree.",
     );
     expect(
-      pullRequestAgentPrompt("conflicts", sourceControlClients.get("gitlab").changeRequest),
+      pullRequestAgentPrompt("conflicts", {
+        shortLabel: "MR",
+        shortLabelWithArticle: "an MR",
+        singular: "merge request",
+        plural: "merge requests",
+      }),
     ).toContain(
       "Resolve this merge request's conflicts with its base branch. First confirm this thread is on the MR's branch; if it isn't, prepare the MR in its own worktree.",
     );

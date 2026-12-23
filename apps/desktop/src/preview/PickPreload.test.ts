@@ -127,10 +127,10 @@ it("switches tools by physical key on a non-Latin layout, but not for punctuatio
   startAnnotation();
 
   window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", code: "KeyE" }));
-  expect(document.documentElement.getAttribute("data-t3code-annotation-tool")).toBe("select");
+  expect(document.documentElement.getAttribute("data-deva-annotation-tool")).toBe("select");
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "в", code: "KeyD" }));
 
-  expect(document.documentElement.getAttribute("data-t3code-annotation-tool")).toBe("draw");
+  expect(document.documentElement.getAttribute("data-deva-annotation-tool")).toBe("draw");
 });
 
 it("keeps only the well-typed fields of what the page reports about an element", async () => {
