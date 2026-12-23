@@ -57,22 +57,28 @@ const makeSuccessfulProcess = (stdout: string) => {
   });
 };
 
+/** True for our own server. "shell ends" leaves ssh and its forward open. */
+type CheckAnswer = boolean | "ssh ends" | "shell ends";
+
 /**
  * A tunnel. Its shell session answers each check. A line from a startup file and a late answer to the
  * check before it, which says the opposite, come first.
  */
 const makeRunningProcess = (
   onKill: () => void,
-  onCheck: () => Effect.Effect<boolean | "ssh ends"> = () => Effect.succeed(true),
+  onCheck: () => Effect.Effect<CheckAnswer> = () => Effect.succeed(true),
 ) => {
   // Like a pipe, this keeps an answer until somebody reads the output.
   const unread: Array<string> = [];
   let answer = (line: string): void => void unread.push(line);
+  let endOutput = (): void => void (outputEnded = true);
+  let outputEnded = false;
   let exited: ChildProcessSpawner.ExitCode | null = null;
   let finish: ((exitCode: ChildProcessSpawner.ExitCode) => void) | null = null;
   const exit = (code: number) => {
     exited = ChildProcessSpawner.ExitCode(code);
     finish?.(exited);
+    endOutput();
   };
   const exitCode = Effect.callback<ChildProcessSpawner.ExitCode>((resume) => {
     if (exited !== null) resume(Effect.succeed(exited));
@@ -87,6 +93,8 @@ const makeRunningProcess = (
       Effect.sync(() => {
         answer = (line) => void Queue.offerUnsafe(output, new TextEncoder().encode(line));
         unread.forEach(answer);
+        endOutput = () => void Queue.endUnsafe(output);
+        if (outputEnded) endOutput();
       }),
     ),
     stderr: Stream.empty,
@@ -104,6 +112,7 @@ const makeRunningProcess = (
       return onCheck().pipe(
         Effect.map((ownServer) => {
           if (ownServer === "ssh ends") return exit(255);
+          if (ownServer === "shell ends") return endOutput();
           answer(
             `loaded nvm default\n{"check":${check - 1},"ownServer":${!ownServer}}\n{"check":${check},"ownServer":${ownServer}}\n`,
           );
@@ -523,9 +532,17 @@ describe("ssh tunnel scripts", () => {
               return ++forwards;
             }).pipe(
               Effect.flatMap((count) =>
-                Deferred.succeed(count === 1 ? tunnelSpawned : forwardReplaced, undefined),
+                Deferred.succeed(count === 1 ? tunnelSpawned : forwardReplaced, undefined).pipe(
+                  Effect.as(
+                    makeRunningProcess(
+                      () => undefined,
+                      // A connection that died in sleep carries no answer of the shell either.
+                      () =>
+                        resumed && connected && count === 1 ? Effect.never : Effect.succeed(true),
+                    ),
+                  ),
+                ),
               ),
-              Effect.as(makeRunningProcess(() => undefined)),
             )
           : Effect.succeed(makeSuccessfulProcess(LAUNCHED)),
       );
@@ -720,7 +737,7 @@ describe("ssh tunnel scripts", () => {
 
   /** A host that answers each command. `onCheck` gets the number of the tunnel, from 1. */
   const hostWithTunnels = (
-    onCheck: (tunnel: number) => Effect.Effect<boolean | "ssh ends">,
+    onCheck: (tunnel: number) => Effect.Effect<CheckAnswer>,
     httpClient = testHttpClient,
   ) => {
     const seen = { tunnels: 0, closed: 0 };
@@ -806,19 +823,93 @@ describe("ssh tunnel scripts", () => {
     }),
   );
 
-  it.effect("replaces a tunnel at once when ssh ends during the check", () => {
-    let sshEnds = false;
-    const { seen, layer } = hostWithTunnels((tunnel) =>
-      Effect.succeed(sshEnds && tunnel === 1 ? "ssh ends" : true),
-    );
-    return Effect.gen(function* () {
-      const manager = yield* SshTunnel.SshEnvironmentManager;
-      yield* manager.ensureEnvironment(devbox);
-      sshEnds = true;
-      yield* manager.ensureEnvironment(devbox);
-      assert.equal(seen.tunnels, 2);
-    }).pipe(Effect.provide(layer), Effect.scoped);
-  });
+  it.effect.each(["ssh ends", "shell ends"] as const)(
+    "replaces a tunnel at once when the %s during the check",
+    (end) => {
+      let ends = false;
+      const { seen, layer } = hostWithTunnels((tunnel) =>
+        Effect.succeed(ends && tunnel === 1 ? end : true),
+      );
+      return Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        yield* manager.ensureEnvironment(devbox);
+        ends = true;
+        yield* manager.ensureEnvironment(devbox);
+        assert.equal(seen.tunnels, 2);
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    },
+  );
+
+  it.effect("checks the server again when it did not answer the first request", () =>
+    Effect.gen(function* () {
+      const refused = yield* Deferred.make<void>();
+      let reconnects = false;
+      let checks = 0;
+      const { seen, layer } = hostWithTunnels(
+        // Our server ends after the first check, and another account takes the port.
+        (tunnel) => Effect.sync(() => !reconnects || tunnel > 1 || ++checks === 1),
+        HttpClient.make((request) =>
+          reconnects && checks < 2 && seen.tunnels === 1 && !Deferred.isDoneUnsafe(refused)
+            ? Deferred.succeed(refused, undefined).pipe(
+                Effect.andThen(
+                  new HttpClientError.HttpClientError({
+                    reason: new HttpClientError.TransportError({
+                      request,
+                      description: "socket hang up",
+                    }),
+                  }),
+                ),
+              )
+            : testHttpClient.execute(request),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        yield* manager.ensureEnvironment(devbox);
+        reconnects = true;
+        const reconnect = yield* Effect.forkChild(manager.ensureEnvironment(devbox));
+        yield* Deferred.await(refused);
+        yield* TestClock.adjust(Duration.seconds(1));
+        yield* Fiber.join(reconnect);
+        assert.equal(checks, 2);
+        assert.deepEqual(seen, { tunnels: 2, closed: 1 });
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("keeps a slow tunnel after a missed check when its session answers again", () =>
+    Effect.gen(function* () {
+      const missed = yield* Deferred.make<void>();
+      const requested = yield* Deferred.make<void>();
+      let state: "good" | "silent" | "slow server" = "good";
+      const { seen, layer } = hostWithTunnels(
+        () =>
+          state === "silent"
+            ? Deferred.succeed(missed, undefined).pipe(Effect.andThen(Effect.never))
+            : Effect.succeed(true),
+        HttpClient.make((request) =>
+          state === "slow server"
+            ? Deferred.succeed(requested, undefined).pipe(Effect.andThen(Effect.never))
+            : testHttpClient.execute(request),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        yield* manager.ensureEnvironment(devbox);
+        state = "silent";
+        const lost = yield* Effect.forkChild(Effect.result(manager.ensureEnvironment(devbox)));
+        yield* Deferred.await(missed);
+        yield* TestClock.adjust(Duration.seconds(10));
+        assert.isTrue(Result.isFailure(yield* Fiber.join(lost)));
+        state = "slow server";
+        const reconnect = yield* Effect.forkChild(manager.ensureEnvironment(devbox));
+        yield* Deferred.await(requested);
+        yield* TestClock.adjust(Duration.seconds(6));
+        yield* Fiber.join(reconnect);
+        assert.deepEqual(seen, { tunnels: 1, closed: 0 });
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
 
   it.effect("replaces a slow tunnel when another process holds the port", () =>
     Effect.gen(function* () {
@@ -1216,6 +1307,10 @@ const path = require("node:path");
 const args = process.argv.slice(2);
 const flag = (name) => args[args.indexOf(name) + 1];
 if (args[0] === "auth") {
+  if (fs.existsSync(path.join(process.env.HOME ?? "/nonexistent", "pairing-fails"))) {
+    console.log("no room for a new device");
+    process.exit(3);
+  }
   // The real command opens the database of this home.
   fs.mkdirSync(path.join(flag("--base-dir"), "userdata"), { recursive: true });
   fs.writeFileSync(path.join(flag("--base-dir"), "userdata", "paired"), "");
@@ -1689,6 +1784,15 @@ const listen = () => server.listen(Number(flag("--port") ?? 0), host, () => {
           ),
         );
         assert.isTrue(Result.isFailure(wrongAddress), "our server listens only on 127.0.0.1");
+        yield* fs.writeFileString(`${home}/pairing-fails`, "");
+        const noPairing = yield* Effect.result(
+          manager.ensureEnvironment(target, { issuePairingToken: true }),
+        );
+        yield* fs.remove(`${home}/pairing-fails`);
+        assert.isTrue(Result.isFailure(noPairing));
+        if (Result.isFailure(noPairing)) {
+          assert.include(noPairing.failure.message, "no room for a new device");
+        }
 
         process.kill(yield* recordedPid, "SIGKILL");
         const thief = yield* realSpawner.spawn(

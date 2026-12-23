@@ -143,6 +143,8 @@ interface RemoteServerAddress {
   readonly remoteHost: "127.0.0.1" | "::1";
 }
 
+type ServerCheck = "own server" | "not our server" | "session ended";
+
 interface SshTunnelEntry extends RemoteServerAddress {
   readonly key: string;
   readonly target: DesktopSshEnvironmentTarget;
@@ -151,8 +153,8 @@ interface SshTunnelEntry extends RemoteServerAddress {
   readonly httpBaseUrl: string;
   readonly wsBaseUrl: string;
   readonly process: ChildProcessSpawner.ChildProcessHandle;
-  /** False when our server is gone, so another process can answer behind the tunnel. */
-  readonly ownServerHoldsPort: Effect.Effect<boolean, SshReadinessError>;
+  /** Asks the host which process can answer behind the tunnel. Fails when the host is silent. */
+  readonly checkServer: Effect.Effect<ServerCheck, SshReadinessError>;
   readonly scope: Scope.Closeable;
 }
 
@@ -1826,34 +1828,43 @@ const waitForTunnelForward = Effect.fn("ssh/tunnel.waitForTunnelForward")(functi
 // tunnel is gone. A mux client would exit at once with -N.
 const TUNNEL_SESSION_COMMAND = "sh -s";
 
-const makeOwnServerCheck = Effect.fn("ssh/tunnel.makeOwnServerCheck")(function* (input: {
+const makeServerCheck = Effect.fn("ssh/tunnel.makeServerCheck")(function* (input: {
   readonly process: ChildProcessSpawner.ChildProcessHandle;
   readonly target: DesktopSshEnvironmentTarget;
   readonly server: RemoteServerAddress;
   readonly scope: Scope.Closeable;
-}): Effect.fn.Return<SshTunnelEntry["ownServerHoldsPort"]> {
+}): Effect.fn.Return<SshTunnelEntry["checkServer"]> {
   const lines = yield* Queue.unbounded<string>();
-  yield* input.process.stdout.pipe(
+  // The output ends with ssh, and also when only the shell on the host ends.
+  const session = yield* input.process.stdout.pipe(
     Stream.decodeText(),
     Stream.splitLines,
     Stream.runForEach((line) => Queue.offer(lines, line)),
     Effect.ignore,
     Effect.forkIn(input.scope),
   );
+  const sessionEnded = Fiber.await(session).pipe(Effect.as<ServerCheck>("session ended"));
   let lastCheck = 0;
-  return Effect.gen(function* () {
+  const ask = Effect.gen(function* () {
     const check = ++lastCheck;
     const script = buildRemoteCheckServerScript(input.server, check);
-    yield* Stream.make(new TextEncoder().encode(script)).pipe(Stream.run(input.process.stdin));
+    yield* Stream.make(new TextEncoder().encode(script)).pipe(
+      Stream.run(input.process.stdin),
+      // A session that ended takes no script.
+      Effect.catch(() => Fiber.await(session)),
+    );
     while (true) {
       // A startup file of the shell can print here too, and an earlier check can answer late.
       const answer = yield* Queue.take(lines).pipe(
         Effect.flatMap(decodeRemoteServerCheckResult),
         Effect.option,
       );
-      if (Option.isSome(answer) && answer.value.check === check) return answer.value.ownServer;
+      if (Option.isSome(answer) && answer.value.check === check) {
+        return answer.value.ownServer ? "own server" : "not our server";
+      }
     }
-  }).pipe(
+  });
+  return Effect.raceFirst(ask, sessionEnded).pipe(
     Effect.timeout(Duration.millis(REMOTE_CHECK_SERVER_TIMEOUT_MS)),
     Effect.mapError(
       (cause) =>
@@ -1861,17 +1872,6 @@ const makeOwnServerCheck = Effect.fn("ssh/tunnel.makeOwnServerCheck")(function* 
           message: `The SSH connection to ${input.target.alias} gave no answer for ${REMOTE_CHECK_SERVER_TIMEOUT_MS / 1000} seconds, so it can be lost. Try again.`,
           cause,
         }),
-    ),
-    Effect.raceFirst(
-      Effect.exit(input.process.exitCode).pipe(
-        Effect.andThen(
-          Effect.fail(
-            new SshReadinessError({
-              message: `The SSH connection to ${input.target.alias} ended. Try again.`,
-            }),
-          ),
-        ),
-      ),
     ),
   );
 });
@@ -2038,7 +2038,7 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
     httpBaseUrl: input.httpBaseUrl,
     wsBaseUrl: input.wsBaseUrl,
     process: child,
-    ownServerHoldsPort: yield* makeOwnServerCheck({
+    checkServer: yield* makeServerCheck({
       process: child,
       target: input.resolvedTarget,
       server: input,
@@ -2520,6 +2520,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         localPort: entry.localPort,
         remotePort: entry.remotePort,
       });
+      let requests = 0;
       let answered = false;
       const markAnswered = Effect.sync(() => {
         answered = true;
@@ -2529,7 +2530,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       // whatever answers on a forward whose ssh is gone is never probed or reused.
       const sshRunning = yield* entry.process.isRunning.pipe(Effect.orElseSucceed(() => false));
       // A dead connection answers neither the check nor the probe, so both wait at the same time.
-      const serverCheck = yield* Effect.forkChild(Effect.exit(entry.ownServerHoldsPort));
+      const firstCheck = yield* Effect.forkChild(Effect.exit(entry.checkServer));
       const readinessExit = sshRunning
         ? yield* Effect.exit(
             waitForHttpReady({
@@ -2540,7 +2541,10 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
                 HttpClient.HttpClient,
                 client.pipe(
                   HttpClient.transform((request) =>
-                    request.pipe(
+                    Effect.suspend(() => {
+                      requests += 1;
+                      return request;
+                    }).pipe(
                       Effect.tap(() => markAnswered),
                       Effect.tapError(() => markAnswered),
                     ),
@@ -2552,31 +2556,38 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         : Exit.fail(new SshReadinessError({ message: "The SSH tunnel process exited." }));
       // ssh closes the channel when nothing listens remotely, so a forward that
       // is up but got no answer leads to a live server that is only slow.
+      // After sleep or a missed check, only an answer on the session proves that ssh still works.
+      const early = firstCheck.pollUnsafe();
+      const sshAnswers =
+        !unverifiedTunnels.has(entry) ||
+        (early !== undefined && Exit.isSuccess(early) && Exit.isSuccess(early.value));
       const keepSlowForward =
         Exit.isFailure(readinessExit) &&
         !answered &&
         sshRunning &&
-        !unverifiedTunnels.has(entry) &&
+        sshAnswers &&
         (yield* (yield* NetService.NetService).hasListenerOnHost(entry.localPort, "127.0.0.1"));
-      // The process that answers can belong to another account if our server is gone.
       let ownServer = false;
       if (keepSlowForward || Exit.isSuccess(readinessExit)) {
-        const checkExit = yield* Fiber.join(serverCheck);
-        if (Exit.isSuccess(checkExit)) {
-          ownServer = checkExit.value;
-        } else if (
-          !unverifiedTunnels.has(entry) &&
-          (yield* entry.process.isRunning.pipe(Effect.orElseSucceed(() => false)))
-        ) {
-          // A slow connection also gives no answer. So the first time this fails and keeps the
-          // tunnel. The next call replaces the tunnel if there is still no answer.
+        let check = yield* Fiber.join(firstCheck);
+        // The probe repeats its request for seconds. In that time our server can end and another
+        // account can take its port, so the first check can be too old.
+        if ((keepSlowForward || requests > 1) && Exit.isSuccess(check)) {
+          check = yield* Effect.exit(entry.checkServer);
+        }
+        if (Exit.isSuccess(check)) {
+          ownServer = check.value === "own server";
+        } else if (!unverifiedTunnels.has(entry)) {
+          // A slow connection also gives no answer. So the first miss fails and keeps the tunnel.
+          // The next call replaces the tunnel if there is still no answer.
           unverifiedTunnels.add(entry);
-          return yield* Effect.failCause(checkExit.cause);
+          return yield* Effect.failCause(check.cause);
         }
       } else {
-        yield* Fiber.interrupt(serverCheck);
+        yield* Fiber.interrupt(firstCheck);
       }
       if (ownServer && keepSlowForward) {
+        unverifiedTunnels.delete(entry);
         yield* Effect.logWarning("ssh.environment.tunnel.existing.slow", {
           ...sshTargetLogFields(resolvedTarget),
           key,
@@ -2616,13 +2627,18 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         ...(runner === undefined ? {} : { runner }),
       });
       // The launch checked the port before ssh signed in for the tunnel.
-      yield* created.ownServerHoldsPort.pipe(
-        Effect.filterOrFail(
-          (ownServer) => ownServer,
-          () =>
-            new SshReadinessError({
-              message: `The Deva Code server of this account does not hold port ${created.remotePort} of the remote host now, so another process can answer there. The app sent no credential. Try again.`,
-            }),
+      yield* created.checkServer.pipe(
+        Effect.flatMap((check) =>
+          check === "own server"
+            ? Effect.void
+            : Effect.fail(
+                new SshReadinessError({
+                  message:
+                    check === "session ended"
+                      ? `The SSH connection to ${resolvedTarget.alias} ended. Try again.`
+                      : `The Deva Code server of this account does not hold port ${created.remotePort} of the remote host now, so another process can answer there. The app sent no credential. Try again.`,
+                }),
+              ),
         ),
         Effect.onError(() => {
           tunnels.delete(key);
