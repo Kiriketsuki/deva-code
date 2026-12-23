@@ -130,7 +130,7 @@ export const findRecordedLaunchers = Effect.fn("cli.uninstall.find_recorded_laun
  * runtime/versions. Installs from before launchers were recorded left them unrecorded.
  * A `t3` launcher can belong to T3 Code on the same machine, so no search names it.
  */
-const findUnrecordedLaunchers = Effect.fn("cli.uninstall.find_unrecorded_launchers")(function* (
+export const findUnrecordedLaunchers = Effect.fn("cli.uninstall.find_unrecorded_launchers")(function* (
   versionsDir: string,
 ) {
   const path = yield* Path.Path;
