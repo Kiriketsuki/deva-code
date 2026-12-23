@@ -32,6 +32,10 @@ export interface ThreadGroupIndex {
   readonly membership: ThreadGroupMembership;
   /** By group id, for each group that has an unarchived thread. */
   readonly names: ReadonlyMap<string, string>;
+  /** The threads with a row outside Settled, in list order. */
+  readonly rows: ReadonlyArray<EnvironmentThreadShell>;
+  /** The group, then each parent up to the top. */
+  readonly pathOf: (groupId: string) => ReadonlyArray<string>;
 }
 
 const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
@@ -130,7 +134,7 @@ export function resolveThreadGroupIndex(
       return row?.group && isCounted(row) ? [[keyOf(thread), pathOf(row.group.id)] as const] : [];
     }),
   );
-  return { membership, names, nextSnoozeWakeAt: list.nextSnoozeWakeAt };
+  return { membership, names, rows, pathOf, nextSnoozeWakeAt: list.nextSnoozeWakeAt };
 }
 
 /**

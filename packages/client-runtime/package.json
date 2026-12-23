@@ -760,6 +760,10 @@
       "types": "./src/state/visualArtifacts.ts",
       "default": "./src/state/visualArtifacts.ts"
     },
+    "./state/thread-group-rollup": {
+      "types": "./src/state/threadGroupRollup.ts",
+      "default": "./src/state/threadGroupRollup.ts"
+    },
     "./state/group-queues": {
       "types": "./src/state/groupQueues.ts",
       "default": "./src/state/groupQueues.ts"
