@@ -16,7 +16,12 @@ import {
   resolveEffectiveEnvironmentTemplate,
   resolveTemplateToolkitVisibility,
 } from "@deva/shared/environmentTemplates";
-import { hubRoutes, planUsageWindows, windowLimitsModel } from "@deva/shared/usageLimits";
+import {
+  hubRoutes,
+  instanceHubs,
+  planUsageWindows,
+  windowLimitsModel,
+} from "@deva/shared/usageLimits";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -194,17 +199,11 @@ function hasFreshModelProbe(
     )
   )
     return true;
-  const endpoint = provider.auth.endpoint;
-  return hubs.some(
-    (hub) =>
-      hub.kind === "cliproxy" &&
-      (!endpoint || hub.endpoint === endpoint || hub.origin === endpoint) &&
-      hub.accounts.some(
-        (account) =>
-          (endpoint || account.driver === provider.driver) &&
-          account.models?.includes(model) &&
-          Date.parse(account.usageLimits.checkedAt) > after,
-      ),
+  return instanceHubs(provider, hubs).some((hub) =>
+    hub.accounts.some(
+      (account) =>
+        account.models?.includes(model) && Date.parse(account.usageLimits.checkedAt) > after,
+    ),
   );
 }
 
@@ -215,18 +214,10 @@ function snapshot(
   now: number,
   model: string | null,
 ): ProviderQuotaSnapshot {
-  const endpoint = provider.auth.endpoint;
-  const matching = sources.filter(
-    (s) => s.kind === "cliproxy" && (!endpoint || s.endpoint === endpoint || s.origin === endpoint),
-  );
+  const matching = instanceHubs(provider, sources);
   const routes = hubRoutes(matching, provider.driver, model);
   const hubs = matching
-    .map((source) => ({
-      ...source,
-      accounts: source.accounts.filter(
-        (a) => routes(a) && (endpoint || a.driver === provider.driver),
-      ),
-    }))
+    .map((source) => ({ ...source, accounts: source.accounts.filter(routes) }))
     .filter((s) => s.accounts.length);
   const accounts = hubs.flatMap((s) => s.accounts);
   const limits = [
