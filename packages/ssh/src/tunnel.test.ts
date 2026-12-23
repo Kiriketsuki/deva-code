@@ -1556,7 +1556,13 @@ const listen = () => server.listen(Number(flag("--port") ?? 0), host, () => {
         process.kill(yield* recordedPid, "SIGKILL");
         const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const thief = yield* realSpawner.spawn(
-          ChildProcess.make("node", [fakeServer, "--port", String(first.remotePort)]),
+          ChildProcess.make("node", [
+            fakeServer,
+            "--port",
+            String(first.remotePort),
+            "--base-dir",
+            `${home}/other`,
+          ]),
         );
         yield* thief.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead);
 
