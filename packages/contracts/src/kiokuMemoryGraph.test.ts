@@ -46,7 +46,7 @@ const snapshot46 = {
   scope: { account: "personal", repo: "deva-code", allScopes: false },
   facts: [
     {
-      id: "kiraext.F-01MA6J9N5QPZSCVP",
+      id: "host-a.F-01MA6J9N5QPZSCVP",
       type: "project",
       name: "Keep raw RPC clients inside rpc/",
       description: "",
@@ -76,7 +76,7 @@ const snapshot46 = {
   ],
   problems: [
     {
-      id: "kiraext.P-01MA6J9N5QPZSCVP",
+      id: "host-a.P-01MA6J9N5QPZSCVP",
       slug: "idle-canvas-repaints",
       name: "Canvas repaints when settled",
       domain: "",
@@ -86,7 +86,7 @@ const snapshot46 = {
       notes: "",
       status: "open",
       actor: "owner",
-      aliases: ["kiraext.P-OLD"],
+      aliases: ["host-a.P-OLD"],
       account: "personal",
       repo: "deva-code",
       created: TS,
@@ -95,8 +95,8 @@ const snapshot46 = {
   ],
   attempts: [
     {
-      id: "kiraext.A-01MA6J9N5QPZSCVP",
-      problem: "kiraext.P-01MA6J9N5QPZSCVP",
+      id: "host-a.A-01MA6J9N5QPZSCVP",
+      problem: "host-a.P-01MA6J9N5QPZSCVP",
       author: "agent-a",
       domain: "",
       assumption: "",
@@ -125,7 +125,7 @@ const snapshot46 = {
     },
     {
       id: "A-002",
-      problem: "kiraext.P-01MA6J9N5QPZSCVP",
+      problem: "host-a.P-01MA6J9N5QPZSCVP",
       author: "agent-a",
       domain: "",
       assumption: "",
@@ -146,8 +146,8 @@ const snapshot46 = {
   ],
   factLinks: [
     {
-      fromId: "kiraext.F-01MA6J9N5QPZSCVP",
-      toId: "kiraext.P-01MA6J9N5QPZSCVP",
+      fromId: "host-a.F-01MA6J9N5QPZSCVP",
+      toId: "host-a.P-01MA6J9N5QPZSCVP",
       edgeType: "belongs_to",
       note: "",
       actor: "owner",
@@ -160,7 +160,7 @@ const snapshot46 = {
   ],
   sirkeLoops: [
     {
-      id: "kiraext.S-01MA6J9N5QPZSCVP",
+      id: "host-a.S-01MA6J9N5QPZSCVP",
       slug: "layout-beam",
       title: "Layout convergence beam",
       status: "running",
@@ -168,7 +168,7 @@ const snapshot46 = {
       repo: "deva-code",
       author: "orch",
       summary: "Compare damping",
-      problemId: "kiraext.P-01MA6J9N5QPZSCVP",
+      problemId: "host-a.P-01MA6J9N5QPZSCVP",
       attemptId: null,
       maxDepth: 3,
       maxDepthSeen: 1,
@@ -183,8 +183,8 @@ const snapshot46 = {
   ],
   sirkeRecords: [
     {
-      id: "kiraext.R-01MA6J9N5QPZSCVP",
-      sirkeId: "kiraext.S-01MA6J9N5QPZSCVP",
+      id: "host-a.R-01MA6J9N5QPZSCVP",
+      sirkeId: "host-a.S-01MA6J9N5QPZSCVP",
       parentRecordId: null,
       op: "spoke",
       kind: "spoke",
@@ -221,18 +221,18 @@ const snapshot46 = {
 describe("kiokuMemoryGraph contracts", () => {
   it("decodes a camelCase snapshot with host-qualified IDs and null fields", () => {
     const decoded = decodeSnapshot(snapshot46);
-    expect(decoded.facts[0]?.id).toBe("kiraext.F-01MA6J9N5QPZSCVP");
+    expect(decoded.facts[0]?.id).toBe("host-a.F-01MA6J9N5QPZSCVP");
     expect(decoded.facts[0]?.description).toBe("");
     expect(decoded.facts[1]?.retired).toBe("superseded by revision triggers");
     expect(decoded.attempts[0]?.observation?.passed).toBe(3);
     expect(decoded.attempts[1]?.observation).toBeNull();
     expect(decoded.factLinks[0]).toMatchObject({
-      fromId: "kiraext.F-01MA6J9N5QPZSCVP",
+      fromId: "host-a.F-01MA6J9N5QPZSCVP",
       edgeType: "belongs_to",
       note: "",
     });
-    expect(decoded.sirkeLoops[0]?.problemId).toBe("kiraext.P-01MA6J9N5QPZSCVP");
-    expect(decoded.sirkeRecords[0]?.sirkeId).toBe("kiraext.S-01MA6J9N5QPZSCVP");
+    expect(decoded.sirkeLoops[0]?.problemId).toBe("host-a.P-01MA6J9N5QPZSCVP");
+    expect(decoded.sirkeRecords[0]?.sirkeId).toBe("host-a.S-01MA6J9N5QPZSCVP");
     expect(decoded.sirkeRecords[0]?.scores).toEqual({ B: { failing: 0 } });
     expect(decoded.gitSync).toMatchObject({ configured: true, dirtyCount: 2, branch: "main" });
   });
@@ -252,7 +252,7 @@ describe("kiokuMemoryGraph contracts", () => {
     };
     const verdict = {
       ...root,
-      id: "kiraext.R-01MA6J9N5QPZSCVQ",
+      id: "host-a.R-01MA6J9N5QPZSCVQ",
       parentRecordId: loop.id,
       op: "sirke.verdict",
       kind: "verdict",
@@ -265,14 +265,14 @@ describe("kiokuMemoryGraph contracts", () => {
 
   it("accepts host-qualified and short IDs and rejects wrong prefixes", () => {
     const decodeFactId = Schema.decodeUnknownSync(KiokuFactId);
-    expect(decodeFactId("kiraext.F-01MA6J9N5QPZSCVP")).toBe("kiraext.F-01MA6J9N5QPZSCVP");
+    expect(decodeFactId("host-a.F-01MA6J9N5QPZSCVP")).toBe("host-a.F-01MA6J9N5QPZSCVP");
     expect(decodeFactId("F-001")).toBe("F-001");
     expect(() => decodeFactId("P-001")).toThrow();
     expect(() => decodeFactId("X-001")).toThrow();
-    expect(() => decodeFactId("kiraext.F")).toThrow();
+    expect(() => decodeFactId("host-a.F")).toThrow();
 
     const decodeEndpoint = Schema.decodeUnknownSync(KiokuLinkEndpointId);
-    expect(decodeEndpoint("kiraext.P-01MA6J9N5QPZSCVP")).toBe("kiraext.P-01MA6J9N5QPZSCVP");
+    expect(decodeEndpoint("host-a.P-01MA6J9N5QPZSCVP")).toBe("host-a.P-01MA6J9N5QPZSCVP");
     expect(() => decodeEndpoint("A-001")).toThrow();
 
     const decodeRecordId = Schema.decodeUnknownSync(KiokuSirkeRecordId);
@@ -362,8 +362,8 @@ describe("kiokuMemoryGraph contracts", () => {
   it("decodes a bare #46 problem with no aliases and keeps aliases when present", () => {
     const { aliases: _aliases, ...bare } = snapshot46.problems[0]!;
     expect(decodeMergeResult(bare).aliases).toEqual([]);
-    expect(decodeMergeResult({ ...bare, aliases: ["kiraext.P-OLD"] }).aliases).toEqual([
-      "kiraext.P-OLD",
+    expect(decodeMergeResult({ ...bare, aliases: ["host-a.P-OLD"] }).aliases).toEqual([
+      "host-a.P-OLD",
     ]);
     expect(decodeSnapshot({ ...snapshot46, problems: [bare] }).problems[0]?.aliases).toEqual([]);
   });

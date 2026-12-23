@@ -918,7 +918,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   // being replaced, possibly through another spelling of a symlinked T3 home. The service and
   // its agent shells should find the runtime it starts.
   const realVersionsDir = yield* canonicalPath(versionsDir);
-  // The npm launcher runs its default home's runtime even when installing for another home.
+  // The runtime of one home can install the service for another home.
   const hostDirectory = path.dirname(host.execPath);
   const hostHome = path.dirname(path.dirname(path.dirname(hostDirectory)));
   const hostIsPinnedRuntime =

@@ -105,9 +105,9 @@ it.effect("folds a Sirke root and verdict into two connected memory graph nodes"
   Effect.gen(function* () {
     const repoDir = makeTempDir("deva-kioku-sirke-");
     try {
-      const scope = { host: "kiraext", actor: "orch", account: "personal", repo: "deva-code" };
-      const rootId = "kiraext.S-01MAA0RCV9CA4524";
-      const verdictId = "kiraext.R-01MAA0RCV9CA4525";
+      const scope = { host: "host-a", actor: "orch", account: "personal", repo: "deva-code" };
+      const rootId = "host-a.S-01MAA0RCV9CA4524";
+      const verdictId = "host-a.R-01MAA0RCV9CA4525";
       const open = makeKiokuEvent<SirkeOpenEvent>("sirke.open", scope, {
         sirke_id: rootId,
         title: "Layout convergence",

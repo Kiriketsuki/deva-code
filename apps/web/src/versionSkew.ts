@@ -110,7 +110,6 @@ export function manualServerUpdateCommand(
     // An inherited DEVA_HOME would otherwise send the update to a home the launcher is not in.
     return `${quote(installation.launcher)} update --base-dir ${quote(installation.baseDir)} ${targetVersion}`;
   }
-  // No npm command: the npm package `deva` belongs to another project.
   return `deva update ${targetVersion}`;
 }
 

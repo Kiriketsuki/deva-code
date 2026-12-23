@@ -9,14 +9,7 @@ const MISMATCH_HINT =
 
 describe("versionSkew", () => {
   it("updates only the proven install and safely quotes its paths", () => {
-    // The npm package `deva` belongs to another project, so no install gets an npm command.
-    for (const installation of [
-      undefined,
-      { kind: "npx" },
-      { kind: "npm-global", prefix: "/opt/node" },
-    ] as const) {
-      expect(manualServerUpdateCommand("0.0.45", installation)).toBe("deva update 0.0.45");
-    }
+    expect(manualServerUpdateCommand("0.0.45", undefined)).toBe("deva update 0.0.45");
     expect(
       manualServerUpdateCommand("0.0.45", {
         kind: "t3-launcher",

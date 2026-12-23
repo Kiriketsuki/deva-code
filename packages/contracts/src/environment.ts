@@ -72,16 +72,13 @@ export type ServerSelfUpdateMethod = typeof ServerSelfUpdateMethod.Type;
 // Not trimmed: a path that differs from the installed one would update the wrong home.
 const InstalledPath = Schema.String.check(Schema.isNonEmpty());
 
-export const ServerInstallation = Schema.Union([
-  Schema.Struct({ kind: Schema.Literals(["npx", "pnpm-dlx", "bunx"]) }),
-  Schema.Struct({ kind: Schema.Literal("npm-global"), prefix: TrimmedNonEmptyString }),
-  // A launcher (script, or a legacy symlink) into a downloaded runtime, as the install script and `deva update` leave.
-  Schema.Struct({
-    kind: Schema.Literal("t3-launcher"),
-    launcher: InstalledPath,
-    baseDir: InstalledPath,
-  }),
-]);
+// A launcher (script, or a legacy symlink) into a downloaded runtime, as the install script and `deva update` leave.
+// An older server can also send an npm kind, which decodes as absent.
+export const ServerInstallation = Schema.Struct({
+  kind: Schema.Literal("t3-launcher"),
+  launcher: InstalledPath,
+  baseDir: InstalledPath,
+});
 export type ServerInstallation = typeof ServerInstallation.Type;
 
 export const ServerSelfUpdateCapability = Schema.Literals([
