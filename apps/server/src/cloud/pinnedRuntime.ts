@@ -479,7 +479,8 @@ const installFromArchive = Effect.fn("cloud.pinned_runtime.install_archive")(fun
     .writeFile(archivePath, archive)
     .pipe(
       Effect.mapError(
-        (cause) => new PinnedRuntimeInstallError({ step: "writing the deva release archive", cause }),
+        (cause) =>
+          new PinnedRuntimeInstallError({ step: "writing the deva release archive", cause }),
       ),
     );
   input.onProgress?.({ stage: "extract" });

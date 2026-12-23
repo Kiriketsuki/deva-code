@@ -23,9 +23,7 @@ function unsupportedLookup(config: ServerConfig | null): ServerNpmReleaseError |
   return config.environment.capabilities.npmReleaseLookup === true
     ? null
     : new ServerNpmReleaseError({
-        reason: msg(
-          "This server cannot look up releases. Update it before switching tracks.",
-        ),
+        reason: msg("This server cannot look up releases. Update it before switching tracks."),
       });
 }
 
@@ -37,9 +35,7 @@ export function npmReleaseFailureMessage(
   return isServerNpmReleaseError(error)
     ? new ServerNpmReleaseError({ reason: resolve(error.reason) }).message
     : resolve(
-        msg(
-          "Could not check the releases of Deva Code. Check the connection of this environment.",
-        ),
+        msg("Could not check the releases of Deva Code. Check the connection of this environment."),
       );
 }
 

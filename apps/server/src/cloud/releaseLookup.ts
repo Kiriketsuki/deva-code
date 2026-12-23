@@ -50,23 +50,26 @@ export const make = Effect.fn("ReleaseLookup.make")(function* () {
   const http = yield* HttpClient.HttpClient;
 
   /** The response body, or null for a 404. */
-  const read = Effect.fn("ReleaseLookup.read")(function* (url: string) {
-    const response = yield* http
-      .execute(
-        HttpClientRequest.get(url).pipe(
-          HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
-        ),
-      )
-      .pipe(Effect.mapError(unreachable));
-    if (response.status === 404) return null;
-    if (response.status === 403 || response.status === 429) {
-      return yield* new ServerNpmReleaseError({
-        reason: "GitHub refused the request. Its hourly limit can be the cause. Try again later.",
-      });
-    }
-    if (response.status < 200 || response.status >= 300) return yield* unreachable();
-    return yield* response.text.pipe(Effect.mapError(unreachable));
-  }, Effect.timeoutOrElse({ duration: REQUEST_TIMEOUT, orElse: () => Effect.fail(unreachable()) }));
+  const read = Effect.fn("ReleaseLookup.read")(
+    function* (url: string) {
+      const response = yield* http
+        .execute(
+          HttpClientRequest.get(url).pipe(
+            HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
+          ),
+        )
+        .pipe(Effect.mapError(unreachable));
+      if (response.status === 404) return null;
+      if (response.status === 403 || response.status === 429) {
+        return yield* new ServerNpmReleaseError({
+          reason: "GitHub refused the request. Its hourly limit can be the cause. Try again later.",
+        });
+      }
+      if (response.status < 200 || response.status >= 300) return yield* unreachable();
+      return yield* response.text.pipe(Effect.mapError(unreachable));
+    },
+    Effect.timeoutOrElse({ duration: REQUEST_TIMEOUT, orElse: () => Effect.fail(unreachable()) }),
+  );
 
   const findExact = Effect.fn("ReleaseLookup.findExact")(function* (version: string) {
     const body = yield* read(cliReleaseTagUrl(version));
