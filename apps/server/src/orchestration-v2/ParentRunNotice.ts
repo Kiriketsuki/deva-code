@@ -17,6 +17,7 @@ import {
   turnItemUpdateCanEndBackgroundWork,
 } from "@deva/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -26,6 +27,9 @@ import { promptRefusalItemId } from "./PromptRefusal.ts";
 
 // A restart or a limit continuation runs the same request again under a new run ID.
 const MAX_CONTINUATION_HOPS = 16;
+
+// A child can say "starting now" and then work on. An old report must not hide the end of its run.
+const REPORT_COVERS_RUN_END_FOR = Duration.minutes(5);
 
 // Only direct MCP sends carry a matching sender and a non-broadcast envelope.
 const directMessageSender = (
@@ -132,8 +136,8 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * True when the child sent this parent a direct message after `askedAt` and before `endedAt`,
-   * and the parent still has it. A stored message names no sender run, so the times decide. Equal
+   * True when the child sent this parent a direct message after `askedAt` and shortly before
+   * `endedAt`, and the parent still has it. A stored message names no sender run, so the times decide. Equal
    * times and a missing send event give false, because an extra notice loses nothing.
    */
   const reportedTo = Effect.fn("ParentRunNotice.reportedTo")(function* (input: {
@@ -143,6 +147,9 @@ export const make = Effect.gen(function* () {
     readonly endedAt: DateTime.Utc;
   }) {
     const askedAt = DateTime.formatIso(input.askedAt);
+    const coversFrom = DateTime.formatIso(
+      DateTime.subtractDuration(input.endedAt, REPORT_COVERS_RUN_END_FOR),
+    );
     // A move only makes `created_at` later, so this range holds each report.
     const rows = yield* sql<{ readonly messageId: MessageId }>`
       SELECT message_id AS "messageId"
@@ -164,6 +171,7 @@ export const make = Effect.gen(function* () {
           AND stream_id = ${input.parentId}
           AND event_type = 'message.updated'
           AND occurred_at > ${askedAt}
+          AND occurred_at >= ${coversFrom}
           AND occurred_at <= ${DateTime.formatIso(input.endedAt)}
         LIMIT 1
       `;
@@ -180,7 +188,7 @@ export const make = Effect.gen(function* () {
   /**
    * The parents that asked for this run with a send. A continuation answers for the runs it
    * continues, so their sends count too. The task route owns a delegated run. A completed run
-   * leaves out a parent that has the child's report on its last message.
+   * leaves out a parent that has the child's recent report on its last message.
    */
   const noticeParents = Effect.fn("ParentRunNotice.noticeParents")(function* (
     sourceThread: OrchestrationV2AppThread,

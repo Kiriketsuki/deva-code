@@ -1958,6 +1958,31 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
     ),
   );
 
+  it.effect.each([
+    { minutes: 4, expected: 0 },
+    { minutes: 5, expected: 0 },
+    { minutes: 6, expected: 1 },
+  ] as const)(
+    "sends $expected notices when the run ends $minutes minutes after the report",
+    ({ minutes, expected }) =>
+      withBus(({ write, send, flush, wakes }) =>
+        Effect.gen(function* () {
+          const reach = (seconds: number) => TestClock.setTime(DateTime.toEpochMillis(at(seconds)));
+          yield* write(ended(launchRun, 2));
+          const sent = running("r2", 2, 3);
+          yield* reach(3);
+          yield* write(message("m-r2", sent.id, 3, fromParent), started(sent));
+          yield* reach(4);
+          yield* send(report("starting-now", 4));
+          const endSeconds = 4 + minutes * 60;
+          yield* reach(endSeconds);
+          yield* write(ended(sent, endSeconds));
+          yield* flush;
+          assert.lengthOf(wakes(parentId), expected);
+        }),
+      ),
+  );
+
   it.effect("judges each parent alone when two threads sent messages in the run", () =>
     withBus(({ write, send, flush, wakes }) =>
       Effect.gen(function* () {
