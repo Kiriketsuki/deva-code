@@ -1064,6 +1064,27 @@ if (args[0] === "auth") {
   console.log(JSON.stringify({ credential: "test-credential" }));
   process.exit();
 }
+const steal = path.join(process.env.HOME ?? "/nonexistent", "steal-port");
+if (args.includes("serve") && fs.existsSync(steal)) {
+  // Another process takes the port between the port search and the start of this server.
+  fs.unlinkSync(steal);
+  const thief = require("node:child_process").spawn(
+    process.execPath,
+    [
+      "-e",
+      'require("node:http").createServer((_, response) => response.end("ok")).listen(' +
+        flag("--port") +
+        ', "127.0.0.1", () => console.log("listening"))',
+    ],
+    { detached: true, stdio: ["ignore", "pipe", "ignore"] },
+  );
+  fs.writeFileSync(steal + ".pid", thief.pid + " " + flag("--port"));
+  thief.stdout.once("data", () => {
+    thief.stdout.destroy();
+    thief.unref();
+    listen();
+  });
+} else setImmediate(() => listen());
 const server = http.createServer((request, response) => {
   // Closes the listener but stays up, like a server stuck in its teardown.
   if (request.url === "/stop") {
@@ -1076,7 +1097,7 @@ const server = http.createServer((request, response) => {
   response.end("ok");
 });
 const host = args.includes("--host") ? flag("--host") : "127.0.0.1";
-server.listen(Number(flag("--port") ?? 0), host, () => {
+const listen = () => server.listen(Number(flag("--port") ?? 0), host, () => {
   const port = server.address().port;
   const base = flag("--base-dir");
   if (base) {
@@ -1293,6 +1314,39 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
           "the second desktop's disconnect stopped the server the first desktop launched",
         );
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("takes another port when another process gets the picked one first", () =>
+    Effect.gen(function* () {
+      const { fs, home, fakeServer, sshAsLocalShell, stateDir } =
+        yield* prepare("an unrelated process");
+      yield* fs.writeFileString(`${home}/steal-port`, "");
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const file of [`${home}/steal-port.pid`, `${stateDir}/pid`]) {
+            try {
+              process.kill(
+                Number(NodeFS.readFileSync(file, "utf8").trim().split(" ")[0]),
+                "SIGKILL",
+              );
+            } catch {}
+          }
+        }),
+      );
+      const launched = yield* SshTunnel.launchOrReuseRemoteServer(target, undefined, {
+        nodeScriptPath: fakeServer,
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
+      const [thiefPid, stolenPort] = (yield* fs.readFileString(`${home}/steal-port.pid`))
+        .split(" ")
+        .map(Number);
+      assert.isTrue(yield* isRunning(thiefPid!), "the other process does not hold the port");
+      assert.notEqual(launched.remotePort, stolenPort);
+      const runtime = JSON.parse(
+        yield* fs.readFileString(`${home}/.deva-code/userdata/server-runtime.json`),
+      );
+      assert.equal(launched.remotePort, runtime.port);
+      assert.equal(runtime.pid, Number((yield* fs.readFileString(`${stateDir}/pid`)).trim()));
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.live("leaves the home and the running server of T3 Code alone", () =>
@@ -1728,6 +1782,23 @@ describe("SSH launch during desktop update", () => {
         assert.deepEqual(result.output, { remotePort: 5999, serverKind: "external" });
         assert.isFalse(result.events.some((event) => event.startsWith("start ")));
       }),
+  );
+
+  it.effect.each([
+    { server: "a recorded managed server", options: { recordedKind: "managed" } },
+    { server: "an adopted server", options: { initialPort: 4888, readyAt: 0 } },
+    { server: "a new server", options: {} },
+  ] as const)("reports no success when another process holds the port of $server", ({ options }) =>
+    Effect.gen(function* () {
+      const result = runLauncher(yield* captureLauncher, {
+        ...options,
+        portHolder: "another process",
+        allowFailure: true,
+      });
+      assert.equal(result.status, 1);
+      assert.isUndefined(result.output);
+      assert.match(result.stderr, /Another process answers|did not become ready/u);
+    }),
   );
 
   it.effect("keeps a recorded external port while the runtime record names it", () =>
