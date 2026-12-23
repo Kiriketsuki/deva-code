@@ -175,7 +175,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   npmReleaseLookup: Schema.optionalKey(Schema.Boolean),
   /** That answer comes from the releases of this repository. An older server asked npm for `t3`. */
   repositoryReleaseLookup: Schema.optionalKey(Schema.Boolean),
-  /** Manual commands must update this install, not the host's default global prefix. */
+  /** Manual commands must update this install, not another one on the host. */
   serverInstallation: ForwardCompatibleOptional(ServerInstallation),
   serverSelfUpdateProgress: Schema.optionalKey(Schema.Boolean),
   serverUpdateStaging: Schema.optionalKey(Schema.Boolean),

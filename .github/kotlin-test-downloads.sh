@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Gets the downloads of the Kotlin job that have no retry of their own, before a test starts.
-# Gradle tries each dependency again itself, so those are not here.
+# The step after it gets the Gradle dependencies.
 # Usage: kotlin-test-downloads.sh <folder for the Robolectric runtimes>
 set -euo pipefail
 
@@ -18,13 +18,14 @@ again() {
 }
 
 # Maven Central can refuse a runner for minutes, so each attempt also asks a mirror. The hashes in
-# the list decide if a file is good. A test that needs a runtime which is not in the list fails.
+# the list decide if a file is good. A source that sends almost nothing for 30 seconds has failed.
 fetch_runtime() {
   local hash=$1 jar=$2 version repository
   version=${jar#android-all-instrumented-}
   version=${version%.jar}
   for repository in https://repo1.maven.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
-    if curl --fail --silent --show-error --connect-timeout 20 --output "$jar" \
+    if curl --fail --silent --show-error --connect-timeout 20 \
+      --speed-limit 1000 --speed-time 30 --output "$jar" \
       "$repository/org/robolectric/android-all-instrumented/$version/$jar" &&
       echo "$hash  $jar" | sha512sum --check; then
       return 0

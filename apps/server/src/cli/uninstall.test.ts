@@ -102,7 +102,7 @@ it.layer(layerTest)("t3 uninstall command", (it) => {
   );
 
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-    "removes a pre-recording install's command when run through npx, and keeps T3 Code",
+    "removes a pre-recording install's command when another version runs, and keeps T3 Code",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -219,7 +219,7 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
       assert.equal(yield* windowsOwner(`@echo off\r\n"${exe}" %*`), shim);
       assert.isUndefined(yield* windowsOwner(`@echo off\r\nset FOO=1\r\n"${exe}" %*`));
 
-      // npx can run another version than the installed one, so uninstall also reads the
+      // The running version can differ from the installed one, so uninstall also reads the
       // recorded launchers: through a symlinked home, and dangling after a prune.
       const throughAlias = path.join(root, "bin/t3-alias");
       const pruned = path.join(root, "bin/t3-pruned");

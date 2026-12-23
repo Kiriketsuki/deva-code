@@ -13,7 +13,7 @@ const NAME = String.raw`(?:deva|t3)(?![\w/-])`;
 const FOREIGN_PACKAGE = [
   new RegExp(String.raw`\b(?:npx|bunx|pnpx|(?:pnpm|yarn) dlx|npm exec)(?:\s+-[\w-]+)*\s+${NAME}`),
   new RegExp(
-    String.raw`\b(?:npm (?:i|install|view)|pnpm add|yarn (?:global )?add|bun add)\b[^"'\n]*\s${NAME}`,
+    String.raw`\b(?:npm (?:i|install|uninstall|view)|pnpm add|yarn (?:global )?add|bun add)\b[^"'\n]*\s${NAME}`,
   ),
   // A command whose runner is a variable, and a package spec that is a whole string.
   /\$\{[^}]*\} (?:deva|t3)@/,
@@ -35,9 +35,14 @@ const codeOf = (file: string, line: string) =>
       ? ""
       : line.replace(/\/\*.*?\*\//g, "").replace(/\s\/\/ .*$/, "");
 
+// An install script can name npm only to say that it does not need it.
+const sendsToNpm = (file: string, code: string) =>
+  /^scripts\/install\.(?:sh|ps1)$/.test(file) &&
+  /\bnpm\b/.test(code.replace("no Node, npm, or compiler", ""));
+
 const isForeign = (file: string, line: string) => {
   const code = codeOf(file, line);
-  return FOREIGN_PACKAGE.some((pattern) => pattern.test(code));
+  return sendsToNpm(file, code) || FOREIGN_PACKAGE.some((pattern) => pattern.test(code));
 };
 
 it.each([
@@ -49,6 +54,7 @@ it.each([
   "yarn dlx deva@1.0.0",
   "npm exec deva",
   "npm install -g deva",
+  "Remove it the same way (`npm uninstall -g deva`, or delete the checkout).",
   "only be installed with \\`npm install -g deva@${version}\\`",
   "pnpm add -g deva@1.0.0",
   "return `${runner} deva@${targetVersion}`;",
@@ -72,6 +78,13 @@ it.each([
   expect(isForeign("scripts/example.ts", line)).toBe(false);
 });
 
+it("lets an install script name npm only as a tool that it does not need", () => {
+  const message = 'fail "unsupported operating system; use the desktop app or npm"';
+  expect(isForeign("scripts/install.sh", message)).toBe(true);
+  expect(isForeign("scripts/install.ps1", message)).toBe(true);
+  expect(isForeign("scripts/install.sh", "# curl or wget; no Node, npm, or compiler.")).toBe(false);
+});
+
 it("names no npm package of another project in a message or a request", () => {
   const files = NodeChildProcess.execFileSync("git", ["ls-files", "apps", "packages", "scripts"], {
     cwd: root,
@@ -82,7 +95,11 @@ it("names no npm package of another project in a message or a request", () => {
     .filter(isSource);
   expect(files.length).toBeGreaterThan(1_000);
   expect(files).toEqual(
-    expect.arrayContaining(["scripts/install.sh", "apps/server/scripts/cli.ts"]),
+    expect.arrayContaining([
+      "scripts/install.sh",
+      "scripts/install.ps1",
+      "apps/server/scripts/cli.ts",
+    ]),
   );
 
   const found = files.flatMap((file) =>

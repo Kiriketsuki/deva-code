@@ -1274,13 +1274,13 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     }),
   );
 
-  it.effect("puts the custom home's runtime on PATH when the npm launcher installs it", () =>
+  it.effect("puts the custom home's runtime on PATH when another home's CLI installs it", () =>
     Effect.gen(function* () {
       const { makeService, fs, home, runtime } = yield* makeHarness("darwin");
       const path = yield* Path.Path;
       const serviceBaseDir = path.join(home, "service-home");
       const installed = pinnedRuntimePaths(path, serviceBaseDir, "1.2.4", "darwin").versionDir;
-      // npx runs the default home's pinned runtime, whatever base directory it installs for.
+      // This CLI runs from the default home and installs the service for another home.
       const updated = yield* makeService(
         "/usr/bin:/bin",
         "1.2.4",
