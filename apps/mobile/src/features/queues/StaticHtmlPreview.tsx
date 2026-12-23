@@ -1,12 +1,13 @@
 import type { AssetResource, EnvironmentId } from "@deva/contracts";
 import type { HtmlRenderTheme } from "@deva/shared/htmlRender";
 import { fetch } from "expo/fetch";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Platform, View } from "react-native";
 import { WebView } from "react-native-webview";
 
 import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import { useHtmlRenderTheme } from "../threads/HtmlRenderWebView";
+import { useStaticHtmlPage } from "./staticHtmlPage";
 
 const DOCUMENT_URL = "about:blank";
 // The card shows the page without a tap, so the page must not contact a server that it names.
@@ -61,6 +62,12 @@ async function readPage(response: Awaited<ReturnType<typeof fetch>>): Promise<st
   }
 }
 
+async function loadPage(url: string, signal: AbortSignal): Promise<string | null> {
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error("The page is not available.");
+  return readPage(response);
+}
+
 /** Loads the page as text. The web view never gets its signed URL. */
 export function useStaticHtml(environmentId: EnvironmentId, attachmentId: string) {
   const resource: AssetResource = {
@@ -71,42 +78,12 @@ export function useStaticHtml(environmentId: EnvironmentId, attachmentId: string
   };
   const asset = useAssetUrlState(environmentId, resource);
   const refresh = useRefreshAssetUrl(environmentId, resource);
-  const [page, setPage] = useState<{ readonly html: string } | "failed" | "too-large" | null>(null);
-  const [retrying, setRetrying] = useState(false);
-  const url = page === null && !retrying && asset._tag === "Success" ? asset.url : null;
-  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- downloads the page and cancels the download when the card leaves the screen
-  useEffect(() => {
-    if (url === null) return;
-    const controller = new AbortController();
-    const load = async () => {
-      const response = await fetch(url, { signal: controller.signal });
-      if (!response.ok) throw new Error("The page is not available.");
-      return readPage(response);
-    };
-    // The error can hold the signed URL, so nothing logs it.
-    void load().then(
-      (html) => {
-        if (!controller.signal.aborted) setPage(html === null ? "too-large" : { html });
-      },
-      () => {
-        if (!controller.signal.aborted) setPage("failed");
-      },
-    );
-    return () => controller.abort();
-  }, [url]);
-  return {
-    html: page !== null && typeof page === "object" ? page.html : null,
-    tooLarge: page === "too-large",
-    failed: !retrying && (page === "failed" || (page === null && asset._tag === "Failure")),
-    fail: () => setPage("failed"),
-    retry: () => {
-      setRetrying(true);
-      void refresh().finally(() => {
-        setPage(null);
-        setRetrying(false);
-      });
-    },
-  };
+  return useStaticHtmlPage({
+    assetUrl: asset._tag === "Success" ? asset.url : null,
+    assetFailed: asset._tag === "Failure",
+    refresh,
+    load: loadPage,
+  });
 }
 
 type LoadRequest = {
