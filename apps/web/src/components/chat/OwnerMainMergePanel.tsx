@@ -10,6 +10,7 @@ import {
 } from "@deva/contracts";
 import {
   isAtomCommandInterrupted,
+  isAtomCommandOutcomeUnknown,
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@deva/client-runtime/state/runtime";
@@ -77,6 +78,29 @@ function presetSummary(preset: MainMergeGrantPreset, m: ReturnType<typeof useMes
 function errorText(result: Parameters<typeof squashAtomCommandFailure>[0], fallback: string) {
   const error = squashAtomCommandFailure(result);
   return error instanceof Error ? error.message : fallback;
+}
+
+const STATUS_ORDER: Readonly<Record<GovernanceMergeApproval["status"], number>> = {
+  pending: 0,
+  approved: 1,
+  rejected: 1,
+  expired: 2,
+};
+
+/**
+ * Replies can arrive out of order. The server only moves a status forward, so a reply with an
+ * earlier status is older than the shown one.
+ */
+function keepLaterStatuses(
+  shown: ReadonlyArray<GovernanceMergeApproval>,
+  reply: ReadonlyArray<GovernanceMergeApproval>,
+): ReadonlyArray<GovernanceMergeApproval> {
+  return reply.map((entry) => {
+    const current = shown.find((candidate) => candidate.id === entry.id);
+    return current !== undefined && STATUS_ORDER[current.status] > STATUS_ORDER[entry.status]
+      ? current
+      : entry;
+  });
 }
 
 export interface OwnerMainMergePanelProps {
@@ -160,7 +184,8 @@ export function OwnerMainMergePanel({
         { reportFailure: false },
       ).then((result) => {
         if (cancelled || isAtomCommandInterrupted(result)) return;
-        if (result._tag === "Success") setApprovals(result.value.approvals);
+        if (result._tag === "Success")
+          setApprovals((shown) => keepLaterStatuses(shown, result.value.approvals));
         else setApprovalsError(errorText(result, approvalsFallback));
       });
     }
@@ -198,23 +223,31 @@ export function OwnerMainMergePanel({
 
   const reloadApprovals = async () => {
     const result = await listApprovals({ environmentId, input: {} });
-    if (isAtomCommandInterrupted(result)) return;
     if (result._tag === "Success") {
-      setApprovals(result.value.approvals);
+      setApprovals((shown) => keepLaterStatuses(shown, result.value.approvals));
       setApprovalsError(null);
     } else {
-      setApprovalsError(errorText(result, approvalsFallback));
+      setApprovalsError(
+        isAtomCommandInterrupted(result) ? approvalsFallback : errorText(result, approvalsFallback),
+      );
     }
   };
 
   const decide = async (approvalId: string, decision: "approved" | "rejected") => {
     setPendingApprovalId(approvalId);
     const result = await decideApproval({ environmentId, input: { approvalId, decision } });
+    // The server can hold the decision although its reply was lost, so the list tells the state.
+    const outcomeUnknown = isAtomCommandOutcomeUnknown(result);
+    if (outcomeUnknown) await reloadApprovals();
     setPendingApprovalId(null);
-    if (isAtomCommandInterrupted(result)) return;
+    if (outcomeUnknown) return;
     if (result._tag === "Success") {
-      setApprovals(
-        approvals.map((entry) => (entry.id === approvalId ? result.value.approval : entry)),
+      const decided = result.value.approval;
+      setApprovals((shown) =>
+        keepLaterStatuses(
+          shown,
+          shown.map((entry) => (entry.id === approvalId ? decided : entry)),
+        ),
       );
     } else {
       setApprovalsError(errorText(result, gt`Could not record the decision.`));
@@ -232,10 +265,17 @@ export function OwnerMainMergePanel({
         approvalId: approval.id,
       },
     });
+    const outcomeUnknown = isAtomCommandOutcomeUnknown(result);
+    if (outcomeUnknown) await reloadApprovals();
     setPendingApprovalId(null);
-    if (isAtomCommandInterrupted(result)) return;
+    if (outcomeUnknown) return;
     if (result._tag === "Success" && result.value.merged) {
-      setApprovals(approvals.filter((entry) => entry.id !== approval.id));
+      // The server expires a merged request. The entry stays, so an older list cannot restore it.
+      setApprovals((shown) =>
+        shown.map((entry) =>
+          entry.id === approval.id ? { ...entry, status: "expired" as const } : entry,
+        ),
+      );
       if (approval.cappingOwnerThreadIds.length > 0)
         showGovernanceMergedToast({
           m,

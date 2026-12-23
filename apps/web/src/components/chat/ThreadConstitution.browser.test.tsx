@@ -26,6 +26,7 @@ import {
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
+import { RpcClientError } from "effect/rpc";
 import {
   createConstitutionHarness,
   ENVIRONMENT_ID,
@@ -206,6 +207,20 @@ function runBehind(
   return command === "update"
     ? runAtomCommand(registry, constitutionEnvironment.update, target, quiet)
     : runAtomCommand(registry, constitutionEnvironment.syncDefault, target, quiet);
+}
+
+/**
+ * A click scrolls a target that is still clipped. In a section that is still opening, that scroll
+ * shrinks on each frame, so the button can leave the pointer between press and release.
+ */
+async function openMergeRequests() {
+  await page.getByRole("button", { name: "Merge requests", exact: true }).click();
+  await expect
+    .poll(() => {
+      const section = requireElement('[data-pending-approvals] [data-slot="collapsible-panel"]');
+      return section.scrollHeight - section.clientHeight;
+    })
+    .toBe(0);
 }
 
 describe("Thread constitution UI", () => {
@@ -883,7 +898,7 @@ describe("Thread constitution UI", () => {
     await using _viewport = await narrowViewport();
 
     const panel = page.getByRole("region", { name: "Main merges" });
-    await panel.getByRole("button", { name: "Merge requests", exact: true }).click();
+    await openMergeRequests();
     const firstRow = panel.getByRole("group", { name: `#1842 ${first}`, exact: true });
     const secondRow = panel.getByRole("group", { name: `#2957 ${second}`, exact: true });
     await expect.element(firstRow.getByText("#1842", { exact: true })).toBeVisible();
@@ -2064,7 +2079,7 @@ describe("Thread constitution UI", () => {
           secondConstitution,
         );
         await using screen = await renderDrawer(env);
-        await button("Merge requests").click();
+        await openMergeRequests();
         await button("Approve").click();
         await expect.poll(() => decisions).toEqual([firstRequest.id]);
 
@@ -2088,7 +2103,7 @@ describe("Thread constitution UI", () => {
 
         await expect.element(page.getByText("First decision failed.")).not.toBeInTheDocument();
         await expect.element(page.getByText("1 pending")).toBeVisible();
-        await button("Merge requests").click();
+        await openMergeRequests();
         await expect.element(page.getByRole("group", { name: /#72/ })).toBeVisible();
         await expect.element(page.getByRole("group", { name: /#71/ })).not.toBeInTheDocument();
         await button("Approve").click();
@@ -2321,7 +2336,7 @@ describe("Thread constitution UI", () => {
     // The request list starts collapsed, but its count stays in view.
     await expect.element(panel.getByText("1 pending", { exact: true })).toBeVisible();
     await expect.element(panel.getByRole("button", { name: "Approve" })).not.toBeInTheDocument();
-    await panel.getByRole("button", { name: "Merge requests", exact: true }).click();
+    await openMergeRequests();
     await panel.getByRole("button", { name: "Approve" }).click();
     // The counts follow the request states.
     await expect.element(panel.getByText("1 approved", { exact: true })).toBeVisible();
@@ -2339,6 +2354,201 @@ describe("Thread constitution UI", () => {
   });
 
   const actions = ["approve", "switch", "already autonomous", "lost ownership"];
+  describe("with merge replies out of order", () => {
+    const first = makePendingApproval("first-request", `${REQUEST_URL_PREFIX}81`);
+    const second = makePendingApproval("second-request", `${REQUEST_URL_PREFIX}82`);
+    const third = makePendingApproval("third-request", `${REQUEST_URL_PREFIX}83`);
+    const row = (number: number) =>
+      page.getByRole("group", { name: new RegExp(`^#${String(number)} `) });
+    const press = (number: number, name: string) =>
+      row(number).getByRole("button", { name, exact: true }).click();
+    const count = (text: string) => page.getByText(text, { exact: true });
+
+    type Operation = "list" | "decide" | "merge";
+
+    /** Each reply holds what the server had at the request. `hold` keeps back the next replies. */
+    async function createServer(requests: ReadonlyArray<GovernanceMergeApproval>) {
+      const server = { requests };
+      const received: Array<Operation> = [];
+      const held: Partial<Record<Operation, Promise<void>>> = {};
+      const lost: Partial<Record<Operation, Effect.Effect<never, RpcClientError.RpcClientError>>> =
+        {};
+      const setStatus = (id: string, status: GovernanceMergeApproval["status"]) => {
+        server.requests = server.requests.map((entry) =>
+          entry.id === id ? { ...entry, status } : entry,
+        );
+      };
+      const reply = <A,>(operation: Operation, answer: () => A) =>
+        Effect.suspend(() => {
+          const value = answer();
+          const gate = held[operation];
+          const loss = lost[operation];
+          received.push(operation);
+          return (gate ? Effect.promise(() => gate) : Effect.void).pipe(
+            Effect.andThen(loss ?? Effect.succeed(value)),
+          );
+        });
+      const env = await createConstitutionHarness({
+        canEdit: true,
+        initial: makeConstitution({
+          threadRole: "owner",
+          promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner,
+        }),
+        governance: {
+          [WS_METHODS.governanceApprovalsList]: () =>
+            reply("list", () => ({ approvals: server.requests })),
+          [WS_METHODS.governanceApprovalsDecide]: ({
+            approvalId,
+          }: {
+            readonly approvalId: string;
+          }) =>
+            reply("decide", () => {
+              setStatus(approvalId, "approved");
+              return { approval: server.requests.find((entry) => entry.id === approvalId)! };
+            }),
+          [WS_METHODS.governanceMergeExecute]: ({ approvalId }: { readonly approvalId: string }) =>
+            reply("merge", () => {
+              setStatus(approvalId, "expired");
+              return { merged: true, mergeCommitSha: "fedcba" };
+            }),
+        } as never,
+      });
+      return {
+        env,
+        server,
+        lost,
+        /** Resolves when the server has the held requests, so a test knows what a reply holds. */
+        async hold(operation: Operation, send: () => Promise<void>, requestCount = 1) {
+          const before = received.length;
+          const gate = Promise.withResolvers<void>();
+          held[operation] = gate.promise;
+          await send();
+          await expect
+            .poll(() => received.slice(before))
+            .toEqual(Array.from({ length: requestCount }, () => operation));
+          delete held[operation];
+          return gate.resolve;
+        },
+        [Symbol.dispose]: () => env[Symbol.dispose](),
+      };
+    }
+
+    const refresh = () => page.getByRole("button", { name: "Refresh", exact: true }).click();
+
+    // The third request is only in the held list, so its row shows that the panel used that list.
+    it.each(["Refresh", "a new load"] as const)(
+      "keeps an approval and a merge when an older list arrives from %s",
+      async (source) => {
+        using merges = await createServer([first, second]);
+        await using screen = await renderDrawer(merges.env);
+        await openMergeRequests();
+        await press(82, "Approve");
+        await expect.element(count("1 approved")).toBeVisible();
+
+        merges.server.requests = [...merges.server.requests, third];
+        const release = await merges.hold("list", () => {
+          if (source === "Refresh") return refresh();
+          // Another command object starts the load again, as a permission that returns does.
+          const governanceEnvironment = {
+            ...merges.env.governanceEnvironment,
+            listApprovals: { ...merges.env.governanceEnvironment.listApprovals },
+          };
+          return screen.rerender(drawerElement({ ...merges.env, governanceEnvironment }));
+        });
+        await press(81, "Approve");
+        await expect.element(count("2 approved")).toBeVisible();
+        await press(82, "Merge");
+        await expect.element(row(82)).not.toBeInTheDocument();
+
+        release();
+        await expect.element(row(83)).toBeVisible();
+        await expect.element(count("1 approved")).toBeVisible();
+        await expect.element(count("1 pending")).toBeVisible();
+        await expect.element(row(82)).not.toBeInTheDocument();
+      },
+    );
+
+    it("keeps a list that arrives during a decision and during a merge", async () => {
+      using merges = await createServer([first]);
+      await using _screen = await renderDrawer(merges.env);
+      await openMergeRequests();
+      const releaseDecision = await merges.hold("decide", () => press(81, "Approve"));
+      merges.server.requests = [first, second];
+      await refresh();
+      await expect.element(row(82)).toBeVisible();
+      releaseDecision();
+      await expect.element(count("1 approved")).toBeVisible();
+      await expect.element(row(82)).toBeVisible();
+
+      const releaseMerge = await merges.hold("merge", () => press(81, "Merge"));
+      merges.server.requests = [{ ...first, status: "approved" }, second, third];
+      await refresh();
+      await expect.element(row(83)).toBeVisible();
+      releaseMerge();
+      await expect.element(row(81)).not.toBeInTheDocument();
+      await expect.element(row(83)).toBeVisible();
+
+      // The list is newer than the held decision, because it already holds the merge.
+      const releaseOldDecision = await merges.hold("decide", () => press(82, "Approve"));
+      merges.server.requests = [{ ...second, status: "expired" }, third];
+      await refresh();
+      await expect.element(row(82)).not.toBeInTheDocument();
+      releaseOldDecision();
+      await press(83, "Approve");
+      await expect.element(count("1 approved")).toBeVisible();
+      await expect.element(row(82)).not.toBeInTheDocument();
+    });
+
+    it("shows two decisions that were sent at the same time", async () => {
+      using merges = await createServer([first, second]);
+      await using _screen = await renderDrawer(merges.env);
+      await openMergeRequests();
+      const release = await merges.hold(
+        "decide",
+        async () => {
+          await press(81, "Approve");
+          await press(82, "Approve");
+        },
+        2,
+      );
+      release();
+      await expect.element(count("2 approved")).toBeVisible();
+    });
+
+    it.each([
+      { loss: "an interrupt", effect: Effect.interrupt },
+      {
+        loss: "a dropped socket",
+        effect: Effect.fail(
+          new RpcClientError.RpcClientError({
+            reason: new RpcClientError.RpcClientDefect({ message: "Socket closed.", cause: null }),
+          }),
+        ),
+      },
+    ])("reads the list again when $loss loses a reply", async ({ effect }) => {
+      using merges = await createServer([first]);
+      await using _screen = await renderDrawer(merges.env);
+      await openMergeRequests();
+      const failure = page.getByText("Could not load approvals.");
+      merges.lost.decide = effect;
+      merges.lost.list = Effect.interrupt;
+      await press(81, "Approve");
+      await expect.element(failure).toBeVisible();
+      await expect.element(count("1 pending")).toBeVisible();
+
+      merges.server.requests = [first];
+      delete merges.lost.list;
+      await press(81, "Approve");
+      await expect.element(count("1 approved")).toBeVisible();
+      await expect.element(failure).not.toBeInTheDocument();
+
+      merges.lost.merge = effect;
+      await press(81, "Merge");
+      await expect.element(row(81)).not.toBeInTheDocument();
+      await expect.element(page.getByText("Socket closed.")).not.toBeInTheDocument();
+    });
+  });
+
   it.each(actions)("handles a pending Owner merge: %s", async (action) => {
     const request: GovernanceMergeApproval = {
       id: "main-request",
