@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   CheckpointId,
   CheckpointScopeId,
+  CommandId,
   EventId,
   IsoDateTime,
   MessageId,
@@ -1584,7 +1585,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
   const ended = (
     run: OrchestrationV2Run,
     seconds: number,
-    status: "completed" | "failed" | "interrupted" = "completed",
+    status: "completed" | "failed" | "cancelled" | "interrupted" = "completed",
   ) =>
     runEvent(
       `${run.id}:${status}`,
@@ -1624,6 +1625,10 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
   const withBus = <A, E>(
     body: (harness: {
       readonly write: (...events: ReadonlyArray<OrchestrationV2DomainEvent>) => Effect.Effect<void>;
+      /** Stores a message under its own `deva_thread_send` command, as the dispatch does. */
+      readonly send: (
+        event: Extract<OrchestrationV2DomainEvent, { readonly type: "message.updated" }>,
+      ) => Effect.Effect<void>;
       readonly flush: Effect.Effect<void>;
       readonly wakes: (threadId: ThreadId) => ReadonlyArray<string>;
       readonly addWait: (
@@ -1666,6 +1671,13 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
       }).pipe(Effect.orDie);
       return yield* body({
         write,
+        send: (event) =>
+          sink
+            .write({
+              commandId: CommandId.make(event.payload.id.replace(/^message:/, "command:")),
+              events: [event],
+            })
+            .pipe(Effect.asVoid, Effect.orDie),
         flush,
         bus,
         afterDrainRead: (effect) => {
@@ -1859,6 +1871,284 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         if (name === "a failure") assert.include(wakes(parentId)[0], "thread.failed");
       }),
     ),
+  );
+
+  const parentRun = (id: string, seconds: number, overrides: Partial<OrchestrationV2Run> = {}) =>
+    makeRun(parentId, RunId.make(id), at(seconds), { status: "running", ...overrides });
+  const report = (
+    id: string,
+    seconds: number,
+    options: { readonly runId?: RunId; readonly broadcastId?: string } = {},
+  ) =>
+    messageUpdatedEvent(
+      `report:${id}:${seconds}`,
+      makeMessage(parentId, MessageId.make(`message:mcp:child:thread-send:${id}`), at(seconds), {
+        role: "user",
+        runId: options.runId ?? null,
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: childId,
+        envelope: {
+          origin: "inter_thread",
+          relation: "child",
+          senderThreadId: childId,
+          ...(options.broadcastId === undefined ? {} : { broadcastId: options.broadcastId }),
+        },
+      }),
+    );
+
+  it.effect("gives the parent exactly one new turn when the child answers and ends", () =>
+    withBus(({ write, send, flush, wakes }) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* write(ended(launchRun, 2));
+        const sent = running("r2", 2, 3);
+        yield* write(message("m-r2", sent.id, 3, fromParent), started(sent));
+        const answered = parentRun("parent-answer", 4);
+        yield* write(runEvent("parent-answer:created", "run.created", answered));
+        yield* send(report("answer", 4, { runId: answered.id }));
+        yield* write(ended(sent, 5));
+        // A checkpoint stores the end again.
+        yield* write({ ...ended(sent, 5), id: EventId.make("r2:again"), occurredAt: at(6) });
+        yield* flush;
+        const turns = yield* sql`
+          SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id = ${parentId}
+        `;
+        assert.deepStrictEqual(turns, [{ run_id: "parent-answer" }]);
+        assert.lengthOf(wakes(parentId), 0);
+      }),
+    ),
+  );
+
+  it.effect.each([
+    { name: "completed", expected: 0 },
+    { name: "failed", expected: 1 },
+    { name: "cancelled", expected: 1 },
+    { name: "interrupted", expected: 1 },
+  ] as const)("sends $expected notices for a $name run after a report", ({ name, expected }) =>
+    withBus(({ write, send, flush, wakes }) =>
+      Effect.gen(function* () {
+        yield* write(ended(launchRun, 2));
+        const sent = running("r2", 2, 3);
+        yield* write(message("m-r2", sent.id, 3, fromParent), started(sent));
+        yield* send(report("answer", 4));
+        yield* write(ended(sent, 5, name));
+        yield* flush;
+        assert.lengthOf(wakes(parentId), expected);
+      }),
+    ),
+  );
+
+  it.effect.each([
+    { name: "a second message after the report has no answer", answers: [4], expected: 1 },
+    { name: "a second message after the report has an answer", answers: [4, 6], expected: 0 },
+    { name: "the report and the second message have one time", answers: [5], expected: 1 },
+  ] as const)("sends $expected notices when $name", ({ answers, expected }) =>
+    withBus(({ write, send, flush, wakes }) =>
+      Effect.gen(function* () {
+        yield* write(ended(launchRun, 2));
+        const sent = running("r2", 2, 3);
+        yield* write(message("m-r2", sent.id, 3, fromParent), started(sent));
+        for (const seconds of answers) yield* send(report(`answer-${seconds}`, seconds));
+        yield* write(message("second", sent.id, 5, fromParent));
+        yield* write(ended(sent, 7));
+        yield* flush;
+        assert.lengthOf(wakes(parentId), expected);
+      }),
+    ),
+  );
+
+  it.effect("judges each parent alone when two threads sent messages in the run", () =>
+    withBus(({ write, send, flush, wakes }) =>
+      Effect.gen(function* () {
+        yield* write(ended(launchRun, 2));
+        const sent = running("r2", 2, 3);
+        yield* write(
+          message("m-r2", sent.id, 3, fromParent),
+          started(sent),
+          message("other", sent.id, 3.5, { sender: ownerId, relation: "parent" }),
+        );
+        yield* send(report("answer", 4));
+        yield* write(ended(sent, 5));
+        yield* flush;
+        assert.lengthOf(wakes(parentId), 0);
+        assert.lengthOf(wakes(ownerId), 1);
+      }),
+    ),
+  );
+
+  it.effect("sends the notice when the child only made a broadcast", () =>
+    withBus(({ write, send, flush, wakes }) =>
+      Effect.gen(function* () {
+        yield* write(ended(launchRun, 2));
+        const sent = running("r2", 2, 3);
+        yield* write(message("m-r2", sent.id, 3, fromParent), started(sent));
+        yield* send(report("broadcast", 4, { broadcastId: "b" }));
+        yield* write(ended(sent, 5));
+        yield* flush;
+        assert.lengthOf(wakes(parentId), 1);
+      }),
+    ),
+  );
+
+  it.effect("counts a report from the cut run that the ended run continues", () =>
+    withBus(({ write, send, flush, wakes }) =>
+      Effect.gen(function* () {
+        yield* write(ended(launchRun, 2));
+        const cut = running("r2", 2, 3);
+        yield* write(message("m-r2", cut.id, 3, fromParent), started(cut));
+        yield* send(report("answer", 4));
+        // The continuation is stored with the end of the cut run, so only its own end can notify.
+        const continuation = running("r3", 3, 5, { restartContinuationOfRunId: cut.id });
+        yield* write(
+          ended(cut, 5, "interrupted"),
+          message("m-r3", continuation.id, 5),
+          started(continuation),
+        );
+        yield* write(ended(continuation, 6));
+        yield* flush;
+        assert.lengthOf(wakes(parentId), 0);
+      }),
+    ),
+  );
+
+  it.effect.each([
+    { name: "still waits in the parent's queue", status: "queued", expected: 0 },
+    { name: "was cancelled in the parent's queue", status: "cancelled", expected: 1 },
+  ] as const)("sends $expected notices when the report $name", ({ status, expected }) =>
+    withBus(({ write, send, flush, wakes }) =>
+      Effect.gen(function* () {
+        yield* write(ended(launchRun, 2));
+        const sent = running("r2", 2, 3);
+        yield* write(message("m-r2", sent.id, 3, fromParent), started(sent));
+        const queued = parentRun("parent-queued", 4, { status: "queued", startedAt: null });
+        yield* write(runEvent("parent-queued:created", "run.created", queued));
+        yield* send(report("answer", 4, { runId: queued.id }));
+        if (status === "cancelled") {
+          yield* write(
+            runEvent("parent-queued:cancelled", "run.updated", {
+              ...queued,
+              status,
+              completedAt: at(4.5),
+            }),
+          );
+        }
+        yield* write(ended(sent, 5));
+        yield* flush;
+        assert.lengthOf(wakes(parentId), expected);
+      }),
+    ),
+  );
+
+  // These reports exist, but none of them answers the parent's last message in the run that ends.
+  it.effect("sends the notice when the report answers an earlier run than the queued send", () =>
+    withBus(({ write, send, flush, wakes }) =>
+      Effect.gen(function* () {
+        const current = running("r2", 2, 2);
+        const queued = running("r3", 3, 3, { status: "queued", startedAt: null });
+        yield* write(ended(launchRun, 2), message("m-r2", current.id, 2), started(current));
+        yield* write(message("m-r3", queued.id, 3, fromParent), started(queued));
+        yield* send(report("answer", 4));
+        yield* write(ended(current, 5));
+        const active = { ...queued, status: "running" as const, startedAt: at(6) };
+        yield* write(runEvent("r3:running", "run.updated", active, at(6)));
+        yield* write(ended(active, 7));
+        yield* flush;
+        assert.lengthOf(wakes(parentId), 1);
+        assert.include(wakes(parentId)[0], "r3");
+      }),
+    ),
+  );
+
+  it.effect("keeps the send time of a report that the server moves to a later run", () =>
+    withBus(({ write, send, flush, wakes }) =>
+      Effect.gen(function* () {
+        yield* write(ended(launchRun, 2));
+        const sent = running("r2", 2, 3);
+        yield* write(message("m-r2", sent.id, 3, fromParent), started(sent));
+        yield* send(report("answer", 4));
+        yield* write(message("second", sent.id, 5, fromParent));
+        // An unread steer goes back to the queue under a server command, with a new createdAt.
+        yield* write(report("answer", 6));
+        yield* write(ended(sent, 7));
+        yield* flush;
+        assert.lengthOf(wakes(parentId), 1);
+      }),
+    ),
+  );
+
+  it.effect("ignores a report that the child sent after the run ended", () =>
+    withBus(({ write, send, flush, wakes, bus }) =>
+      Effect.gen(function* () {
+        yield* write(ended(launchRun, 2));
+        yield* bus.drain;
+        const sent = running("r2", 2, 3);
+        yield* send(report("late", 6));
+        yield* write(message("m-r2", sent.id, 3, fromParent), started(sent), ended(sent, 5));
+        yield* flush;
+        assert.lengthOf(wakes(parentId), 1);
+      }),
+    ),
+  );
+
+  it.effect.each(["launch notice", "delegated task", "thread wait", "refused prompt"] as const)(
+    "keeps the result of the %s path after a report",
+    (path) =>
+      withBus(({ write, send, flush, wakes, bus, addWait, waits }) =>
+        Effect.gen(function* () {
+          if (path === "launch notice") {
+            yield* bus.subscribe({
+              subscriberThreadId: parentId,
+              sourceThreadId: childId,
+              eventTypes: ["thread.run_completed", "thread.settled", "thread.failed"],
+              oneShot: true,
+            });
+            yield* send(report("answer", 1.5));
+            yield* write(ended(launchRun, 2));
+            yield* flush;
+            assert.lengthOf(wakes(parentId), 1);
+            return;
+          }
+          yield* write(ended(launchRun, 2));
+          yield* flush;
+          if (path === "thread wait") yield* addWait(parentId, "wait-parent", true);
+          const run = running(
+            "r2",
+            2,
+            3,
+            path === "delegated task" ? { delegatedTaskId: NodeId.make("task") } : {},
+          );
+          yield* write(message("m-r2", run.id, 3, fromParent), started(run));
+          yield* send(report("answer", 4));
+          if (path === "refused prompt") {
+            yield* write(
+              turnItemUpdatedEvent("refusal", {
+                ...runItem(run, 5),
+                id: promptRefusalItemId(run.id),
+                type: "error",
+                status: "failed",
+                title: "Provider error",
+                completedAt: at(5),
+                failure: makeProviderFailure({ message: "The provider refused this request." }),
+              }),
+            );
+          }
+          yield* write(ended(run, 5, path === "refused prompt" ? "failed" : "completed"));
+          yield* flush;
+          assert.lengthOf(wakes(parentId), path === "delegated task" ? 0 : 1);
+          if (path === "refused prompt") {
+            assert.include(wakes(parentId)[0], "The provider refused this request.");
+          }
+          if (path === "thread wait") {
+            // The parent asked for this wake, so the wait sends it in place of the notice.
+            assert.include(wakes(parentId)[0], "[wait.resolved]");
+            assert.notInclude(wakes(parentId)[0], "thread.run_completed");
+            assert.deepStrictEqual(yield* waits, [
+              { item_id: "wait-parent", status: "resolved", wake_status: "sent" },
+            ]);
+          }
+        }),
+      ),
   );
 
   it.effect("sends one notice for a queued second run, when that run ends", () =>
