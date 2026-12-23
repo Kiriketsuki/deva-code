@@ -1,3 +1,4 @@
+import { AlertEventIds } from "../notifications/AlertEventIds.ts";
 import { AwayAlertOverlay } from "../notifications/AwayAlertOverlay.ts";
 import { makeForegroundWorkTracker } from "../orchestration-v2/foregroundWork.ts";
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
@@ -168,7 +169,8 @@ function agentAwarenessPublishIdentity(
   if (state === null) {
     return "null";
   }
-  const { updatedAt: _updatedAt, ...meaningfulState } = state;
+  // The run or wait id below already tells events apart, so an event id must not cause a publish.
+  const { updatedAt: _updatedAt, eventId: _eventId, ...meaningfulState } = state;
   // A publish pause can hide the running phase between two results, just as
   // a next request reads the same as the last one but is a new wait.
   const id = state.phase === "completed" || state.phase === "failed" ? latestRunId : waitRequestId;
@@ -341,6 +343,7 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
   readonly thread: Option.Option<AgentAwarenessThread>;
   readonly project: Option.Option<Project>;
   readonly awayAlert?: ProjectThreadAwarenessV2Input["awayAlert"];
+  readonly failureEventId?: string | undefined;
   readonly pendingSubagentRequest: SubagentWait | null;
 }): {
   readonly projectId: string | null;
@@ -377,6 +380,7 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
   const state = projectThreadAwarenessV2({
     ...awarenessInput,
     awayAlert: input.awayAlert,
+    failureEventId: input.failureEventId,
     pendingSubagentRequest: input.pendingSubagentRequest,
   });
   const childDrivesWait =
@@ -469,6 +473,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   projects,
 }: AgentAwarenessSource) {
   const awayAlerts = Option.getOrUndefined(yield* Effect.serviceOption(AwayAlertOverlay));
+  const eventIds = yield* AlertEventIds;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const random = yield* SecureRandom.SecureRandom;
@@ -724,6 +729,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       project,
       pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
       awayAlert: awayAlerts?.get(threadId),
+      failureEventId:
+        threadShell?.status === "failed" && threadShell.latestRunId
+          ? yield* eventIds.forFailedRun(threadShell.latestRunId)
+          : undefined,
     });
     const publishIdentity = agentAwarenessPublishIdentity(
       snapshot.state,

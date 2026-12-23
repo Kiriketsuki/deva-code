@@ -18,6 +18,8 @@ export const AwayAlertItem = Schema.Struct({
     needsYouId: Schema.optionalKey(CoordinatorNeedsYouId),
   }),
   createdAt: IsoDateTime,
+  /** Opaque. Equal to the `eventId` of the push for the same event. Older servers omit it. */
+  eventId: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type AwayAlertItem = typeof AwayAlertItem.Type;
 export const AwayAlertBatch = Schema.Struct({

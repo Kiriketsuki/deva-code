@@ -142,6 +142,8 @@ export const RelayAgentActivityState = Schema.Struct({
   modelTitle: TrimmedNonEmptyString,
   updatedAt: TrimmedNonEmptyString,
   deepLink: TrimmedNonEmptyString,
+  /** Opaque. Equal to the `eventId` of the live alert for the same event. Older servers omit it. */
+  eventId: Schema.optional(TrimmedNonEmptyString),
 });
 export type RelayAgentActivityState = typeof RelayAgentActivityState.Type;
 

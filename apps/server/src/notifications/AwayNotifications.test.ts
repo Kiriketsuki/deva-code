@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  RunId,
   ThreadId,
   type AwayAlertBatch,
   type AwayDigestGetResult,
@@ -19,6 +20,7 @@ import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as Sirke from "../memory/SirkeEngineService.ts";
@@ -31,6 +33,7 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as Project from "../project/ProjectService.ts";
 import * as Relay from "../relay/AgentAwarenessRelay.ts";
 import * as Settings from "../serverSettings.ts";
+import * as AlertEventIds from "./AlertEventIds.ts";
 import * as Overlay from "./AwayAlertOverlay.ts";
 import * as Alerts from "./AwayAlertService.ts";
 import * as Digest from "./AwayDigestService.ts";
@@ -71,9 +74,12 @@ const base = Layer.mergeAll(
     listShells: () => Effect.succeed([{ id: shell.projectId, title: "Repository" }]),
   } as unknown as Project.ProjectService["Service"]),
 ).pipe(Layer.provideMerge(NodeServices.layer));
-const harness = Layer.mergeAll(Coordinator.layer, Presence.layer, Overlay.layer).pipe(
-  Layer.provideMerge(base),
-);
+const harness = Layer.mergeAll(
+  Coordinator.layer,
+  Presence.layer,
+  Overlay.layer,
+  AlertEventIds.layer.pipe(Layer.provide(ServerSecretStore.layer), Layer.provide(NodeCrypto.layer)),
+).pipe(Layer.provideMerge(base));
 const card = (title: string) =>
   Effect.flatMap(Coordinator.CoordinatorQueueService, (queues) =>
     queues.addNeedsYou({
@@ -445,6 +451,47 @@ it.effect("alerts once per failed run across batches", () =>
     yield* fail(threadId, "next-run");
     yield* TestClock.adjust(5100);
     assert.lengthOf(batches, 2);
+  }).pipe(Effect.provide(harness)),
+);
+
+it.effect("puts one event id on the live alert and the push of a request card", () =>
+  Effect.gen(function* () {
+    const { start, batches, published, fail, escalate, queues } = yield* setup;
+    const ids = yield* AlertEventIds.AlertEventIds;
+    yield* start;
+    const first = yield* card("Choose a plan");
+    yield* TestClock.adjust(5000);
+    const id = batches[0]?.items[0]?.eventId;
+    assert.isDefined(id);
+    assert.strictEqual(id, yield* ids.forNeedsYou(first));
+    assert.strictEqual(published.at(-1)?.eventId, id);
+
+    // The push shows the last card of a batch, so it carries the id of that card.
+    yield* card("Second");
+    yield* card("Third");
+    yield* TestClock.adjust(5000);
+    const items = batches[1]!.items;
+    assert.strictEqual(new Set([id, ...items.map((item) => item.eventId)]).size, 3);
+    assert.strictEqual(published.at(-1)?.eventId, items.at(-1)?.eventId);
+    for (const open of yield* queues.listNeedsYou({ status: "open" }))
+      yield* queues.dismissNeedsYou({ id: open.id });
+
+    yield* fail(threadId, "run-1");
+    yield* TestClock.adjust(5000);
+    yield* fail(threadId, "run-2");
+    yield* TestClock.adjust(5000);
+    const failures = batches.slice(2).map((batch) => batch.items[0]?.eventId);
+    assert.deepStrictEqual(failures, [
+      yield* ids.forFailedRun(RunId.make("run-1")),
+      yield* ids.forFailedRun(RunId.make("run-2")),
+    ]);
+    assert.notStrictEqual(failures[0], failures[1]);
+
+    yield* escalate();
+    yield* TestClock.adjust(5000);
+    assert.strictEqual(batches.at(-1)?.items[0]?.kind, "sirke-escalation");
+    assert.isUndefined(batches.at(-1)?.items[0]?.eventId);
+    assert.isUndefined(published.at(-1)?.eventId);
   }).pipe(Effect.provide(harness)),
 );
 

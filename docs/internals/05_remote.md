@@ -46,6 +46,23 @@ side lists and revokes it in Sharing & access like any other session, and owns i
   [`PeerThreadRelay`](../../apps/server/src/peer/PeerThreadRelay.ts) proxies the same stream format
   read-only so there is no second transcript schema to maintain.
 
+## What the relay and the push services see
+
+An environment that publishes agent activity sends one state per thread to its relay. The relay
+stores it and builds the pushes. Treat every new field as a disclosure.
+
+- **Relay:** environment and thread ids, project and thread titles, model, phase, headline, a short
+  detail (failure text is redacted), the update time, the thread path, and `eventId`.
+- **FCM:** the push token, device id, a hash of the user id (the raw id for apps before 2.4.0), the
+  alert text, the path and ids of the alert's thread, and the status and titles of up to five rows
+  when the activity card is on.
+- **APNs:** the device token, the alert text, the ids and path of the alert's thread, and the rows
+  of a Live Activity.
+- **`eventId` only says "same event".** [`AlertEventIds`](../../apps/server/src/notifications/AlertEventIds.ts)
+  makes it with a key that never leaves the server, because a run id holds the thread id and the run
+  number and a plain hash of it can be guessed. The relay can link two updates of one event and
+  learns nothing else. The relay does not send it to FCM or APNs. No code may accept it as proof.
+
 ## Hosted web is a client
 
 The hosted web app stores its connection catalog in the browser and connects directly to each
