@@ -236,10 +236,7 @@ export const make = Effect.gen(function* () {
         askedRun?.startedAt ?? run.startedAt ?? message.createdAt,
       );
       const earlier = askedAtBySender.get(sender);
-      askedAtBySender.set(
-        sender,
-        earlier === undefined ? askedAt : DateTime.max(earlier, askedAt),
-      );
+      askedAtBySender.set(sender, earlier === undefined ? askedAt : DateTime.max(earlier, askedAt));
     }
     if (askedAtBySender.size === 0) return [];
     // A cut run hands its request to the continuation, which sends the notice when it ends.
