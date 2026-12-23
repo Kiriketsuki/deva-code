@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeSqlite from "node:sqlite";
 
+import { buildRemoteLaunchScript } from "@deva/ssh/tunnel";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -15,6 +16,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import { resolveDesktopBaseDir } from "../app/DesktopStatePaths.ts";
 import * as DesktopHomeOwner from "./DesktopHomeOwner.ts";
 
 const withTempHome = <A, E>(
@@ -100,6 +102,17 @@ const spawnSshLaunchedOwner = (userdata: string) =>
   );
 
 describe("DesktopHomeOwner.reclaimHomeFromSshServer", () => {
+  it("shares its home and the launch lock with the script that SSH runs on this machine", () => {
+    const home = resolveDesktopBaseDir({
+      homeDirectory: "$HOME",
+      joinPath: (...segments) => segments.join("/"),
+      t3Home: Option.none(),
+    });
+    const script = buildRemoteLaunchScript({ archiveVersion: "1.2.3" });
+    assert.include(script, `\nDEFAULT_SERVER_HOME="${home}"\n`);
+    assert.include(script, '\nLAUNCH_LOCK="$DEFAULT_SERVER_HOME/ssh-launch/.launch.lock"\n');
+  });
+
   it.live("stops only a same-or-older server launched over SSH and holds the launch lock", () =>
     withTempHome((userdata) =>
       Effect.gen(function* () {
