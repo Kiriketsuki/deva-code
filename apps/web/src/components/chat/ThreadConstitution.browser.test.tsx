@@ -15,6 +15,7 @@ import {
   GOVERNANCE_ROLE_IDS,
   IsoDateTime,
   NonNegativeInt,
+  ThreadConstitutionOperationError,
   ThreadConstitutionRevisionConflictError,
   ThreadId,
   WS_METHODS,
@@ -75,13 +76,16 @@ function drawerElement(
   roleSettings?: Parameters<typeof ThreadConstitutionDrawer>[0]["roleSettings"],
   shellRevision?: number,
   threadId = THREAD_ID,
+  visibility: Pick<Parameters<typeof ThreadConstitutionDrawer>[0], "open" | "onOpenChange"> = {
+    open: true,
+    onOpenChange: () => {},
+  },
 ) {
   return (
     <RegistryContext.Provider value={env.registry}>
       <ToastProvider timeout={0}>
         <ThreadConstitutionDrawer
-          open
-          onOpenChange={() => {}}
+          {...visibility}
           environmentId={ENVIRONMENT_ID}
           threadId={threadId}
           shellRevision={shellRevision}
@@ -99,6 +103,30 @@ function renderDrawer(
   roleSettings?: Parameters<typeof ThreadConstitutionDrawer>[0]["roleSettings"],
 ) {
   return render(drawerElement(env, roleSettings));
+}
+
+function ClosableDrawer({
+  env,
+}: {
+  readonly env: Awaited<ReturnType<typeof createConstitutionHarness>>;
+}) {
+  const [open, setOpen] = useState(true);
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>
+        Open drawer
+      </button>
+      {drawerElement(env, undefined, undefined, THREAD_ID, { open, onOpenChange: setOpen })}
+    </>
+  );
+}
+
+async function closeAndReopenDrawer() {
+  const drawer = page.getByRole("dialog", { name: "Constitution", exact: true });
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await expect.element(drawer).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Open drawer" }).click();
+  await expect.element(drawer).toBeVisible();
 }
 
 async function narrowViewport() {
@@ -621,9 +649,18 @@ describe("Thread constitution UI", () => {
     await page.getByRole("button", { name: "Reload latest" }).click();
 
     await expect.element(page.getByText("rev 4")).toBeVisible();
-    await expect.element(editor).toHaveValue("Updated by MCP agent.");
     await expect.element(page.getByText("Revision conflict")).not.toBeInTheDocument();
     expect(getCalls).toBe(1);
+    await expect.element(editor).toHaveValue("Stale local edit");
+    const newRevisionShown = page.getByText("Another change came first", { exact: true });
+    await expect.element(newRevisionShown).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Reload latest" }))
+      .not.toBeInTheDocument();
+
+    await page.getByRole("button", { name: "Revert", exact: true }).click();
+    await expect.element(editor).toHaveValue("Updated by MCP agent.");
+    await expect.element(newRevisionShown).not.toBeInTheDocument();
   });
 
   it("gates editing cleanly when update permissionAtom is false", async () => {
@@ -1097,7 +1134,7 @@ describe("Thread constitution UI", () => {
       const dialog = page.getByRole("alertdialog");
       await dialog.getByRole("button", { name: "Sync", exact: true }).click();
       await expect.element(page.getByText("Revision conflict")).toBeVisible();
-      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await expect.element(dialog).not.toBeInTheDocument();
 
       expect(syncs).toEqual([{ threadId: THREAD_ID, expectedRevision: 3 }]);
       expect(updates).toEqual([]);
@@ -1107,6 +1144,29 @@ describe("Thread constitution UI", () => {
       await expect
         .element(page.getByRole("textbox", { name: "Role prompt", exact: true }))
         .toHaveValue(OLD_PROMPT);
+    });
+
+    it("closes the dialog and shows the alert when the sync fails with another error", async () => {
+      using env = await createDriftHarness([], {
+        onSyncDefault: () =>
+          Effect.fail(
+            new ThreadConstitutionOperationError({
+              threadId: THREAD_ID,
+              operation: "syncDefault",
+            }),
+          ),
+      });
+      await using _screen = await renderDrawer(env);
+
+      await page.getByRole("button", { name: "Sync from default" }).click();
+      const dialog = page.getByRole("alertdialog");
+      await dialog.getByRole("button", { name: "Sync", exact: true }).click();
+      await expect.element(dialog).not.toBeInTheDocument();
+      await expect.element(page.getByText("Failed to save Constitution")).toBeVisible();
+      await expect
+        .element(page.getByText(/Failed to syncDefault thread constitution/))
+        .toBeVisible();
+      await expect.element(page.getByText("Revision conflict")).not.toBeInTheDocument();
     });
 
     it("takes the new revision for a clean draft on Sync", async () => {
@@ -1338,6 +1398,373 @@ describe("Thread constitution UI", () => {
         await refreshToRevision4(screen, env);
         await expect.element(page.getByRole("textbox", { name: "Owner thread id" })).toBeVisible();
       });
+    });
+  });
+
+  describe("with a change from another writer", () => {
+    const EDIT = "Local instructions.";
+    const PROMPT_EDIT = "Edited Worker prompt.";
+    const BEHIND = /This drawer still shows an older revision\./;
+    const LATEST = /This drawer now shows the latest revision\./;
+    const EDITS_KEPT = /Your unsaved edits are still here/;
+    const SAME_ROLE_ONLY = /A Role prompt edit stays only while the role is the same\./;
+    const worker = makeConstitution({ revision: NonNegativeInt.make(3) });
+    const owner = makeConstitution({
+      threadRole: "owner",
+      promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner,
+      revision: NonNegativeInt.make(3),
+    });
+    const otherThread = ThreadId.make("other-thread");
+
+    const instructions = () => page.getByRole("textbox", { name: "Instructions (THREAD.md)" });
+    const rolePrompt = () => page.getByRole("textbox", { name: "Role prompt", exact: true });
+    const save = () => page.getByRole("button", { name: "Save", exact: true });
+    const footerReload = () => page.getByRole("button", { name: "Reload", exact: true });
+    const reloadLatest = () => page.getByRole("button", { name: "Reload latest" });
+    const droppedTexts = () =>
+      Array.from(
+        document.querySelectorAll("[data-dropped-prompt-edit] [role=region]"),
+        (box) => box.textContent,
+      );
+
+    /** Accepts a write only on its current revision, as the server does. */
+    async function createServer(initial: ThreadConstitution, updateReply = Promise.resolve()) {
+      const updates: Array<ThreadConstitutionUpdateInput> = [];
+      let current = initial;
+      const conflict = (expectedRevision: ThreadConstitution["revision"]) =>
+        Effect.fail(
+          new ThreadConstitutionRevisionConflictError({
+            threadId: THREAD_ID,
+            expectedRevision,
+            actualRevision: current.revision,
+          }),
+        );
+      const write = (changes: Partial<ThreadConstitution>) => {
+        current = {
+          ...current,
+          ...changes,
+          revision: NonNegativeInt.make(current.revision + 1),
+          updatedAt: IsoDateTime.make("2026-12-19T01:00:00.000Z"),
+        };
+        return current;
+      };
+      const env = await createConstitutionHarness({
+        canEdit: true,
+        initial,
+        onGet: (input) =>
+          Effect.sync(() => ({
+            constitution:
+              input.threadId === THREAD_ID
+                ? current
+                : makeConstitution({
+                    threadId: input.threadId,
+                    revision: NonNegativeInt.make(2),
+                  }),
+          })),
+        onUpdate: (input) =>
+          Effect.gen(function* () {
+            updates.push(input);
+            yield* Effect.promise(() => updateReply);
+            if (input.expectedRevision !== current.revision) {
+              return yield* conflict(input.expectedRevision ?? NonNegativeInt.make(0));
+            }
+            const role = input.threadRole;
+            return {
+              constitution: write({
+                ...(role === undefined
+                  ? {}
+                  : { threadRole: role, promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS[role] }),
+                ...(input.threadDoc === undefined ? {} : { threadDoc: input.threadDoc }),
+              }),
+            };
+          }),
+        onSyncDefault: () => Effect.suspend(() => conflict(initial.revision)),
+      });
+      return { env, updates, write, [Symbol.dispose]: () => env[Symbol.dispose]() };
+    }
+
+    const writeReviewer = (server: Awaited<ReturnType<typeof createServer>>) =>
+      server.write({
+        threadRole: "reviewer",
+        promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.reviewer,
+      });
+
+    async function editRolePrompt(text: string) {
+      await page.getByRole("button", { name: "Role prompt", exact: true }).click();
+      await rolePrompt().fill(text);
+    }
+
+    async function pickReviewer() {
+      await page.getByRole("combobox", { name: "Role", exact: true }).click();
+      await page.getByRole("option", { name: /Reviewer/ }).click();
+    }
+
+    it.each([
+      {
+        sender: "Save",
+        dirty: true,
+        send: async () => {
+          await instructions().fill(EDIT);
+          await save().click();
+        },
+      },
+      {
+        sender: "a grant change",
+        dirty: false,
+        send: () =>
+          page
+            .getByRole("region", { name: "Main merges" })
+            .getByRole("button", { name: "Standard" })
+            .click(),
+      },
+      {
+        sender: "Sync from default",
+        dirty: false,
+        send: async () => {
+          await page.getByRole("button", { name: "Sync from default" }).click();
+          await page
+            .getByRole("alertdialog")
+            .getByRole("button", { name: "Sync", exact: true })
+            .click();
+        },
+      },
+    ])("explains a conflict from $sender on both revisions", async ({ dirty, send }) => {
+      using server = await createServer(owner);
+      await using screen = await renderDrawer(server.env);
+      const expectEditsKept = async () => {
+        for (const sentence of [EDITS_KEPT, SAME_ROLE_ONLY]) {
+          const text = page.getByText(sentence);
+          if (dirty) await expect.element(text).toBeVisible();
+          else await expect.element(text).not.toBeInTheDocument();
+        }
+      };
+      await expect.element(instructions()).toBeVisible();
+      server.write({ standingAuthority: "act-and-log" });
+      await send();
+
+      await expect.element(page.getByText("Revision conflict")).toBeVisible();
+      await expect.element(page.getByText(BEHIND)).toBeVisible();
+      await expect.element(reloadLatest()).toBeEnabled();
+      await expectEditsKept();
+
+      await screen.rerender(drawerElement(server.env, undefined, 4));
+      await expect.element(page.getByText("rev 4")).toBeVisible();
+      await expect.element(page.getByText(LATEST)).toBeVisible();
+      await expect.element(page.getByText("Revision conflict")).not.toBeInTheDocument();
+      await expect.element(page.getByText(BEHIND)).not.toBeInTheDocument();
+      await expect.element(reloadLatest()).not.toBeInTheDocument();
+      await expectEditsKept();
+    });
+
+    it("keeps the Instructions and typed scope paths on Reload latest, then saves", async () => {
+      using server = await createServer(owner);
+      await using _screen = await renderDrawer(server.env);
+      const paths = page.getByRole("textbox", { name: "Owner scope paths" });
+      await instructions().fill(EDIT);
+      await paths.fill("src/api");
+      server.write({ standingAuthority: "act-and-log" });
+      await save().click();
+      await reloadLatest().click();
+
+      await expect.element(page.getByText("rev 4")).toBeVisible();
+      await expect.element(instructions()).toHaveValue(EDIT);
+      await expect.element(paths).toHaveValue("src/api");
+      await expect.element(page.getByText(LATEST)).toBeVisible();
+      await save().click();
+      await expect.element(page.getByText("rev 5")).toBeVisible();
+      await expect.element(page.getByText(LATEST)).not.toBeInTheDocument();
+      expect(server.updates).toEqual([
+        { threadId: THREAD_ID, threadDoc: EDIT, expectedRevision: 3 },
+        { threadId: THREAD_ID, threadDoc: EDIT, expectedRevision: 4 },
+      ]);
+    });
+
+    it("keeps an edit on the footer Reload", async () => {
+      using server = await createServer(worker);
+      await using _screen = await renderDrawer(server.env);
+      await instructions().fill(EDIT);
+      server.write({ standingAuthority: "act-and-log" });
+      await footerReload().click();
+      await expect.element(page.getByText("rev 4")).toBeVisible();
+      await expect.element(instructions()).toHaveValue(EDIT);
+      await expect.element(page.getByText("Unsaved changes")).toBeVisible();
+    });
+
+    it("clears the conflict banner on a close", async () => {
+      using server = await createServer(worker);
+      await using _screen = await render(<ClosableDrawer env={server.env} />);
+      await instructions().fill(EDIT);
+      server.write({ standingAuthority: "act-and-log" });
+      await save().click();
+      await expect.element(page.getByText("Revision conflict")).toBeVisible();
+      await closeAndReopenDrawer();
+      await expect.element(instructions()).toHaveValue(EDIT);
+      await expect.element(page.getByText("Revision conflict")).not.toBeInTheDocument();
+    });
+
+    it("enables Reload again when a refresh overtakes it", async () => {
+      const load = Promise.withResolvers<void>();
+      using env = await createConstitutionHarness({
+        canEdit: true,
+        initial: worker,
+        onGet: () =>
+          Effect.promise(async () => {
+            await load.promise;
+            return { constitution: { ...worker, revision: NonNegativeInt.make(4) } };
+          }),
+      });
+      await using screen = await renderDrawer(env);
+      await footerReload().click();
+      await expect.element(footerReload()).toBeDisabled();
+      await screen.rerender(drawerElement(env, undefined, 4));
+      load.resolve();
+      await expect.element(page.getByText("rev 4")).toBeVisible();
+      await expect.element(footerReload()).toBeEnabled();
+    });
+
+    it("drops a hidden Role prompt edit when another writer saves the picked role", async () => {
+      using server = await createServer(worker);
+      await using screen = await renderDrawer(server.env);
+      await editRolePrompt(PROMPT_EDIT);
+      await pickReviewer();
+      writeReviewer(server);
+      await screen.rerender(drawerElement(server.env, undefined, 4));
+
+      await expect.element(page.getByText("rev 4")).toBeVisible();
+      await expect.element(rolePrompt()).toHaveValue(GOVERNANCE_ROLE_DEFAULT_PROMPTS.reviewer);
+      await expect.element(page.getByText("Saved", { exact: true })).toBeVisible();
+      await expect
+        .element(page.getByText(/Your edit of the Role prompt for Worker no longer applies/))
+        .toBeVisible();
+      expect(droppedTexts()).toEqual([PROMPT_EDIT]);
+      await expect
+        .element(page.getByRole("group", { name: "Role prompt edit removed" }))
+        .toBeVisible();
+      const announced = Array.from(
+        document.querySelectorAll("[role=alert]"),
+        (alert) => alert.textContent ?? "",
+      );
+      expect(announced.filter((text) => text.includes("no longer applies"))).toEqual([
+        "The role changed. Your edit of the Role prompt for Worker no longer applies.",
+      ]);
+
+      await instructions().fill(EDIT);
+      await save().click();
+      await expect.element(page.getByText("rev 5")).toBeVisible();
+      expect(server.updates).toEqual([
+        { threadId: THREAD_ID, threadDoc: EDIT, expectedRevision: 4 },
+      ]);
+    });
+
+    it("warns before Reload latest that a Role prompt edit needs the same role", async () => {
+      using server = await createServer(worker);
+      await using _screen = await renderDrawer(server.env);
+      await editRolePrompt(PROMPT_EDIT);
+      writeReviewer(server);
+      await save().click();
+      await expect.element(reloadLatest()).toBeVisible();
+      await expect.element(page.getByText(SAME_ROLE_ONLY)).toBeVisible();
+      await reloadLatest().click();
+      await expect.poll(droppedTexts).toEqual([PROMPT_EDIT]);
+    });
+
+    it("shows a long dropped edit in a scroll box and copies it when another writer changes the role", async () => {
+      const longEdit = `${"One more rule.\n".repeat(60)}${"x".repeat(400)}`;
+      using write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+      using server = await createServer(worker);
+      await using screen = await renderDrawer(server.env);
+      await editRolePrompt(longEdit);
+      writeReviewer(server);
+      await screen.rerender(drawerElement(server.env, undefined, 4));
+
+      await expect.element(rolePrompt()).toHaveValue(GOVERNANCE_ROLE_DEFAULT_PROMPTS.reviewer);
+      await expect
+        .element(page.getByRole("region", { name: "Removed Role prompt text for Worker" }))
+        .toHaveAttribute("tabindex", "0");
+      expect(droppedTexts()).toEqual([longEdit]);
+      const box = requireElement("[data-dropped-prompt-edit] [role=region]");
+      expect(box.scrollHeight).toBeGreaterThan(box.clientHeight);
+      expect(hasHorizontalOverflow(box)).toBe(false);
+      await page.getByRole("button", { name: "Copy removed text for Worker" }).click();
+      await expect.poll(() => write.mock.calls).toEqual([[longEdit]]);
+    });
+
+    it("shows the edit that the user's own role Save drops until the user dismisses it", async () => {
+      using server = await createServer(worker);
+      await using _screen = await render(<ClosableDrawer env={server.env} />);
+      await editRolePrompt(PROMPT_EDIT);
+      await pickReviewer();
+      await save().click();
+      await expect.element(page.getByText("rev 4")).toBeVisible();
+      await expect.poll(droppedTexts).toEqual([PROMPT_EDIT]);
+      expect(server.updates).toEqual([
+        { threadId: THREAD_ID, threadRole: "reviewer", customRoleId: null, expectedRevision: 3 },
+      ]);
+
+      server.write({ standingAuthority: "act-and-log" });
+      await footerReload().click();
+      await expect.element(page.getByText("rev 5")).toBeVisible();
+      await instructions().fill(EDIT);
+      await page.getByRole("button", { name: "Revert", exact: true }).click();
+      await instructions().fill(EDIT);
+      await save().click();
+      await expect.element(page.getByText("rev 6")).toBeVisible();
+      await closeAndReopenDrawer();
+      expect(droppedTexts()).toEqual([PROMPT_EDIT]);
+
+      await page.getByRole("button", { name: "Dismiss removed text for Worker" }).click();
+      await expect.poll(droppedTexts).toEqual([]);
+    });
+
+    it("clears the banner and the dropped edit on a thread switch", async () => {
+      using server = await createServer(worker);
+      await using screen = await renderDrawer(server.env);
+      await editRolePrompt(PROMPT_EDIT);
+      writeReviewer(server);
+      await save().click();
+      await reloadLatest().click();
+      await expect.element(page.getByText(LATEST)).toBeVisible();
+      await expect.poll(droppedTexts).toEqual([PROMPT_EDIT]);
+
+      await screen.rerender(drawerElement(server.env, undefined, 2, otherThread));
+      await expect.element(page.getByText("rev 2")).toBeVisible();
+      expect(droppedTexts()).toEqual([]);
+      await screen.rerender(drawerElement(server.env, undefined, 4));
+      await expect.element(page.getByText("rev 4")).toBeVisible();
+      await expect.element(page.getByText(LATEST)).not.toBeInTheDocument();
+      expect(droppedTexts()).toEqual([]);
+    });
+
+    it.each([
+      { reply: "a saved role", conflicts: false },
+      { reply: "a conflict", conflicts: true },
+    ])("shows no alert on another thread when $reply arrives late", async ({ conflicts }) => {
+      const reply = Promise.withResolvers<void>();
+      using server = await createServer(worker, reply.promise);
+      await using screen = await renderDrawer(server.env);
+      await editRolePrompt(PROMPT_EDIT);
+      await pickReviewer();
+      if (conflicts) server.write({ standingAuthority: "act-and-log" });
+      await save().click();
+      await expect.poll(() => server.updates.length).toBe(1);
+
+      await screen.rerender(drawerElement(server.env, undefined, 2, otherThread));
+      await expect.element(page.getByText("rev 2")).toBeVisible();
+      // The inputs stay disabled until the reply arrives, so they show when it did.
+      await expect.element(instructions()).toBeDisabled();
+      reply.resolve();
+      await expect.element(instructions()).toBeEnabled();
+      await expect.element(page.getByText("Saved", { exact: true })).toBeVisible();
+      await expect
+        .element(page.getByRole("combobox", { name: "Role", exact: true }))
+        .toHaveTextContent("Worker (Build:)");
+      await page.getByRole("button", { name: "Role prompt", exact: true }).click();
+      await expect.element(rolePrompt()).toHaveValue(GOVERNANCE_ROLE_DEFAULT_PROMPTS.worker);
+      expect(droppedTexts()).toEqual([]);
+      await expect.element(page.getByText("Revision conflict")).not.toBeInTheDocument();
+      await expect
+        .element(page.getByText("Another change came first", { exact: true }))
+        .not.toBeInTheDocument();
     });
   });
 

@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { ConstitutionDraft } from "@deva/client-runtime/state/thread-constitution";
 
-import { rebaseConstitutionDraft } from "./rebaseConstitutionDraft";
+import {
+  addDroppedPromptEdit,
+  droppedPromptEdit,
+  rebaseConstitutionDraft,
+} from "./rebaseConstitutionDraft";
 
 const previous: ConstitutionDraft = {
   standingAuthority: "ask-first",
@@ -23,6 +27,12 @@ const next: ConstitutionDraft = {
   threadDoc: "Server doc.",
 };
 
+const sameRoleNext: ConstitutionDraft = {
+  ...next,
+  threadRole: previous.threadRole,
+  customRoleId: previous.customRoleId,
+};
+
 const scope = { kind: "product", target: "local-scope" } as ConstitutionDraft["ownerScope"];
 const stakeholders = [
   { ownerThreadId: "owner-local", orchMergeMode: "report_to_owner" },
@@ -41,14 +51,19 @@ describe("rebaseConstitutionDraft", () => {
     expect(next.threadDoc).toBe("Server doc.");
   });
 
-  it.each<{ readonly name: string; readonly edit: Partial<ConstitutionDraft> }>([
-    { name: "Instructions", edit: { threadDoc: "Local doc." } },
-    { name: "Instructions cleared to empty text", edit: { threadDoc: "" } },
-    { name: "standing authority", edit: { standingAuthority: "autonomous" } },
-    { name: "owner scope set from null", edit: { ownerScope: scope } },
-    { name: "stakeholders added", edit: { stakeholders } },
-    { name: "Role prompt", edit: { promptSnapshot: "Local prompt." } },
-  ])("keeps a local edit of $name and takes the other fields from the next base", ({ edit }) => {
+  it.each<{
+    readonly name: string;
+    readonly edit: Partial<ConstitutionDraft>;
+    readonly next: ConstitutionDraft;
+  }>([
+    { name: "Instructions", edit: { threadDoc: "Local doc." }, next },
+    { name: "Instructions cleared to empty text", edit: { threadDoc: "" }, next },
+    { name: "standing authority", edit: { standingAuthority: "autonomous" }, next },
+    { name: "owner scope set from null", edit: { ownerScope: scope }, next },
+    { name: "stakeholders added", edit: { stakeholders }, next },
+    { name: "Role prompt", edit: { promptSnapshot: "Local prompt." }, next: sameRoleNext },
+  ])("keeps a local edit of $name and takes the other fields from the next base", (row) => {
+    const { edit, next } = row;
     const result = rebaseConstitutionDraft(previous, next, { ...previous, ...edit });
     expect(result).toEqual({ ...next, ...edit });
   });
@@ -85,7 +100,7 @@ describe("rebaseConstitutionDraft", () => {
   });
 
   it("keeps a Role prompt edit made before a role change", () => {
-    const result = rebaseConstitutionDraft(previous, next, {
+    const result = rebaseConstitutionDraft(previous, sameRoleNext, {
       ...previous,
       threadRole: "orch",
       promptSnapshot: "Local prompt.",
@@ -102,16 +117,62 @@ describe("rebaseConstitutionDraft", () => {
     expect(result.threadDoc).toBe("Server doc.");
   });
 
+  const everyFieldEdited: ConstitutionDraft = {
+    standingAuthority: "autonomous",
+    threadRole: "orch",
+    customRoleId: "other-orch",
+    ownerScope: scope,
+    stakeholders,
+    promptSnapshot: "Local prompt.",
+    threadDoc: "Local doc.",
+  };
+
   it("keeps every edited field together", () => {
-    const draft: ConstitutionDraft = {
-      standingAuthority: "autonomous",
-      threadRole: "orch",
-      customRoleId: "other-orch",
-      ownerScope: scope,
-      stakeholders,
-      promptSnapshot: "Local prompt.",
-      threadDoc: "Local doc.",
-    };
+    const next = sameRoleNext;
+    const draft = everyFieldEdited;
     expect(rebaseConstitutionDraft(previous, next, draft)).toEqual(draft);
+  });
+
+  it("keeps every edited field except the Role prompt when the role pair changed", () => {
+    const draft = everyFieldEdited;
+    expect(rebaseConstitutionDraft(previous, next, draft)).toEqual({
+      ...draft,
+      promptSnapshot: next.promptSnapshot,
+    });
+  });
+
+  it.each<{ readonly name: string; readonly pair: Partial<ConstitutionDraft> }>([
+    { name: "threadRole", pair: { threadRole: "reviewer" } },
+    { name: "customRoleId", pair: { customRoleId: "release-worker" } },
+  ])("drops a Role prompt edit when only $name changed", ({ pair }) => {
+    const draft = { ...previous, promptSnapshot: "Local prompt." };
+    const changed = { ...sameRoleNext, ...pair };
+    expect(rebaseConstitutionDraft(previous, changed, draft)).toEqual(changed);
+    expect(droppedPromptEdit(previous, changed, draft)).toEqual({
+      threadRole: "worker",
+      customRoleId: undefined,
+      text: "Local prompt.",
+    });
+  });
+});
+
+describe("droppedPromptEdit", () => {
+  it.each([
+    { name: "the role pair is the same", base: sameRoleNext, promptSnapshot: "Local prompt." },
+    { name: "the prompt has no edit", base: next, promptSnapshot: previous.promptSnapshot },
+    { name: "the edit equals the new prompt", base: next, promptSnapshot: next.promptSnapshot },
+  ])("reports nothing when $name", ({ base, promptSnapshot }) => {
+    expect(droppedPromptEdit(previous, base, { ...previous, promptSnapshot })).toBeNull();
+  });
+
+  it("keeps an earlier dropped edit and adds an equal one only once", () => {
+    const first = { threadRole: "worker", customRoleId: undefined, text: "First." } as const;
+    const second = { threadRole: "reviewer", customRoleId: undefined, text: "Second." } as const;
+    const both = addDroppedPromptEdit(addDroppedPromptEdit([], "a", first), "a", second);
+    expect(both).toEqual([
+      { ...first, threadKey: "a" },
+      { ...second, threadKey: "a" },
+    ]);
+    expect(addDroppedPromptEdit(both, "a", { ...first })).toEqual(both);
   });
 });
