@@ -193,33 +193,32 @@ const startInstance = Effect.fn("OutsideProviderLogin.startInstance")(function* 
 });
 
 const cwd = process.cwd();
+// The agent answers just enough to start, so a later step can fail. Only the process start counts.
+const untilStarted = <A, E>(effect: Effect.Effect<A, E>) =>
+  effect.pipe(Effect.exit, Effect.asVoid);
 const startPaths: ReadonlyArray<{
   readonly path: string;
-  readonly start: (instance: Instance) => Effect.Effect<unknown, unknown, never>;
+  readonly start: (instance: Instance) => Effect.Effect<void>;
 }> = [
   {
     path: "a session",
     start: (instance) =>
-      Effect.scoped(
-        Effect.gen(function* () {
+      Effect.gen(function* () {
           const harness = yield* AdapterHarness.open(instance.orchestrationAdapter, { cwd });
           yield* harness.ensureThread();
-        }),
-      ),
+        }).pipe(Effect.scoped, untilStarted),
   },
   {
     // The importer opens with a policy of its own that holds no environment.
     path: "an import of a native history",
     start: (instance) =>
-      Effect.scoped(
-        Effect.gen(function* () {
+      Effect.gen(function* () {
           const harness = yield* AdapterHarness.open(instance.orchestrationAdapter, {
             cwd,
             initialNativeThreadId: "session-1",
           });
           yield* harness.ensureThread();
-        }),
-      ),
+        }).pipe(Effect.scoped, untilStarted),
   },
   {
     path: "a generated title",
@@ -228,20 +227,20 @@ const startPaths: ReadonlyArray<{
         cwd,
         message: "Name this",
         modelSelection: { instanceId: instance.instanceId, model: "default" },
-      }),
+      }).pipe(untilStarted),
   },
-  { path: "a status probe", start: (instance) => instance.snapshot.refresh },
+  { path: "a status probe", start: (instance) => untilStarted(instance.snapshot.refresh) },
   {
     path: "a list of native sessions",
-    start: (instance) => instance.acpSessionManagement!.listSessions({ cwd }),
+    start: (instance) => untilStarted(instance.acpSessionManagement!.listSessions({ cwd })),
   },
   {
     path: "a sign-out",
-    start: (instance) => instance.auth!.logout(Effect.void),
+    start: (instance) => untilStarted(instance.auth!.logout(Effect.void)),
   },
   {
     path: "the discovery of sign-in methods",
-    start: (instance) => instance.auth!.refreshMethods!,
+    start: (instance) => untilStarted(instance.auth!.refreshMethods!),
   },
 ];
 
@@ -250,7 +249,7 @@ describe.each(["acpRegistry", "deepseekHarness"])("the processes of %s", (driver
     Effect.gen(function* () {
       const { instance, logins } = yield* startInstance(driver);
       const before = (yield* logins).length;
-      yield* start(instance).pipe(Effect.exit);
+      yield* start(instance);
       const started = (yield* logins).slice(before);
       expect(started.length).toBeGreaterThan(0);
       expect(started).toEqual(started.map(() => withheldBoth));

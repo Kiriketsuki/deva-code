@@ -35,7 +35,11 @@ export const instanceHostEnvironment = Effect.fn("InstanceHostEnvironment.read")
     drivers: [driver],
     configMap: { [instanceId]: entry },
   }).pipe(
-    Effect.provide(SecretResolver.layer({ drivers: [], secretProviders: Effect.succeed({}) })),
+    Effect.provideService(SecretResolver.SecretResolver, {
+      label: (provider) => Effect.succeed(provider),
+      read: (references) => Effect.succeed(references.map(() => undefined)),
+      invalidate: () => Effect.void,
+    }),
     Effect.provideService(HostProcess.Environment, server),
     Effect.provideService(HostProcess.Platform, platform),
   );
