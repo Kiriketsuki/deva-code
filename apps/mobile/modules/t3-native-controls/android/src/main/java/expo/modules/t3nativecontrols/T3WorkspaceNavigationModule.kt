@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -508,7 +509,11 @@ class T3WorkspaceNavigationView(
   private fun spokenTitle(tab: String, title: String) =
     if (hasBadge(tab)) "$title, ${badge["label"]}" else title
 
-  /** The badge lies over the icon and takes no width, so it never moves a label. */
+  /**
+   * The badge lies over the icon and takes no width, so it never moves a label. Its text keeps
+   * one size at every font scale, because a larger badge hides the icon. The round cells of the
+   * floating tabs and the rail would cut a text, so they show a dot.
+   */
   @Composable
   private fun badged(tab: String, icon: @Composable () -> Unit) {
     if (!hasBadge(tab)) {
@@ -517,14 +522,22 @@ class T3WorkspaceNavigationView(
     }
     BadgedBox(
       badge = {
-        Badge(containerColor = Color(badgeColor), contentColor = Color(badgeContentColor)) {
-          Text(
-            badge["text"].orEmpty(),
-            Modifier.clearAndSetSemantics {},
-            fontSize = (11 * textScale.coerceAtMost(MAX_BADGE_SCALE)).sp,
-            maxLines = 1,
-            softWrap = false,
-          )
+        if (rail || floating) {
+          Badge(containerColor = Color(badgeColor))
+        } else {
+          Badge(
+            modifier = Modifier.offset(x = BADGE_SHIFT),
+            containerColor = Color(badgeColor),
+            contentColor = Color(badgeContentColor),
+          ) {
+            Text(
+              badge["text"].orEmpty(),
+              Modifier.clearAndSetSemantics {},
+              fontSize = with(LocalDensity.current) { BADGE_TEXT.toSp() },
+              maxLines = 1,
+              softWrap = false,
+            )
+          }
         }
       },
     ) { icon() }
@@ -568,7 +581,10 @@ class T3WorkspaceNavigationView(
     val BAR_GAP = 8.dp
     val BAR_INSET = 8.dp
     const val DISABLED_ALPHA = 0.4f
-    const val MAX_BADGE_SCALE = 1.2f
+
+    // Material lays a text badge over half of the icon. The shift leaves the icon readable.
+    val BADGE_SHIFT = 6.dp
+    val BADGE_TEXT = 10.dp
 
     // Labels fade in over the second half of the widening, once there is room for them, and
     // fade out over the first half of the narrowing, before the surface clips them.
