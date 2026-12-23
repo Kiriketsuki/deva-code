@@ -595,20 +595,10 @@ describe("ssh tunnel scripts", () => {
         Effect.sync(() => {
           if (!commandArgs(command).includes("-L")) return makeSuccessfulProcess(LAUNCHED);
           const first = ++forwards === 1;
-          return ChildProcessSpawner.makeHandle({
-            pid: ChildProcessSpawner.ProcessId(123),
-            stdout: Stream.empty,
-            stderr: Stream.empty,
-            all: Stream.empty,
-            exitCode: Effect.never,
-            exitStatus: Effect.never,
+          return {
+            ...makeRunningProcess(() => undefined),
             isRunning: Effect.sync(() => !first || firstForwardAlive),
-            kill: () => Effect.void,
-            stdin: Sink.drain,
-            getInputFd: () => Sink.drain,
-            getOutputFd: () => Stream.empty,
-            unref: Effect.succeed(Effect.void),
-          });
+          };
         }),
       );
       const httpClient = HttpClient.make((request) =>
