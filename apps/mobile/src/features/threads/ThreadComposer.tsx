@@ -1116,12 +1116,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                         {`$${skillName}`}
                       </Text>
                       <Text className="shrink-0 text-xs text-foreground-muted" numberOfLines={1}>
-                        <T>One-turn unlock</T>
+                        <T>Unlocked for this turn</T>
                       </Text>
                     </View>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={gt`Keep ${{ skill: `$${skillName}` }} for thread`}
+                      accessibilityLabel={gt`Keep ${{ skill: `$${skillName}` }} for this thread`}
                       accessibilityHint={keepSkillAccessibilityHint}
                       accessibilityState={{
                         disabled: keepSkillDisabled,
@@ -1147,7 +1147,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                         }
                         numberOfLines={1}
                       >
-                        {isSaving ? <T>Keeping…</T> : <T>Keep for thread</T>}
+                        {isSaving ? <T>Keeping…</T> : <T>Keep for this thread</T>}
                       </Text>
                     </Pressable>
                   </View>

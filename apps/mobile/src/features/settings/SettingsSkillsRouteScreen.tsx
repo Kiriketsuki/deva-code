@@ -431,6 +431,7 @@ function EnvironmentSkillsSections({
             >
               <SettingsSwitchRow
                 label={skill.name}
+                accessibilityLabel={gt`Enable ${{ name: skill.name }}`}
                 subtitle={skill.description ?? skill.skillPath}
                 value={skill.settingsEnabled}
                 disabled={!canWriteSettings || settings === null}
@@ -576,6 +577,7 @@ function SkillRootCardRow({
     <View className="gap-2 p-4">
       <SettingsSwitchRow
         label={root.label ?? root.path}
+        accessibilityLabel={gt`Enable skill root ${{ path: root.path }}`}
         subtitle={subtitle}
         value={root.enabled}
         disabled={!canUpdateRoots || isSavingRoots}
@@ -583,6 +585,7 @@ function SkillRootCardRow({
       />
       <Button
         label={gt`Remove`}
+        accessibilityLabel={gt`Remove skill root ${{ path: root.path }}`}
         icon="trash"
         size="compact"
         tone="danger"

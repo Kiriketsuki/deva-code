@@ -240,6 +240,7 @@ function ProviderHeader(props: {
 
 function OptionMenu(props: {
   readonly label: string;
+  readonly accessibilityName?: string;
   readonly value: string | undefined;
   readonly choices: ReadonlyArray<{
     id: string;
@@ -255,7 +256,9 @@ function OptionMenu(props: {
     <Menu
       accessible
       accessibilityRole="button"
-      accessibilityLabel={[props.label, props.value].filter(Boolean).join(", ")}
+      accessibilityLabel={[props.accessibilityName ?? props.label, props.value]
+        .filter(Boolean)
+        .join(", ")}
       actions={props.choices.map((item) => ({
         id: item.id,
         title: item.label,
@@ -1001,7 +1004,7 @@ function ThreadSettingsOptionsItem(props: {
         <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
           <OptionMenu
             isLast
-            label={gt({ context: "agent permission mode setting" })`Runtime`}
+            label={gt`Permissions`}
             value={(() => {
               const label = session.runtimeModeChoices.find(
                 (choice) => choice.mode === session.runtimeMode,
@@ -1039,6 +1042,7 @@ function ThreadSettingsOptionsItem(props: {
         <OptionMenu
           isLast={session.onResetTemplateToDefault === undefined}
           label={gt({ context: "environment template picker label" })`Template`}
+          accessibilityName={gt`Environment template`}
           value={`${session.activeTemplate.name} · ${activeTemplateCompactBudget}`}
           choices={session.availableTemplates.map((template) => {
             const estimate = estimateTemplateStartupBudget({

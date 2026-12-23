@@ -607,7 +607,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                   />
                 </SettingsSection>
                 <SettingsSection
-                  title={gt`Worktree submodules`}
+                  title={gt`Submodules`}
                   footer={managed("worktreeSubmodules")}
                   trailing={
                     pendingWrites === 0 && isMixed("worktreeSubmodules") ? (
@@ -824,7 +824,7 @@ function HumanPresenceSettingsSection(props: { readonly targets: readonly Settin
 
   return (
     <SettingsSection
-      title={gt`Presence`}
+      title={gt`Presence mode`}
       footer={footer}
       trailing={
         !pending && uniformMode === null ? <MixedValuesLabel projectSelected={false} /> : null
