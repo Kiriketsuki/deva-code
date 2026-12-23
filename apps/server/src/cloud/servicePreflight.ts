@@ -47,12 +47,12 @@ export function runServicePreflight(input: {
     return {
       status: "blocked",
       version,
-      // A stale `t3` earlier on PATH (an old npm/nvm global) makes `deva service install`
+      // A stale `deva` earlier on PATH (an old npm/nvm global) makes `deva service install`
       // reinstall itself and report success, so name the exact install and the path check.
       reason: [
         `The installed service launcher speaks protocol ${launcherProtocol}, but t3@${version} requires protocol ${SERVICE_LAUNCHER_PROTOCOL}.`,
         `On the server machine, install this exact CLI release (v${version}) from https://github.com/Kiriketsuki/deva-code/releases.`,
-        `Check that \`deva --version\` prints ${version} and that \`which -a t3\` lists no older t3 (such as an npm or nvm install) first, then run \`~/.local/bin/t3 service install\` (the installer's default path).`,
+        `Check that \`deva --version\` prints ${version} and that \`which -a deva\` lists no older deva (such as an npm or nvm install) first, then run \`~/.local/bin/deva service install\` (the installer's default path).`,
         "Updating the desktop app does not update this CLI, and `deva service update` only repairs the service with whichever CLI runs it.",
       ].join(" "),
     };

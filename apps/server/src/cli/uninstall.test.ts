@@ -19,6 +19,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import {
   findOwnedLauncher,
   findRecordedLaunchers,
+  findUnrecordedLaunchers,
   spawnWindowsRemoval,
   uninstallCommand,
 } from "./uninstall.ts";
@@ -101,23 +102,29 @@ it.layer(layerTest)("t3 uninstall command", (it) => {
   );
 
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-    "removes a pre-recording install's command when run through npx",
+    "removes a pre-recording install's command when run through npx, and keeps T3 Code",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-uninstall-cli-test-" });
-        const baseDir = path.join(home, ".t3");
-        const entry = (version: string) => path.join(baseDir, "runtime/versions", version, "t3");
+        const baseDir = path.join(home, ".deva-code");
+        const entry = (version: string) => path.join(baseDir, "runtime/versions", version, "deva");
         const installed = entry("0.1.0");
         for (const executable of [installed, entry(packageJson.version)]) {
           yield* fs.makeDirectory(path.dirname(executable), { recursive: true });
           yield* fs.writeFileString(executable, "", { mode: 0o755 });
         }
         const binDir = path.join(home, ".local/bin");
-        const launcher = path.join(binDir, "t3");
+        const launcher = path.join(binDir, "deva");
         yield* fs.makeDirectory(binDir, { recursive: true });
         yield* fs.symlink(installed, launcher);
+        // T3 Code can be installed on the same machine, in its own home.
+        const t3Entry = path.join(home, ".t3/runtime/versions/0.1.0/t3");
+        const t3Launcher = path.join(binDir, "t3");
+        yield* fs.makeDirectory(path.dirname(t3Entry), { recursive: true });
+        yield* fs.writeFileString(t3Entry, "", { mode: 0o755 });
+        yield* fs.symlink(t3Entry, t3Launcher);
         const bootServiceLayer = BootService.layer({
           baseDir,
           logsDir: path.join(baseDir, "userdata", "logs"),
@@ -149,6 +156,8 @@ it.layer(layerTest)("t3 uninstall command", (it) => {
         assert.isFalse(yield* fs.exists(path.join(baseDir, "runtime")));
         assert.isFalse(yield* fs.exists(path.join(baseDir, "userdata")));
         assert.isFalse(yield* fs.readLink(launcher).pipe(Effect.isSuccess));
+        assert.equal(yield* fs.readLink(t3Launcher), t3Entry);
+        assert.isTrue(yield* fs.exists(t3Entry));
       }),
   );
 });
@@ -163,15 +172,15 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
         .makeTempDirectoryScoped({ prefix: "t3-uninstall-" })
         .pipe(Effect.flatMap(fs.realPath));
       const versionsDir = path.join(root, "runtime/versions");
-      const exe = path.join(versionsDir, "1.0.0/t3");
-      const otherExe = path.join(root, "other/runtime/versions/1.0.0/t3");
-      const copy = path.join(root, "copy/t3");
+      const exe = path.join(versionsDir, "1.0.0/deva");
+      const otherExe = path.join(root, "other/runtime/versions/1.0.0/deva");
+      const copy = path.join(root, "copy/deva");
       for (const file of [exe, otherExe, copy]) {
         yield* fs.makeDirectory(path.dirname(file), { recursive: true });
         yield* fs.writeFileString(file, "");
       }
-      const ours = path.join(root, "bin/t3");
-      const theirs = path.join(root, "other/bin/t3");
+      const ours = path.join(root, "bin/deva");
+      const theirs = path.join(root, "other/bin/deva");
       yield* fs.makeDirectory(path.dirname(ours), { recursive: true });
       yield* fs.makeDirectory(path.dirname(theirs), { recursive: true });
       yield* fs.symlink(exe, ours);
@@ -183,7 +192,7 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
       assert.isUndefined(yield* findOwnedLauncher({ launchedAs: undefined, versionsDir }));
       // A script launcher execs by absolute path, so argv0 names the executable.
       const scriptDir = path.join(root, "script-bin");
-      const script = path.join(scriptDir, "t3");
+      const script = path.join(scriptDir, "deva");
       yield* fs.makeDirectory(scriptDir);
       yield* fs.writeFileString(script, posixLauncherScript(exe), { mode: 0o755 });
       assert.equal(
@@ -197,7 +206,7 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
 
       // On Windows, only the shim exactly as written is ours; a user's wrapper stays.
       const shimDir = path.join(root, "win-bin");
-      const shim = path.join(shimDir, "t3.cmd");
+      const shim = path.join(shimDir, "deva.cmd");
       yield* fs.makeDirectory(shimDir);
       const windowsOwner = (contents: string) =>
         fs
@@ -217,16 +226,16 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
       const scriptThroughAlias = path.join(scriptDir, "t3-alias");
       const prunedScript = path.join(scriptDir, "t3-pruned");
       yield* fs.symlink(root, path.join(root, "alias"));
-      yield* fs.symlink(path.join(root, "alias/runtime/versions/1.0.0/t3"), throughAlias);
-      yield* fs.symlink(path.join(versionsDir, "0.9.0/t3"), pruned);
+      yield* fs.symlink(path.join(root, "alias/runtime/versions/1.0.0/deva"), throughAlias);
+      yield* fs.symlink(path.join(versionsDir, "0.9.0/deva"), pruned);
       yield* fs.writeFileString(
         scriptThroughAlias,
-        posixLauncherScript(path.join(root, "alias/runtime/versions/1.0.0/t3")),
+        posixLauncherScript(path.join(root, "alias/runtime/versions/1.0.0/deva")),
         { mode: 0o755 },
       );
       yield* fs.writeFileString(
         prunedScript,
-        posixLauncherScript(path.join(versionsDir, "0.9.0/t3")),
+        posixLauncherScript(path.join(versionsDir, "0.9.0/deva")),
         { mode: 0o755 },
       );
       // Another program inside a version is not a launcher.
@@ -259,12 +268,12 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
         ]);
       }
 
-      // On Windows only an unedited t3.cmd is ours; a hand-edited wrapper belongs to the user.
+      // On Windows only an unedited shim is ours; a hand-edited wrapper belongs to the user.
       const cmd = path.join(root, "bin/t3.cmd");
       const edited = path.join(root, "bin/edited.cmd");
       // A shim written through a junctioned home names the junction, not the real path.
       const cmdThroughAlias = path.join(root, "bin/t3-alias.cmd");
-      const aliasExe = path.join(root, "alias/runtime/versions/1.0.0/t3");
+      const aliasExe = path.join(root, "alias/runtime/versions/1.0.0/deva");
       yield* fs.writeFileString(cmd, `@echo off\r\n"${exe}" %*`);
       yield* fs.writeFileString(edited, `@echo off\r\nset "DEVA_HOME=D:\\other"\r\n"${exe}" %*`);
       yield* fs.writeFileString(cmdThroughAlias, `@echo off\r\n"${aliasExe}" %*`);
@@ -287,6 +296,18 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
             Effect.provideService(HostProcess.Environment, { PATH: shimDir }),
           ),
         shim,
+      );
+
+      // The search for launchers with no record finds `deva.cmd` and passes over a T3 Code shim,
+      // even one that runs this home.
+      yield* fs.writeFileString(path.join(shimDir, "t3.cmd"), `@echo off\r\n"${exe}" %*`);
+      assert.deepStrictEqual(
+        yield* findUnrecordedLaunchers(versionsDir).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.provideService(HostProcess.HomeDirectory, root),
+          Effect.provideService(HostProcess.Environment, { PATH: shimDir }),
+        ),
+        [shim],
       );
     }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
