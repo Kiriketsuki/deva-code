@@ -19,6 +19,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import {
   findOwnedLauncher,
   findRecordedLaunchers,
+  findUnrecordedLaunchers,
   spawnWindowsRemoval,
   uninstallCommand,
 } from "./uninstall.ts";
@@ -267,7 +268,7 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
         ]);
       }
 
-      // On Windows only an unedited t3.cmd is ours; a hand-edited wrapper belongs to the user.
+      // On Windows only an unedited shim is ours; a hand-edited wrapper belongs to the user.
       const cmd = path.join(root, "bin/t3.cmd");
       const edited = path.join(root, "bin/edited.cmd");
       // A shim written through a junctioned home names the junction, not the real path.
@@ -295,6 +296,18 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
             Effect.provideService(HostProcess.Environment, { PATH: shimDir }),
           ),
         shim,
+      );
+
+      // The search for launchers with no record finds `deva.cmd` and passes over a T3 Code shim,
+      // even one that runs this home.
+      yield* fs.writeFileString(path.join(shimDir, "t3.cmd"), `@echo off\r\n"${exe}" %*`);
+      assert.deepStrictEqual(
+        yield* findUnrecordedLaunchers(versionsDir).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.provideService(HostProcess.HomeDirectory, root),
+          Effect.provideService(HostProcess.Environment, { PATH: shimDir }),
+        ),
+        [shim],
       );
     }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
