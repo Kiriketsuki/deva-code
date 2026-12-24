@@ -500,8 +500,8 @@ export class GovernanceApprovalRequiredError extends Schema.TaggedError<Governan
 ) {
   override get message(): string {
     if (this.reasons)
-      return `${this.reasons.join(" ")} Opened a one-click human approval request for ${this.prUrl} (${this.approvalId}).`;
-    return `The merge of ${this.prUrl} needs a human approval (${this.approvalId}).`;
+      return `${this.reasons.join(" ")} Opened a one-click human approval request in Needs You for ${this.prUrl} (${this.approvalId}). Do not add a deva_needs_you card for this approval.`;
+    return `The merge of ${this.prUrl} needs a human approval in Needs You (${this.approvalId}). Do not add a deva_needs_you card for this approval.`;
   }
 }
 
