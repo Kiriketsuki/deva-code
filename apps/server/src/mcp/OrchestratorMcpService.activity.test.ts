@@ -10,6 +10,7 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
   OrchestratorMcpThreadReadResult,
+  type OrchestratorMcpThreadSendInput,
   ProjectId,
   ProviderInstanceId,
   RunAttemptId,
@@ -330,6 +331,7 @@ function makeSecretRequestItem(input: {
 function makeSendResult(
   input: ThreadManagementService.ThreadManagementSendInput,
   runId: RunId,
+  runOverrides: Partial<OrchestrationV2Run> = {},
 ): ThreadManagementService.ThreadManagementSendResult {
   return {
     dispatch: emptyDispatchResult,
@@ -347,7 +349,13 @@ function makeSendResult(
       createdAt: now,
       updatedAt: now,
     },
-    run: makeRun({ id: runId, threadId: input.threadId, ordinal: 1, status: "queued" }),
+    run: makeRun({
+      id: runId,
+      threadId: input.threadId,
+      ordinal: 1,
+      status: "queued",
+      ...runOverrides,
+    }),
     turnItem: null,
     delivery: "started",
   };
@@ -1566,5 +1574,85 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         expect(sends).toEqual([delegatedChildId]);
       }).pipe(Effect.provide(layer));
     }),
+  );
+
+  it.effect(
+    "honors notifyOnCompletion on sendToThread and keeps task notice for finished delegated children",
+    () =>
+      Effect.gen(function* () {
+        const childId = ThreadId.make("thread-mcp-quiet-child");
+        const parentShell = makeShell({ threadId: parentThreadId, title: "Parent" });
+        const childShell: OrchestrationV2ThreadShell = {
+          ...makeShell({ threadId: childId, title: "Child" }),
+          hierarchyParentThreadId: parentThreadId,
+        };
+        const threads = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [parentThreadId, parentShell],
+          [childId, childShell],
+        ]);
+        const projection = (threadId: ThreadId) =>
+          makeProjection(threads.get(threadId)!, {
+            runs: [
+              makeRun({
+                id: activeRunId,
+                threadId,
+                ordinal: 1,
+                status: threadId === parentThreadId ? "running" : "completed",
+              }),
+            ],
+          });
+        const recordedSends: Array<ThreadManagementService.ThreadManagementSendInput> = [];
+        let delegatedTaskId: NodeId | undefined;
+
+        const layer = layerService({
+          getThreadRecords: (threadId) => Effect.succeed(projection(threadId)),
+          getProjectThreadRecords: (input) => Effect.succeed(projection(input.threadId)),
+          getThreadShell: (threadId) => Effect.succeed(threads.get(threadId) ?? null),
+          getTimelinePage: () =>
+            Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
+          getRunCount: () => Effect.succeed(1),
+          sendToThread: (input) => {
+            recordedSends.push(input);
+            return Effect.succeed(
+              makeSendResult(
+                input,
+                RunId.make(`run-send-${recordedSends.length}`),
+                delegatedTaskId === undefined ? {} : { delegatedTaskId },
+              ),
+            );
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+          const quiet = yield* service.sendToThread(makeScope(), {
+            threadId: childId,
+            message: "The merge is done.",
+            notifyOnCompletion: false,
+          } as OrchestratorMcpThreadSendInput);
+          expect(quiet.completionNotice).toBe("none");
+          expect(recordedSends[0]?.envelope).toMatchObject({
+            origin: "inter_thread",
+            relation: "parent",
+            notifyOnCompletion: false,
+          });
+
+          const normal = yield* service.sendToThread(makeScope(), {
+            threadId: childId,
+            message: "Run the checks.",
+          });
+          expect(normal.completionNotice).toBe("event");
+          expect("notifyOnCompletion" in (recordedSends[1]?.envelope ?? {})).toBe(false);
+
+          delegatedTaskId = NodeId.make("task-followup");
+          const taskFollowUp = yield* service.sendToThread(makeScope(), {
+            threadId: childId,
+            message: "Final check.",
+            notifyOnCompletion: false,
+          } as OrchestratorMcpThreadSendInput);
+          expect(taskFollowUp.completionNotice).toBe("task");
+        }).pipe(Effect.provide(layer));
+      }),
   );
 });

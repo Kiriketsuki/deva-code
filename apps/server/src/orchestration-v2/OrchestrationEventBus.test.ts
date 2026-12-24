@@ -6,6 +6,7 @@ import {
   CommandId,
   EventId,
   IsoDateTime,
+  type MessageEnvelope,
   MessageId,
   NodeId,
   PositiveInt,
@@ -1597,7 +1598,11 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
     id: string,
     runId: RunId,
     seconds: number,
-    from?: { readonly sender: ThreadId; readonly relation: "parent" | "peer" },
+    from?: {
+      readonly sender: ThreadId;
+      readonly relation: "parent" | "peer";
+      readonly notifyOnCompletion?: boolean;
+    },
   ) =>
     messageUpdatedEvent(
       `message:${id}`,
@@ -1614,7 +1619,10 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
                 origin: "inter_thread",
                 relation: from.relation,
                 senderThreadId: from.sender,
-              },
+                ...(from.notifyOnCompletion === undefined
+                  ? {}
+                  : { notifyOnCompletion: from.notifyOnCompletion }),
+              } as MessageEnvelope,
             }),
       }),
     );
@@ -2193,6 +2201,115 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         yield* flush;
         assert.lengthOf(wakes(parentId), 1);
         assert.include(wakes(parentId)[0], "r3");
+      }),
+    ),
+  );
+
+  it.effect.each(["completed", "failed", "cancelled", "interrupted", "refused"] as const)(
+    "honors notifyOnCompletion: false for a %s run",
+    (outcome) =>
+      withBus(({ write, flush, wakes }) =>
+        Effect.gen(function* () {
+          yield* write(ended(launchRun, 2));
+          yield* flush;
+          const run = running("r2", 2, 3);
+          const quietParent = { ...fromParent, notifyOnCompletion: false } as const;
+          yield* write(message("m-r2", run.id, 3, quietParent), started(run));
+          if (outcome === "refused") {
+            yield* write(
+              turnItemUpdatedEvent("quiet-refusal", {
+                ...runItem(run, 4),
+                id: promptRefusalItemId(run.id),
+                type: "error",
+                status: "failed",
+                title: "Provider error",
+                completedAt: at(4),
+                failure: makeProviderFailure({ message: "The provider refused this request." }),
+              }),
+            );
+          }
+          yield* write(ended(run, 4, outcome === "refused" ? "failed" : outcome));
+          yield* flush;
+          assert.lengthOf(wakes(parentId), outcome === "completed" ? 0 : 1);
+          if (outcome === "refused") {
+            assert.include(wakes(parentId)[0], "The provider refused this request.");
+          }
+        }),
+      ),
+  );
+
+  it.effect.each([
+    {
+      name: "quiet then normal",
+      firstQuiet: true,
+      secondQuiet: false,
+      reportAt: null,
+      expected: 1,
+    },
+    {
+      name: "normal then quiet",
+      firstQuiet: false,
+      secondQuiet: true,
+      reportAt: null,
+      expected: 1,
+    },
+    {
+      name: "quiet steer after a child report",
+      firstQuiet: false,
+      secondQuiet: true,
+      reportAt: 4,
+      expected: 0,
+    },
+  ] as const)(
+    "handles mixed notifyOnCompletion messages from the same parent ($name)",
+    ({ firstQuiet, secondQuiet, reportAt, expected }) =>
+      withBus(({ write, send, flush, wakes }) =>
+        Effect.gen(function* () {
+          yield* write(ended(launchRun, 2));
+          yield* flush;
+          const run = running("r2", 2, 3);
+          yield* write(
+            message(
+              "m-r2",
+              run.id,
+              3,
+              firstQuiet ? { ...fromParent, notifyOnCompletion: false } : fromParent,
+            ),
+            started(run),
+          );
+          if (reportAt !== null) yield* send(report("answer", reportAt));
+          yield* write(
+            message(
+              "second",
+              run.id,
+              5,
+              secondQuiet ? { ...fromParent, notifyOnCompletion: false } : fromParent,
+            ),
+          );
+          yield* write(ended(run, 6));
+          yield* flush;
+          assert.lengthOf(wakes(parentId), expected);
+        }),
+      ),
+  );
+
+  it.effect("sends no notice when a continuation of a quiet send completes", () =>
+    withBus(({ write, flush, wakes }) =>
+      Effect.gen(function* () {
+        yield* write(ended(launchRun, 2));
+        yield* flush;
+        const cut = running("r2", 2, 3);
+        const quietParent = { ...fromParent, notifyOnCompletion: false } as const;
+        yield* write(message("m-r2", cut.id, 3, quietParent), started(cut));
+        const continuation = running("r3", 3, 5, { restartContinuationOfRunId: cut.id });
+        yield* write(
+          ended(cut, 5, "interrupted"),
+          message("m-r3", continuation.id, 5),
+          started(continuation),
+        );
+        yield* write(ended(continuation, 6));
+        yield* flush;
+        assert.lengthOf(wakes(parentId), 0);
       }),
     ),
   );

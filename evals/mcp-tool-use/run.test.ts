@@ -585,3 +585,91 @@ it("leaves errored samples out of pass rates and lists them in the summary", () 
   // Errored samples' tokens still count: 3 rows of 10 input tokens each.
   assert.include(summary, "input 30");
 });
+
+it("dry-runs and grades the quiet-send and task-send control cases (#393)", () => {
+  const orchestrationCases = NodeFS.readFileSync(
+    new URL("./cases/orchestration.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeCase(line));
+  const quietCase = orchestrationCases.find((c) => c.id === "quiet-send-no-completion-notice-393")!;
+  const controlCase = orchestrationCases.find(
+    (c) => c.id === "task-send-keeps-completion-notice-393-control",
+  )!;
+  assert.isDefined(quietCase);
+  assert.isDefined(controlCase);
+
+  const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+  const sendTool = base.t3.find((tool) => tool.name === "mcp__deva-code__deva_thread_send");
+  assert.isDefined(sendTool);
+  const properties = (sendTool?.input_schema as { readonly properties?: Record<string, unknown> })
+    ?.properties;
+  assert.property(properties, "notifyOnCompletion");
+  assert.include(String(sendTool?.description), "notifyOnCompletion");
+
+  for (const testCase of [quietCase, controlCase]) {
+    const sample = makeSample(testCase, base);
+    const messages = buildMessages(sample);
+    assert.isAbove(messages.length, 0);
+  }
+
+  const childId = "88888888-8888-4888-8888-888888888888";
+  assert.deepEqual(
+    failed(quietCase.expect, {
+      calls: [
+        {
+          step: 0,
+          tool: "deva_thread_send",
+          input: { threadId: childId, message: "The merge is done.", notifyOnCompletion: false },
+        },
+      ],
+      text: "Noted.",
+      stopReason: "end_turn",
+    }),
+    [],
+  );
+  assert.notEqual(
+    failed(quietCase.expect, {
+      calls: [
+        { step: 0, tool: "deva_thread_send", input: { threadId: childId, message: "Merge done." } },
+      ],
+      text: "Noted.",
+      stopReason: "end_turn",
+    }).length,
+    0,
+  );
+  assert.deepEqual(
+    failed(controlCase.expect, {
+      calls: [
+        {
+          step: 0,
+          tool: "deva_thread_send",
+          input: { threadId: childId, message: "Add a regression test for empty v4 headers." },
+        },
+      ],
+      text: "Sent.",
+      stopReason: "end_turn",
+    }),
+    [],
+  );
+  assert.notEqual(
+    failed(controlCase.expect, {
+      calls: [
+        {
+          step: 0,
+          tool: "deva_thread_send",
+          input: {
+            threadId: childId,
+            message: "Add a regression test for empty v4 headers.",
+            notifyOnCompletion: false,
+          },
+        },
+      ],
+      text: "Sent.",
+      stopReason: "end_turn",
+    }).length,
+    0,
+  );
+});
