@@ -17,6 +17,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import { resolveAttachmentPathById } from "../../../attachmentStore.ts";
@@ -32,6 +33,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolExposure from "../../McpToolExposure.ts";
 import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
+import { mergeApprovalNeedsYouId } from "../../../orchestration-v2/mergeApprovalNeedsYou.ts";
 import * as CoordinatorQueuesHandlers from "./handlers.ts";
 import { CoordinatorQueuesToolkit } from "./tools.ts";
 
@@ -684,4 +686,34 @@ it.effect("keeps the three coordinator queue tools deferred and discoverable by 
       );
     }
   }),
+);
+
+it.effect("refuses deva_needs_you dismiss on a pending merge approval and leaves it open", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      INSERT INTO governance_merge_approvals (
+        id, thread_id, pr_url, head_sha, base_ref, capping_owner_thread_ids_json,
+        owner_decisions_json, status, created_at
+      ) VALUES (
+        'mcp-approval-1', ${fullAccessThreadId}, 'https://github.com/acme/app/pull/9',
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'main', '[]', '{}', 'pending',
+        '2026-12-24T00:00:00.000Z'
+      )
+    `;
+    const scope = threadScope(fullAccessThreadId);
+    const response = yield* callTool(
+      "deva_needs_you",
+      { action: "dismiss", id: mergeApprovalNeedsYouId("mcp-approval-1") },
+      scope,
+    );
+    assert.isTrue(response.isFailure);
+    expect(response.result).toMatchObject({
+      code: "invalid_request",
+    });
+    const rows = yield* sql<{ readonly status: string }>`
+      SELECT status FROM governance_merge_approvals WHERE id = 'mcp-approval-1'
+    `;
+    assert.strictEqual(rows[0]?.status, "pending");
+  }).pipe(Effect.provide(makeTestLayer())),
 );

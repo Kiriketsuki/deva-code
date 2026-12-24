@@ -351,8 +351,21 @@ const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
 const layerSecretRequestsProvided = SecretRequests.layer.pipe(
   Layer.provide(layerThreadManagementProvided),
 );
+const layerGovernanceInfra = Layer.mergeAll(
+  GovernanceForgeGateway.layerGitHubCli.pipe(Layer.provide(ProcessRunner.layer)),
+  GateReviewRunner.layerTextGenerators,
+  GovernanceEventSink.layer,
+  ThreadGovernanceService.layerThreadDirectory,
+  layerThreadConstitutionProvided,
+);
+
+const layerThreadGovernanceProvided = ThreadGovernanceService.layer.pipe(
+  Layer.provideMerge(MainMergeGateService.layer),
+  Layer.provideMerge(layerGovernanceInfra),
+);
+
 const layerCoordinatorQueueProvided = CoordinatorQueueService.layer.pipe(
-  Layer.provide(layerThreadManagementProvided),
+  Layer.provide(Layer.merge(layerThreadManagementProvided, layerThreadGovernanceProvided)),
 );
 const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
   Layer.provide(
@@ -435,19 +448,6 @@ const layerOrchestrationEventBusProvided = OrchestrationEventBus.layer.pipe(
   Layer.provide(
     Layer.mergeAll(layerEventSink, layerOrchestratorProvided, layerCoordinatorQueueProvided),
   ),
-);
-
-const layerGovernanceInfra = Layer.mergeAll(
-  GovernanceForgeGateway.layerGitHubCli.pipe(Layer.provide(ProcessRunner.layer)),
-  GateReviewRunner.layerTextGenerators,
-  GovernanceEventSink.layer,
-  ThreadGovernanceService.layerThreadDirectory,
-  layerThreadConstitutionProvided,
-);
-
-const layerThreadGovernanceProvided = ThreadGovernanceService.layer.pipe(
-  Layer.provideMerge(MainMergeGateService.layer),
-  Layer.provideMerge(layerGovernanceInfra),
 );
 
 const layerHandheldCompactionProvided = HandheldCompactionService.layer.pipe(

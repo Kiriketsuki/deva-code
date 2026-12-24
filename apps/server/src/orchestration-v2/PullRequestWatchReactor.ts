@@ -59,10 +59,12 @@ import {
 } from "@deva/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
+import { canonicalPullRequestUrl, parseGitHubPullRequestUrl } from "./GovernanceForgeGateway.ts";
 import * as OrchestrationEventBus from "./OrchestrationEventBus.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as PullRequestWatchStateStore from "./PullRequestWatchStateStore.ts";
+import * as ThreadGovernanceService from "./ThreadGovernanceService.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
 import {
   combinePullRequestWatchWakes,
@@ -586,6 +588,14 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const stateStore = yield* PullRequestWatchStateStore.PullRequestWatchStateStore;
   const eventBusOption = yield* Effect.serviceOption(OrchestrationEventBus.OrchestrationEventBus);
+  const governanceOption = yield* Effect.serviceOption(
+    ThreadGovernanceService.ThreadGovernanceService,
+  );
+  if (Option.isNone(governanceOption)) {
+    yield* Effect.logWarning(
+      "ThreadGovernanceService is unavailable. Open merge approvals will not reconcile on PR watch sweeps.",
+    );
+  }
   const random = yield* SecureRandom.SecureRandom;
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
@@ -999,6 +1009,175 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       ? Effect.void
       : FiberMap.remove(adaptiveRetries, prKey);
 
+  /**
+   * Cached fingerprint or detail reads are only hints. When one disagrees with an open approval,
+   * confirm against GitHub without cache before expiring any row.
+   */
+  const reconcileApprovalHint = Effect.fn("PullRequestWatchReactor.reconcileApprovalHint")(
+    function* (input: {
+      readonly prUrl: string;
+      readonly state: "open" | "closed" | "merged";
+      readonly headSha: string | null;
+      readonly baseRef?: string | null | undefined;
+    }) {
+      if (Option.isNone(governanceOption)) return;
+      const governance = governanceOption.value;
+      const canonical = canonicalPullRequestUrl(input.prUrl);
+      const pending = yield* governance
+        .listApprovals({ status: "pending" })
+        .pipe(Effect.orElseSucceed(() => []));
+      const disagrees = pending.some((approval) => {
+        if (canonicalPullRequestUrl(approval.prUrl) !== canonical) return false;
+        if (input.state !== "open") return true;
+        if (input.headSha !== null && approval.headSha !== input.headSha) return true;
+        if (
+          input.baseRef !== undefined &&
+          input.baseRef !== null &&
+          approval.baseRef !== input.baseRef
+        ) {
+          return true;
+        }
+        return false;
+      });
+      if (!disagrees) return;
+      yield* governance
+        .reconcilePullRequestFromForge(canonical)
+        .pipe(
+          Effect.asVoid,
+          Effect.catchCause(
+            logFailure("governance approval forge reconciliation failed", { prUrl: canonical }),
+          ),
+        );
+    },
+  );
+
+  interface ApprovalWatchTarget {
+    readonly prUrl: string;
+    readonly repository: string;
+    readonly number: number;
+    readonly threadId: ThreadId;
+    readonly headShas: ReadonlyArray<string>;
+    readonly baseRefs: ReadonlyArray<string>;
+  }
+
+  const listPendingApprovalTargets = (
+    excludeCanonicalUrls: ReadonlySet<string>,
+  ): Effect.Effect<ReadonlyArray<ApprovalWatchTarget>> => {
+    if (Option.isNone(governanceOption)) return Effect.succeed([]);
+    return governanceOption.value.listApprovals({ status: "pending" }).pipe(
+      Effect.map((approvals) => {
+        const byUrl = new Map<
+          string,
+          {
+            readonly prUrl: string;
+            readonly repository: string;
+            readonly number: number;
+            readonly threadId: ThreadId;
+            readonly headShas: Set<string>;
+            readonly baseRefs: Set<string>;
+          }
+        >();
+        for (const approval of approvals) {
+          const parsed = parseGitHubPullRequestUrl(approval.prUrl);
+          if (parsed === undefined) continue;
+          if (excludeCanonicalUrls.has(parsed.canonicalUrl)) continue;
+          const existing = byUrl.get(parsed.canonicalUrl);
+          if (existing !== undefined) {
+            existing.headShas.add(approval.headSha);
+            existing.baseRefs.add(approval.baseRef);
+            continue;
+          }
+          byUrl.set(parsed.canonicalUrl, {
+            prUrl: parsed.canonicalUrl,
+            repository: parsed.repository,
+            number: parsed.number,
+            threadId: approval.threadId,
+            headShas: new Set([approval.headSha]),
+            baseRefs: new Set([approval.baseRef]),
+          });
+        }
+        return [...byUrl.values()].map((entry) => ({
+          prUrl: entry.prUrl,
+          repository: entry.repository,
+          number: entry.number,
+          threadId: entry.threadId,
+          headShas: [...entry.headShas],
+          baseRefs: [...entry.baseRefs],
+        }));
+      }),
+      Effect.orElseSucceed(() => [] as ReadonlyArray<ApprovalWatchTarget>),
+    );
+  };
+
+  const reconcileUnwatchedApprovalTarget = Effect.fn(
+    "PullRequestWatchReactor.reconcileUnwatchedApprovalTarget",
+  )(function* (target: ApprovalWatchTarget, forceInvalidate: boolean) {
+    if (Option.isNone(governanceOption)) return;
+    const governance = governanceOption.value;
+    const shell = yield* projections
+      .getThreadShell(target.threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (shell !== null && shell.deletedAt === null) {
+      const reference: PullRequestRef = {
+        projectId: shell.projectId,
+        host: "github.com",
+        repository: target.repository,
+        number: target.number,
+      };
+      if (forceInvalidate) {
+        yield* pullRequests.invalidate({ reference }).pipe(Effect.ignore);
+      }
+      const fingerprintExit = yield* Effect.exit(pullRequests.watchFingerprint(reference));
+      if (Exit.isSuccess(fingerprintExit)) {
+        const fp = fingerprintExit.value;
+        if (fp !== null && fp.state !== undefined) {
+          const headMoved =
+            fp.headSha !== undefined && target.headShas.some((sha) => sha !== fp.headSha);
+          if (fp.state !== "open" || headMoved) {
+            // Confirm with an uncached forge read so a cached fingerprint never expires a newer approval.
+            yield* governance.reconcilePullRequestFromForge(target.prUrl).pipe(
+              Effect.asVoid,
+              Effect.catchCause(
+                logFailure("governance approval forge reconciliation failed", {
+                  prUrl: target.prUrl,
+                }),
+              ),
+            );
+          }
+          return;
+        }
+        const detailExit = yield* Effect.exit(
+          pullRequests.detail({ ...reference, allowStale: false }),
+        );
+        if (Exit.isSuccess(detailExit)) {
+          const detail = detailExit.value;
+          const headMoved =
+            detail.headSha !== undefined && target.headShas.some((sha) => sha !== detail.headSha);
+          const baseMoved = target.baseRefs.some((baseRef) => baseRef !== detail.baseBranch);
+          if (detail.state !== "open" || headMoved || baseMoved) {
+            yield* governance.reconcilePullRequestFromForge(target.prUrl).pipe(
+              Effect.asVoid,
+              Effect.catchCause(
+                logFailure("governance approval forge reconciliation failed", {
+                  prUrl: target.prUrl,
+                }),
+              ),
+            );
+          }
+          return;
+        }
+      }
+    }
+    yield* governance
+      .reconcilePullRequestFromForge(target.prUrl)
+      .pipe(
+        Effect.asVoid,
+        Effect.catchCause(
+          logFailure("governance approval forge reconciliation failed", { prUrl: target.prUrl }),
+        ),
+      );
+  });
+
   const readGroup = Effect.fn("PullRequestWatchReactor.readGroup")(function* (
     group: WatchGroup,
     fingerprint: ProviderChangeRequestWatchFingerprint | null,
@@ -1012,7 +1191,16 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       .pipe(Effect.orElseSucceed(() => Option.none()));
     const prevDurable = Option.getOrUndefined(prevDurableOption);
     const plan = planRead(group, last, prevDurable, fingerprint, now, options.force);
-    if (!plan.detail) return;
+    if (!plan.detail) {
+      if (fingerprint !== null && fingerprint.state !== undefined) {
+        yield* reconcileApprovalHint({
+          prUrl: group.targets[0]!.link.url,
+          state: fingerprint.state,
+          headSha: fingerprint.headSha ?? null,
+        });
+      }
+      return;
+    }
     const newWatch =
       last === undefined || group.targets.some((target) => !last.watches.has(watchKey(target)));
     let pending = newWatch ? undefined : last.pending;
@@ -1148,6 +1336,12 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     }
 
     const detail = detailRead.value;
+    yield* reconcileApprovalHint({
+      prUrl: firstTarget.link.url,
+      state: detail.state,
+      headSha: detail.headSha ?? null,
+      baseRef: detail.baseBranch,
+    });
     for (const target of group.targets) {
       const life = lifeOf(target);
       const headSha = detail.headSha ?? life.headSha;
@@ -1703,43 +1897,68 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       return yield* sendHeld;
     }
     const forceRead = options.force || typeof trigger === "object";
+    const watchedCanonicalPrUrls = new Set(
+      groups.map((group) => canonicalPullRequestUrl(group.targets[0]!.link.url)),
+    );
+    const unwatchedApprovalTargets =
+      trigger === "sweep" ? yield* listPendingApprovalTargets(watchedCanonicalPrUrls) : [];
+
     // Every fingerprint is asked for at once so the host can batch them, and each group reads
     // as soon as its own answer lands rather than waiting on the slowest host.
     const reads = yield* Semaphore.make(GROUP_READS);
-    yield* Effect.forEach(
-      groups,
-      (group) =>
-        // The host just reported a change or a refresh was requested, so a cached fingerprint may predate it.
-        (forceRead ? pullRequests.invalidate({ reference: referenceOf(group) }) : Effect.void).pipe(
-          Effect.andThen(fingerprintOf(group)),
-          Effect.tap((fingerprint) => {
-            const last = lastReads.get(group.key);
-            // Open pull request views refresh only when the host state moved.
-            return forceRead &&
-              fingerprint !== null &&
-              fingerprint !== "paused" &&
-              (last === undefined ||
-                last.status !== fingerprint.status ||
-                last.remarks !== fingerprint.remarks)
-              ? pullRequests.invalidate({ reference: referenceOf(group) }, { notifyReaders: true })
-              : Effect.void;
-          }),
-          Effect.flatMap((fingerprint) =>
-            fingerprint === "paused" && !options.force
-              ? endMergedSnapshots(group).pipe(Effect.asVoid)
-              : reads.withPermit(
-                  readGroup(group, fingerprint === "paused" ? null : fingerprint, {
-                    ...options,
-                    force: forceRead,
-                  }).pipe(
-                    Effect.catchCause(
-                      logFailure("pull request watch check failed", { pullRequest: group.key }),
-                    ),
+    yield* Effect.all(
+      [
+        Effect.forEach(
+          groups,
+          (group) =>
+            Effect.gen(function* () {
+              // The host just reported a change or a refresh was requested, so a cached fingerprint may predate it.
+              if (forceRead) yield* pullRequests.invalidate({ reference: referenceOf(group) });
+              const fingerprint = yield* fingerprintOf(group);
+              const last = lastReads.get(group.key);
+              // Open pull request views refresh only when the host state moved.
+              if (
+                forceRead &&
+                fingerprint !== null &&
+                fingerprint !== "paused" &&
+                (last === undefined ||
+                  last.status !== fingerprint.status ||
+                  last.remarks !== fingerprint.remarks)
+              ) {
+                yield* pullRequests.invalidate(
+                  { reference: referenceOf(group) },
+                  { notifyReaders: true },
+                );
+              }
+              if (fingerprint === "paused" && !options.force) {
+                yield* endMergedSnapshots(group);
+                return;
+              }
+              yield* reads.withPermit(
+                readGroup(group, fingerprint === "paused" ? null : fingerprint, {
+                  ...options,
+                  force: forceRead,
+                }).pipe(
+                  Effect.catchCause(
+                    logFailure("pull request watch check failed", { pullRequest: group.key }),
                   ),
                 ),
-          ),
+              );
+            }),
+          { concurrency: "unbounded", discard: true },
         ),
-      { concurrency: "unbounded", discard: true },
+        Effect.forEach(
+          unwatchedApprovalTargets,
+          (target) =>
+            reconcileUnwatchedApprovalTarget(target, forceRead).pipe(
+              Effect.catchCause(
+                logFailure("governance approval sweep check failed", { prUrl: target.prUrl }),
+              ),
+            ),
+          { concurrency: "unbounded", discard: true },
+        ),
+      ],
+      { concurrency: 2, discard: true },
     );
     yield* sendHeld;
   }, passes.withPermit);
@@ -1957,6 +2176,34 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
                 }),
               )
               .pipe(Effect.andThen(readOnChange(prKey, { trigger: "webhook", force: true }))),
+          ),
+        { discard: true },
+      );
+    }
+
+    if (targetHost === "github.com") {
+      const watchedUrls = new Set(
+        threads.flatMap((thread) =>
+          visibleThreadPullRequests(thread.pullRequests ?? []).flatMap((link) =>
+            link.watch !== undefined && matchedPrKeys.includes(threadPullRequestKeyOf(link))
+              ? [canonicalPullRequestUrl(link.url)]
+              : [],
+          ),
+        ),
+      );
+      const pendingTargets = yield* listPendingApprovalTargets(watchedUrls);
+      const matchingApprovalTargets = pendingTargets.filter((target) => {
+        if (target.repository !== targetRepo) return false;
+        const matchesNumber = selectors.prNumbers.has(target.number);
+        const matchesSha = target.headShas.some((sha) => selectors.headShas.has(sha));
+        return matchesNumber || matchesSha || useRepoFallback;
+      });
+      yield* Effect.forEach(
+        matchingApprovalTargets,
+        (target) =>
+          forkWebhookReconcile(
+            `approval:${target.prUrl}`,
+            reconcileUnwatchedApprovalTarget(target, true),
           ),
         { discard: true },
       );

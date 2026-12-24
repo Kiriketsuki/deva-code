@@ -50,6 +50,13 @@ export interface FakeForge {
   prReads: number;
   /** Runs after each pull request read, to model a change that lands while the gate works. */
   afterRead?: Effect.Effect<void> | undefined;
+  /** Optional custom merge handler for deterministic concurrency and failure tests. */
+  onMerge?:
+    | ((
+        pr: GovernancePullRequest,
+        headSha: string,
+      ) => Effect.Effect<{ readonly mergeCommitSha: string | null }, GovernanceOperationError>)
+    | undefined;
 }
 
 export interface FakeReviewer {
@@ -179,6 +186,9 @@ const fakeForgeLayer = (forge: FakeForge) => {
       // The merge yields first, so parallel merges interleave the way slow forge calls do.
       merge: (pr, headSha) =>
         Effect.gen(function* () {
+          if (forge.onMerge !== undefined) {
+            return yield* forge.onMerge(pr, headSha);
+          }
           for (let turn = 0; turn < 5; turn += 1) yield* Effect.yieldNow;
           if (forge.fail.has("merge")) return yield* forgeError("merge");
           forge.merges.push({ prUrl: pr.prUrl, headSha });

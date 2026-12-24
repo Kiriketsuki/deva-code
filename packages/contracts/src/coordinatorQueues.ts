@@ -160,6 +160,22 @@ export const CoordinatorNeedsYouAnswer = Schema.Struct({
 });
 export type CoordinatorNeedsYouAnswer = typeof CoordinatorNeedsYouAnswer.Type;
 
+export const CoordinatorNeedsYouMergeApproval = Schema.Struct({
+  approvalId: TrimmedNonEmptyString,
+  prUrl: TrimmedNonEmptyString,
+  repository: TrimmedNonEmptyString,
+  prNumber: NonNegativeInt,
+  prTitle: Schema.String,
+  baseRef: TrimmedNonEmptyString,
+  headSha: TrimmedNonEmptyString,
+  changedLines: Schema.optionalKey(NonNegativeInt),
+  checksPassed: Schema.optionalKey(NonNegativeInt),
+  checksTotal: Schema.optionalKey(NonNegativeInt),
+  reasons: Schema.Array(Schema.String),
+  lastError: Schema.NullOr(Schema.String),
+});
+export type CoordinatorNeedsYouMergeApproval = typeof CoordinatorNeedsYouMergeApproval.Type;
+
 export const CoordinatorNeedsYouItem = Schema.Struct({
   id: CoordinatorNeedsYouId,
   threadId: ThreadId,
@@ -176,6 +192,7 @@ export const CoordinatorNeedsYouItem = Schema.Struct({
   allowCustomAnswer: Schema.Boolean,
   defaultTaken: Schema.NullOr(Schema.String),
   visualArtifact: Schema.NullOr(CoordinatorVisualArtifact),
+  mergeApproval: Schema.optionalKey(CoordinatorNeedsYouMergeApproval),
   status: CoordinatorNeedsYouStatus,
   chosenOptionId: Schema.NullOr(TrimmedNonEmptyString),
   humanNote: Schema.NullOr(Schema.String),

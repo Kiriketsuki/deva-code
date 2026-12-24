@@ -445,6 +445,10 @@ export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
             const result = yield* service
               .dismissNeedsYou({
                 id,
+                maker: {
+                  kind: "agent",
+                  threadId: (yield* McpInvocationContext.McpInvocationContext).thread?.threadId,
+                },
               })
               .pipe(Effect.mapError(toQueueFailure));
             return { item: result.item };
