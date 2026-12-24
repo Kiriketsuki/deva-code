@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { DEFAULT_SERVER_SETTINGS } from "@deva/contracts";
+import { DEFAULT_SERVER_SETTINGS, ServerSettingsError } from "@deva/contracts";
 import * as HostProcess from "@deva/shared/HostProcess";
 import { applyServerSettingsPatch } from "@deva/shared/serverSettings";
 import * as SourceControlHost from "@deva/source-control-core/server/SourceControlHost";
@@ -107,7 +107,13 @@ const makeDriver = Effect.fnUntraced(function* (owners: Record<string, string>) 
         ...host.settings,
         get: Effect.suspend(() =>
           state.settingsFail
-            ? Effect.fail(new Error("settings"))
+            ? Effect.fail(
+                new ServerSettingsError({
+                  settingsPath: "/test/settings.json",
+                  operation: "read-file",
+                  cause: "made-up failure",
+                }),
+              )
             : Effect.succeed(
                 applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
                   sourceControlHosts: {

@@ -32,18 +32,10 @@ const remember = <Value>(memory: Map<string, Value>, key: string, value: Value) 
   if (oldest !== undefined) memory.delete(oldest);
 };
 
-/**
- * `GH_TOKEN` for an agent in a checkout whose repository Settings read as a chosen `gh` login,
- * so the agent's own `gh` acts as that account too. Only on github.com and GHE.com: gh sends
- * `GH_TOKEN` to whatever such host a command names, while an Enterprise Server keeps gh's own
- * per-host login. A saved or environment token outranks the choice and is never handed over.
- *
- * A read can fail or time out on a busy machine. That is not the same as "no login chosen", which
- * leaves the agent with the active login of the machine. So a failed read falls back to what the
- * last good read of the checkout and of the login gave, and else reports the login as unreadable.
- * Many reads fail just after a restart, with nothing to fall back to. A choice for any repository
- * then counts as a choice for this one.
- */
+// gh sends `GH_TOKEN` to github.com and GHE.com only, so an Enterprise Server keeps gh's own login.
+// A saved or environment token outranks the choice and is never handed over. A failed read is not
+// "no login chosen": the agent would then act as the active login of the machine.
+/** `GH_TOKEN` for the login a person chose for the repository of a checkout. */
 export const make = Effect.gen(function* () {
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
   const credentials = yield* GitHubCredentials.GitHubCredentials;
