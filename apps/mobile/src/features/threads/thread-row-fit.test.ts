@@ -4,23 +4,24 @@ import {
   estimateTextWidth,
   fitThreadRow,
   fitThreadRowTrailing,
-  THREAD_ROW_TITLE_MIN_WIDTH,
   widestDurationMs,
   type ThreadRowTrailing,
 } from "./thread-row-fit";
 
 const parts = {
   titleWidth: 64,
+  titleMinWidth: 42,
   fixed: 60,
   pin: 16,
   badgeWords: 50,
   pullRequest: 38,
   statusWord: 58,
+  statusWordMin: 58,
 };
-const shown = (available: number) => {
-  const { titleMinWidth: _, ...fit } = fitThreadRow({ ...parts, available });
-  return Object.entries(fit).flatMap(([part, stays]) => (stays ? [part] : []));
-};
+const shown = (available: number) =>
+  Object.entries(fitThreadRow({ ...parts, available })).flatMap(([part, stays]) =>
+    stays && part !== "squeezed" ? [part] : [],
+  );
 
 describe("fitThreadRow", () => {
   it("gives way in order: the pin, the badge words, the pull request, the status word", () => {
@@ -41,12 +42,29 @@ describe("fitThreadRow", () => {
     }
   });
 
-  it("lets the title shrink below its minimum only when nothing else can give way", () => {
-    expect(fitThreadRow({ ...parts, available: 160 }).titleMinWidth).toBe(
-      THREAD_ROW_TITLE_MIN_WIDTH,
-    );
-    expect(fitThreadRow({ ...parts, available: 90 }).titleMinWidth).toBe(30);
-    expect(fitThreadRow({ ...parts, available: 40 }).titleMinWidth).toBe(0);
+  it("never reports a part as gone that the line does not hold", () => {
+    const none = { pin: 0, badgeWords: 0, pullRequest: 0, statusWord: 0, statusWordMin: 0 };
+    expect(fitThreadRow({ ...parts, ...none, available: 0 })).toEqual({
+      pin: true,
+      badgeWords: true,
+      pullRequest: true,
+      statusWord: true,
+      squeezed: true,
+    });
+  });
+
+  it("ends the word of the status early when nothing else can give way", () => {
+    const kept = { ...parts, statusWordMin: 26 };
+    const at = (available: number) => {
+      const { statusWord, squeezed } = fitThreadRow({ ...kept, available });
+      return { statusWord, squeezed };
+    };
+    expect(at(160)).toEqual({ statusWord: true, squeezed: false });
+    expect(at(159)).toEqual({ statusWord: true, squeezed: true });
+    expect(at(128)).toEqual({ statusWord: true, squeezed: true });
+    // No letter fits, so the icon and the time stay alone.
+    expect(at(127)).toEqual({ statusWord: false, squeezed: false });
+    expect(at(101)).toEqual({ statusWord: false, squeezed: true });
   });
 });
 
@@ -64,6 +82,7 @@ describe("fitThreadRowTrailing", () => {
       icons: 0,
       pullRequest: null,
       items: [],
+      shrunkItems: 0,
       ...row,
     });
   const working = (timer: string, text = "Working") => ({
@@ -100,9 +119,26 @@ describe("fitThreadRowTrailing", () => {
 
   it("keeps the word of a status that its icon does not tell", () => {
     const status = { icon: true, text: "Reconnecting", timer: null, wordCanYield: false };
-    const fit = line(280, 2, { status });
-    expect(fit.statusWord).toBe(true);
-    expect(fit.titleMinWidth).toBeLessThan(THREAD_ROW_TITLE_MIN_WIDTH);
+    expect(line(280, 2, { status })).toMatchObject({ statusWord: true, squeezed: true });
+    const settingUp = { ...working("59m", "Setting up"), wordCanYield: false };
+    const badges: [] = [];
+    expect(line(280, 2, { status: settingUp, badges })).toMatchObject({
+      statusWord: true,
+      squeezed: true,
+    });
+    const plain = { ...settingUp, wordCanYield: true };
+    expect(line(280, 2, { status: plain, badges })).toMatchObject({
+      statusWord: false,
+      squeezed: false,
+    });
+  });
+
+  it("counts the items that share the line", () => {
+    const row = { badges: [], pin: true };
+    expect(line(300, 1, row).pin).toBe(true);
+    expect(line(300, 1, { ...row, items: ["P0"] }).pin).toBe(false);
+    expect(line(300, 1, { ...row, shrunkItems: 40 }).pin).toBe(false);
+    expect(line(300, 1, { ...row, icons: 2 }).pin).toBe(false);
   });
 
   it("measures the translated text", () => {
@@ -115,11 +151,13 @@ describe("fitThreadRowTrailing", () => {
     });
   });
 
-  it.each([1, 1.3, 2])("leaves the title its width at font scale %s", (fontScale) => {
+  it.each([1, 1.3, 2])("leaves the title 42 dp beside a timer at font scale %s", (fontScale) => {
+    const text = (value: string) => estimateTextWidth(value, 13 * fontScale);
     for (const width of [280, 304, 350, 380]) {
       for (const timer of ["59m", "9h 59m"]) {
-        const fit = line(width, fontScale, { status: working(timer), badges: [], pin: true });
-        expect(fit.titleMinWidth).toBe(THREAD_ROW_TITLE_MIN_WIDTH);
+        const { statusWord } = line(width, fontScale, { status: working(timer), badges: [] });
+        const used = 7 + 19.5 + text(timer) + (statusWord ? text("Working") + 3.5 : 0);
+        expect(width - 48 - 20 * fontScale - 7 - used).toBeGreaterThanOrEqual(42);
       }
     }
   });
@@ -133,16 +171,26 @@ describe("estimateTextWidth", () => {
     );
   });
 
-  it("is not smaller than the widths on a device", () => {
-    // Read from a screen of 841 dp.
-    expect(estimateTextWidth("Working 1m", 13)).toBeGreaterThanOrEqual(76);
-    expect(estimateTextWidth("Working · 1", 11)).toBeGreaterThanOrEqual(56);
+  it("is not smaller than the glyphs of DM Sans Bold", () => {
+    // The advance widths in em, from the font file.
+    const glyphs = { 0: 0.7, 6: 0.63, "#": 0.86, W: 1.02, "&": 0.78, _: 0.72, m: 0.94, o: 0.61 };
+    for (const [glyph, width] of Object.entries(glyphs)) {
+      expect(estimateTextWidth(glyph, 1), glyph).toBeGreaterThanOrEqual(width);
+    }
+    expect(estimateTextWidth("Woke", 1)).toBeGreaterThanOrEqual(2.81);
+    expect(estimateTextWidth("Working", 1)).toBeGreaterThanOrEqual(4.1);
+  });
+
+  it("measures an accented letter as its base letter", () => {
+    expect(estimateTextWidth("é", 1)).toBe(estimateTextWidth("e", 1));
+    expect(estimateTextWidth("한", 1)).toBe(1);
   });
 });
 
 it("reserves one width for each range of a timer", () => {
-  const minutes = [0, 59, 60, 599, 600, 5999, 6000].map(
-    (m) => widestDurationMs(m * 60_000) / 60_000,
-  );
-  expect(minutes).toEqual([59, 59, 599, 599, 5999, 5999, 59_999]);
+  const minutes = (hour: boolean, tenHours: boolean) =>
+    widestDurationMs({ hour, tenHours }) / 60_000;
+  expect([minutes(false, false), minutes(true, false), minutes(true, true)]).toEqual([
+    59, 599, 5999,
+  ]);
 });

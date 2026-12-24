@@ -4,14 +4,17 @@ export interface ThreadRowFitInput {
   readonly available: number;
   /** The width the title gets before another part gives way. */
   readonly titleWidth: number;
+  /** The width the title gets before the status gives its word. */
+  readonly titleMinWidth: number;
   /** The parts that always stay: the status, the badge icons with their counts, and the gaps. */
   readonly fixed: number;
   readonly pin: number;
   /** The words of the badges. Their icons and counts are in `fixed`. */
   readonly badgeWords: number;
   readonly pullRequest: number;
-  /** The word beside a running time, or 0 when the status needs its word. */
   readonly statusWord: number;
+  /** Below this width the word goes away instead of ending early. 0 when it always stays. */
+  readonly statusWordMin: number;
 }
 
 export interface ThreadRowFit {
@@ -19,12 +22,12 @@ export interface ThreadRowFit {
   readonly badgeWords: boolean;
   readonly pullRequest: boolean;
   readonly statusWord: boolean;
-  /** The width the title keeps, so a wrong estimate shrinks a badge before it cuts the status. */
-  readonly titleMinWidth: number;
+  /** Nothing else can give way, so the text of the status ends early. */
+  readonly squeezed: boolean;
 }
 
-/** Three rem, the smallest title a row shows while anything else can still give way. */
-export const THREAD_ROW_TITLE_MIN_WIDTH = 42;
+/** `min-w-12`, which each row title keeps. */
+const TITLE_MIN_WIDTH = 42;
 
 /** Says what gives way on a narrow title line, in order, until the title has its width. */
 export function fitThreadRow(input: ThreadRowFitInput): ThreadRowFit {
@@ -37,49 +40,57 @@ export function fitThreadRow(input: ThreadRowFitInput): ThreadRowFit {
     (pin ? input.pin : 0) +
     (badgeWords ? input.badgeWords : 0) +
     (pullRequest ? input.pullRequest : 0);
-  // The status is the most useful part, so its word stays until the title meets its hard minimum.
-  const statusWord = fits(shown, THREAD_ROW_TITLE_MIN_WIDTH);
-  const left = input.available - input.fixed - shown - (statusWord ? input.statusWord : 0);
+  const wordSpace = input.available - input.titleMinWidth - input.fixed - shown;
+  // The word is the most useful part, so it stays until the title meets its hard minimum.
+  const statusWord = wordSpace >= input.statusWordMin;
   return {
     // A part that this line does not hold cannot give way, wherever else the row shows it.
     pin: pin || input.pin === 0,
     badgeWords: badgeWords || input.badgeWords === 0,
     pullRequest: pullRequest || input.pullRequest === 0,
-    statusWord: statusWord || input.statusWord === 0,
-    titleMinWidth: Math.max(0, Math.min(THREAD_ROW_TITLE_MIN_WIDTH, left)),
+    statusWord: statusWord || input.statusWordMin === 0,
+    squeezed: wordSpace < (statusWord || input.statusWordMin === 0 ? input.statusWord : 0),
   };
 }
 
 const WIDE_SCRIPT = /[\u1100-\u11ff\u2e80-\ua4cf\uac00-\ud7af\uf900-\ufaff\uff00-\uff60]/;
 
-function characterWidth(character: string): number {
-  if (WIDE_SCRIPT.test(character)) return 1;
-  if (character === " ") return 0.28;
-  if (/[.,:;'’|·!iljI]/.test(character)) return 0.36;
-  if (/[mwMWЖШЩЮжшщюмМ@%]/.test(character)) return 0.92;
-  if (/\p{Lu}/u.test(character)) return 0.74;
-  return 0.61;
-}
+// The widest glyph of each class in DM Sans Bold, in em. The first match counts.
+const GLYPH_WIDTHS: ReadonlyArray<readonly [RegExp, number]> = [
+  [/[ .,:;'’|·!iljI]/, 0.31],
+  [/[frt()/]/, 0.43],
+  [/[acegh-kn-osu-vx-z+-]/, 0.62],
+  [/[bdpq]/, 0.66],
+  [/[0-9]/, 0.7],
+  [/w/, 0.82],
+  [/[mM#%]/, 0.94],
+  [/[W@…]/, 1.05],
+  [/[A-Z&_?]/, 0.78],
+  [WIDE_SCRIPT, 1],
+  [/[ЖШЩЮжшщюмМ]/, 0.95],
+];
+const OTHER_GLYPH_WIDTH = 0.75;
 
 /** The width of bold text, a little too large so that a wrong estimate does not cut a word. */
 export function estimateTextWidth(text: string, fontSize: number): number {
+  // An accent does not widen its letter. NFC keeps a Hangul syllable whole.
+  const plain = text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .normalize("NFC");
   let width = 0;
-  for (const character of text) width += characterWidth(character);
+  for (const character of plain) {
+    width += GLYPH_WIDTHS.find(([glyph]) => glyph.test(character))?.[1] ?? OTHER_GLYPH_WIDTH;
+  }
   return width * fontSize;
 }
 
-const HOUR_MS = 3_600_000;
+export const HOUR_MS = 3_600_000;
 
-/**
- * The longest time a running timer shows in its present range. The row reserves its width, so it
- * draws again when the range changes and not on each tick.
- */
-export function widestDurationMs(elapsedMs: number): number {
+/** The longest time that a timer shows until it passes its next range: 1 hour, then 10 hours. */
+export function widestDurationMs(passed: { readonly hour: boolean; readonly tenHours: boolean }) {
   const minute = 60_000;
-  if (elapsedMs < HOUR_MS) return HOUR_MS - minute;
-  if (elapsedMs < 10 * HOUR_MS) return 10 * HOUR_MS - minute;
-  if (elapsedMs < 100 * HOUR_MS) return 100 * HOUR_MS - minute;
-  return 1000 * HOUR_MS - minute;
+  return (passed.tenHours ? 100 : passed.hour ? 10 : 1) * HOUR_MS - minute;
 }
 
 // Widths of the row's own styles, in dp. One rem is 14 dp.
@@ -114,8 +125,10 @@ export interface ThreadRowTrailing {
   readonly icons: number;
   /** The text of the pull request badge, or null when this line has none. */
   readonly pullRequest: string | null;
-  /** The texts of the other items on this line, each after an icon. */
+  /** The texts of the other items on this line that keep their width, each after an icon. */
   readonly items: ReadonlyArray<string>;
+  /** What the shrinking items keep, such as the icon of a branch, with their gaps. */
+  readonly shrunkItems: number;
 }
 
 /** Estimates the parts of a row's title line from their texts and says what gives way. */
@@ -128,8 +141,11 @@ export function fitThreadRowTrailing(row: ThreadRowTrailing): ThreadRowFit {
     status === null
       ? 0
       : (status.icon ? LARGE_ICON + ICON_GAP : 0) +
-        (status.timer === null ? 0 : text(status.timer)) +
-        (status.wordCanYield ? 0 : text(status.text));
+        (status.timer === null ? 0 : text(status.timer));
+  const statusWord =
+    status === null
+      ? 0
+      : text(status.text) + (status.timer !== null && status.text !== "" ? ICON_GAP : 0);
   const badges = row.badges.reduce(
     (sum, { count }) =>
       sum + BADGE_ICON + ICON_GAP + BADGE_PADDING + badgeText(count) + TRAILING_GAP,
@@ -142,8 +158,15 @@ export function fitThreadRowTrailing(row: ThreadRowTrailing): ThreadRowFit {
   return fitThreadRow({
     available: row.available,
     // Four letters and more, but not most of the line when the text is large.
+    titleMinWidth: row.holdsTitle ? TITLE_MIN_WIDTH : 0,
     titleWidth: row.holdsTitle ? Math.min(4 * row.titleFontSize, 0.4 * row.available) : 0,
-    fixed: LINE_GAP + statusWidth + badges + items + row.icons * (ITEM_ICON + TRAILING_GAP),
+    fixed:
+      LINE_GAP +
+      statusWidth +
+      badges +
+      items +
+      row.shrunkItems +
+      row.icons * (ITEM_ICON + TRAILING_GAP),
     pin: row.pin ? BADGE_ICON + TRAILING_GAP : 0,
     badgeWords: row.badges.reduce(
       (sum, { label, count }) => sum + Math.max(0, badgeText(label) - badgeText(count)),
@@ -151,6 +174,13 @@ export function fitThreadRowTrailing(row: ThreadRowTrailing): ThreadRowFit {
     ),
     pullRequest:
       row.pullRequest === null ? 0 : ITEM_ICON + ICON_GAP + text(row.pullRequest) + LINE_GAP,
-    statusWord: status?.wordCanYield ? text(`${status.text} `) : 0,
+    statusWord,
+    statusWordMin:
+      status === null || status.timer === null
+        ? 0
+        : status.wordCanYield
+          ? statusWord
+          : // A letter and the ellipsis.
+            Math.min(statusWord, 2 * row.labelFontSize),
   });
 }

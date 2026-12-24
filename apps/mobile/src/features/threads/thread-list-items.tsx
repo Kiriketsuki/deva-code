@@ -119,7 +119,7 @@ import {
   ProviderInstanceIcon,
   providerInstanceNameLabel,
 } from "../../components/ProviderIcon";
-import { useNowAfter } from "../../lib/clock";
+import { useDeadlinePassed, useNowAfter } from "../../lib/clock";
 import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { copyThreadReference } from "../../lib/copyThreadReference";
@@ -172,11 +172,7 @@ import {
   type ThreadListStatus,
 } from "./threadList";
 import { delegatedTasksPillLabel, ThreadDelegatedTasksPill } from "./thread-list-delegated-tasks";
-import {
-  fitThreadRowTrailing,
-  THREAD_ROW_TITLE_MIN_WIDTH,
-  widestDurationMs,
-} from "./thread-row-fit";
+import { fitThreadRowTrailing, HOUR_MS, widestDurationMs } from "./thread-row-fit";
 import { QueuedMessageIcon } from "./queued-message-icon";
 import { phoneRowStatusLook, threadRowActivityLabel } from "./phone-thread-row";
 import {
@@ -303,7 +299,6 @@ const TABULAR_DURATION_STYLE = {
 function ThreadListDuration(props: {
   readonly environmentId: EnvironmentId;
   readonly startedAt: string | null;
-  readonly leadingSpace: boolean;
 }) {
   const messages = useMessages();
   const startedAtMs = Date.parse(props.startedAt ?? "");
@@ -313,12 +308,7 @@ function ThreadListDuration(props: {
   );
   if (!active) return null;
   return (
-    <>
-      {props.leadingSpace ? " " : null}
-      <RNText style={TABULAR_DURATION_STYLE}>
-        {formatWorkingDurationLabel(shownMs, messages)}
-      </RNText>
-    </>
+    <RNText style={TABULAR_DURATION_STYLE}>{formatWorkingDurationLabel(shownMs, messages)}</RNText>
   );
 }
 
@@ -365,6 +355,11 @@ export type ThreadRowStatusValue =
 export function ThreadRowStatus(props: {
   readonly environmentId: EnvironmentId;
   readonly selected: boolean;
+  /**
+   * Its text ends early when the line is too narrow. Off while something beside it shrinks: Yoga
+   * shrinks nothing more in a line once one item meets its minimum.
+   */
+  readonly shrinks: boolean;
   readonly value: ThreadRowStatusValue;
 }) {
   const gt = useGT();
@@ -373,7 +368,7 @@ export function ThreadRowStatus(props: {
   if (value.kind === "woke") {
     return (
       <Pressable
-        className="-m-2.5 flex-row items-center gap-1 p-2.5"
+        className={cn("-m-2.5 flex-row items-center gap-1 p-2.5", props.shrinks && "shrink")}
         accessibilityRole="button"
         accessibilityLabel={gt`Dismiss Woke notification`}
         onPress={value.onDismiss}
@@ -391,9 +386,10 @@ export function ThreadRowStatus(props: {
         />
         <Text
           className={cn(
-            "text-xs font-t3-bold",
+            "shrink text-xs font-t3-bold",
             selected ? selectedThreadRowColors.foregroundClassName : "text-adaptive-sky-600-400",
           )}
+          numberOfLines={1}
         >
           {gt({ context: "thread came back from snooze" })`Woke`}
         </Text>
@@ -401,8 +397,12 @@ export function ThreadRowStatus(props: {
     );
   }
   const { label } = value;
+  const textClassName = cn(
+    "text-xs font-t3-bold",
+    selected ? selectedThreadRowColors.foregroundClassName : label.className,
+  );
   return (
-    <View className="flex-row items-center gap-1">
+    <View className={cn("flex-row items-center gap-1", props.shrinks && "shrink")}>
       <SymbolView
         name={label.icon}
         size={STATUS_ICON_SIZE}
@@ -412,21 +412,19 @@ export function ThreadRowStatus(props: {
         type="monochrome"
         weight="semibold"
       />
-      <Text
-        className={cn(
-          "text-xs font-t3-bold",
-          selected ? selectedThreadRowColors.foregroundClassName : label.className,
-        )}
-      >
-        {label.label === null ? null : m(label.label)}
-        {value.timerStartedAt === null ? null : (
+      {label.label === null ? null : (
+        <Text className={cn("shrink", textClassName)} numberOfLines={1}>
+          {m(label.label)}
+        </Text>
+      )}
+      {value.timerStartedAt === null ? null : (
+        <Text className={cn(label.label === null && "shrink", textClassName)} numberOfLines={1}>
           <ThreadListDuration
             environmentId={props.environmentId}
             startedAt={value.timerStartedAt}
-            leadingSpace={label.label !== null}
           />
-        )}
-      </Text>
+        </Text>
+      )}
     </View>
   );
 }
@@ -1177,6 +1175,8 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
 function ThreadCoordinationBadge(props: {
   readonly status: "child_needs_attention" | "waiting_on_children" | "waiting_on_pr" | "working";
   readonly label: string;
+  /** Only the icon and the count are left, and they stay whole. */
+  readonly countOnly: boolean;
   readonly selected: boolean;
 }) {
   const { status, label, selected } = props;
@@ -1213,7 +1213,8 @@ function ThreadCoordinationBadge(props: {
     <View
       testID={`thread-coordination-badge-${status}`}
       className={cn(
-        "max-w-[148px] shrink flex-row items-center gap-1 rounded-md px-1.5 py-0.5",
+        "max-w-[148px] flex-row items-center gap-1 rounded-md px-1.5 py-0.5",
+        !props.countOnly && "shrink",
         bgClassName,
       )}
     >
@@ -1293,8 +1294,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly rowLayout: SidebarRowLayout;
   readonly threadSwipes?: ThreadSwipePreferences;
   readonly pane?: "screen" | "sidebar";
-  /** The width of the pane, when the row does not span the window. */
-  readonly paneWidth?: number;
+  /** The width of the list, from which a row works out what it has space for. */
+  readonly paneWidth: number;
   readonly showTrailingDivider?: boolean;
   readonly selected?: boolean;
   readonly selectionMode?: boolean;
@@ -1569,14 +1570,18 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const topItems = new Set(cardRow ? lineLayout.top.map((token) => token.id) : []);
   const statusTimerMs = Date.parse(statusTimerStartedAt ?? "");
   const statusTimed = Number.isFinite(statusTimerMs);
-  const reservedTimerMs = useVisibleSecondClock(statusTimed, (nowMs) =>
-    statusTimed
-      ? widestDurationMs(
-          workingDurationShownMs(toServerClock(thread.environmentId, nowMs) - statusTimerMs),
-        )
-      : 0,
-  );
+  // Deadlines and not the ticking clock, which would draw each row on a focus or app state change.
+  const timerStartMs = statusTimed ? statusTimerMs - toServerClock(thread.environmentId, 0) : null;
+  const reservedTimerMs = widestDurationMs({
+    hour: useDeadlinePassed(timerStartMs === null ? null : timerStartMs + HOUR_MS),
+    tenHours: useDeadlinePassed(timerStartMs === null ? null : timerStartMs + 10 * HOUR_MS),
+  });
   const showsStatus = cardRow || (phoneRow ? showsSlimPhoneStatus : inFolder);
+  // The status takes the place of the time. A layout without a time shows it on the top line.
+  const statusOnTitleLine =
+    !cardRow ||
+    topItems.has("time") ||
+    !VISIBLE_ROW_LINES.some((line) => lineLayout[line].some((token) => token.id === "time"));
   const shownStatus = resolveShownRowStatus({
     pendingLabel: (phoneRow ? rowState?.kind === "pending" : pendingSync) ? pendingLabel : null,
     wakeLabel:
@@ -1598,7 +1603,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     Boolean(props.project) && (cardRow ? topItems.has("projectIcon") : !inFolder);
   const fit = fitThreadRowTrailing({
     available:
-      (props.paneWidth ?? windowWidth) -
+      props.paneWidth -
       paneInset -
       (inFolder && !grouped ? folderIndent : 0) -
       (grouped ? metrics.projectIconSize + 7 : 0) -
@@ -1607,18 +1612,24 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     holdsTitle: !cardRow || titleLine === "top",
     titleFontSize: metrics.projectIconSize / 1.25,
     labelFontSize: metrics.machineIconSize,
-    status: shownStatus && {
-      icon: shownStatus.icon,
-      text: typeof shownStatus.text === "string" ? shownStatus.text : m(shownStatus.text),
-      timer: statusTimed && shownStatus.run ? formatWorkingDurationLabel(reservedTimerMs, m) : null,
-      // "Setting up" and "Goal" draw the ring of "Working", so only their words tell them apart.
-      wordCanYield:
-        !phoneRow &&
-        shownStatus.run &&
-        statusTimed &&
-        ownStatus === "working" &&
-        thread.goal?.status !== "active",
-    },
+    status:
+      !statusOnTitleLine || shownStatus === null
+        ? null
+        : {
+            icon: shownStatus.icon,
+            text: typeof shownStatus.text === "string" ? shownStatus.text : m(shownStatus.text),
+            timer:
+              statusTimed && shownStatus.run
+                ? formatWorkingDurationLabel(reservedTimerMs, m)
+                : null,
+            // "Setting up" and "Goal" draw the ring of "Working", so only their words tell them apart.
+            wordCanYield:
+              !phoneRow &&
+              shownStatus.run &&
+              statusTimed &&
+              ownStatus === "working" &&
+              thread.goal?.status !== "active",
+          },
     badges: phoneRow
       ? []
       : [
@@ -1647,7 +1658,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       ...(topItems.has("subagents") && thread.runningSubagentCount
         ? [String(thread.runningSubagentCount)]
         : []),
+      // The badge of an inherited priority loads by itself, so the row knows only its own.
+      ...(!cardRow && !props.preview && thread.priority ? [m(priorityLabel(thread.priority))] : []),
     ],
+    shrunkItems:
+      (topItems.has("projectName") && props.project ? 7 : 0) +
+      (topItems.has("branch") && thread.branch ? metrics.machineIconSize + 7 : 0) +
+      (topItems.has("environment") && props.environmentLabel ? metrics.machineIconSize + 7 : 0),
   });
   const baseAccessibilityLabel = threadListRowAccessibilityLabel(
     {
@@ -2516,6 +2533,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     <ThreadCoordinationBadge
       status="child_needs_attention"
       label={fit.badgeWords ? questionLabel : String(questionCount)}
+      countOnly={!fit.badgeWords}
       selected={selected}
     />
   ) : null;
@@ -2524,6 +2542,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       <ThreadCoordinationBadge
         status={coordinationStatus}
         label={fit.badgeWords ? coordinationBadgeLabel : coordinationCount}
+        countOnly={!fit.badgeWords}
         selected={selected}
       />
     ) : null;
@@ -2568,6 +2587,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       pinIndicator ||
       hostPressureIcon,
     );
+  const hasBadges = Boolean(questionBadge || coordinationBadge || delegatedTasksPill);
+  const statusShrinks = phoneRow || !hasBadges || !fit.badgeWords;
   const phoneStatusNode =
     rowState?.kind === "pending" ? (
       <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
@@ -2577,12 +2598,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       <ThreadRowStatus
         environmentId={thread.environmentId}
         selected={selected}
+        shrinks={statusShrinks}
         value={{ kind: "woke", onDismiss: handleAcknowledgeWoke }}
       />
     ) : phoneLook ? (
       <ThreadRowStatus
         environmentId={thread.environmentId}
         selected={selected}
+        shrinks={statusShrinks}
         value={{
           kind: "run",
           label:
@@ -2601,12 +2624,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     <ThreadRowStatus
       environmentId={thread.environmentId}
       selected={selected}
+      shrinks={statusShrinks}
       value={{ kind: "woke", onDismiss: handleAcknowledgeWoke }}
     />
   ) : statusEntry ? (
     <ThreadRowStatus
       environmentId={thread.environmentId}
       selected={selected}
+      shrinks={statusShrinks}
       value={{
         kind: "run",
         label: fit.statusWord ? statusEntry : { ...statusEntry, label: null },
@@ -2665,7 +2690,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       content={rowItemContent}
       // A grouped row shows what differs in its group, but the phone's own row is the same everywhere.
       layout={lineLayout}
-      titleMinWidth={fit.titleMinWidth}
+      squeezed={fit.squeezed}
       hidesTime={phoneRow}
       detail={
         phoneRow && (activityLabel !== null || hostPressureIcon !== null)
@@ -2935,7 +2960,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             </>
           )}
           {props.preview ? null : <ThreadPriorityBadge thread={thread} />}
-          <View className="flex-1" style={{ minWidth: fit.titleMinWidth }}>
+          <View className="min-w-12 flex-1">
             <Text
               className={cn(
                 "text-base",
@@ -2990,7 +3015,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           {props.hasQueuedMessages && !phoneRow ? <QueuedMessageIcon selected={selected} /> : null}
           {(phoneRow ? showsSlimPhoneStatus : inFolder) && statusNode ? (
             fadeCard ? (
-              <View className="opacity-55">{statusNode}</View>
+              <View className={cn("flex-row opacity-55", statusShrinks && "shrink")}>
+                {statusNode}
+              </View>
             ) : (
               statusNode
             )
@@ -3400,7 +3427,8 @@ export function ThreadRowLines(props: {
   readonly status?: ReactNode;
   readonly topTrailing?: ReactNode;
   readonly belowTitle?: ReactNode;
-  readonly titleMinWidth?: number;
+  /** The top line has no space for its status, even with the least of each other item. */
+  readonly squeezed?: boolean;
 }) {
   const m = useMessages();
   const { content, layout } = props;
@@ -3475,30 +3503,42 @@ export function ThreadRowLines(props: {
       </>
     );
   };
-  const renderItems = (tokens: ReadonlyArray<SidebarRowToken>, onTitleLine: boolean) =>
+  const renderItems = (
+    tokens: ReadonlyArray<SidebarRowToken>,
+    onTitleLine: boolean,
+    squeezed = false,
+  ) =>
     tokens.map((token) => {
       const node = itemNode(token);
       if (node === null) return null;
       const grows =
         token.id === "spacer" ||
-        (token.id === "title" && !tokens.some((other) => other.id === "spacer"));
+        (token.id === "title" && (squeezed || !tokens.some((other) => other.id === "spacer")));
+      // Only the icon of a text item is left on a squeezed line.
+      const hasIcon = token.id === "branch" || token.id === "environment";
+      const iconOnly = squeezed && !grows && isTextItem(token);
+      if (iconOnly && !hasIcon) return null;
       // Title lines use items-start so wrapped titles stay anchored; center sibling items on line 1.
       const alignToTitleFirstLine = onTitleLine && token.id !== "title" && token.id !== "spacer";
       return (
         <View
           key={token.key}
           className={cn(
-            token.id !== "title" && "min-w-0",
-            grows ? "flex-1" : isTextItem(token) ? "shrink" : "shrink-0",
+            token.id === "title" ? "min-w-12" : "min-w-0",
+            grows
+              ? "flex-1"
+              : iconOnly
+                ? "shrink-0 overflow-hidden"
+                : isTextItem(token) || (squeezed && token.id === "time")
+                  ? "shrink"
+                  : "shrink-0",
             alignToTitleFirstLine && "justify-center",
           )}
-          style={
-            token.id === "title"
-              ? { minWidth: props.titleMinWidth ?? THREAD_ROW_TITLE_MIN_WIDTH }
-              : alignToTitleFirstLine
-                ? { minHeight: metrics.titleLineHeight }
-                : undefined
-          }
+          style={[
+            alignToTitleFirstLine && { minHeight: metrics.titleLineHeight },
+            hasIcon && { minWidth: metrics.machineIconSize },
+            iconOnly && { width: metrics.machineIconSize },
+          ]}
         >
           {node}
         </View>
@@ -3513,6 +3553,12 @@ export function ThreadRowLines(props: {
         const lineIndex = VISIBLE_ROW_LINES.indexOf(line);
         const shown =
           line === "top" && slotTime ? tokens.filter((token) => token !== slotTime) : tokens;
+        const squeezed = line === "top" && props.squeezed === true;
+        const hasSpacer = tokens.some((token) => token.id === "spacer");
+        // A text beside the title gives way before the status does.
+        const textGivesWay =
+          !squeezed &&
+          shown.some((token) => isTextItem(token) && (token.id !== "title" || hasSpacer));
         return (
           <View key={line}>
             <View
@@ -3549,13 +3595,11 @@ export function ThreadRowLines(props: {
               ) : line === detailLine ? (
                 renderDetail(shown)
               ) : (
-                renderItems(shown, isTitleLine)
+                renderItems(shown, isTitleLine, squeezed)
               )}
               {line === "top" && showsTopTrailing ? (
                 <View
-                  // The badges shrink before the edge cuts the status, if the text is wider than
-                  // `fitThreadRow` expects.
-                  className="ml-auto shrink flex-row items-center gap-1.5"
+                  className={cn("ml-auto flex-row items-center gap-1.5", !textGivesWay && "shrink")}
                   style={{
                     minHeight: isTitleLine ? metrics.titleLineHeight : metrics.metadataLineHeight,
                   }}

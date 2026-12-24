@@ -33,7 +33,7 @@ import { EnvironmentId, ProviderDriverKind, ProviderInstanceId } from "@deva/con
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react-native";
 import { useState, type ReactNode } from "react";
-import { Platform, Pressable, ScrollView, View } from "react-native";
+import { Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -230,6 +230,8 @@ export function SettingsThreadRowsRouteScreen() {
   const [seed, setSeed] = useState<number | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [previewNow] = useState(() => Date.now());
+  const { width: windowWidth } = useWindowDimensions();
+  const [previewWidth, setPreviewWidth] = useState(windowWidth);
 
   const connectionList = Object.values(savedConnectionsById);
   const primaryConnection = connectionList[0] ?? null;
@@ -365,6 +367,7 @@ export function SettingsThreadRowsRouteScreen() {
           </View>
           <SettingsSection>
             <ScrollView
+              onLayout={({ nativeEvent }) => setPreviewWidth(nativeEvent.layout.width)}
               nestedScrollEnabled
               scrollEnabled={!dragging}
               contentContainerStyle={Platform.OS === "android" ? { paddingVertical: 6 } : undefined}
@@ -375,6 +378,7 @@ export function SettingsThreadRowsRouteScreen() {
                 <ThreadListRow
                   key={sample.thread.id}
                   preview
+                  paneWidth={previewWidth}
                   oneStatus={surface === "phone"}
                   thread={sample.thread}
                   variant="card"

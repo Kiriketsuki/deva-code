@@ -73,7 +73,8 @@ export function ThreadDelegatedTasksPill(props: {
       hitSlop={8}
       onPress={props.onToggle}
       className={cn(
-        "max-w-[132px] shrink flex-row items-center gap-1 rounded-md px-1.5 py-0.5",
+        "max-w-[132px] flex-row items-center gap-1 rounded-md px-1.5 py-0.5",
+        !props.countOnly && "shrink",
         props.selected ? "bg-user-bubble-foreground/15" : colors.bg,
       )}
     >
