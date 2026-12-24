@@ -377,12 +377,17 @@ describe("merge approval in Needs You", () => {
           const approvalId = yield* openMainApproval();
           const itemId = mergeApprovalNeedsYouId(approvalId);
 
-          const attempts: ReadonlyArray<Effect.Effect<unknown, unknown>> = [
+          const assertFailed = <A, E>(effect: Effect.Effect<A, E>) =>
+            Effect.map(Effect.exit(effect), (exit) => assert.isTrue(Exit.isFailure(exit)));
+
+          yield* assertFailed(
             queues.resolveNeedsYou({
               maker: agent(OWNER),
               id: itemId,
               chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID,
             }),
+          );
+          yield* assertFailed(
             queues.answerNeedsYouBatch({
               maker: agent(OWNER),
               threadId: OWNER,
@@ -393,29 +398,39 @@ describe("merge approval in Needs You", () => {
                 },
               ],
             }),
-            queues.dismissNeedsYou({ maker: agent(OWNER), id: itemId }),
-            queues.dismissNeedsYou({ id: itemId }),
+          );
+          yield* assertFailed(queues.dismissNeedsYou({ maker: agent(OWNER), id: itemId }));
+          yield* assertFailed(queues.dismissNeedsYou({ id: itemId }));
+          yield* assertFailed(
             queues.resolveNeedsYou({
               maker: undefined as never,
               id: itemId,
               chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID,
             }),
+          );
+          yield* assertFailed(
             queues.resolveNeedsYou({
               maker: USER,
               id: itemId,
               chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID,
               humanNote: "merge fast",
             }),
+          );
+          yield* assertFailed(
             queues.resolveNeedsYou({
               maker: USER,
               id: itemId,
               humanNote: "approve",
             }),
+          );
+          yield* assertFailed(
             queues.resolveNeedsYou({
               maker: USER,
               id: itemId,
               chosenOptionId: "something_else",
             }),
+          );
+          yield* assertFailed(
             queues.answerNeedsYouBatch({
               maker: USER,
               threadId: OWNER,
@@ -432,12 +447,10 @@ describe("merge approval in Needs You", () => {
                 },
               ],
             }),
+          );
+          yield* assertFailed(
             queues.dismissNeedsYou({ maker: USER, id: itemId, humanNote: "not now" }),
-          ];
-
-          for (const attempt of attempts) {
-            assert.isTrue(Exit.isFailure(yield* Effect.exit(attempt)));
-          }
+          );
           assert.strictEqual(forge.merges.length, 0);
           const open = yield* queues.listNeedsYou({ status: "open" });
           assert.strictEqual(open.length, 1);
