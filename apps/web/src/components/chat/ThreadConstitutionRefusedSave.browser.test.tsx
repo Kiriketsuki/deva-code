@@ -1239,15 +1239,32 @@ describe("a Constitution drawer that closes", () => {
   const saveButton = () =>
     Array.from(popup().querySelectorAll("button")).find((entry) => entry.textContent === "Save")!;
 
+  /** Waits until the sheet is fully open, so a close always starts a closing transition. */
+  async function waitForOpenSheet() {
+    await expect
+      .poll(() => {
+        const sheet = document.querySelector<HTMLElement>("[data-slot=sheet-popup]");
+        return (
+          sheet !== null &&
+          !sheet.hasAttribute("data-starting-style") &&
+          sheet.getAnimations().length === 0
+        );
+      })
+      .toBe(true);
+  }
+
   async function closeDuringSwitch(server: Server) {
-    const screen = await render(app(server, { open: false }));
+    await using stack = new AsyncDisposableStack();
+    const screen = stack.use(await render(app(server, { open: false })));
     (button("Opener").element() as HTMLElement).focus();
     await screen.rerender(app(server));
     await expect.element(instructions()).toBeVisible();
     await instructions().fill(EDIT);
-    const slow = slowTransitions();
+    await waitForOpenSheet();
+    const slow = stack.use(slowTransitions());
     await screen.rerender(app(server, { ...other, open: false }));
     expect(popup()).toHaveAttribute("data-ending-style");
+    const resources = stack.move();
     return {
       async reopen() {
         finishTransitions(slow);
@@ -1256,10 +1273,7 @@ describe("a Constitution drawer that closes", () => {
         await showOther(screen, server);
       },
       showFirst: () => show(screen, server),
-      async [Symbol.asyncDispose]() {
-        slow[Symbol.dispose]();
-        await screen[Symbol.asyncDispose]();
-      },
+      [Symbol.asyncDispose]: () => resources.disposeAsync(),
     };
   }
 
@@ -1299,9 +1313,10 @@ describe("a Constitution drawer that closes", () => {
     },
   ])("sends nothing on $write", async ({ send }) => {
     using server = await createServer();
-    const slow = slowTransitions();
     await using screen = await render(app(server));
     await instructions().fill(EDIT);
+    await waitForOpenSheet();
+    using slow = slowTransitions();
     await screen.rerender(app(server, { open: false }));
     expect(popup()).toHaveAttribute("data-ending-style");
     send();

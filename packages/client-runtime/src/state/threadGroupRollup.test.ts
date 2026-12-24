@@ -6,6 +6,7 @@ import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { resolveThreadCoordinationStates } from "./threadCoordination.ts";
 import {
   rollUpThreadGroups,
+  threadGroupCardPart,
   threadGroupContent,
   type ThreadGroupRollupInput,
 } from "./threadGroupRollup.ts";
@@ -451,5 +452,85 @@ describe("the states of a tile", () => {
     const both = rollUp([shell("farm-1", FARM, request), failedChild]);
     expect(ids(both.needsYou)).toEqual(["farm-1"]);
     expect(both.tiles).toMatchObject([{ groupId: "farm", needsYou: 1, failed: 1 }]);
+  });
+});
+
+describe("the card parts and section state counts", () => {
+  const limited: Fields = {
+    runtime: {
+      ...working.runtime!,
+      status: "failed",
+      lastErrorClass: "usage_limit",
+      lastError: "Quota reached",
+    },
+  };
+  const offline: Fields = { ...working, connectionPhase: "offline" };
+  const idleOffline: Fields = { connectionPhase: "offline" };
+  const connecting: Fields = { ...working, connectionPhase: "connecting" };
+
+  it("classifies every open thread with one shared rule for tiles and card parts", () => {
+    const base = input([
+      shell("ask", FARM, asks),
+      shell("queue", FARM, working),
+      shell("fail", FARM, failed),
+      shell("limit", FARM, limited),
+      shell("off", FARM, offline),
+      shell("off-idle", FARM, idleOffline),
+      shell("work", FARM, working),
+      shell("done-1", FARM, done),
+      shell("pend", FARM, working),
+      shell("conn", FARM, connecting),
+      shell("quiet", FARM),
+      shell("subagent", FARM, { pendingSubagentRequest: "approval" }),
+    ]);
+    const rollup = rollUpThreadGroups({
+      ...base,
+      openQuestionCounts: new Map([["desk:queue", 1]]),
+      pendingSyncKeys: new Set(["desk:pend"]),
+    });
+    const partOf = (id: string) => {
+      const state = rollup.stateByThreadKey.get(`desk:${id}`);
+      return state ? [state, threadGroupCardPart(state)] : null;
+    };
+    expect(partOf("ask")).toEqual(["needs-you", "needs-a-look"]);
+    expect(partOf("queue")).toEqual(["needs-you", "needs-a-look"]);
+    expect(partOf("subagent")).toEqual(["needs-you", "needs-a-look"]);
+    expect(partOf("fail")).toEqual(["failed", "needs-a-look"]);
+    expect(partOf("limit")).toEqual(["limited", "needs-a-look"]);
+    expect(partOf("off")).toEqual(["offline", "needs-a-look"]);
+    expect(partOf("off-idle")).toEqual(["quiet", "quiet"]);
+    expect(partOf("work")).toEqual(["working", "working"]);
+    expect(partOf("done-1")).toEqual(["done", "done"]);
+    expect(partOf("pend")).toEqual(["quiet", "quiet"]);
+    expect(partOf("conn")).toEqual(["quiet", "quiet"]);
+    expect(partOf("quiet")).toEqual(["quiet", "quiet"]);
+  });
+
+  it("counts section states over the sub-group and all levels below it", () => {
+    const rollup = rollUp([
+      shell("farm-1", FARM),
+      shell("barn-1", BARN, done),
+      shell("barn-2", BARN, limited),
+      shell("loft-1", LOFT, working),
+      shell("loft-2", LOFT, offline),
+      shell("loft-3", LOFT, asks),
+    ]);
+    const { sections } = threadGroupContent(rollup, "farm");
+    expect(sections[0]!.stateCounts).toEqual({
+      needsYou: 1,
+      failed: 0,
+      limited: 1,
+      offline: 1,
+      working: 1,
+      done: 1,
+    });
+    expect(sections[1]!.stateCounts).toEqual({
+      needsYou: 1,
+      failed: 0,
+      limited: 0,
+      offline: 1,
+      working: 1,
+      done: 0,
+    });
   });
 });

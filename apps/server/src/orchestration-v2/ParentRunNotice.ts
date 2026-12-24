@@ -236,6 +236,7 @@ export const make = Effect.gen(function* () {
         message.envelope.relation !== "parent"
       )
         continue;
+      if (run.status === "completed" && message.envelope.notifyOnCompletion === false) continue;
       const sender = directMessageSender(message);
       if (sender === null || sender === sourceThread.id) continue;
       const askedRun = runs.find((entry) => entry.id === message.runId);

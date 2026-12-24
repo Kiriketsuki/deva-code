@@ -1,3 +1,4 @@
+import { QUEUE_ACTION_BUSY_LABELS } from "@deva/client-runtime/state/queue-item-command";
 import type {
   CoordinatorNeedsYouId,
   CoordinatorNeedsYouItem,
@@ -5,13 +6,15 @@ import type {
   CoordinatorSteerStatus,
   ScopedThreadRef,
 } from "@deva/contracts";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { Fragment, useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, type ScrollViewInstance, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { PillAction } from "../../components/ui/PillAction";
 import { cn } from "../../lib/cn";
+import { QueueCommandSign } from "../queues/QueueCommandSign";
+import { useSpokenOnce } from "../queues/useQueueItemCommand";
 import { VisualArtifactPreview } from "../queues/VisualArtifactPreview";
 import { customAnswer, toggleOption } from "./threadQuestions";
 import { useThreadQuestions } from "./useThreadQuestions";
@@ -164,6 +167,8 @@ export function ThreadQuestionsCard(
     item?: CoordinatorNeedsYouItem;
     /** Takes the delivery receipt, for a list that drops the card once its item is answered. */
     onAnswered?: (item: CoordinatorNeedsYouItem) => void;
+    /** Takes a result that no receipt says, for the same reason. */
+    onClosed?: (message: string, tone?: "danger") => void;
     working?: boolean;
     /** Omit it inside a scrolling list. There the list scrolls the whole card. */
     maxHeight?: number;
@@ -171,6 +176,7 @@ export function ThreadQuestionsCard(
   },
 ) {
   const gt = useGT();
+  const m = useMessages();
   const [collapsed, setCollapsed] = useState(false);
   const {
     page,
@@ -179,7 +185,9 @@ export function ThreadQuestionsCard(
     go,
     change,
     submit,
-    error,
+    notice,
+    sign,
+    signOnPage,
     receipt,
     editable,
     canSend,
@@ -189,31 +197,49 @@ export function ThreadQuestionsCard(
   const summary = page ? page.item.summary : props.sheetSummary;
   const sheetSummary =
     props.sheetSummary !== undefined && summary ? <SheetSummary summary={summary} /> : null;
-  if (!page && !receipt) return sheetSummary;
+  const receiptText = receipt
+    ? answerDeliveryLabel(gt, receipt.steerStatus, receipt.steerDelivery)
+    : null;
+  useSpokenOnce(receipt?.at ?? null, receiptText);
+  if (!page && !receipt && !notice && !sign) return sheetSummary;
   const progress = gt`${{ current: index + 1 }} of ${{ count }}`;
   const feedback = (
     <>
       {receipt ? (
         <View className="min-h-[44px] flex-row items-center gap-2">
-          <Text accessibilityLiveRegion="polite" textRole="footnote" className="flex-1">
-            {answerDeliveryLabel(gt, receipt.steerStatus, receipt.steerDelivery)}
+          <Text textRole="footnote" className="flex-1">
+            {receiptText}
           </Text>
           {receipt.steerStatus === "failed" ? (
             <PillAction
               label={gt`Retry`}
+              busyLabel={m(QUEUE_ACTION_BUSY_LABELS.retry)}
+              busy={sign?.action === "retry" && sign.busy}
               disabled={!canRetry}
               onPress={() => void submit("retry")}
             />
           ) : null}
         </View>
       ) : null}
-      {error ? (
-        <Text accessibilityRole="alert" textRole="footnote" className="py-1 text-danger-foreground">
-          {error}
+      {notice ? (
+        <Text
+          accessibilityRole="alert"
+          textRole="footnote"
+          className={cn("py-1", notice.tone === "danger" && "text-danger-foreground")}
+        >
+          {notice.text}
         </Text>
       ) : null}
     </>
   );
+  const pageOpen = page !== undefined && !collapsed;
+  const lastPage = index + 1 >= count;
+  // The tapped button shows the command itself, when it is on screen.
+  const buttonShowsSign =
+    sign?.action === "retry"
+      ? receipt?.steerStatus === "failed"
+      : pageOpen && (sign?.action === "send" ? lastPage : signOnPage);
+  const commandSign = sign ? <QueueCommandSign sign={sign} showBusy={!buttonShowsSign} /> : null;
   return (
     <View
       className="mx-3 mb-1 overflow-hidden rounded-[20px] border border-border bg-card-alt px-3"
@@ -221,6 +247,7 @@ export function ThreadQuestionsCard(
     >
       {!page || collapsed ? sheetSummary : null}
       {!page || collapsed ? feedback : null}
+      {!page || collapsed ? commandSign : null}
       {page ? (
         <Pressable
           accessibilityRole="button"
@@ -343,9 +370,12 @@ export function ThreadQuestionsCard(
               })}
             </View>
           </QuestionBody>
+          {commandSign}
           <View className="flex-row items-center justify-between gap-1.5 pb-2">
             <PillAction
               label={gt`Dismiss`}
+              busyLabel={m(QUEUE_ACTION_BUSY_LABELS.dismiss)}
+              busy={signOnPage && sign?.action === "dismiss" && sign.busy}
               disabled={!canDismiss}
               onPress={() => void submit("dismiss")}
             />
@@ -356,6 +386,8 @@ export function ThreadQuestionsCard(
               <PillAction
                 primary
                 label={gt`Send answers`}
+                busyLabel={m(QUEUE_ACTION_BUSY_LABELS.send)}
+                busy={sign?.action === "send" && sign.busy}
                 disabled={!canSend}
                 onPress={() => void submit("send")}
               />

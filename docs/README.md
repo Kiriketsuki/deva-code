@@ -2,9 +2,10 @@
 
 ## Guides
 
-- [Development and Build Prerequisites](./development.md) — Local checkout, dev runners, `vp run check`, reusable dev credentials, and desktop installer prerequisites.
-- [Remote Access and Troubleshooting](./remote-access.md) — Self-hosted relay, Tailscale, Cloudflare Tunnel, mobile pairing, peer links, and troubleshooting steps.
-- [Deva Connect Relay](../infra/relay/README.md) — Docker Compose and standalone Node relay server setup.
+- [Development and Build Prerequisites](./development.md): Local checkout, dev runners, `vp run check`, reusable dev credentials, and desktop installer prerequisites.
+- [Remote Access and Troubleshooting](./remote-access.md): Self-hosted relay, Tailscale, Cloudflare Tunnel, mobile pairing, peer links, and troubleshooting steps.
+- [Move a Linux AppImage Service to the Boot Service](./boot-service-migration.md): Move a custom Linux AppImage user unit to the managed `deva` boot service for remote updates.
+- [Deva Connect Relay](../infra/relay/README.md): Docker Compose and standalone Node relay server setup.
 
 ## Internals
 

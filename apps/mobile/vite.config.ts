@@ -31,6 +31,7 @@ const reactTests = [
   "src/features/pull-requests/PullRequestInlineCommentScreen.test.tsx",
   "src/components/ui/AppBar.android.test.tsx",
   "src/components/ui/AppBar.test.tsx",
+  "src/components/ui/BusyMark.test.tsx",
   "src/components/ui/SearchField.test.tsx",
   "src/components/ui/SecretTextInput.android.test.tsx",
   "src/features/files/ZipArchiveView.test.tsx",
@@ -55,6 +56,7 @@ const reactTests = [
   "src/features/threads/ThreadRowLines.test.tsx",
   "src/features/threads/ThreadListRow.test.tsx",
   "src/features/home/ThreadGroupTiles.test.tsx",
+  "src/features/home/GroupCardItems.test.tsx",
   "src/features/home/home-scroll-offsets.test.tsx",
   "src/features/home/UpdatesLine.test.tsx",
   "src/features/threads/ThreadListGroupHeader.test.tsx",
@@ -161,6 +163,7 @@ export default defineConfig({
           environment: "jsdom",
           setupFiles: [
             "./src/i18n/testing.ts",
+            "./src/components/ui/testing.tsx",
             "../../packages/shared/src/testing/providerEnv.ts",
             "../../packages/shared/src/testing/gitEnv.ts",
           ],

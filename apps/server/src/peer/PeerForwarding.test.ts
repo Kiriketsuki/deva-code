@@ -533,78 +533,102 @@ const seedLaptopThreads = Layer.effectDiscard(
  * Environment A: its own orchestrator toolkit with forwarding, and a thread
  * caller whose modes the test picks. Its local threads never matter here.
  */
-const makeLaptop = Effect.gen(function* () {
-  const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
-  const layerLaptopCore = layerOrchestrationCore("peer-forwarding-laptop").pipe(
-    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
-  const layerHere = Layer.mergeAll(
-    McpHttpServer.layerOrchestratorToolkit,
-    McpHttpServer.layerProjectRegistration,
-    McpHttpServer.layerThreadToolkit,
-  ).pipe(
-    Layer.provide(DocumentText.layer),
-    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-    Layer.provide(layerNamedProjectsRoot),
-    Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
-    Layer.provide(seedLaptopThreads),
-    Layer.provide(FetchHttpClient.layer),
-    Layer.provide(Layer.succeedContext(linking)),
-    Layer.provide(layerLaptopCore),
-    Layer.provide(
-      ServerConfig.layerTest(process.cwd(), { prefix: "t3-peer-forwarding-laptop-" }).pipe(
-        Layer.provide(NodeServices.layer),
-      ),
-    ),
-    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-    Layer.fresh,
-  );
-  const here = yield* Layer.build(layerHere);
-  const server = Context.get(here, McpServer.McpServer);
-  const scopeOf = (
-    caller: string,
-    capabilities: ReadonlySet<McpInvocationContext.McpCapability> = new Set(["orchestration"]),
-  ): McpInvocationContext.McpInvocationScope => ({
-    environmentId: laptop.environmentId,
-    requestNamespace: `provider-session:${caller}`,
-    thread: {
-      threadId: ThreadId.make(caller),
-      providerSessionId: `provider-session:${caller}`,
-      providerInstanceId: ProviderInstanceId.make("codex"),
-    },
-    client: undefined,
-    capabilities,
-    issuedAt: 1,
-    // These threads drive project and settings tools, which threads must opt in to see.
-    toolGroups: new Set(["extended"]),
-  });
-  const call = (
-    caller: string,
-    name: string,
-    args: Record<string, unknown>,
-    capabilities?: ReadonlySet<McpInvocationContext.McpCapability>,
-  ) =>
-    server
-      .callTool({ name, arguments: args })
-      .pipe(
-        Effect.provideService(
-          McpInvocationContext.McpInvocationContext,
-          scopeOf(caller, capabilities),
+const makeLaptopWith = (
+  recordedCalls?: Ref.Ref<
+    ReadonlyArray<{ readonly tool: string; readonly arguments: Record<string, unknown> }>
+  >,
+) =>
+  Effect.gen(function* () {
+    const baseLinking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+    const linking =
+      recordedCalls === undefined
+        ? baseLinking
+        : (() => {
+            const realClient = Context.get(baseLinking, PeerMcpClient.PeerMcpClient);
+            return Context.add(
+              baseLinking,
+              PeerMcpClient.PeerMcpClient,
+              PeerMcpClient.PeerMcpClient.of({
+                call: (input) =>
+                  Ref.update(recordedCalls, (calls) => [
+                    ...calls,
+                    { tool: input.tool, arguments: input.arguments },
+                  ]).pipe(Effect.andThen(realClient.call(input))),
+              }),
+            );
+          })();
+    const layerLaptopCore = layerOrchestrationCore("peer-forwarding-laptop").pipe(
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    const layerHere = Layer.mergeAll(
+      McpHttpServer.layerOrchestratorToolkit,
+      McpHttpServer.layerProjectRegistration,
+      McpHttpServer.layerThreadToolkit,
+    ).pipe(
+      Layer.provide(DocumentText.layer),
+      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      Layer.provide(layerNamedProjectsRoot),
+      Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
+      Layer.provide(seedLaptopThreads),
+      Layer.provide(FetchHttpClient.layer),
+      Layer.provide(Layer.succeedContext(linking)),
+      Layer.provide(layerLaptopCore),
+      Layer.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-peer-forwarding-laptop-" }).pipe(
+          Layer.provide(NodeServices.layer),
         ),
+      ),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      Layer.fresh,
+    );
+    const here = yield* Layer.build(layerHere);
+    const server = Context.get(here, McpServer.McpServer);
+    const scopeOf = (
+      caller: string,
+      capabilities: ReadonlySet<McpInvocationContext.McpCapability> = new Set(["orchestration"]),
+    ): McpInvocationContext.McpInvocationScope => ({
+      environmentId: laptop.environmentId,
+      requestNamespace: `provider-session:${caller}`,
+      thread: {
+        threadId: ThreadId.make(caller),
+        providerSessionId: `provider-session:${caller}`,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+      client: undefined,
+      capabilities,
+      issuedAt: 1,
+      // These threads drive project and settings tools, which threads must opt in to see.
+      toolGroups: new Set(["extended"]),
+    });
+    const call = (
+      caller: string,
+      name: string,
+      args: Record<string, unknown>,
+      capabilities?: ReadonlySet<McpInvocationContext.McpCapability>,
+    ) =>
+      server
+        .callTool({ name, arguments: args })
+        .pipe(
+          Effect.provideService(
+            McpInvocationContext.McpInvocationContext,
+            scopeOf(caller, capabilities),
+          ),
+          Effect.provideService(McpSchema.McpServerClient, mcpClient),
+        );
+    const callAsClient = (name: string, args: Record<string, unknown>) =>
+      server.callTool({ name, arguments: args }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...scopeOf("outside-client"),
+          requestNamespace: "client:session-1",
+          thread: undefined,
+          client: { sessionId: "session-1", label: "claude.ai", access: "read-only" },
+        }),
         Effect.provideService(McpSchema.McpServerClient, mcpClient),
       );
-  const callAsClient = (name: string, args: Record<string, unknown>) =>
-    server.callTool({ name, arguments: args }).pipe(
-      Effect.provideService(McpInvocationContext.McpInvocationContext, {
-        ...scopeOf("outside-client"),
-        requestNamespace: "client:session-1",
-        thread: undefined,
-        client: { sessionId: "session-1", label: "claude.ai", access: "read-only" },
-      }),
-      Effect.provideService(McpSchema.McpServerClient, mcpClient),
-    );
-  return { links: Context.get(linking, PeerLinks.PeerLinks), call, callAsClient };
-});
+    return { links: Context.get(linking, PeerLinks.PeerLinks), call, callAsClient };
+  });
+
+const makeLaptop = makeLaptopWith();
 
 const setupLinked = (access: AuthMcpClientAccess = "auto") =>
   Effect.gen(function* () {
@@ -1022,4 +1046,41 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
       expect(yield* Ref.get(b.bearers)).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "drops notifyOnCompletion before forwarding deva_thread_send to a linked environment",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const seen = yield* Ref.make<Seen>(nothingSeen);
+        const linkSession = yield* Ref.make("");
+        const forwardedCalls = yield* Ref.make<
+          ReadonlyArray<{ readonly tool: string; readonly arguments: Record<string, unknown> }>
+        >([]);
+        const b = yield* serveBox(seen, linkSession);
+        const a = yield* makeLaptopWith(forwardedCalls);
+        yield* linkTo(a.links, b, "full-access");
+        yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
+
+        const sent = yield* a.call("thread:laptop-full", "deva_thread_send", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          message: "The merge is done.",
+          notifyOnCompletion: false,
+          clientRequestId: "send-quiet-remote",
+        });
+        expect(sent.isError).toBe(false);
+        expect(sent.structuredContent).toMatchObject({
+          threadId: boxThread,
+          delivery: "started",
+          completionNotice: "none",
+        });
+
+        const calls = yield* Ref.get(forwardedCalls);
+        const forwardedSend = calls.find((entry) => entry.tool === "deva_thread_send");
+        expect(forwardedSend).toBeDefined();
+        expect("notifyOnCompletion" in (forwardedSend?.arguments ?? {})).toBe(false);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

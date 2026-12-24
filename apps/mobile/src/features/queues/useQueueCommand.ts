@@ -1,7 +1,9 @@
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
+import { queueItemOutcomeLines } from "@deva/client-runtime/state/queue-item-command";
 import { isCoordinatorQueueConflictError } from "@deva/client-runtime/state/coordinator-queue-items";
 import {
   isAtomCommandInterrupted,
+  isAtomCommandOutcomeUnknown,
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@deva/client-runtime/state/runtime";
@@ -10,6 +12,7 @@ import type {
   CoordinatorQueuesRetrySteerResult,
   CoordinatorSteerStatus,
   EnvironmentId,
+  ThreadId,
 } from "@deva/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT, useMessages } from "gt-react-native";
@@ -19,6 +22,11 @@ import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQ
 import { queueItemKey, useExclusiveCommand } from "../../state/queueItemsInFlight";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { QueueNoticeContext } from "./queueNotice";
+import {
+  useQueueItemCommand,
+  useQueueItemSign,
+  useRunQueueItemCommand,
+} from "./useQueueItemCommand";
 
 interface QueueCommandCopy<A> {
   readonly done: string;
@@ -30,6 +38,7 @@ interface QueueCommandCopy<A> {
 
 export interface QueueItemIdentity {
   readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
   readonly target: CoordinatorQueuesRetrySteerInput;
   readonly name: string;
   /** Keeps the card on screen, because its Retry is the only way to deliver the change. */
@@ -65,14 +74,20 @@ export function useQueueCommand(item: QueueItemIdentity) {
   const announce = useDeliveryNotice(item);
   const allowRetry = useAtomValue(queues.retrySteer.permissionAtom(item.environmentId));
   const retrySteer = useAtomCommand(queues.retrySteer, { reportFailure: false });
-  const { pending, exclusive } = useExclusiveCommand(queueItemKey(item.environmentId, item.target));
+  const key = queueItemKey(item.environmentId, item.target);
+  const { pending: held, exclusive } = useExclusiveCommand(key);
+  const sign = useQueueItemSign(item.environmentId, useQueueItemCommand([key]));
+  const runItemCommand = useRunQueueItemCommand(item.environmentId, item.threadId);
 
   const run = async <A, E>(
     attempt: () => Promise<AtomCommandResult<A, E>>,
     copy: QueueCommandCopy<A>,
   ): Promise<boolean> => {
     const result = await exclusive(attempt);
-    if (result === null) return false;
+    return result !== null && report(result, copy);
+  };
+
+  const report = <A, E>(result: AtomCommandResult<A, E>, copy: QueueCommandCopy<A>): boolean => {
     if (result._tag === "Success") {
       announce(copy.delivery(result.value), copy.done);
       return true;
@@ -89,15 +104,35 @@ export function useQueueCommand(item: QueueItemIdentity) {
     return false;
   };
 
-  const retry = () => {
+  const retry = async () => {
     const wait = item.target.targetKind === "wait";
-    return run(() => retrySteer({ environmentId: item.environmentId, input: item.target }), {
+    const copy: QueueCommandCopy<CoordinatorQueuesRetrySteerResult> = {
       done: wait ? gt`Wake retried` : gt`Steer retried`,
       failed: wait ? gt`Unable to retry wake` : gt`Unable to retry steer`,
       delivery: retriedStatus,
+    };
+    const end = await runItemCommand({
+      items: [{ id: item.target.id, key }],
+      attempt: { action: "retry", target: item.target },
+      execute: () => retrySteer({ environmentId: item.environmentId, input: item.target }),
+      onDelivery: ({ steerStatus }) => announce(steerStatus, copy.done),
+      onUnconfirmed: (failure) => {
+        if (!isAtomCommandOutcomeUnknown(failure)) report(failure, copy);
+      },
     });
+    if (end === null) return;
+    if (end.kind === "reply") report(end.result, copy);
+    else if (end.outcome.kind === "saved") announce(end.outcome.status, copy.done);
+    else
+      notify({
+        message: queueItemOutcomeLines(end.outcome, "retry")
+          .map((line) => m(line))
+          .join("\n"),
+        description: item.name,
+        tone: "danger",
+      });
   };
-  return { pending, run, allowRetry, retry };
+  return { pending: held || sign?.locked === true, sign, run, allowRetry, retry };
 }
 
 function retriedStatus(result: CoordinatorQueuesRetrySteerResult): CoordinatorSteerStatus {

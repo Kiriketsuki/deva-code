@@ -103,6 +103,7 @@ export const ThreadListDelegatedTaskRow = memo(function ThreadListDelegatedTaskR
   readonly subTasks: ThreadListDelegatedTaskPill | undefined;
   readonly selected: boolean;
   readonly pane?: "screen" | "sidebar";
+  readonly inGroupCard?: boolean;
   readonly showTrailingDivider: boolean;
   readonly onOpen: (thread: EnvironmentThreadShell) => void;
   readonly onToggleSubTasks: (threadKey: string) => void;
@@ -117,13 +118,13 @@ export const ThreadListDelegatedTaskRow = memo(function ThreadListDelegatedTaskR
   const threadKey = scopedThreadKey(thread.environmentId, thread.id);
   const colors = TONE_CLASS_NAMES[tone];
   const paddingLeft =
-    (sidebarPane ? THREAD_LIST_SIDEBAR_ROW_STYLE.paddingHorizontal : 16) +
+    (props.inGroupCard ? 12 : sidebarPane ? THREAD_LIST_SIDEBAR_ROW_STYLE.paddingHorizontal : 16) +
     props.depth * NESTED_INDENT;
   return (
-    <View>
+    <View className={props.inGroupCard ? "bg-card" : undefined}>
       <View
         testID="thread-delegated-task-row"
-        className="min-h-[40px] flex-row items-center pr-2"
+        className={cn("min-h-[40px] flex-row items-center", props.inGroupCard ? "pr-3" : "pr-2")}
         style={{ paddingLeft }}
       >
         <Pressable

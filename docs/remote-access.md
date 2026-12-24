@@ -73,6 +73,7 @@ Signed proofs and bearer JWTs require an accurate system clock. Turn on automati
 ### The host runs an older Deva Code
 
 Update Deva Code on the host machine to match the client wire version.
+If a Linux host runs the AppImage from a custom systemd unit, follow [Move a Linux AppImage Service to the Boot Service](./boot-service-migration.md).
 
 ### Relay returned an error
 

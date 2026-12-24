@@ -57,6 +57,7 @@ export const MessageEnvelopeInterThread = Schema.Struct({
   broadcastId: Schema.optional(HierarchyBroadcastId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
   busEventId: Schema.optional(TrimmedNonEmptyString),
+  notifyOnCompletion: Schema.optional(Schema.Boolean),
 });
 export type MessageEnvelopeInterThread = typeof MessageEnvelopeInterThread.Type;
 
@@ -433,6 +434,7 @@ export const OrchestrationBusEvent = Schema.Union([
     type: Schema.Literal("thread.settled"),
     sourceThreadId: ThreadId,
     runId: Schema.optional(RunId),
+    settledByThreadId: Schema.optional(ThreadId),
     title: Schema.optional(Schema.String),
     settledAt: IsoDateTime,
   }),
