@@ -50,7 +50,7 @@ const holdStory = (name: string, options: Pick<StoryOptions, "wrapProjectionStor
     processDies: Story.projection(t1, () => {
       work.running = false;
     }),
-    finishes: (text: string): ReadonlyArray<Steps> => [
+    finishes: (text: string | RegExp): ReadonlyArray<Steps> => [
       Story.turnStarts(t1, text),
       Story.emit(Provider.turnCompleted(t1)),
     ],
@@ -130,6 +130,8 @@ describe("Spec: a message waits for background work", () => {
         }),
       ),
       Story.turnStarts(h.t1, "wake"),
+      // Claude's own probe keeps the run's reader open; the stub has only the roster for that.
+      Story.emit(Provider.backgroundTasks(h.t1, [buildTask])),
       Story.when(Thread.send(h.t1, "third", { deliveryIntent: "auto" })),
       Story.when(Thread.promoteQueued(h.t1, 0)),
       Story.rejected("OrchestratorDispatchError", /Press Stop to send it now/),
@@ -233,7 +235,8 @@ describe("Spec: a message waits for background work", () => {
       Story.reconcile("startup", { abortInFlightCalls: true }),
       Story.runs(h.t1, ["completed", "queued", "queued"]),
       Story.resumeQueuedRuns(),
-      ...h.finishes("held"),
+      // The prompt opens with the server's note that the restart ended the background work.
+      ...h.finishes(/^Note: [\s\S]*held$/),
       ...h.finishes("behind"),
     );
   });

@@ -2753,8 +2753,8 @@ export const layer: Layer.Layer<
               Effect.andThen(launches.finish(input.attempt.id, false)),
               Effect.andThen(returnRefusedRun(cause, providerEventFiber)),
               Effect.tap(Fiber.interrupt(providerEventFiber)),
-              Effect.flatMap((returned) =>
-                Effect.map(Ref.get(latestProviderThread), (thread) => (returned ? null : thread)),
+              Effect.zipWith(Ref.get(latestProviderThread), (returned, thread) =>
+                returned ? null : thread,
               ),
               Effect.flatMap((providerThread) =>
                 providerThread === null
