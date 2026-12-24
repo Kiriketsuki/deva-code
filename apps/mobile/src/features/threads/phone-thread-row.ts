@@ -76,7 +76,7 @@ export function groupCardRowLook(input: {
   readonly hasTimer: boolean;
 }): GroupCardRowLook {
   if (input.part === "needs-a-look") {
-    if (input.rollupState === "failed" || input.rowState?.kind === "failed") {
+    if (input.rollupState === "failed") {
       return {
         leftIcon: {
           kind: "symbol",
@@ -89,7 +89,7 @@ export function groupCardRowLook(input: {
         fallbackStatusLabel: null,
       };
     }
-    if (input.rollupState === "limited" || input.rowState?.kind === "limited") {
+    if (input.rollupState === "limited") {
       return {
         leftIcon: {
           kind: "symbol",
@@ -102,10 +102,7 @@ export function groupCardRowLook(input: {
         fallbackStatusLabel: null,
       };
     }
-    if (
-      input.rollupState === "offline" ||
-      (input.rowState?.kind === "connection" && input.rowState.status === "offline")
-    ) {
+    if (input.rollupState === "offline") {
       return {
         leftIcon: {
           kind: "symbol",

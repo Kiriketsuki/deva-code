@@ -1,3 +1,8 @@
+import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
+import {
+  rollUpThreadGroups,
+  threadGroupContent,
+} from "@deva/client-runtime/state/thread-group-rollup";
 import type { ThreadCoordinationState } from "@deva/client-runtime/state/thread-topology";
 import {
   MOBILE_DEFAULT_STORED_LAYOUT,
@@ -6,10 +11,20 @@ import {
   withoutSidebarRowItem,
 } from "@deva/client-runtime/thread-row-layout";
 import { previewThreads } from "@deva/client-runtime/thread-row-preview-threads";
-import { EnvironmentId, ProviderDriverKind, ProviderInstanceId } from "@deva/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+  type ThreadGroup,
+} from "@deva/contracts";
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { makeThreadShellFixture } from "../../test-fixtures";
+import { createGroupScreenItemsCache } from "../home/home-group-items";
+import { buildThreadListItems, buildThreadListRowItems } from "./threadList";
 
 type NativeProps = {
   children?: ReactNode;
@@ -26,6 +41,7 @@ const state = vi.hoisted(() => ({
   stale: { value: new Set<string>() },
   menu: [] as MenuItem[],
   clocks: 0,
+  rowRenders: 0,
   press: (_id: string) => {},
 }));
 
@@ -72,9 +88,10 @@ vi.mock("../../components/ui/Menu", () => ({
   },
 }));
 vi.mock("../../components/ui/RowPressable", () => ({
-  RowPressable: ({ children, accessibilityLabel }: NativeProps) => (
-    <section aria-label={accessibilityLabel}>{children}</section>
-  ),
+  RowPressable: ({ children, accessibilityLabel }: NativeProps) => {
+    state.rowRenders += 1;
+    return <section aria-label={accessibilityLabel}>{children}</section>;
+  },
 }));
 vi.mock("../../components/EnvironmentMachineSymbol", () => ({
   EnvironmentMachineSymbol: () => <i data-symbol="machine" />,
@@ -215,6 +232,7 @@ beforeEach(() => {
   state.stale.value = new Set();
   state.menu = [];
   state.clocks = 0;
+  state.rowRenders = 0;
   container = document.createElement("div");
   root = createRoot(container);
 });
@@ -685,7 +703,9 @@ describe("the group card row", () => {
   it("shows the state icon on the left, specific words under Needs a look, timer for Working, and nothing for Done", async () => {
     const ask = await row(approvalSample, {
       ...phone,
-      groupCard: { part: "needs-a-look", state: "needs-you", hideMachine: true },
+      groupCardPart: "needs-a-look",
+      groupCardState: "needs-you",
+      groupCardHideMachine: true,
     });
     expect(ask.text).toBe("[exclamationmark.circle.fill] TITLE Approval");
     expect(ask.name).toContain("Approval");
@@ -693,7 +713,9 @@ describe("the group card row", () => {
 
     const limit = await row(limitedSample, {
       ...phone,
-      groupCard: { part: "needs-a-look", state: "limited", hideMachine: true },
+      groupCardPart: "needs-a-look",
+      groupCardState: "limited",
+      groupCardHideMachine: true,
     });
     expect(limit.text).toBe("[exclamationmark.circle.fill] TITLE Limited Quota reached");
     expect(limit.name).toContain("Limited");
@@ -701,13 +723,17 @@ describe("the group card row", () => {
 
     const fail = await row(failed, {
       ...phone,
-      groupCard: { part: "needs-a-look", state: "failed", hideMachine: true },
+      groupCardPart: "needs-a-look",
+      groupCardState: "failed",
+      groupCardHideMachine: true,
     });
     expect(fail.text).toBe("[xmark.circle] TITLE Failed Broken pipe");
 
     const work = await row(workingSample, {
       ...phone,
-      groupCard: { part: "working", state: "working", hideMachine: true },
+      groupCardPart: "working",
+      groupCardState: "working",
+      groupCardHideMachine: true,
     });
     expect(work.text).toBe("[circle.dashed] TITLE 4m");
     expect(work.name).toContain("Working");
@@ -715,7 +741,9 @@ describe("the group card row", () => {
 
     const finished = await row(doneSample, {
       ...phone,
-      groupCard: { part: "done", state: "done", hideMachine: true },
+      groupCardPart: "done",
+      groupCardState: "done",
+      groupCardHideMachine: true,
     });
     expect(finished.text).toBe("[checkmark.circle.fill] TITLE");
     expect(finished.name).toContain("Done");
@@ -723,7 +751,9 @@ describe("the group card row", () => {
 
     const idle = await row(quiet, {
       ...phone,
-      groupCard: { part: "quiet", state: "quiet", hideMachine: true },
+      groupCardPart: "quiet",
+      groupCardState: "quiet",
+      groupCardHideMachine: true,
     });
     expect(idle.text).toBe("TITLE");
     expect(idle.name).toContain("Studio");
@@ -732,29 +762,23 @@ describe("the group card row", () => {
   it("keeps Working titles at full foreground contrast and mutes only quiet titles", async () => {
     const titleClassOf = async (
       sample: (typeof samples)[number],
-      groupCard: NonNullable<RowProps["groupCard"]>,
+      groupCardPart: NonNullable<RowProps["groupCardPart"]>,
+      groupCardState: NonNullable<RowProps["groupCardState"]>,
     ) => {
-      await row(sample, { ...phone, groupCard });
+      await row(sample, {
+        ...phone,
+        groupCardPart,
+        groupCardState,
+        groupCardHideMachine: true,
+      });
       const titleSpan = [...container.querySelectorAll("span")].find(
         (el) => el.textContent === sample.thread.title,
       )!;
       return titleSpan.className;
     };
-    const workClass = await titleClassOf(workingSample, {
-      part: "working",
-      state: "working",
-      hideMachine: true,
-    });
-    const doneClass = await titleClassOf(doneSample, {
-      part: "done",
-      state: "done",
-      hideMachine: true,
-    });
-    const quietClass = await titleClassOf(quiet, {
-      part: "quiet",
-      state: "quiet",
-      hideMachine: true,
-    });
+    const workClass = await titleClassOf(workingSample, "working", "working");
+    const doneClass = await titleClassOf(doneSample, "done", "done");
+    const quietClass = await titleClassOf(quiet, "quiet", "quiet");
     expect(workClass).toContain("text-foreground");
     expect(workClass).not.toContain("text-foreground-busy");
     expect(doneClass).toContain("text-foreground");
@@ -764,13 +788,17 @@ describe("the group card row", () => {
   it("shows the machine when hideMachine is false, and lets a saved custom layout win over points 8 and 9", async () => {
     const differentMachine = await row(doneSample, {
       ...phone,
-      groupCard: { part: "done", state: "done", hideMachine: false },
+      groupCardPart: "done",
+      groupCardState: "done",
+      groupCardHideMachine: false,
     });
     expect(differentMachine.text).toBe("[checkmark.circle.fill] TITLE [machine] Studio");
 
     const custom = await row(withPullRequest, {
       rowLayout: layoutOf(MOBILE_DEFAULT_STORED_LAYOUT),
-      groupCard: { part: "done", state: "done", hideMachine: true },
+      groupCardPart: "done",
+      groupCardState: "done",
+      groupCardHideMachine: true,
     });
     expect(custom.text).toContain("[machine] Studio");
     expect(custom.text).toContain(String(withPullRequest.thread.pullRequests![0]!.number));
@@ -781,11 +809,240 @@ describe("the group card row", () => {
     await row(approvalSample, {
       ...phone,
       paneWidth: 190,
-      groupCard: { part: "needs-a-look", state: "needs-you", hideMachine: true },
+      groupCardPart: "needs-a-look",
+      groupCardState: "needs-you",
+      groupCardHideMachine: true,
     });
     const title = [...container.querySelectorAll("span")].find((el) =>
       el.textContent?.includes(approvalSample.thread.title),
     )!;
     expect(title.closest(".min-w-12")).not.toBeNull();
+  });
+
+  it("uses Approval in the accessible name when a working parent has an unlisted subagent waiting for approval", async () => {
+    const parentWorkingWithSubagentApproval = {
+      ...workingSample,
+      thread: {
+        ...workingSample.thread,
+        pendingSubagentRequest: "approval" as const,
+      },
+    };
+    const res = await row(parentWorkingWithSubagentApproval, {
+      ...phone,
+      coordination: coordination({
+        status: "working",
+        ownWorking: true,
+        runningChildCount: 1,
+        directRunningCount: 1,
+        totalActiveChildCount: 1,
+      }),
+      groupCardPart: "needs-a-look",
+      groupCardState: "needs-you",
+      groupCardHideMachine: true,
+    });
+    expect(res.text).toContain("Approval");
+    expect(res.name).toContain(`${workingSample.thread.title}, Approval`);
+    expect(res.name).not.toContain(`${workingSample.thread.title}, Working`);
+  });
+
+  it("lets the roll-up state win for a failed parent with a subagent approval while keeping both facts in the accessible name", async () => {
+    const failedParentWithSubagentApproval = {
+      ...failed,
+      thread: {
+        ...failed.thread,
+        pendingSubagentRequest: "approval" as const,
+      },
+    };
+    const res = await row(failedParentWithSubagentApproval, {
+      ...phone,
+      coordination: waitsOnChildren,
+      groupCardPart: "needs-a-look",
+      groupCardState: "needs-you",
+      groupCardHideMachine: true,
+    });
+    expect(res.text).toContain("Approval");
+    expect(res.text).not.toContain("Failed");
+    expect(res.name).toContain("Approval");
+    expect(res.name).toContain("Failed");
+    expect(res.name).toContain("Broken pipe");
+
+    const failedParentWithChildNeedsYou = await row(failed, {
+      ...phone,
+      coordination: coordination({ status: "child_needs_attention", attentionChildCount: 1 }),
+      groupCardPart: "needs-a-look",
+      groupCardState: "needs-you",
+      groupCardHideMachine: true,
+    });
+    expect(failedParentWithChildNeedsYou.text).toContain("Needs you");
+    expect(failedParentWithChildNeedsYou.text).not.toContain("Failed");
+    expect(failedParentWithChildNeedsYou.name).toContain("Needs you");
+    expect(failedParentWithChildNeedsYou.name).toContain("Failed");
+    expect(failedParentWithChildNeedsYou.name).toContain("Broken pipe");
+  });
+
+  it("does not redraw unaffected ThreadListRow memos in a 60-thread group on a tick or single-thread edit", async () => {
+    const desk = EnvironmentId.make("desk");
+    const farm: ThreadGroup = { id: "farm", name: "Farm" };
+    const subs: ThreadGroup[] = Array.from({ length: 10 }, (_, index) => ({
+      id: `sub-${index}`,
+      name: `Sub ${index}`,
+      parentGroupId: index < 4 ? "farm" : `sub-${index - 4}`,
+    }));
+    const makeThread = (index: number, extra: Partial<EnvironmentThreadShell> = {}) =>
+      makeThreadShellFixture({
+        id: ThreadId.make(`t-${index}`),
+        environmentId: desk,
+        title: `Thread ${index}`,
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        group: index < 6 ? farm : subs[(index - 6) % subs.length]!,
+        runtime:
+          index % 2 === 0
+            ? {
+                status: "running",
+                activeRunId: null,
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                providerName: null,
+                lastError: null,
+                updatedAt: "2026-12-20T12:00:00.000Z",
+              }
+            : null,
+        hasPendingApprovals: index % 2 === 1,
+        ...extra,
+      });
+
+    const initialThreads = Array.from({ length: 60 }, (_, index) => makeThread(index));
+    const cache = createGroupScreenItemsCache();
+    const buildItems = (threads: ReadonlyArray<EnvironmentThreadShell>, now: string) => {
+      const layout = buildThreadListItems({
+        threads,
+        environmentId: null,
+        searchQuery: "",
+        now,
+        workingShelfEnabled: true,
+        workingShelfExpanded: true,
+        snoozedShelfExpanded: false,
+        settledShelfExpanded: false,
+      });
+      const rows = buildThreadListRowItems({
+        items: layout.items,
+        pendingTasks: [],
+        snoozeLabelNow: now,
+        snoozeEnvironmentIds: new Set(),
+        ...(layout.groupHeadings ? { groupHeadings: layout.groupHeadings } : {}),
+      });
+      const rollup = rollUpThreadGroups({
+        threads,
+        open: layout.workspaceSections,
+        snoozed: layout.parkedThreads.snoozed,
+        settled: layout.parkedThreads.settled,
+        coordination: layout.coordinationByThreadKey,
+        openQuestionCounts: new Map(),
+        pendingSyncKeys: new Set(),
+        staleEnvironmentIds: new Set(),
+      });
+      return cache({
+        rows,
+        content: threadGroupContent(rollup, "farm"),
+        stateByThreadKey: rollup.stateByThreadKey,
+        collapsedGroupIds: new Set(),
+        expandedQuietCardIds: new Set(),
+      });
+    };
+
+    const rowLayout = phone.rowLayout;
+    const settleTrue = async () => true;
+    const renderRows = (items: ReturnType<typeof buildItems>) =>
+      act(async () =>
+        root.render(
+          <div>
+            {items.map((item) =>
+              item.type === "group-card-thread" ? (
+                <ThreadListRow
+                  key={item.key}
+                  thread={item.row.item.thread}
+                  pane="screen"
+                  paneWidth={360}
+                  variant={item.row.item.variant}
+                  pinned={item.row.item.pinned}
+                  wokeAt={item.row.item.wokeAt}
+                  timeLabel={item.row.timeLabel}
+                  snoozePresetMinute={item.row.snoozePresetMinute}
+                  resolvedSnoozePresets={undefined}
+                  project={null}
+                  projectIconFallbacks={undefined}
+                  providers={undefined}
+                  providerInstance={provider}
+                  environmentLabel="Desk"
+                  rowLayout={rowLayout}
+                  groupCardPart={item.part}
+                  groupCardState={item.state}
+                  groupCardHideMachine={item.hideMachine}
+                  settlementSupported
+                  snoozeSupported
+                  snoozePresets={undefined}
+                  pinningSupported
+                  settlePolicySupported={false}
+                  titleRegenerationSupported={false}
+                  canOperateThread
+                  triageOnly={false}
+                  canMoveThreads={false}
+                  onSelectThread={noop}
+                  onOpenThreadPullRequests={noop}
+                  onDeleteThread={noop}
+                  onNewThreadOnBranch={noop}
+                  onRenameThread={noop}
+                  onRegenerateThreadTitle={noop}
+                  onSettleThread={settleTrue}
+                  onSnoozeThread={noop}
+                  onUnsnoozeThread={noop}
+                  onUnsettleThread={noop}
+                  onArchiveThread={noop}
+                  onPinThread={noop}
+                  onUnpinThread={noop}
+                  onSetThreadSettlePolicy={noop}
+                  onSwipeableWillOpen={noop}
+                  onSwipeableClose={noop}
+                />
+              ) : null,
+            )}
+          </div>,
+        ),
+      );
+
+    const first = buildItems(initialThreads, "2026-12-20T12:00:00.000Z");
+    await renderRows(first);
+    expect(state.rowRenders).toBe(60);
+
+    // A minute tick with no visible change returns the same list and skips every ThreadListRow memo.
+    const afterTick = buildItems(initialThreads, "2026-12-20T12:01:00.000Z");
+    expect(afterTick).toBe(first);
+    await renderRows(afterTick);
+    expect(state.rowRenders).toBe(60);
+
+    // Editing one thread redraws only that ThreadListRow and none of the other 59.
+    const edited = initialThreads.map((thread, index) =>
+      index === 12 ? { ...thread, title: "Thread 12 edited" } : thread,
+    );
+    const afterEdit = buildItems(edited, "2026-12-20T12:01:00.000Z");
+    await renderRows(afterEdit);
+    expect(state.rowRenders).toBe(61);
+  });
+
+  it("keeps phone Threads and tablet sidebar rows unchanged when groupCardPart is omitted", async () => {
+    const phoneThreadsAsk = await row(approvalSample, { ...phone, pane: "screen" });
+    expect(phoneThreadsAsk.text).toBe(
+      "TITLE [exclamationmark.circle.fill] Needs you [machine] Studio",
+    );
+    const phoneThreadsDone = await row(doneSample, { ...phone, pane: "screen" });
+    expect(phoneThreadsDone.text).toBe("TITLE [checkmark.circle.fill] Done [machine] Studio");
+
+    const sidebarLayout = layoutOf(MOBILE_DEFAULT_STORED_LAYOUT);
+    const sidebarAsk = await row(approvalSample, { pane: "sidebar", rowLayout: sidebarLayout });
+    expect(sidebarAsk.text).toContain("Approval");
+    expect(sidebarAsk.text).toContain("[provider]");
+    expect(sidebarAsk.text).toContain("[machine] Studio");
+    const sidebarWork = await row(workingSample, { pane: "sidebar", rowLayout: sidebarLayout });
+    expect(sidebarWork.text).toContain("Working");
+    expect(sidebarWork.text).toContain("[provider]");
   });
 });

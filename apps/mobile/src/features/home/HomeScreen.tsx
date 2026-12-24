@@ -796,7 +796,7 @@ export function HomeScreen(props: HomeScreenProps) {
       activeNewTask === null &&
       shelfPreferencesLoaded,
     props.selectedEnvironmentId,
-    scopedProjectGroup?.key ?? null,
+    group ? `group:${group.id ?? ""}` : (scopedProjectGroup?.key ?? null),
     () => listRef.current?.getState(),
   );
   useThreadJumpShortcuts(
@@ -1005,15 +1005,9 @@ export function HomeScreen(props: HomeScreenProps) {
         rowLayout={rowLayout}
         pane={sidebarSurface ? "sidebar" : "screen"}
         paneWidth={rowPaneWidth}
-        groupCard={
-          groupCardItem
-            ? {
-                part: groupCardItem.part,
-                state: groupCardItem.state,
-                hideMachine: groupCardItem.hideMachine,
-              }
-            : undefined
-        }
+        groupCardPart={groupCardItem?.part}
+        groupCardState={groupCardItem?.state}
+        groupCardHideMachine={groupCardItem?.hideMachine}
         selected={threadKey === selectedThreadKey}
         selectionMode={selectionMode}
         multiSelected={selectedThreadKeys.has(threadKey)}

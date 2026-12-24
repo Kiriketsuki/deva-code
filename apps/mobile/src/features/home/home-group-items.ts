@@ -114,6 +114,7 @@ export interface GroupCardPartHeaderItem {
 export interface GroupCardThreadItem {
   readonly type: "group-card-thread";
   readonly key: string;
+  readonly cardId: string;
   readonly row: ThreadListThreadRow;
   readonly part: ThreadGroupCardPart;
   readonly state: ThreadGroupThreadState;
@@ -124,6 +125,8 @@ export interface GroupCardThreadItem {
 export interface GroupCardDelegatedTaskItem {
   readonly type: "group-card-delegated-task";
   readonly key: string;
+  readonly cardId: string;
+  readonly part: ThreadGroupCardPart;
   readonly row: ThreadListDelegatedTaskRow;
   readonly rail: GroupCardRail;
 }
@@ -309,6 +312,7 @@ export function groupCardItemsAreEqual(left: GroupCardItem, right: GroupCardItem
     case "group-card-thread": {
       const next = right as GroupCardThreadItem;
       return (
+        left.cardId === next.cardId &&
         left.part === next.part &&
         left.state === next.state &&
         left.hideMachine === next.hideMachine &&
@@ -318,7 +322,12 @@ export function groupCardItemsAreEqual(left: GroupCardItem, right: GroupCardItem
     }
     case "group-card-delegated-task": {
       const next = right as GroupCardDelegatedTaskItem;
-      return sameRail(left.rail, next.rail) && threadListRowsAreEqual(left.row, next.row);
+      return (
+        left.cardId === next.cardId &&
+        left.part === next.part &&
+        sameRail(left.rail, next.rail) &&
+        threadListRowsAreEqual(left.row, next.row)
+      );
     }
     case "group-card-quiet-toggle": {
       const next = right as GroupCardQuietToggleItem;
@@ -518,6 +527,7 @@ export function groupScreenItems(input: {
       out.push({
         type: "group-card-thread",
         key: entry.row.key,
+        cardId,
         row: entry.row,
         part,
         state,
@@ -528,6 +538,8 @@ export function groupScreenItems(input: {
         out.push({
           type: "group-card-delegated-task",
           key: task.key,
+          cardId,
+          part,
           row: task,
           rail,
         });

@@ -5,17 +5,13 @@ import {
 } from "@deva/client-runtime/state/thread-group-rollup";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
 import { EnvironmentId, ProviderInstanceId, ThreadId, type ThreadGroup } from "@deva/contracts";
-import { act, memo, type ReactNode } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { makeThreadShellFixture } from "../../test-fixtures";
 import { buildThreadListItems, buildThreadListRowItems } from "../threads/threadList";
-import {
-  createGroupScreenItemsCache,
-  groupCardItemsAreEqual,
-  type GroupCardThreadItem,
-} from "./home-group-items";
+import { createGroupScreenItemsCache } from "./home-group-items";
 
 type NativeProps = {
   children?: ReactNode;
@@ -33,6 +29,7 @@ const mockState = vi.hoisted(() => ({
   queueCounts: { openNeedsYou: 0, openWaits: 0 },
   menuActions: [] as MenuItem[],
   pressMenu: (_id: string) => {},
+  viewRenders: 0,
 }));
 
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views. Keep the real group card items and labels. */
@@ -45,17 +42,20 @@ vi.mock("react-native", () => ({
     className,
     pointerEvents,
     style,
-  }: NativeProps) => (
-    <div
-      role={accessibilityRole}
-      aria-label={accessibilityLabel}
-      data-class={className}
-      data-pointer-events={pointerEvents}
-      data-style={style ? JSON.stringify(style) : undefined}
-    >
-      {children}
-    </div>
-  ),
+  }: NativeProps) => {
+    mockState.viewRenders += 1;
+    return (
+      <div
+        role={accessibilityRole}
+        aria-label={accessibilityLabel}
+        data-class={className}
+        data-pointer-events={pointerEvents}
+        data-style={style ? JSON.stringify(style) : undefined}
+      >
+        {children}
+      </div>
+    );
+  },
   Pressable: ({ children, accessibilityLabel, accessibilityState, onPress }: NativeProps) => (
     <button
       type="button"
@@ -126,6 +126,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mockState.queueCounts = { openNeedsYou: 0, openWaits: 0 };
   mockState.menuActions = [];
+  mockState.viewRenders = 0;
   container = document.createElement("div");
   root = createRoot(container);
 });
@@ -270,7 +271,7 @@ describe("GroupCardItems", () => {
     expect(container.innerHTML).not.toBe("");
   });
 
-  it("does not redraw unaffected rows in a 60-thread group when one thread changes or a non-snoozing minute ticks", async () => {
+  it("does not redraw unaffected group card chrome memos in a 60-thread group on a tick or single-thread edit", async () => {
     const desk = EnvironmentId.make("desk");
     const farm: ThreadGroup = { id: "farm", name: "Farm" };
     const subs: ThreadGroup[] = Array.from({ length: 10 }, (_, index) => ({
@@ -339,43 +340,61 @@ describe("GroupCardItems", () => {
       });
     };
 
-    const drawCounts = new Map<string, number>();
-    const MemoRow = memo(
-      function MemoRow({ item }: { readonly item: GroupCardThreadItem }) {
-        drawCounts.set(item.key, (drawCounts.get(item.key) ?? 0) + 1);
-        return <div>{item.row.item.thread.title}</div>;
-      },
-      (prev, next) => groupCardItemsAreEqual(prev.item, next.item),
-    );
-    const renderItems = (items: ReturnType<typeof buildItems>) =>
+    const onToggleHeader = vi.fn();
+    const onToggleQuiet = vi.fn();
+    const renderChrome = (items: ReturnType<typeof buildItems>) =>
       render(
         <div>
-          {items.map((item) =>
-            item.type === "group-card-thread" ? <MemoRow key={item.key} item={item} /> : null,
-          )}
+          {items.map((item) => {
+            switch (item.type) {
+              case "group-card-header":
+                return (
+                  <GroupCardHeader
+                    key={item.key}
+                    item={item}
+                    canEdit
+                    indentStep={22}
+                    onToggle={onToggleHeader}
+                  />
+                );
+              case "group-card-part-header":
+                return <GroupCardPartHeader key={item.key} item={item} indentStep={22} />;
+              case "group-card-quiet-toggle":
+                return (
+                  <GroupCardQuietToggle
+                    key={item.key}
+                    item={item}
+                    indentStep={22}
+                    onToggle={onToggleQuiet}
+                  />
+                );
+              case "group-card-end":
+                return <GroupCardEnd key={item.key} item={item} indentStep={22} />;
+              default:
+                return null;
+            }
+          })}
         </div>,
       );
 
     const first = buildItems(initialThreads, "2026-12-20T12:00:00.000Z");
-    await renderItems(first);
-    expect(drawCounts.size).toBe(60);
+    await renderChrome(first);
+    const initialViewRenders = mockState.viewRenders;
+    expect(initialViewRenders).toBeGreaterThan(0);
 
-    // A minute tick with no visible change returns the exact same list and draws 0 rows again.
+    // A minute tick with no visible change returns the exact same list and draws 0 card chrome again.
     const afterTick = buildItems(initialThreads, "2026-12-20T12:01:00.000Z");
     expect(afterTick).toBe(first);
-    await renderItems(afterTick);
-    expect([...drawCounts.values()].every((count) => count === 1)).toBe(true);
+    await renderChrome(afterTick);
+    expect(mockState.viewRenders).toBe(initialViewRenders);
 
-    // Changing one thread redraws only that thread and none of the other 59.
+    // Changing one thread title redraws 0 card headers, part headers, quiet lines, or card ends.
     const edited = initialThreads.map((thread, index) =>
       index === 12 ? { ...thread, title: "Thread 12 edited" } : thread,
     );
     const afterEdit = buildItems(edited, "2026-12-20T12:01:00.000Z");
-    await renderItems(afterEdit);
-    expect(drawCounts.get("list-thread:desk:t-12")).toBe(2);
-    for (const [key, count] of drawCounts) {
-      if (key !== "list-thread:desk:t-12") expect(count, key).toBe(1);
-    }
+    await renderChrome(afterEdit);
+    expect(mockState.viewRenders).toBe(initialViewRenders);
   });
 
   it("paints non-interactive seam bridges only on continuing edges", async () => {

@@ -1368,11 +1368,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   /** One status at the right and the rest on line two: every row outside the tablet sidebar. */
   readonly oneStatus?: boolean;
   /** Draws the row inside a group screen card with its part's left icon and compact right side. */
-  readonly groupCard?: {
-    readonly part: ThreadGroupCardPart;
-    readonly state: ThreadGroupThreadState;
-    readonly hideMachine: boolean;
-  };
+  readonly groupCardPart?: ThreadGroupCardPart | undefined;
+  readonly groupCardState?: ThreadGroupThreadState | undefined;
+  readonly groupCardHideMachine?: boolean | undefined;
 }) {
   const { width: windowWidth } = useWindowDimensions();
   const metrics = useThreadRowMetrics();
@@ -1444,7 +1442,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     () => phoneRow && isDefaultMobileRowLayout(rowLayout, "phone"),
     [phoneRow, rowLayout],
   );
-  const inGroupCard = props.groupCard !== undefined;
+  const inGroupCard = props.groupCardPart !== undefined && props.groupCardState !== undefined;
   const compactGroupCard = inGroupCard && phoneDefault;
   const selected = props.selected === true;
   const grouped = props.outline !== undefined;
@@ -1582,8 +1580,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       : phoneRowStatusLook(rowState, statusEntry ?? undefined, workingStartedAt !== null);
   const cardLook = compactGroupCard
     ? groupCardRowLook({
-        part: props.groupCard!.part,
-        rollupState: props.groupCard!.state,
+        part: props.groupCardPart!,
+        rollupState: props.groupCardState!,
         rowState,
         rawStatus: status,
         ownStatus,
@@ -1623,7 +1621,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     topItems.has("time") ||
     !VISIBLE_ROW_LINES.some((line) => lineLayout[line].some((token) => token.id === "time"));
   const shownStatus = cardLook
-    ? props.groupCard!.part === "quiet" && rowState?.kind === "woke"
+    ? props.groupCardPart === "quiet" && rowState?.kind === "woke"
       ? {
           icon: false,
           text: gt({ context: "thread came back from snooze" })`Woke`,
@@ -1721,15 +1719,29 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
   const fallbackCardStatusLabel =
     cardLook?.fallbackStatusLabel != null ? m(cardLook.fallbackStatusLabel) : undefined;
+  const overriddenOwnErrorStatusLabel =
+    inGroupCard &&
+    fallbackCardStatusLabel !== undefined &&
+    statusLabel?.label != null &&
+    statusLabel.label !== fallbackCardStatusLabel &&
+    (ownStatus === "failed" || ownStatus === "limited" || ownStatus === "offline")
+      ? statusLabel.label
+      : null;
+  const groupCardErrorDetail =
+    showsError || ownStatus === "failed" || ownStatus === "limited"
+      ? (thread.runtime?.lastError ?? null)
+      : null;
   const baseAccessibilityLabel = threadListRowAccessibilityLabel(
     {
       title: thread.title,
       variant,
       woke: phoneRow ? rowState?.kind === "woke" : !pendingSync && showsWoke,
-      statusLabel: pendingSync ? undefined : (statusLabel?.label ?? fallbackCardStatusLabel),
+      statusLabel: pendingSync
+        ? undefined
+        : (fallbackCardStatusLabel ?? statusLabel?.label ?? undefined),
       slimStatusLabel:
         phoneRow && showsSlimPhoneStatus && !pendingSync
-          ? (statusLabel?.label ?? undefined)
+          ? (fallbackCardStatusLabel ?? statusLabel?.label ?? undefined)
           : undefined,
       timeLabel,
       snoozeWakeLabel: snoozedRow && !pendingSync ? snoozeWakeLabelText : undefined,
@@ -1756,7 +1768,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         ]
       : []),
     ...(inGroupCard
-      ? [props.environmentLabel, showsError ? (thread.runtime?.lastError ?? null) : null]
+      ? [props.environmentLabel, overriddenOwnErrorStatusLabel, groupCardErrorDetail]
       : []),
     // A row that leaves out the pin or the pull request still names it.
     showPinIndicator && (phoneRow || !fit.pin)
@@ -2532,14 +2544,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const titleColor = selected
     ? selectedThreadRowColors.foregroundClassName
     : inGroupCard
-      ? props.groupCard!.part === "quiet"
+      ? props.groupCardPart === "quiet"
         ? "text-foreground-muted"
         : "text-foreground"
       : muteTitle
         ? rowAppearance.mutedForegroundClassName
         : (busyTone?.text ?? rowAppearance.foregroundClassName);
   const visibleEnvironmentLabel =
-    compactGroupCard && props.groupCard!.hideMachine ? null : props.environmentLabel;
+    compactGroupCard && props.groupCardHideMachine === true ? null : props.environmentLabel;
   const secondaryToneText = inGroupCard
     ? "text-foreground-muted"
     : rowAppearance.tertiaryForegroundClassName;
@@ -2552,7 +2564,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     priorityBadge: props.preview ? null : <ThreadPriorityBadge thread={thread} />,
     titleClassName: cn(
       "text-base",
-      (inGroupCard ? props.groupCard!.part !== "quiet" : !recede) && "font-t3-medium",
+      (inGroupCard ? props.groupCardPart !== "quiet" : !recede) && "font-t3-medium",
       titleColor,
       isRegeneratingTitle && !busyTone && "opacity-55",
     ),
@@ -2687,7 +2699,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       />
     ) : null;
   const groupCardStatusNode = cardLook ? (
-    props.groupCard!.part === "quiet" && rowState?.kind === "woke" ? (
+    props.groupCardPart === "quiet" && rowState?.kind === "woke" ? (
       <ThreadRowStatus
         environmentId={thread.environmentId}
         selected={selected}

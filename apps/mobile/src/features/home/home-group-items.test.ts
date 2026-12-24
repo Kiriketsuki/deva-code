@@ -667,7 +667,7 @@ describe("groupScreenItems", () => {
     }
   });
 
-  it("leaves the Threads list rows unchanged", () => {
+  it("does not mutate the input ThreadListRowItem array when building group card items", () => {
     const built = build(threads);
     const snapshot: ReadonlyArray<ThreadListRowItem> = [...built.rows];
     built.screen("farm");
