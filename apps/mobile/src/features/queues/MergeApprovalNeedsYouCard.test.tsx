@@ -215,13 +215,13 @@ function createHarness(initialItems: ReadonlyArray<CoordinatorNeedsYouItem>) {
   let seq = 1;
   const globalAtom = Atom.make<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>>(
     AsyncResult.success(makeSnapshot(seq, initialItems)),
-  );
+  ).pipe(Atom.keepAlive);
   const threadAtom = Atom.make<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>>(
     AsyncResult.success(makeSnapshot(seq, initialItems)),
-  );
+  ).pipe(Atom.keepAlive);
   const resolvedThreadAtom = Atom.make<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>>(
     AsyncResult.success(makeSnapshot(seq, initialItems)),
-  );
+  ).pipe(Atom.keepAlive);
   const queues = {
     globalSnapshotAtom: () => globalAtom,
     threadSnapshotAtom: (

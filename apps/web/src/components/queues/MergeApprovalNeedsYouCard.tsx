@@ -37,6 +37,7 @@ import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { toastManager } from "~/components/ui/toast";
+import { observeResize } from "~/lib/observeResize";
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
 import { CoordinatorQueuesRuntimeContext } from "~/state/coordinatorQueues";
 import { readThreadShell } from "~/state/entities";
@@ -155,7 +156,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
       : null;
   const effectiveItem = resolvedItem ?? item;
 
-  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Latches rendered height via ResizeObserver so closing never shifts later cards up.
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Latches rendered height via observeResize so closing never shifts later cards up.
   useLayoutEffect(() => {
     const node = cardRef.current;
     if (!node) return;
@@ -166,10 +167,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
       }
     };
     measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
+    return observeResize(node, measure);
   }, []);
 
   const serverLastError = hasCompleteMergeApproval(effectiveItem)

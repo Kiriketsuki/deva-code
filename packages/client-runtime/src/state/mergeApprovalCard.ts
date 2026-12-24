@@ -896,7 +896,7 @@ export async function executeMergeApprovalDecision(input: {
   const { registry, environmentId, item, action } = input;
   const approvalId = item.mergeApproval.approvalId;
   const lockKey = mergeApprovalLockKey(environmentId, approvalId);
-  const run = await runMergeApprovalExclusive(
+  const run = await runMergeApprovalExclusive<MergeApprovalDecisionResult>(
     registry,
     environmentId,
     approvalId,
@@ -989,7 +989,7 @@ export async function executeMergeApprovalCustomAction(input: {
   const { registry, environmentId, item, action } = input;
   const approvalId = item.mergeApproval.approvalId;
   const lockKey = mergeApprovalLockKey(environmentId, approvalId);
-  const run = await runMergeApprovalExclusive(
+  const run = await runMergeApprovalExclusive<MergeApprovalCustomActionResult>(
     registry,
     environmentId,
     approvalId,

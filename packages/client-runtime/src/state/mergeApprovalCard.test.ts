@@ -146,16 +146,19 @@ function makeQuestionItem(id: string): CoordinatorNeedsYouItem {
   };
 }
 
-function makeSnapshot(sequence: number): CoordinatorQueueSnapshot {
+function makeSnapshot(
+  sequence: number,
+  needsYou: ReadonlyArray<CoordinatorNeedsYouItem> = [],
+): CoordinatorQueueSnapshot {
   return {
     sequence: NonNegativeInt.make(sequence),
     counts: {
-      openNeedsYou: NonNegativeInt.make(0),
+      openNeedsYou: NonNegativeInt.make(needsYou.filter((item) => item.status === "open").length),
       openWaits: NonNegativeInt.make(0),
       activeDecisions: NonNegativeInt.make(0),
     },
     waits: [],
-    needsYou: [],
+    needsYou,
     decisions: [],
   };
 }
