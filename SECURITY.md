@@ -68,6 +68,7 @@ A person can choose a GitHub login for a repository in Settings, Source control.
 - A shell that reads the profile of the user can set the real token again, for example from an `export GH_TOKEN` line. Deva Code cannot prevent that.
 - Only these two names are withheld. A provider inherits each other variable of the server, such as `GH_ENTERPRISE_TOKEN` or the token of another forge. Deva Code never adds one of those itself.
 - The pull request tools and the merge tools of the server use their own login, not the environment of the agent.
+- A live Claude process with background work keeps the login that it started with. If a person removes or changes the chosen login, the next process follows it after that work ends.
 
 ## Where Enforcement Lives
 
