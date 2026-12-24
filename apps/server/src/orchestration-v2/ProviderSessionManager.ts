@@ -14,6 +14,7 @@ import {
   OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   ProviderDriverKind,
+  type ProviderInstanceConfig,
   ProviderInstanceId,
   ProviderSessionId,
   type RunId,
@@ -56,6 +57,7 @@ import {
 import * as DocumentText from "../provider/DocumentText.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import { environmentLookupForInstance } from "../provider/withheldLogin.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
 import {
@@ -529,7 +531,11 @@ export const layerWithOptions = (
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
       const withEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
-      )(function* (threadId: ThreadId, tools: McpProviderSessionTools) {
+      )(function* (
+        threadId: ThreadId,
+        instance: Pick<ProviderInstanceConfig, "driver" | "environment">,
+        tools: McpProviderSessionTools,
+      ) {
         const names = environmentReferenceNames(tools.servers);
         if (names.length === 0) return tools;
         const environment = yield* HostProcess.Environment;
@@ -543,7 +549,11 @@ export const layerWithOptions = (
               );
         const expanded = expandEnvironmentReferences(
           tools.servers,
-          (name) => environment[name] ?? shell[name],
+          environmentLookupForInstance(
+            instance,
+            (name) => environment[name] ?? shell[name],
+            yield* HostProcess.Platform,
+          ),
         );
         if (expanded.missing.length > 0) {
           yield* Effect.logWarning("Left out MCP servers whose environment variables aren't set.", {
@@ -602,7 +612,11 @@ export const layerWithOptions = (
             Effect.orElseSucceed(() => false),
           );
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
-        function* (threadId: ThreadId, jitUnlockedSkills?: ReadonlyArray<string>) {
+        function* (
+          threadId: ThreadId,
+          providerInstanceId: ProviderInstanceId,
+          jitUnlockedSkills?: ReadonlyArray<string>,
+        ) {
           if (Option.isNone(serverSettings))
             return {
               mcpProject: undefined,
@@ -625,6 +639,10 @@ export const layerWithOptions = (
               mcpProject,
               tools: yield* withEnvironmentReferences(
                 threadId,
+                // A default instance without settings is named after its driver.
+                settings.providerInstances[providerInstanceId] ?? {
+                  driver: ProviderDriverKind.make(providerInstanceId),
+                },
                 resolveAgentTools(settings, thread.projectId, thread.toolOverrides, {
                   jitUnlockedSkills,
                 }),
@@ -847,7 +865,11 @@ export const layerWithOptions = (
           threadId,
           Effect.gen(function* () {
             // Live providers build MCP clients once; reuse credentials across workspace handoffs.
-            const { mcpProject, tools } = yield* agentAccessSettings(threadId, jitUnlockedSkills);
+            const { mcpProject, tools } = yield* agentAccessSettings(
+              threadId,
+              providerInstanceId,
+              jitUnlockedSkills,
+            );
             const capabilities = new Set<import("../mcp/McpInvocationContext.ts").McpCapability>([
               "orchestration",
               "worktree",
@@ -3730,8 +3752,11 @@ export const layerWithOptions = (
                 const previousFingerprint = existing.toolsFingerprintByThread.get(input.threadId);
                 const currentToolsFingerprint =
                   attached && previousFingerprint !== undefined
-                    ? (yield* agentAccessSettings(input.threadId, input.jitUnlockedSkills)).tools
-                        .fingerprint
+                    ? (yield* agentAccessSettings(
+                        input.threadId,
+                        input.modelSelection.instanceId,
+                        input.jitUnlockedSkills,
+                      )).tools.fingerprint
                     : undefined;
                 const toolsStale =
                   previousFingerprint !== undefined &&

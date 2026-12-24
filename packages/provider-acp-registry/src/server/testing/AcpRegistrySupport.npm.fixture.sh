@@ -1,5 +1,8 @@
 #!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_NPM_LOG"
+if [ -n "$FAKE_NPM_LOGIN_LOG" ]; then
+  printf '%s,%s\n' "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" >> "$FAKE_NPM_LOGIN_LOG"
+fi
 prefix="${npm_config_prefix:-$FAKE_NPM_PREFIX}"
 # Some npm shims (Bun-backed ones) honor only a literal --prefix argument.
 if [ -n "$FAKE_NPM_IGNORE_PREFIX_ENV" ]; then

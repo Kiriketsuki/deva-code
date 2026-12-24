@@ -15,6 +15,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { withholdsLogin } from "../provider/withheldLogin.ts";
 import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
@@ -204,15 +205,22 @@ export const layerFromProjectStore: Layer.Layer<
             ),
           );
         // A GitHub token set on the provider instance itself names who that agent is.
-        const instanceSetsToken = yield* serverSettings.getSettings.pipe(
-          Effect.map((settings) =>
-            (settings.providerInstances[input.modelSelection.instanceId]?.environment ?? []).some(
-              (variable) => variable.name === "GH_TOKEN" || variable.name === "GITHUB_TOKEN",
-            ),
-          ),
-          Effect.orElseSucceed(() => false),
+        const { instanceId } = input.modelSelection;
+        const entry = yield* serverSettings.getSettings.pipe(
+          Effect.map((settings) => settings.providerInstances[instanceId]),
+          Effect.orElseSucceed(() => undefined),
         );
-        const environment = instanceSetsToken ? {} : yield* agentEnvironment.forCheckout(cwd);
+        const instanceSetsToken = (entry?.environment ?? []).some(
+          (variable) => variable.name === "GH_TOKEN" || variable.name === "GITHUB_TOKEN",
+        );
+        // An instance is absent while the registry rebuilds it, and its session can still open after
+        // that. A default instance without settings is named after its driver.
+        const driver = instance?.driverKind ?? entry?.driver ?? instanceId;
+        // The registry gives an outside provider the fixed text, so nothing is added here.
+        const environment =
+          instanceSetsToken || withholdsLogin(driver)
+            ? {}
+            : yield* agentEnvironment.forCheckout(cwd);
         return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           ...policy,
           ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
