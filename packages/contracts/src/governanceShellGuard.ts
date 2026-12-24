@@ -223,6 +223,10 @@ export interface LocalShellMergeGuardResult {
   readonly reason: string | null;
 }
 
+export const LOCAL_MERGE_GUARD_MESSAGE =
+  "Local merge guard blocked this raw GitHub merge command so it follows Merge rules.";
+export const LOCAL_MERGE_GUARD_NEXT_STEP = "Call deva_governance_merge_execute instead.";
+
 /**
  * Blocks a raw merge into the default branch, a protected branch, or an unknown base under every
  * grant preset. A grant applies only through the gate tool, which checks the five invariants.
@@ -242,7 +246,6 @@ export function evaluateLocalShellMergeGuard(
   if (!protectedBase) return { blocked: false, reason: null };
   return {
     blocked: true,
-    reason:
-      "Deva Code blocks a raw GitHub merge into the default or a protected branch, because it skips the main merge gate. Call deva_governance_merge_execute instead.",
+    reason: `${LOCAL_MERGE_GUARD_MESSAGE} ${LOCAL_MERGE_GUARD_NEXT_STEP}`,
   };
 }

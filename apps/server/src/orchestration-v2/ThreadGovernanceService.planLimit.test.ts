@@ -120,9 +120,15 @@ describe("a repository whose plan has no branch protection API", () => {
           yield* ownerWith(preset);
           const error = yield* Effect.flip(governance.executeMerge(agent(OWNER), input));
           assert.strictEqual(error._tag, "GovernanceApprovalRequiredError");
-          assert.match(error.message, /plan of this repository has no branch protection API/);
-          assert.match(error.message, new RegExp(`the ${preset} policy needs them`));
-          assert.notMatch(error.message, /Try again|account|Upgrade to GitHub/i);
+          assert.match(error.message, /GitHub plan has no branch protection API/);
+          assert.match(
+            error.message,
+            new RegExp(`The ${preset === "standard" ? "Standard" : "Strict"} rule requires them`),
+          );
+          assert.notMatch(
+            error.message,
+            /Try again|Try the merge again|account|Upgrade to GitHub/i,
+          );
           assert.deepStrictEqual(forge.merges, []);
         }),
       );
@@ -142,8 +148,8 @@ describe("a repository whose plan has no branch protection API", () => {
           yield* ownerWith(preset);
           const error = yield* Effect.flip(governance.executeMerge(agent(OWNER), input));
           assert.strictEqual(error._tag, "GovernanceApprovalRequiredError");
-          assert.match(error.message, /plan of this repository has no branch protection API/);
-          assert.notMatch(error.message, /Try again|HTTP 502/);
+          assert.match(error.message, /GitHub plan has no branch protection API/);
+          assert.notMatch(error.message, /Try again|Try the merge again|HTTP 502/);
           assert.deepStrictEqual(forge.merges, []);
         }),
       );
@@ -159,7 +165,7 @@ describe("a repository whose plan has no branch protection API", () => {
         yield* ownerWith("human_only");
         const error = yield* Effect.flip(governance.executeMerge(agent(OWNER), input));
         assert.strictEqual(error._tag, "GovernanceApprovalRequiredError");
-        assert.match(error.message, /needs human approval/);
+        assert.match(error.message, /Human only rule for main merges/);
         assert.deepStrictEqual(forge.merges, []);
       }),
     );
@@ -175,7 +181,7 @@ describe("a repository whose plan has no branch protection API", () => {
         const governance = yield* ThreadGovernanceService;
         yield* ownerWith("autonomous");
         const red = yield* Effect.flip(governance.executeMerge(agent(OWNER), input));
-        assert.match(red.message, /Check ci did not pass/);
+        assert.match(red.message, /Check "ci" failed on this commit/);
         forge.checks = [];
         const none = yield* Effect.flip(governance.executeMerge(agent(OWNER), input));
         assert.match(none.message, /no CI checks/);
@@ -244,6 +250,7 @@ describe("other protection read failures keep the strict path", () => {
     if (reply === undefined) {
       forge.fail = new Set(["readBranchProtection"]);
       forge.failureDetail = "The GitHub CLI timed out after 60 seconds.";
+      forge.failureCauseCode = "github_timeout";
     } else {
       forge.protectionReplies = { [FEATURE_BASE]: reply, main: reply };
     }
@@ -281,13 +288,20 @@ describe("other protection read failures keep the strict path", () => {
           assert.strictEqual(error._tag, "GovernanceApprovalRequiredError");
           if (reply === NOT_FOUND) {
             // A bare 404 is unknown. A person can approve, and a retry does not help.
-            assert.match(error.message, /GitHub did not say whether main is protected/);
-            assert.notMatch(error.message, /Try again/);
+            assert.match(
+              error.message,
+              /Deva Code could not read branch protection for main from GitHub/,
+            );
+            assert.notMatch(error.message, /Try again|Try the merge again/);
           } else {
-            assert.match(error.message, /Could not verify the merge requirements/);
+            assert.match(error.message, /Deva Code could not read branch protection/);
             // Only a transient failure asks for a retry.
-            if (reply === MISSING_PERMISSION) assert.notMatch(error.message, /Try again/);
-            else assert.match(error.message, /Try again/);
+            if (reply === MISSING_PERMISSION) {
+              assert.match(error.message, /HTTP 403/);
+              assert.notMatch(error.message, /Try again|Try the merge again/);
+            } else {
+              assert.match(error.message, /Try the merge again/);
+            }
           }
           assert.deepStrictEqual(forge.merges, []);
         }),

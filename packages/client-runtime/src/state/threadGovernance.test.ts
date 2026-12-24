@@ -6,6 +6,7 @@ import {
   computePromptSourceHash,
   EnvironmentId,
   GOVERNANCE_ROLE_DEFAULT_PROMPTS,
+  GovernanceMergeDeniedError,
   IsoDateTime,
   ThreadId,
   WS_METHODS,
@@ -37,6 +38,7 @@ import * as RpcHttp from "../rpc/http.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { createEnvironmentSessionAtoms } from "./session.ts";
 import {
+  actOnMainMerge,
   approvalsForOwner,
   computePromptLineDiff,
   createThreadGovernanceEnvironmentAtoms,
@@ -112,6 +114,7 @@ const makeHarness = Effect.fn("TestThreadGovernance.makeHarness")(function* (opt
   readonly calls: Array<string>;
   readonly approvals?: () => ReadonlyArray<GovernanceMergeApproval>;
   readonly events?: Queue.Queue<GovernanceEvent>;
+  readonly executeMerge?: () => Effect.Effect<never, GovernanceMergeDeniedError>;
 }) {
   const record = (method: string, result: unknown) =>
     Effect.sync(() => {
@@ -136,6 +139,13 @@ const makeHarness = Effect.fn("TestThreadGovernance.makeHarness")(function* (opt
         record(WS_METHODS.governanceApprovalsDecide, {
           approval: makeApproval({ status: "approved" }),
         }),
+      [WS_METHODS.governanceMergeExecute]: () =>
+        options.executeMerge
+          ? options.executeMerge()
+          : record(WS_METHODS.governanceMergeExecute, {
+              merged: true,
+              mergeCommitSha: "c".repeat(40),
+            }),
       [WS_METHODS.governanceMergeRevert]: () =>
         record(WS_METHODS.governanceMergeRevert, { revertPrUrl: "https://github.com/x/y/pull/8" }),
       [WS_METHODS.governanceBranchProtectionCheck]: () =>
@@ -416,6 +426,38 @@ describe("main merge request card state", () => {
       yield* waitFor([]);
       expect(registry.get(cards)).toEqual([]);
       unsubscribe();
+    }),
+  );
+
+  it.effect("shows the message of a legacy merge error that carries no cause code", () =>
+    Effect.gen(function* () {
+      const request = makeApproval({
+        threadId: OWNER_THREAD_ID,
+        cappingOwnerThreadIds: [],
+        mainRequest: { prNumber: 7, prTitle: "Fix", changedLines: 3, reasons: ["Human only."] },
+      });
+      const legacyError = new GovernanceMergeDeniedError({
+        threadId: OWNER_THREAD_ID,
+        prUrl: request.prUrl,
+        reasons: ["Legacy merge block text."],
+      });
+      const { atoms, registry } = yield* makeHarness({
+        scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+        calls: [],
+        executeMerge: () => Effect.fail(legacyError),
+      });
+      const constitution = {
+        get: { run: () => Effect.void },
+        update: { run: () => Effect.void },
+      } as unknown as Parameters<typeof actOnMainMerge>[5];
+      const caught = yield* Effect.promise(() =>
+        actOnMainMerge(registry, ENVIRONMENT_ID, request, "approve", atoms, constitution).then(
+          () => undefined,
+          (error: unknown) => error,
+        ),
+      );
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain("Legacy merge block text.");
     }),
   );
 });

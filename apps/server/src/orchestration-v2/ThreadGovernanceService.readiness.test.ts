@@ -118,9 +118,12 @@ describe("main merge readiness", () => {
           const { outcome, events } = yield* executeWithClock(agent(OWNER));
           assert.strictEqual(tagOf(outcome), "GovernanceMergeNotReadyError");
           if (outcome._tag === "Failure") {
-            assert.match(outcome.failure.message, /unknown/);
-            assert.match(outcome.failure.message, /Retry the merge later/);
-            assert.match(outcome.failure.message, /again after a few seconds/);
+            assert.match(
+              outcome.failure.message,
+              /still computes whether this pull request can merge/,
+            );
+            assert.match(outcome.failure.message, /Wait a few seconds, then try the merge again/);
+            assert.match(outcome.failure.message, /Deva Code opened no approval request/);
           }
           assert.deepStrictEqual(forge.merges, []);
           assert.strictEqual(yield* approvalRows, 0);

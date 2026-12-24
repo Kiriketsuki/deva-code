@@ -12,6 +12,7 @@ import { ChildProcessSpawner } from "effect/process";
 import * as ProcessRunner from "../processRunner.ts";
 import * as Drivers from "../sourceControl/builtInDrivers.ts";
 import * as Forge from "./GovernanceForgeGateway.ts";
+import { formatForgeFailure } from "./mergeBlockCauses.ts";
 
 const prUrl = "https://github.com/Acme/Web/pull/12";
 const pull = JSON.stringify({
@@ -500,4 +501,121 @@ it.effect("gives no account advice for a plan limit on another endpoint", () =>
     const error = yield* Effect.flip(forge.readPullRequest(prUrl));
     expect(error.detail).toBe(`HTTP 403 ${planText}`);
   }).pipe(Effect.provide(gateway(() => Effect.succeed(ghFailure(planText, 403)), resolve))),
+);
+
+it.effect(
+  "classifies forge.merge 4xx refusals separately from 429, 5xx, and statusless failures",
+  () => {
+    const cases = [
+      {
+        reply: output("", "gh: Base branch was modified (HTTP 409)", 1),
+        expectedCode: "github_merge_refused",
+        expectedStep: "Open this pull request on GitHub and fix what blocks the merge.",
+      },
+      {
+        reply: output("", "gh: Pull Request is not mergeable (HTTP 405)", 1),
+        expectedCode: "github_merge_refused",
+        expectedStep: "Open this pull request on GitHub and fix what blocks the merge.",
+      },
+      {
+        reply: output("", "gh: API rate limit exceeded (HTTP 429)", 1),
+        expectedCode: "github_rate_limited",
+        expectedStep: "Wait a few minutes, then try the merge again.",
+      },
+      {
+        reply: output("", "gh: Server Error (HTTP 502)", 1),
+        expectedCode: "github_request_failed",
+        expectedStep: "Try the merge again.",
+      },
+      {
+        reply: output("", "error connecting to api.github.com", 1),
+        expectedCode: "github_request_failed",
+        expectedStep: "Try the merge again.",
+      },
+    ] as const;
+    const replies = [output(pull), output(reviews), ...cases.map((entry) => entry.reply)];
+    return Effect.gen(function* () {
+      const forge = yield* Forge.GovernanceForgeGateway;
+      const pr = yield* forge.readPullRequest(prUrl);
+      for (const entry of cases) {
+        const error = yield* Effect.flip(forge.merge(pr, "head"));
+        expect(error.causeCode).toBe(entry.expectedCode);
+        const rendered = formatForgeFailure("github_merge_refused", { kind: "merge" }, error);
+        expect(rendered.cause.code).toBe(entry.expectedCode);
+        expect(rendered.nextStep).toBe(entry.expectedStep);
+      }
+    }).pipe(Effect.provide(gateway(() => Effect.succeed(replies.shift() ?? output("")), resolve)));
+  },
+);
+
+it.effect(
+  "classifies 403 and 429 rate limits as github_rate_limited without account hints on reads and merges",
+  () => {
+    const cases = [
+      {
+        reply: ghFailure("API rate limit exceeded for user", 403),
+        expectedCode: "github_rate_limited",
+        expectHint: false,
+      },
+      {
+        reply: ghFailure("You have exceeded a secondary rate limit", 403),
+        expectedCode: "github_rate_limited",
+        expectHint: false,
+      },
+      {
+        reply: ghFailure("API rate limit exceeded", 429),
+        expectedCode: "github_rate_limited",
+        expectHint: false,
+      },
+      {
+        reply: ghFailure("Resource not accessible by integration", 403),
+        expectedCode: "github_auth_failed",
+        expectHint: true,
+      },
+    ] as const;
+    const replies = [
+      output(pull),
+      output(reviews),
+      ...cases.flatMap((entry) => [entry.reply, entry.reply]),
+    ];
+    return Effect.gen(function* () {
+      const forge = yield* Forge.GovernanceForgeGateway;
+      const pr = yield* forge.readPullRequest(prUrl);
+      for (const entry of cases) {
+        const readError = yield* Effect.flip(forge.readPullRequest(prUrl));
+        expect(readError.causeCode).toBe(entry.expectedCode);
+        if (entry.expectHint) {
+          expect(readError.detail).toContain("Check the gh account work");
+        } else {
+          expect(readError.detail).not.toContain("Check the gh account");
+          const renderedRead = formatForgeFailure(
+            "pr_unreadable",
+            { kind: "read", fact: "this pull request" },
+            readError,
+          );
+          expect(renderedRead.message).toBe(
+            "Deva Code could not read this pull request because this GitHub login reached its rate limit.",
+          );
+          expect(renderedRead.nextStep).toBe("Wait a few minutes, then try the merge again.");
+        }
+
+        const mergeError = yield* Effect.flip(forge.merge(pr, "head"));
+        expect(mergeError.causeCode).toBe(entry.expectedCode);
+        if (entry.expectHint) {
+          expect(mergeError.detail).toContain("Check the gh account work");
+        } else {
+          expect(mergeError.detail).not.toContain("Check the gh account");
+          const renderedMerge = formatForgeFailure(
+            "github_merge_refused",
+            { kind: "merge" },
+            mergeError,
+          );
+          expect(renderedMerge.message).toBe(
+            "Deva Code could not merge this pull request because this GitHub login reached its rate limit.",
+          );
+          expect(renderedMerge.nextStep).toBe("Wait a few minutes, then try the merge again.");
+        }
+      }
+    }).pipe(Effect.provide(gateway(() => Effect.succeed(replies.shift() ?? output("")), resolve)));
+  },
 );

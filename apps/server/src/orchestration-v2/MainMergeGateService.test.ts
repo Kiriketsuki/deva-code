@@ -103,7 +103,8 @@ describe("MainMergeGateService", () => {
         const grant = grantOf("standard");
         const result = yield* evaluate(value, { grant });
         assert.isFalse(result.passed);
-        assert.match(result.reasons[0]!, /kill switch/);
+        assert.match(result.reasons[0]!, /Pause main merges is on/);
+        assert.strictEqual(result.causes[0]?.code, "main_merges_paused");
         assert.strictEqual(value.reviewer.prompts.length, 0);
         assert.strictEqual(grant.preset, "standard");
       }),
@@ -125,18 +126,24 @@ describe("MainMergeGateService", () => {
   it.effect.each([
     {
       operation: "listChecks",
-      base: "Could not verify the merge requirements. Try again.",
+      base: "Deva Code could not read CI checks from GitHub. Try the merge again.",
       // A 403 does not change on a retry, so its reason does not ask for one.
-      permanentBase: "Could not verify the merge requirements.",
+      authReason:
+        "Deva Code could not read CI checks because GitHub refused access (HTTP 403). Check the GitHub login in Settings > Source control & issues.",
+      serverReason:
+        "Deva Code could not read CI checks from GitHub (HTTP 502). Try the merge again.",
     },
     {
       operation: "listChangedFiles",
-      base: "The gate cannot read the changed files, so it denies the merge.",
-      permanentBase: "The gate cannot read the changed files, so it denies the merge.",
+      base: "Deva Code could not read the changed files from GitHub. Try the merge again.",
+      authReason:
+        "Deva Code could not read the changed files because GitHub refused access (HTTP 403). Check the GitHub login in Settings > Source control & issues.",
+      serverReason:
+        "Deva Code could not read the changed files from GitHub (HTTP 502). Try the merge again.",
     },
   ])(
     "includes only sanitized $operation detail in the denial reason",
-    ({ operation, base, permanentBase }) => {
+    ({ operation, base, authReason, serverReason }) => {
       const value = setup(({ forge }) => {
         forge.fail = new Set([operation]);
       });
@@ -151,13 +158,16 @@ describe("MainMergeGateService", () => {
               result.invariantResults.find((r) => r.invariant === "first_run_green_checks")?.reason,
               expected,
             );
+            assert.notMatch(result.reasons.join(" "), /secret|private|https?:\/\//i);
           });
           yield* checkReason(base);
           value.forge.failureDetail =
             "HTTP 403 Forbidden\nAuthorization: token secret https://private";
-          yield* checkReason(`${permanentBase} HTTP 403 Forbidden [redacted] [url]`);
+          value.forge.failureCauseCode = "github_auth_failed";
+          yield* checkReason(authReason);
           value.forge.failureDetail = "HTTP 502 Server Error";
-          yield* checkReason(`${base} HTTP 502 Server Error`);
+          value.forge.failureCauseCode = "github_request_failed";
+          yield* checkReason(serverReason);
         }),
       );
     },
@@ -573,7 +583,10 @@ describe("MainMergeGateService", () => {
           });
           const locked = yield* evaluate(value);
           assert.isFalse(locked.passed);
-          assert.match(locked.reasons.join(" "), /reviewer rejected this commit/);
+          assert.match(
+            locked.reasons.join(" "),
+            /independent reviewer already rejected this commit/,
+          );
           assert.strictEqual(value.reviewer.prompts.length, 1);
           const newHead = "d".repeat(40);
           value.forge.pr = { ...value.forge.pr, headSha: newHead };

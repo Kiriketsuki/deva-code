@@ -2,6 +2,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { GovernanceRoleId } from "./governanceRoles.ts";
 import { IsoDateTime, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  ForwardCompatibleMergeBlockCause,
+  ForwardCompatibleMergeBlockCauseCode,
+  ForwardCompatibleMergeBlockCauses,
+} from "./mergeBlockCauses.ts";
 
 export const OWNER_SCOPE_TARGET_MAX_LENGTH = 200;
 export const OWNER_SCOPE_PATHS_MAX_ITEMS = 50;
@@ -275,6 +280,8 @@ export const MainMergeRequestDetails = Schema.Struct({
   checksPassed: Schema.optional(NonNegativeInt),
   checksTotal: Schema.optional(NonNegativeInt),
   reasons: Schema.Array(Schema.String),
+  /** Older clients drop unknown codes during decode, so never pair causes and reasons by index. */
+  causes: Schema.optionalKey(ForwardCompatibleMergeBlockCauses),
 });
 export type MainMergeRequestDetails = typeof MainMergeRequestDetails.Type;
 
@@ -319,12 +326,15 @@ export const MainMergeInvariantResult = Schema.Struct({
   invariant: MainMergeInvariantSchema,
   passed: Schema.Boolean,
   reason: Schema.String,
+  cause: ForwardCompatibleMergeBlockCause,
 });
 export type MainMergeInvariantResult = typeof MainMergeInvariantResult.Type;
 
 export const GovernanceMergeAuthorizeResult = Schema.Struct({
   decision: GovernanceMergeDecision,
   reasons: Schema.Array(Schema.String),
+  /** Older clients drop unknown codes during decode, so never pair causes and reasons by index. */
+  causes: Schema.optionalKey(ForwardCompatibleMergeBlockCauses),
   cappingOwnerThreadIds: Schema.Array(ThreadId),
   approvalId: Schema.optional(TrimmedNonEmptyString),
   /** The base class the server read from the forge. An agent's `baseRef` claim never sets it. */
@@ -443,6 +453,7 @@ export const GovernanceEvent = Schema.Union([
     prUrl: Schema.String,
     headSha: Schema.String,
     reasons: Schema.Array(Schema.String),
+    causes: Schema.optionalKey(ForwardCompatibleMergeBlockCauses),
     /** The base class the server read. A client shows the revert toast only for `main`. */
     baseBranchClass: Schema.optional(GovernanceBaseBranchClass),
     mergeCommitSha: Schema.optional(Schema.NullOr(Schema.String)),
@@ -482,10 +493,11 @@ export class GovernanceMergeDeniedError extends Schema.TaggedError<GovernanceMer
     threadId: ThreadId,
     prUrl: Schema.String,
     reasons: Schema.Array(Schema.String),
+    causes: Schema.optionalKey(ForwardCompatibleMergeBlockCauses),
   },
 ) {
   override get message(): string {
-    return `The governance gate denied the merge of ${this.prUrl}: ${this.reasons.join("; ")}`;
+    return `Not merged: ${this.prUrl}. ${this.reasons.join(" ")}`;
   }
 }
 
@@ -496,6 +508,7 @@ export class GovernanceApprovalRequiredError extends Schema.TaggedError<Governan
     prUrl: Schema.String,
     approvalId: Schema.String,
     reasons: Schema.optional(Schema.Array(Schema.String)),
+    causes: Schema.optionalKey(ForwardCompatibleMergeBlockCauses),
     /** False when capping Owners decide instead of the user in Needs You. */
     inNeedsYou: Schema.optional(Schema.Boolean),
   },
@@ -503,11 +516,11 @@ export class GovernanceApprovalRequiredError extends Schema.TaggedError<Governan
   override get message(): string {
     if (this.inNeedsYou === false) {
       const prefix = this.reasons && this.reasons.length > 0 ? `${this.reasons.join(" ")} ` : "";
-      return `${prefix}Opened a capping-Owner approval request for ${this.prUrl} (${this.approvalId}).`;
+      return `${prefix}Opened a Stakeholder Owner approval request for ${this.prUrl} (${this.approvalId}).`;
     }
     if (this.reasons)
-      return `${this.reasons.join(" ")} Opened a one-click human approval request in Needs You for ${this.prUrl} (${this.approvalId}). Do not add a deva_needs_you card for this approval.`;
-    return `The merge of ${this.prUrl} needs a human approval in Needs You (${this.approvalId}). Do not add a deva_needs_you card for this approval.`;
+      return `${this.reasons.join(" ")} Opened an approval request in Needs You for ${this.prUrl} (${this.approvalId}). Do not add a deva_needs_you card for this approval.`;
+    return `This merge of ${this.prUrl} needs the approval of the user in Needs You (${this.approvalId}). Do not add a deva_needs_you card for this approval.`;
   }
 }
 
@@ -522,10 +535,11 @@ export class GovernanceMergeNotReadyError extends Schema.TaggedError<GovernanceM
     threadId: ThreadId,
     prUrl: Schema.String,
     reasons: Schema.Array(Schema.String),
+    causes: Schema.optionalKey(ForwardCompatibleMergeBlockCauses),
   },
 ) {
   override get message(): string {
-    return `The pull request ${this.prUrl} is not ready to merge yet: ${this.reasons.join(" ")} Retry the merge later. Call it again after a few seconds. No human approval was requested.`;
+    return `Pull request ${this.prUrl} is not ready to merge yet. ${this.reasons.join(" ")} Deva Code opened no approval request.`;
   }
 }
 
@@ -534,11 +548,14 @@ export class GovernanceOperationError extends Schema.TaggedError<GovernanceOpera
   {
     operation: Schema.String,
     detail: Schema.optional(Schema.String),
+    causeCode: ForwardCompatibleMergeBlockCauseCode,
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
-    return `The governance operation ${this.operation} failed.${this.detail ? ` ${this.detail}` : ""}`;
+    return this.detail && this.detail.trim().length > 0
+      ? this.detail
+      : "Deva Code could not finish this step.";
   }
 }
 

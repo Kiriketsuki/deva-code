@@ -477,12 +477,12 @@ describe("merge approval in Needs You", () => {
           }),
         );
         assert.strictEqual(error._tag, "CoordinatorQueueConflictError");
-        assert.include(error.message, "Ask again for that commit");
+        assert.include(error.message, "Request the merge again for commit");
         assert.strictEqual(forge.merges.length, 0);
         assert.deepStrictEqual(yield* queues.listNeedsYou({ status: "open" }), []);
         const messages = yield* Ref.get(sent);
         assert.strictEqual(messages.length, 1);
-        assert.include(messages[0]!.text, "Ask again for that commit");
+        assert.include(messages[0]!.text, "Request the merge again for commit");
       }).pipe(Effect.provide(makeStack(forge, sent)));
     }),
   );
@@ -744,7 +744,8 @@ describe("merge approval in Needs You", () => {
           const [openAfterPause] = yield* queues.listNeedsYou({ status: "open" });
           assert.strictEqual(openAfterPause?.revision, 1);
           assert.include(openAfterPause?.summary ?? "", "NOT MERGED:");
-          assert.include(openAfterPause?.summary ?? "", "kill switch");
+          assert.include(openAfterPause?.summary ?? "", "Pause main merges is on");
+          assert.strictEqual(openAfterPause?.mergeApproval?.lastErrorCode, "main_merges_paused");
           assert.strictEqual((yield* Ref.get(sent)).length, 1);
 
           // A second failure with the same cause sends no duplicate thread notice.
@@ -766,6 +767,7 @@ describe("merge approval in Needs You", () => {
           forge.fail = new Set(["merge"]);
           forge.failureDetail =
             "HTTP 405 gh api PUT repos/acme/widgets/pulls/7/merge failed with ghp_secret1234567890abcde";
+          forge.failureCauseCode = "github_merge_refused";
           assert.isTrue(
             Exit.isFailure(
               yield* Effect.exit(
@@ -786,6 +788,7 @@ describe("merge approval in Needs You", () => {
 
           // Retry after fixing succeeds.
           forge.fail = new Set();
+          forge.failureCauseCode = undefined;
           const ok = yield* queues.resolveNeedsYou({
             maker: USER,
             id: itemId,
@@ -840,10 +843,14 @@ describe("merge approval in Needs You", () => {
             }),
           );
           assert.strictEqual(err._tag, "CoordinatorQueueConflictError");
-          assert.include(err.message, "not known");
+          assert.include(err.message, "could not read GitHub again to confirm the result");
           const [stillOpen] = yield* queues.listNeedsYou({ status: "open" });
           assert.strictEqual(stillOpen?.id, mergeApprovalNeedsYouId(unknownId));
-          assert.include(stillOpen?.summary ?? "", "not known");
+          assert.include(
+            stillOpen?.summary ?? "",
+            "could not read GitHub again to confirm the result",
+          );
+          assert.strictEqual(stillOpen?.mergeApproval?.lastErrorCode, "merge_outcome_unknown");
 
           // If the PR merged at a different head commit, expire the approval and fail.
           forge.fail = new Set();
@@ -868,7 +875,7 @@ describe("merge approval in Needs You", () => {
           );
           assert.strictEqual(otherHeadErr._tag, "CoordinatorQueueConflictError");
           assert.include(otherHeadErr.message, newerSha.slice(0, 7));
-          assert.include(otherHeadErr.message, "not the approved commit");
+          assert.include(otherHeadErr.message, "instead of the approved commit");
           const openAfter = yield* queues.listNeedsYou({ status: "open" });
           assert.isFalse(
             openAfter.some((item) => item.id === mergeApprovalNeedsYouId(otherHeadId)),
@@ -1076,7 +1083,7 @@ describe("merge approval in Needs You", () => {
             ),
           );
           assert.strictEqual(cappedError.inNeedsYou, false);
-          assert.include(cappedError.message, "capping-Owner approval request");
+          assert.include(cappedError.message, "Stakeholder Owner approval request");
           assert.notInclude(cappedError.message, "Needs You");
           assert.deepStrictEqual(yield* queues.listNeedsYou({ status: "open" }), []);
           assert.strictEqual((yield* queues.getSnapshot()).counts.openNeedsYou, 0);

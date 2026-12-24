@@ -351,21 +351,21 @@ const governanceTool = {
 const GovernanceMergeAuthorizeTool = Tool.make("deva_governance_merge_authorize", {
   ...governanceTool,
   description:
-    "Ask the governance gate whether this thread may merge a pull request at one head SHA. The server reads the base branch itself. A main merge runs the anti-gaming gate. An Orch merge may open an approval for capping Owners.",
+    "Check Merge rules for a pull request at headSha. The server reads the base branch itself. A main merge runs all merge checks. An Orch merge may open an approval for Stakeholder Owners.",
   parameters: Schema.Struct({
     prUrl: TrimmedNonEmptyString,
     headSha: TrimmedNonEmptyString,
   }),
   success: GovernanceMergeAuthorizeResult,
 })
-  .annotate(Tool.Title, "Authorize governed merge")
+  .annotate(Tool.Title, "Check merge rules")
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const GovernanceMergeExecuteTool = Tool.make("deva_governance_merge_execute", {
   ...governanceTool,
   description:
-    "Merge a pull request pinned to `headSha` after the governance gate allows it. Pass `approvalId` once a capping Owner approved the merge. If the user must approve, the gate adds the Needs You card. Add no card yourself.",
+    "Merge a pull request pinned to `headSha` when Merge rules allow it. Pass `approvalId` once Stakeholder Owners approve. If the user must decide, Deva Code adds the Needs You card. Add no card yourself.",
   parameters: Schema.Struct({
     prUrl: TrimmedNonEmptyString,
     headSha: TrimmedNonEmptyString,
@@ -373,7 +373,7 @@ const GovernanceMergeExecuteTool = Tool.make("deva_governance_merge_execute", {
   }),
   success: GovernanceMergeExecuteResult,
 })
-  .annotate(Tool.Title, "Execute governed merge")
+  .annotate(Tool.Title, "Merge through merge rules")
   .annotate(Tool.Destructive, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 

@@ -1,4 +1,8 @@
-import { GovernanceOperationError, SourceControlProviderKind } from "@deva/contracts";
+import {
+  GovernanceOperationError,
+  type MergeBlockCauseCode,
+  SourceControlProviderKind,
+} from "@deva/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -385,8 +389,17 @@ const jsonLines = <S extends Schema.Top & { readonly DecodingServices: never }>(
   return rows;
 };
 
-const forgeError = (operation: string, detail: string, token?: string) =>
-  new GovernanceOperationError({ operation, detail: sanitizeGovernanceDetail(detail, token) });
+const forgeError = (
+  operation: string,
+  detail: string,
+  token?: string,
+  causeCode?: MergeBlockCauseCode,
+) =>
+  new GovernanceOperationError({
+    operation,
+    detail: sanitizeGovernanceDetail(detail, token),
+    ...(causeCode === undefined ? {} : { causeCode }),
+  });
 
 const GH_TIMEOUT_SECONDS = 60;
 const timeoutDetail = `The GitHub CLI timed out after ${GH_TIMEOUT_SECONDS} seconds.`;
@@ -407,7 +420,11 @@ const makeGitHubCli = Effect.gen(function* () {
     const credentials = driver?.serverCliCredentials
       ? yield* driver
           .serverCliCredentials("github.com", repository)
-          .pipe(Effect.mapError((error) => forgeError(operation, error.detail)))
+          .pipe(
+            Effect.mapError((error) =>
+              forgeError(operation, error.detail, undefined, "github_auth_failed"),
+            ),
+          )
       : null;
     const token = credentials?.env.GH_TOKEN;
     const env = {
@@ -431,19 +448,31 @@ const makeGitHubCli = Effect.gen(function* () {
               : error._tag === "ProcessSpawnError"
                 ? "Could not start the GitHub CLI. Check that gh is installed on the server."
                 : "Could not read the GitHub CLI response.",
+            undefined,
+            error._tag === "ProcessTimeoutError"
+              ? "github_timeout"
+              : error._tag === "ProcessSpawnError"
+                ? "github_cli_missing"
+                : "github_invalid_response",
           ),
         ),
       );
-    if (output.timedOut) return yield* forgeError(operation, timeoutDetail);
+    if (output.timedOut) {
+      return yield* forgeError(operation, timeoutDetail, undefined, "github_timeout");
+    }
 
     const failure = (fallback = `gh exited with code ${output.code}.`) => {
       const parsed = parseGhFailure(output.stdout, output.stderr);
       const status = parsed.status;
       const message = parsed.message || output.stderr.trim().split(/\r?\n/, 1)[0] || fallback;
       let hint = "";
-      // Another account cannot lift a plan limit, so that 403 gets no account advice.
+      const rateLimited =
+        status === "429" || (status === "403" && /rate limit/i.test(parsed.message ?? ""));
+      // Another account cannot lift a plan limit or rate limit, so neither gets account advice.
       const accountProblem =
-        (status === "401" || status === "403" || output.code === 4) && !isPlanLimitFailure(parsed);
+        !rateLimited &&
+        (status === "401" || status === "403" || output.code === 4) &&
+        !isPlanLimitFailure(parsed);
       if (accountProblem) {
         const owner = repository.split("/")[0];
         hint =
@@ -452,7 +481,16 @@ const makeGitHubCli = Effect.gen(function* () {
       }
       const detail = `${status ? `HTTP ${status} ` : ""}${message}`;
       const summary = sanitizeGovernanceDetail(detail, env.GH_TOKEN).slice(0, 300);
-      return forgeError(operation, `${summary} ${hint}`, env.GH_TOKEN);
+      const isMergeRefusal =
+        operation === "forge.merge" && status !== undefined && /^4(?!29)\d\d$/.test(status);
+      const causeCode: MergeBlockCauseCode = rateLimited
+        ? "github_rate_limited"
+        : accountProblem
+          ? "github_auth_failed"
+          : isMergeRefusal
+            ? "github_merge_refused"
+            : "github_request_failed";
+      return forgeError(operation, `${summary} ${hint}`, env.GH_TOKEN, causeCode);
     };
     return { ...output, failure };
   });
@@ -471,7 +509,14 @@ const makeGitHubCli = Effect.gen(function* () {
     <S extends Schema.Top & { readonly DecodingServices: never }>(operation: string, schema: S) =>
     (text: string) =>
       Schema.decodeEffect(Schema.fromJsonString(schema))(text).pipe(
-        Effect.mapError(() => forgeError(operation, "GitHub returned an invalid JSON response.")),
+        Effect.mapError(() =>
+          forgeError(
+            operation,
+            "GitHub returned an invalid JSON response.",
+            undefined,
+            "github_invalid_response",
+          ),
+        ),
       );
 
   const decodeLines =
@@ -479,7 +524,14 @@ const makeGitHubCli = Effect.gen(function* () {
     (text: string) => {
       const rows = jsonLines(schema, text);
       return rows === undefined
-        ? Effect.fail(forgeError(operation, "GitHub returned invalid JSON lines."))
+        ? Effect.fail(
+            forgeError(
+              operation,
+              "GitHub returned invalid JSON lines.",
+              undefined,
+              "github_invalid_response",
+            ),
+          )
         : Effect.succeed(rows);
     };
 
@@ -487,7 +539,12 @@ const makeGitHubCli = Effect.gen(function* () {
     const located = parseGitHubPullRequestUrl(prUrl);
     return located === undefined
       ? Effect.fail(
-          forgeError(operation, "The governance gate supports only github.com pull request URLs."),
+          forgeError(
+            operation,
+            "Merge rules support only github.com pull request URLs.",
+            undefined,
+            "unsupported_pr_url",
+          ),
         )
       : Effect.succeed(located);
   };

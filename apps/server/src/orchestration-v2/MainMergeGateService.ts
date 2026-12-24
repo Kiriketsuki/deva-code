@@ -8,6 +8,7 @@ import {
   type MainMergeInvariant,
   type MainMergeInvariantResult,
   MAIN_MERGE_INVARIANTS,
+  type MergeBlockCause,
   type ThreadId,
 } from "@deva/contracts";
 import * as Context from "effect/Context";
@@ -19,7 +20,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerSettings from "../serverSettings.ts";
 import { GateReviewRunner, type ModelFamily, modelFamilyOf } from "./GateReviewRunner.ts";
-import { sanitizeGovernanceDetail } from "./governanceDetail.ts";
 import {
   GovernanceForgeGateway,
   type GovernanceChangedFile,
@@ -38,6 +38,12 @@ import {
   type GateInvariantResult,
   packageScriptsChanged,
 } from "./MainMergeGateInvariants.ts";
+import {
+  formatForgeFailure,
+  formatReviewErrorCause,
+  renderMergeBlockCause,
+  type RenderedMergeBlockCause,
+} from "./mergeBlockCauses.ts";
 
 export interface MainMergeGateInput {
   readonly ownerThreadId: ThreadId;
@@ -50,6 +56,7 @@ export interface MainMergeGateInput {
 export interface MainMergeGateResult {
   readonly passed: boolean;
   readonly reasons: ReadonlyArray<string>;
+  readonly causes: ReadonlyArray<MergeBlockCause>;
   readonly invariantResults: ReadonlyArray<MainMergeInvariantResult>;
   readonly diffHash: string | null;
   /**
@@ -89,46 +96,52 @@ export class MainMergeGateService extends Context.Service<
 
 const encodeFindings = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 
-const failAll = (reason: string): ReadonlyArray<MainMergeInvariantResult> =>
-  MAIN_MERGE_INVARIANTS.map((invariant) => ({ invariant, passed: false, reason }));
-
-/** A 4xx answer other than a rate limit does not change on a retry. */
-const PERMANENT_FORGE_FAILURE = /\bHTTP 4(?!29)\d\d\b/;
-
-const describe = (error: GovernanceOperationError, message?: string) => {
-  const detail = error.detail ? sanitizeGovernanceDetail(error.detail) : "";
-  const base =
-    message ??
-    (error.operation.includes("Review")
-      ? "The independent review could not finish."
-      : PERMANENT_FORGE_FAILURE.test(detail)
-        ? "Could not verify the merge requirements."
-        : "Could not verify the merge requirements. Try again.");
-  return detail ? `${base} ${detail}` : base;
-};
+const failAll = (rendered: RenderedMergeBlockCause): ReadonlyArray<MainMergeInvariantResult> =>
+  MAIN_MERGE_INVARIANTS.map((invariant) => ({
+    invariant,
+    passed: false,
+    reason: rendered.reason,
+    cause: rendered.cause,
+  }));
 
 const skipped = (
   invariant: MainMergeInvariant,
-  reason = "This policy does not require this check.",
+  reason = "This merge rule does not require this check.",
 ): MainMergeInvariantResult => ({ invariant, passed: true, reason });
 
-const failed = (invariant: MainMergeInvariant, reason: string): MainMergeInvariantResult => ({
+const failed = (
+  invariant: MainMergeInvariant,
+  rendered: RenderedMergeBlockCause,
+): MainMergeInvariantResult => ({
   invariant,
   passed: false,
-  reason,
+  reason: rendered.reason,
+  cause: rendered.cause,
 });
 
-const SKIPPED_REVIEW_REASON = "The review did not run because another check failed.";
+const singleCauseFailure = (rendered: RenderedMergeBlockCause): MainMergeGateResult => ({
+  passed: false,
+  reasons: [rendered.reason],
+  causes: [rendered.cause],
+  invariantResults: failAll(rendered),
+  diffHash: null,
+  notReadyReasons: [],
+});
 
 /**
- * Policy wins. The refusal is not ready only when every failure waits on GitHub. The skipped
- * review counts as not ready only when every other failure is not ready.
+ * Policy wins. The refusal is not ready only when every primary failure waits on GitHub.
+ * A skipped review stays in `invariantResults` and leaves `reasons` and `causes`.
  */
-const notReadyReasonsOf = (results: ReadonlyArray<GateInvariantResult>) => {
+const summarizeFailures = (results: ReadonlyArray<GateInvariantResult>) => {
   const failures = results.filter((result) => !result.passed);
-  const others = failures.filter((result) => result.reason !== SKIPPED_REVIEW_REASON);
-  const waits = others.length > 0 && others.every((result) => result.notReady === true);
-  return waits ? failures.map((result) => result.reason) : [];
+  const primary = failures.filter(
+    (result) => result.cause?.code !== "review_skipped_other_failure",
+  );
+  const shown = primary.length > 0 ? primary : failures;
+  const reasons = shown.map((result) => result.reason);
+  const causes = shown.flatMap((result) => (result.cause ? [result.cause] : []));
+  const waits = primary.length > 0 && primary.every((result) => result.notReady === true);
+  return { reasons, causes, notReadyReasons: waits ? reasons : [] };
 };
 
 const make = Effect.gen(function* () {
@@ -214,7 +227,7 @@ const make = Effect.gen(function* () {
       if (autonomous && protection.status === "unknown") {
         return failed(
           "first_run_green_checks",
-          `GitHub did not say whether ${pr.baseRef} is protected, so the gate cannot read its required checks. A person must approve this merge.`,
+          renderMergeBlockCause("branch_protection_unknown", { baseRef: pr.baseRef }),
         );
       }
       // Standard and Strict trust only checks that branch protection requires.
@@ -222,7 +235,7 @@ const make = Effect.gen(function* () {
       if (!autonomous && planLimited) {
         return failed(
           "first_run_green_checks",
-          `${PLAN_LIMIT_NOTE} GitHub names no required checks, and the ${grant.preset} policy needs them. A person must approve this merge.`,
+          renderMergeBlockCause("github_plan_limit", { preset: grant.preset }),
         );
       }
       const checks = yield* forge.listChecks(pr);
@@ -242,7 +255,23 @@ const make = Effect.gen(function* () {
         allowedAppIds: grant.allowedCheckAppIds,
       });
     },
-    Effect.catch((error) => Effect.succeed(failed("first_run_green_checks", describe(error)))),
+    Effect.catch((error) =>
+      Effect.succeed(
+        failed(
+          "first_run_green_checks",
+          formatForgeFailure(
+            "checks_unreadable",
+            {
+              kind: "read",
+              fact: error.operation.includes("BranchProtection")
+                ? "branch protection"
+                : "CI checks",
+            },
+            error,
+          ),
+        ),
+      ),
+    ),
   );
 
   const pathsInvariant = (
@@ -261,7 +290,18 @@ const make = Effect.gen(function* () {
           changedScriptFiles: scripts,
         }),
       ),
-      Effect.catch((error) => Effect.succeed(failed("protected_paths_untouched", describe(error)))),
+      Effect.catch((error) =>
+        Effect.succeed(
+          failed(
+            "protected_paths_untouched",
+            formatForgeFailure(
+              "package_scripts_unreadable",
+              { kind: "read", fact: "package.json" },
+              error,
+            ),
+          ),
+        ),
+      ),
     );
 
   const ratchetInvariant = Effect.fn("MainMergeGateService.ratchetInvariant")(
@@ -298,7 +338,18 @@ const make = Effect.gen(function* () {
         requireTestsForNonDoc: grant.requireTestsForNonDoc,
       });
     },
-    Effect.catch((error) => Effect.succeed(failed("monotonic_test_ratchet", describe(error)))),
+    Effect.catch((error) =>
+      Effect.succeed(
+        failed(
+          "monotonic_test_ratchet",
+          formatForgeFailure(
+            "test_metrics_unreadable",
+            { kind: "read", fact: "CI test metrics" },
+            error,
+          ),
+        ),
+      ),
+    ),
   );
 
   const hygieneInvariant = (input: MainMergeGateInput, grant: MainMergeGrant) =>
@@ -316,7 +367,9 @@ const make = Effect.gen(function* () {
           maxAutoMergesPerDay: grant.maxAutoMergesPerDay,
         }),
       ),
-      Effect.catch((error) => Effect.succeed(failed("pr_hygiene", describe(error)))),
+      Effect.orElseSucceed(() =>
+        failed("pr_hygiene", renderMergeBlockCause("daily_usage_unreadable")),
+      ),
     );
 
   const readReviews = (pr: GovernancePullRequest) =>
@@ -343,10 +396,7 @@ const make = Effect.gen(function* () {
       const reviews = yield* readReviews(pr);
       // The key is (repository, head), so a NO GO also locks any other PR URL for that head.
       if (reviews.some((review) => review.verdict !== "GO")) {
-        return failed(
-          "independent_gate_review",
-          `A reviewer rejected this commit. Push a new commit for another review.`,
-        );
+        return failed("independent_gate_review", renderMergeBlockCause("review_commit_locked"));
       }
       const reusable = reviews.find(
         (review) =>
@@ -395,7 +445,9 @@ const make = Effect.gen(function* () {
       }
       return outcome.result;
     },
-    Effect.catch((error) => Effect.succeed(failed("independent_gate_review", describe(error)))),
+    Effect.catch((error) =>
+      Effect.succeed(failed("independent_gate_review", formatReviewErrorCause(error))),
+    ),
   );
 
   const evaluate: MainMergeGateService["Service"]["evaluate"] = Effect.fn(
@@ -403,36 +455,15 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     const current = yield* settings.getSettings.pipe(Effect.option);
     if (current._tag === "None") {
-      const reason = "The gate cannot read settings, so it denies the merge.";
-      return {
-        passed: false,
-        reasons: [reason],
-        invariantResults: failAll(reason),
-        diffHash: null,
-        notReadyReasons: [],
-      };
+      return singleCauseFailure(renderMergeBlockCause("settings_unreadable"));
     }
-    // The kill switch pauses merges first. It leaves every grant as it is.
+    // Pause main merges stops merges first. It leaves every saved rule as it is.
     if (current.value.governanceMainAutoMergePaused) {
-      const reason = "The global kill switch pauses every automatic main merge.";
-      return {
-        passed: false,
-        reasons: [reason],
-        invariantResults: failAll(reason),
-        diffHash: null,
-        notReadyReasons: [],
-      };
+      return singleCauseFailure(renderMergeBlockCause("main_merges_paused"));
     }
     const grant = input.grant;
     if (grant === null || grant.preset === "human_only") {
-      const reason = "The Owner needs human approval to merge into the main branch.";
-      return {
-        passed: false,
-        reasons: [reason],
-        invariantResults: failAll(reason),
-        diffHash: null,
-        notReadyReasons: [],
-      };
+      return singleCauseFailure(renderMergeBlockCause("human_only_rule"));
     }
     const auto = grant.preset === "autonomous";
     const reviewNeeded =
@@ -443,17 +474,13 @@ const make = Effect.gen(function* () {
       needFiles ? forge.listChangedFiles(input.pr) : Effect.succeed([]),
     );
     if (files._tag === "Failure") {
-      const reason = describe(
-        files.failure,
-        "The gate cannot read the changed files, so it denies the merge.",
+      return singleCauseFailure(
+        formatForgeFailure(
+          "changed_files_unreadable",
+          { kind: "read", fact: "the changed files" },
+          files.failure,
+        ),
       );
-      return {
-        passed: false,
-        reasons: [reason],
-        invariantResults: failAll(reason),
-        diffHash: null,
-        notReadyReasons: [],
-      };
     }
     const diffHash = computeDiffHash(files.success);
     const [checks, paths, ratchet, hygiene] = yield* Effect.all(
@@ -485,7 +512,7 @@ const make = Effect.gen(function* () {
         )
       : checks.passed && paths.passed && ratchet.passed && hygiene.passed
         ? yield* reviewInvariant(input, files.success, diffHash)
-        : failed("independent_gate_review", SKIPPED_REVIEW_REASON);
+        : failed("independent_gate_review", renderMergeBlockCause("review_skipped_other_failure"));
     const classified: ReadonlyArray<GateInvariantResult> = [
       checks,
       paths,
@@ -493,14 +520,15 @@ const make = Effect.gen(function* () {
       review,
       hygiene,
     ];
-    const reasons = classified.filter((result) => !result.passed).map((r) => r.reason);
+    const { reasons, causes, notReadyReasons } = summarizeFailures(classified);
     return {
-      passed: reasons.length === 0,
+      passed: classified.every((result) => result.passed),
       reasons,
+      causes,
       // The class marker is internal. The wire result keeps the contract shape.
       invariantResults: classified.map(({ notReady: _notReady, ...result }) => result),
       diffHash: needFiles ? diffHash : null,
-      notReadyReasons: notReadyReasonsOf(classified),
+      notReadyReasons,
     };
   });
 

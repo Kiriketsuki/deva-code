@@ -579,7 +579,8 @@ describe("main merges", () => {
         yield* governance.setKillSwitch(USER, { paused: true, reason: "incident" });
         const paused = yield* governance.authorizeMerge(agent(OWNER), input);
         assert.strictEqual(paused.decision, "denied");
-        assert.match(paused.reasons.join(" "), /kill switch/);
+        assert.match(paused.reasons.join(" "), /Pause main merges is on/);
+        assert.strictEqual(paused.causes?.[0]?.code, "main_merges_paused");
         assert.strictEqual((yield* constitutions.get(OWNER)).mainMergeGrant?.preset, "standard");
         yield* governance.setKillSwitch(USER, { paused: false });
         assert.strictEqual(
@@ -652,7 +653,7 @@ describe("human main merge approval", () => {
         for (let i = 0; i < 2; i++) {
           const error = yield* Effect.flip(service.executeMerge(agent(OWNER), input));
           assert.strictEqual(error._tag, "GovernanceApprovalRequiredError");
-          assert.match(error.message, /one-click/);
+          assert.match(error.message, /Opened an approval request in Needs You/);
         }
         const approvals = yield* service.listApprovals({ threadId: OWNER, status: "pending" });
         assert.strictEqual(approvals.length, 1);
@@ -728,7 +729,7 @@ describe("human main merge approval", () => {
       );
       yield* service.setKillSwitch(USER, { paused: true });
       const paused = yield* Effect.flip(service.executeMerge(agent(OWNER), input));
-      assert.match(paused.message, /kill switch/);
+      assert.match(paused.message, /Pause main merges is on/);
       assert.deepStrictEqual(forge.merges, []);
       yield* service.setKillSwitch(USER, { paused: false });
       assert.isTrue((yield* service.executeMerge(agent(OWNER), input)).merged);

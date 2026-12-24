@@ -326,12 +326,17 @@ it("maps a not-ready merge to a retryable code that names the reason", () => {
     new GovernanceMergeNotReadyError({
       threadId: ThreadId.make("thread-owner"),
       prUrl: "https://github.com/acme/widgets/pull/7",
-      reasons: ["GitHub does not mark this PR ready to merge (unknown)."],
+      reasons: [
+        "GitHub still computes whether this pull request can merge cleanly. Wait a few seconds, then try the merge again.",
+      ],
+      causes: [{ code: "pr_mergeability_unknown", kind: "wait" }],
     }),
   );
   expect(failure.code).toBe("not_ready");
-  expect(failure.message).toContain("(unknown)");
-  expect(failure.message).toContain("Retry the merge later.");
+  expect(failure.message).toContain(
+    "GitHub still computes whether this pull request can merge cleanly.",
+  );
+  expect(failure.message).toContain("Wait a few seconds, then try the merge again.");
 });
 
 it("bounds public command rejections and redacts internal dispatch causes", () => {
