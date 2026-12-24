@@ -45,6 +45,8 @@ export function Button(props: ButtonProps) {
           : tone === "text"
             ? colors["--color-primary-text"]
             : colors["--color-secondary-foreground"];
+  const disabled = Boolean(props.disabled || props.loading);
+  const keepActiveAppearance = Boolean(props.loading && props.busyAppearance === "active");
   return (
     <View
       accessible
@@ -52,16 +54,22 @@ export function Button(props: ButtonProps) {
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       accessibilityHint={props.accessibilityHint}
       accessibilityState={{
-        disabled: Boolean(props.disabled || props.loading),
+        disabled,
         busy: Boolean(props.loading),
       }}
       accessibilityActions={[{ name: "activate" }]}
+      onTouchStart={() => {
+        if (!disabled) props.onPressIn?.();
+      }}
       onAccessibilityAction={() => {
-        if (!props.disabled && !props.loading) props.onPress();
+        if (!disabled) {
+          props.onPressCancel?.();
+          props.onPress();
+        }
       }}
       style={[
         props.fullWidth ? { width: "100%" } : { alignSelf: "flex-start" },
-        props.disabled && { opacity: 0.5 },
+        props.disabled && !keepActiveAppearance && { opacity: 0.5 },
       ]}
     >
       <View importantForAccessibility="no-hide-descendants">
@@ -71,8 +79,9 @@ export function Button(props: ButtonProps) {
           style={props.fullWidth ? { width: "100%" } : { alignSelf: "flex-start" }}
         >
           <Component
-            enabled={!props.disabled && !props.loading}
+            enabled={!disabled}
             onClick={props.onPress}
+            contentPadding={props.size === "large" ? { top: 10, bottom: 10 } : undefined}
             modifiers={[
               defaultMinSize({ minHeight: 48 }),
               ...(props.fullWidth ? [fillMaxWidth()] : []),
@@ -80,8 +89,12 @@ export function Button(props: ButtonProps) {
             colors={{
               containerColor,
               contentColor,
-              disabledContainerColor: colors["--color-subtle-strong"],
-              disabledContentColor: colors["--color-foreground-muted"],
+              disabledContainerColor: keepActiveAppearance
+                ? containerColor
+                : colors["--color-subtle-strong"],
+              disabledContentColor: keepActiveAppearance
+                ? contentColor
+                : colors["--color-foreground-muted"],
             }}
           >
             <Row verticalAlignment="center">
@@ -89,7 +102,7 @@ export function Button(props: ButtonProps) {
                 <>
                   <LoadingIndicator
                     modifiers={[size(mediumIconSize, mediumIconSize)]}
-                    color={colors["--color-foreground-muted"]}
+                    color={keepActiveAppearance ? contentColor : colors["--color-foreground-muted"]}
                   />
                   <Box modifiers={[size(8 * scale, 1)]} />
                 </>
@@ -109,7 +122,15 @@ export function Button(props: ButtonProps) {
                   <Box modifiers={[size(8 * scale, 1)]} />
                 </>
               ) : null}
-              <Text style={{ ...typography, fontWeight: "500" }}>{props.label}</Text>
+              <Text
+                style={{
+                  ...typography,
+                  fontWeight: "500",
+                  ...(props.size === "large" ? { textAlign: "center" } : {}),
+                }}
+              >
+                {props.label}
+              </Text>
             </Row>
           </Component>
         </NativeThemeHost>

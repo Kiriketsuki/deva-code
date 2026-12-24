@@ -259,6 +259,10 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     cardGuard.beginPress(now, layoutGuard?.isBlocked(now) ?? false);
   };
 
+  const cancelActionPress = () => {
+    cardGuard.cancelPress();
+  };
+
   const allowActionPress = () => {
     const now = nowForMergeGuard();
     return cardGuard.allowPressAction(now, layoutGuard?.isBlocked(now) ?? false);
@@ -559,6 +563,8 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
               aria-label={primaryA11yLabel}
               disabled={primaryDisabled}
               onPointerDown={beginActionPress}
+              onPointerCancel={cancelActionPress}
+              onBlur={cancelActionPress}
               onKeyDown={handleActionKeyDown}
               onClick={() => void runDecision("approve")}
             >
@@ -584,6 +590,8 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
                 variant="outline"
                 disabled={model.switchAutonomousDisabled}
                 onPointerDown={beginActionPress}
+                onPointerCancel={cancelActionPress}
+                onBlur={cancelActionPress}
                 onKeyDown={handleActionKeyDown}
                 onClick={() => void runSwitchAutonomous()}
               >
@@ -609,6 +617,8 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
                 aria-label={declineA11yLabel}
                 disabled={declineDisabled}
                 onPointerDown={beginActionPress}
+                onPointerCancel={cancelActionPress}
+                onBlur={cancelActionPress}
                 onKeyDown={handleActionKeyDown}
                 onClick={() => void runDecision("decline")}
               >

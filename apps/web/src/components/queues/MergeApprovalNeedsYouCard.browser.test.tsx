@@ -1293,4 +1293,109 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
       .not.toBeInTheDocument();
     expect(resolveNeedsYouCalls).toHaveLength(1);
   });
+
+  it("checks includeResolved in chat on a closed refusal so a PR merged on another device never shows Not merged (R2-2)", async () => {
+    using _clock = useAutoGuardClock();
+    const envId = EnvironmentId.make("env-web-chat-r2-2");
+    const threadId = ThreadId.make("thread-web-chat-r2-2");
+    const openItem = makeMergeItem(threadId, {
+      mergeApproval: { approvalId: "appr-chat-r2-2", prNumber: NonNegativeInt.make(455) },
+    });
+    const mergedElsewhere: CoordinatorNeedsYouItem = {
+      ...openItem,
+      status: "resolved",
+      chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID,
+      humanNote: "Merged at abc1234.",
+      updatedAt: IsoDateTime.make("2026-12-24T10:05:00.000Z"),
+    };
+    const openSnapAtom = Atom.make<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>>(
+      AsyncResult.success(makeSnapshot(threadId, 1, [openItem])),
+    ).pipe(Atom.keepAlive);
+    const resolvedSnapAtom = Atom.make<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>>(
+      AsyncResult.initial(),
+    ).pipe(Atom.keepAlive);
+    let requestedIncludeResolved = false;
+
+    const fakeQueues = {
+      globalSnapshotAtom: () => openSnapAtom,
+      threadSnapshotAtom: (
+        _env: EnvironmentId,
+        _tid: ThreadId,
+        options?: { readonly includeResolved?: boolean },
+      ) => {
+        if (options?.includeResolved) {
+          requestedIncludeResolved = true;
+          return resolvedSnapAtom;
+        }
+        return openSnapAtom;
+      },
+      resolveNeedsYou: {
+        permissionAtom: () => Atom.make(true),
+        run: () =>
+          Effect.fail(
+            new CoordinatorQueueConflictError({
+              entity: "needs_you",
+              id: openItem.id,
+              reason: "already resolved",
+            }),
+          ),
+      },
+    } as unknown as Parameters<typeof GovernancePendingMergeCard>[0]["queues"];
+
+    const fakeGovernance = {
+      listApprovals: {
+        permissionAtom: () => Atom.make(false),
+        run: () => Effect.succeed({ approvals: [] }),
+      },
+      decideApproval: { permissionAtom: () => Atom.make(true), run: () => Effect.void },
+      executeMerge: { permissionAtom: () => Atom.make(true), run: () => Effect.void },
+      approvalEvents: () => Atom.make(AsyncResult.initial()),
+    } as unknown as NonNullable<Parameters<typeof GovernancePendingMergeCard>[0]["governance"]>;
+    const fakeConstitution = {
+      get: { run: () => Effect.succeed({ constitution: null }) },
+      update: { permissionAtom: () => Atom.make(true), run: () => Effect.void },
+      cachedAtom: () => Atom.make(null),
+    } as unknown as NonNullable<Parameters<typeof GovernancePendingMergeCard>[0]["constitution"]>;
+
+    using harness = createPanelTestHarness({ environmentId: envId, threadId });
+    const runtimeWithFakeQueues = {
+      ...harness.runtimeValue,
+      environment: fakeQueues as typeof harness.runtimeValue.environment,
+    };
+    await using screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={runtimeWithFakeQueues}>
+          <ToastProvider timeout={0}>
+            <GovernancePendingMergeCard
+              environmentId={envId}
+              threadId={threadId}
+              threadRole="orch"
+              governance={fakeGovernance}
+              constitution={fakeConstitution}
+            />
+          </ToastProvider>
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+
+    await expect.element(screen.getByText("Merge #455 into main, shop-app")).toBeVisible();
+    // Tap while the card is open; server refuses "already resolved", then the open snapshot removes it.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Approve and merge #455 into main, shop-app" }),
+    );
+    harness.registry.set(openSnapAtom, AsyncResult.success(makeSnapshot(threadId, 2, [])));
+    await vi.waitFor(() => {
+      expect(requestedIncludeResolved).toBe(true);
+    });
+
+    // Resolved snapshot arrives showing PR was merged on another device -> no "Not merged: already resolved" notice.
+    harness.registry.set(
+      resolvedSnapAtom,
+      AsyncResult.success(makeSnapshot(threadId, 2, [mergedElsewhere])),
+    );
+    await expect.element(screen.getByText(/Not merged:/)).not.toBeInTheDocument();
+    await expect
+      .element(screen.getByText("Merge #455 into main, shop-app"))
+      .not.toBeInTheDocument();
+  });
 });

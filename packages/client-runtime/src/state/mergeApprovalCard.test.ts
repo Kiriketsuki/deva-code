@@ -1324,8 +1324,77 @@ describe("shared in-flight lock, connection loss, and notices", () => {
       expect(guard.beginPress(now, true)).toBe(false);
       now += 600;
       expect(guard.allowPressAction(now, false)).toBe(false);
+
+      // R2-4: cancelled blocked press does not eat the next screen-reader activation (via cancelPress or after expiry).
+      guard.bump(now);
+      now += 100;
+      expect(guard.beginPress(now)).toBe(false);
+      guard.cancelPress();
+      now += MERGE_ACTION_SETTLE_MS;
+      expect(guard.allowPressAction(now)).toBe(true);
+
+      guard.bump(now);
+      now += 100;
+      expect(guard.beginPress(now)).toBe(false);
+      // No cancelPress received (e.g. finger dragged off native button); expiry clears stale blocked start.
+      now += MERGE_ACTION_SETTLE_MS * 2;
+      expect(guard.allowPressAction(now)).toBe(true);
     } finally {
       restore();
     }
+  });
+
+  it("ignores snapshots of another thread when deciding whether a refused merge item is still open (R2-1)", async () => {
+    const registry = AtomRegistry.make();
+    using _dispose = { [Symbol.dispose]: () => registry.dispose() };
+    const threadA = ThreadId.make("thread-r2-a");
+    const threadB = ThreadId.make("thread-r2-b");
+    const itemA = makeMergeItem({
+      id: "merge-approval:appr-r2-a",
+      threadId: threadA,
+      mergeApproval: { approvalId: "appr-r2-a" },
+    }) as MergeApprovalNeedsYouItem;
+    const itemB = makeMergeItem({
+      id: "merge-approval:appr-r2-b",
+      threadId: threadB,
+      mergeApproval: { approvalId: "appr-r2-b" },
+    }) as MergeApprovalNeedsYouItem;
+    const snapThreadBOpen = makeSnapshot(10, [itemB]);
+    const snapThreadA = makeSnapshot(11, [itemA]);
+
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapThreadBOpen, { threadId: threadB });
+
+    const gate = Promise.withResolvers<void>();
+    const pending = executeMergeApprovalDecision({
+      registry,
+      environmentId: ENV_A,
+      item: itemB,
+      action: "approve",
+      resolveNeedsYou: async () => {
+        await gate.promise;
+        return AsyncResult.failure(
+          Cause.fail(
+            new CoordinatorQueueConflictError({
+              entity: "needs_you",
+              id: itemB.id,
+              reason: "Pause main merges is on.",
+            }),
+          ),
+        );
+      },
+      getCurrentSnapshots: () => [snapThreadBOpen],
+      formatError: () => "fallback",
+      trackClosedNotice: true,
+    });
+
+    // While thread B's merge is in flight, thread A's chat snapshot arrives last without itemB.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapThreadA, { threadId: threadA });
+    gate.resolve();
+    const outcome = await pending;
+
+    expect(outcome).toEqual({ kind: "refused_open", cause: "Pause main merges is on." });
+    const keyB = mergeApprovalLockKey(ENV_A, "appr-r2-b");
+    expect(registry.get(mergeApprovalClosedNoticesAtom).has(keyB)).toBe(false);
+    expect(registry.get(mergeApprovalOutcomesAtom).get(keyB)?.pendingSnapshots).not.toBeNull();
   });
 });

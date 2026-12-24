@@ -27,6 +27,7 @@ import {
 } from "@deva/client-runtime/state/thread-governance";
 import {
   IsoDateTime,
+  type CoordinatorQueueSnapshot,
   type EnvironmentId,
   type GovernanceMergeApproval,
   type GovernanceRoleId,
@@ -49,6 +50,9 @@ import { threadConstitutionEnvironment } from "~/state/threadConstitution";
 import { threadGovernanceEnvironment } from "~/state/threadGovernance";
 
 const EMPTY_APPROVALS_ATOM = Atom.make<ReadonlyArray<GovernanceMergeApproval>>([]);
+const NO_RESOLVED_SNAPSHOT_ATOM = Atom.make<
+  AsyncResult.AsyncResult<CoordinatorQueueSnapshot, unknown>
+>(AsyncResult.initial());
 
 async function runLegacyMergeAction(
   registry: AtomRegistry.AtomRegistry,
@@ -267,10 +271,44 @@ export function GovernancePendingMergeCard({
       !openApprovalIds.has(entry.item.mergeApproval.approvalId),
   );
 
+  // When a refusal closes a chat card, check resolved items so a PR merged on another device never shows "Not merged".
+  const hasThreadNotices = threadNotices.length > 0;
+  const resolvedSnapshotResult = useAtomValue(
+    hasThreadNotices
+      ? queues.threadSnapshotAtom(environmentId, threadId, { includeResolved: true })
+      : NO_RESOLVED_SNAPSHOT_ATOM,
+  );
+  const resolvedSnapshot =
+    hasThreadNotices && AsyncResult.isSuccess(resolvedSnapshotResult)
+      ? resolvedSnapshotResult.value
+      : null;
+
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Syncs resolved lookup snapshot to clear closed notices for approvals merged elsewhere.
+  useEffect(() => {
+    if (resolvedSnapshot === null) return;
+    syncMergeApprovalsWithSnapshot(registry, environmentId, resolvedSnapshot, { threadId });
+  }, [registry, environmentId, threadId, resolvedSnapshot]);
+
+  const resolvedItemByKey = new Map<string, CoordinatorQueueSnapshot["needsYou"][number]>();
+  if (resolvedSnapshot !== null) {
+    for (const item of resolvedSnapshot.needsYou) {
+      if (item.threadId !== threadId || !hasCompleteMergeApproval(item) || item.status === "open") {
+        continue;
+      }
+      resolvedItemByKey.set(
+        mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId),
+        item,
+      );
+    }
+  }
+  const visibleThreadNotices = threadNotices.filter(
+    (entry) => !resolvedItemWinsOverRefusal(resolvedItemByKey.get(entry.key)),
+  );
+
   const cardKeysSignature = [
     ...openQueueItems.map((item) => `q:${item.mergeApproval.approvalId}`),
     ...legacyItems.map(({ approval }) => `l:${approval.id}`),
-    ...threadNotices.map((entry) => `n:${entry.key}`),
+    ...visibleThreadNotices.map((entry) => `n:${entry.key}`),
   ].join("\n");
 
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Updates the imperative tap-guard timer when the rendered merge card list changes.
@@ -281,7 +319,11 @@ export function GovernancePendingMergeCard({
   const showAutonomous =
     owner?.threadRole === "owner" && owner.mainMergeGrant?.preset !== "autonomous";
 
-  if (openQueueItems.length === 0 && legacyItems.length === 0 && threadNotices.length === 0) {
+  if (
+    openQueueItems.length === 0 &&
+    legacyItems.length === 0 &&
+    visibleThreadNotices.length === 0
+  ) {
     return null;
   }
 
@@ -364,7 +406,7 @@ export function GovernancePendingMergeCard({
             : {})}
         />
       ))}
-      {threadNotices.map((entry) => (
+      {visibleThreadNotices.map((entry) => (
         <MergeApprovalNeedsYouCard
           key={`notice:${entry.key}`}
           environmentId={environmentId}

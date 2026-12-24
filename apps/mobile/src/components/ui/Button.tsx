@@ -13,6 +13,7 @@ export interface ButtonProps {
   readonly leading?: ReactNode;
   readonly onPress: () => void;
   readonly onPressIn?: () => void;
+  readonly onPressCancel?: () => void;
   readonly disabled?: boolean;
   readonly accessibilityHint?: string;
   readonly loading?: boolean;
@@ -45,6 +46,7 @@ export function Button(props: ButtonProps) {
       disabled={disabled}
       onPress={props.onPress}
       onPressIn={props.onPressIn}
+      onTouchCancel={props.onPressCancel}
       className={cn(
         "flex-row items-center justify-center gap-2 rounded-full active:opacity-70",
         props.size === "compact"
