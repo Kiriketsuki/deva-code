@@ -220,39 +220,38 @@ interface View {
   readonly canEdit?: boolean;
   /** The home screen: no chat view and no drawer. */
   readonly home?: boolean;
+  /** A second drawer of the same thread. */
+  readonly twin?: "open" | "closed";
 }
 
 const noPermission = Atom.make(false);
 
 function app(server: Server, view: View = {}) {
   const { constitutionEnvironment, governanceEnvironment, registry } = server.env;
+  const drawer = (open: boolean) => (
+    <ThreadConstitutionDrawer
+      open={open}
+      onOpenChange={view.onOpenChange ?? (() => {})}
+      environmentId={view.environmentId ?? ENVIRONMENT_ID}
+      threadId={view.threadId ?? THREAD_ID}
+      constitutionEnvironment={
+        view.canEdit === false
+          ? {
+              ...constitutionEnvironment,
+              update: { ...constitutionEnvironment.update, permissionAtom: () => noPermission },
+            }
+          : constitutionEnvironment
+      }
+      governanceEnvironment={governanceEnvironment}
+      roleSettings={{}}
+    />
+  );
   return (
     <RegistryContext.Provider value={registry}>
       <ToastProvider timeout={0}>
         <button type="button">Opener</button>
-        {view.home ? (
-          <p>Home</p>
-        ) : (
-          <ThreadConstitutionDrawer
-            open={view.open ?? true}
-            onOpenChange={view.onOpenChange ?? (() => {})}
-            environmentId={view.environmentId ?? ENVIRONMENT_ID}
-            threadId={view.threadId ?? THREAD_ID}
-            constitutionEnvironment={
-              view.canEdit === false
-                ? {
-                    ...constitutionEnvironment,
-                    update: {
-                      ...constitutionEnvironment.update,
-                      permissionAtom: () => noPermission,
-                    },
-                  }
-                : constitutionEnvironment
-            }
-            governanceEnvironment={governanceEnvironment}
-            roleSettings={{}}
-          />
-        )}
+        {view.home ? <p>Home</p> : drawer(view.open ?? true)}
+        {view.home || view.twin === undefined ? null : drawer(view.twin === "open")}
       </ToastProvider>
     </RegistryContext.Provider>
   );
@@ -732,7 +731,9 @@ describe("a refused Save of the Constitution", () => {
     await server.writesSent(2);
     await showOther(screen, server);
     await show(screen, server);
-    await expectClean(SAVED_DOC);
+    await expect.element(instructions()).toHaveValue(EDIT);
+    await expect.element(text("Unsaved changes")).toBeVisible();
+    await expect.element(text(SAVE_FAILED)).not.toBeInTheDocument();
     await server.reply("saves", 1);
     await expect.element(page.getByText("rev 4")).toBeVisible();
     await expectClean(EDIT);
@@ -851,6 +852,276 @@ describe("a refused Save of the Constitution", () => {
     await showOther(screen, server);
     server.replyToSync("server error");
     await expect.poll(notices).toEqual([`Role prompt of “${TITLE}” not synced`]);
+  });
+});
+
+describe("overlapping Saves of one thread", () => {
+  const picker = () => page.getByRole("combobox", { name: "Role", exact: true });
+
+  async function pickReviewer() {
+    await picker().click();
+    await page.getByRole("option", { name: /Reviewer/ }).click();
+  }
+
+  /** Saves in a first visit, returns, changes the draft and saves again. Both replies are open. */
+  async function saveTwice(screen: Screen, server: Server, change: () => Promise<void>) {
+    await saveInstructions(server, EDIT);
+    await showOther(screen, server);
+    await show(screen, server);
+    await change();
+    // The second write waits in the queue of the thread until the first one has its reply.
+    await button("Save").click();
+    await expect.element(button("Saving…")).toBeVisible();
+  }
+
+  it("keeps the newer text and what the user types after both refusals", async () => {
+    using server = await createServer();
+    await using screen = await render(app(server));
+    await saveTwice(screen, server, () => instructions().fill(NEWER));
+    await server.reply("server error");
+    await server.reply("server error", 1);
+    await expect.poll(refusedTexts).toEqual([EDIT]);
+    await expect.element(instructions()).toBeEnabled();
+    await expect.element(instructions()).toHaveValue(NEWER);
+    await expect.element(text(SAVE_FAILED)).toBeVisible();
+
+    await showOther(screen, server);
+    await show(screen, server);
+    await expect.element(instructions()).toHaveValue(NEWER);
+    await expect.poll(refusedTexts).toEqual([EDIT]);
+
+    await instructions().fill("Typed after the refusals.");
+    await showOther(screen, server);
+    await show(screen, server);
+    await expect.element(instructions()).toHaveValue("Typed after the refusals.");
+    expect(refusedTexts()).toEqual([EDIT]);
+  });
+
+  it("keeps both edits in their fields and shows the reason of the newer Save", async () => {
+    using server = await createServer();
+    await using screen = await render(app(server));
+    await saveTwice(screen, server, () => button("Decide within limits").click());
+    await server.reply("server error");
+    await server.reply("interrupted", 1);
+    await expect.element(text(UNCONFIRMED)).toBeVisible();
+    await expect.element(text(SAVE_FAILED)).not.toBeInTheDocument();
+    for (const _visit of ["first", "second"]) {
+      await expect.element(instructions()).toHaveValue(EDIT);
+      await expect.element(button("Decide within limits")).toHaveAttribute("aria-pressed", "true");
+      await showOther(screen, server);
+      await show(screen, server);
+    }
+    await expect.element(text(UNCONFIRMED)).toBeVisible();
+    expect(refusedTexts()).toEqual([]);
+  });
+
+  it("closes the notice when a second Save of the same text succeeds", async () => {
+    using server = await createServer();
+    await using screen = await render(app(server));
+    await saveTwice(screen, server, () => instructions().fill(EDIT));
+    await showOther(screen, server);
+    await server.reply("server error");
+    await expect.poll(notices).toEqual([NOT_SAVED]);
+    await server.reply("saves", 1);
+    await expect.poll(notices).toEqual([]);
+    await show(screen, server);
+    await expectClean(EDIT);
+  });
+
+  it.each(["in the open drawer", "after a switch"] as const)(
+    "shows the saved state when the text is sent twice and the second Save meets a conflict %s",
+    async (place) => {
+      using server = await createServer();
+      await using screen = await render(app(server));
+      await refuseAfterSwitch(screen, server);
+      await show(screen, server);
+      await expect.element(instructions()).toHaveValue(EDIT);
+      await button("Save").click();
+      await server.writesSent(2);
+      await showOther(screen, server);
+      await show(screen, server);
+      await expect.element(text("Unsaved changes")).toBeVisible();
+      await button("Save").click();
+      await expect.element(button("Saving…")).toBeVisible();
+      if (place === "after a switch") await showOther(screen, server);
+
+      await server.reply("saves", 1);
+      await server.writesSent(3);
+      // Both Saves name revision 3, so the server refuses the second one.
+      expect(server.writes[2]).toEqual(server.writes[1]);
+      await server.reply("saves", 2);
+      await server.settle();
+      await show(screen, server);
+      await expect.element(page.getByText("rev 4")).toBeVisible();
+      await expect.element(instructions()).toBeEnabled();
+      await expectClean(EDIT);
+      await showOther(screen, server);
+      expect(notices()).toEqual([]);
+      await show(screen, server);
+      await expectClean(EDIT);
+    },
+  );
+
+  it("brings back only the part that the server does not hold", async () => {
+    using server = await createServer();
+    await using screen = await render(app(server));
+    await refuseAfterSwitch(screen, server);
+    await show(screen, server);
+    await button("Save").click();
+    await server.writesSent(2);
+    await showOther(screen, server);
+    await show(screen, server);
+    await button("Decide within limits").click();
+    await button("Save").click();
+    await showOther(screen, server);
+    await server.reply("saves", 1);
+    await server.reply("saves", 2);
+    await expect.poll(notices).toEqual([NOT_SAVED]);
+    await show(screen, server);
+    await expect.element(button("Decide within limits")).toHaveAttribute("aria-pressed", "true");
+    await button("Save").click();
+    await server.writesSent(4);
+    expect(server.writes[3]).toEqual({
+      threadId: THREAD_ID,
+      standingAuthority: "autonomous",
+      expectedRevision: 4,
+    });
+  });
+
+  it("closes the notice when another writer saves the same text", async () => {
+    using server = await createServer();
+    await using screen = await render(app(server));
+    await refuseAfterSwitch(screen, server);
+    server.write({ threadDoc: EDIT });
+    await server.settle();
+    await expect.poll(notices).toEqual([]);
+    await show(screen, server);
+    await expectClean(EDIT);
+  });
+
+  it("shows no notice when a second Save of the same text succeeds first", async () => {
+    const limit = new AbortController();
+    using timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    using server = await createServer();
+    await using screen = await render(app(server));
+    await saveTwice(screen, server, () => instructions().fill(EDIT));
+    await showOther(screen, server);
+    server.state.readHangs = true;
+    await server.reply("interrupted");
+    await expect.poll(() => timeout.mock.calls.length).toBe(1);
+    await server.reply("saves", 1);
+    await expect.poll(() => server.revision()).toBe(4);
+    limit.abort();
+    await show(screen, server, { home: true });
+    await show(screen, server);
+    await expectClean(EDIT);
+    await showOther(screen, server);
+    expect(notices()).toEqual([]);
+  });
+
+  it("keeps an unconfirmed text out of the field when a newer Save succeeds during its read", async () => {
+    const limit = new AbortController();
+    using timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    using server = await createServer();
+    await using screen = await render(app(server));
+    await saveTwice(screen, server, () => instructions().fill(NEWER));
+    await showOther(screen, server);
+    server.state.readHangs = true;
+    await server.reply("interrupted");
+    await expect.poll(() => timeout.mock.calls.length).toBe(1);
+    await server.reply("saves", 1);
+    await expect.poll(() => server.revision()).toBe(4);
+    limit.abort();
+    await expect.poll(notices).toEqual([MAYBE_NOT_SAVED]);
+    server.state.readHangs = false;
+    await show(screen, server);
+    await expect.element(instructions()).toHaveValue(NEWER);
+    await expect.element(text("Saved")).toBeVisible();
+    await expect.poll(refusedTexts).toEqual([EDIT]);
+  });
+
+  it.each(["saves", "interrupted after the write"] as const)(
+    "shows a Role prompt edit that a role change did not send: the Save %s after its visit",
+    async (reply) => {
+      using server = await createServer();
+      await using screen = await render(app(server));
+      await editRolePrompt(PROMPT_EDIT);
+      await pickReviewer();
+      await button("Save").click();
+      await server.writesSent(1);
+      await showOther(screen, server);
+      await server.reply("server error");
+      await expect.poll(notices).toEqual([NOT_SAVED]);
+      await show(screen, server);
+      await expect.element(picker()).toHaveTextContent("Reviewer (Review:)");
+
+      await button("Save").click();
+      await server.writesSent(2);
+      expect(server.writes[1]).toEqual({
+        threadId: THREAD_ID,
+        threadRole: "reviewer",
+        customRoleId: null,
+        expectedRevision: 3,
+      });
+      await showOther(screen, server);
+      await server.reply(reply, 1);
+      await expect.poll(() => server.revision()).toBe(4);
+      for (const _visit of ["first", "second"]) {
+        await show(screen, server);
+        await expect.poll(droppedTexts).toEqual([PROMPT_EDIT]);
+        await expect.element(text("Saved")).toBeVisible();
+        await showOther(screen, server);
+      }
+    },
+  );
+
+  it("shows an unsent Role prompt edit when a later revision confirms the Save", async () => {
+    using server = await createServer();
+    await using screen = await render(app(server));
+    await editRolePrompt(PROMPT_EDIT);
+    await pickReviewer();
+    server.state.readFails = true;
+    await button("Save").click();
+    await server.reply("interrupted after the write");
+    await expect.element(text(UNCONFIRMED)).toBeVisible();
+    server.state.readFails = false;
+    await server.settle();
+    for (const _visit of ["first", "second"]) {
+      await expect.element(page.getByText("rev 4")).toBeVisible();
+      await expect.poll(droppedTexts).toEqual([PROMPT_EDIT]);
+      await expect.element(text(UNCONFIRMED)).not.toBeInTheDocument();
+      await showOther(screen, server);
+      await show(screen, server);
+    }
+  });
+});
+
+describe("two drawers of one thread", () => {
+  const popups = () => page.getByRole("dialog", { name: "Constitution", exact: true });
+  const fields = () =>
+    Array.from(
+      document.querySelectorAll<HTMLTextAreaElement>("#thread-constitution-doc"),
+      (field) => field.value,
+    );
+
+  it("share the refused draft and lose no text", async () => {
+    using server = await createServer();
+    await using screen = await render(app(server, { twin: "closed" }));
+    await saveInstructions(server, EDIT);
+    await server.reply("server error");
+    await expect.element(text(SAVE_FAILED)).toBeVisible();
+
+    await screen.rerender(app(server, { twin: "open" }));
+    await expect.element(popups().last()).toBeVisible();
+    await expect.poll(fields).toEqual([EDIT, EDIT]);
+    await page.getByLabelText("Instructions (THREAD.md)", { exact: true }).last().fill(NEWER);
+    await expect.poll(fields).toEqual([NEWER, NEWER]);
+
+    await screen.rerender(app(server, { home: true }));
+    await expect.element(page.getByText("Home", { exact: true })).toBeVisible();
+    await show(screen, server);
+    await expect.element(instructions()).toHaveValue(NEWER);
+    await expect.element(text(SAVE_FAILED)).toBeVisible();
   });
 });
 
