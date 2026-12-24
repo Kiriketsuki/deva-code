@@ -936,6 +936,8 @@ describe("overlapping Saves of one thread", () => {
       await refuseAfterSwitch(screen, server);
       await show(screen, server);
       await expect.element(instructions()).toHaveValue(EDIT);
+      // The notice of the first refusal fades out. A notice after this point is a new one.
+      await expect.poll(notices).toEqual([]);
       await button("Save").click();
       await server.writesSent(2);
       await showOther(screen, server);
@@ -1183,6 +1185,7 @@ describe("a Constitution drawer that closes", () => {
         await expect.element(button("Opener")).toHaveFocus();
         await showOther(screen, server);
       },
+      showFirst: () => show(screen, server),
       async [Symbol.asyncDispose]() {
         slow[Symbol.dispose]();
         await screen[Symbol.asyncDispose]();
@@ -1211,6 +1214,8 @@ describe("a Constitution drawer that closes", () => {
     field().dispatchEvent(new Event("input", { bubbles: true }));
     await closing.reopen();
     await expectClean(OTHER_DOC);
+    await closing.showFirst();
+    await expectClean(SAVED_DOC);
   });
 
   it.each([
