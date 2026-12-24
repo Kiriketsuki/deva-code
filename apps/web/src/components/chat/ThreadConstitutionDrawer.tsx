@@ -324,9 +324,13 @@ export function ThreadConstitutionDrawer({
     if (kept !== stored) updateKept(followServer);
   });
 
-  /** The latest values of the page. A handler can run before the render that shows them. */
-  const latestBase = () =>
-    constitutionDraftFrom(registry.get(constitutionEnvironment.cachedAtom(threadRef)));
+  const readCached = () => registry.get(constitutionEnvironment.cachedAtom(threadRef));
+
+  /** For code outside a render. The page can forget the revision while no drawer is open. */
+  const reconcileLatest = (state: KeptConstitution) => {
+    const latest = readCached();
+    return latest === null ? state : reconcileConstitution(state, constitutionDraftFrom(latest));
+  };
 
   const clearWriteAlerts = () => {
     setSaveError(null);
@@ -376,7 +380,7 @@ export function ThreadConstitutionDrawer({
     if (fetchCounterRef.current !== requestId) return;
     setLoadedRequestKey(fetchTargetKey);
     if (result._tag === "Success") {
-      // The cache already holds the new revision. The seed check above rebases the draft onto it.
+      // The cache already holds the new revision, and the draft follows it.
       setLoadError(null);
       setSaveError(null);
       if (failure !== null && failure.kind !== "conflict") setHiddenFailureId(refused?.id ?? null);
@@ -399,7 +403,9 @@ export function ThreadConstitutionDrawer({
     if (change.ownerScope !== undefined || change.stakeholders !== undefined) {
       setShownScope({ ownerScope, stakeholders, ...change });
     }
-    updateKept((state) => editConstitutionDraft(state, latestBase(), change));
+    // The cache can hold a newer revision than this render.
+    const base = constitutionDraftFrom(readCached() ?? cachedConstitution);
+    updateKept((state) => editConstitutionDraft(state, base, change));
   };
 
   /** Reports a write whose visit no longer has an open drawer. */
@@ -418,7 +424,7 @@ export function ThreadConstitutionDrawer({
       // Another reader can bring a revision that holds the edit. No open drawer follows it here.
       watch: () =>
         registry.subscribe(constitutionEnvironment.cachedAtom(threadRef), () =>
-          updateKept((state) => reconcileConstitution(state, latestBase())),
+          updateKept(reconcileLatest),
         ),
     });
 
@@ -431,7 +437,7 @@ export function ThreadConstitutionDrawer({
   /** Reads the latest revision after a lost reply. Null when it does not hold the edit. */
   const readSavedEdit = async (edit: SentConstitutionEdit) => {
     await readLatest();
-    const latest = registry.get(constitutionEnvironment.cachedAtom(threadRef));
+    const latest = readCached();
     return latest !== null && holdsConstitutionEdit(constitutionDraftFrom(latest), edit)
       ? latest
       : null;
@@ -455,9 +461,7 @@ export function ThreadConstitutionDrawer({
     const failure = saveFailure(result, gt`Could not save the Constitution.`);
     // The user can come back and save again during the read below, so the edit is kept before it.
     if (failure !== null) {
-      updateKept((state) =>
-        reconcileConstitution(keepRefusedEdit(state, { ...edit, failure }), latestBase()),
-      );
+      updateKept((state) => reconcileLatest(keepRefusedEdit(state, { ...edit, failure })));
     }
     const saved =
       result._tag === "Success"
@@ -484,7 +488,7 @@ export function ThreadConstitutionDrawer({
     if (failure.kind === "conflict" && !isConstitutionDrawerOpen(registry, threadKey)) {
       // The revision that won can hold the edit. The next visit also starts from it.
       await readLatest();
-      updateKept((state) => reconcileConstitution(state, latestBase()));
+      updateKept(reconcileLatest);
     }
     if (isConstitutionDrawerOpen(registry, threadKey)) return;
     if (isEditKept(registry.get(keptConstitutionAtom(threadKey)), edit.id)) {
@@ -516,7 +520,7 @@ export function ThreadConstitutionDrawer({
       environmentId,
       input: { threadId, expectedRevision: cachedConstitution.revision },
     });
-    // The cache already holds the new revision. The seed check above rebases the draft onto it.
+    // The cache already holds the new revision, and the draft follows it.
     if (result._tag === "Success" && openVisit() === visit) setLoadError(null);
     showWriteResult("role-prompt-sync", result, gt`Could not sync the role prompt.`);
   };

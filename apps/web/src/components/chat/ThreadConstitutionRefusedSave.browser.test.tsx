@@ -999,6 +999,27 @@ describe("overlapping Saves of one thread", () => {
     await expectClean(EDIT);
   });
 
+  it("keeps a cleared text when the page no longer knows the revision", async () => {
+    using server = await createServer();
+    await using screen = await render(app(server));
+    await saveInstructions(server, "");
+    await showOther(screen, server);
+    // The cache drops a revision that no view reads for five minutes.
+    server.env.registry.set(
+      server.env.constitutionEnvironment.cachedAtom({
+        environmentId: ENVIRONMENT_ID,
+        threadId: THREAD_ID,
+      }),
+      null,
+    );
+    await server.reply("server error");
+    await expect.poll(notices).toEqual([NOT_SAVED]);
+    await show(screen, server);
+    await expect.element(page.getByText("rev 3")).toBeVisible();
+    await expect.element(instructions()).toHaveValue("");
+    await expect.element(text("Unsaved changes")).toBeVisible();
+  });
+
   it("shows no notice when a second Save of the same text succeeds first", async () => {
     const limit = new AbortController();
     using timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
