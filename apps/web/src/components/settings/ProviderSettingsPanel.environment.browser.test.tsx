@@ -284,6 +284,37 @@ describe("EnvironmentProviderSettings routing", () => {
     );
   });
 
+  it.each([
+    { driver: "codex", given: true, saved: "withheld", leaves: false },
+    { driver: "acpRegistry", given: false, saved: "given", leaves: true },
+  ])("switches the GitHub login of the project for $driver", async (row) => {
+    await setup();
+    const driver = ProviderDriverKind.make(row.driver);
+    const instance = { driver, enabled: true, displayName: "Work" };
+    state.settings = { ...DEFAULT_UNIFIED_SETTINGS, providerInstances: { [customId]: instance } };
+    await setProviders([{ ...provider(), instanceId: customId, driver }]);
+    await using _screen = await render(panel({ targetInstanceId: customId }));
+    const login = page.getByRole("switch", { name: "GitHub login of the project for Work" });
+
+    await expect.element(login).toHaveAttribute("aria-checked", String(row.given));
+    await expect
+      .element(page.getByText(/A change ends the running sessions of this provider\./u))
+      .toBeVisible();
+    expect(page.getByText(/The token leaves this machine/u).elements()).toHaveLength(
+      row.leaves ? 1 : 0,
+    );
+    await userEvent.click(login);
+
+    expect(state.mutateProviderInstance).toHaveBeenCalledWith(
+      {
+        operation: "upsert",
+        instanceId: customId,
+        instance: { ...instance, projectLogin: row.saved },
+      },
+      {},
+    );
+  });
+
   it("routes explicit ACP browser authentication consent to the selected environment", async () => {
     await setup();
     const instanceId = ProviderInstanceId.make("acpRegistry_antigravity");

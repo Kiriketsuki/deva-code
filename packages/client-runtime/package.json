@@ -868,6 +868,10 @@
       "types": "./src/providerEnvironment.ts",
       "default": "./src/providerEnvironment.ts"
     },
+    "./project-login-switch": {
+      "types": "./src/projectLoginSwitch.ts",
+      "default": "./src/projectLoginSwitch.ts"
+    },
     "./managed-instance-locks": {
       "types": "./src/managedInstanceLocks.ts",
       "default": "./src/managedInstanceLocks.ts"

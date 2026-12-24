@@ -12,6 +12,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ProviderProjectLogin,
   type ProviderSessionId,
   ThreadId,
   type ThreadToolOverrides,
@@ -27,6 +28,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
@@ -1965,12 +1967,19 @@ it.effect(
 
 it.effect.each([
   { driver: "codex", own: undefined, expected: "made-up-server" },
+  { driver: "codex", projectLogin: "withheld", expected: "withheld-by-deva-code" },
   { driver: "acpRegistry", own: undefined, expected: "withheld-by-deva-code" },
+  { driver: "acpRegistry", projectLogin: "given", expected: "made-up-server" },
   { driver: "deepseekHarness", own: undefined, expected: "withheld-by-deva-code" },
   { driver: "acpRegistry", own: "made-up-own", expected: "made-up-own" },
-])(
+] as const satisfies ReadonlyArray<{
+  readonly driver: string;
+  readonly own?: string | undefined;
+  readonly projectLogin?: ProviderProjectLogin;
+  readonly expected: string;
+}>)(
   "ProviderSessionManagerV2 fills a login reference of an MCP server for $driver with $expected",
-  ({ driver, own, expected }) =>
+  ({ driver, own, projectLogin, expected }) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const mcpConfigs = yield* Ref.make<
@@ -2016,6 +2025,7 @@ it.effect.each([
               providerInstances: {
                 [instanceId]: {
                   driver: ProviderDriverKind.make(driver),
+                  ...(projectLogin === undefined ? {} : { projectLogin }),
                   environment:
                     own === undefined ? [] : [{ name: "GH_TOKEN", value: own, sensitive: true }],
                 },
@@ -2037,6 +2047,64 @@ it.effect.each([
         Effect.provideService(HostProcess.Environment, { GH_TOKEN: "made-up-server" }),
       );
     }),
+);
+
+it.effect("ProviderSessionManagerV2 refuses a chosen login once the switch is off", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const { instanceId } = modelSelection;
+    const serverSettingsLayer = ServerSettings.layerTest({
+      providerInstances: { [instanceId]: { driver: CODEX_DRIVER } },
+    });
+    const effect = Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threads = ["first", "shared", "fresh"].map((name) =>
+        ThreadId.make(`thread-provider-session-manager-switch-${name}`),
+      );
+      const [first, shared, fresh] = threads as [ThreadId, ThreadId, ThreadId];
+      yield* eventSink.write({
+        events: yield* Effect.forEach(threads, (threadId) =>
+          makeThreadCreatedEvent({ idAllocator, threadId, now }),
+        ),
+      });
+      const sessionFor = (threadId: ThreadId) =>
+        idAllocator.allocate.providerSession({ providerInstanceId: instanceId, threadId });
+      // Each turn resolved its policy before the switch went off.
+      const open = (threadId: ThreadId, providerSessionId: ProviderSessionId) =>
+        manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy: {
+            ...runtimePolicy,
+            environment: { GH_TOKEN: Redacted.make("made-up-chosen") },
+          },
+        });
+
+      const live = yield* sessionFor(first);
+      yield* open(first, live);
+      yield* settings.updateProviderInstance({
+        operation: "upsert",
+        instanceId,
+        instance: { driver: CODEX_DRIVER, projectLogin: "withheld" },
+      });
+      for (const [threadId, providerSessionId] of [
+        [shared, live],
+        [fresh, yield* sessionFor(fresh)],
+      ] as const) {
+        const refused = yield* open(threadId, providerSessionId).pipe(Effect.flip);
+        assert.equal(refused._tag, "ProviderSessionOpenError");
+      }
+      assert.equal((yield* Ref.get(state)).openCount, 1);
+    });
+    yield* effect.pipe(
+      Effect.provide(Layer.merge(layerTest({ state, serverSettingsLayer }), serverSettingsLayer)),
+    );
+  }),
 );
 
 it.effect("ProviderSessionManagerV2 terminal detach revokes the thread's MCP credential", () =>

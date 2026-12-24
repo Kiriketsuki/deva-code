@@ -36,6 +36,7 @@ import {
 } from "./localBinaryProbe.ts";
 import { selectManagedRelease } from "./managedRelease.ts";
 import * as ModelManifest from "./ModelManifest.ts";
+import { NO_LOGIN_VARIABLES } from "./withheldLogin.ts";
 
 const DRIVER = ProviderDriverKind.make("codex");
 const STAGING_STALE_AFTER_MS = 24 * 60 * 60_000;
@@ -202,7 +203,10 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
   const environment = yield* HostProcess.Environment;
   // Spawns extend process.env, so only an env with the AppImage keys set to undefined removes them.
   const appImageFreeEnv = stripAppImageRuntimeEnv(environment);
-  const spawnEnv = appImageFreeEnv === environment ? {} : { env: appImageFreeEnv, extendEnv: true };
+  const spawnEnv = {
+    env: { ...(appImageFreeEnv === environment ? {} : appImageFreeEnv), ...NO_LOGIN_VARIABLES },
+    extendEnv: true,
+  };
   const arch = yield* HostProcess.Architecture;
   const asset =
     options.releaseAsset === undefined

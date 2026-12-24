@@ -15,6 +15,7 @@ import {
   toggleProviderEnvironmentEntrySensitive,
   updateProviderEnvironmentEntry,
 } from "@deva/client-runtime/provider-environment";
+import { projectLoginSwitch, withProjectLogin } from "@deva/client-runtime/project-login-switch";
 import type { ProviderInstanceEnvironmentVariable, ServerProvider } from "@deva/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import { part, plural, useGT, useMessages } from "gt-react-native";
@@ -105,6 +106,7 @@ function InstanceEnvironment({
     m,
   );
   const editable = canEdit && !rules.wholeEnvironment;
+  const projectLogin = projectLoginSwitch(entry.instance, driver, m);
   // The draft can hold a typed secret, so it exists only while the editor is open. A save in
   // flight keeps it as sent: its own echo would read as another client's change.
   const edit =
@@ -164,6 +166,22 @@ function InstanceEnvironment({
     }
   }
 
+  function changeProjectLogin(given: boolean) {
+    const { settings } =
+      registry.get(serverEnvironment.configValueAtom(environment.environmentId)) ??
+      environment.serverConfig;
+    const latest = settings.providerInstances[instanceId];
+    if (latest === undefined ? entry.instance !== undefined : latest.driver !== driver) {
+      setError(gt`This provider was removed or replaced on ${{ environment: environment.label }}.`);
+      return;
+    }
+    void run({
+      operation: "upsert",
+      instanceId,
+      instance: withProjectLogin(latest, driver, given),
+    });
+  }
+
   return (
     <View className={divider ? "border-t border-border-subtle" : undefined}>
       <RowPressable
@@ -191,6 +209,38 @@ function InstanceEnvironment({
           }
         />
       </RowPressable>
+      {open ? (
+        <View className="min-h-12 flex-row items-center gap-3 px-4 pb-4">
+          <View className="min-w-0 flex-1">
+            <Text textRole="body" className="text-foreground">
+              {projectLogin.title}
+            </Text>
+            <Text textRole="footnote" className="text-foreground-muted">
+              {projectLogin.description}
+            </Text>
+            {error && edit === null ? (
+              <Text accessibilityRole="alert" className="text-danger-foreground">
+                {error}
+              </Text>
+            ) : null}
+          </View>
+          {canEdit ? (
+            <ThemedSwitch
+              accessibilityLabel={gt`GitHub login of the project for ${{ provider: name }}`}
+              disabled={pending}
+              style={{ alignSelf: "center" }}
+              value={projectLogin.given}
+              onValueChange={changeProjectLogin}
+            />
+          ) : (
+            <Text textRole="body" className="text-foreground-muted">
+              {projectLogin.given
+                ? gt({ context: "state of a switch" })`On`
+                : gt({ context: "state of a switch" })`Off`}
+            </Text>
+          )}
+        </View>
+      ) : null}
       {!open ? null : edit === null ? (
         <View className="gap-3 px-4 pb-4">
           {rules.wholeEnvironment ? (
