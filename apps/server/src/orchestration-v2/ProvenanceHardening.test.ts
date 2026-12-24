@@ -141,6 +141,20 @@ describe("WS provenance hardening and human presence classification", () => {
     assert.strictEqual(sanitizedCreate.createdBy, "user");
     assert.strictEqual(sanitizedCreate.creationSource, "mobile");
     assert.isUndefined(sanitizedCreate.initialMessage);
+
+    const spoofedSettle = {
+      type: "thread.settle",
+      commandId: CommandId.make("cmd:spoof-settle"),
+      threadId,
+      settledByThreadId: ThreadId.make("thread:spoofed-parent"),
+    } as OrchestrationV2Command;
+    const sanitizedSettle = ThreadManagementService.withCreationProvenance(spoofedSettle, {
+      createdBy: "user",
+      creationSource: "web",
+      envelope: { origin: "human", channel: "web" },
+    });
+    assert.strictEqual(sanitizedSettle.type, "thread.settle");
+    assert.isFalse("settledByThreadId" in sanitizedSettle);
   });
 
   it("excludes non-human WS subjects and classifies only explicit human interactions", () => {
