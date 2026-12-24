@@ -15,6 +15,7 @@ export interface ButtonProps {
   readonly disabled?: boolean;
   readonly accessibilityHint?: string;
   readonly loading?: boolean;
+  readonly busyAppearance?: "muted" | "active";
   readonly tone?: "primary" | "secondary" | "danger" | "text" | "contrast";
   readonly fullWidth?: boolean;
   readonly size?: "default" | "compact" | "large";
@@ -31,6 +32,9 @@ const TONE_CLASS_NAMES = {
 export function Button(props: ButtonProps) {
   const [containerClassName, labelClassName] = TONE_CLASS_NAMES[props.tone ?? "secondary"];
   const disabled = Boolean(props.disabled || props.loading);
+  const keepActiveAppearance = Boolean(props.loading && props.busyAppearance === "active");
+  const mutedAppearance = disabled && !keepActiveAppearance;
+  const activeAccentClassName = labelClassName.replace("text-", "accent-");
   return (
     <Pressable
       accessibilityRole="button"
@@ -47,27 +51,27 @@ export function Button(props: ButtonProps) {
             ? "min-h-[48px] px-5 py-2.5"
             : "min-h-[44px] px-6 android:min-h-[48px]",
         props.fullWidth ? "w-full" : "self-start",
-        disabled ? "bg-subtle-strong" : containerClassName,
-        props.disabled && "opacity-50",
+        mutedAppearance ? "bg-subtle-strong" : containerClassName,
+        props.disabled && !keepActiveAppearance && "opacity-50",
       )}
     >
       {props.loading ? (
-        <AppActivityIndicator colorClassName="accent-foreground-muted" />
+        <AppActivityIndicator
+          colorClassName={keepActiveAppearance ? activeAccentClassName : "accent-foreground-muted"}
+        />
       ) : props.leading ? (
         props.leading
       ) : props.icon ? (
         <SymbolView
           name={props.icon}
           size={18}
-          tintColorClassName={
-            disabled ? "accent-foreground-muted" : labelClassName.replace("text-", "accent-")
-          }
+          tintColorClassName={mutedAppearance ? "accent-foreground-muted" : activeAccentClassName}
         />
       ) : null}
       <AppText
         className={cn(
           "min-w-0 shrink text-center font-t3-medium",
-          disabled ? "text-foreground-muted" : labelClassName,
+          mutedAppearance ? "text-foreground-muted" : labelClassName,
         )}
       >
         {props.label}

@@ -115,7 +115,9 @@ vi.mock("../../state/threadGovernance", () => ({
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({
-  AppActivityIndicator: () => <i data-spinner />,
+  AppActivityIndicator: (props: { colorClassName?: string }) => (
+    <i data-spinner data-color={props.colorClassName} />
+  ),
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({
@@ -332,8 +334,17 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
         steerThread: true,
       },
     });
-    expect(h.buttonByText("Merging...")?.disabled).toBe(true);
-    expect(h.buttonByText("Decline")?.disabled).toBe(true);
+    const mergingBtn = h.buttonByText("Merging...")!;
+    const disabledDeclineBtn = h.buttonByText("Decline")!;
+    expect(mergingBtn.disabled).toBe(true);
+    expect(mergingBtn.className).toContain("bg-primary");
+    expect(mergingBtn.className).not.toContain("opacity-50");
+    expect(mergingBtn.querySelector("i[data-spinner]")?.getAttribute("data-color")).toBe(
+      "accent-primary-foreground",
+    );
+    expect(disabledDeclineBtn.disabled).toBe(true);
+    expect(disabledDeclineBtn.className).toContain("bg-subtle-strong");
+    expect(disabledDeclineBtn.className).toContain("opacity-50");
     expect(mocks.announce).toHaveBeenCalledTimes(1);
     expect(mocks.announce).toHaveBeenCalledWith("Merging #412 into main, shop-app.");
 
@@ -379,8 +390,17 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
         steerThread: true,
       },
     });
-    expect(h.buttonByText("Declining...")?.disabled).toBe(true);
-    expect(h.buttonByText("Approve and merge")?.disabled).toBe(true);
+    const decliningBtn = h.buttonByText("Declining...")!;
+    const disabledApproveBtn = h.buttonByText("Approve and merge")!;
+    expect(decliningBtn.disabled).toBe(true);
+    expect(decliningBtn.className).toContain("bg-danger");
+    expect(decliningBtn.className).not.toContain("opacity-50");
+    expect(decliningBtn.querySelector("i[data-spinner]")?.getAttribute("data-color")).toBe(
+      "accent-danger-foreground",
+    );
+    expect(disabledApproveBtn.disabled).toBe(true);
+    expect(disabledApproveBtn.className).toContain("bg-subtle-strong");
+    expect(disabledApproveBtn.className).toContain("opacity-50");
     expect(h.buttonByText("Merging...")).toBeUndefined();
 
     await act(async () => {
@@ -658,14 +678,16 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
       "Not merged: This pull request has new commits (head is now 9999999).",
     );
 
-    // Closing snapshot arrives next: chat card must stay with the cause and Dismiss.
+    // Closing snapshot arrives next: chat card must stay with the cause, Open PR, then Dismiss aligned right.
     await act(async () => {
       h.publish([]);
     });
     expect(h.container.textContent).toContain(
       "Not merged: This pull request has new commits (head is now 9999999).",
     );
-    expect(h.buttonByText("Dismiss")).toBeDefined();
+    const closedButtons = h.buttons().map((button) => button.textContent);
+    expect(closedButtons).toEqual(["Open PR", "Dismiss"]);
+    expect(h.buttonByText("Open PR")?.parentElement?.className).toContain("justify-end");
   });
 
   it("reads the resolved note after a lost connection when the server finished the merge, and preserves open minHeight", async () => {
@@ -673,18 +695,32 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     using h = createHarness([item]);
     mocks.resolveNeedsYou.mockReturnValue(Effect.interrupt);
 
-    await h.render(<MergeApprovalNeedsYouCard environmentId={ENV} item={item} queues={h.queues} />);
+    await h.render(
+      <MergeApprovalNeedsYouCard
+        environmentId={ENV}
+        item={item}
+        queues={h.queues}
+        onOpenPullRequest={mocks.openPr}
+      />,
+    );
     const cardRoot = h.container.firstElementChild as HTMLElement;
-    // Simulate native onLayout measuring the open card height at 224 dp.
+    // Open idle cards remember their latest natural height without setting minHeight.
+    mocks.layoutHeight = 264;
     await act(async () => {
       cardRoot.click();
     });
-    expect(cardRoot.getAttribute("data-min-height")).toBe("224");
+    expect(cardRoot.getAttribute("data-min-height")).toBeNull();
+    mocks.layoutHeight = 224;
+    await act(async () => {
+      cardRoot.click();
+    });
+    expect(cardRoot.getAttribute("data-min-height")).toBeNull();
 
     await act(async () => {
       h.buttonByText("Approve and merge")!.click();
     });
     expect(h.container.textContent).toContain("Connection lost. Deva Code checks the result.");
+    expect(cardRoot.getAttribute("data-min-height")).toBe("224");
 
     // Server finished merging while disconnected; reconnect sends empty open snapshot and resolved item with note.
     const merged: CoordinatorNeedsYouItem = {
@@ -703,10 +739,12 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
         item={item}
         closedOutcome="closed"
         queues={h.queues}
+        onOpenPullRequest={mocks.openPr}
       />,
     );
     expect(h.container.textContent).toContain("Merged at abc1234.");
     expect(cardRoot.getAttribute("data-min-height")).toBe("224");
+    expect(h.buttonByText("Open PR")?.parentElement?.className).toContain("justify-end");
 
     // Rotating the phone changes the width: drops the old minHeight so the closed card takes its natural height.
     mocks.layoutWidth = 740;

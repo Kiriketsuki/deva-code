@@ -129,10 +129,10 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   const lockKey = mergeApprovalLockKey(environmentId, approvalId);
   const inFlight = useAtomValue(mergeApprovalInFlightAtom(lockKey));
   const cardRef = useRef<HTMLElement | null>(null);
-  const [sizeFloor, setSizeFloor] = useState<{
+  const [rememberedSize, setRememberedSize] = useState<{
     readonly width: number;
-    readonly minHeight: number;
-  }>({ width: 0, minHeight: 0 });
+    readonly height: number;
+  }>({ width: 0, height: 0 });
   const [localErrorState, setLocalErrorState] = useState<{
     readonly text: string;
     readonly prefixNotMerged: boolean;
@@ -158,28 +158,6 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
         null)
       : null;
   const effectiveItem = resolvedItem ?? item;
-
-  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Latches rendered height per width via observeResize so closing never shifts later cards up, while width changes re-measure.
-  useLayoutEffect(() => {
-    const node = cardRef.current;
-    if (!node) return;
-    const measure = () => {
-      const rect = node.getBoundingClientRect();
-      const width = Math.round(rect.width);
-      const height = Math.ceil(rect.height);
-      if (width <= 0 || height <= 0) return;
-      setSizeFloor((current) => {
-        if (current.width > 0 && Math.abs(current.width - width) > 1) {
-          return { width, minHeight: 0 };
-        }
-        return height > current.minHeight || current.width !== width
-          ? { width, minHeight: Math.max(current.minHeight, height) }
-          : current;
-      });
-    };
-    measure();
-    return observeResize(node, measure);
-  }, []);
 
   const serverLastError = hasCompleteMergeApproval(effectiveItem)
     ? effectiveItem.mergeApproval.lastError
@@ -209,6 +187,31 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     closedCause,
     dismissible,
   });
+
+  const lockHeight = model !== null && model.state !== "ready" && model.state !== "not_merged";
+
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Tracks natural open height per width via observeResize and holds it as minHeight only while running, disconnected, offline, or closed.
+  useLayoutEffect(() => {
+    const node = cardRef.current;
+    if (!node) return;
+    const measure = () => {
+      const rect = node.getBoundingClientRect();
+      const width = Math.round(rect.width);
+      const height = Math.ceil(rect.height);
+      if (width <= 0 || height <= 0) return;
+      setRememberedSize((current) => {
+        if (!lockHeight) {
+          return current.width === width && current.height === height ? current : { width, height };
+        }
+        if (current.width > 0 && Math.abs(current.width - width) > 1) {
+          return { width, height: 0 };
+        }
+        return current;
+      });
+    };
+    measure();
+    return observeResize(node, measure);
+  }, [lockHeight]);
 
   if (model === null || !hasCompleteMergeApproval(effectiveItem)) return null;
 
@@ -364,7 +367,9 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   return (
     <article
       ref={cardRef}
-      style={sizeFloor.minHeight > 0 ? { minHeight: sizeFloor.minHeight } : undefined}
+      style={
+        lockHeight && rememberedSize.height > 0 ? { minHeight: rememberedSize.height } : undefined
+      }
       data-slot="merge-approval-card"
       data-approval-id={model.approvalId}
       data-merge-state={model.state}
@@ -374,10 +379,10 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
         {liveAnnouncement}
       </span>
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-start gap-1.5">
           <PullRequestGlyph.merged
             aria-hidden="true"
-            className="size-4 shrink-0 text-muted-foreground"
+            className="mt-0.5 size-4 shrink-0 text-muted-foreground"
           />
           <h3 className="min-w-0 wrap-anywhere font-medium text-foreground text-sm leading-snug">
             {heading}
@@ -567,7 +572,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
               <Button
                 size="touch-lg"
                 variant="ghost-muted"
-                className="sm:pointer-fine:ms-auto"
+                className="ms-auto"
                 aria-label={openPrA11yLabel}
                 onClick={(event) => {
                   const handledInApp = openPrLink(event, model.prUrl, threadRef);

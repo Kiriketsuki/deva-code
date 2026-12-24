@@ -105,10 +105,10 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   const approvalId = hasCompleteMergeApproval(item) ? item.mergeApproval.approvalId : "";
   const lockKey = mergeApprovalLockKey(environmentId, approvalId);
   const inFlight = useAtomValue(mergeApprovalInFlightAtom(lockKey));
-  const [sizeFloor, setSizeFloor] = useState<{
+  const [rememberedSize, setRememberedSize] = useState<{
     readonly width: number;
-    readonly minHeight: number;
-  }>({ width: 0, minHeight: 0 });
+    readonly height: number;
+  }>({ width: 0, height: 0 });
   const [localErrorState, setLocalErrorState] = useState<{
     readonly text: string;
     readonly prefixNotMerged: boolean;
@@ -340,6 +340,9 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     model.primaryDisabled || (legacyActions !== undefined && !legacyActions.canApprove);
   const declineDisabled =
     model.declineDisabled || (legacyActions !== undefined && !legacyActions.canDecline);
+  const lockHeight = model.state !== "ready" && model.state !== "not_merged";
+  const showOpenPrButton = model.showOpenPr && onOpenPullRequest !== undefined;
+  const showDismissButton = model.showDismissNotice && onDismissNotice !== undefined;
 
   return (
     <View
@@ -349,20 +352,22 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
           typeof rawWidth === "number" && Number.isFinite(rawWidth) ? Math.round(rawWidth) : 0;
         const height = Math.ceil(event.nativeEvent.layout.height);
         if (height <= 0) return;
-        setSizeFloor((current) => {
-          if (width > 0 && current.width > 0 && Math.abs(current.width - width) > 1) {
-            return { width, minHeight: 0 };
+        setRememberedSize((current) => {
+          if (!lockHeight) {
+            const nextWidth = width > 0 ? width : current.width;
+            return current.width === nextWidth && current.height === height
+              ? current
+              : { width: nextWidth, height };
           }
-          if (height > current.minHeight || (width > 0 && current.width !== width)) {
-            return {
-              width: width > 0 ? width : current.width,
-              minHeight: Math.max(current.minHeight, height),
-            };
+          if (width > 0 && current.width > 0 && Math.abs(current.width - width) > 1) {
+            return { width, height: 0 };
           }
           return current;
         });
       }}
-      style={sizeFloor.minHeight > 0 ? { minHeight: sizeFloor.minHeight } : undefined}
+      style={
+        lockHeight && rememberedSize.height > 0 ? { minHeight: rememberedSize.height } : undefined
+      }
       className="mb-3 gap-2 rounded-[20px] border border-border bg-card px-3 py-3"
     >
       {threadHeader ?? null}
@@ -456,6 +461,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
             tone="primary"
             fullWidth
             loading={model.primaryBusy}
+            busyAppearance="active"
             disabled={primaryDisabled}
             onPress={() => void runDecision("approve")}
           />
@@ -481,12 +487,16 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
           ) : null}
         </View>
       ) : null}
-      {model.showDecline || model.showOpenPr || model.showDismissNotice ? (
+      {model.showDecline || showOpenPrButton || showDismissButton ? (
         <View
           className={
             model.primaryAction !== null
-              ? "mt-2 flex-row flex-wrap items-center justify-between gap-2 border-t border-border pt-3"
-              : "flex-row flex-wrap items-center justify-between gap-2 pt-1"
+              ? model.showDecline
+                ? "mt-2 flex-row flex-wrap items-center justify-between gap-2 border-t border-border pt-3"
+                : "mt-2 flex-row flex-wrap items-center justify-end gap-2 border-t border-border pt-3"
+              : model.showDecline
+                ? "flex-row flex-wrap items-center justify-between gap-2 pt-1"
+                : "flex-row flex-wrap items-center justify-end gap-2 pt-1"
           }
         >
           {model.showDecline ? (
@@ -496,21 +506,31 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
               size="large"
               tone="danger"
               loading={model.declineBusy}
+              busyAppearance="active"
               disabled={declineDisabled}
               onPress={() => void runDecision("decline")}
             />
           ) : null}
-          {model.showOpenPr && onOpenPullRequest ? (
-            <Button
-              label={gt`Open PR`}
-              accessibilityLabel={openPrA11yLabel}
-              size="large"
-              tone="text"
-              onPress={() => onOpenPullRequest(model.prUrl)}
-            />
-          ) : null}
-          {model.showDismissNotice && onDismissNotice ? (
-            <Button label={gt`Dismiss`} size="large" tone="secondary" onPress={onDismissNotice} />
+          {showOpenPrButton || showDismissButton ? (
+            <View className="ml-auto flex-row flex-wrap items-center justify-end gap-2">
+              {showOpenPrButton ? (
+                <Button
+                  label={gt`Open PR`}
+                  accessibilityLabel={openPrA11yLabel}
+                  size="large"
+                  tone="text"
+                  onPress={() => onOpenPullRequest(model.prUrl)}
+                />
+              ) : null}
+              {showDismissButton ? (
+                <Button
+                  label={gt`Dismiss`}
+                  size="large"
+                  tone="secondary"
+                  onPress={onDismissNotice}
+                />
+              ) : null}
+            </View>
           ) : null}
         </View>
       ) : null}

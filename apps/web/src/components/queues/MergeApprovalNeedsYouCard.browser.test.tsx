@@ -834,4 +834,80 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
       await page.viewport(1280, 720);
     }
   });
+
+  it("returns an open card to its natural height when its cause clears at the same width, and aligns the merge icon to the first line", async () => {
+    const envId = EnvironmentId.make("env-web-natural-height");
+    const threadId = ThreadId.make("thread-web-natural-height");
+    const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
+    const withCause = makeMergeItem(threadId, {
+      mergeApproval: {
+        approvalId: "appr-shrink",
+        prNumber: NonNegativeInt.make(426),
+        repository:
+          "international-logistics-platform/autonomous-fleet-dispatch-supervisor-monorepo",
+        baseRef: "release/2026-q4-mainline-hardening",
+        lastError:
+          "Pause main merges is on. Turn off Pause main merges under Merge rules before trying this merge again.",
+        lastErrorCode: "main_merges_paused",
+      },
+    });
+    const cleared = makeMergeItem(threadId, {
+      updatedAt: IsoDateTime.make("2026-12-24T10:05:00.000Z"),
+      mergeApproval: {
+        approvalId: "appr-shrink",
+        prNumber: NonNegativeInt.make(426),
+        repository:
+          "international-logistics-platform/autonomous-fleet-dispatch-supervisor-monorepo",
+        baseRef: "release/2026-q4-mainline-hardening",
+        lastError: null,
+        lastErrorCode: null,
+      },
+    });
+    let seq = 1;
+    using harness = createPanelTestHarness({
+      environmentId: envId,
+      threadId,
+      snapshot: makeSnapshot(threadId, seq, [withCause]),
+    });
+
+    await page.viewport(390, 844);
+    try {
+      await using screen = await render(
+        <RegistryContext value={harness.registry}>
+          <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+            <CoordinatorQueuesPanel threadRef={threadRef} />
+          </CoordinatorQueuesRuntimeContext>
+        </RegistryContext>,
+      );
+
+      await expect.element(screen.getByRole("button", { name: "Open Merge rules" })).toBeVisible();
+      const card = screen.container.querySelector(
+        '[data-slot="merge-approval-card"][data-approval-id="appr-shrink"]',
+      ) as HTMLElement;
+      expect(card.style.minHeight).toBe("");
+      const tallerHeight = Math.round(card.getBoundingClientRect().height);
+
+      // Merge icon sits near the first line of a multi-line heading, not its vertical middle.
+      const heading = card.querySelector("h3") as HTMLElement;
+      const icon = heading.previousElementSibling as HTMLElement;
+      const headingRect = heading.getBoundingClientRect();
+      const iconRect = icon.getBoundingClientRect();
+      expect(headingRect.height).toBeGreaterThan(36);
+      expect(iconRect.top - headingRect.top).toBeLessThan(10);
+
+      // Clear the cause at the same 390px width: open idle card drops back to its natural height.
+      seq += 1;
+      harness.publish(makeSnapshot(threadId, seq, [cleared]));
+      await expect
+        .element(screen.getByRole("button", { name: "Open Merge rules" }))
+        .not.toBeInTheDocument();
+      await vi.waitFor(() => {
+        expect(card.style.minHeight).toBe("");
+        const shorterHeight = Math.round(card.getBoundingClientRect().height);
+        expect(shorterHeight).toBeLessThan(tallerHeight - 40);
+      });
+    } finally {
+      await page.viewport(1280, 720);
+    }
+  });
 });
