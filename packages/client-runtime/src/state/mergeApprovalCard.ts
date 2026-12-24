@@ -2,7 +2,9 @@ import {
   CoordinatorNeedsYouId,
   CoordinatorQueueConflictError,
   CoordinatorQueueNotFoundError,
+  GovernanceApprovalRequiredError,
   GovernanceMergeDeniedError,
+  GovernanceMergeNotReadyError,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -265,6 +267,31 @@ export type MergeApprovalCustomActionResult =
 const isConflictError = Schema.is(CoordinatorQueueConflictError);
 const isNotFoundError = Schema.is(CoordinatorQueueNotFoundError);
 const isMergeDeniedError = Schema.is(GovernanceMergeDeniedError);
+const isMergeNotReadyError = Schema.is(GovernanceMergeNotReadyError);
+const isApprovalRequiredError = Schema.is(GovernanceApprovalRequiredError);
+
+function joinNonEmptyReasons(reasons: ReadonlyArray<string> | undefined): string | null {
+  if (reasons === undefined || reasons.length === 0) return null;
+  const joined = reasons
+    .map((reason) => reason.trim())
+    .filter((reason) => reason.length > 0)
+    .join(" ");
+  return joined.length > 0 ? joined : null;
+}
+
+/**
+ * Extracts a card-ready cause from a legacy merge error without repeating "Not merged:"
+ * or agent-facing URL and prompt text from tagged error messages.
+ */
+export function extractMergeApprovalErrorCause(error: unknown): string | null {
+  if (isMergeDeniedError(error) || isMergeNotReadyError(error) || isApprovalRequiredError(error)) {
+    return joinNonEmptyReasons(error.reasons);
+  }
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message.trim();
+  }
+  return null;
+}
 
 const LEGACY_CLOSED_CAUSE_CODES: ReadonlySet<MergeBlockCauseCode> = new Set([
   "approval_mismatch",
@@ -1437,10 +1464,7 @@ export async function executeMergeApprovalCustomAction(input: {
       try {
         await input.execute();
       } catch (cause) {
-        const text =
-          cause instanceof Error && cause.message.trim().length > 0
-            ? cause.message.trim()
-            : input.fallbackError;
+        const text = extractMergeApprovalErrorCause(cause) ?? input.fallbackError;
         return { result: { kind: "failed" as const, cause: text } };
       }
       const outcome = action === "decline" ? ("declined" as const) : ("merged" as const);

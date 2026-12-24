@@ -3,7 +3,9 @@ import {
   CoordinatorQueueConflictError,
   CoordinatorQueueNotFoundError,
   EnvironmentId,
+  GovernanceApprovalRequiredError,
   GovernanceMergeDeniedError,
+  GovernanceMergeNotReadyError,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -1471,5 +1473,103 @@ describe("shared in-flight lock, connection loss, and notices", () => {
     expect(registry.get(mergeApprovalInFlightAtom(keyA2))?.kind).toBe("connection_lost");
     syncMergeApprovalsWithSnapshot(registry, ENV_A, snapGlobalNew);
     expect(registry.get(mergeApprovalInFlightAtom(keyA2))).toBeNull();
+  });
+
+  it("extracts reasons without repeating Not merged or PR URL for legacy governance errors", async () => {
+    const registry = AtomRegistry.make();
+    using _dispose = { [Symbol.dispose]: () => registry.dispose() };
+    const openItem = makeMergeItem() as MergeApprovalNeedsYouItem;
+    const prUrl = "https://github.com/acme/shop-app/pull/88";
+
+    const denied = await executeMergeApprovalCustomAction({
+      registry,
+      environmentId: ENV_A,
+      item: openItem,
+      action: "approve",
+      execute: async () => {
+        throw new GovernanceMergeDeniedError({
+          threadId: THREAD_1,
+          prUrl,
+          reasons: ["Pause main merges is on.", "Resume under Merge rules."],
+        });
+      },
+      fallbackError: "Fallback.",
+    });
+    expect(denied).toEqual({
+      kind: "failed",
+      cause: "Pause main merges is on. Resume under Merge rules.",
+    });
+    if (denied.kind === "failed") {
+      expect(denied.cause).not.toContain("Not merged");
+      expect(denied.cause).not.toContain(prUrl);
+    }
+
+    const deniedEmpty = await executeMergeApprovalCustomAction({
+      registry,
+      environmentId: ENV_A,
+      item: openItem,
+      action: "approve",
+      execute: async () => {
+        throw new GovernanceMergeDeniedError({
+          threadId: THREAD_1,
+          prUrl,
+          reasons: [],
+        });
+      },
+      fallbackError: "Fallback.",
+    });
+    expect(deniedEmpty).toEqual({ kind: "failed", cause: "Fallback." });
+
+    const approvalRequired = await executeMergeApprovalCustomAction({
+      registry,
+      environmentId: ENV_A,
+      item: openItem,
+      action: "autonomous",
+      execute: async () => {
+        throw new GovernanceApprovalRequiredError({
+          threadId: THREAD_1,
+          prUrl,
+          approvalId: "appr-9",
+          reasons: ["Human only rule requires approval."],
+        });
+      },
+      fallbackError: "Fallback.",
+    });
+    expect(approvalRequired).toEqual({
+      kind: "failed",
+      cause: "Human only rule requires approval.",
+    });
+
+    const approvalRequiredNoReasons = await executeMergeApprovalCustomAction({
+      registry,
+      environmentId: ENV_A,
+      item: openItem,
+      action: "autonomous",
+      execute: async () => {
+        throw new GovernanceApprovalRequiredError({
+          threadId: THREAD_1,
+          prUrl,
+          approvalId: "appr-10",
+        });
+      },
+      fallbackError: "Fallback.",
+    });
+    expect(approvalRequiredNoReasons).toEqual({ kind: "failed", cause: "Fallback." });
+
+    const notReady = await executeMergeApprovalCustomAction({
+      registry,
+      environmentId: ENV_A,
+      item: openItem,
+      action: "approve",
+      execute: async () => {
+        throw new GovernanceMergeNotReadyError({
+          threadId: THREAD_1,
+          prUrl,
+          reasons: ["Checks are still running."],
+        });
+      },
+      fallbackError: "Fallback.",
+    });
+    expect(notReady).toEqual({ kind: "failed", cause: "Checks are still running." });
   });
 });
