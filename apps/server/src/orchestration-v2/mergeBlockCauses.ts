@@ -822,9 +822,7 @@ export function decodeStoredMergeError(
   const parsed = decodeStoredJson(raw);
   if (Option.isSome(parsed)) {
     const knownCode =
-      parsed.value.code === null
-        ? null
-        : Option.getOrNull(decodeKnownCauseCode(parsed.value.code));
+      parsed.value.code === null ? null : Option.getOrNull(decodeKnownCauseCode(parsed.value.code));
     const cleaned = sanitizeGovernanceDetail(parsed.value.text);
     const text =
       cleaned.length > 0 ? fitMergeErrorForCard(cleaned) : fallbackSanitize(parsed.value.text);
