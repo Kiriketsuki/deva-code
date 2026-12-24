@@ -57,6 +57,7 @@ export const MessageEnvelopeInterThread = Schema.Struct({
   broadcastId: Schema.optional(HierarchyBroadcastId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
   busEventId: Schema.optional(TrimmedNonEmptyString),
+  notifyOnCompletion: Schema.optional(Schema.Boolean),
 });
 export type MessageEnvelopeInterThread = typeof MessageEnvelopeInterThread.Type;
 

@@ -247,7 +247,7 @@ const ThreadReadTool = Tool.make("deva_thread_read", {
 
 const ThreadSendTool = Tool.make("deva_thread_send", {
   description:
-    "Message a thread whose modes are within yours; if `readOnly`, message its parent. `mode:'auto'` starts an idle thread, steers a running turn, or queues. `queue`: new turn. `steer`: read between tool calls. `restart`: interrupt, restart. A send to a finished child thread starts a new task; returns its `taskId`. A send to your child wakes you once when that run ends, unless it completes within 5 minutes after the child messages you back; `completionNotice` says event, task or none. A send to a thread on another machine gives no notice, so check that thread yourself. In your reply, name it as its `link` verbatim.",
+    "Message a thread within your modes; if `readOnly`, message its parent. `mode`: `auto` starts/steers/queues, `queue` next turn, `steer` mid-turn, `restart` interrupts/restarts. A finished child starts a task and returns `taskId`. A send to your child wakes you once when the run ends, unless it finishes within 5 minutes after messaging you back; `completionNotice` says event, task or none. Set `notifyOnCompletion:false` when the message needs no answer and no check. A send to another machine gives no notice; check it yourself. In your reply, name it as its `link` verbatim.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,

@@ -447,6 +447,7 @@ export function buildInterThreadEnvelope(input: {
   readonly target?: EnvelopeThreadRef | undefined;
   readonly relation?: InterThreadRelation | undefined;
   readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+  readonly notifyOnCompletion?: boolean | undefined;
 }): MessageEnvelopeInterThread {
   const relation: InterThreadRelation =
     input.relation ??
@@ -468,5 +469,6 @@ export function buildInterThreadEnvelope(input: {
     ...(senderTitle === undefined ? {} : { senderTitle }),
     ...(senderRole === undefined ? {} : { senderRole }),
     ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
+    ...(input.notifyOnCompletion === false ? { notifyOnCompletion: false } : {}),
   };
 }

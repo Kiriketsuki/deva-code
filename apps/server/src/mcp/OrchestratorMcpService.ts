@@ -994,8 +994,10 @@ function sendCompletionNotice(
     Parameters<typeof isProviderNativeSubagentThread>[0],
   run: Pick<OrchestrationV2Run, "delegatedTaskId" | "ordinal" | "userMessageId">,
   messageId: MessageId,
+  notifyOnCompletion: boolean | undefined,
 ): NonNullable<OrchestratorMcpThreadSendResult["completionNotice"]> {
   if (run.delegatedTaskId !== undefined) return "task";
+  if (notifyOnCompletion === false) return "none";
   return sender !== undefined &&
     !(run.ordinal === 1 && run.userMessageId === messageId) &&
     !isProviderNativeSubagentThread(target) &&
@@ -4505,6 +4507,9 @@ const make = Effect.gen(function* () {
             sender: parent?.thread,
             target: target.thread,
             linkedSender,
+            ...(input.notifyOnCompletion === undefined
+              ? {}
+              : { notifyOnCompletion: input.notifyOnCompletion }),
           }),
           messageId,
           text: input.message,
@@ -4548,6 +4553,7 @@ const make = Effect.gen(function* () {
           target.thread,
           result.run,
           messageId,
+          input.notifyOnCompletion,
         ),
       } satisfies OrchestratorMcpThreadSendResult;
     }),

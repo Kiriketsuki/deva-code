@@ -6,7 +6,6 @@ import {
   CommandId,
   EventId,
   IsoDateTime,
-  type MessageEnvelope,
   MessageId,
   NodeId,
   PositiveInt,
@@ -1622,7 +1621,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
                 ...(from.notifyOnCompletion === undefined
                   ? {}
                   : { notifyOnCompletion: from.notifyOnCompletion }),
-              } as MessageEnvelope,
+              },
             }),
       }),
     );

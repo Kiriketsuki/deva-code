@@ -10,7 +10,6 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
   OrchestratorMcpThreadReadResult,
-  type OrchestratorMcpThreadSendInput,
   ProjectId,
   ProviderInstanceId,
   RunAttemptId,
@@ -1630,7 +1629,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
             threadId: childId,
             message: "The merge is done.",
             notifyOnCompletion: false,
-          } as OrchestratorMcpThreadSendInput);
+          });
           expect(quiet.completionNotice).toBe("none");
           expect(recordedSends[0]?.envelope).toMatchObject({
             origin: "inter_thread",
@@ -1650,7 +1649,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
             threadId: childId,
             message: "Final check.",
             notifyOnCompletion: false,
-          } as OrchestratorMcpThreadSendInput);
+          });
           expect(taskFollowUp.completionNotice).toBe("task");
         }).pipe(Effect.provide(layer));
       }),
