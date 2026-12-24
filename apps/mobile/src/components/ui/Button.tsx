@@ -12,6 +12,7 @@ export interface ButtonProps {
   /** A mark that is not a system symbol, such as a provider's logo; shown in place of `icon`. */
   readonly leading?: ReactNode;
   readonly onPress: () => void;
+  readonly onPressIn?: () => void;
   readonly disabled?: boolean;
   readonly accessibilityHint?: string;
   readonly loading?: boolean;
@@ -43,6 +44,7 @@ export function Button(props: ButtonProps) {
       accessibilityState={{ disabled, busy: Boolean(props.loading) }}
       disabled={disabled}
       onPress={props.onPress}
+      onPressIn={props.onPressIn}
       className={cn(
         "flex-row items-center justify-center gap-2 rounded-full active:opacity-70",
         props.size === "compact"

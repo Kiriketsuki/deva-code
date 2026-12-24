@@ -3,6 +3,7 @@ import {
   CoordinatorQueueConflictError,
   CoordinatorQueueNotFoundError,
   EnvironmentId,
+  GovernanceMergeDeniedError,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -19,8 +20,10 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   buildMergeApprovalCardModel,
+  clearLegacyApprovedUnmerged,
   clearMergeApprovalOutcome,
   compareMergeApprovalOrder,
+  createMergeActionTapGuard,
   dismissMergeApprovalClosedNotice,
   executeMergeApprovalCustomAction,
   executeMergeApprovalDecision,
@@ -28,6 +31,9 @@ import {
   hasCompleteMergeApproval,
   isAnyMergeApprovalId,
   isCoordinatorQueueNotFoundError,
+  isLegacyApprovalClosedError,
+  legacyApprovedUnmergedAtom,
+  MERGE_ACTION_SETTLE_MS,
   MERGE_APPROVAL_APPROVE_OPTION_ID,
   MERGE_APPROVAL_DECLINE_OPTION_ID,
   MERGE_RULES_BLOCK_CAUSE_CODES,
@@ -37,13 +43,17 @@ import {
   mergeApprovalLockKey,
   mergeApprovalOutcomesAtom,
   mergeApprovalsInFlightAtom,
+  nowForMergeGuard,
   openNormalThreadQuestions,
   parseMergeApprovalNeedsYouId,
   reconcileMergeCardList,
+  recordLegacyApprovedUnmerged,
   recordMergeApprovalOutcome,
   releaseMergeApprovalsOnSnapshot,
+  resolvedItemWinsOverRefusal,
   runMergeApprovalExclusive,
   setMergeApprovalClosedNotice,
+  setMergeGuardClockForTesting,
   shortCommitSha,
   shortRepositoryName,
   showsOpenMergeRulesAction,
@@ -495,8 +505,52 @@ describe("legacy approval adapter and question filtering", () => {
     expect(adapted?.id).toBe("merge-approval:legacy-1");
     expect(adapted?.mergeApproval.repository).toBe("acme/shop-app");
     expect(adapted?.mergeApproval.prNumber).toBe(55);
+    // By default, old approved approvals are rejected; only remembered session approvals pass allowApproved.
     expect(mergeApprovalFromLegacy({ ...legacy, status: "approved" })).toBeNull();
+    expect(
+      mergeApprovalFromLegacy({ ...legacy, status: "approved" }, { allowApproved: true })?.id,
+    ).toBe("merge-approval:legacy-1");
+    expect(mergeApprovalFromLegacy({ ...legacy, status: "rejected" })).toBeNull();
+    expect(mergeApprovalFromLegacy({ ...legacy, status: "expired" })).toBeNull();
     expect(mergeApprovalFromLegacy({ ...legacy, prUrl: "https://example.com/not-gh" })).toBeNull();
+
+    // Registry memory for session-approved unmerged legacy approvals clears on closed error or new-server snapshot.
+    const registry = AtomRegistry.make();
+    using _dispose = { [Symbol.dispose]: () => registry.dispose() };
+    const key = mergeApprovalLockKey(ENV_A, legacy.id);
+    recordLegacyApprovedUnmerged(registry, ENV_A, legacy, "GitHub timeout.");
+    expect(registry.get(legacyApprovedUnmergedAtom).get(key)?.approval.status).toBe("approved");
+    syncMergeApprovalsWithSnapshot(
+      registry,
+      ENV_A,
+      makeSnapshot(1, [makeMergeItem({ mergeApproval: { approvalId: legacy.id } })]),
+    );
+    expect(registry.get(legacyApprovedUnmergedAtom).has(key)).toBe(false);
+
+    recordLegacyApprovedUnmerged(registry, ENV_A, legacy, "GitHub timeout.");
+    clearLegacyApprovedUnmerged(registry, key);
+    expect(registry.get(legacyApprovedUnmergedAtom).has(key)).toBe(false);
+
+    expect(
+      isLegacyApprovalClosedError(
+        new GovernanceMergeDeniedError({
+          threadId: THREAD_1,
+          prUrl: legacy.prUrl,
+          reasons: ["Approval expired."],
+          causes: [{ code: "approval_mismatch", kind: "nothing_to_do" }],
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isLegacyApprovalClosedError(
+        new GovernanceMergeDeniedError({
+          threadId: THREAD_1,
+          prUrl: legacy.prUrl,
+          reasons: ["GitHub timeout."],
+          causes: [{ code: "github_timeout", kind: "unreadable_fact" }],
+        }),
+      ),
+    ).toBe(false);
   });
 
   it("removes complete merge approvals from openNormalThreadQuestions while keeping normal and incomplete items", () => {
@@ -584,7 +638,7 @@ describe("stable merge card list ordering and in-place closure", () => {
           threadId: THREAD_1,
           outcome: "merged" as const,
           cause: null,
-          recordedAtSequence: -1,
+          pendingSnapshots: null,
         },
       ],
     ]);
@@ -1026,7 +1080,7 @@ describe("shared in-flight lock, connection loss, and notices", () => {
       threadId: THREAD_1,
       outcome: "declined",
       cause: null,
-      recordedAtSequence: -1,
+      pendingSnapshots: null,
     });
     clearMergeApprovalOutcome(registry, key);
     expect(registry.get(mergeApprovalOutcomesAtom).has(key)).toBe(false);
@@ -1039,66 +1093,239 @@ describe("shared in-flight lock, connection loss, and notices", () => {
     dismissMergeApprovalClosedNotice(registry, key);
   });
 
-  it("handles Show resolved snapshots for both refusals (by sequence) and connection loss (by observed snapshot object)", async () => {
+  it("handles push before reply, server restart with low sequences, Show resolved, and resolved items winning over refusals (F1)", async () => {
     const registry = AtomRegistry.make();
     using _dispose = { [Symbol.dispose]: () => registry.dispose() };
-    const item = makeMergeItem() as MergeApprovalNeedsYouItem;
     const key = mergeApprovalLockKey(ENV_A, "appr-1");
+    const openItem = makeMergeItem({
+      updatedAt: IsoDateTime.make("2026-12-24T10:00:00.000Z"),
+    }) as MergeApprovalNeedsYouItem;
+    const pausedItem = makeMergeItem({
+      updatedAt: IsoDateTime.make("2026-12-24T10:01:00.000Z"),
+      mergeApproval: {
+        lastError: "Pause main merges is on.",
+        lastErrorCode: "main_merges_paused",
+      },
+    }) as MergeApprovalNeedsYouItem;
 
-    // Two distinct snapshot objects at sequence 5: one open query, one includeResolved query.
-    const openSnap5 = makeSnapshot(5, [item]);
-    const resolvedSnap5 = makeSnapshot(5, [item]);
-    syncMergeApprovalsWithSnapshot(registry, ENV_A, resolvedSnap5);
+    // 1. Push arrives BEFORE reply and leaves item open with a different updatedAt -> record NOTHING.
+    const snap50Open = makeSnapshot(50, [openItem]);
+    const snap51Paused = makeSnapshot(51, [pausedItem]);
+    let currentOpenSnap = snap50Open;
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snap50Open);
 
-    // 1. Refusal recorded while Show resolved was synced (getCurrentSnapshots only returns openSnap5).
+    const gate = Promise.withResolvers<void>();
+    const pending = executeMergeApprovalDecision({
+      registry,
+      environmentId: ENV_A,
+      item: openItem,
+      action: "approve",
+      resolveNeedsYou: async () => {
+        await gate.promise;
+        return AsyncResult.failure(
+          Cause.fail(
+            new CoordinatorQueueConflictError({
+              entity: "needs_you",
+              id: openItem.id,
+              reason: "Pause main merges is on.",
+            }),
+          ),
+        );
+      },
+      getCurrentSnapshots: () => [currentOpenSnap],
+      formatError: () => "fallback",
+      trackClosedNotice: true,
+    });
+    currentOpenSnap = snap51Paused;
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snap51Paused);
+    gate.resolve();
+    await pending;
+
+    expect(registry.get(mergeApprovalOutcomesAtom).has(key)).toBe(false);
+    // Later merged on another device (with Show resolved or empty snapshot): never shows "Not merged".
+    const mergedElsewhere = makeMergeItem({
+      status: "resolved",
+      chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID,
+      humanNote: "Merged at abc1234.",
+      updatedAt: IsoDateTime.make("2026-12-24T10:02:00.000Z"),
+    });
+    const listBefore = reconcileMergeCardList({
+      previous: [],
+      items: [{ environmentId: ENV_A, item: pausedItem }],
+      unfilteredSnapshots: [{ environmentId: ENV_A, snapshot: snap51Paused }],
+      outcomes: registry.get(mergeApprovalOutcomesAtom),
+      inFlight: registry.get(mergeApprovalsInFlightAtom),
+    });
+    const listAfterOtherDevice = reconcileMergeCardList({
+      previous: listBefore,
+      items: [{ environmentId: ENV_A, item: mergedElsewhere }],
+      unfilteredSnapshots: [
+        { environmentId: ENV_A, snapshot: makeSnapshot(52, [mergedElsewhere]) },
+      ],
+      outcomes: registry.get(mergeApprovalOutcomesAtom),
+      inFlight: registry.get(mergeApprovalsInFlightAtom),
+    });
+    expect(listAfterOtherDevice[0]).toMatchObject({
+      live: false,
+      closedOutcome: "closed",
+      closedCause: "Merged at abc1234.",
+    });
+
+    // 2. Server restart resets sequence to 0/1: reply before push still clears refusal when first unseen snapshot keeps item open.
+    const restartOpen0 = makeSnapshot(0, [openItem]);
+    const restartResolved0 = makeSnapshot(0, [openItem]);
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, restartResolved0);
     await executeMergeApprovalDecision({
       registry,
       environmentId: ENV_A,
-      item,
+      item: openItem,
       action: "approve",
       resolveNeedsYou: async () =>
         AsyncResult.failure(
           Cause.fail(
             new CoordinatorQueueConflictError({
               entity: "needs_you",
-              id: item.id,
-              reason: "Head moved.",
+              id: openItem.id,
+              reason: "Pause main merges is on.",
             }),
           ),
         ),
-      getCurrentSnapshots: () => [openSnap5],
+      getCurrentSnapshots: () => [restartOpen0],
       formatError: () => "fallback",
     });
-    expect(registry.get(mergeApprovalOutcomesAtom).get(key)?.recordedAtSequence).toBe(5);
-
-    // Re-syncing the OTHER object at sequence 5 (resolvedSnap5) must NOT clear the refusal.
-    syncMergeApprovalsWithSnapshot(registry, ENV_A, resolvedSnap5);
     expect(registry.get(mergeApprovalOutcomesAtom).get(key)?.outcome).toBe("not_merged");
-
-    // A newer snapshot at sequence 6 with the item still open DOES clear the refusal.
-    const resolvedSnap6Open = makeSnapshot(6, [item]);
-    syncMergeApprovalsWithSnapshot(registry, ENV_A, resolvedSnap6Open);
+    // Re-seeing the already-observed Show resolved snapshot object does NOT clear it.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, restartResolved0);
+    expect(registry.get(mergeApprovalOutcomesAtom).get(key)?.outcome).toBe("not_merged");
+    // First unseen snapshot even at low sequence 1 keeps item open -> clears refusal.
+    const restartOpen1 = makeSnapshot(1, [pausedItem]);
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, restartOpen1);
     expect(registry.get(mergeApprovalOutcomesAtom).has(key)).toBe(false);
 
-    // 2. Connection loss while Show resolved holds resolvedSnap6Open (not returned by getCurrentSnapshots).
+    // 3. Rule 4: a resolved item with approve choice or humanNote ALWAYS wins over a recorded refusal.
+    expect(resolvedItemWinsOverRefusal(mergedElsewhere)).toBe(true);
+    recordMergeApprovalOutcome(registry, key, {
+      environmentId: ENV_A,
+      threadId: THREAD_1,
+      outcome: "not_merged",
+      cause: "Stale refusal.",
+      pendingSnapshots: null,
+    });
+    expect(
+      buildMergeApprovalCardModel({
+        item: mergedElsewhere,
+        canDecide: true,
+        closedOutcome: "not_merged",
+        closedCause: "Stale refusal.",
+      }),
+    ).toMatchObject({
+      state: "closed",
+      closedOutcome: "closed",
+      errorText: "Merged at abc1234.",
+    });
+    const listResolvedOverride = reconcileMergeCardList({
+      previous: listBefore,
+      items: [{ environmentId: ENV_A, item: mergedElsewhere }],
+      unfilteredSnapshots: [{ environmentId: ENV_A, snapshot: makeSnapshot(2, [mergedElsewhere]) }],
+      outcomes: registry.get(mergeApprovalOutcomesAtom),
+      inFlight: registry.get(mergeApprovalsInFlightAtom),
+    });
+    expect(listResolvedOverride[0]).toMatchObject({
+      live: false,
+      closedOutcome: "closed",
+      closedCause: "Merged at abc1234.",
+    });
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, makeSnapshot(2, [mergedElsewhere]));
+    expect(registry.get(mergeApprovalOutcomesAtom).has(key)).toBe(false);
+
+    // 4. Connection loss with Show resolved still checks observed snapshot objects (no sequence).
+    const resolvedSnapLow = makeSnapshot(1, [openItem]);
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, resolvedSnapLow);
     await executeMergeApprovalDecision({
       registry,
       environmentId: ENV_A,
-      item,
+      item: openItem,
       action: "approve",
       resolveNeedsYou: async () => AsyncResult.failure(Cause.interrupt()),
-      getCurrentSnapshots: () => [openSnap5],
+      getCurrentSnapshots: () => [restartOpen1],
       formatError: () => "fallback",
     });
     expect(registry.get(mergeApprovalInFlightAtom(key))?.kind).toBe("connection_lost");
-
-    // Re-running sync with the already-observed resolvedSnap6Open must NOT release the lock.
-    syncMergeApprovalsWithSnapshot(registry, ENV_A, resolvedSnap6Open);
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, resolvedSnapLow);
     expect(registry.get(mergeApprovalInFlightAtom(key))?.kind).toBe("connection_lost");
-
-    // After reconnect, a brand-new snapshot object even with the SAME sequence 6 releases the lock.
-    const reconnectSnap6 = makeSnapshot(6, [item]);
-    syncMergeApprovalsWithSnapshot(registry, ENV_A, reconnectSnap6);
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, makeSnapshot(1, [openItem]));
     expect(registry.get(mergeApprovalInFlightAtom(key))).toBeNull();
+  });
+
+  it("lets recorded merged or declined win immediately over an item still open in the snapshot (F4)", () => {
+    const first = makeMergeItem({
+      mergeApproval: { approvalId: "appr-fast" },
+    }) as MergeApprovalNeedsYouItem;
+    const snapOpen = makeSnapshot(1, [first]);
+    const key = mergeApprovalLockKey(ENV_A, "appr-fast");
+    const listOpen = reconcileMergeCardList({
+      previous: [],
+      items: [{ environmentId: ENV_A, item: first }],
+      unfilteredSnapshots: [{ environmentId: ENV_A, snapshot: snapOpen }],
+      outcomes: new Map(),
+      inFlight: new Map(),
+    });
+    const listAfterFastReply = reconcileMergeCardList({
+      previous: listOpen,
+      items: [{ environmentId: ENV_A, item: first }],
+      unfilteredSnapshots: [{ environmentId: ENV_A, snapshot: snapOpen }],
+      outcomes: new Map([
+        [
+          key,
+          {
+            environmentId: ENV_A,
+            threadId: THREAD_1,
+            outcome: "merged",
+            cause: null,
+            pendingSnapshots: null,
+          },
+        ],
+      ]),
+      inFlight: new Map(),
+    });
+    expect(listAfterFastReply[0]).toMatchObject({
+      live: false,
+      closedOutcome: "merged",
+      closedCause: null,
+    });
+  });
+
+  it("blocks decision presses for 500 ms after mount or layout bump, including presses that start inside the window (F2)", () => {
+    let now = 1_000;
+    const restore = setMergeGuardClockForTesting(() => now);
+    try {
+      expect(nowForMergeGuard()).toBe(1_000);
+      const guard = createMergeActionTapGuard();
+      expect(guard.isBlocked()).toBe(true);
+
+      // Press starts at 200 ms and ends at 700 ms -> still ignored.
+      now = 1_200;
+      expect(guard.beginPress()).toBe(false);
+      now = 1_700;
+      expect(guard.allowPressAction()).toBe(false);
+
+      // Fresh tap at 1700 ms (past 500 ms) -> allowed.
+      expect(guard.beginPress()).toBe(true);
+      expect(guard.allowPressAction()).toBe(true);
+
+      // Layout bump extends window by 500 ms.
+      guard.bump();
+      now = 1_700 + MERGE_ACTION_SETTLE_MS - 1;
+      expect(guard.allowPressAction()).toBe(false);
+      now = 1_700 + MERGE_ACTION_SETTLE_MS;
+      expect(guard.allowPressAction()).toBe(true);
+
+      // External list guard also blocks press-start even when card itself is settled.
+      expect(guard.beginPress(now, true)).toBe(false);
+      now += 600;
+      expect(guard.allowPressAction(now, false)).toBe(false);
+    } finally {
+      restore();
+    }
   });
 });

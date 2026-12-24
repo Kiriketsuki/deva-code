@@ -30,6 +30,7 @@ import {
 import { scopeThreadRef } from "@deva/client-runtime/environment";
 import { layerRemoteHttpClient, type RpcSession } from "@deva/client-runtime/rpc";
 import { executeAtomQuery } from "@deva/client-runtime/state/runtime";
+import { createCoordinatorQueuesEnvironmentAtoms } from "@deva/client-runtime/state/coordinator-queues";
 import { createEnvironmentSessionAtoms } from "@deva/client-runtime/state/session";
 import { createThreadConstitutionEnvironmentAtoms } from "@deva/client-runtime/state/thread-constitution";
 import { createHierarchyEnvironmentAtoms } from "@deva/client-runtime/state/hierarchy";
@@ -140,6 +141,18 @@ export async function createConstitutionHarness(options: {
       [WS_METHODS.governanceBranchProtectionCheck]: () =>
         Effect.succeed({ protected: true, issues: [] }),
       [WS_METHODS.governanceApprovalsList]: () => Effect.succeed({ approvals: [] }),
+      [WS_METHODS.coordinatorQueuesSubscribe]: () =>
+        Stream.make({
+          sequence: NonNegativeInt.make(0),
+          counts: {
+            openNeedsYou: NonNegativeInt.make(0),
+            openWaits: NonNegativeInt.make(0),
+            activeDecisions: NonNegativeInt.make(0),
+          },
+          waits: [],
+          needsYou: [],
+          decisions: [],
+        }),
       ...options.governance,
     },
   } as unknown as RpcSession;
@@ -203,6 +216,7 @@ export async function createConstitutionHarness(options: {
   return {
     registry,
     constitutionEnvironment,
+    queuesEnvironment: createCoordinatorQueuesEnvironmentAtoms(runtime),
     hierarchyEnvironment: createHierarchyEnvironmentAtoms(runtime),
     governanceEnvironment: createThreadGovernanceEnvironmentAtoms(runtime),
     [Symbol.dispose]: () => {

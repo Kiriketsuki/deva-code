@@ -9,8 +9,11 @@ import {
   type ScopedCoordinatorWaitItem,
 } from "@deva/client-runtime/state/coordinator-queue-items";
 import {
+  createMergeActionTapGuard,
+  MERGE_ACTION_SETTLE_MS,
   mergeApprovalOutcomesAtom,
   mergeApprovalsInFlightAtom,
+  nowForMergeGuard,
   reconcileMergeCardList,
   splitNeedsYouListItems,
   syncMergeApprovalsWithSnapshot,
@@ -22,7 +25,15 @@ import { LegendList, type OnViewableItemsChangedInfo } from "@legendapp/list/rea
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
-import { use, useContext, useEffect, useState, type ComponentProps, type ReactNode } from "react";
+import {
+  use,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -319,6 +330,9 @@ function Queues(props: {
   const [showResolved, setShowResolved] = useState(false);
   const [drafts, setDrafts] = useState<DecisionDrafts>(() => new Map());
   const [mergeEntries, setMergeEntries] = useState<ReadonlyArray<MergeCardListEntry>>([]);
+  const [listGuard] = useState(() =>
+    createMergeActionTapGuard(nowForMergeGuard() - MERGE_ACTION_SETTLE_MS),
+  );
   const [onScreenAtom] = useState<RowKeysAtom>(() => Atom.make<ReadonlyArray<string>>([]));
   const setOnScreen = useAtomSet(onScreenAtom);
   const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
@@ -356,6 +370,11 @@ function Queues(props: {
     setMergeEntries(nextMergeEntries);
   }
   const splitNeedsYou = splitNeedsYouListItems(needsYou, nextMergeEntries, showResolved);
+  const mergeKeysSignature = splitNeedsYou.merges.map((entry) => entry.key).join("\n");
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Updates the imperative tap-guard timer when the rendered merge card list changes.
+  useLayoutEffect(() => {
+    listGuard.syncKeys(mergeKeysSignature);
+  }, [listGuard, mergeKeysSignature]);
   // A decision that only left the group is still active, so drafts read the unfiltered items.
   const knownDecisions = unfilteredSnapshots.flatMap(({ environmentId, snapshot }) =>
     snapshot.decisions.map((item) => ({ environmentId, item })),
@@ -589,6 +608,7 @@ function Queues(props: {
                   closedOutcome={row.entry.closedOutcome}
                   closedCause={row.entry.closedCause}
                   dismissible={false}
+                  layoutGuard={listGuard}
                   threadHeader={
                     onOpenThread ? (
                       <QueueThreadLink

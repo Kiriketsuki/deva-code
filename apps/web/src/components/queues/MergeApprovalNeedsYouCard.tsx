@@ -2,11 +2,14 @@ import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import { scopeThreadRef } from "@deva/client-runtime/environment";
 import {
   buildMergeApprovalCardModel,
+  createMergeActionTapGuard,
   executeMergeApprovalCustomAction,
   executeMergeApprovalDecision,
   hasCompleteMergeApproval,
   mergeApprovalInFlightAtom,
   mergeApprovalLockKey,
+  nowForMergeGuard,
+  type MergeActionTapGuard,
   type MergeApprovalClosedOutcome,
   type MergeApprovalDecisionFeedback,
   type MergeApprovalNeedsYouItem,
@@ -30,7 +33,15 @@ import {
   WifiOffIcon,
   XIcon,
 } from "lucide-react";
-import { Fragment, use, useContext, useLayoutEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  use,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { Badge } from "~/components/ui/badge";
@@ -96,6 +107,7 @@ export interface MergeApprovalNeedsYouCardProps {
     readonly decline: () => Promise<void>;
   };
   readonly trackClosedNotice?: boolean;
+  readonly layoutGuard?: MergeActionTapGuard | undefined;
 }
 
 export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps) {
@@ -114,6 +126,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     switchAutonomous,
     legacyActions,
     trackClosedNotice = false,
+    layoutGuard,
   } = props;
   const gt = useGT();
   const messages = useMessages();
@@ -129,6 +142,8 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   const lockKey = mergeApprovalLockKey(environmentId, approvalId);
   const inFlight = useAtomValue(mergeApprovalInFlightAtom(lockKey));
   const cardRef = useRef<HTMLElement | null>(null);
+  const [cardGuard] = useState(() => createMergeActionTapGuard());
+  const lastGeometryRef = useRef<{ readonly height: number; readonly top: number } | null>(null);
   const [rememberedSize, setRememberedSize] = useState<{
     readonly width: number;
     readonly height: number;
@@ -198,7 +213,17 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
       const rect = node.getBoundingClientRect();
       const width = Math.round(rect.width);
       const height = Math.ceil(rect.height);
+      const top = Math.round(rect.top);
       if (width <= 0 || height <= 0) return;
+      const previousGeometry = lastGeometryRef.current;
+      if (
+        previousGeometry !== null &&
+        (Math.abs(previousGeometry.height - height) > 1 || Math.abs(previousGeometry.top - top) > 1)
+      ) {
+        cardGuard.bump();
+        layoutGuard?.bump();
+      }
+      lastGeometryRef.current = { height, top };
       setRememberedSize((current) => {
         if (!lockHeight) {
           return current.width === width && current.height === height ? current : { width, height };
@@ -211,7 +236,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     };
     measure();
     return observeResize(node, measure);
-  }, [lockHeight]);
+  }, [lockHeight, cardGuard, layoutGuard]);
 
   if (model === null || !hasCompleteMergeApproval(effectiveItem)) return null;
 
@@ -229,7 +254,24 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     return snapshots;
   };
 
+  const beginActionPress = () => {
+    const now = nowForMergeGuard();
+    cardGuard.beginPress(now, layoutGuard?.isBlocked(now) ?? false);
+  };
+
+  const allowActionPress = () => {
+    const now = nowForMergeGuard();
+    return cardGuard.allowPressAction(now, layoutGuard?.isBlocked(now) ?? false);
+  };
+
+  const handleActionKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === "Enter" || event.key === " ") {
+      beginActionPress();
+    }
+  };
+
   const runDecision = async (action: "approve" | "decline") => {
+    if (!allowActionPress()) return;
     if (legacyActions) {
       setLocalErrorState(null);
       const outcome = await executeMergeApprovalCustomAction({
@@ -280,6 +322,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
 
   const runSwitchAutonomous = async () => {
     if (!switchAutonomous || !switchAutonomous.enabled) return;
+    if (!allowActionPress()) return;
     setLocalErrorState(null);
     const outcome = await executeMergeApprovalCustomAction({
       registry,
@@ -515,6 +558,8 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
               variant="default"
               aria-label={primaryA11yLabel}
               disabled={primaryDisabled}
+              onPointerDown={beginActionPress}
+              onKeyDown={handleActionKeyDown}
               onClick={() => void runDecision("approve")}
             >
               {model.primaryBusy ? <Spinner className="size-3.5" /> : null}
@@ -538,6 +583,8 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
                 size="touch-lg"
                 variant="outline"
                 disabled={model.switchAutonomousDisabled}
+                onPointerDown={beginActionPress}
+                onKeyDown={handleActionKeyDown}
                 onClick={() => void runSwitchAutonomous()}
               >
                 <T>Switch to Autonomous</T>
@@ -561,6 +608,8 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
                 className="sm:pointer-fine:ms-2"
                 aria-label={declineA11yLabel}
                 disabled={declineDisabled}
+                onPointerDown={beginActionPress}
+                onKeyDown={handleActionKeyDown}
                 onClick={() => void runDecision("decline")}
               >
                 {model.declineBusy ? <Spinner className="size-3.5" /> : null}

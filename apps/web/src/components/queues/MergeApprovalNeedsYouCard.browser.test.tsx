@@ -2,11 +2,13 @@ import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queu
 import {
   MERGE_APPROVAL_APPROVE_OPTION_ID,
   MERGE_APPROVAL_DECLINE_OPTION_ID,
+  setMergeGuardClockForTesting,
 } from "@deva/client-runtime/state/merge-approval-card";
 import {
   CoordinatorNeedsYouId,
   CoordinatorQueueConflictError,
   EnvironmentId,
+  GovernanceMergeDeniedError,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -15,6 +17,7 @@ import {
   type CoordinatorNeedsYouItem,
   type CoordinatorNeedsYouMergeApproval,
   type CoordinatorQueueSnapshot,
+  type GovernanceMergeApproval,
   type ScopedThreadRef,
 } from "@deva/contracts";
 import { RegistryContext } from "@effect/atom-react";
@@ -113,8 +116,29 @@ function makeSnapshot(
   };
 }
 
+function useAutoGuardClock() {
+  let guardNow = 10_000;
+  const restore = setMergeGuardClockForTesting(() => (guardNow += 1_000));
+  return { [Symbol.dispose]: restore };
+}
+
+function useManualGuardClock(initialNow = 1_000) {
+  let guardNow = initialNow;
+  const restore = setMergeGuardClockForTesting(() => guardNow);
+  return {
+    set(next: number) {
+      guardNow = next;
+    },
+    advance(ms: number) {
+      guardNow += ms;
+    },
+    [Symbol.dispose]: restore,
+  };
+}
+
 describe("MergeApprovalNeedsYouCard (web)", () => {
   it("groups merges in createdAt order above questions, keeps closed cards in place, and sends only normal questions on Send answers", async () => {
+    using _clock = useAutoGuardClock();
     const envId = EnvironmentId.make("env-web-list");
     const threadId = ThreadId.make("thread-web-list");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
@@ -207,6 +231,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
   });
 
   it("handles double tap, decline wording, failure with Open Merge rules, and connection loss recovery", async () => {
+    using _clock = useAutoGuardClock();
     const envId = EnvironmentId.make("env-web-states");
     const threadId = ThreadId.make("thread-web-states");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
@@ -320,6 +345,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
   });
 
   it("disables both the list card and chat card when one is tapped, and shows toast + refused notice in chat", async () => {
+    using _clock = useAutoGuardClock();
     const envId = EnvironmentId.make("env-web-shared");
     const threadId = ThreadId.make("thread-web-shared");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
@@ -473,6 +499,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
   });
 
   it("keeps the refusal cause when error arrives before the closing snapshot, in both list and chat", async () => {
+    using _clock = useAutoGuardClock();
     const envId = EnvironmentId.make("env-web-error-first");
     const threadId = ThreadId.make("thread-web-error-first");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
@@ -549,6 +576,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
   });
 
   it("reads the resolved note after a lost connection when the server finished the merge", async () => {
+    using _clock = useAutoGuardClock();
     const envId = EnvironmentId.make("env-web-lost-merged");
     const threadId = ThreadId.make("thread-web-lost-merged");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
@@ -595,6 +623,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
   });
 
   it("keeps the second card top position fixed before, during, and after merge so a late click at the same screen point sends nothing", async () => {
+    using _clock = useAutoGuardClock();
     const envId = EnvironmentId.make("env-web-height-floor");
     const threadId = ThreadId.make("thread-web-height-floor");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
@@ -739,6 +768,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
   });
 
   it("preserves refusals and connection-lost locks when Show resolved is on, and re-measures closed height when width grows", async () => {
+    using _clock = useAutoGuardClock();
     const envId = EnvironmentId.make("env-web-resolved-and-width");
     const threadId = ThreadId.make("thread-web-resolved-and-width");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
@@ -909,5 +939,358 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
     } finally {
       await page.viewport(1280, 720);
     }
+  });
+
+  it("blocks taps for 500 ms when a new merge arrives above a question or a card grows, and allows a tap after 500 ms (F2)", async () => {
+    using clock = useManualGuardClock(1_000);
+    const envId = EnvironmentId.make("env-web-guard");
+    const threadId = ThreadId.make("thread-web-guard");
+    const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
+    const question = createFixtureSnapshot(threadId).needsYou[0]!;
+    const arriving = makeMergeItem(threadId, {
+      mergeApproval: { approvalId: "appr-guard", prNumber: NonNegativeInt.make(431) },
+    });
+    const grown = makeMergeItem(threadId, {
+      updatedAt: IsoDateTime.make("2026-12-24T08:05:00.000Z"),
+      mergeApproval: {
+        approvalId: "appr-guard",
+        prNumber: NonNegativeInt.make(431),
+        lastError: "Pause main merges is on. Turn off Pause main merges under Merge rules.",
+        lastErrorCode: "main_merges_paused",
+      },
+    });
+    let seq = 1;
+    let shouldFailFirst = true;
+    using harness = createPanelTestHarness({
+      environmentId: envId,
+      threadId,
+      snapshot: makeSnapshot(threadId, seq, [question]),
+      onResolveNeedsYou: () =>
+        shouldFailFirst
+          ? Effect.sync(() => {
+              shouldFailFirst = false;
+              seq += 1;
+              harness.publish(makeSnapshot(threadId, seq, [grown, question]));
+            }).pipe(
+              Effect.flatMap(() =>
+                Effect.fail(
+                  new CoordinatorQueueConflictError({
+                    entity: "needs_you",
+                    id: arriving.id,
+                    reason: "Pause main merges is on.",
+                  }),
+                ),
+              ),
+            )
+          : Effect.succeed({
+              item: { ...grown, status: "resolved", steerStatus: "sent" },
+              decision: createFixtureSnapshot(threadId).decisions[0]!,
+            }),
+    });
+
+    await using screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+          <CoordinatorQueuesPanel threadRef={threadRef} />
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+    await expect
+      .element(screen.getByRole("heading", { name: "Choose deployment topology" }))
+      .toBeVisible();
+    clock.set(2_000);
+
+    // A new merge arrives above the question: button looks enabled, but presses inside 500 ms do nothing.
+    seq += 1;
+    harness.publish(makeSnapshot(threadId, seq, [arriving, question]));
+    const approveBtn = screen.getByRole("button", {
+      name: "Approve and merge #431 into main, shop-app",
+    });
+    await expect.element(approveBtn).toBeEnabled();
+
+    // Press starts at 200 ms and ends at 700 ms -> ignored.
+    clock.set(2_200);
+    const approveEl = approveBtn.element() as HTMLButtonElement;
+    approveEl.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    clock.set(2_700);
+    approveEl.click();
+    expect(harness.resolveCalls).toHaveLength(0);
+
+    // Fresh tap after 500 ms runs and triggers a cause that makes the card grow taller.
+    await userEvent.click(approveBtn);
+    await expect.element(screen.getByRole("button", { name: "Open Merge rules" })).toBeVisible();
+    expect(harness.resolveCalls).toHaveLength(1);
+
+    // Card grew taller: Try again ignores an immediate tap inside 500 ms, then runs after 500 ms.
+    const tryAgainBtn = screen.getByRole("button", {
+      name: "Try again to merge #431 into main, shop-app",
+    });
+    await expect.element(tryAgainBtn).toBeEnabled();
+    clock.advance(200);
+    await userEvent.click(tryAgainBtn);
+    expect(harness.resolveCalls).toHaveLength(1);
+
+    clock.advance(400);
+    await userEvent.click(tryAgainBtn);
+    await vi.waitFor(() => {
+      expect(harness.resolveCalls).toHaveLength(2);
+    });
+    // F4: reply returned BEFORE push removed the item -> card immediately shows Merged without flashing Approve and merge.
+    await expect.element(screen.getByText("Merged")).toBeVisible();
+    await expect.element(screen.getByText("Merges (0)")).toBeVisible();
+  });
+
+  it("handles push before reply followed by merge on another device with Show resolved on (F1)", async () => {
+    using _clock = useAutoGuardClock();
+    const envId = EnvironmentId.make("env-web-f1");
+    const threadId = ThreadId.make("thread-web-f1");
+    const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
+    const openItem = makeMergeItem(threadId, {
+      updatedAt: IsoDateTime.make("2026-12-24T08:00:00.000Z"),
+      mergeApproval: { approvalId: "appr-f1", prNumber: NonNegativeInt.make(432) },
+    });
+    const pausedItem = makeMergeItem(threadId, {
+      updatedAt: IsoDateTime.make("2026-12-24T08:01:00.000Z"),
+      mergeApproval: {
+        approvalId: "appr-f1",
+        prNumber: NonNegativeInt.make(432),
+        lastError: "Pause main merges is on.",
+        lastErrorCode: "main_merges_paused",
+      },
+    });
+    const mergedElsewhere: CoordinatorNeedsYouItem = {
+      ...pausedItem,
+      status: "resolved",
+      chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID,
+      humanNote: "Merged at abc1234.",
+      updatedAt: IsoDateTime.make("2026-12-24T08:02:00.000Z"),
+    };
+    let seq = 10;
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    using harness = createPanelTestHarness({
+      environmentId: envId,
+      threadId,
+      snapshot: makeSnapshot(threadId, seq, [openItem]),
+      resolvedSnapshot: makeSnapshot(threadId, seq, [openItem]),
+      onResolveNeedsYou: () =>
+        Effect.sync(() => started.resolve()).pipe(
+          Effect.flatMap(() => Effect.promise(() => gate.promise)),
+          Effect.flatMap(() =>
+            Effect.fail(
+              new CoordinatorQueueConflictError({
+                entity: "needs_you",
+                id: openItem.id,
+                reason: "Pause main merges is on.",
+              }),
+            ),
+          ),
+        ),
+    });
+
+    await using screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+          <CoordinatorQueuesPanel threadRef={threadRef} />
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Show resolved" }));
+    await expect.element(screen.getByRole("button", { name: "Hide resolved" })).toBeVisible();
+
+    // Tap starts, server pushes pausedItem (newer updatedAt) BEFORE reply arrives.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Approve and merge #432 into main, shop-app" }),
+    );
+    await started.promise;
+    seq += 1;
+    harness.publish(makeSnapshot(threadId, seq, [pausedItem]));
+    harness.publishResolved(makeSnapshot(threadId, seq, [pausedItem]));
+    gate.resolve();
+    await expect.element(screen.getByRole("button", { name: "Open Merge rules" })).toBeVisible();
+
+    // Later merged on another device: card shows the server note, NEVER "Not merged".
+    seq += 1;
+    harness.publish(makeSnapshot(threadId, seq, []));
+    harness.publishResolved(makeSnapshot(threadId, seq, [mergedElsewhere]));
+    await expect.element(screen.getByText("Merged at abc1234.")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Not merged: Pause main merges is on.");
+  });
+
+  it("waits for the first queue snapshot before showing legacy cards, hides chat card on fast reply, and retries only executeMerge on older servers (F3, F4, F5)", async () => {
+    using _clock = useAutoGuardClock();
+    const envId = EnvironmentId.make("env-web-legacy");
+    const threadId = ThreadId.make("thread-web-legacy");
+    const legacyApproval: GovernanceMergeApproval = {
+      id: "legacy-web-retry",
+      threadId,
+      prUrl: "https://github.com/acme/shop-app/pull/88",
+      headSha: "1234567890abcdef",
+      baseRef: "main",
+      cappingOwnerThreadIds: [],
+      ownerDecisions: {},
+      status: "pending",
+      decidedByActor: null,
+      decisionNote: null,
+      createdAt: IsoDateTime.make("2026-12-24T09:00:00.000Z"),
+      decidedAt: null,
+      mainRequest: {
+        prNumber: NonNegativeInt.make(88),
+        prTitle: "Legacy web retry PR",
+        changedLines: NonNegativeInt.make(20),
+        reasons: ["Human only."],
+      },
+    };
+    const staleApproved: GovernanceMergeApproval = {
+      ...legacyApproval,
+      id: "legacy-old-approved",
+      prUrl: "https://github.com/acme/shop-app/pull/89",
+      status: "approved",
+      mainRequest: {
+        prNumber: NonNegativeInt.make(89),
+        prTitle: "Old merged PR",
+        changedLines: NonNegativeInt.make(10),
+        reasons: ["Human only."],
+      },
+    };
+    let serverApproval: GovernanceMergeApproval = legacyApproval;
+    let failFirstMerge = true;
+    const listInputs: Array<unknown> = [];
+    const decideCalls: Array<unknown> = [];
+    const mergeCalls: Array<unknown> = [];
+
+    const snapAtom = Atom.make<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>>(
+      AsyncResult.initial(),
+    ).pipe(Atom.keepAlive);
+    const resolveNeedsYouCalls: Array<unknown> = [];
+    const fakeQueues = {
+      globalSnapshotAtom: () => snapAtom,
+      threadSnapshotAtom: () => snapAtom,
+      resolveNeedsYou: {
+        permissionAtom: () => Atom.make(true),
+        run: (_reg: unknown, payload: unknown) => {
+          resolveNeedsYouCalls.push(payload);
+          return Effect.succeed({
+            item: {
+              ...makeMergeItem(threadId, {
+                mergeApproval: { approvalId: "appr-chat-f4", prNumber: NonNegativeInt.make(441) },
+              }),
+              status: "resolved" as const,
+              steerStatus: "sent" as const,
+            },
+            decision: createFixtureSnapshot(threadId).decisions[0]!,
+          });
+        },
+      },
+    } as unknown as Parameters<typeof GovernancePendingMergeCard>[0]["queues"];
+
+    const fakeGovernance = {
+      listApprovals: {
+        permissionAtom: () => Atom.make(true),
+        run: (_reg: unknown, payload: { readonly input: unknown }) => {
+          listInputs.push(payload.input);
+          const pendingList = serverApproval.status === "pending" ? [serverApproval] : [];
+          // Include an old approved entry even in the response to prove it never shows a card.
+          return Effect.succeed({ approvals: [...pendingList, staleApproved] });
+        },
+      },
+      decideApproval: {
+        permissionAtom: () => Atom.make(true),
+        run: (_reg: unknown, input: unknown) => {
+          decideCalls.push(input);
+          serverApproval = { ...serverApproval, status: "approved" };
+          return Effect.succeed({ approval: serverApproval });
+        },
+      },
+      executeMerge: {
+        permissionAtom: () => Atom.make(true),
+        run: (_reg: unknown, input: unknown) => {
+          mergeCalls.push(input);
+          if (failFirstMerge) {
+            failFirstMerge = false;
+            return Effect.fail(
+              new GovernanceMergeDeniedError({
+                threadId,
+                prUrl: legacyApproval.prUrl,
+                reasons: ["GitHub timeout."],
+              }),
+            );
+          }
+          serverApproval = { ...serverApproval, status: "expired" };
+          return Effect.succeed({ merged: true, mergeCommitSha: "9999999" });
+        },
+      },
+      approvalEvents: () => Atom.make(AsyncResult.initial()),
+    } as unknown as NonNullable<Parameters<typeof GovernancePendingMergeCard>[0]["governance"]>;
+
+    const fakeConstitution = {
+      get: { run: () => Effect.succeed({ constitution: null }) },
+      update: { permissionAtom: () => Atom.make(true), run: () => Effect.void },
+      cachedAtom: () => Atom.make(null),
+    } as unknown as NonNullable<Parameters<typeof GovernancePendingMergeCard>[0]["constitution"]>;
+
+    using harness = createPanelTestHarness({ environmentId: envId, threadId });
+    const runtimeWithFakeQueues = {
+      ...harness.runtimeValue,
+      environment: fakeQueues as typeof harness.runtimeValue.environment,
+    };
+    await using screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={runtimeWithFakeQueues}>
+          <ToastProvider timeout={0}>
+            <GovernancePendingMergeCard
+              environmentId={envId}
+              threadId={threadId}
+              threadRole="owner"
+              governance={fakeGovernance}
+              constitution={fakeConstitution}
+            />
+          </ToastProvider>
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+
+    // F3: While first queue snapshot is still AsyncResult.initial, legacy card stays hidden.
+    expect(screen.container.textContent).not.toContain("Merge #88 into main, shop-app");
+
+    // First empty snapshot arrives -> older server legacy card now shows, but stale approved never shows.
+    harness.registry.set(snapAtom, AsyncResult.success(makeSnapshot(threadId, 1, [])));
+    await expect.element(screen.getByText("Merge #88 into main, shop-app")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Merge #89 into main, shop-app");
+    expect(listInputs[0]).toEqual({ threadId, status: "pending" });
+
+    // F5: First tap runs decideApproval (succeeds) and executeMerge (fails), then reloads pending list; remembered approved card stays with Try again.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Approve and merge #88 into main, shop-app" }),
+    );
+    await expect.element(screen.getByText(/GitHub timeout\./)).toBeVisible();
+    expect(decideCalls).toHaveLength(1);
+    expect(mergeCalls).toHaveLength(1);
+    expect(listInputs.every((input) => (input as { status?: string }).status === "pending")).toBe(
+      true,
+    );
+
+    // Retry tap sends ONLY executeMerge, never decideApproval again, and removes the card on success.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Try again to merge #88 into main, shop-app" }),
+    );
+    await expect.element(screen.getByText("Merge #88 into main, shop-app")).not.toBeInTheDocument();
+    expect(decideCalls).toHaveLength(1);
+    expect(mergeCalls).toHaveLength(2);
+
+    // F4 + stale approved on a new server: reply arrives before snapshot push -> chat card disappears immediately and stale approved stays hidden.
+    const queueItem = makeMergeItem(threadId, {
+      mergeApproval: { approvalId: "appr-chat-f4", prNumber: NonNegativeInt.make(441) },
+    });
+    harness.registry.set(snapAtom, AsyncResult.success(makeSnapshot(threadId, 2, [queueItem])));
+    await expect.element(screen.getByText("Merge #441 into main, shop-app")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Merge #89 into main, shop-app");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Approve and merge #441 into main, shop-app" }),
+    );
+    await expect
+      .element(screen.getByText("Merge #441 into main, shop-app"))
+      .not.toBeInTheDocument();
+    expect(resolveNeedsYouCalls).toHaveLength(1);
   });
 });
