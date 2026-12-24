@@ -20115,6 +20115,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (
       (command.type === "message.dispatch" && command.steerFollowUpOfRunId !== undefined) ||
+      // The messages behind it waited only for this one.
+      (command.type === "queued-run.cancel" &&
+        committed.storedEvents.some(
+          ({ event }) =>
+            event.type === "run.updated" &&
+            event.payload.id === command.runId &&
+            event.payload.waitsFor !== undefined,
+        )) ||
       (command.type === "thread.handoff.update" &&
         command.expected === "pending" &&
         (command.handoff === null || command.handoff.state === "failed"))
@@ -20808,9 +20816,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     eventSink.stream({ afterSequence: terminalEventsAfterSequence, eventType: "subagent.updated" }),
   ).pipe(
     Stream.filter(
-      ({ event }) =>
-        event.type === "provider-thread.updated" ||
-        (event.type === "subagent.updated" && !isOrchestrationV2WorkActive(event.payload.status)),
+      ({ commandId, event }) =>
+        // Recovery also runs at shutdown. After a startup, the server starts the queues itself.
+        !String(commandId).startsWith("command:runtime-reconcile:") &&
+        (event.type === "provider-thread.updated" ||
+          (event.type === "subagent.updated" &&
+            !isOrchestrationV2WorkActive(event.payload.status))),
     ),
     Stream.runForEach(({ event: { threadId } }) =>
       threadReactions.run(threadId, startRunWaitingForBackgroundWork(threadId)),

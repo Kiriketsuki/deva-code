@@ -238,6 +238,22 @@ describe("Spec: a message waits for background work", () => {
     );
   });
 
+  it.effect("starts the message behind a waiting one that a person cancels", () => {
+    const h = holdStory("hold-cancel-head");
+    return h.story(
+      ...h.begin,
+      Story.when(Thread.send(h.t1, "first")),
+      ...h.refuses("first"),
+      Story.when(Thread.send(h.t1, "second")),
+      Story.when(Thread.cancelQueued(h.t1, 0)),
+      // It needs the same new process, so it waits in place of the first one.
+      ...h.refuses("second"),
+      Story.runs(h.t1, ["completed", "cancelled", "queued"]),
+      ...h.end,
+      ...h.finishes("second"),
+    );
+  });
+
   it.effect("edits and cancels a message that waits", () => {
     const h = holdStory("hold-edit");
     return h.story(

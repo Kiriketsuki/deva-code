@@ -1034,7 +1034,8 @@ it.effect.each(["queued", "starting", "no background work"] as const)(
               threadId,
               runId: run.id,
               occurredAt: now,
-              payload: { ...run, status: "queued", queuePosition: 1, waitsFor: "background_work" },
+              // Held, or the server starts the run again at once: this test runs no provider.
+              payload: { ...run, status: "queued", queueHeld: true, waitsFor: "background_work" },
             },
           ],
         });

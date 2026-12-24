@@ -34,6 +34,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
@@ -795,6 +796,9 @@ export const layer: Layer.Layer<
   RunExecutionServiceV2,
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
+    // A refused start ends the reader of the run before it, so nothing would store the end of the
+    // background work that the returned run waits for. One reader for each provider thread does.
+    const returnedRunReaders = yield* FiberMap.make<ProviderThreadId>();
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const viewers = yield* ThreadViewers;
@@ -1336,6 +1340,7 @@ export const layer: Layer.Layer<
           attemptId: input.attempt.id,
           providerThreadId: input.providerThread.id,
         };
+        yield* FiberMap.remove(returnedRunReaders, input.providerThread.id);
         const eventSubscription =
           input.session.subscribeEvents === undefined
             ? { events: input.session.events, close: Effect.void }
@@ -2662,6 +2667,74 @@ export const layer: Layer.Layer<
                             ),
                     ),
                   );
+        // Background work the start would end holds the message in the queue instead.
+        const returnRefusedRun = Effect.fn("RunExecutionService.returnRefusedRun")(function* (
+          cause: Cause.Cause<unknown>,
+          reader: Fiber.Fiber<unknown, unknown>,
+        ) {
+          const { returnToQueue } = input;
+          if (returnToQueue === undefined || !refusedForBackgroundWork(Cause.squash(cause)))
+            return false;
+          // Opened before the run's own reader ends, so no event falls between the two.
+          const subscription =
+            input.session.subscribeEvents === undefined
+              ? undefined
+              : yield* input.session.subscribeEvents(
+                  (event) =>
+                    event.type === "provider_thread.updated" &&
+                    event.providerThread.id === input.providerThread.id,
+                );
+          yield* Fiber.interrupt(reader);
+          const returned = yield* returnToQueue(yield* Ref.get(latestProviderThread));
+          if (subscription === undefined) return returned;
+          if (!returned) {
+            yield* subscription.close;
+            return false;
+          }
+          const store = (
+            event: Extract<
+              ProviderAdapter.ProviderAdapterEvent,
+              { readonly type: "provider_thread.updated" }
+            >,
+            // A person can cancel the message while the work still runs.
+            expectedStatus: "queued" | "cancelled",
+          ) =>
+            providerEventIngestor.ingestNormalized({
+              providerSessionId: input.providerSessionId,
+              providerInstanceId: input.run.providerInstanceId,
+              threadId: input.run.threadId,
+              runId: input.run.id,
+              nodeId: input.rootNode.id,
+              event: { ...event, providerThread: { ...event.providerThread, status: "idle" } },
+              writeIfRunCurrent: {
+                runId: input.run.id,
+                activeAttemptId: input.attempt.id,
+                expectedStatus,
+              },
+            });
+          yield* subscription.events.pipe(
+            Stream.runForEach((event) =>
+              event.type !== "provider_thread.updated"
+                ? Effect.void
+                : store(event, "queued").pipe(
+                    Effect.flatMap((stored) =>
+                      stored.length > 0 ? Effect.void : store(event, "cancelled"),
+                    ),
+                  ),
+            ),
+            Effect.catchCause((failure) =>
+              Cause.hasInterruptsOnly(failure)
+                ? Effect.void
+                : Effect.logWarning("Stopped reading the background work of a returned run", {
+                    runId: input.run.id,
+                    cause: failure,
+                  }),
+            ),
+            Effect.ensuring(subscription.close),
+            FiberMap.run(returnedRunReaders, input.providerThread.id),
+          );
+          return true;
+        });
         yield* Effect.andThen(shouldStart, startTurn).pipe(
           Effect.tap(() => launches.accepted(input.attempt.id)),
           // Wait for acceptance so abandoned startup cannot leave a refresher
@@ -2678,14 +2751,10 @@ export const layer: Layer.Layer<
               cause,
             }).pipe(
               Effect.andThen(launches.finish(input.attempt.id, false)),
-              Effect.andThen(Fiber.interrupt(providerEventFiber)),
-              Effect.andThen(Ref.get(latestProviderThread)),
-              // Background work the start would end holds the message in the queue instead.
-              Effect.flatMap((providerThread) =>
-                (input.returnToQueue !== undefined && refusedForBackgroundWork(Cause.squash(cause))
-                  ? input.returnToQueue(providerThread)
-                  : Effect.succeed(false)
-                ).pipe(Effect.map((returned) => (returned ? null : providerThread))),
+              Effect.andThen(returnRefusedRun(cause, providerEventFiber)),
+              Effect.tap(Fiber.interrupt(providerEventFiber)),
+              Effect.flatMap((returned) =>
+                Effect.map(Ref.get(latestProviderThread), (thread) => (returned ? null : thread)),
               ),
               Effect.flatMap((providerThread) =>
                 providerThread === null

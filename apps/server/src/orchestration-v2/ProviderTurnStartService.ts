@@ -3598,7 +3598,6 @@ export const layer: Layer.Layer<
                   type: "provider-thread.updated" as const,
                   payload: {
                     ...latestProviderThread,
-                    lastRunOrdinal: providerThread.lastRunOrdinal,
                     status: "idle" as const,
                     updatedAt: occurredAt,
                   },
