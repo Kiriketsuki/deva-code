@@ -14,6 +14,21 @@ export const MERGE_BLOCK_CAUSE_KINDS = [
   "unreadable_fact",
   "nothing_to_do",
 ] as const;
+
+/** UI names shared by server merge block causes and the client Merge rules screens. */
+export const MERGE_RULE_UI_NAMES = {
+  settings: "Settings",
+  mergeRules: "Merge rules",
+  pauseMainMerges: "Pause main merges",
+  resumeMainMerges: "Resume main merges",
+  localMergeGuard: "Local merge guard",
+  presets: {
+    human_only: "Human only",
+    standard: "Standard",
+    strict: "Strict",
+    autonomous: "Autonomous",
+  },
+} as const;
 export const MergeBlockCauseKind = Schema.Literals(MERGE_BLOCK_CAUSE_KINDS);
 export type MergeBlockCauseKind = typeof MergeBlockCauseKind.Type;
 

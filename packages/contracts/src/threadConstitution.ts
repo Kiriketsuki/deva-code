@@ -301,7 +301,7 @@ function mainMergeGateLine(grant: MainMergeGrant | null): string {
     strict: "Strict",
     autonomous: "Autonomous",
   }[preset];
-  const title = `- Owner main-branch merge policy: ${name} ${ENFORCED}.`;
+  const title = `- Owner main merge rule: ${name} ${ENFORCED}.`;
   if (!grant || preset === "human_only") return `${title} Only a human can approve a main merge.`;
   const fixed = preset !== "autonomous";
   const on = (value: boolean) => (value ? "On" : "Off");
@@ -354,7 +354,7 @@ export function renderEffectiveAuthorityHeader(
   const guidance = {
     "ask-first": "Ask before making decisions for the user.",
     "act-and-log": "Act on routine work and log each choice with deva_decision.",
-    autonomous: "Decide independently within granted limits.",
+    autonomous: "Decide independently within allowed limits.",
   };
   const lines = [
     THREAD_CONSTITUTION_AUTHORITY_HEADING,

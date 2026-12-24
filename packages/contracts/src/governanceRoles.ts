@@ -45,7 +45,7 @@ export const GOVERNANCE_ROLE_PRESETS: Readonly<Record<GovernanceRoleId, Governan
     id: "none",
     label: "None",
     titlePrefix: "",
-    description: "No governance role. The thread follows workspace and user instructions only.",
+    description: "No role. The thread follows workspace and user instructions only.",
   },
   owner: {
     id: "owner",

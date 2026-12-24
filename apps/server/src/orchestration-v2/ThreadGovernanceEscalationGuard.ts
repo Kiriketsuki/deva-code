@@ -56,7 +56,7 @@ function roleEscalations(
   );
   for (const capability of ["canWrite", "canMerge", "canSpawn"] as const) {
     if (after[capability] && !before[capability]) {
-      reasons.push(`it grants ${capability}`);
+      reasons.push(`it allows ${capability}`);
     }
   }
   return reasons;
@@ -93,7 +93,7 @@ function grantEscalations(
 ): ReadonlyArray<string> {
   if (next === null || next.preset === "human_only") return [];
   if (grantRank(next) > grantRank(current)) {
-    return [`it widens the main merge grant to ${next.preset}`];
+    return [`it widens the main merge rule to ${next.preset}`];
   }
   if (current === null || current.preset === "human_only") return [];
   const reasons: Array<string> = [];

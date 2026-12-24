@@ -323,7 +323,7 @@ const ThreadConstitutionReadTool = Tool.make("deva_thread_constitution_read", {
 const ThreadConstitutionUpdateTool = Tool.make("deva_thread_constitution_update", {
   ...commandTool,
   description:
-    "Update a thread's governance role, role prompt snapshot, or THREAD.md document. Omit `threadId` for this thread. Pass `expectedRevision` for optimistic locking. Changes take effect on the next turn.",
+    "Update a thread's role, role prompt snapshot, or THREAD.md document. Omit `threadId` for this thread. Pass `expectedRevision` for optimistic locking. Changes take effect on the next turn.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),

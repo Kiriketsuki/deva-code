@@ -371,11 +371,11 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "thread-update",
   ),
   deva_governance_merge_authorize: tool(
-    ["Authorize", "Authorizing", "Authorized", "a governed merge"],
+    ["Check", "Checking", "Checked", "merge rules"],
     "thread-merge",
   ),
   deva_governance_merge_execute: tool(
-    ["Merge", "Merging", "Merged", "a governed pull request"],
+    ["Merge", "Merging", "Merged", "a pull request through merge rules"],
     "thread-merge",
   ),
   deva_thread_update: tool(

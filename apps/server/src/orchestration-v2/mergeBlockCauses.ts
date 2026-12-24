@@ -205,7 +205,7 @@ export const MERGE_BLOCK_CAUSE_CATALOG: MergeBlockCauseCatalog = {
   main_merges_paused: {
     kind: "change_rule",
     message: () => "Pause main merges is on. It stops each merge into the default branch.",
-    nextStep: () => "Turn off Pause main merges under Merge rules in Settings.",
+    nextStep: () => "Resume main merges under Merge rules in Settings.",
   },
   human_only_rule: {
     kind: "user_must_decide",
