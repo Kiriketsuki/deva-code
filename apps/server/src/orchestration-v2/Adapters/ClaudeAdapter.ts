@@ -17693,6 +17693,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             return false;
           }),
           hasPendingBackgroundWorkForThread,
+          backgroundWorkBlocksReplacement: Effect.gen(function* () {
+            const live = yield* Ref.get(queryContext);
+            return (
+              live !== null &&
+              !live.stopping &&
+              ((yield* liveProcessRunsBackgroundWork(live)) ||
+                (yield* owedWakeTasksForNativeThread(live.nativeThreadId)).length > 0)
+            );
+          }),
           ensureThread: Effect.fn("ClaudeAdapter.ensureThread")(
             function* (threadInput: ProviderAdapter.ProviderAdapterEnsureThreadInput) {
               const createdAt = yield* DateTime.now;

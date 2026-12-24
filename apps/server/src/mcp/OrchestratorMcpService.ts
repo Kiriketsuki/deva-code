@@ -1133,6 +1133,9 @@ function threadPullRequests(
   };
 }
 
+const QUEUED_FOR_BACKGROUND_WORK =
+  "The thread's settings changed while its background work runs. The message starts when that work ends.";
+
 // Awaited background work keeps a thread live after its turn ends, as auto-settle and the sidebar treat it.
 function threadStatus(shell: OrchestrationV2ThreadShell): OrchestratorMcpThreadListItem["status"] {
   if (shell.activityRunStatus != null) return shell.activityRunStatus;
@@ -4534,14 +4537,25 @@ const make = Effect.gen(function* () {
                     ),
           ),
         );
+      const start =
+        result.delivery === "started"
+          ? // The message is committed, so a failed read must not report the send as failed.
+            yield* threadManagement
+              .awaitTurnStart({ threadId: input.threadId, run: result.run })
+              .pipe(Effect.orElseSucceed(() => "starting" as const))
+          : result.delivery;
       return {
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),
         messageId,
         runId: result.run.id,
         ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
-        status: result.run.status,
-        delivery: result.delivery,
+        status: start === "queued" ? "queued" : result.run.status,
+        // A linked peer may run an older server that cannot read `starting`.
+        delivery: start === "starting" && scope.client?.linked === true ? "started" : start,
+        ...(result.delivery === "started" && start === "queued"
+          ? { queuedReason: QUEUED_FOR_BACKGROUND_WORK }
+          : {}),
         ...(result.read === undefined ? {} : { read: result.read }),
         completionNotice: sendCompletionNotice(
           parent?.thread,

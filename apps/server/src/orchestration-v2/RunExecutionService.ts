@@ -1,4 +1,4 @@
-import { startFailureItem } from "./PromptRefusal.ts";
+import { refusedForBackgroundWork, startFailureItem } from "./PromptRefusal.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@deva/shared/projectSettings";
 import {
@@ -744,6 +744,10 @@ export interface RunExecutionServiceV2StartRootRunInput {
     OrchestrationV2ProviderThread | undefined,
     ProviderAdapter.ProviderAdapterError
   >;
+  /** Puts a run whose prompt background work blocked back in the queue; false lets it fail. */
+  readonly returnToQueue?: (
+    providerThread: OrchestrationV2ProviderThread,
+  ) => Effect.Effect<boolean, EventSink.EventSinkV2Error | ProjectionStoreV2Error>;
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
@@ -2676,39 +2680,50 @@ export const layer: Layer.Layer<
               Effect.andThen(launches.finish(input.attempt.id, false)),
               Effect.andThen(Fiber.interrupt(providerEventFiber)),
               Effect.andThen(Ref.get(latestProviderThread)),
+              // Background work the start would end holds the message in the queue instead.
               Effect.flatMap((providerThread) =>
-                Ref.get(latestTurnItemOrdinal).pipe(
-                  Effect.flatMap((latestItemOrdinal) =>
-                    Ref.get(openRunOwnedSubagents).pipe(
-                      Effect.flatMap((openSubagents) =>
-                        writeFinalRunEvents({
-                          run: input.run,
-                          rootNode: input.rootNode,
-                          checkpointScope: input.checkpointScope,
-                          providerThread,
-                          attempt: input.attempt,
-                          writeIfRunCurrent: {
-                            activeAttemptId: input.attempt.id,
-                            expectedStatus: "running",
-                          },
-                          openRunOwnedSubagents: openSubagents,
-                          terminal: {
-                            ...makeFailedTerminalEvent(
-                              makeProviderFailure({
-                                cause: Cause.squash(cause),
-                                class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
-                              }),
-                              latestItemOrdinal + 1,
-                            ),
-                            ...startFailureItem(input.run.id, Cause.squash(cause)),
-                          },
-                          failureItemPersisted: false,
-                          refreshAfterTurn,
-                        }),
+                (input.returnToQueue !== undefined && refusedForBackgroundWork(Cause.squash(cause))
+                  ? input.returnToQueue(providerThread)
+                  : Effect.succeed(false)
+                ).pipe(Effect.map((returned) => (returned ? null : providerThread))),
+              ),
+              Effect.flatMap((providerThread) =>
+                providerThread === null
+                  ? refreshAfterTurn
+                  : Ref.get(latestTurnItemOrdinal).pipe(
+                      Effect.flatMap((latestItemOrdinal) =>
+                        Ref.get(openRunOwnedSubagents).pipe(
+                          Effect.flatMap((openSubagents) =>
+                            writeFinalRunEvents({
+                              run: input.run,
+                              rootNode: input.rootNode,
+                              checkpointScope: input.checkpointScope,
+                              providerThread,
+                              attempt: input.attempt,
+                              writeIfRunCurrent: {
+                                activeAttemptId: input.attempt.id,
+                                expectedStatus: "running",
+                              },
+                              openRunOwnedSubagents: openSubagents,
+                              terminal: {
+                                ...makeFailedTerminalEvent(
+                                  makeProviderFailure({
+                                    cause: Cause.squash(cause),
+                                    class: Exit.isFailure(shouldStart)
+                                      ? "unknown"
+                                      : "provider_error",
+                                  }),
+                                  latestItemOrdinal + 1,
+                                ),
+                                ...startFailureItem(input.run.id, Cause.squash(cause)),
+                              },
+                              failureItemPersisted: false,
+                              refreshAfterTurn,
+                            }),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                ),
               ),
               Effect.mapError(
                 (writeCause) =>

@@ -233,6 +233,9 @@ export interface ThreadManagementSendResult {
   readonly read?: boolean;
 }
 
+/** How long a send waits to learn that background work holds its message back. */
+const TURN_START_WAIT = Duration.seconds(10);
+
 export interface ThreadManagementWaitInput {
   readonly questionCursor?: string;
   readonly projectId: ProjectId;
@@ -575,6 +578,14 @@ export interface ThreadManagementServiceShape {
   readonly sendToThread: (
     input: ThreadManagementSendInput,
   ) => Effect.Effect<ThreadManagementSendResult, ThreadManagementFailure>;
+  /**
+   * Whether a run that a send started stays started. Background work of the live process can send
+   * it back to the queue; `starting` means that this is still undecided.
+   */
+  readonly awaitTurnStart: (input: {
+    readonly threadId: ThreadId;
+    readonly run: Pick<OrchestrationV2Run, "id" | "activeAttemptId">;
+  }) => Effect.Effect<"started" | "queued" | "starting", Orchestrator.OrchestratorV2Error>;
   /**
    * Send now for a scheduled task's queued run: moves its message into the running turn only
    * when it steers that turn as is. False, or a refused dispatch, leaves the message queued.
@@ -1184,6 +1195,55 @@ const make = Effect.gen(function* () {
       delivery,
       ...(read === undefined ? {} : { read }),
     };
+  });
+
+  const awaitTurnStart: ThreadManagementServiceShape["awaitTurnStart"] = Effect.fn(
+    "ThreadManagementService.awaitTurnStart",
+  )(function* (input) {
+    // Taken before the first read, so an update between that read and the subscription replays.
+    const afterSequence = yield* orchestrator.getThreadEventSequence(input.threadId);
+    const { providerThreads, subagents } = yield* orchestrator.getThreadRecords(
+      input.threadId,
+      ["providerThreads", "subagents"],
+      { providerThreadsWithPendingBackgroundTasksOnly: true, omitSettledSubagents: true },
+    );
+    // Only background work can send a started message back to the queue.
+    if (
+      providerThreads.length === 0 &&
+      !subagents.some((subagent) => subagent.origin === "provider_native")
+    )
+      return "started" as const;
+    const readStart = orchestrator
+      .getThreadRecords(input.threadId, ["runs", "attempts", "providerTurns"], {
+        runIds: [input.run.id],
+        providerTurnAttemptIds:
+          input.run.activeAttemptId === null ? [] : [input.run.activeAttemptId],
+      })
+      .pipe(
+        Effect.map(({ runs, providerTurns }) => {
+          const run = runs.find((candidate) => candidate.id === input.run.id);
+          if (run?.status === "queued") return "queued" as const;
+          return run === undefined ||
+            isTerminalRunStatus(run.status) ||
+            providerTurns.some((turn) => turn.runAttemptId === run.activeAttemptId)
+            ? ("started" as const)
+            : ("starting" as const);
+        }),
+      );
+    const initial = yield* readStart;
+    if (initial !== "starting") return initial;
+    const decided = yield* Stream.mergeAll(
+      (["run.updated", "provider-turn.updated"] as const).map((eventType) =>
+        orchestrator.streamStoredEventsFrom({ threadId: input.threadId, afterSequence, eventType }),
+      ),
+      { concurrency: "unbounded" },
+    ).pipe(
+      Stream.mapEffect(() => readStart),
+      Stream.filter((start) => start !== "starting"),
+      Stream.runHead,
+      Effect.timeoutOption(TURN_START_WAIT),
+    );
+    return Option.getOrElse(Option.flatten(decided), () => "starting" as const);
   });
 
   const steerQueuedRun: ThreadManagementServiceShape["steerQueuedRun"] = Effect.fn(
@@ -2443,6 +2503,7 @@ const make = Effect.gen(function* () {
     getThreadLinkMetadata: orchestrator.getThreadLinkMetadata,
     listProjectThreads,
     sendToThread,
+    awaitTurnStart,
     steerQueuedRun,
     submitRunOutput,
     assertProviderInstanceEnabled,

@@ -677,7 +677,10 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   runId: RunId,
   taskId: Schema.optional(NodeId),
   status: OrchestrationV2RunStatus,
-  delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+  /** `starting`: the thread has background work, and its provider has not taken the message yet. */
+  delivery: Schema.Literals(["started", "starting", "queued", "steered", "restarted"]),
+  /** Why a `queued` message waits when no turn runs ahead of it. */
+  queuedReason: Schema.optional(Schema.String),
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),
   completionNotice: Schema.optional(Schema.Literals(["event", "task", "none"])).annotate({

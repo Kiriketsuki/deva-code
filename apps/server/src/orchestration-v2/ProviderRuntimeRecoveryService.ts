@@ -586,12 +586,18 @@ export const make = Effect.gen(function* () {
         ...retryableRuns,
         ...queuedRunsInDeliveryOrder({ runs: queuedRuns, messages: queuedMessages }),
       ];
+      // This process ends the background work that a queued message waited for, so nothing is left
+      // for a person to review: that message and the queue behind it start after the restart.
+      const queueStartsAfterRestart = queuedRuns.some(
+        (run) => run.waitsFor !== undefined && run.queueHeld !== true,
+      );
       for (const [index, run] of heldRuns.entries()) {
         if (bufferedMessageIds.has(run.userMessageId)) {
           runs.push(run);
           continue;
         }
-        if (run.queueHeld === true && retryableRuns.length === 0) continue;
+        if (retryableRuns.length === 0 && (run.queueHeld === true || queueStartsAfterRestart))
+          continue;
         events.push({
           id: yield* allocateEventId(),
           type: "run.updated",
