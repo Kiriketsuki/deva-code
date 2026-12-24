@@ -47,7 +47,7 @@ export function pauseDescriptionForMachine(machineLabel: string, resolve: M = mS
   );
 }
 
-export function isMainMergePreset(value: string): value is MainMergeGrantPreset {
+function isMainMergePreset(value: string): value is MainMergeGrantPreset {
   return (
     value === "human_only" || value === "standard" || value === "strict" || value === "autonomous"
   );
@@ -383,7 +383,7 @@ export interface OwnerMergeRuleThreadItem<T extends OwnerMergeRuleThreadCandidat
   readonly settled: boolean;
 }
 
-export function isOwnerThreadSettled(
+function isOwnerThreadSettled(
   thread: Pick<OwnerMergeRuleThreadCandidate, "settledOverride" | "settledAt">,
 ): boolean {
   return (
