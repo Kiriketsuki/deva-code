@@ -3789,8 +3789,13 @@ export const layerWithOptions = (
                   previousFingerprint !== undefined &&
                   currentToolsFingerprint !== undefined &&
                   currentToolsFingerprint !== previousFingerprint;
+                const workBlocksRelease =
+                  toolsStale && existing.runtime.backgroundWorkBlocksReplacement !== undefined
+                    ? yield* existing.runtime.backgroundWorkBlocksReplacement
+                    : false;
                 if (
                   toolsStale &&
+                  !workBlocksRelease &&
                   existing.busyTurns.size === 0 &&
                   (!existing.supportsMultipleProviderThreads ||
                     existing.attachedThreadIds.size === 1)
@@ -3811,7 +3816,8 @@ export const layerWithOptions = (
                   );
                 } else {
                   if (toolsStale) {
-                    // Shared session with sibling threads: refresh this thread's MCP tools and force a fresh resume.
+                    // Sibling threads or background work still need this process: refresh the
+                    // thread's MCP tools and force a fresh resume. The adapter then decides.
                     const refreshed = yield* prepareMcpSession(
                       input.threadId,
                       existing.runtime.instanceId,

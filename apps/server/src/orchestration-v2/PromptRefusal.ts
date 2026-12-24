@@ -33,6 +33,11 @@ export const refusedBeforePrompt = (error: unknown): boolean =>
     error.detail === CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL) ||
   (Predicate.hasProperty(error, "cause") && refusedBeforePrompt(error.cause));
 
+/** The provider refused the prompt only because its live process still runs background work. */
+export const refusedForBackgroundWork = (error: unknown): boolean =>
+  Predicate.isTagged(error, "ClaudeBackgroundWorkBlocksQueryReplacementError") ||
+  (Predicate.hasProperty(error, "cause") && refusedForBackgroundWork(error.cause));
+
 export const promptRefusalItemId = (runId: RunId) =>
   IdAllocator.derive.runSignalTurnItem({ runId, signal: "prompt-refused" });
 

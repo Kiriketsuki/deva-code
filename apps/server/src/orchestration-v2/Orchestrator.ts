@@ -1334,6 +1334,15 @@ function queueTailModelSelection(
   );
 }
 
+/** The run that waits for background work. Until it starts, later messages queue behind it. */
+function runWaitingForBackgroundWork(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs">,
+): OrchestrationV2Run | undefined {
+  return projection.runs.find(
+    (run) => run.status === "queued" && run.queueHeld !== true && run.waitsFor !== undefined,
+  );
+}
+
 function instanceDisabledForProject(
   settings: Pick<ServerSettingsValue, "providerInstances" | "projectSettingsOverrides">,
   projectId: ProjectId,
@@ -2218,6 +2227,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return false;
   });
 
+  /** Asks the live processes; after a restart none is left, so nothing blocks. */
+  const backgroundWorkBlocksReplacement = Effect.fn("Orchestrator.backgroundWorkBlocksReplacement")(
+    function* (projection: Pick<OrchestrationV2ThreadProjection, "providerThreads">) {
+      const sessionIds = new Set(
+        projection.providerThreads.flatMap(({ providerSessionId }) =>
+          providerSessionId === null ? [] : [providerSessionId],
+        ),
+      );
+      for (const sessionId of sessionIds) {
+        const session = yield* providerSessions
+          .get(sessionId)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        const blocks = Option.getOrUndefined(session)?.backgroundWorkBlocksReplacement;
+        // A failed probe cannot confirm that the work ended.
+        if (
+          blocks !== undefined &&
+          (yield* blocks.pipe(Effect.catchCause(() => Effect.succeed(true))))
+        )
+          return true;
+      }
+      return false;
+    },
+  );
+
   // Runs in every command transaction; avoid reading thousands of finished leaf nodes.
   const readCommandProjection = (
     threadId: ThreadId,
@@ -3032,12 +3065,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (storedQueuedRun === undefined) {
         return;
       }
+      // Send now tries at once; the provider returns the run if the work still blocks it.
+      if (
+        options?.userStarted !== true &&
+        options?.queuedRunId === undefined &&
+        runWaitingForBackgroundWork(projection) !== undefined &&
+        (yield* backgroundWorkBlocksReplacement(projection))
+      ) {
+        // The live process already produced this output, so its wake cannot wait for it to end.
+        const wakes = new Set(
+          projection.messages.filter(isBufferedProviderNotification).map((message) => message.id),
+        );
+        return queuedRunsInDeliveryOrder(projection).find(
+          (run) => !run.queueHeld && wakes.has(run.userMessageId),
+        )?.id;
+      }
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
       const modelSelection = queuedRunModelSelection(projection, storedQueuedRun);
+      const { waitsFor: _waitsFor, ...startableRun } = storedQueuedRun;
       const queuedRun = {
-        ...storedQueuedRun,
+        ...startableRun,
         modelSelection,
         providerInstanceId: modelSelection.instanceId,
       };
@@ -9366,6 +9415,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
     }
+    // An earlier message needs a new process, for example after a permission change. A later one
+    // must neither overtake it nor reach the process that keeps the old settings.
+    if (
+      command.deliveryIntent === "auto" &&
+      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
+      command.notification === undefined &&
+      runWaitingForBackgroundWork(projection) !== undefined
+    ) {
+      dispatchMode = { type: "queue_after_active" };
+    }
     // An explicit restart that Stop reached has only its start left, so it
     // queues behind the stopping run like any other start.
     if (
@@ -9834,7 +9893,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.bypassCompactionPause === true && command.creationSource === "server";
     const pausedForHandheldCompaction =
       !serverBypassCompactionPause && (yield* isPausedForHandheldCompaction(command.threadId));
-    const queueBehindRun = activeRun ?? worktreeMissingRun ?? steerFollowUpSource;
+    // A wake reports output of the live process, and a restart continuation resumes the ended run.
+    const waitingRun =
+      bufferedNotification ||
+      serverBypassCompactionPause ||
+      command.restartContinuationOfRunId !== undefined
+        ? undefined
+        : runWaitingForBackgroundWork(projection);
+    const queueBehindRun = activeRun ?? worktreeMissingRun ?? steerFollowUpSource ?? waitingRun;
     if (serverBypassCompactionPause && queueBehindRun !== undefined) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -14367,6 +14433,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
 
+    // The running process keeps settings this message no longer allows, so it must not read it.
+    if (queuedRun.waitsFor !== undefined) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "This message waits for background work to end. Press Stop to send it now.",
+      });
+    }
+
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     // A scheduled delivery steers on the thread's current pick, so /goal must suit that provider.
@@ -16092,6 +16167,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const bufferedMessageIds = new Set(
       queuedMessages.filter(isBufferedProviderNotification).map((message) => message.id),
     );
+    // On an idle thread Stop only ends the background work, and the message that waits for it
+    // starts then, with the queue behind it. Stopping a turn pauses the queue as before.
+    const stopReleasesQueue =
+      runWaitingForBackgroundWork({ runs }) !== undefined && !runs.some(isActiveRun);
     for (const run of runs) {
       // A resumed queue can have a lower ordinal than a pending continuation source.
       // Stop must reach those sources even when interrupting the resumed run succeeds.
@@ -16115,7 +16194,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         continue;
       }
-      if (run.queueHeld === true) continue;
+      if (run.queueHeld === true || stopReleasesQueue) continue;
       yield* emitEvent({
         type: "run.updated",
         threadId: thread.id,
@@ -20036,6 +20115,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (
       (command.type === "message.dispatch" && command.steerFollowUpOfRunId !== undefined) ||
+      // The messages behind it waited only for this one.
+      (command.type === "queued-run.cancel" &&
+        committed.storedEvents.some(
+          ({ event }) =>
+            event.type === "run.updated" &&
+            event.payload.id === command.runId &&
+            event.payload.waitsFor !== undefined,
+        )) ||
       (command.type === "thread.handoff.update" &&
         command.expected === "pending" &&
         (command.handoff === null || command.handoff.state === "failed"))
@@ -20448,6 +20535,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
   });
+  /** The end of background work writes no run update, so its own events start the waiting run. */
+  const startRunWaitingForBackgroundWork = Effect.fn(
+    "Orchestrator.startRunWaitingForBackgroundWork",
+  )(
+    function* (threadId: ThreadId) {
+      const queued = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+        runStatuses: ["queued"],
+      });
+      if (runWaitingForBackgroundWork(queued) === undefined) return;
+      yield* threadDispatch.withLock(
+        threadId,
+        requeueUnreadSteers(threadId).pipe(
+          Effect.andThen(startNextQueuedRun(threadId, { latestRunEnded: true })),
+        ),
+      );
+    },
+    (effect, threadId) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to start a run that waited for background work", {
+            threadId,
+            cause,
+          }),
+        ),
+      ),
+  );
   const handleRunUpdate = Effect.fn("Orchestrator.handleRunUpdate")(
     function* (stored: OrchestrationV2StoredEvent, afterCaptureFailure = false) {
       if (stored.event.type !== "run.updated") return;
@@ -20457,6 +20570,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // while writing child events, so nesting parent inside child would invert the order.
       // The keyed semaphores are neither reentrant nor deadlock-aware.
       const terminal = delegatedTaskTerminalStatus(run.status) !== null;
+      // The work can end between the refusal and this commit, which leaves no later event.
+      if (run.status === "queued" && run.waitsFor !== undefined && run.queueHeld !== true) {
+        yield* startRunWaitingForBackgroundWork(threadId);
+      }
       if (terminal) checkedSteers.delete(threadId);
       const awaitingCapture = terminal && (yield* awaitsCheckpointCapture(run));
       if (awaitingCapture) yield* reactAfterFailedCapture(stored);
@@ -20603,6 +20720,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (String(stored.commandId).startsWith("command:runtime-reconcile:")) return held;
         return (
           held ||
+          (run.status === "queued" && run.waitsFor !== undefined) ||
           (run.delegatedTaskId !== undefined &&
             (run.status === "queued" || run.status === "starting" || run.status === "waiting")) ||
           run.status === "completed" ||
@@ -20689,6 +20807,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       withoutParentSpan,
       Effect.forkScoped,
     );
+
+  yield* Stream.merge(
+    eventSink.stream({
+      afterSequence: terminalEventsAfterSequence,
+      eventType: "provider-thread.updated",
+    }),
+    eventSink.stream({ afterSequence: terminalEventsAfterSequence, eventType: "subagent.updated" }),
+  ).pipe(
+    Stream.filter(
+      ({ commandId, event }) =>
+        // Recovery also runs at shutdown. After a startup, the server starts the queues itself.
+        !String(commandId).startsWith("command:runtime-reconcile:") &&
+        (event.type === "provider-thread.updated" ||
+          (event.type === "subagent.updated" &&
+            !isOrchestrationV2WorkActive(event.payload.status))),
+    ),
+    Stream.runForEach(({ event: { threadId } }) =>
+      threadReactions.run(threadId, startRunWaitingForBackgroundWork(threadId)),
+    ),
+    withoutParentSpan,
+    Effect.forkScoped,
+  );
 
   // A child whose run ends while its background tasks or its own subagents still run has no
   // result yet. When that work settles there is no run update to finalize it, so these events

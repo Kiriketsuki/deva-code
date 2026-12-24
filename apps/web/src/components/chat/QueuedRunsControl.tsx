@@ -168,6 +168,7 @@ export function QueuedRunsControl({
       messageId: run.userMessageId,
       startsOwnTurn: queued[serverIndex]!.startsOwnTurn,
       stopBlocksPromotion: queued[serverIndex]!.stopBlocksPromotion,
+      waitsForBackgroundWork: queued[serverIndex]!.waitsForBackgroundWork,
       serverIndex,
       text,
       editable: true,
@@ -189,6 +190,7 @@ export function QueuedRunsControl({
       messageId: null,
       startsOwnTurn: false,
       stopBlocksPromotion: false,
+      waitsForBackgroundWork: false,
       serverIndex: null,
       text: message.text,
       editable: true,
@@ -520,6 +522,11 @@ export function QueuedRunsControl({
                   </>
                 )}
               </QueuedMessage>
+              {item.waitsForBackgroundWork ? (
+                <span className="px-1 text-xs text-muted-foreground">
+                  <T>Waits for background work to end. Press Stop to send it now.</T>
+                </span>
+              ) : null}
             </li>
           );
         })}

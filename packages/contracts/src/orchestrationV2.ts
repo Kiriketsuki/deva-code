@@ -959,6 +959,11 @@ export const OrchestrationV2Run = Schema.Struct({
   status: OrchestrationV2RunStatus,
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
+  /**
+   * The live provider process cannot serve this message, and replacing it would end the thread's
+   * background work. The server starts the run when that work ends. `queueHeld` waits for a person.
+   */
+  waitsFor: Schema.optional(Schema.Literal("background_work")),
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   steerWhenReadyRunId: Schema.optional(RunId),

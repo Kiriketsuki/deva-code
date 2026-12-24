@@ -3551,6 +3551,103 @@ export const layer: Layer.Layer<
               }),
         ),
       );
+      // Nothing was prompted, so the run waits in the queue as if it had not started. Position 1
+      // puts it first again: a tie goes to the lower ordinal, and later messages have higher ones.
+      const returnToQueue = Effect.fn("ProviderTurnStartService.returnToQueue")(
+        function* (latestProviderThread: OrchestrationV2ProviderThread) {
+          const stored = yield* projectionStore.getRun(threadId, runId);
+          if (stored === undefined) return false;
+          const { delegatedCompletion: _delegatedCompletion, ...current } = stored;
+          const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+            turnItemTypes: ["user_message"],
+            turnItemRunIds: [runId],
+          });
+          const occurredAt = yield* DateTime.now;
+          const returned = yield* eventSink.writeIfRunCurrent({
+            threadId,
+            runId,
+            activeAttemptId: attempt.id,
+            expectedStatus: "running",
+            unlessInterruptRequested: {
+              requestId: idAllocator.derive.runSignalTurnItem({
+                runId,
+                signal: "interrupt-request",
+              }),
+              resultId: idAllocator.derive.runSignalTurnItem({ runId, signal: "interrupt-result" }),
+            },
+            events: yield* Effect.forEach(
+              [
+                ...turnItems.flatMap((item) =>
+                  item.type === "user_message" && item.messageId === run.userMessageId
+                    ? [
+                        {
+                          type: "turn-item.updated" as const,
+                          payload: {
+                            ...item,
+                            inputIntent: "queued_turn" as const,
+                            status: "pending" as const,
+                            startedAt: null,
+                            completedAt: null,
+                            updatedAt: occurredAt,
+                          },
+                        },
+                      ]
+                    : [],
+                ),
+                {
+                  type: "provider-thread.updated" as const,
+                  payload: {
+                    ...latestProviderThread,
+                    status: "idle" as const,
+                    updatedAt: occurredAt,
+                  },
+                },
+                {
+                  type: "run-attempt.updated" as const,
+                  payload: { ...attempt, status: "pending" as const, startedAt: null },
+                },
+                {
+                  type: "node.updated" as const,
+                  payload: { ...rootNode, status: "pending" as const, startedAt: null },
+                },
+                {
+                  type: "run.updated" as const,
+                  payload: {
+                    ...current,
+                    status: "queued" as const,
+                    queuePosition: 1,
+                    startedAt: run.startedAt,
+                    waitsFor: "background_work" as const,
+                  },
+                },
+              ],
+              (event) =>
+                Effect.map(
+                  idAllocator.allocate.event({ threadId }),
+                  (id): OrchestrationV2DomainEvent => ({
+                    id,
+                    threadId,
+                    runId,
+                    nodeId: rootNode.id,
+                    driver: session.driver,
+                    providerInstanceId: run.providerInstanceId,
+                    occurredAt,
+                    ...event,
+                  }),
+                ),
+            ),
+          });
+          return returned.committed;
+        },
+        // A run that cannot return must still end, or it would read as running for good.
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Failed to return a run to the queue", { runId, cause }).pipe(
+                Effect.as(false),
+              ),
+        ),
+      );
       const deliverySession =
         carriesPendingContext || policyAccepted !== undefined
           ? makeDeliverySession(session, startWithHandoffs)
@@ -3575,6 +3672,7 @@ export const layer: Layer.Layer<
           baseline,
         ),
         recoverLostNativeSession,
+        returnToQueue,
         loadInheritedBackgroundTurnItems: runControls.loadInheritedBackgroundTurnItems,
         relatedThreadIds: routableSubagents.flatMap((subagent) =>
           subagent.childThreadId === null ? [] : [subagent.childThreadId],

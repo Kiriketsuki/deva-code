@@ -2399,7 +2399,11 @@ export function threadShellFromProjection(
   }
   const latestUserMessage = userMessages[0] ?? null;
   const pendingBackgroundTasks = derivePendingBackgroundWork({
-    latestRun,
+    // A message that waits for this work must not hide it: the client offers Stop for it.
+    latestRun:
+      latestRun?.status === "queued"
+        ? latestUnheldRun(runs.filter((run) => run.status !== "queued"))
+        : latestRun,
     providerThreads: projection.providerThreads,
     turnItems: projection.turnItems,
     activeProviderThreadId: projection.thread.activeProviderThreadId,
@@ -13014,7 +13018,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             : {
                 id: latestRunId,
                 ordinal: 0,
-                status: latestRunStatus,
+                // A message that waits for this work must not hide it: the client offers Stop for it.
+                status: latestRunStatus === "queued" ? ("completed" as const) : latestRunStatus,
               };
         const pendingBackgroundTasks = [
           ...derivePendingBackgroundWork({

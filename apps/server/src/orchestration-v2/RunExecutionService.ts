@@ -1,4 +1,4 @@
-import { startFailureItem } from "./PromptRefusal.ts";
+import { refusedForBackgroundWork, startFailureItem } from "./PromptRefusal.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@deva/shared/projectSettings";
 import {
@@ -34,6 +34,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
@@ -744,6 +745,10 @@ export interface RunExecutionServiceV2StartRootRunInput {
     OrchestrationV2ProviderThread | undefined,
     ProviderAdapter.ProviderAdapterError
   >;
+  /** Puts a run whose prompt background work blocked back in the queue; false lets it fail. */
+  readonly returnToQueue?: (
+    providerThread: OrchestrationV2ProviderThread,
+  ) => Effect.Effect<boolean>;
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
@@ -791,6 +796,9 @@ export const layer: Layer.Layer<
   RunExecutionServiceV2,
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
+    // A refused start ends the reader of the run before it, so nothing would store the end of the
+    // background work that the returned run waits for. One reader for each provider thread does.
+    const returnedRunReaders = yield* FiberMap.make<ProviderThreadId>();
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const viewers = yield* ThreadViewers;
@@ -1332,6 +1340,7 @@ export const layer: Layer.Layer<
           attemptId: input.attempt.id,
           providerThreadId: input.providerThread.id,
         };
+        yield* FiberMap.remove(returnedRunReaders, input.providerThread.id);
         const eventSubscription =
           input.session.subscribeEvents === undefined
             ? { events: input.session.events, close: Effect.void }
@@ -2658,6 +2667,74 @@ export const layer: Layer.Layer<
                             ),
                     ),
                   );
+        // Background work the start would end holds the message in the queue instead.
+        const returnRefusedRun = Effect.fn("RunExecutionService.returnRefusedRun")(function* (
+          cause: Cause.Cause<unknown>,
+          reader: Fiber.Fiber<unknown, unknown>,
+        ) {
+          const { returnToQueue } = input;
+          if (returnToQueue === undefined || !refusedForBackgroundWork(Cause.squash(cause)))
+            return false;
+          // Opened before the run's own reader ends, so no event falls between the two.
+          const subscription =
+            input.session.subscribeEvents === undefined
+              ? undefined
+              : yield* input.session.subscribeEvents(
+                  (event) =>
+                    event.type === "provider_thread.updated" &&
+                    event.providerThread.id === input.providerThread.id,
+                );
+          yield* Fiber.interrupt(reader);
+          const returned = yield* returnToQueue(yield* Ref.get(latestProviderThread));
+          if (subscription === undefined) return returned;
+          if (!returned) {
+            yield* subscription.close;
+            return false;
+          }
+          const store = (
+            event: Extract<
+              ProviderAdapter.ProviderAdapterEvent,
+              { readonly type: "provider_thread.updated" }
+            >,
+            // A person can cancel the message while the work still runs.
+            expectedStatus: "queued" | "cancelled",
+          ) =>
+            providerEventIngestor.ingestNormalized({
+              providerSessionId: input.providerSessionId,
+              providerInstanceId: input.run.providerInstanceId,
+              threadId: input.run.threadId,
+              runId: input.run.id,
+              nodeId: input.rootNode.id,
+              event: { ...event, providerThread: { ...event.providerThread, status: "idle" } },
+              writeIfRunCurrent: {
+                runId: input.run.id,
+                activeAttemptId: input.attempt.id,
+                expectedStatus,
+              },
+            });
+          yield* subscription.events.pipe(
+            Stream.runForEach((event) =>
+              event.type !== "provider_thread.updated"
+                ? Effect.void
+                : store(event, "queued").pipe(
+                    Effect.flatMap((stored) =>
+                      stored.length > 0 ? Effect.void : store(event, "cancelled"),
+                    ),
+                  ),
+            ),
+            Effect.catchCause((failure) =>
+              Cause.hasInterruptsOnly(failure)
+                ? Effect.void
+                : Effect.logWarning("Stopped reading the background work of a returned run", {
+                    runId: input.run.id,
+                    cause: failure,
+                  }),
+            ),
+            Effect.ensuring(subscription.close),
+            FiberMap.run(returnedRunReaders, input.providerThread.id),
+          );
+          return true;
+        });
         yield* Effect.andThen(shouldStart, startTurn).pipe(
           Effect.tap(() => launches.accepted(input.attempt.id)),
           // Wait for acceptance so abandoned startup cannot leave a refresher
@@ -2674,41 +2751,48 @@ export const layer: Layer.Layer<
               cause,
             }).pipe(
               Effect.andThen(launches.finish(input.attempt.id, false)),
-              Effect.andThen(Fiber.interrupt(providerEventFiber)),
-              Effect.andThen(Ref.get(latestProviderThread)),
+              Effect.andThen(returnRefusedRun(cause, providerEventFiber)),
+              Effect.tap(Fiber.interrupt(providerEventFiber)),
+              Effect.zipWith(Ref.get(latestProviderThread), (returned, thread) =>
+                returned ? null : thread,
+              ),
               Effect.flatMap((providerThread) =>
-                Ref.get(latestTurnItemOrdinal).pipe(
-                  Effect.flatMap((latestItemOrdinal) =>
-                    Ref.get(openRunOwnedSubagents).pipe(
-                      Effect.flatMap((openSubagents) =>
-                        writeFinalRunEvents({
-                          run: input.run,
-                          rootNode: input.rootNode,
-                          checkpointScope: input.checkpointScope,
-                          providerThread,
-                          attempt: input.attempt,
-                          writeIfRunCurrent: {
-                            activeAttemptId: input.attempt.id,
-                            expectedStatus: "running",
-                          },
-                          openRunOwnedSubagents: openSubagents,
-                          terminal: {
-                            ...makeFailedTerminalEvent(
-                              makeProviderFailure({
-                                cause: Cause.squash(cause),
-                                class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
-                              }),
-                              latestItemOrdinal + 1,
-                            ),
-                            ...startFailureItem(input.run.id, Cause.squash(cause)),
-                          },
-                          failureItemPersisted: false,
-                          refreshAfterTurn,
-                        }),
+                providerThread === null
+                  ? refreshAfterTurn
+                  : Ref.get(latestTurnItemOrdinal).pipe(
+                      Effect.flatMap((latestItemOrdinal) =>
+                        Ref.get(openRunOwnedSubagents).pipe(
+                          Effect.flatMap((openSubagents) =>
+                            writeFinalRunEvents({
+                              run: input.run,
+                              rootNode: input.rootNode,
+                              checkpointScope: input.checkpointScope,
+                              providerThread,
+                              attempt: input.attempt,
+                              writeIfRunCurrent: {
+                                activeAttemptId: input.attempt.id,
+                                expectedStatus: "running",
+                              },
+                              openRunOwnedSubagents: openSubagents,
+                              terminal: {
+                                ...makeFailedTerminalEvent(
+                                  makeProviderFailure({
+                                    cause: Cause.squash(cause),
+                                    class: Exit.isFailure(shouldStart)
+                                      ? "unknown"
+                                      : "provider_error",
+                                  }),
+                                  latestItemOrdinal + 1,
+                                ),
+                                ...startFailureItem(input.run.id, Cause.squash(cause)),
+                              },
+                              failureItemPersisted: false,
+                              refreshAfterTurn,
+                            }),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                ),
               ),
               Effect.mapError(
                 (writeCause) =>

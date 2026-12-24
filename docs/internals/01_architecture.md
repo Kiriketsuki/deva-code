@@ -47,6 +47,18 @@ The event log retains only a bounded replay window, so projections cannot be reb
 from the log. Retained events must remain decodable across upgrades: schema changes affect stored
 history at startup, not just live RPC traffic.
 
+## Queued runs and background work
+
+Only the adapter knows if a live provider process can serve a message. If a new process is needed and
+background work still runs, the adapter refuses the start before it reads the prompt. The run then
+returns to its place in the queue with `waitsFor: "background_work"`. `queueHeld` is different: it
+waits for a person.
+
+Every queue start passes one gate in `startNextQueuedRun`, which asks the live process itself. The
+end of the work reaches that gate as a stored event, never through a timer. After a refused start no
+run reads the provider's events, so `RunExecutionService` keeps one reader for that provider thread.
+Without it, the end of the work would wake nothing.
+
 ## Turn completion and checkpoints
 
 A provider turn ending and follow-up work settling (checkpoints, diffs, PR sync) are separate

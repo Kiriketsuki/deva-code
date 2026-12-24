@@ -411,6 +411,11 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                       >
                         {title}
                       </Text>
+                      {queuedRuns[index]!.waitsForBackgroundWork ? (
+                        <Text className="text-xs text-foreground-muted">
+                          <T>Waits for background work to end. Press Stop to send it now.</T>
+                        </Text>
+                      ) : null}
                     </View>
                     {controls.isEditing ? (
                       <Text className="shrink-0 text-2xs uppercase tracking-wide text-primary">

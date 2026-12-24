@@ -13230,6 +13230,7 @@
   "b5e9dcc6e500bf20": ["Send now, queued message ", ["number"]],
   "2ef0a0cae25e2ffd": "Queue paused",
   "62180f6d3648fd2f": "No messages waiting in this queue.",
+  "66ff13cc957e8911": "Waits for background work to end. Press Stop to send it now.",
   "d506b798402041ab": "Send now",
   "93588122692ad0be": "Opening thread…",
   "9950fe1527269349": "Environment not added",

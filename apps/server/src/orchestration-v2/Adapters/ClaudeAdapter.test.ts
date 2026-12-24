@@ -66,9 +66,11 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -4260,21 +4262,40 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  // regression: #40477 a changed repository list must not fail as a model/setting change
-  it.effect.each(["running", "finished before notification"] as const)(
-    "keeps background shell work when the project's repositories change (%s)",
-    (taskState) =>
+  // regression: #40477, #247 a changed folder list or variable must not fail as a setting change
+  it.effect.each(
+    // A read of the login that fails or times out hands the turn no variable at all.
+    (["workspace", "environment", "both", "failed login read"] as const).flatMap((changed) =>
+      (["running", "finished before notification"] as const).map((taskState) => ({
+        changed,
+        taskState,
+      })),
+    ),
+  )(
+    "keeps background shell work when only a variable or folder changes: $changed ($taskState)",
+    ({ changed, taskState }) =>
       Effect.gen(function* () {
         const h = yield* makeClaudeHarness();
-        yield* h.startTurn("Request 1", {
-          runtimePolicy: {
-            workspace: {
-              folders: [{ name: "foo", path: "/workspace/vendor/foo", isGitRepository: true }],
-              extraRoots: [],
-            },
-          },
-        });
+        const folders = {
+          folders: [{ name: "foo", path: "/workspace/vendor/foo", isGitRepository: true }],
+          extraRoots: [],
+        };
+        const before = {
+          workspace: folders,
+          environment: { GH_TOKEN: Redacted.make("first-test-value") },
+        };
+        const after = {
+          workspace: changed === "workspace" || changed === "both" ? undefined : folders,
+          environment: {
+            workspace: before.environment,
+            environment: { GH_TOKEN: Redacted.make("next-test-value") },
+            both: { GH_TOKEN: Redacted.make("next-test-value") },
+            "failed login read": undefined,
+          }[changed],
+        };
+        yield* h.startTurn("Request 1", { runtimePolicy: before });
         const originalOpts = h.claude.latestOptions();
+        assert.isTrue(originalOpts?.env?.GH_TOKEN === "first-test-value");
         yield* h.claude.emitAndWait(wakeTaskStarted);
         yield* h.finishTurn();
         if (taskState === "finished before notification") {
@@ -4285,7 +4306,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
           [WAKE_TASK_ID],
         );
 
-        yield* h.startTurn("Request 2", { runtimePolicy: { workspace: undefined } });
+        yield* h.startTurn("Request 2", { runtimePolicy: after });
         yield* h.finishTurn("Understood.");
         assert.deepEqual(
           h.publishedRoster().map((t) => t.taskId),
@@ -4293,7 +4314,91 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         );
         assert.strictEqual(h.claude.latestOptions(), originalOpts);
         assert.lengthOf(h.claude.offers(), 2);
+        assert.isTrue(yield* h.runtime.backgroundWorkBlocksReplacement!);
+
+        yield* h.claude.emitAndWait(wakeNotification);
+        yield* h.claude.emitAndWait(wakeTurnInit);
+        yield* h.startWakeTurn("Background task completed.", { runtimePolicy: after });
+        yield* h.claude.emitAndWait(wakeAssistant);
+        yield* h.claude.emitAndWait(wakeResult);
+        yield* h.awaitTerminal(3);
+        assert.deepEqual(h.publishedRoster(), []);
+        assert.equal(h.claude.processCount(), 1);
+        assert.isFalse(yield* h.runtime.backgroundWorkBlocksReplacement!);
+
+        yield* h.startTurn("Request 3", { runtimePolicy: after });
+        assert.equal(h.claude.processCount(), 2);
+        assert.isTrue(
+          h.claude.latestOptions()?.env?.GH_TOKEN ===
+            (after.environment === undefined
+              ? undefined
+              : Redacted.value(after.environment.GH_TOKEN)),
+        );
       }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(["permission", "MCP server", "skill", "tools fingerprint"] as const)(
+    "refuses a changed %s beside background work, also when a variable changes with it",
+    (changed) => {
+      const logged: Array<unknown> = [];
+      const logger = Logger.make(({ message }) => {
+        logged.push(message);
+      });
+      return Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const tools = {
+          servers: [
+            {
+              name: "docs",
+              transport: { type: "http" as const, url: "http://127.0.0.1:43124/mcp", headers: [] },
+            },
+          ],
+          disabledSkills: [],
+          fingerprint: "a",
+        };
+        yield* sessions.set(makeMcpSession(h.threadId, { tools }));
+        yield* h.startTurn("Request 1", {
+          runtimePolicy: { environment: { GH_TOKEN: Redacted.make("first-test-value") } },
+        });
+        yield* h.claude.emitAndWait(wakeTaskStarted);
+        yield* h.finishTurn();
+
+        yield* sessions.set(
+          makeMcpSession(h.threadId, {
+            tools: {
+              ...tools,
+              ...(changed === "MCP server" ? { servers: [] } : {}),
+              ...(changed === "skill" ? { disabledSkills: ["grill-me"] } : {}),
+              ...(changed === "tools fingerprint" ? { fingerprint: "b" } : {}),
+            },
+          }),
+        );
+        const refused = yield* h
+          .startTurn("Request 2", {
+            runtimePolicy: {
+              ...(changed === "permission" ? { runtimeMode: "approval-required" as const } : {}),
+              environment: { GH_TOKEN: Redacted.make("next-test-value") },
+            },
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(
+          refused.cause,
+          ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
+        );
+        assert.lengthOf(h.claude.offers(), 1);
+        assert.equal(h.claude.processCount(), 1);
+        assert.isTrue(yield* h.hasPendingBackgroundWork);
+
+        const text = encodeJsonString(logged);
+        assert.include(text, "orchestration-v2.claude-query-refuse");
+        assert.isFalse(text.includes("test-value"));
+      }).pipe(
+        Effect.provide(
+          Layer.merge(layerAdapterTest, Logger.layer([logger], { mergeWithExisting: false })),
+        ),
+      );
+    },
   );
 
   // regression: #34549 #45785 model changes sent with a steer or during a turn before a wake
