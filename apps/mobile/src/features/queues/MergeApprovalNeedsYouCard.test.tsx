@@ -1052,7 +1052,7 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     };
     using h = createHarness([openItem]);
     let requestedIncludeResolved = false;
-    const baseQueues = h.queues;
+    const baseQueues = h.queues!;
     const trackedQueues = {
       ...baseQueues,
       threadSnapshotAtom: (
@@ -1063,7 +1063,7 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
         if (options?.includeResolved) requestedIncludeResolved = true;
         return baseQueues.threadSnapshotAtom(env, tid, options);
       },
-    } as typeof baseQueues;
+    } as typeof h.queues;
 
     mocks.resolveNeedsYou.mockReturnValue(
       Effect.fail(
