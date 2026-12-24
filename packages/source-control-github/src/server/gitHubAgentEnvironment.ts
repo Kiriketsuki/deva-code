@@ -1,3 +1,4 @@
+import type { ServerSettings } from "@deva/contracts";
 import * as HostProcess from "@deva/shared/HostProcess";
 import * as SourceControlHost from "@deva/source-control-core/server/SourceControlHost";
 import {
@@ -32,6 +33,22 @@ const remember = <Value>(memory: Map<string, Value>, key: string, value: Value) 
   if (oldest !== undefined) memory.delete(oldest);
 };
 
+/** Whether a person chose a login for any repository that `GH_TOKEN` reaches. */
+const choosesAnyLogin = (settings: ServerSettings): boolean =>
+  Object.entries(
+    readSourceControlHostSettings(
+      GitHubClient.settings,
+      settings.sourceControlHosts[GitHubClient.definition.kind],
+    ).hosts,
+  ).some(
+    ([host, choice]) =>
+      GitHubCredentials.isGitHubDotCom(host) &&
+      choice.enabled &&
+      (choice.account !== undefined ||
+        Object.keys(choice.owners ?? {}).length > 0 ||
+        Object.keys(choice.repositories ?? {}).length > 0),
+  );
+
 // gh sends `GH_TOKEN` to github.com and GHE.com only, so an Enterprise Server keeps gh's own login.
 // A saved or environment token outranks the choice and is never handed over. A failed read is not
 // "no login chosen": the agent would then act as the active login of the machine.
@@ -41,9 +58,9 @@ export const make = Effect.gen(function* () {
   const credentials = yield* GitHubCredentials.GitHubCredentials;
   const environment = yield* HostProcess.Environment;
   const repositories = new Map<string, GitHubRepositoryLocator>();
-  /** The login choice each checkout had, for a turn that cannot read the settings. */
-  const choices = new Map<string, string>();
   const tokens = new Map<string, Redacted.Redacted<string>>();
+  /** Undefined until a settings read succeeds after the driver starts. */
+  let lastSettingsChoseLogin: boolean | undefined;
 
   /** Undefined is a failed read. A folder without a repository gives a certain, empty answer. */
   const gitRead = (cwd: string, args: ReadonlyArray<string>, noMatchExit?: number) =>
@@ -91,24 +108,14 @@ export const make = Effect.gen(function* () {
     return locator;
   });
 
-  /** Whether a person chose a login for any repository that `GH_TOKEN` reaches. */
-  const choosesAnyLogin = sourceControlHost.settings.get.pipe(
-    Effect.map((settings) =>
-      Object.entries(
-        readSourceControlHostSettings(
-          GitHubClient.settings,
-          settings.sourceControlHosts[GitHubClient.definition.kind],
-        ).hosts,
-      ).some(
-        ([host, choice]) =>
-          GitHubCredentials.isGitHubDotCom(host) &&
-          choice.enabled &&
-          (choice.account !== undefined ||
-            Object.keys(choice.owners ?? {}).length > 0 ||
-            Object.keys(choice.repositories ?? {}).length > 0),
-      ),
+  /** Reads settings fresh and remembers only whether they chose any login. */
+  const readSettings = sourceControlHost.settings.get.pipe(
+    Effect.tap((settings) =>
+      Effect.sync(() => {
+        lastSettingsChoseLogin = choosesAnyLogin(settings);
+      }),
     ),
-    Effect.orElseSucceed(() => false),
+    Effect.option,
   );
 
   /** The last good token of a choice, for a read that failed for `reason`. */
@@ -125,34 +132,41 @@ export const make = Effect.gen(function* () {
   return Effect.fn("GitHubAgentEnvironment.forCheckout")(function* (cwd: string) {
     const locator = yield* repositoryOf(cwd);
     if (locator === "unknown") {
-      if (!(yield* choosesAnyLogin)) return NONE;
+      const settings = yield* readSettings;
+      if (Option.isNone(settings)) {
+        if (lastSettingsChoseLogin === false) return NONE;
+        yield* Effect.logWarning(
+          "Could not read the settings or repository of a checkout for its GitHub login.",
+          { hasGoodRead: lastSettingsChoseLogin !== undefined },
+        );
+        return "unreadable" as const;
+      }
+      if (!choosesAnyLogin(settings.value)) return NONE;
       yield* Effect.logWarning("Could not read the repository of a checkout for its GitHub login.");
       return "unreadable" as const;
     }
     if (locator === null || !GitHubCredentials.isGitHubDotCom(locator.host)) {
-      choices.delete(cwd);
       return NONE;
     }
     const { host } = locator;
     const repository = `${locator.owner}/${locator.name}`;
-    const settings = yield* sourceControlHost.settings.get.pipe(Effect.option);
+    const settings = yield* readSettings;
     if (Option.isNone(settings)) {
-      const choice = choices.get(cwd);
-      return choice === undefined ? NONE : yield* lastGood(host, choice, "SettingsUnreadable");
+      if (lastSettingsChoseLogin === false) return NONE;
+      yield* Effect.logWarning("Could not read the settings for the GitHub login of a checkout.", {
+        host,
+        hasGoodRead: lastSettingsChoseLogin !== undefined,
+      });
+      return "unreadable" as const;
     }
-    const chosen = hostAccountsFor(
-      readSourceControlHostSettings(
-        GitHubClient.settings,
-        settings.value.sourceControlHosts[GitHubClient.definition.kind],
-      ).hosts[locator.host],
-      repository,
-    );
-    if (chosen.length === 0) {
-      choices.delete(cwd);
-      return NONE;
-    }
+    const hostSettings = readSourceControlHostSettings(
+      GitHubClient.settings,
+      settings.value.sourceControlHosts[GitHubClient.definition.kind],
+    ).hosts[locator.host];
+    if (hostSettings?.enabled === false) return NONE;
+    const chosen = hostAccountsFor(hostSettings, repository);
+    if (chosen.length === 0) return NONE;
     const choice = [host, ...chosen].join("\u0000");
-    remember(choices, cwd, choice);
     const read = yield* credentials.get(host, repository).pipe(Effect.result);
     if (Result.isFailure(read)) {
       switch (read.failure._tag) {
