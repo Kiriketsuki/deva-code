@@ -21,13 +21,17 @@ export function SelectionRow(props: {
   readonly subtitle?: string;
   /** Lets longer descriptions wrap instead of truncating to one or two lines. */
   readonly multilineSubtitle?: boolean;
+  /** Keeps the selected checkmark clear when disabled and includes `disabled` in accessibilityState. */
+  readonly keepCheckmarkClearWhenDisabled?: boolean;
   readonly title: string;
 }) {
   const role = props.role ?? "radio";
-  const accessibilityState = {
-    checked: props.selected,
-    ...(props.disabled ? { disabled: true } : {}),
-  };
+  const keepClear = Boolean(props.keepCheckmarkClearWhenDisabled);
+  const dimContentOnly = Boolean(props.disabled && keepClear);
+  const accessibilityState =
+    keepClear && props.disabled
+      ? { checked: props.selected, disabled: true }
+      : { checked: props.selected };
   const row =
     Platform.OS === "android" ? (
       <NavigationRow
@@ -35,7 +39,7 @@ export function SelectionRow(props: {
         title={props.title}
         subtitle={props.subtitle}
         subtitleNumberOfLines={props.multilineSubtitle ? null : 2}
-        keepTrailingClearWhenDisabled
+        keepTrailingClearWhenDisabled={keepClear}
         leading={
           props.icon ? (
             <SymbolView name={props.icon} size={24} tintColorClassName="accent-icon-muted" />
@@ -64,20 +68,34 @@ export function SelectionRow(props: {
         )}
         disabled={props.disabled}
         onPress={props.onPress}
+        style={keepClear ? undefined : { opacity: props.disabled ? 0.45 : 1 }}
       >
         {props.icon ? (
-          <View className={cn(props.disabled && "opacity-45")}>
+          dimContentOnly ? (
+            <View className="opacity-45">
+              <SymbolView
+                name={props.icon}
+                size={17}
+                tintColorClassName="accent-icon-muted"
+                type="monochrome"
+              />
+            </View>
+          ) : (
             <SymbolView
               name={props.icon}
               size={17}
               tintColorClassName="accent-icon-muted"
               type="monochrome"
             />
-          </View>
+          )
         ) : props.leading ? (
-          <View className={cn(props.disabled && "opacity-45")}>{props.leading}</View>
+          dimContentOnly ? (
+            <View className="opacity-45">{props.leading}</View>
+          ) : (
+            props.leading
+          )
         ) : null}
-        <View className={cn("min-w-0 flex-1 gap-0.5", props.disabled && "opacity-45")}>
+        <View className={cn("min-w-0 flex-1 gap-0.5", dimContentOnly && "opacity-45")}>
           <Text className="text-base font-t3-medium text-foreground" numberOfLines={1}>
             {props.title}
           </Text>

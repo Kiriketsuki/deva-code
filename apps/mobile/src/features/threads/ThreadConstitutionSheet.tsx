@@ -337,6 +337,7 @@ function ConstitutionEditor({
                         : describeMainMergePreset(option, m)
                     }
                     multilineSubtitle
+                    keepCheckmarkClearWhenDisabled
                     selected={preset === option}
                     disabled={!editable}
                     isFirst={index === 0}
