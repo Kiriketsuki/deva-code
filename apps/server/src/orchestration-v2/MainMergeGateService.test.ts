@@ -130,7 +130,8 @@ describe("MainMergeGateService", () => {
       // A 403 does not change on a retry, so its reason does not ask for one.
       authReason:
         "Deva Code could not read CI checks because GitHub refused access (HTTP 403). Check the GitHub login in Settings > Source control & issues.",
-      serverReason: "Deva Code could not read CI checks from GitHub (HTTP 502). Try the merge again.",
+      serverReason:
+        "Deva Code could not read CI checks from GitHub (HTTP 502). Try the merge again.",
     },
     {
       operation: "listChangedFiles",

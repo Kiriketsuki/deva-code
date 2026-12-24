@@ -266,21 +266,22 @@ describe("merge block causes table", () => {
   it(
     "uses honest wording when optional facts are absent and writes agent-facing approval fallback",
     () => {
-    const dailyWithoutMax = renderMergeBlockCause("daily_merge_limit_reached", {});
-    assert.strictEqual(
-      dailyWithoutMax.message,
-      "This Owner reached its daily limit of automatic main merges.",
-    );
-    assert.notInclude(dailyWithoutMax.message, "0");
+      const dailyWithoutMax = renderMergeBlockCause("daily_merge_limit_reached", {});
+      assert.strictEqual(
+        dailyWithoutMax.message,
+        "This Owner reached its daily limit of automatic main merges.",
+      );
+      assert.notInclude(dailyWithoutMax.message, "0");
 
-    const bareApproval = new GovernanceApprovalRequiredError({
-      threadId: OWNER,
-      prUrl: PR_URL,
-      approvalId: "a1",
-    });
-    assert.include(bareApproval.message, "needs the approval of the user");
-    assert.notInclude(bareApproval.message, "needs your approval");
-  });
+      const bareApproval = new GovernanceApprovalRequiredError({
+        threadId: OWNER,
+        prUrl: PR_URL,
+        approvalId: "a1",
+      });
+      assert.include(bareApproval.message, "needs the approval of the user");
+      assert.notInclude(bareApproval.message, "needs your approval");
+    },
+  );
 
   it("shares the local merge guard text with governanceShellGuard", () => {
     const rendered = renderMergeBlockCause("local_merge_guard_blocked");
@@ -297,73 +298,77 @@ describe("merge block causes table", () => {
   it(
     "keeps full owner ids, check names, 10 files, and 1,000-char findings in reasons, and caps only last_merge_error",
     () => {
-    const ownerId = `mcp:launch:${"a".repeat(64)}`;
-    assert.strictEqual(ownerId.length, 75);
-    const ownerRendered = renderMergeBlockCause("capping_owner_approval", { owners: [ownerId] });
-    assert.include(ownerRendered.reason, ownerId);
+      const ownerId = `mcp:launch:${"a".repeat(64)}`;
+      assert.strictEqual(ownerId.length, 75);
+      const ownerRendered = renderMergeBlockCause("capping_owner_approval", { owners: [ownerId] });
+      assert.include(ownerRendered.reason, ownerId);
 
-    const checkName = `ci/${"long-check-segment-".repeat(4)}final-check`;
-    assert.strictEqual(checkName.length, 90);
-    const checkRendered = renderMergeBlockCause("check_failed", { name: checkName });
-    assert.include(checkRendered.reason, checkName);
+      const checkName = `ci/${"long-check-segment-".repeat(4)}final-check`;
+      assert.strictEqual(checkName.length, 90);
+      const checkRendered = renderMergeBlockCause("check_failed", { name: checkName });
+      assert.include(checkRendered.reason, checkName);
 
-    const files = Array.from({ length: 14 }, (_, i) => `packages/mod-${i + 1}/src/protected.ts`);
-    const filesRendered = renderMergeBlockCause("protected_path_changed", { files });
-    for (const file of files.slice(0, 10)) {
-      assert.include(filesRendered.reason, file);
-    }
-    assert.notInclude(filesRendered.reason, files[10]!);
-    assert.include(filesRendered.reason, "and 4 more");
+      const files = Array.from({ length: 14 }, (_, i) => `packages/mod-${i + 1}/src/protected.ts`);
+      const filesRendered = renderMergeBlockCause("protected_path_changed", { files });
+      for (const file of files.slice(0, 10)) {
+        assert.include(filesRendered.reason, file);
+      }
+      assert.notInclude(filesRendered.reason, files[10]!);
+      assert.include(filesRendered.reason, "and 4 more");
 
-    const mediumFinding = `Missing check ${"a".repeat(480)}`;
-    const mediumRejected = renderMergeBlockCause("review_rejected", { findings: [mediumFinding] });
-    assert.include(mediumRejected.reason, mediumFinding);
+      const mediumFinding = `Missing check ${"a".repeat(480)}`;
+      const mediumRejected = renderMergeBlockCause("review_rejected", {
+        findings: [mediumFinding],
+      });
+      assert.include(mediumRejected.reason, mediumFinding);
 
-    const longFinding = `Secret ghp_secret1234567890 ${"y".repeat(1200)}`;
-    const longRejected = renderMergeBlockCause("review_rejected", { findings: [longFinding] });
-    assert.isAbove(longRejected.message.length, 900);
-    assert.isAtMost(longRejected.message.length, 1060);
-    assert.notInclude(longRejected.reason, "ghp_secret");
+      const longFinding = `Secret ghp_secret1234567890 ${"y".repeat(1200)}`;
+      const longRejected = renderMergeBlockCause("review_rejected", { findings: [longFinding] });
+      assert.isAbove(longRejected.message.length, 900);
+      assert.isAtMost(longRejected.message.length, 1060);
+      assert.notInclude(longRejected.reason, "ghp_secret");
 
-    const longRefusal = renderMergeBlockCause("github_merge_refused", {
-      httpStatus: "HTTP 409",
-      quotedMessage: `Base branch was modified ${"x".repeat(400)}`,
-    });
-    assert.isAbove(longRefusal.reason.length, MAX_MERGE_FAILURE_CAUSE_CHARS);
-    const cardError = fitMergeErrorForCard(longRefusal.reason);
-    assert.isAtMost(cardError.length, MAX_MERGE_FAILURE_CAUSE_CHARS);
-    assert.isTrue(cardError.endsWith(longRefusal.nextStep));
-    assert.include(cardError, "HTTP 409");
+      const longRefusal = renderMergeBlockCause("github_merge_refused", {
+        httpStatus: "HTTP 409",
+        quotedMessage: `Base branch was modified ${"x".repeat(400)}`,
+      });
+      assert.isAbove(longRefusal.reason.length, MAX_MERGE_FAILURE_CAUSE_CHARS);
+      const cardError = fitMergeErrorForCard(longRefusal.reason);
+      assert.isAtMost(cardError.length, MAX_MERGE_FAILURE_CAUSE_CHARS);
+      assert.isTrue(cardError.endsWith(longRefusal.nextStep));
+      assert.include(cardError, "HTTP 409");
 
-    const encoded = encodeStoredMergeError({
-      code: longRefusal.cause.code,
-      text: longRefusal.reason,
-    });
-    const decoded = decodeStoredMergeError(encoded, (raw) => raw);
-    assert.isNotNull(decoded);
-    assert.isAtMost(decoded!.text.length, MAX_MERGE_FAILURE_CAUSE_CHARS);
-    assert.isTrue(decoded!.text.endsWith(longRefusal.nextStep));
-  });
+      const encoded = encodeStoredMergeError({
+        code: longRefusal.cause.code,
+        text: longRefusal.reason,
+      });
+      const decoded = decodeStoredMergeError(encoded, (raw) => raw);
+      assert.isNotNull(decoded);
+      assert.isAtMost(decoded!.text.length, MAX_MERGE_FAILURE_CAUSE_CHARS);
+      assert.isTrue(decoded!.text.endsWith(longRefusal.nextStep));
+    },
+  );
 
   it(
     "preserves CLI-like substrings inside check, file, and branch names while redacting tokens",
     () => {
-    const check = renderMergeBlockCause("check_failed", { name: "gh pr merge check" });
-    assert.include(check.message, "gh pr merge check");
-    assert.include(check.nextStep, "gh pr merge check");
+      const check = renderMergeBlockCause("check_failed", { name: "gh pr merge check" });
+      assert.include(check.message, "gh pr merge check");
+      assert.include(check.nextStep, "gh pr merge check");
 
-    const file = renderMergeBlockCause("tests_muted", { path: "src/git merge helper.test.ts" });
-    assert.include(file.message, "src/git merge helper.test.ts");
+      const file = renderMergeBlockCause("tests_muted", { path: "src/git merge helper.test.ts" });
+      assert.include(file.message, "src/git merge helper.test.ts");
 
-    const branch = renderMergeBlockCause("pr_behind_base", { baseRef: "feature/gh pr merge test" });
-    assert.include(branch.message, "feature/gh pr merge test");
+      const branch = renderMergeBlockCause("pr_behind_base", {
+        baseRef: "feature/gh pr merge test",
+      });
+      assert.include(branch.message, "feature/gh pr merge test");
 
-    const secretName = renderMergeBlockCause("check_failed", {
-      name: "ci ghp_secret1234567890",
-    });
-    assert.notInclude(secretName.reason, "ghp_secret");
-    assert.include(secretName.reason, "[redacted]");
-  });
+      const secretName = renderMergeBlockCause("check_failed", { name: "ci ghp_secret1234567890" });
+      assert.notInclude(secretName.reason, "ghp_secret");
+      assert.include(secretName.reason, "[redacted]");
+    },
+  );
 
   it("never guesses cause codes from error text when causeCode is absent", () => {
     const forgeNoCode = formatForgeFailure(
@@ -1030,31 +1035,32 @@ describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
   it.effect(
     "reports a disappeared reviewer runner as review_unavailable so a retry can pick another",
     () => {
-    const forge = makeFakeForge();
-    const layer = makeTextGeneratorGateLayer({
-      forge,
-      kind: "openai-compatible",
-      models: [{ id: "gpt-5.5", name: "GPT" }],
-    });
-    return Effect.gen(function* () {
-      const gate = yield* MainMergeGateService.MainMergeGateService;
-      const result = yield* gate.evaluate({
-        ownerThreadId: OWNER,
-        grant: resolveMainMergeGrant(
-          { preset: "standard", allowedCheckAppIds: [CHECK_APP_ID] },
-          { updatedAt: "2026-12-24T00:00:00.000Z", updatedBy: "user" },
-        ),
-        pr: forge.pr,
-        authorFamilies: ["claude"],
+      const forge = makeFakeForge();
+      const layer = makeTextGeneratorGateLayer({
+        forge,
+        kind: "openai-compatible",
+        models: [{ id: "gpt-5.5", name: "GPT" }],
       });
-      assert.isFalse(result.passed);
-      assert.deepStrictEqual(result.causes, [
-        { code: "review_unavailable", kind: "unreadable_fact" },
-      ]);
-      assert.include(result.reasons[0]!, "Try the merge again.");
-      assert.notInclude(result.reasons[0]!, "Add a text generator");
-    }).pipe(Effect.provide(layer));
-  });
+      return Effect.gen(function* () {
+        const gate = yield* MainMergeGateService.MainMergeGateService;
+        const result = yield* gate.evaluate({
+          ownerThreadId: OWNER,
+          grant: resolveMainMergeGrant(
+            { preset: "standard", allowedCheckAppIds: [CHECK_APP_ID] },
+            { updatedAt: "2026-12-24T00:00:00.000Z", updatedBy: "user" },
+          ),
+          pr: forge.pr,
+          authorFamilies: ["claude"],
+        });
+        assert.isFalse(result.passed);
+        assert.deepStrictEqual(result.causes, [
+          { code: "review_unavailable", kind: "unreadable_fact" },
+        ]);
+        assert.include(result.reasons[0]!, "Try the merge again.");
+        assert.notInclude(result.reasons[0]!, "Add a text generator");
+      }).pipe(Effect.provide(layer));
+    },
+  );
 
   it.effect(
     "describes forge.merge failures as merge errors and keeps GitHub refusal quotes on 403 and 409",

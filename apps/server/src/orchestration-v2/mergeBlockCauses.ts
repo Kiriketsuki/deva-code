@@ -295,8 +295,7 @@ export const MERGE_BLOCK_CAUSE_CATALOG: MergeBlockCauseCatalog = {
   },
   check_first_run_failed: {
     kind: "fix_pr",
-    message: (facts) =>
-      `The first run of check ${sanitizeName(facts.name)} failed on this commit.`,
+    message: (facts) => `The first run of check ${sanitizeName(facts.name)} failed on this commit.`,
     nextStep: (facts) => `Fix ${sanitizeName(facts.name)} and push a new commit.`,
   },
   check_run_failed: {
@@ -583,8 +582,7 @@ export const MERGE_BLOCK_CAUSE_CATALOG: MergeBlockCauseCatalog = {
         facts.target.kind === "merge" && facts.quotedMessage
           ? sanitizeExternalText(facts.quotedMessage).replace(/\.+$/, "")
           : "";
-      const prefix =
-        `Deva Code could not ${targetAction(facts.target)} because GitHub refused access${statusPart}`;
+      const prefix = `Deva Code could not ${targetAction(facts.target)} because GitHub refused access${statusPart}`;
       return quoted.length > 0 ? `${prefix}: ${quoted}.` : `${prefix}.`;
     },
     nextStep: () => GITHUB_AUTH_STEP,

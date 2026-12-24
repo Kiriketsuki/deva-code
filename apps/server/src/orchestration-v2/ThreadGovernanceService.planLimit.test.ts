@@ -125,7 +125,10 @@ describe("a repository whose plan has no branch protection API", () => {
             error.message,
             new RegExp(`The ${preset === "standard" ? "Standard" : "Strict"} rule requires them`),
           );
-          assert.notMatch(error.message, /Try again|Try the merge again|account|Upgrade to GitHub/i);
+          assert.notMatch(
+            error.message,
+            /Try again|Try the merge again|account|Upgrade to GitHub/i,
+          );
           assert.deepStrictEqual(forge.merges, []);
         }),
       );
