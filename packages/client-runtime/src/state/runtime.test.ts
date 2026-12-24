@@ -2419,6 +2419,26 @@ describe("paused screen polling", () => {
     }),
   );
 
+  it.effect("starts no request when the app leaves again before the refresh", () =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness();
+      poll.registry.mount(poll.atom);
+      yield* poll.advance(0);
+      poll.setPaused(true);
+      yield* poll.advance(2 * INTERVAL_MS);
+
+      poll.setPaused(false);
+      yield* poll.advance(RESUME_DELAY_MS - 1);
+      poll.setPaused(true);
+      yield* poll.advance(2 * INTERVAL_MS);
+      expect(poll.executions()).toBe(1);
+
+      poll.setPaused(false);
+      yield* poll.advance(RESUME_DELAY_MS);
+      expect(poll.executions()).toBe(2);
+    }),
+  );
+
   it.effect("waits for the rest of the interval when the data is fresh", () =>
     Effect.gen(function* () {
       const poll = yield* makePollHarness();
