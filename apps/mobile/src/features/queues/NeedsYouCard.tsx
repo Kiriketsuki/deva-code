@@ -13,7 +13,13 @@ import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { answerDeliveryLabel, ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
 import { MergeApprovalNeedsYouCard } from "./MergeApprovalNeedsYouCard";
-import { QueueBadge, QueueCard, QueueSteerStatus, type OpenQueueThread } from "./QueueCard";
+import {
+  QueueBadge,
+  QueueCard,
+  QueueSteerStatus,
+  QueueThreadLink,
+  type OpenQueueThread,
+} from "./QueueCard";
 import { QueueNoticeContext } from "./queueNotice";
 import { useDeliveryNotice, useQueueCommand } from "./useQueueCommand";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
@@ -76,7 +82,14 @@ export function NeedsYouCard(props: NeedsYouCardProps) {
         environmentId={environmentId}
         item={item}
         dismissible={false}
-        onOpenThread={props.onOpenThread}
+        threadHeader={
+          props.onOpenThread ? (
+            <QueueThreadLink
+              thread={scopeThreadRef(environmentId, item.threadId)}
+              onOpen={props.onOpenThread}
+            />
+          ) : null
+        }
         {...(props.onOpenPullRequest ? { onOpenPullRequest: props.onOpenPullRequest } : {})}
         {...(props.onOpenMergeRules ? { onOpenMergeRules: props.onOpenMergeRules } : {})}
       />

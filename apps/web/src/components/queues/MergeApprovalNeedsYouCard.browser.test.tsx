@@ -1,4 +1,3 @@
-import { EnvironmentRpcUnavailableError } from "@deva/client-runtime/rpc";
 import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queues";
 import {
   MERGE_APPROVAL_APPROVE_OPTION_ID,
@@ -234,12 +233,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
           );
         }
         if (mode === "disconnect") {
-          return Effect.fail(
-            new EnvironmentRpcUnavailableError({
-              environmentId: envId,
-              message: "Not connected",
-            }),
-          );
+          return Effect.interrupt;
         }
         return Effect.promise(() => gate.promise).pipe(
           Effect.as({

@@ -138,17 +138,21 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   const inFlight = useAtomValue(mergeApprovalInFlightAtom(lockKey));
   const [localErrorState, setLocalErrorState] = useState<{
     readonly text: string;
+    readonly prefixNotMerged: boolean;
     readonly forUpdatedAt: string;
     readonly forLastError: string | null;
   } | null>(null);
 
   const serverLastError = hasCompleteMergeApproval(item) ? item.mergeApproval.lastError : null;
-  const localError =
+  const activeLocalError =
     localErrorState !== null &&
     localErrorState.forUpdatedAt === item.updatedAt &&
     localErrorState.forLastError === serverLastError
-      ? localErrorState.text
+      ? localErrorState
       : null;
+  const localError = activeLocalError?.text ?? null;
+  const prefixNotMerged =
+    serverLastError !== null || activeLocalError === null || activeLocalError.prefixNotMerged;
 
   const canDecide = legacyActions
     ? legacyActions.canApprove || legacyActions.canDecline
@@ -210,6 +214,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
               : gt`Could not complete the merge request.`;
           setLocalErrorState({
             text,
+            prefixNotMerged: true,
             forUpdatedAt: item.updatedAt,
             forLastError: serverLastError,
           });
@@ -270,6 +275,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
       } else {
         setLocalErrorState({
           text: cause,
+          prefixNotMerged: true,
           forUpdatedAt: item.updatedAt,
           forLastError: serverLastError,
         });
@@ -300,6 +306,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
             : gt`Could not complete the merge request.`;
         setLocalErrorState({
           text,
+          prefixNotMerged: false,
           forUpdatedAt: item.updatedAt,
           forLastError: serverLastError,
         });
@@ -472,7 +479,9 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
           className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/8 px-2.5 py-2 text-destructive-foreground text-xs"
         >
           <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <span className="wrap-anywhere">{gt`Not merged: ${{ cause: model.errorText }}`}</span>
+          <span className="wrap-anywhere">
+            {prefixNotMerged ? gt`Not merged: ${{ cause: model.errorText }}` : model.errorText}
+          </span>
         </div>
       ) : null}
 

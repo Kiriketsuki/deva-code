@@ -1,5 +1,4 @@
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
-import { scopeThreadRef } from "@deva/client-runtime/environment";
 import {
   buildMergeApprovalCardModel,
   dismissMergeApprovalClosedNotice,
@@ -26,22 +25,24 @@ import type {
   CoordinatorQueueSnapshot,
   CoordinatorSteerStatus,
   EnvironmentId,
-  ScopedThreadRef,
 } from "@deva/contracts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { part, plural, useGT, useMessages } from "gt-react-native";
-import { useContext, useState } from "react";
-import { Pressable, View } from "react-native";
+import { useContext, useState, type ReactNode } from "react";
+import { View } from "react-native";
 
-import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { coordinatorQueuesEnvironment } from "../../state/coordinatorQueues";
-import { useQuietThreadShell } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
-import type { OpenQueueThread } from "./QueueCard";
 import { useSpokenOnce } from "./useQueueItemCommand";
+
+function legacyErrorText(cause: unknown, fallback: string): string {
+  return cause instanceof Error && cause.message.trim().length > 0
+    ? cause.message.trim()
+    : fallback;
+}
 
 export interface MergeApprovalActionFeedback {
   readonly outcome: "merged" | "declined";
@@ -69,31 +70,6 @@ export function formatMergeApprovalFeedback(
   return { message };
 }
 
-function ThreadHeaderLink(props: {
-  readonly thread: ScopedThreadRef;
-  readonly onOpen: OpenQueueThread;
-}) {
-  const gt = useGT();
-  const title = useQuietThreadShell(props.thread)?.title.trim();
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={title ? gt`Open thread, ${{ title }}` : gt`Open thread`}
-      className="min-h-[44px] flex-row items-center gap-1 active:opacity-70"
-      onPress={() => props.onOpen(props.thread)}
-    >
-      <Text
-        numberOfLines={1}
-        textRole="footnote"
-        className="min-w-0 shrink font-t3-medium text-primary-text"
-      >
-        {title || gt`Open thread`}
-      </Text>
-      <SymbolView name="chevron.right" size={12} tintColorClassName="accent-primary-text" />
-    </Pressable>
-  );
-}
-
 export interface MergeApprovalNeedsYouCardProps {
   readonly environmentId: EnvironmentId;
   readonly item: CoordinatorNeedsYouItem;
@@ -101,7 +77,7 @@ export interface MergeApprovalNeedsYouCardProps {
   readonly closedCause?: string | null;
   readonly dismissible?: boolean;
   readonly onDismissNotice?: () => void;
-  readonly onOpenThread?: OpenQueueThread | null;
+  readonly threadHeader?: ReactNode;
   readonly onOpenPullRequest?: (url: string) => void;
   readonly onOpenMergeRules?: () => void;
   readonly onResult?: (feedback: MergeApprovalActionFeedback) => void;
@@ -128,7 +104,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     closedCause,
     dismissible,
     onDismissNotice,
-    onOpenThread,
+    threadHeader,
     onOpenPullRequest,
     onOpenMergeRules,
     onResult,
@@ -147,17 +123,21 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   const inFlight = useAtomValue(mergeApprovalInFlightAtom(lockKey));
   const [localErrorState, setLocalErrorState] = useState<{
     readonly text: string;
+    readonly prefixNotMerged: boolean;
     readonly forUpdatedAt: string;
     readonly forLastError: string | null;
   } | null>(null);
 
   const serverLastError = hasCompleteMergeApproval(item) ? item.mergeApproval.lastError : null;
-  const localError =
+  const activeLocalError =
     localErrorState !== null &&
     localErrorState.forUpdatedAt === item.updatedAt &&
     localErrorState.forLastError === serverLastError
-      ? localErrorState.text
+      ? localErrorState
       : null;
+  const localError = activeLocalError?.text ?? null;
+  const prefixNotMerged =
+    serverLastError !== null || activeLocalError === null || activeLocalError.prefixNotMerged;
 
   const canDecide = legacyActions
     ? legacyActions.canApprove || legacyActions.canDecline
@@ -241,12 +221,13 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
 
   const runDecision = async (action: "approve" | "decline") => {
     if (legacyActions) {
+      const executeLegacy = action === "approve" ? legacyActions.approve : legacyActions.decline;
+      const outcome = action === "approve" ? ("merged" as const) : ("declined" as const);
+      const fallbackText = gt`Could not complete the merge request.`;
       await runMergeApprovalExclusive(registry, environmentId, approvalId, action, async () => {
         setLocalErrorState(null);
         try {
-          if (action === "approve") await legacyActions.approve();
-          else await legacyActions.decline();
-          const outcome = action === "approve" ? "merged" : "declined";
+          await executeLegacy();
           recordMergeApprovalOutcome(registry, lockKey, { outcome, cause: null });
           dismissMergeApprovalClosedNotice(registry, lockKey);
           onResult?.({
@@ -257,12 +238,9 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
           });
           return { result: "ok" as const };
         } catch (cause) {
-          const text =
-            cause instanceof Error && cause.message.trim().length > 0
-              ? cause.message.trim()
-              : gt`Could not complete the merge request.`;
           setLocalErrorState({
-            text,
+            text: legacyErrorText(cause, fallbackText),
+            prefixNotMerged: true,
             forUpdatedAt: item.updatedAt,
             forLastError: serverLastError,
           });
@@ -323,6 +301,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
       } else {
         setLocalErrorState({
           text: cause,
+          prefixNotMerged: true,
           forUpdatedAt: item.updatedAt,
           forLastError: serverLastError,
         });
@@ -333,10 +312,12 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
 
   const runSwitchAutonomous = async () => {
     if (!switchAutonomous || !switchAutonomous.enabled) return;
+    const executeSwitch = switchAutonomous.onPress;
+    const fallbackText = gt`Could not complete the merge request.`;
     await runMergeApprovalExclusive(registry, environmentId, approvalId, "autonomous", async () => {
       setLocalErrorState(null);
       try {
-        await switchAutonomous.onPress();
+        await executeSwitch();
         recordMergeApprovalOutcome(registry, lockKey, { outcome: "merged", cause: null });
         dismissMergeApprovalClosedNotice(registry, lockKey);
         onResult?.({
@@ -347,12 +328,9 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
         });
         return { result: "ok" as const };
       } catch (cause) {
-        const text =
-          cause instanceof Error && cause.message.trim().length > 0
-            ? cause.message.trim()
-            : gt`Could not complete the merge request.`;
         setLocalErrorState({
-          text,
+          text: legacyErrorText(cause, fallbackText),
+          prefixNotMerged: false,
           forUpdatedAt: item.updatedAt,
           forLastError: serverLastError,
         });
@@ -405,12 +383,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
 
   return (
     <View className="mb-3 gap-2 rounded-[20px] border border-border bg-card px-3 py-3">
-      {onOpenThread ? (
-        <ThreadHeaderLink
-          thread={scopeThreadRef(environmentId, item.threadId)}
-          onOpen={onOpenThread}
-        />
-      ) : null}
+      {threadHeader ?? null}
       <Text className="font-t3-semibold text-foreground">{heading}</Text>
       {model.prTitle.trim().length > 0 ? (
         <Text textRole="footnote" className="text-foreground">
@@ -442,7 +415,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
       {model.state === "not_merged" && model.errorText ? (
         <View className="rounded-xl bg-danger/15 px-3 py-2">
           <Text textRole="footnote" className="font-t3-medium text-danger-foreground">
-            {gt`Not merged: ${{ cause: model.errorText }}`}
+            {prefixNotMerged ? gt`Not merged: ${{ cause: model.errorText }}` : model.errorText}
           </Text>
         </View>
       ) : null}

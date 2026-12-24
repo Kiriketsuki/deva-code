@@ -150,16 +150,19 @@ export function GovernanceMergeApprovalCard({
   const openQueueItems: ReadonlyArray<MergeApprovalNeedsYouItem> =
     snapshot === null
       ? []
-      : [
-          ...snapshot.needsYou.filter(
+      : snapshot.needsYou
+          .filter(
             (item): item is MergeApprovalNeedsYouItem =>
               item.threadId === threadId &&
               item.status === "open" &&
               hasCompleteMergeApproval(item),
-          ),
-        ].sort((left, right) =>
-          compareMergeApprovalOrder({ environmentId, item: left }, { environmentId, item: right }),
-        );
+          )
+          .sort((left, right) =>
+            compareMergeApprovalOrder(
+              { environmentId, item: left },
+              { environmentId, item: right },
+            ),
+          );
 
   const unseenQueueIds = openQueueItems
     .map((item) => item.mergeApproval.approvalId)

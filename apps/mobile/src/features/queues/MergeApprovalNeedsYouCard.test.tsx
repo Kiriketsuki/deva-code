@@ -11,7 +11,6 @@ import {
   type CoordinatorQueueSnapshot,
   type GovernanceMergeApproval,
 } from "@deva/contracts";
-import { EnvironmentRpcUnavailableError } from "@deva/client-runtime/rpc";
 import {
   MERGE_APPROVAL_APPROVE_OPTION_ID,
   MERGE_APPROVAL_DECLINE_OPTION_ID,
@@ -92,7 +91,7 @@ vi.mock("../../state/threadGovernance", () => ({
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({
-  AppActivityIndicator: () => <i>spinner</i>,
+  AppActivityIndicator: () => <i data-spinner />,
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({
@@ -411,14 +410,7 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
   it("keeps both buttons off after connection loss until a fresh server snapshot arrives", async () => {
     const item = makeMergeItem();
     using h = createHarness([item]);
-    mocks.resolveNeedsYou.mockReturnValue(
-      Effect.fail(
-        new EnvironmentRpcUnavailableError({
-          environmentId: ENV,
-          message: "Not connected",
-        }),
-      ),
-    );
+    mocks.resolveNeedsYou.mockReturnValue(Effect.interrupt);
 
     await h.render(<MergeApprovalNeedsYouCard environmentId={ENV} item={item} queues={h.queues} />);
 

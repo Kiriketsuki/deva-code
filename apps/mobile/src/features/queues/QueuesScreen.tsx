@@ -1,3 +1,4 @@
+import { scopeThreadRef } from "@deva/client-runtime/environment";
 import {
   formatQueueBadgeCount,
   mergeScopedSnapshots,
@@ -48,7 +49,7 @@ import {
   MergeApprovalNeedsYouCard,
 } from "./MergeApprovalNeedsYouCard";
 import { NeedsYouCard } from "./NeedsYouCard";
-import type { OpenQueueThread } from "./QueueCard";
+import { QueueThreadLink, type OpenQueueThread } from "./QueueCard";
 import { QueueCountBadge } from "./QueueControls";
 import { QueueNoticeContext, QueueNoticeProvider } from "./queueNotice";
 import {
@@ -573,7 +574,14 @@ function Queues(props: {
                   closedOutcome={row.entry.closedOutcome}
                   closedCause={row.entry.closedCause}
                   dismissible={false}
-                  onOpenThread={onOpenThread}
+                  threadHeader={
+                    onOpenThread ? (
+                      <QueueThreadLink
+                        thread={scopeThreadRef(row.entry.environmentId, row.entry.item.threadId)}
+                        onOpen={onOpenThread}
+                      />
+                    ) : null
+                  }
                   onOpenPullRequest={(url) => openMergePullRequest(row.entry, url)}
                   onOpenMergeRules={openMergeRules}
                   onResult={(feedback) => {
