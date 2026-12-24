@@ -496,8 +496,7 @@ export const MERGE_BLOCK_CAUSE_CATALOG: MergeBlockCauseCatalog = {
     kind: "user_must_decide",
     message: (facts) =>
       `This pull request now targets branch ${sanitizeName(facts.baseRef)} instead of the approved base.`,
-    nextStep: (facts) =>
-      `Request the merge again for target branch ${sanitizeName(facts.baseRef)}.`,
+    nextStep: (facts) => `Request the merge again for target branch ${sanitizeName(facts.baseRef)}.`,
   },
   approval_not_valid_for_main: {
     kind: "user_must_decide",
