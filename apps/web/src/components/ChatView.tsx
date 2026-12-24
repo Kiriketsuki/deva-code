@@ -193,7 +193,7 @@ import { projectScriptCwd, resolveProjectScripts } from "@deva/shared/projectScr
 import { resolveProjectSettings } from "@deva/shared/projectSettings";
 import { orchestrationV2WorktreePending } from "@deva/shared/orchestrationV2ThreadError";
 import { resolveTerminalSessionLabel } from "@deva/shared/terminalLabelsCopy";
-import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { useAtomValue } from "@effect/atom-react";
 import {
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
@@ -398,10 +398,8 @@ import {
 } from "./chat/composerPromptHistory";
 import { resolveThreadConstitutionSummary } from "@deva/client-runtime/state/thread-constitution";
 import type { ThreadConstitution } from "@deva/contracts";
-import {
-  pendingThreadConstitutionOpenAtom,
-  threadConstitutionEnvironment,
-} from "../state/threadConstitution";
+import { threadConstitutionEnvironment } from "../state/threadConstitution";
+import { usePendingThreadConstitutionOpen } from "./chat/usePendingThreadConstitutionOpen";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
 import { ThreadConstitutionDrawer } from "./chat/ThreadConstitutionDrawer";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
@@ -1374,41 +1372,24 @@ export default function ChatView(props: ChatViewProps) {
       ? threadConstitutionEnvironment.cachedAtom(activeThreadRef)
       : EMPTY_CACHED_CONSTITUTION_ATOM,
   );
-  const pendingConstitutionOpen = useAtomValue(pendingThreadConstitutionOpenAtom);
-  const setPendingConstitutionOpen = useAtomSet(pendingThreadConstitutionOpenAtom);
-  const [constitutionDrawerOpen, setConstitutionDrawerOpen] = useState(false);
-  const matchedPendingConstitutionOpen =
-    isServerThread &&
-    activeThreadRef !== null &&
-    pendingConstitutionOpen !== null &&
-    pendingConstitutionOpen.ref.environmentId === activeThreadRef.environmentId &&
-    pendingConstitutionOpen.ref.threadId === activeThreadRef.threadId
-      ? pendingConstitutionOpen
-      : null;
-  const effectiveConstitutionOpen =
-    constitutionDrawerOpen || matchedPendingConstitutionOpen !== null;
-  const effectiveConstitutionFocusSection = matchedPendingConstitutionOpen?.focusSection;
-  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- clears the cross-route open request atom when leaving the target thread
-  useEffect(() => {
-    if (matchedPendingConstitutionOpen === null) return;
-    return () => {
-      setPendingConstitutionOpen((current) =>
-        current === matchedPendingConstitutionOpen ? null : current,
-      );
-    };
-  }, [matchedPendingConstitutionOpen, setPendingConstitutionOpen]);
-  const handleConstitutionDrawerOpenChange = useStableCallback((nextOpen: boolean) => {
-    setConstitutionDrawerOpen(nextOpen);
-    if (!nextOpen && matchedPendingConstitutionOpen !== null) {
-      setPendingConstitutionOpen(null);
-    }
-  });
-  const openConstitutionDrawerStable = useStableCallback(() => {
+  const closeRightPanelPopoverForConstitution = useStableCallback(() => {
     if (activeThreadRef) {
       useRightPanelStore.getState().setThreadPanelOpen(activeThreadRef, "popover", false);
     }
-    if (matchedPendingConstitutionOpen !== null) setPendingConstitutionOpen(null);
-    setConstitutionDrawerOpen(true);
+  });
+  const {
+    open: constitutionDrawerOpen,
+    focusSection: constitutionFocusSection,
+    setDrawerOpen: handleConstitutionDrawerOpenChange,
+    openManually: openConstitutionDrawerManually,
+  } = usePendingThreadConstitutionOpen(
+    activeThreadRef,
+    isServerThread,
+    closeRightPanelPopoverForConstitution,
+  );
+  const openConstitutionDrawerStable = useStableCallback(() => {
+    closeRightPanelPopoverForConstitution();
+    openConstitutionDrawerManually();
   });
   const browserAvailable = isPreviewSupportedInRuntime();
   const activeThreadShell = serverThread;
@@ -5321,13 +5302,13 @@ export default function ChatView(props: ChatViewProps) {
       />
       {isServerThread ? (
         <ThreadConstitutionDrawer
-          open={effectiveConstitutionOpen}
+          open={constitutionDrawerOpen}
           onOpenChange={handleConstitutionDrawerOpenChange}
           environmentId={activeThread.environmentId}
           threadId={activeThread.id}
           workspaceCwd={activeWorkspaceRoot ?? undefined}
           shellRevision={activeThreadShell?.constitutionSummary?.revision}
-          focusSection={effectiveConstitutionFocusSection}
+          focusSection={constitutionFocusSection}
         />
       ) : null}
       {embedded ? null : <GovernanceMainMergeToasts environmentId={environmentId} />}

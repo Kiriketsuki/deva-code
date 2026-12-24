@@ -105,6 +105,8 @@ export interface OwnerMainMergePanelProps {
   readonly grant: MainMergeGrant | null;
   /** Saved merge rule from the server. Never pass unsaved preview edits here. */
   readonly savedGrant?: MainMergeGrant | null | undefined;
+  /** Newer shell summary preset when cached constitution is stale. */
+  readonly savedPreset?: string | null | undefined;
   readonly machinePaused?: boolean | undefined;
   readonly settingsLoading?: boolean | undefined;
   readonly customRoleDeniedMerge?: boolean | undefined;
@@ -123,6 +125,7 @@ export function OwnerMainMergePanel({
   ownerThreadId,
   grant,
   savedGrant,
+  savedPreset,
   machinePaused = false,
   settingsLoading = false,
   customRoleDeniedMerge = false,
@@ -144,7 +147,9 @@ export function OwnerMainMergePanel({
   const requestIdPrefix = useId();
   const effectiveRule = resolveOwnerMergeRule(
     {
-      savedGrant: savedGrant === undefined ? grant : savedGrant,
+      ...(savedPreset !== undefined
+        ? { preset: savedPreset }
+        : { savedGrant: savedGrant === undefined ? grant : savedGrant }),
       loading: settingsLoading,
       machinePaused,
       customRoleDeniedMerge,

@@ -7,6 +7,7 @@ import {
   resolveOwnerMergeRule,
   resolveServerPresetSupport,
   selectEnvironmentOwnerThreads,
+  selectFreshCachedConstitution,
   type OwnerMergeRuleThreadCandidate,
   type ServerPresetSupport,
 } from "@deva/client-runtime/state/merge-rules";
@@ -20,6 +21,7 @@ import { useState } from "react";
 import { useGovernanceKillSwitch } from "../../hooks/useGovernanceKillSwitch";
 import { useEnvironmentShellHasSnapshot } from "../../state/shell";
 import {
+  createPendingThreadConstitutionOpen,
   pendingThreadConstitutionOpenAtom,
   threadConstitutionEnvironment,
 } from "../../state/threadConstitution";
@@ -63,6 +65,7 @@ export function GovernanceSettings({ governanceEnvironment }: GovernanceSettings
       environments.length > 0 &&
       environments.every(
         (entry) =>
+          entry.connection.phase === "available" ||
           entry.connection.phase === "connecting" ||
           (entry.connection.phase === "connected" && entry.serverConfig === null),
       );
@@ -218,7 +221,7 @@ function ConnectedOwnerMergeRulesRow(props: {
       customRoles={props.customRoles}
       onOpenOwner={(threadId) => {
         const ref = scopeThreadRef(props.environmentId, threadId);
-        setPendingOpen({ ref, focusSection: "main-merges" });
+        setPendingOpen(createPendingThreadConstitutionOpen(ref, "main-merges"));
         void navigate({
           to: "/$environmentId/$threadId",
           params: buildThreadRouteParams(ref),
@@ -304,14 +307,17 @@ function OwnerMergeRuleRow(props: {
   const cached = useAtomValue(
     props.constitutionEnvironment.cachedAtom(scopeThreadRef(props.environmentId, props.thread.id)),
   );
+  const freshCached = selectFreshCachedConstitution(cached, props.thread.constitutionSummary);
   const customRoleStatus = resolveOwnerCustomRoleMergeStatus(
-    cached?.customRoleId ?? props.thread.constitutionSummary?.customRoleId,
+    freshCached !== null
+      ? freshCached.customRoleId
+      : props.thread.constitutionSummary?.customRoleId,
     props.customRoles,
   );
   const rule = resolveOwnerMergeRule(
     {
       preset: props.thread.constitutionSummary?.mainMergePreset,
-      ...(cached !== null ? { savedGrant: cached.mainMergeGrant } : {}),
+      ...(freshCached !== null ? { savedGrant: freshCached.mainMergeGrant } : {}),
       summaryMissing: props.thread.constitutionSummary === undefined,
       serverPresetSupport: props.serverPresetSupport,
       machinePaused: props.machinePaused,

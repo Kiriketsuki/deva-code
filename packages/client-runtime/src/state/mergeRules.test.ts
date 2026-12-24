@@ -2,6 +2,7 @@ import {
   buildMainMergeGrant,
   EnvironmentId,
   MERGE_RULE_UI_NAMES,
+  NonNegativeInt,
   resolveMainMergeGrant,
   ThreadId,
   type RoleDefinition,
@@ -23,6 +24,7 @@ import {
   resolveOwnerMergeRule,
   resolveServerPresetSupport,
   selectEnvironmentOwnerThreads,
+  selectFreshCachedConstitution,
   type OwnerMergeRuleThreadCandidate,
 } from "./mergeRules.ts";
 
@@ -103,11 +105,33 @@ describe("mergeRules", () => {
     expect(resolveOwnerMergeRule({ preset: "autonomous", machinePaused: false })).toEqual({
       effectiveLabel: "Autonomous",
       savedRuleLabel: "Autonomous",
-      summary: "Merges into main when its saved requirements pass.",
+      summary: "Merges into main without asking you, when its saved requirements pass.",
       source: "Set in: this thread",
       tone: "info",
       state: "autonomous",
     });
+  });
+
+  it("ignores a cached constitution older than the thread summary and keeps a matching or newer one", () => {
+    const olderCache = {
+      revision: NonNegativeInt.make(2),
+      mainMergeGrant: buildMainMergeGrant("human_only", STAMP),
+      customRoleId: undefined,
+    };
+    const newerSummary = { revision: NonNegativeInt.make(3) };
+    expect(selectFreshCachedConstitution(olderCache, newerSummary)).toBeNull();
+
+    const matchingSummary = { revision: NonNegativeInt.make(2) };
+    expect(selectFreshCachedConstitution(olderCache, matchingSummary)).toBe(olderCache);
+
+    const newerCache = {
+      revision: NonNegativeInt.make(4),
+      mainMergeGrant: buildMainMergeGrant("autonomous", STAMP),
+      customRoleId: undefined,
+    };
+    expect(selectFreshCachedConstitution(newerCache, newerSummary)).toBe(newerCache);
+    expect(selectFreshCachedConstitution(null, newerSummary)).toBeNull();
+    expect(selectFreshCachedConstitution(newerCache, undefined)).toBe(newerCache);
   });
 
   it("shows Human only with source Default when no rule is set on a current server", () => {
@@ -136,7 +160,7 @@ describe("mergeRules", () => {
     expect(resolveOwnerMergeRule({ savedGrant: plain, machinePaused: false })).toEqual({
       effectiveLabel: "Autonomous",
       savedRuleLabel: "Autonomous",
-      summary: "Merges into main when CI checks pass and the PR is clean.",
+      summary: "Merges into main without asking you, when CI checks pass and the PR is clean.",
       source: "Set in: this thread",
       tone: "info",
       state: "autonomous",
@@ -158,6 +182,7 @@ describe("mergeRules", () => {
     expect(resolved.effectiveLabel).toBe("Autonomous (custom)");
     expect(resolved.state).toBe("autonomous_custom");
     expect(resolved.source).toBe("Set in: this thread");
+    expect(resolved.summary).toContain("without asking you");
     expect(resolved.summary).toContain("CI checks off");
     expect(resolved.summary).toContain("review approval required");
     expect(resolved.summary).toContain("at most 250 lines");

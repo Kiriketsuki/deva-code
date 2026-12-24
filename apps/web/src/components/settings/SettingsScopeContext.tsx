@@ -127,7 +127,7 @@ function useResolvedSettingsScope(rawSearch: SettingsScopeSearch, singleEnvironm
   return { scope, groups, search, ...selected, targets, target };
 }
 
-const SettingsScopeContext = createContext<
+export const SettingsScopeContext = createContext<
   | (ReturnType<typeof useResolvedSettingsScope> & {
       singleEnvironment: boolean;
       deviceOnly: boolean;

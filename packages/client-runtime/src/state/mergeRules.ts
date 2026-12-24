@@ -5,6 +5,7 @@ import {
   type MainMergeGrant,
   type MainMergeGrantPreset,
   type RoleDefinition,
+  type ThreadConstitution,
   type ThreadConstitutionSummary,
   type ThreadId,
 } from "@deva/contracts";
@@ -103,6 +104,20 @@ export function isCustomizedAutonomousGrant(grant: MainMergeGrant): boolean {
   );
 }
 
+/** Uses the cached constitution only when its revision is at least the summary's revision. */
+export function selectFreshCachedConstitution<
+  T extends Pick<ThreadConstitution, "revision" | "mainMergeGrant" | "customRoleId">,
+>(
+  cached: T | null | undefined,
+  summary: { readonly revision: number } | null | undefined,
+): T | null {
+  if (cached === null || cached === undefined) return null;
+  if (summary !== null && summary !== undefined && cached.revision < summary.revision) {
+    return null;
+  }
+  return cached;
+}
+
 /** One short summary for a preset when only the preset name is known. */
 export function describeMainMergePreset(
   preset: MainMergeGrantPreset,
@@ -112,7 +127,7 @@ export function describeMainMergePreset(
     return resolve(msg("You approve each merge into main."));
   }
   if (preset === "autonomous") {
-    return resolve(msg("Merges into main when its saved requirements pass."));
+    return resolve(msg("Merges into main without asking you, when its saved requirements pass."));
   }
   const limits = buildMainMergeGrant(preset, PREVIEW_STAMP);
   const lines = String(limits.maxChangedLines);
@@ -141,7 +156,9 @@ export function describeAutonomousRequirements(
   resolve: M = mSource,
 ): string {
   if (!isCustomizedAutonomousGrant(grant)) {
-    return resolve(msg("Merges into main when CI checks pass and the PR is clean."));
+    return resolve(
+      msg("Merges into main without asking you, when CI checks pass and the PR is clean."),
+    );
   }
   const parts: Array<string> = [];
   if (!grant.requireChecksPassing) {
@@ -177,7 +194,9 @@ export function describeAutonomousRequirements(
   if (grant.allowedCheckAppIds.length > 0) {
     parts.push(resolve(msg("trusted CI apps set")));
   }
-  return resolve(msg`Merges into main with custom requirements: ${{ details: parts.join(", ") }}.`);
+  return resolve(
+    msg`Merges into main without asking you, with custom requirements: ${{ details: parts.join(", ") }}.`,
+  );
 }
 
 /** Reports custom-role merge blocks only when the machine's custom-role list is loaded. */

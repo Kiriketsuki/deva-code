@@ -11,7 +11,10 @@ import {
   type ThreadConstitutionRevisionConflictError,
   type ThreadId,
 } from "@deva/contracts";
-import { resolveOwnerCustomRoleMergeStatus } from "@deva/client-runtime/state/merge-rules";
+import {
+  resolveOwnerCustomRoleMergeStatus,
+  selectFreshCachedConstitution,
+} from "@deva/client-runtime/state/merge-rules";
 import { scopedThreadKey, scopeThreadRef } from "@deva/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
@@ -51,6 +54,7 @@ import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
+import { useThreadShell } from "~/state/entities";
 import { serverEnvironment } from "~/state/server";
 import {
   threadConstitutionEnvironment,
@@ -182,14 +186,26 @@ export function ThreadConstitutionDrawer({
   const threadKey = scopedThreadKey(threadRef);
   const navigate = useNavigate();
   const cachedConstitution = useAtomValue(constitutionEnvironment.cachedAtom(threadRef));
+  const shellSummary = useThreadShell(threadRef)?.constitutionSummary;
+  const effectiveSummary =
+    shellSummary ?? (shellRevision !== undefined ? { revision: shellRevision } : undefined);
+  const freshSavedConstitution = selectFreshCachedConstitution(
+    cachedConstitution,
+    effectiveSummary,
+  );
+  const staleWithoutSummary =
+    cachedConstitution !== null && freshSavedConstitution === null && shellSummary === undefined;
   const environmentSettings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const settings: ThreadRoleSettings | null = roleSettings ?? environmentSettings;
   const mergeSettingsLoading =
-    roleSettings === undefined && environmentSettings === null && machinePaused === undefined;
+    staleWithoutSummary ||
+    (roleSettings === undefined && environmentSettings === null && machinePaused === undefined);
   const effectiveMachinePaused =
     machinePaused ?? environmentSettings?.governanceMainAutoMergePaused ?? false;
   const savedCustomRoleStatus = resolveOwnerCustomRoleMergeStatus(
-    cachedConstitution?.customRoleId,
+    freshSavedConstitution !== null
+      ? freshSavedConstitution.customRoleId
+      : shellSummary?.customRoleId,
     settings?.threadCustomRoles,
   );
   const canEdit = useAtomValue(constitutionEnvironment.update.permissionAtom(environmentId));
@@ -927,7 +943,11 @@ export function ThreadConstitutionDrawer({
                       environmentId={environmentId}
                       ownerThreadId={threadId}
                       grant={mainMergeGrant}
-                      savedGrant={cachedConstitution.mainMergeGrant}
+                      {...(freshSavedConstitution !== null
+                        ? { savedGrant: freshSavedConstitution.mainMergeGrant }
+                        : shellSummary !== undefined
+                          ? { savedPreset: shellSummary.mainMergePreset ?? null }
+                          : { savedGrant: null })}
                       machinePaused={effectiveMachinePaused}
                       settingsLoading={mergeSettingsLoading}
                       customRoleDeniedMerge={savedCustomRoleStatus.customRoleDeniedMerge}
@@ -935,7 +955,11 @@ export function ThreadConstitutionDrawer({
                       focusOnMount={focusSection === "main-merges"}
                       onOpenMergeRules={() => {
                         handleOpenChange(false);
-                        void navigate({ to: "/settings/threads", hash: "governance" });
+                        void navigate({
+                          to: "/settings/threads",
+                          hash: "governance",
+                          search: { machine: environmentId },
+                        });
                       }}
                       canEditGrant={canWrite}
                       busy={saving}

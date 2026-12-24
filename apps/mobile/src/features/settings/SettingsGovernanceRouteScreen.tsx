@@ -7,6 +7,7 @@ import {
   resolveOwnerMergeRule,
   resolveServerPresetSupport,
   selectEnvironmentOwnerThreads,
+  selectFreshCachedConstitution,
   type OwnerMergeRuleThreadCandidate,
   type ServerPresetSupport,
 } from "@deva/client-runtime/state/merge-rules";
@@ -21,9 +22,9 @@ import {
   type ServerSettingsPatch,
 } from "@deva/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { useNavigation } from "@react-navigation/native";
+import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { T, useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -35,6 +36,7 @@ import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScroll
 import { useThreadShells } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentsWithScope } from "../../state/session";
+import { useEnvironmentShellHasSnapshot } from "../../state/shell";
 import { threadConstitutionEnvironment } from "../../state/threadConstitution";
 import { threadGovernanceEnvironment } from "../../state/threadGovernance";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -82,14 +84,17 @@ function OwnerMergeRuleRow(props: {
   const cached = useAtomValue(
     threadConstitutionEnvironment.cachedAtom(scopeThreadRef(props.environmentId, props.thread.id)),
   );
+  const freshCached = selectFreshCachedConstitution(cached, props.thread.constitutionSummary);
   const customRoleStatus = resolveOwnerCustomRoleMergeStatus(
-    cached?.customRoleId ?? props.thread.constitutionSummary?.customRoleId,
+    freshCached !== null
+      ? freshCached.customRoleId
+      : props.thread.constitutionSummary?.customRoleId,
     props.customRoles,
   );
   const rule = resolveOwnerMergeRule(
     {
       preset: props.thread.constitutionSummary?.mainMergePreset,
-      ...(cached !== null && cached !== undefined ? { savedGrant: cached.mainMergeGrant } : {}),
+      ...(freshCached !== null ? { savedGrant: freshCached.mainMergeGrant } : {}),
       summaryMissing: props.thread.constitutionSummary === undefined,
       serverPresetSupport: props.serverPresetSupport,
       machinePaused: props.machinePaused,
@@ -142,21 +147,42 @@ function OwnerMergeRuleRow(props: {
   );
 }
 
+export type SettingsGovernanceRouteParams =
+  | { readonly environmentId?: EnvironmentId | undefined }
+  | undefined;
+
 /**
  * Rules edit one environment at a time. A patch replaces the custom role list
  * whole, so a write to several environments would copy one list over the others.
  */
-export function SettingsGovernanceRouteScreen() {
+export function SettingsGovernanceRouteScreen({
+  route,
+}: StaticScreenProps<SettingsGovernanceRouteParams>) {
   const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const environmentMenu = useSettingsEnvironmentMenu();
-  const { selectedTargets, selectedIds } = useSettingsEnvironmentFilter();
+  const { selectedTargets, selectedIds, selectEnvironment } = useSettingsEnvironmentFilter();
+  const requestedEnvironmentId = route.params?.environmentId ?? null;
+  const appliedRouteEnvRef = useRef<EnvironmentId | null>(null);
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- aligns the Settings machine filter with the route's machine once on entry
+  useEffect(() => {
+    if (requestedEnvironmentId === null || appliedRouteEnvRef.current === requestedEnvironmentId) {
+      return;
+    }
+    appliedRouteEnvRef.current = requestedEnvironmentId;
+    selectEnvironment(requestedEnvironmentId);
+  }, [requestedEnvironmentId, selectEnvironment]);
   const { environments } = useEnvironments();
   const threadShells = useThreadShells();
-  const target = resolveMobileSettingsTargets(selectedTargets, null)[0] ?? null;
+  const scopedTargets =
+    requestedEnvironmentId !== null && selectedIds === null
+      ? selectedTargets.filter((entry) => entry.environmentId === requestedEnvironmentId)
+      : selectedTargets;
+  const target = resolveMobileSettingsTargets(scopedTargets, null)[0] ?? null;
   const environmentId = target?.environment.environmentId ?? null;
+  const shellHasSnapshot = useEnvironmentShellHasSnapshot(environmentId);
   const writable = useEnvironmentsWithScope(selectedTargets, AuthSettingsWriteScope);
   const canWrite = environmentId !== null && writable.has(environmentId);
   const canSetKillSwitch = useAtomValue(
@@ -216,12 +242,19 @@ export function SettingsGovernanceRouteScreen() {
   );
   const unreadySelection =
     target === null
-      ? environments.filter((entry) => selectedIds === null || selectedIds.has(entry.environmentId))
+      ? environments.filter((entry) =>
+          selectedIds !== null
+            ? selectedIds.has(entry.environmentId)
+            : requestedEnvironmentId !== null
+              ? entry.environmentId === requestedEnvironmentId
+              : true,
+        )
       : [];
   const selectionConnecting =
     unreadySelection.length > 0 &&
     unreadySelection.every(
       (entry) =>
+        entry.connection.phase === "available" ||
         entry.connection.phase === "connecting" ||
         (entry.connection.phase === "connected" && entry.serverConfig === null),
     );
@@ -251,7 +284,7 @@ export function SettingsGovernanceRouteScreen() {
           </Text>
         ) : (
           <>
-            {selectedTargets.length > 1 ? (
+            {scopedTargets.length > 1 ? (
               <Text className="px-2 text-sm text-foreground-muted">
                 {gt`Changes here apply to ${{ environment: target.environment.label }} only.`}
               </Text>
@@ -308,7 +341,11 @@ export function SettingsGovernanceRouteScreen() {
               title={gt`Owners`}
               footer={gt`Tap an Owner thread to change its merge rule in its Constitution.`}
             >
-              {ownerRows.length === 0 ? (
+              {!shellHasSnapshot ? (
+                <Text className="px-4 py-3 text-sm text-foreground-muted">
+                  {gt`Loading Owners…`}
+                </Text>
+              ) : ownerRows.length === 0 ? (
                 <Text className="px-4 py-3 text-sm text-foreground-muted">
                   {gt`No Owner threads on this machine.`}
                 </Text>

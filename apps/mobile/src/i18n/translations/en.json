@@ -12199,6 +12199,7 @@
   "6ccc13273dc5f9a9": ["Local merge guard applies to ", ["environment"], "."],
   "bb64e3a3d6a211f8": "Owners",
   "d25482199e3d1c6d": "Tap an Owner thread to change its merge rule in its Constitution.",
+  "6b1ae43f702b85c8": "Loading Owners…",
   "71e14e63697c7f76": "No Owner threads on this machine.",
   "5495ccbdb0438c67": "Local merge guard",
   "3652485ac53c197d": "Pausing stops each merge of Deva Code into the default branch or a protected branch, also a merge that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.",
@@ -12217,7 +12218,7 @@
     ", also a merge that you approve. Merges on GitHub still work. Each Owner keeps its saved rule."
   ],
   "671e9c8153413872": "You approve each merge into main.",
-  "85b9b899c31c7315": "Merges into main when its saved requirements pass.",
+  "babfd92ebf2d0cfe": "Merges into main without asking you, when its saved requirements pass.",
   "deb88c11efa40062": [
     "At most ",
     ["lines"],
@@ -12242,7 +12243,7 @@
     ["merges"],
     " automatic merges a day. CI, coverage, and independent review must pass."
   ],
-  "dca1590daba568c2": "Merges into main when CI checks pass and the PR is clean.",
+  "c76f60b5678cd220": "Merges into main without asking you, when CI checks pass and the PR is clean.",
   "2890ab1bcbb04835": "CI checks off",
   "e98b2696e8149f0e": "CI checks on",
   "bcc4e10fddb4cf22": "clean mergeability off",
@@ -12254,7 +12255,11 @@
   "f00c1deddbd038fa": ["at most ", ["merges"], " merges a day"],
   "e25924696d12dc82": "protected paths set",
   "346b9ff3897e89e8": "trusted CI apps set",
-  "2bbfbaf6ce047652": ["Merges into main with custom requirements: ", ["details"], "."],
+  "46d97941a57029b9": [
+    "Merges into main without asking you, with custom requirements: ",
+    ["details"],
+    "."
+  ],
   "822514b5ab2d630b": "Loading merge rule…",
   "06cd6b2977eca575": "Applies to the composer when a hardware keyboard is connected.",
   "594e7e2af13a8e52": "Phones show the first four enabled sections; Android tablet rails show all enabled sections. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
@@ -13194,6 +13199,7 @@
   "fdcf7d38948e6d8f": "Main merges",
   "e38c04c6564931f1": "Applies now",
   "83fec18d3f303046": "Main merges preset",
+  "8ef4f1805b0ff5e9": "Each merge targets the exact commit and appears in the audit log.",
   "12ca18fac6124234": "CI checks passing",
   "173664703f17542b": "Clean & mergeable",
   "14d4f07e127bd0cd": "Require review approval",

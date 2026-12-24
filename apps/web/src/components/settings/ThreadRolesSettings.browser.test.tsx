@@ -1,9 +1,13 @@
 import "~/index.css";
 
 import {
+  buildMainMergeGrant,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   GOVERNANCE_ROLE_DEFAULT_PROMPTS,
+  IsoDateTime,
+  NonNegativeInt,
+  resolveMainMergeGrant,
   ThreadId,
   type GovernanceRoleId,
   type RoleDefinition,
@@ -17,7 +21,12 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
-import { KillSwitchControl, OwnerMergeRulesList } from "./GovernanceSettings";
+import type { EnvironmentPresentation } from "../../state/environments";
+import { threadGovernanceEnvironment } from "../../state/threadGovernance";
+import { GovernanceSettings, KillSwitchControl, OwnerMergeRulesList } from "./GovernanceSettings";
+import { resolveScopedSettingsTargets, selectScopedSettingsEnvironments } from "./scopedSettings";
+import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope";
+import { SettingsScopeContext } from "./SettingsScopeContext";
 import { CustomRolesEditor, RolePromptsEditor } from "./ThreadRolesSettings";
 
 const FORBIDDEN_MERGE_WORDS =
@@ -102,6 +111,54 @@ function KillSwitchHarness(props: { readonly onSetPaused: (paused: boolean) => v
   );
 }
 
+function makeScopeEnvironment(input: {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly phase: "offline" | "connecting" | "connected";
+}): EnvironmentPresentation {
+  return {
+    environmentId: input.environmentId,
+    label: input.label,
+    displayUrl: null,
+    relayManaged: false,
+    pinned: false,
+    refusedRouteIds: [],
+    entry: {} as EnvironmentPresentation["entry"],
+    connection: { phase: input.phase, error: null, traceId: null },
+    serverConfig:
+      input.phase === "connected"
+        ? ({
+            settings: DEFAULT_SERVER_SETTINGS,
+            environment: { databaseMigration: 175 },
+          } as EnvironmentPresentation["serverConfig"])
+        : null,
+  };
+}
+
+function makeSettingsScopeValue(
+  environments: ReadonlyArray<EnvironmentPresentation>,
+  search: SettingsScopeSearch,
+) {
+  const scope = resolveSettingsScope(search, [], environments);
+  const selected = selectScopedSettingsEnvironments(scope, environments, ENV_LOCAL);
+  const targets = resolveScopedSettingsTargets(scope, selected.connectedEnvironments);
+  const target =
+    targets.find((candidate) => candidate.environmentId === selected.environment?.environmentId) ??
+    targets[0] ??
+    null;
+  return {
+    scope,
+    groups: [],
+    search,
+    ...selected,
+    targets,
+    target,
+    singleEnvironment: false,
+    deviceOnly: false,
+    selectScope: () => {},
+  };
+}
+
 describe("Settings roles and governance", () => {
   it("edits a built-in role prompt, shows its diff, and resets it to the shipped default", async () => {
     const onPatch = vi.fn<(patch: PromptPatch) => void>();
@@ -177,7 +234,7 @@ describe("Settings roles and governance", () => {
     expect(onRoles).toHaveBeenLastCalledWith([]);
   });
 
-  it("pauses and resumes main merges", async () => {
+  it("pauses and resumes main merges and disables the button without permission", async () => {
     const onSetPaused = vi.fn<(paused: boolean) => void>();
     await using screen = await render(<KillSwitchHarness onSetPaused={onSetPaused} />);
 
@@ -188,6 +245,13 @@ describe("Settings roles and governance", () => {
     await page.getByRole("button", { name: "Resume main merges" }).click();
     await expect.element(page.getByText("Active", { exact: true })).toBeVisible();
     expect(onSetPaused.mock.calls).toEqual([[true], [false]]);
+
+    const blockedSetPaused = vi.fn<(paused: boolean) => Promise<boolean>>(async () => true);
+    await screen.rerender(
+      <KillSwitchControl savedPaused={false} canSet={false} onSetPaused={blockedSetPaused} />,
+    );
+    await expect.element(page.getByRole("button", { name: "Pause main merges" })).toBeDisabled();
+    expect(blockedSetPaused).not.toHaveBeenCalled();
   });
 
   it("lists active then settled Owners for one machine, opens their Constitution, and avoids retired merge words", async () => {
@@ -249,7 +313,7 @@ describe("Settings roles and governance", () => {
       expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
         "Owner: Docs. Human only. You approve each merge into main. Default.",
         "Owner: Shop. Standard. At most 400 changed lines and 3 automatic merges a day. CI, coverage, and independent review must pass. Set in: this thread.",
-        "Owner: Billing. Settled. Autonomous. Merges into main when its saved requirements pass. Set in: this thread.",
+        "Owner: Billing. Settled. Autonomous. Merges into main without asking you, when its saved requirements pass. Set in: this thread.",
       ]);
       expect(screen.container.textContent).not.toContain("Owner: Archived");
       expect(screen.container.textContent).not.toContain("Owner: Remote");
@@ -257,6 +321,93 @@ describe("Settings roles and governance", () => {
 
       await page.elementLocator(buttons[1]!).click();
       expect(opened).toEqual([ThreadId.make("owner-shop")]);
+    } finally {
+      registry.dispose();
+    }
+  });
+
+  it("ignores a stale cached constitution when the summary revision is higher and uses a newer cache", async () => {
+    const registry = AtomRegistry.make();
+    const stamp = { updatedAt: "2026-12-24T00:00:00.000Z", updatedBy: "user" };
+    const staleAtom = Atom.make<ThreadConstitution | null>({
+      threadId: ThreadId.make("owner-stale"),
+      threadRole: "owner",
+      stakeholders: [],
+      mainMergeGrant: buildMainMergeGrant("human_only", stamp),
+      promptSnapshot: "",
+      promptRevision: NonNegativeInt.make(1),
+      promptSourceHash: "",
+      threadDoc: "",
+      revision: NonNegativeInt.make(1),
+      updatedAt: IsoDateTime.make(stamp.updatedAt),
+    });
+    const freshAtom = Atom.make<ThreadConstitution | null>({
+      threadId: ThreadId.make("owner-fresh"),
+      threadRole: "owner",
+      stakeholders: [],
+      mainMergeGrant: resolveMainMergeGrant(
+        { preset: "autonomous", requireChecksPassing: false },
+        stamp,
+      ),
+      promptSnapshot: "",
+      promptRevision: NonNegativeInt.make(1),
+      promptSourceHash: "",
+      threadDoc: "",
+      revision: NonNegativeInt.make(4),
+      updatedAt: IsoDateTime.make(stamp.updatedAt),
+    });
+    const constitutionEnvironment = {
+      cachedAtom: (ref: { readonly threadId: ThreadId }) =>
+        ref.threadId === ThreadId.make("owner-stale")
+          ? staleAtom
+          : ref.threadId === ThreadId.make("owner-fresh")
+            ? freshAtom
+            : EMPTY_CONSTITUTION_ATOM,
+    };
+
+    try {
+      await using screen = await render(
+        <RegistryContext.Provider value={registry}>
+          <OwnerMergeRulesList
+            environmentId={ENV_LOCAL}
+            threads={[
+              makeOwnerCandidate({
+                id: "owner-stale",
+                title: "Owner: Stale Cache",
+                constitutionSummary: {
+                  threadRole: "owner",
+                  revision: NonNegativeInt.make(3),
+                  promptRevision: NonNegativeInt.make(1),
+                  hasThreadDoc: false,
+                  mainMergePreset: "standard",
+                },
+              }),
+              makeOwnerCandidate({
+                id: "owner-fresh",
+                title: "Owner: Fresh Cache",
+                constitutionSummary: {
+                  threadRole: "owner",
+                  revision: NonNegativeInt.make(2),
+                  promptRevision: NonNegativeInt.make(1),
+                  hasThreadDoc: false,
+                  mainMergePreset: "standard",
+                },
+              }),
+            ]}
+            machinePaused={false}
+            serverPresetSupport="supported"
+            customRoles={[]}
+            constitutionEnvironment={constitutionEnvironment}
+            onOpenOwner={() => {}}
+          />
+        </RegistryContext.Provider>,
+      );
+
+      const buttons = [...screen.container.querySelectorAll<HTMLButtonElement>("button")];
+      expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+        "Owner: Fresh Cache. Autonomous (custom). Merges into main without asking you, with custom requirements: CI checks off. Set in: this thread.",
+        "Owner: Stale Cache. Standard. At most 400 changed lines and 3 automatic merges a day. CI, coverage, and independent review must pass. Set in: this thread.",
+      ]);
     } finally {
       registry.dispose();
     }
@@ -397,6 +548,96 @@ describe("Settings roles and governance", () => {
       );
       await expect.element(screen.getByText("Blocked by role")).toBeVisible();
       await expect.element(screen.getByText("Set in: custom role")).toBeVisible();
+      expect(screen.container.textContent).not.toMatch(FORBIDDEN_MERGE_WORDS);
+    } finally {
+      registry.dispose();
+    }
+  });
+
+  it("renders GovernanceSettings offline, loading, and two-machine read-only states", async () => {
+    const registry = AtomRegistry.make();
+    const readOnlyGovernanceEnv = {
+      ...threadGovernanceEnvironment,
+      setKillSwitch: {
+        ...threadGovernanceEnvironment.setKillSwitch,
+        permissionAtom: () => Atom.make(false),
+      },
+    };
+    const offlineEnv = makeScopeEnvironment({
+      environmentId: ENV_REMOTE,
+      label: "Work Mini",
+      phase: "offline",
+    });
+    const connectingEnv = makeScopeEnvironment({
+      environmentId: ENV_REMOTE,
+      label: "Work Mini",
+      phase: "connecting",
+    });
+    const localConnected = makeScopeEnvironment({
+      environmentId: ENV_LOCAL,
+      label: "Local",
+      phase: "connected",
+    });
+    const remoteConnected = makeScopeEnvironment({
+      environmentId: ENV_REMOTE,
+      label: "Remote",
+      phase: "connected",
+    });
+
+    try {
+      await using screen = await render(
+        <RegistryContext.Provider value={registry}>
+          <SettingsScopeContext
+            value={makeSettingsScopeValue([offlineEnv], { machine: ENV_REMOTE })}
+          >
+            <GovernanceSettings governanceEnvironment={readOnlyGovernanceEnv} />
+          </SettingsScopeContext>
+        </RegistryContext.Provider>,
+      );
+
+      await expect
+        .element(screen.getByText("Work Mini is offline. Reconnect to view or change Merge rules."))
+        .toBeVisible();
+      await expect
+        .element(screen.getByRole("button", { name: "Pause main merges" }))
+        .not.toBeInTheDocument();
+
+      await screen.rerender(
+        <RegistryContext.Provider value={registry}>
+          <SettingsScopeContext
+            value={makeSettingsScopeValue([connectingEnv], { machine: ENV_REMOTE })}
+          >
+            <GovernanceSettings governanceEnvironment={readOnlyGovernanceEnv} />
+          </SettingsScopeContext>
+        </RegistryContext.Provider>,
+      );
+      await expect.element(screen.getByText("Loading Merge rules for Work Mini…")).toBeVisible();
+      expect(screen.container.textContent).not.toContain("Work Mini is offline");
+      expect(screen.container.textContent).not.toContain("Active");
+
+      await screen.rerender(
+        <RegistryContext.Provider value={registry}>
+          <SettingsScopeContext
+            value={makeSettingsScopeValue([localConnected, remoteConnected], {
+              machine: ENV_REMOTE,
+            })}
+          >
+            <GovernanceSettings governanceEnvironment={readOnlyGovernanceEnv} />
+          </SettingsScopeContext>
+        </RegistryContext.Provider>,
+      );
+      await expect
+        .element(
+          screen.getByText(
+            "Pausing stops each merge of Deva Code into the default branch or a protected branch on Remote, also a merge that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.",
+          ),
+        )
+        .toBeVisible();
+      await expect
+        .element(screen.getByRole("button", { name: "Pause main merges" }))
+        .toBeDisabled();
+      await expect.element(screen.getByText("Loading Owners…")).toBeVisible();
+      expect(screen.container.textContent).not.toContain("on Local");
       expect(screen.container.textContent).not.toMatch(FORBIDDEN_MERGE_WORDS);
     } finally {
       registry.dispose();

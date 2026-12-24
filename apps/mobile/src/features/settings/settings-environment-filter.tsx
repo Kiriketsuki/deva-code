@@ -94,15 +94,19 @@ export function SettingsEnvironmentFilterProvider(props: {
   readonly open: boolean;
   readonly children: ReactNode;
 }) {
+  const [wasOpen, setWasOpen] = useState(props.open);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<EnvironmentId> | null>(null);
   const [selectedProjectKey, setSelectedProjectKey] = useState<string | null>(null);
   // Written only by selectProject, so it can keep a key that the close reset below cleared.
   // Its one reader, a project removal that finishes after Settings closed, then clears an
   // already empty selection, which is harmless.
   const currentProjectKey = useRef<string | null>(null);
-  if (!props.open && (selectedIds !== null || selectedProjectKey !== null)) {
-    setSelectedIds(null);
-    setSelectedProjectKey(null);
+  if (props.open !== wasOpen) {
+    setWasOpen(props.open);
+    if (!props.open && (selectedIds !== null || selectedProjectKey !== null)) {
+      setSelectedIds(null);
+      setSelectedProjectKey(null);
+    }
   }
   const selectProject = (projectKey: string | null) => {
     currentProjectKey.current = projectKey;
@@ -163,6 +167,7 @@ export function useSettingsEnvironmentFilter() {
       selectProject,
       getSelectedProjectKey,
       selectAll: () => setSelectedIds(null),
+      selectEnvironment: (environmentId: EnvironmentId) => setSelectedIds(new Set([environmentId])),
       toggleEnvironment: (environmentId: EnvironmentId) =>
         setSelectedIds((current) =>
           toggleSettingsEnvironment(current, availableTargets, environmentId, environments),
@@ -181,4 +186,12 @@ export function useSettingsEnvironmentFilter() {
       getSelectedProjectKey,
     ],
   );
+}
+
+/** Returns a selector for pinning the Settings machine filter, or null outside the provider. */
+export function useSelectSettingsEnvironment(): ((environmentId: EnvironmentId) => void) | null {
+  const selection = useContext(SettingsEnvironmentSelectionContext);
+  if (selection === null) return null;
+  const { setSelectedIds } = selection;
+  return (environmentId: EnvironmentId) => setSelectedIds(new Set([environmentId]));
 }

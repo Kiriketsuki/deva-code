@@ -22,6 +22,7 @@ const commands = vi.hoisted(() => ({
   get: vi.fn(),
   update: vi.fn(),
   navigate: vi.fn(),
+  selectEnvironment: vi.fn(),
   shell: vi.fn(),
 }));
 
@@ -110,6 +111,9 @@ vi.mock("../../state/threadConstitution", () => ({
     update: { run: commands.update, permissionAtom: () => permission },
   },
 }));
+vi.mock("../settings/settings-environment-filter", () => ({
+  useSelectSettingsEnvironment: () => commands.selectEnvironment,
+}));
 /* oxlint-enable deva/no-mock-soup-in-tests */
 
 import { ThreadConstitutionSheet } from "./ThreadConstitutionSheet";
@@ -151,6 +155,7 @@ function setup(
   commands.get.mockReset().mockReturnValue(respond(initial ?? original));
   commands.update.mockReset().mockReturnValue(respond(latest));
   commands.navigate.mockReset();
+  commands.selectEnvironment.mockReset();
   commands.shell.mockReset();
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -297,18 +302,55 @@ describe("ThreadConstitutionSheet", () => {
     expect(screen.named(appliesNowLabel)).toBeDefined();
 
     await screen.press("Autonomous");
+    expect(screen.container.textContent).toContain("without asking you");
+    expect(screen.container.textContent).toContain(
+      "Each merge targets the exact commit and appears in the audit log.",
+    );
     expect(screen.container.textContent).toContain("CI checks passing");
     expect(screen.container.textContent).toContain("Daily merge limit: Unlimited");
     // Unsaved draft edits must not change the Applies now row.
     expect(screen.named(appliesNowLabel)).toBeDefined();
 
     await screen.press("Merge rules");
-    expect(commands.navigate).toHaveBeenCalledWith("SettingsGovernance");
+    expect(commands.selectEnvironment).toHaveBeenCalledWith(params.environmentId);
+    expect(commands.navigate).toHaveBeenCalledWith("SettingsGovernance", {
+      environmentId: params.environmentId,
+    });
 
     await screen.press("Save");
     expect(commands.update.mock.calls[0]?.[1].input.mainMergeGrant).toEqual({
       preset: "autonomous",
     });
+  });
+
+  it("ignores a stale cached constitution in Applies now when the shell summary has a higher revision", async () => {
+    const staleCached: ThreadConstitution = {
+      ...original,
+      threadRole: "owner",
+      mainMergeGrant: null,
+      revision: NonNegativeInt.make(1),
+    };
+    using screen = setup(staleCached);
+    // Keep the refetch pending so the editor still holds the stale cache.
+    commands.get.mockReturnValue(Effect.never);
+    commands.shell.mockReturnValue({
+      constitutionSummary: {
+        threadRole: "owner",
+        revision: NonNegativeInt.make(2),
+        promptRevision: NonNegativeInt.make(1),
+        hasThreadDoc: false,
+        mainMergePreset: "standard",
+      },
+    });
+    await screen.sheet();
+    expect(
+      screen.named(
+        "Applies now. Standard. At most 400 changed lines and 3 automatic merges a day. CI, coverage, and independent review must pass. Set in: this thread.",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.named("Applies now. Human only. You approve each merge into main. Default."),
+    ).toBeUndefined();
   });
 
   it("holds the Applies now row in loading state until server settings arrive", async () => {

@@ -34,9 +34,16 @@ import {
   makeConstitution,
 } from "./threadConstitution.test-support";
 import { runAtomCommand } from "@deva/client-runtime/state/runtime";
-import { useState } from "react";
+import { StrictMode, useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+
+import { scopeThreadRef } from "@deva/client-runtime/environment";
+import {
+  createPendingThreadConstitutionOpen,
+  pendingThreadConstitutionOpenAtom,
+} from "../../state/threadConstitution";
+import { usePendingThreadConstitutionOpen } from "./usePendingThreadConstitutionOpen";
 
 import { render } from "../../../test/render";
 import { ToastProvider } from "../ui/toast";
@@ -2903,6 +2910,101 @@ describe("Thread constitution UI", () => {
     const navigateSpy = vi.spyOn(screen.router!, "navigate");
     await panel.getByRole("button", { name: "Merge rules", exact: true }).click();
     expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(navigateSpy).toHaveBeenCalledWith({ to: "/settings/threads", hash: "governance" });
+    expect(navigateSpy).toHaveBeenCalledWith({
+      to: "/settings/threads",
+      hash: "governance",
+      search: { machine: ENVIRONMENT_ID },
+    });
+  });
+
+  it("holds Applies now in loading instead of showing a stale cache when shellRevision is higher", async () => {
+    const staleOwner = makeConstitution({
+      threadRole: "owner",
+      mainMergeGrant: null,
+      revision: NonNegativeInt.make(1),
+    });
+    using env = await createConstitutionHarness({
+      onGet: () => Effect.never,
+    });
+    env.registry.set(
+      env.constitutionEnvironment.cachedAtom(scopeThreadRef(ENVIRONMENT_ID, THREAD_ID)),
+      staleOwner,
+    );
+
+    await using _screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <ToastProvider timeout={0}>
+          <ThreadConstitutionDrawer
+            open
+            onOpenChange={() => {}}
+            environmentId={ENVIRONMENT_ID}
+            threadId={THREAD_ID}
+            shellRevision={2}
+            constitutionEnvironment={env.constitutionEnvironment}
+            governanceEnvironment={env.governanceEnvironment}
+            roleSettings={{}}
+          />
+        </ToastProvider>
+      </RegistryContext.Provider>,
+    );
+
+    const panel = page.getByRole("region", { name: "Main merges" });
+    await expect.element(panel.getByText("Loading merge rule…")).toBeVisible();
+    await expect.element(panel.getByRole("group", { name: /Human only/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps the Constitution open under StrictMode from a pending open request and stays closed after closing and switching threads", async () => {
+    const owner = makeConstitution({ threadRole: "owner" });
+    const otherThreadId = ThreadId.make("thread-other");
+    using env = await createConstitutionHarness({
+      onGet: () => Effect.succeed({ constitution: owner }),
+    });
+
+    function StrictModeHost(props: { readonly threadId: ThreadId }) {
+      const { open, focusSection, setDrawerOpen } = usePendingThreadConstitutionOpen(
+        scopeThreadRef(ENVIRONMENT_ID, props.threadId),
+        true,
+      );
+      return (
+        <ThreadConstitutionDrawer
+          open={open}
+          onOpenChange={setDrawerOpen}
+          environmentId={ENVIRONMENT_ID}
+          threadId={props.threadId}
+          focusSection={focusSection}
+          constitutionEnvironment={env.constitutionEnvironment}
+          governanceEnvironment={env.governanceEnvironment}
+          roleSettings={{}}
+        />
+      );
+    }
+
+    env.registry.set(
+      pendingThreadConstitutionOpenAtom,
+      createPendingThreadConstitutionOpen(scopeThreadRef(ENVIRONMENT_ID, THREAD_ID), "main-merges"),
+    );
+
+    const renderHost = (threadId: ThreadId) => (
+      <StrictMode>
+        <RegistryContext.Provider value={env.registry}>
+          <ToastProvider timeout={0}>
+            <StrictModeHost threadId={threadId} />
+          </ToastProvider>
+        </RegistryContext.Provider>
+      </StrictMode>
+    );
+
+    await using screen = await render(renderHost(THREAD_ID));
+    const drawer = page.getByRole("dialog", { name: "Constitution", exact: true });
+    await expect.element(drawer).toBeVisible();
+    await expect.poll(() => env.registry.get(pendingThreadConstitutionOpenAtom)).toBeNull();
+
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await expect.element(drawer).not.toBeInTheDocument();
+
+    // Switch to another thread and back; the drawer must stay closed.
+    await screen.rerender(renderHost(otherThreadId));
+    await screen.rerender(renderHost(THREAD_ID));
+    await expect.element(drawer).not.toBeInTheDocument();
   });
 });

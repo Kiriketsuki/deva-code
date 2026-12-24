@@ -8,6 +8,7 @@ import {
   MERGE_RULES_PRESETS,
   resolveOwnerCustomRoleMergeStatus,
   resolveOwnerMergeRule,
+  selectFreshCachedConstitution,
 } from "@deva/client-runtime/state/merge-rules";
 import { runAtomCommand, squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
 import {
@@ -51,6 +52,7 @@ import { useQuietThreadShell } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { threadConstitutionEnvironment } from "../../state/threadConstitution";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useSelectSettingsEnvironment } from "../settings/settings-environment-filter";
 
 export type ThreadConstitutionRouteParams = ScopedThreadRef & {
   readonly focusSection?: "main-merges" | undefined;
@@ -78,6 +80,7 @@ function ConstitutionEditor({
   const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation();
+  const selectSettingsEnvironment = useSelectSettingsEnvironment();
   const insets = useSafeAreaInsets();
   const registry = use(RegistryContext);
   const scrollViewRef = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -135,17 +138,35 @@ function ConstitutionEditor({
     ? resolveMainMergeGrant(edits.grant, { updatedAt: edits.base.updatedAt, updatedBy: "preview" })
     : (original?.mainMergeGrant ?? null);
   const preset = grant?.preset ?? "human_only";
-  const effectiveRule = original
-    ? resolveOwnerMergeRule(
-        {
-          savedGrant: original.mainMergeGrant,
-          loading: settings === null,
-          machinePaused: settings?.governanceMainAutoMergePaused ?? false,
-          ...resolveOwnerCustomRoleMergeStatus(original.customRoleId, settings?.threadCustomRoles),
-        },
-        m,
-      )
-    : null;
+  const freshSaved = selectFreshCachedConstitution(original, summary);
+  const effectiveRule =
+    freshSaved !== null
+      ? resolveOwnerMergeRule(
+          {
+            savedGrant: freshSaved.mainMergeGrant,
+            loading: settings === null,
+            machinePaused: settings?.governanceMainAutoMergePaused ?? false,
+            ...resolveOwnerCustomRoleMergeStatus(
+              freshSaved.customRoleId,
+              settings?.threadCustomRoles,
+            ),
+          },
+          m,
+        )
+      : summary !== undefined
+        ? resolveOwnerMergeRule(
+            {
+              preset: summary.mainMergePreset,
+              loading: settings === null,
+              machinePaused: settings?.governanceMainAutoMergePaused ?? false,
+              ...resolveOwnerCustomRoleMergeStatus(
+                summary.customRoleId,
+                settings?.threadCustomRoles,
+              ),
+            },
+            m,
+          )
+        : null;
   const changeGrant = (next: MainMergeGrantInput) => {
     if (original && editable) setEdits({ base: original, draft, grant: next });
   };
@@ -267,7 +288,10 @@ function ConstitutionEditor({
                   tone="text"
                   label={m(MERGE_RULES_COPY.mergeRulesTitle)}
                   accessibilityLabel={gt`Open Merge rules`}
-                  onPress={() => navigation.navigate("SettingsGovernance")}
+                  onPress={() => {
+                    selectSettingsEnvironment?.(environmentId);
+                    navigation.navigate("SettingsGovernance", { environmentId });
+                  }}
                 />
               </View>
               {effectiveRule ? (
@@ -312,6 +336,9 @@ function ConstitutionEditor({
               </Text>
               {grant?.preset === "autonomous" ? (
                 <>
+                  <Text className="text-sm text-warning-foreground">
+                    {gt`Each merge targets the exact commit and appears in the audit log.`}
+                  </Text>
                   {(
                     [
                       ["requireChecksPassing", gt`CI checks passing`],
